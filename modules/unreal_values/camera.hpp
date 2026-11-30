@@ -13,6 +13,7 @@ namespace camera {
 struct Switches {
     const bool* freeCamera; // the menu's switches, read at each pass
     const bool* hideInterface;
+    const bool* fly; // the character itself flies: held in the air, moved from the keyboard, the game's camera kept
 };
 
 // What the camera needs from the menu's host.

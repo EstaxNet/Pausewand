@@ -8,6 +8,7 @@
 #include <timeapi.h>
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -112,6 +113,121 @@ void writeVec(Call& call, const char* name, Vec v)
     }
 }
 
+// The keys the player has given the game's own actions (Enhanced Input's applied mappings, the player's settings
+// included): moving (a 2D action: an axis swizzle makes a key forward or backward, a negate the other way), jumping
+// (up), crouching (down) and sprinting (faster). Empty when the game has no such actions.
+//
+// Unreal names a letter key by its place on a QWERTY keyboard: its "A" is the key at that place, labelled Q on an
+// AZERTY keyboard (and shown so by the game). A letter is therefore kept as that place (its scan code), read through
+// the keyboard's own layout; other keys (Space, Shift, arrows...) are the same on every layout.
+struct Key {
+    int vk = 0;     // a key the same on every layout
+    UINT scan = 0;  // or a letter's place
+};
+
+struct Bindings {
+    std::vector<Key> forward, back, left, right, up, down, fast;
+    bool found() const { return !forward.empty() || !right.empty(); }
+};
+
+// A letter's scan code on a QWERTY keyboard, A to Z.
+constexpr UINT kLetterScan[26] = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+                                  0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C};
+
+int virtualKey(const std::string& name);
+
+// An Unreal key name as a key to read; nothing for keys that are not on the keyboard (mouse, gamepad).
+Key keyOf(const std::string& name)
+{
+    if (name.size() == 1 && std::isalpha(static_cast<unsigned char>(name[0])))
+        return {0, kLetterScan[std::toupper(static_cast<unsigned char>(name[0])) - 'A']};
+    return {virtualKey(name), 0};
+}
+
+// The other keys: the same virtual-key code on every layout; 0 when not on the keyboard.
+int virtualKey(const std::string& name)
+{
+    if (name.size() == 1 && std::isdigit(static_cast<unsigned char>(name[0])))
+        return name[0];
+    static const std::pair<const char*, int> kKeys[] = {
+        {"SpaceBar", VK_SPACE},    {"LeftShift", VK_LSHIFT}, {"RightShift", VK_RSHIFT},  {"LeftControl", VK_LCONTROL},
+        {"RightControl", VK_RCONTROL}, {"LeftAlt", VK_LMENU}, {"RightAlt", VK_RMENU},   {"Tab", VK_TAB},
+        {"Enter", VK_RETURN},      {"BackSpace", VK_BACK},   {"CapsLock", VK_CAPITAL},   {"Up", VK_UP},
+        {"Down", VK_DOWN},         {"Left", VK_LEFT},        {"Right", VK_RIGHT},        {"Zero", '0'},
+        {"One", '1'},              {"Two", '2'},             {"Three", '3'},             {"Four", '4'},
+        {"Five", '5'},             {"Six", '6'},             {"Seven", '7'},             {"Eight", '8'},
+        {"Nine", '9'},
+    };
+    for (const auto& [key, code] : kKeys)
+        if (name == key)
+            return code;
+    if (name.size() >= 2 && name[0] == 'F' && std::isdigit(static_cast<unsigned char>(name[1])))
+        if (const int n = std::atoi(name.c_str() + 1); n >= 1 && n <= 12)
+            return VK_F1 + n - 1;
+    return 0;
+}
+
+Bindings readBindings(const Reader& ue, std::uintptr_t controller)
+{
+    Bindings out;
+    const std::int32_t inputAt = ue.offsetOf(ue.classOf(controller), "PlayerInput");
+    std::uintptr_t input = 0;
+    if (inputAt < 0 || !readMemory(controller + static_cast<std::uintptr_t>(inputAt), &input, 8) || !input)
+        return out;
+    const std::int32_t listAt = ue.offsetOf(ue.classOf(input), "EnhancedActionMappings");
+    const std::uintptr_t mapping = ue.findStruct("EnhancedActionKeyMapping");
+    const std::int32_t size = mapping ? ue.structSize(mapping) : 0;
+    std::int32_t actionAt = -1, keyAt = -1, modifiersAt = -1;
+    for (const auto& field : mapping ? ue.fields(mapping) : std::vector<xm::unreal::Field>{}) {
+        if (field.name == "Action")
+            actionAt = field.offset;
+        else if (field.name == "Key")
+            keyAt = field.offset;
+        else if (field.name == "Modifiers")
+            modifiersAt = field.offset;
+    }
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    if (listAt < 0 || size <= 0 || actionAt < 0 || keyAt < 0 || modifiersAt < 0 ||
+        !readMemory(input + static_cast<std::uintptr_t>(listAt), &data, 8) ||
+        !readMemory(input + static_cast<std::uintptr_t>(listAt) + 8, &count, 4) || count <= 0 || count > 1024)
+        return out;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const std::uintptr_t entry = data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(size);
+        std::uintptr_t action = 0;
+        std::uint32_t keyName = 0;
+        readMemory(entry + static_cast<std::uintptr_t>(actionAt), &action, 8);
+        readMemory(entry + static_cast<std::uintptr_t>(keyAt), &keyName, 4); // FKey: its FName first
+        const Key key = keyOf(ue.name(keyName));
+        if (!action || (!key.vk && !key.scan))
+            continue;
+        std::string name = ue.nameOf(action);
+        std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (name.contains("jump")) {
+            out.up.push_back(key);
+        } else if (name.contains("crouch")) {
+            out.down.push_back(key);
+        } else if (name.contains("sprint")) {
+            out.fast.push_back(key);
+        } else if (name.ends_with("_move") || name == "move") {
+            bool swizzle = false, negate = false;
+            std::uintptr_t modifiers = 0;
+            std::int32_t modifierCount = 0;
+            readMemory(entry + static_cast<std::uintptr_t>(modifiersAt), &modifiers, 8);
+            readMemory(entry + static_cast<std::uintptr_t>(modifiersAt) + 8, &modifierCount, 4);
+            for (std::int32_t m = 0; m < modifierCount && m < 16; ++m) {
+                std::uintptr_t modifier = 0;
+                readMemory(modifiers + 8 * static_cast<std::uintptr_t>(m), &modifier, 8);
+                const std::string kind = ue.nameOf(ue.classOf(modifier));
+                swizzle |= kind.contains("Swizzle");
+                negate |= kind.contains("Negate");
+            }
+            (swizzle ? (negate ? out.back : out.forward) : (negate ? out.left : out.right)).push_back(key);
+        }
+    }
+    return out;
+}
+
 class FreeCamera {
 public:
     FreeCamera(Switches switches, int slot, Host host)
@@ -123,13 +239,23 @@ public:
     void run()
     {
         // While the camera is free, a 1 ms timer: it moves at the game's own pace (each update waits for the game thread).
-        for (auto last = std::chrono::steady_clock::now();; Sleep(camera_ ? 1 : 15)) {
+        for (auto last = std::chrono::steady_clock::now();; Sleep(camera_ || flying_ ? 1 : 15)) {
             const auto now = std::chrono::steady_clock::now();
             const double seconds = std::min(0.1, std::chrono::duration<double>(now - last).count());
             last = now;
-            const bool wantCamera = std::atomic_ref(const_cast<bool&>(*switches_.freeCamera)).load(std::memory_order_relaxed);
+            bool wantCamera = std::atomic_ref(const_cast<bool&>(*switches_.freeCamera)).load(std::memory_order_relaxed);
             const bool wantHidden = std::atomic_ref(const_cast<bool&>(*switches_.hideInterface)).load(std::memory_order_relaxed);
-            if (!wantCamera && !camera_ && !wantHidden && hidden_.empty()) {
+            bool wantFly = switches_.fly && std::atomic_ref(const_cast<bool&>(*switches_.fly)).load(std::memory_order_relaxed);
+            // The free camera and flying exclude each other: the one just turned on turns the other off (both keep the
+            // movement keys), and a banner says so.
+            if (wantCamera && wantFly) {
+                const bool cameraWins = !hadCamera_;
+                std::atomic_ref(*const_cast<bool*>(cameraWins ? switches_.fly : switches_.freeCamera)).store(false, std::memory_order_relaxed);
+                (cameraWins ? wantFly : wantCamera) = false;
+                notify_(xm::tr(cameraWins ? "Fly turned off: the free camera is on" : "Free camera turned off: flying is on"));
+            }
+            hadCamera_ = wantCamera;
+            if (!wantCamera && !camera_ && !wantHidden && hidden_.empty() && !wantFly && !flying_) {
                 controller_ = 0; // a load meanwhile would leave it freed: found again at the next use
                 continue;
             }
@@ -151,9 +277,13 @@ public:
                 camera_ = 0;
                 hidden_.clear();
                 controller_ = 0;
+                flying_ = false; // the new character starts on its feet; flown again below if the switch is on
             }
             if (!controller_) {
                 controller_ = ue_->playerController();
+                bindings_ = readBindings(*ue_, controller_);
+                if (bindings_.found())
+                    log_(std::format("camera: the game's movement keys used ({} forward, {} up)", bindings_.forward.size(), bindings_.up.size()));
                 pawn_ = ue_->pawnOf(controller_);
                 if (!pawn_) {
                     controller_ = 0;
@@ -176,6 +306,12 @@ public:
             }
             if (camera_)
                 move(seconds);
+            if (wantFly && !flying_)
+                startFlying();
+            else if (!wantFly && flying_)
+                stopFlying();
+            if (flying_)
+                fly(seconds);
             if (wantHidden)
                 hideInterface(now);
             else if (!hidden_.empty())
@@ -322,6 +458,123 @@ private:
         log_("camera: free camera off");
     }
 
+    // Where the keys held point: the game's own bindings (the player's), else keys by position: WASD (ZQSD on AZERTY),
+    // E up, Q down, Shift faster.
+    struct Axes {
+        double forward = 0, side = 0, up = 0;
+        bool fast = false;
+    };
+    template <class ByPosition>
+    Axes axes(const ByPosition& at) const
+    {
+        const auto held = [&](const std::vector<Key>& keys) {
+            return std::ranges::any_of(keys, [&](const Key& k) { return k.scan ? at(k.scan) : (GetAsyncKeyState(k.vk) & 0x8000) != 0; });
+        };
+        if (bindings_.found())
+            return {(held(bindings_.forward) ? 1.0 : 0.0) - (held(bindings_.back) ? 1.0 : 0.0),
+                    (held(bindings_.right) ? 1.0 : 0.0) - (held(bindings_.left) ? 1.0 : 0.0),
+                    (held(bindings_.up) ? 1.0 : 0.0) - (held(bindings_.down) ? 1.0 : 0.0),
+                    bindings_.fast.empty() ? (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 : held(bindings_.fast)};
+        return {(at(0x11) ? 1.0 : 0.0) - (at(0x1F) ? 1.0 : 0.0), (at(0x20) ? 1.0 : 0.0) - (at(0x1E) ? 1.0 : 0.0),
+                (at(0x12) ? 1.0 : 0.0) - (at(0x10) ? 1.0 : 0.0), (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0};
+    }
+
+    // Flying: the character's movement component in its flying mode (held in the air, no gravity), the character moved
+    // from the keyboard, the game keeping its camera and the mouse. Its own walking ignores the keys meanwhile (tried on
+    // Dawnwalker: neither the movement input nor the velocity move a flying character there).
+    // A character that cannot fly now (the main menu's has no movement component) is tried again 3 s later; the
+    // switch stays on, so that the character of the save flies once loaded.
+    void startFlying()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastFlyTry_ < std::chrono::seconds(3))
+            return;
+        lastFlyTry_ = now;
+        const std::int32_t at = ue_->offsetOf(ue_->classOf(pawn_), "CharacterMovement");
+        movement_ = 0;
+        if (at > 0)
+            readMemory(pawn_ + static_cast<std::uintptr_t>(at), &movement_, 8);
+        modeCall_ = prepare(*ue_, movement_, "SetMovementMode");
+        placeCall_ = prepare(*ue_, pawn_, "K2_SetActorLocation");
+        whereCall_ = prepare(*ue_, pawn_, "K2_GetActorLocation");
+        if (!modeCall_ || !placeCall_ || !whereCall_ || !call(pawn_, *whereCall_, "K2_GetActorLocation")) {
+            if (std::exchange(flyRefused_, pawn_) != pawn_) // said once per character
+                log_(std::format("fly: {} cannot fly (no movement component, or the engine functions are missing)",
+                                 ue_->nameOf(ue_->classOf(pawn_))));
+            return;
+        }
+        flyAt_ = readVec(*whereCall_, "ReturnValue");
+        setMode(5); // MOVE_Flying
+        flying_ = true;
+        timeBeginPeriod(1);
+        log_("fly: on");
+    }
+
+    void stopFlying()
+    {
+        if (ue_->itemOf(movement_))
+            setMode(3); // MOVE_Falling: gravity takes it back to the ground
+        flying_ = false;
+        timeEndPeriod(1);
+        log_("fly: off");
+    }
+
+    void setMode(std::uint8_t mode)
+    {
+        Call set = *modeCall_;
+        set.set<std::uint8_t>("NewMovementMode", mode);
+        call(movement_, set, "SetMovementMode");
+    }
+
+    // Movement keys by position (WASD on QWERTY, ZQSD on AZERTY) along the view, Space up, Ctrl down, Shift faster; while
+    // the game is in front and the menu closed. Still: held where it is, its flying mode set again twice a second (a hit
+    // or a landing may change it).
+    void fly(double seconds)
+    {
+        if (host_.menuOpen() || GetForegroundWindow() != window_)
+            return;
+        const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
+        const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
+        const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
+        const Axes axes = this->axes(at);
+        const double forward = axes.forward, side = axes.side, up = axes.up;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastMode_ > std::chrono::milliseconds(500)) {
+            lastMode_ = now;
+            const std::int32_t modeAt = ue_->offsetOf(ue_->classOf(movement_), "MovementMode");
+            std::uint8_t mode = 0;
+            if (modeAt > 0 && readMemory(movement_ + static_cast<std::uintptr_t>(modeAt), &mode, 1) && mode != 5)
+                setMode(5);
+            if (!forward && !side && !up && call(pawn_, *whereCall_, "K2_GetActorLocation"))
+                flyAt_ = readVec(*whereCall_, "ReturnValue"); // where the game put it (pushed, carried)
+        }
+        if (!forward && !side && !up)
+            return;
+        // The view's direction: the controller's ControlRotation (pitch, yaw), doubles on Unreal 5, floats on Unreal 4.
+        Vec look;
+        const std::int32_t rotationAt = ue_->offsetOf(ue_->classOf(controller_), "ControlRotation");
+        if (rotationAt > 0) {
+            if (placeCall_->size("NewLocation") >= 24) {
+                readMemory(controller_ + static_cast<std::uintptr_t>(rotationAt), &look, 24);
+            } else {
+                float raw[3] = {};
+                readMemory(controller_ + static_cast<std::uintptr_t>(rotationAt), raw, 12);
+                look = {raw[0], raw[1], raw[2]};
+            }
+        }
+        const double speed = (axes.fast ? 3000.0 : 1000.0) * seconds; // centimetres
+        const double p = look.x * 3.14159265358979 / 180.0, y = look.y * 3.14159265358979 / 180.0;
+        flyAt_.x += (forward * std::cos(p) * std::cos(y) - side * std::sin(y)) * speed;
+        flyAt_.y += (forward * std::cos(p) * std::sin(y) + side * std::cos(y)) * speed;
+        flyAt_.z += (forward * std::sin(p) + up) * speed;
+        Call place = *placeCall_;
+        writeVec(place, "NewLocation", flyAt_);
+        place.set<std::uint8_t>("bSweep", 1); // walls and the ground stop it
+        call(pawn_, place, "K2_SetActorLocation");
+        if (!place.get<std::uint8_t>("ReturnValue") && call(pawn_, *whereCall_, "K2_GetActorLocation"))
+            flyAt_ = readVec(*whereCall_, "ReturnValue"); // stopped by something: from where it stands
+    }
+
     // The keyboard, while the game is in front and the menu closed: movement keys by position (WASD on QWERTY, ZQSD on
     // AZERTY), Q and E down and up, arrows to turn, Shift faster, Page Up and Down the field of view.
     void move(double seconds)
@@ -333,11 +586,10 @@ private:
         const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
         const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
         const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
-        const double speed = (key(VK_SHIFT) ? 2400.0 : 600.0) * seconds; // centimetres
-        const double turn = 90.0 * seconds;                                // degrees
-        const double forward = (at(0x11) ? 1 : 0) - (at(0x1F) ? 1 : 0);
-        const double side = (at(0x20) ? 1 : 0) - (at(0x1E) ? 1 : 0);
-        const double up = (at(0x12) ? 1 : 0) - (at(0x10) ? 1 : 0);
+        const Axes axes = this->axes(at);
+        const double speed = (axes.fast ? 2400.0 : 600.0) * seconds; // centimetres
+        const double turn = 90.0 * seconds;                         // degrees
+        const double forward = axes.forward, side = axes.side, up = axes.up;
         const double yaw = (key(VK_RIGHT) ? 1 : 0) - (key(VK_LEFT) ? 1 : 0);
         const double pitch = (key(VK_UP) ? 1 : 0) - (key(VK_DOWN) ? 1 : 0);
         const double zoom = (key(VK_NEXT) ? 1 : 0) - (key(VK_PRIOR) ? 1 : 0);
@@ -427,6 +679,14 @@ private:
     std::uintptr_t previousView_ = 0; // the game's view target before the free camera
     std::optional<Call> moveCall_, fovCall_;
     Vec location_, rotation_;
+    bool flying_ = false;
+    bool hadCamera_ = false; // the free camera's switch at the last pass: tells which of the two was just turned on
+    Bindings bindings_;
+    std::uintptr_t movement_ = 0;
+    std::optional<Call> modeCall_, placeCall_, whereCall_;
+    Vec flyAt_;
+    std::chrono::steady_clock::time_point lastMode_, lastFlyTry_;
+    std::uintptr_t flyRefused_ = 0;
     float fov_ = 90.0f;
     bool changed_ = false;
     std::vector<std::pair<std::uintptr_t, std::uint8_t>> hidden_;

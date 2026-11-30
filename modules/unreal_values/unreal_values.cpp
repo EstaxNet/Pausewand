@@ -468,6 +468,7 @@ constexpr float kSpeeds[] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
 int g_speed = 2;
 // Free camera and photo mode, from the World page.
 bool g_freeCamera = false;
+bool g_fly = false;
 bool g_freezeWorld = false;
 bool g_hideInterface = false;
 
@@ -600,14 +601,17 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
     positions::add(*host, *g_holder, world, "teleport/" + std::filesystem::path(exe).stem().string() + ".txt");
     host->toggle(world, "Free camera", &g_freeCamera);
     g_switchesByLabel["Free camera"] = &g_freeCamera;
-    host->describe(world, "The view leaves the character, the game gets no keys: mouse or arrows turn, W A S D (by key position) move, Q and E down and up, Shift faster, Page Up and Down zoom.");
+    host->describe(world, "The view leaves the character, the game gets no keys: mouse or arrows turn, the game's movement keys move (jump up, crouch down, sprint faster), Page Up and Down zoom.");
     host->toggle(world, "Freeze the world", &g_freezeWorld);
     g_switchesByLabel["Freeze the world"] = &g_freezeWorld;
     host->describe(world, "Time almost stops; the free camera still moves. For photos.");
     host->toggle(world, "Hide the interface", &g_hideInterface);
     g_switchesByLabel["Hide the interface"] = &g_hideInterface;
     host->describe(world, "The game's own interface, given back as it was when switched off.");
-    camera::start({&g_freeCamera, &g_hideInterface}, processEventSlot,
+    host->toggle(world, "Fly", &g_fly);
+    g_switchesByLabel["Fly"] = &g_fly;
+    host->describe(world, "The character flies with the game's own keys: moving along the view, jump up, crouch down, sprint faster.");
+    camera::start({&g_freeCamera, &g_hideInterface, &g_fly}, processEventSlot,
                   {[] { return g_host->menuOpen(); }, [](bool hold) { g_host->holdInput(hold); },
                    [](long& dx, long& dy) { g_host->pointerMotion(&dx, &dy); }, host->window(), say,
                    [](const std::string& text) { g_host->notify(text.c_str()); }});

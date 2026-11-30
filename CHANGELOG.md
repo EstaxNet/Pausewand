@@ -71,6 +71,12 @@ What the first published version will hold.
   ProcessEvent trace; functions of blueprints loaded later (with each character) are found at each load.
 - `answer` lines: under the same switch, a native function without parameters answers a fixed value (true, false or a
   number) to the blueprints and game calls asking it, for a check the game makes in native code.
+- Fly, on the World page of any Unreal game: the character held in the air by its movement component's flying mode
+  and moved by the module along the view, walls stopping it; the free camera and flying exclude each other, a banner
+  saying which was turned off.
+- The free camera and flying use the game's own movement keys, as the player set them (Enhanced Input's applied
+  mappings: moving, jump up, crouch down, sprint faster), letter keys read at their place on any keyboard layout; keys
+  by position when a game has no such actions.
 - `describe` lines: the line under any switch or button of the player module, by its English text; the menu
   translates it when it knows it. Without one, a row keeps its default line.
 - `set` lines: a switch under which a field (bool, int or float) of every object of a class holds a value, the
