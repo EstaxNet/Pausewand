@@ -7,6 +7,7 @@
 #include "blocks.hpp"
 
 #include "descriptions.hpp"
+#include "objects.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -89,20 +90,6 @@ void registerFunctions(const xm::unreal::Reader& ue)
     }
 }
 
-// The object a line compares with: the player's character, then each field of the path in turn; 0 if one is missing.
-std::uintptr_t follow(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::vector<std::string>& path)
-{
-    std::uintptr_t object = pawn;
-    for (const std::string& field : path) {
-        const std::int32_t offset = object ? ue.offsetOf(ue.classOf(object), field) : -1;
-        std::uintptr_t next = 0;
-        if (offset < 0 || !g_host->read(object + static_cast<std::uintptr_t>(offset), &next, sizeof(next)))
-            return 0;
-        object = next;
-    }
-    return object;
-}
-
 } // namespace
 
 void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestBlock>& lines, PwPage* page)
@@ -136,7 +123,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                 }
                 for (Group& group : g_groups)
                     for (Line& line : group.lines) {
-                        line.value = follow(ue, pawn, line.block.fromPlayer);
+                        line.value = objects::follow(ue, *g_host, pawn, std::span<const std::string>(line.block.fromPlayer)); // what the line compares with
                         std::uint64_t total = 0;
                         for (const auto* counter : line.dropped)
                             total += counter->load();

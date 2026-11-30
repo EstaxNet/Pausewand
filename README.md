@@ -71,7 +71,7 @@ The menu opens with **Insert**, or **LB + D-pad down** on a gamepad.
 | `src/store/` | `Pausewand.pak` and the player's store |
 | `src/unreal/`, `modules/unreal_values/` | The Unreal kit and the generic Unreal module |
 | `src/pack/` | Sealed packs: a manifest and theme encrypted and signed |
-| `sdk/pausewand.h` | The C interface a module includes (SDK 1.1) |
+| `sdk/pausewand.h` | The C interface a module includes (SDK 1.2) |
 | `examples/` | Two example modules |
 | `tools/pwfs/` | Installs files into `Pausewand.pak` |
 | `tests/` | Unit tests and two test hosts (Direct3D 11 and 12) that open the menu in a window |

@@ -271,7 +271,7 @@ std::uint8_t* allocateNear(std::uintptr_t from, std::size_t size)
     return nullptr;
 }
 
-// Where no memory is free within 2 GB (Hogwarts Legacy reserves the space around its 380 MB executable): padding between
+// Where no memory is free within 2 GB (an open-world game reserves the space around its 380 MB executable): padding between
 // the game's own functions, a run of int3 (0xCC) nothing runs, within reach. The relay takes the middle of a run of 32,
 // away from the code on either side. 0 if none.
 std::uint8_t* findCave(std::uintptr_t from, std::size_t size)

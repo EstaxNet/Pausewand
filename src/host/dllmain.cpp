@@ -102,6 +102,11 @@ void addOwnPage(xm::Menu& menu, const std::filesystem::path& dir)
     own.toggle("Pinned options in game", &menu.showPinned());
     own.describe("The options pinned with P, at the top left while playing.");
     addShortcutsPage(own, menu);
+    own.action("Clear the cache", [] {
+        xm::clearCache();
+        xm::notify(xm::tr("Cache cleared: read again from the game at the next launch"));
+    });
+    own.describe("What modules read from the game once and keep (the item catalog). Emptied by itself when the game is updated.");
     own.action("Write a diagnostic report", [dir, &menu] {
         const std::filesystem::path file = xm::writeDiagnostic(dir, menu);
         xm::notify(file.empty() ? std::string(xm::tr("The report could not be written"))
@@ -149,6 +154,7 @@ DWORD WINAPI start(LPVOID module)
     GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
     const std::filesystem::path appData = std::filesystem::path(local) / L"Pausewand";
     xm::openFiles(dir, appData / std::filesystem::path(exe).stem());
+    xm::keepCacheFor(exe);
     xm::startSavingFiles();
     // What the player set last time, per game. The language first, before the modules make their pages.
     const std::u8string stem = std::filesystem::path(exe).stem().u8string();

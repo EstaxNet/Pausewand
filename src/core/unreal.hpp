@@ -2,7 +2,7 @@
 
 // Reads Unreal Engine 5 reflection from memory: object names, classes, their fields and offsets.
 // Memory goes through a read function: in a game it reads the process, in tests a fake memory.
-// Checked on Unreal 5.5 (The Blood of Dawnwalker). The few layout offsets that vary between versions
+// Checked on Unreal 5.5 (an open-world RPG). The few layout offsets that vary between versions
 // are found by trial on the first class read, not hard-coded.
 
 #include <cstddef>
@@ -34,6 +34,10 @@ constexpr std::uint64_t kReturnParm = 0x400;
 // How deep a class hierarchy is followed (UObject is about ten levels up): a class read wrongly, or pointing to itself,
 // would otherwise be followed forever.
 constexpr int kMaxClassDepth = 64;
+
+// UObjectBase::InternalIndex, after the vtable and the object flags: the object's place in the object table. A new
+// object made at a freed one's address gets another index, so the pair tells "the same object" apart.
+constexpr std::size_t kInternalIndex = 0x0C;
 
 // FGameplayAttributeData (the Gameplay Ability System's attribute): a vtable, then two floats.
 constexpr std::uintptr_t kAttributeBaseValue = 8;

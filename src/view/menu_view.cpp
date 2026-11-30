@@ -235,6 +235,12 @@ void icon(ImDrawList& draw, const std::string& name, float cx, float cy, float s
     } else if (name == "status") {
         const ImVec2 points[] = {p(-0.9f, 0.1f), p(-0.45f, 0.1f), p(-0.2f, -0.6f), p(0.2f, 0.7f), p(0.45f, 0.1f), p(0.9f, 0.1f)};
         draw.AddPolyline(points, 6, color, 0, t);
+    } else if (name == "radar") { // the Overlay page: rings, the sweep and a blip it has just passed
+        draw.AddCircle(p(0, 0), r * 0.88f, color, 0, t);
+        draw.AddCircle(p(0, 0), r * 0.45f, color, 0, t * 0.8f);
+        line(0, 0, 0.62f, -0.62f);
+        draw.AddCircleFilled(p(0, 0), t * 0.9f, color);
+        draw.AddCircleFilled(p(0.42f, 0.18f), t * 1.3f, color);
     } else if (name == "search") {
         draw.AddCircle(p(-0.15f, -0.15f), r * 0.55f, color, 0, t);
         line(0.25f, 0.25f, 0.8f, 0.8f);

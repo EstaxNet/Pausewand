@@ -20,5 +20,10 @@ Layers& files();
 bool filesUsable();
 // Starts the thread that saves the player's store when it changed, unless it could not be opened.
 void startSavingFiles();
+// The player's store's cache/ folder holds what modules read from the game and can read again (an item catalog). It is
+// emptied when the game's executable changes (an update): `exe`'s size and time are kept in cache/game.
+void keepCacheFor(const std::filesystem::path& exe);
+// Empties it now (the Pausewand page's button).
+void clearCache();
 
 } // namespace xm

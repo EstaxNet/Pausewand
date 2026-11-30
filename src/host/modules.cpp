@@ -3,6 +3,7 @@
 #include "host/files.hpp"
 #include "host/input_guard.hpp"
 #include "host/log.hpp"
+#include "host/tone.hpp"
 
 #include "core/i18n.hpp"
 #include "core/pattern.hpp"
@@ -10,6 +11,7 @@
 #include <pausewand.h>
 
 #include <cstring>
+#include <intrin.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -296,6 +298,17 @@ std::string copyToCache(const std::string& stored, const std::filesystem::path& 
     return {};
 }
 
+// The overlay of the module calling, so that each has one, replaced or taken away: told by the DLL `draw` lives in, else
+// (taken away) by the one the call comes from. A module's tail call returns into its caller (the menu, for an action),
+// which only `draw` survives.
+__declspec(noinline) void setModuleOverlay(void (*draw)(PwCanvas*, void*), void* user)
+{
+    HMODULE owner = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       draw ? reinterpret_cast<LPCWSTR>(draw) : static_cast<LPCWSTR>(_ReturnAddress()), &owner);
+    setOverlay(owner, draw, user);
+}
+
 // What a module gets from the menu (the SDK's PwHost): pages and rows in `menu`, game memory, files, input, the log.
 PwHost hostApi(Menu& menu)
 {
@@ -341,6 +354,13 @@ PwHost hostApi(Menu& menu)
         .info = addInfo,
         .artwork = setArtwork,
         .gameVersion = [](const char* text) { setGameVersion(text ? text : ""); },
+        .overlay = setModuleOverlay,
+        .canvasInfo = canvasInfo,
+        .drawLine = canvasLine,
+        .drawCircle = canvasCircle,
+        .drawRect = canvasRect,
+        .drawText = canvasText,
+        .tone = playTone,
     };
 }
 

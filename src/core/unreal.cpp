@@ -6,8 +6,7 @@
 namespace xm::unreal {
 namespace {
 
-// UObjectBase
-constexpr std::size_t kInternalIndex = 0x0C;
+// UObjectBase (its InternalIndex, kInternalIndex, is in the header)
 constexpr std::size_t kClass = 0x10;
 constexpr std::size_t kName = 0x18;
 constexpr std::size_t kOuter = 0x20;
@@ -44,7 +43,7 @@ std::vector<std::uint8_t> readRange(const Read& read, std::uintptr_t begin, std:
 
 std::uintptr_t findNamePool(const Read& read, std::uintptr_t begin, std::uintptr_t end)
 {
-    // Other structures also start with the first block (Hogwarts Legacy keeps one in its data, before the pool, with a
+    // Other structures also start with the first block (an open-world game keeps one in its data, before the pool, with a
     // single block): of every candidate, the pool is the one with the most blocks, each allocated, the one after not yet.
     const auto bytes = readRange(read, begin, end);
     std::uintptr_t best = 0;
@@ -144,8 +143,7 @@ std::uintptr_t Reader::object(std::size_t index) const
 
 std::uintptr_t Reader::itemOf(std::uintptr_t object) const
 {
-    // UObjectBase::InternalIndex, after the vtable and the object flags.
-    const auto index = object ? get<std::int32_t>(object + 0xC) : -1;
+    const auto index = object ? get<std::int32_t>(object + kInternalIndex) : -1;
     if (index < 0 || static_cast<std::size_t>(index) >= objectCount())
         return 0;
     const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_ + kChunks) + static_cast<std::size_t>(index) / kChunkSize * 8);
@@ -416,7 +414,7 @@ std::uintptr_t Reader::follow(std::uintptr_t start, std::string_view path, std::
     }
     if (parent)
         *parent = object;
-    // A field that leads to the owner itself ("CachedHeroState/BodyState": Hogwarts Legacy's state object
+    // A field that leads to the owner itself ("CachedHeroState/BodyState": an open-world game's state object
     // is not owned by the pawn that points to it), or the object it owns.
     if (object && object != start && isA(object, path)) {
         if (parent)

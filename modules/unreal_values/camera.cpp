@@ -426,7 +426,7 @@ private:
         component_ = component;
 
         // What the game was looking through, given back when the camera is closed: the character in most games, a camera
-        // of its own in others (Solasta II's top-down BP_BrimstoneCamera).
+        // of its own in others (a turn-based RPG's top-down BP_TacticalCamera).
         if (auto target = prepare(*ue_, controller_, "GetViewTarget"); target && call(controller_, *target, "GetViewTarget"))
             previousView_ = target->get<std::uintptr_t>("ReturnValue");
         if (auto view = prepare(*ue_, controller_, "SetViewTargetWithBlend")) {
@@ -481,7 +481,7 @@ private:
 
     // Flying: the character's movement component in its flying mode (held in the air, no gravity), the character moved
     // from the keyboard, the game keeping its camera and the mouse. Its own walking ignores the keys meanwhile (tried on
-    // Dawnwalker: neither the movement input nor the velocity move a flying character there).
+    // an open-world RPG: neither the movement input nor the velocity move a flying character there).
     // A character that cannot fly now (the main menu's has no movement component) is tried again 3 s later; the
     // switch stays on, so that the character of the save flies once loaded.
     void startFlying()

@@ -53,6 +53,39 @@ bool filesUsable()
     return g_usable;
 }
 
+namespace {
+
+constexpr std::string_view kCacheStamp = "cache/game";
+std::string g_stamp; // the game's executable, as kept in cache/game
+
+// Empties cache/, but for the stamp, written again; how many of the modules' files went.
+std::size_t emptyCache()
+{
+    g_player.remove(kCacheStamp); // not counted below: the modules' files only
+    const std::size_t removed = g_player.remove("cache/");
+    g_player.write(std::string(kCacheStamp), g_stamp);
+    return removed;
+}
+
+} // namespace
+
+void keepCacheFor(const std::filesystem::path& exe)
+{
+    std::error_code error;
+    const auto size = std::filesystem::file_size(exe, error);
+    const auto time = std::filesystem::last_write_time(exe, error);
+    g_stamp = std::format("{} {}", size, time.time_since_epoch().count());
+    if (g_player.read(kCacheStamp) == g_stamp)
+        return;
+    if (const std::size_t removed = emptyCache())
+        log("cache: {} file(s) removed, the game changed", removed);
+}
+
+void clearCache()
+{
+    log("cache: {} file(s) removed by the player", emptyCache());
+}
+
 void startSavingFiles()
 {
     if (!g_usable)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT (examples/LICENSE): copy it into a module of any license.
-// Example module: a settings page and the SDK memory services.
+// Example module: a settings page, the SDK memory services, and (SDK 1.2) an overlay and a tone.
 // It touches no game data.
 
 #include <pausewand.h>
@@ -12,6 +12,7 @@ const PwHost* g_host = nullptr;
 bool g_god = false;
 float g_speed = 1.0f;
 int g_weather = 1;
+bool g_marker = false; // shown
 const char* const kWeather[] = {"Clear", "Rain", "Snow", "Storm"};
 
 void heal(void*)
@@ -35,6 +36,31 @@ void findSignature(void*)
     g_host->notify(text);
 }
 
+// Drawn at each frame the menu is closed: a marker as a detector would put over something found, its distance under it.
+// Sizes times the canvas's scale look the same on every screen.
+void drawMarker(PwCanvas* canvas, void*)
+{
+    float width = 0, height = 0, scale = 1;
+    g_host->canvasInfo(canvas, &width, &height, &scale);
+    const float x = width * 0.5f, y = height * 0.4f, radius = 14.0f * scale;
+    g_host->drawCircle(canvas, x, y, radius, 0xC0101010, 0.0f);          // a thickness of 0 fills: a dark disc
+    g_host->drawCircle(canvas, x, y, radius, 0xFF3FC8FF, 2.0f * scale); // its amber ring
+    g_host->drawText(canvas, x, y + 20.0f * scale, "Chest  23 m", 0xFFFFFFFF, 18.0f * scale, 1);
+}
+
+// The overlay is set only while the marker shows: while one is set, the menu draws at every frame of the game.
+void switchMarker(void*)
+{
+    g_marker = !g_marker;
+    g_host->overlay(g_marker ? drawMarker : nullptr, nullptr);
+    g_host->notify(g_marker ? "Marker shown: close the menu" : "Marker hidden");
+}
+
+void beep(void*)
+{
+    g_host->tone(880.0f, 120, 0.5f);
+}
+
 } // namespace
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
@@ -51,6 +77,11 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     host->choice(page, "Weather", &g_weather, kWeather, 4);
     host->action(page, "Heal", heal, nullptr);
     host->action(page, "Find a signature", findSignature, nullptr);
+    // SDK 1.2: each new field asked before use, so that a 1.0 or 1.1 runtime still runs the rest.
+    if (PW_HAS(host, overlay))
+        host->action(page, "Show or hide a marker", switchMarker, nullptr);
+    if (PW_HAS(host, tone))
+        host->action(page, "Beep", beep, nullptr);
     host->log(host, "Example page added");
     return true;
 }

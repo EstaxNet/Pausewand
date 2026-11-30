@@ -3,13 +3,13 @@
 // Manifest: what discovery found in a game, by name rather than by address, so that it holds across launches.
 //
 //     # comment
-//     game The Blood of Dawnwalker
-//     exe Dawnwalker.exe
+//     game The Lantern Keeper
+//     exe LanternKeeper.exe
 //     engine unreal5
 //     value <label> <owner> <field> <kind> [hold]
 //
 // owner: "Class", an object owned by the player's pawn (Unreal: its Outer is the pawn), or
-//        "Field/.../Class", following object fields from the pawn first (Solasta: AvatarActor/VitalityAttributeSet).
+//        "Field/.../Class", following object fields from the pawn first (e.g. AvatarActor/VitalityAttributeSet).
 // kind: float, int32, or gas (an FGameplayAttributeData: base value at +8, current value at +12).
 // hold: what "infinite" keeps the value at: a field of the owner (MaxHealth) or a number (=0, for lost hit points).
 //
@@ -17,12 +17,12 @@
 //     effect <label> <owner> <gameplay effect class>
 //
 // effect: "infinite" keeps removing that active gameplay effect from the owner, an AbilitySystemComponent
-//         (Solasta: GE_StepCost_C carries the movement spent). Goes through the game's own function, called
+//         (in a turn-based RPG, GE_StepCost_C carries the movement spent). Goes through the game's own function, called
 //         with ProcessEvent, whose slot in the UObject virtual table depends on the engine version.
 //
-// Inventory. Three models: items are objects carried by the player (Solasta II), entries handled by an id that the
-// game makes from a definition (The Blood of Dawnwalker), or copies of DataTable rows (Of Ash and Steel, a Blueprint
-// inventory). Lines of the object model, Solasta II's values shown:
+// Inventory. Three models: items are objects carried by the player (a turn-based RPG), entries handled by an id that
+// the game makes from a definition (an open-world RPG), or copies of DataTable rows (an Unreal 4 RPG, a Blueprint
+// inventory). Lines of the object model, the turn-based RPG's values shown:
 //
 //     inventory AvatarActor/BagComponent HeldItems   the player's items: owner, array field
 //     itemdefinition ItemInfoComponent ItemArchetype                  an item's definition: owned object, field
@@ -32,7 +32,7 @@
 //     remove DropFromBag {item} - true true
 //     consume SpendStack {item} {count}                                  optional: removes part of a stack
 //
-// Lines of the handle model, Dawnwalker's values shown:
+// Lines of the handle model, the open-world RPG's values shown:
 //
 //     inventory ItemStoreComponent                                         the owner only
 //     items ListItems 16 0 8                                         owner function returning an array: entry
@@ -42,7 +42,7 @@
 //     remove TakeItem {handle} {count}
 //     locked ItemRulesSubsystem IsKeyItem {handle}                       optional: true for an item never removed
 //
-// Lines of the rows model, Of Ash and Steel's values shown:
+// Lines of the rows model, the Unreal 4 RPG's values shown:
 //
 //     inventory BP_Backpack_C                                       the owner only
 //     catalog S_ItemRow ID Name                                           every row of every DataTable of that row structure:
@@ -254,6 +254,50 @@ struct ManifestStop {
     std::int32_t offset = 0;
 };
 
+// What the Overlay page marks around the player, one switch per label: the live objects of a class (an actor, or a
+// component: then its actor), within the page's range, that pass every condition. "state": a byte reached by a path of
+// fields from the object, and the values it must have (an interaction available, not used up; a rarity); "named": the
+// object such a path leads to, by name (a loot table); "value": a number reached the same way (an item's price), for
+// the page's minimum value; "beep": the treasure detector beeps for these. "title": the item definition a path leads to,
+// whose title (the inventory's catalog) names the point; "rarity": a byte whose value colors it (junk, then common,
+// superior, master, epic, unique, mythic; "lowest" and "quest" below); "stolen" and "locked": a bool that, set, marks it as theft or locked;
+// "hostile": only the characters the game lists as the player's enemies (the hostiles line), the object's actor tested;
+// "icon": what the marker shows (chest, gem, sword, swords, leaf, bag; a ring without);
+// "bar": a value and its maximum (attributes of the Gameplay Ability System, or numbers), drawn as a bar, and the point
+// left out when the value is 0 (dead). An object goes to the first line it passes.
+//     detect Caches ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot beep
+//     detect Items PickupComponent state State 4-4 value Item/Price
+struct ManifestDetect {
+    struct Condition {
+        std::string path;
+        int min = 0, max = 255; // state
+        std::string name;       // named: not empty
+    };
+    std::string label;
+    std::string objectClass;
+    std::vector<Condition> conditions;
+    std::string valuePath;
+    std::string titlePath, rarityPath, stolenPath, lockedPath;
+    int rarityLowest = 0; // lowest: the rarity's value for junk, the first color
+    int rarityQuest = -1; // quest: the rarity's value for quest items, their own color; -1 none
+    std::string barPath, barMaxPath;
+    std::string icon;
+    bool beep = false;
+    bool hostile = false;
+};
+
+// The recipes the player can make, for the Overlay page's herbalist: a function (of the first live object of a class)
+// returning the known recipes as row indices into a DataTable the object holds (its field `table`), and the rows'
+// ingredients field (a map: item definition -> how many). An ingredient is missing when a recipe asks more of it than
+// the player carries.
+//     recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients
+struct ManifestRecipes {
+    std::string objectClass;
+    std::string function;
+    std::string table;
+    std::string ingredients;
+};
+
 struct ManifestSet {
     std::string label;
     std::string objectClass;
@@ -295,6 +339,8 @@ struct Manifest {
     std::vector<ManifestSet> sets;
     std::vector<ManifestLiteral> literals;
     std::vector<ManifestStop> stops;
+    std::vector<ManifestDetect> detects;
+    std::optional<ManifestRecipes> recipes;
     std::map<std::string, std::string> descriptions; // describe lines: a row's text -> its line
     // order lines: the Player page's rows by their English text, in the order they are shown (within the values shown,
     // the buttons, then the switches; rows not named come after the named ones).

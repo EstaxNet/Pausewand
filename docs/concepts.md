@@ -54,7 +54,7 @@ would flicker; Pausewand draws before them, on the game's real frames.
 
 ```mermaid
 flowchart TD
-    pawn["Player character<br/>BP_PlayerCharacter_C"] -->|"owns (its Outer)"| set["HeroAttributeSet"]
+    pawn["Player character<br/>BP_HeroCharacter_C"] -->|"owns (its Outer)"| set["HeroAttributeSet"]
     set --> health["Health<br/>(a field)"]
     set --> maxh["MaxHealth<br/>(a field)"]
     pawn -->|"field AgentComponent"| comp["ActorStubComponent"]
@@ -76,7 +76,7 @@ to: "the `HeroAttributeSet` the character owns" is how a manifest names one.
 new one made, which is why Pausewand looks for everything again after a load.
 
 **Blueprint.** A class made in Unreal's visual editor rather than in C++. Its name usually ends in `_C`
-(`BP_PlayerCharacter_C`), and its functions run in Unreal's script virtual machine.
+(`BP_HeroCharacter_C`), and its functions run in Unreal's script virtual machine.
 
 **Native function.** A function written in C++. Blueprints call it through its reflection, which holds a pointer to
 its code.

@@ -44,7 +44,9 @@ Mod managers (Vortex, Mod Organizer 2) install an archive laid out from the game
 
 Replace `Pausewand.asi` and `Pausewand.pak` with the new ones. The menu never writes `Pausewand.pak`: what you set
 (switches, shortcuts, saved positions, language) is kept apart, in `%LOCALAPPDATA%\Pausewand\<game>\player.pak` (`<game>` is the
-executable's name without `.exe`), and no update touches it.
+executable's name without `.exe`), and no update touches it. Its `cache/` folder keeps what was read from the game (the
+item catalog's names), so that the menu is ready sooner: it is emptied when the game is updated, and the Pausewand page's
+Clear the cache button empties it at once.
 
 ## Uninstall
 

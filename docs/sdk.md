@@ -1,4 +1,4 @@
-# Writing a module (SDK 1.1)
+# Writing a module (SDK 1.2)
 
 A module adds pages to a game's Pausewand menu. It is a Windows x64 DLL that includes one file, `sdk/pausewand.h`,
 and exports one function. This guide builds a first module step by step, explains the few rules a module lives by,
@@ -137,7 +137,7 @@ page, until it is rebuilt. Globals, or objects you never free, are the simple wa
 
 `host->version` is the runtime's `PW_SDK_VERSION`, major version in the high 16 bits. Refuse to start if the major
 version differs. Every 1.x keeps the fields of `PwHost` as they are and only adds new ones at the end. A function
-added after 1.0 is marked "since 1.1" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
+added after 1.0 is marked "since 1.1" or "since 1.2" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
 module also starts on an older runtime, without that function.
 
 ```cpp
@@ -178,7 +178,7 @@ is open), for lists known only in game.
 | `text(page, label, buffer, size, changed, user)` | A text field the player types in. |
 | `info(page, label, value, user)` | A value read from the game, written by `value` at each display. |
 | `describe(page, text)` | An explanation under the last row added; in a grid's fill, the last tile's description, shown beside the grid when it has focus and on hover. |
-| `decorate(page, icon, subtitle)` | A page's icon (`player`, `inventory`, `add`, `world`, `settings`, `status`, `search`) and its line under the title. |
+| `decorate(page, icon, subtitle)` | A page's icon (`player`, `inventory`, `add`, `world`, `settings`, `status`, `search`; `radar` since 1.2) and its line under the title. |
 | `dynamic(parent, title, fill, user)` | A page rebuilt at each opening. |
 
 Every switch, slider and choice is saved with the player's settings and put back at the next launch, except on
@@ -240,9 +240,38 @@ no longer show.
 
 | Function | Role |
 |---|---|
-| `fileRead`, `fileWrite`, `fileList` | The menu's files ("teleport/MyGame.txt", `/` between folders). Reads look in the player's store first, then in `Pausewand.pak`; writes go to the player's store, which no update touches. Ship default files in the pack; the player's version, once written, comes first. |
+| `fileRead`, `fileWrite`, `fileList` | The menu's files ("teleport/MyGame.txt", `/` between folders). Reads look in the player's store first, then in `Pausewand.pak`; writes go to the player's store, which no update touches. Ship default files in the pack; the player's version, once written, comes first. Files under `cache/` are what the module read from the game and can read again: the menu removes them when the game's executable changes, or when the player asks. |
 | `menuOpen()` | Whether the menu is open: its keys then belong to the menu. |
 | `holdInput(bool)` / `pointerMotion(&dx, &dy)` | Take the keyboard and mouse from the game (for a free camera), then give them back. |
+
+### Drawing over the game and sounds
+
+Since 1.2 (`PW_HAS(host, overlay)` first). A module draws over the game while the menu is closed: markers, arrows, a
+radar.
+
+| Function | Role |
+|---|---|
+| `overlay(draw, user)` | `draw(canvas, user)` is called at each frame the menu is closed, on the render thread. Keep it quick: read what it shows on your own thread, and only draw there. One per module: another call replaces it, a null `draw` takes it away (a frame under way may still call the old one once: keep `user` alive). While one is set, the menu draws at every frame of the game: set it only while there is something to show. |
+| `canvasInfo(canvas, &width, &height, &scale)` | The screen's size, and the menu's scale (1 at 1080 pixels of height): sizes multiplied by it look the same everywhere. |
+| `drawLine`, `drawCircle`, `drawRect` | Colors `0xAABBGGRR`; a thickness of 0 fills a circle or a rectangle, and draws a line 1 pixel thick (its least). |
+| `drawText(canvas, x, y, text, color, size, align)` | UTF-8 in the menu's font, outlined so that it reads over any scene; `align` 0 left, 1 centered, 2 right. |
+| `tone(frequency, milliseconds, volume)` | Since 1.2 (`PW_HAS(host, tone)`): a short beep made by the menu, no file needed: a detector's, an alert's. 200 to 4000 Hz, 10 to 2000 ms, volume 0 to 1; up to 8 play at once, more are not played. Any thread. |
+
+```cpp
+void drawMarker(PwCanvas* canvas, void*)
+{
+    float width = 0, height = 0, scale = 1;
+    g_host->canvasInfo(canvas, &width, &height, &scale);
+    g_host->drawCircle(canvas, width / 2, height / 2, 14 * scale, 0xFF3FC8FF, 2 * scale);
+    g_host->drawText(canvas, width / 2, height / 2 + 20 * scale, "Chest  23 m", 0xFFFFFFFF, 18 * scale, 1);
+}
+
+// When the player switches the marker on; overlay(nullptr, nullptr) when off.
+if (PW_HAS(host, overlay))
+    host->overlay(drawMarker, nullptr);
+```
+
+The example module (`examples/example_module`) has a marker to show or hide, and a beep.
 
 ### Creator tools
 

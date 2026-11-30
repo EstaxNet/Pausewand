@@ -24,4 +24,8 @@ struct Calls {
 void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEnemies& line, std::optional<xm::ManifestHostiles> hostiles,
            Calls calls, PwPage* page);
 
+// Whether a character is one the game lists as the player's enemies now (the hostiles line's function, called once
+// here): a test for the characters of this moment. Always false without a hostiles line. The holder's thread.
+std::function<bool(std::uintptr_t character)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+
 } // namespace enemies

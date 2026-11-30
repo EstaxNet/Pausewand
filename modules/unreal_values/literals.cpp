@@ -6,6 +6,7 @@
 #include "literals.hpp"
 
 #include "descriptions.hpp"
+#include "objects.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -42,23 +43,16 @@ struct Group {
 };
 std::deque<Group> g_groups;
 
-std::int32_t indexOf(std::uintptr_t object)
-{
-    std::int32_t index = -1;
-    g_host->read(object + 0xC, &index, sizeof(index)); // UObjectBase::InternalIndex
-    return index;
-}
-
 bool alive(const xm::unreal::Reader& ue, const Changed& change)
 {
-    return ue.itemOf(change.function) && indexOf(change.function) == change.index;
+    return objects::alive(ue, *g_host, change.function, change.index);
 }
 
 // The callee and how many parameters follow `parameter` in it; 0 if either is missing.
 std::uintptr_t calleeOf(const xm::unreal::Reader& ue, const xm::ManifestLiteral& line, int& following)
 {
     const std::size_t dot = line.callee.rfind('.');
-    const std::uintptr_t function = ue.findFunction(ue.findClass(line.callee.substr(0, dot)), line.callee.substr(dot + 1));
+    const std::uintptr_t function = ue.findFunction(objects::classNamed(ue, *g_host, line.callee.substr(0, dot)), line.callee.substr(dot + 1));
     std::vector<std::string> parameters;
     for (const auto& field : function ? ue.fields(function) : std::vector<xm::unreal::Field>{})
         if ((field.flags & xm::unreal::kParm) && !(field.flags & xm::unreal::kReturnParm))
@@ -81,7 +75,7 @@ void apply(Group& group, const xm::unreal::Reader& ue)
     }
     std::erase_if(group.changed, [&](const Changed& change) { return !alive(ue, change); });
     for (const xm::ManifestLiteral& line : group.lines) {
-        const std::uintptr_t blueprint = ue.findClass(line.blueprintClass);
+        const std::uintptr_t blueprint = objects::classNamed(ue, *g_host, line.blueprintClass); // a walk of the table only until found
         int following = 0;
         const std::uintptr_t callee = blueprint ? calleeOf(ue, line, following) : 0;
         if (!callee)
@@ -103,7 +97,7 @@ void apply(Group& group, const xm::unreal::Reader& ue)
                 }
                 const std::uintptr_t address = data + *constant;
                 if (!std::ranges::contains(group.changed, address, &Changed::address)) {
-                    group.changed.push_back({address, script[*constant], function, indexOf(function)});
+                    group.changed.push_back({address, script[*constant], function, objects::indexOf(*g_host, function)});
                     g_host->log(g_host, std::format("{}: {} in {} passes {}", line.label, line.callee, ue.nameOf(function),
                                                     line.value ? "true" : "false").c_str());
                 }

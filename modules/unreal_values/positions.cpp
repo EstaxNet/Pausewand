@@ -3,7 +3,10 @@
 #include "positions.hpp"
 
 #include "core/i18n.hpp"
+#include "objects.hpp"
 #include "unreal/calls.hpp"
+
+#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -109,18 +112,32 @@ std::string mapOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     return ue.nameOf(ue.outerOf(ue.outerOf(pawn)));
 }
 
-// K2_GetActorLocation on the character: its FVector, or empty.
-std::vector<std::uint8_t> locationOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+// The engine's K2_GetActorLocation of the character's class, and its ReturnValue: an FVector of floats (12 bytes, UE4)
+// or doubles (24, UE5), the size every place here is written in.
+struct LocationFunction {
+    std::uintptr_t function = 0;
+    xm::unreal::Field returned{};
+};
+std::optional<LocationFunction> locationFunction(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(pawn), "K2_GetActorLocation");
     for (const auto& p : function ? ue.fields(function) : decltype(ue.fields(function)){})
-        if (p.name == "ReturnValue" && (p.size == 12 || p.size == 24) && p.offset >= 0 && p.offset < 64) {
-            std::vector<std::uint8_t> params(static_cast<std::size_t>(p.offset + p.size), 0);
-            if (!calls::call(pawn, function, params.data()).empty())
-                return {};
-            return {params.begin() + p.offset, params.end()};
-        }
-    return {};
+        if (p.name == "ReturnValue" && (p.size == 12 || p.size == 24) && p.offset >= 0 && p.offset < 64)
+            return LocationFunction{function, p};
+    return std::nullopt;
+}
+
+// K2_GetActorLocation on the character: its FVector, or empty.
+std::vector<std::uint8_t> locationOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    const auto location = locationFunction(ue, pawn);
+    if (!location)
+        return {};
+    const auto& p = location->returned;
+    std::vector<std::uint8_t> params(static_cast<std::size_t>(p.offset + p.size), 0);
+    if (!calls::call(pawn, location->function, params.data()).empty())
+        return {};
+    return {params.begin() + p.offset, params.end()};
 }
 
 // K2_SetActorLocation(location, teleport; swept: stopped by what it meets on the way): "" on success.
@@ -201,6 +218,10 @@ void teleport(Position target)
 
 std::optional<xm::ManifestMarker> g_marker;
 MarkerSet g_markerSet;
+// When markerPlace last walked the object table for the marker's object (the holder's thread): the Overlay page asks
+// each second, so a missing one is looked for every 10 s; the player's Go to the map marker looks at once.
+unsigned long long g_markerWalkedAt = 0;
+constexpr unsigned long long kMarkerWalkMs = 10000;
 
 // An FVector as doubles, from 12 (floats) or 24 bytes, and back in the same size.
 std::array<double, 3> vectorOf(const std::vector<std::uint8_t>& bytes)
@@ -235,26 +256,16 @@ std::vector<std::uint8_t> bytesOf(const std::array<double, 3>& v, std::size_t si
 void goToMarker(void*)
 {
     g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
-        std::uintptr_t system = 0;
-        for (std::size_t i = 0, count = ue.objectCount(); i < count && !system; ++i)
-            if (const std::uintptr_t object = ue.object(i);
-                object && ue.isA(object, g_marker->objectClass) && !ue.nameOf(object).starts_with("Default__"))
-                system = object;
         auto here = locationOf(ue, pawn);
-        std::vector<std::uint8_t> raw(here.size(), 0);
-        if (!system || here.empty() || !g_host->read(system + static_cast<std::uintptr_t>(g_marker->offset), raw.data(), raw.size())) {
-            say("teleport: the map's marker cannot be read");
-            g_host->notify(xm::tr("No marker on the map"));
-            return;
-        }
-        const auto marker = vectorOf(raw);
-        if ((marker[0] == 0 && marker[1] == 0) || (g_markerSet && !g_markerSet(ue, pawn))) {
+        g_markerWalkedAt = 0;
+        const auto marker = here.empty() ? std::nullopt : markerPlace(ue, pawn);
+        if (!marker) {
             g_host->notify(xm::tr("No marker on the map"));
             return;
         }
         constexpr double kHigh = 300000, kLow = -300000; // centimetres: above any ground, below any
-        const std::string up = moveTo(ue, pawn, bytesOf({marker[0], marker[1], kHigh}, here.size()));
-        const std::string down = up.empty() ? moveTo(ue, pawn, bytesOf({marker[0], marker[1], kLow}, here.size()), true) : up;
+        const std::string up = moveTo(ue, pawn, bytesOf({(*marker)[0], (*marker)[1], kHigh}, here.size()));
+        const std::string down = up.empty() ? moveTo(ue, pawn, bytesOf({(*marker)[0], (*marker)[1], kLow}, here.size()), true) : up;
         if (!down.empty()) {
             say("teleport to the map's marker: " + down);
             g_host->notify(xm::tr("Could not go to the map marker"));
@@ -369,6 +380,36 @@ void fillPositions(PwPage* page, void*)
 }
 
 } // namespace
+
+std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    // The object that keeps it: looked for once (a walk of the object table), then kept while it lives.
+    static std::uintptr_t system = 0;
+    static std::int32_t index = -1;
+    if (!g_marker)
+        return std::nullopt;
+    if (system && !objects::alive(ue, *g_host, system, index))
+        system = 0; // freed
+    if (!system && GetTickCount64() - g_markerWalkedAt > kMarkerWalkMs) {
+        g_markerWalkedAt = GetTickCount64();
+        for (std::size_t i = 0, count = ue.objectCount(); i < count && !system; ++i)
+            if (const std::uintptr_t object = ue.object(i);
+                object && ue.isA(object, g_marker->objectClass) && !ue.nameOf(object).starts_with("Default__")) {
+                system = object;
+                index = static_cast<std::int32_t>(i);
+            }
+    }
+    // The vector's size, floats (UE4) or doubles (UE5), as the engine's location says: read from reflection, no call.
+    const auto location = locationFunction(ue, pawn);
+    const std::size_t size = location ? static_cast<std::size_t>(location->returned.size) : 0;
+    std::vector<std::uint8_t> raw(size, 0);
+    if (!system || !size || !g_host->read(system + static_cast<std::uintptr_t>(g_marker->offset), raw.data(), raw.size()))
+        return std::nullopt;
+    const auto marker = vectorOf(raw);
+    if ((marker[0] == 0 && marker[1] == 0) || (g_markerSet && !g_markerSet(ue, pawn)))
+        return std::nullopt;
+    return marker;
+}
 
 void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file, std::optional<xm::ManifestMarker> marker,
          MarkerSet isSet)

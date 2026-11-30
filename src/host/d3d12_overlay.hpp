@@ -2,17 +2,20 @@
 
 #include "core/menu.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
 #include <string_view>
+
+typedef struct PwCanvas PwCanvas; // the SDK's
 
 namespace xm {
 
 // Intercepts D3D12 swapchain creation. Call once, before the game creates its swapchain.
 bool installD3D12Overlay();
 // The menu is only read and drawn after this call: modules fill it before.
-// `settings`: the name in Pausewand.pak of what the player sets ("settings/Dawnwalker.txt"), written when it changes.
+// `settings`: the name in Pausewand.pak of what the player sets ("settings/LanternKeeper.txt"), written when it changes.
 void showMenu(Menu& menu, int modules, std::string settings = {});
 // Waits until the game has created its swapchain: only the process that renders gets further.
 void waitForSwapchain();
@@ -40,6 +43,14 @@ void heldPointerMotion(long* dx, long* dy);
 void setUnavailable(std::string label, std::string reason);
 // Navigation letters played on the menu at the next frame (u d l r s b, x opens or closes). Any thread.
 void playMenu(std::string letters);
+// A module's drawing over the game while the menu is closed, by module (`owner`): null `draw` takes it away. The canvas
+// handed to `draw` is the one the canvas functions take. Any thread. While none is set, the menu closed draws only its banners and pinned options.
+void setOverlay(const void* owner, void (*draw)(PwCanvas* canvas, void* user), void* user);
+void canvasInfo(PwCanvas* canvas, float* width, float* height, float* scale);
+void canvasLine(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float thickness);
+void canvasCircle(PwCanvas* canvas, float x, float y, float radius, std::uint32_t color, float thickness);
+void canvasRect(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float rounding, float thickness);
+void canvasText(PwCanvas* canvas, float x, float y, const char* text, std::uint32_t color, float size, int align);
 // Window of the last wrapped swapchain, or null.
 void* gameWindow();
 // Saves the next frame shown as a PNG, one pixel out of `step`. Waits up to 5 s; not from the render thread.

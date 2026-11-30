@@ -53,8 +53,8 @@ void report(const Access& access, std::string& last, std::string text)
     last = std::move(text);
 }
 
-// The value of key `key` in the TMap at `field`, whose keys are a byte or an int ("Stats[6]": Of Ash and Steel's
-// AC_Stats): its address, or 0. An element is the pair (key, then the value at +4), then the hash links: 16 bytes.
+// The value of key `key` in the TMap at `field`, whose keys are a byte or an int ("Stats[6]": a stats
+// component's map): its address, or 0. An element is the pair (key, then the value at +4), then the hash links: 16 bytes.
 // `data` receives where the map keeps its elements (the game may build them again elsewhere), once they are read.
 // shortcut: the elements are read as packed, holes of removed entries are not skipped; fine for a fixed table, to
 // revisit for a map the game adds to and removes from.
@@ -124,7 +124,7 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
     item.owner = ownerOf(ue, pawn, value.owner, &item.parent);
     const std::uintptr_t structure = ue.classOf(item.owner);
     // A field, an entry of a map field ("Stats[6]"), or a place the engine does not describe: "+0x1A4" on the owner,
-    // "MaxHealth+0x54" in a field (Hogwarts Legacy keeps its health out of reflection). An update moves those: the
+    // "MaxHealth+0x54" in a field (an open-world game keeps its health out of reflection). An update moves those: the
     // manifest's build line tells it.
     const auto address = [&](const std::string& name) -> std::uintptr_t {
         if (!item.owner || name.empty())

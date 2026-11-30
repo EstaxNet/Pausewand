@@ -80,6 +80,9 @@ public:
     void onMissing(std::function<void(const std::vector<std::string>& features)> report) { onMissing_ = std::move(report); }
     // Called on the worker thread with each picture's Direct3D texture as soon as it exists, before icon() gives it.
     void onIcon(std::function<void(std::uintptr_t texture)> ready) { iconReady_ = std::move(ready); }
+    // The texts read from the game last time (titles, descriptions), as `save` was given them: read from there rather
+    // than through the engine, one call per text. Before start().
+    void useCache(std::string_view saved, std::function<void(const std::string& text)> save);
 
 private:
     void loop();
@@ -95,6 +98,8 @@ private:
     void loadIcons(Reader& ue);                                         // a few pictures per pass
     void loadDescriptions(Reader& ue);                                  // a few descriptions per pass
     std::string textAt(Reader& ue, std::uintptr_t address);             // an FText's string, through the engine
+    std::string cachedText(Reader& ue, const std::string& key, std::uintptr_t address); // textAt, through the cache
+    void saveCache() const;
     std::string detailsOf(const Reader& ue, std::uintptr_t definition); // the manifest's detail lines, read
     void settleIcons(Reader& ue);                                       // hands the settled ones to the menu
     std::uintptr_t followIcon(std::uintptr_t texture) const;            // the manifest's offsets, or 0
@@ -115,8 +120,8 @@ private:
     std::string makeHandle(Reader& ue, std::uintptr_t owner, std::uintptr_t definition, std::string& handle);
     void readEntries(Reader& ue, std::uintptr_t inventory); // the handle model's readCarried
     void readRows(Reader& ue, std::uintptr_t inventory);    // the rows model's readCarried
-    // Rows model: the catalog from every DataTable of the row structure; titleOf reads an FText at an address.
-    void buildRows(Reader& ue, const std::function<std::string(std::uintptr_t)>& titleOf);
+    // Rows model: the catalog from every DataTable of the row structure.
+    void buildRows(Reader& ue);
     std::uintptr_t findRowTables(Reader& ue, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& tables,
                                  std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults);
     std::string rowTag(Reader& ue, std::uintptr_t row, const Field& id);
@@ -151,6 +156,9 @@ private:
     std::string status_ = tr("Waiting for a game to be loaded");
     bool waiting_ = true; // no catalog read yet, nothing failed
     std::uintptr_t catalogTriedFor_ = 0;                           // the character the catalog was last read with
+    std::uintptr_t pawnSeen_ = 0;                                  // the character, its InternalIndex, since when (worker)
+    std::int32_t pawnSeenIndex_ = -1;
+    std::chrono::steady_clock::time_point pawnSince_{};
     std::chrono::steady_clock::time_point catalogTried_{};        // when it was last tried again after a failure
     // Pictures (worker only, but icons_ under lock_).
     struct IconJob {
@@ -175,6 +183,12 @@ private:
     std::deque<std::pair<std::uintptr_t, std::uintptr_t>> descriptionQueue_;
     std::unordered_map<std::uintptr_t, std::string> descriptions_;
     std::atomic<bool> descriptionsPending_{false};
+    // The texts cache (worker only): what was saved (key: the object's outer, '.', its name, as two assets may share a
+    // name; or a row's id; then '|', the field), what this session used, and how many of the saved ones were checked
+    // against the game (a language change).
+    std::unordered_map<std::string, std::string> cached_, used_;
+    std::function<void(const std::string&)> saveCache_;
+    int cacheChecks_ = 0;
     std::unordered_map<std::uintptr_t, std::vector<std::vector<Field>>> detailFields_; // class -> per detail line (worker only)
     bool checked_ = false; // the manifest's calls were checked on this game
     int iconsKept_ = 0, iconsUnkept_ = 0;

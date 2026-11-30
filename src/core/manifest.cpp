@@ -1,6 +1,7 @@
 #include "core/manifest.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <format>
 #include <iterator>
@@ -9,6 +10,18 @@
 namespace xm {
 
 namespace {
+
+// A detect line's options that take one path, by their word: read and written from this one list.
+constexpr std::pair<const char*, std::string ManifestDetect::*> kDetectPaths[] = {
+    {"value", &ManifestDetect::valuePath},   {"title", &ManifestDetect::titlePath},   {"rarity", &ManifestDetect::rarityPath},
+    {"stolen", &ManifestDetect::stolenPath}, {"locked", &ManifestDetect::lockedPath},
+};
+
+// A label as a line writes it: quoted when it has a space, so that takeQuoted reads it back whole.
+std::string labelWord(const std::string& label)
+{
+    return label.contains(' ') ? "\"" + label + "\"" : label;
+}
 
 // The next word in quotes ("Free camera"), taken from the front of `remaining`; false if there is none.
 bool takeQuoted(std::string_view& remaining, std::string& out)
@@ -308,6 +321,63 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 }
                 (key == "order" ? manifest.order : manifest.world).push_back(std::move(label));
             }
+        } else if (key == "detect") {
+            std::string_view remaining = rest;
+            ManifestDetect detect;
+            const bool quoted = takeQuoted(remaining, detect.label);
+            std::istringstream parts{std::string(remaining)};
+            bool good = (quoted || parts >> detect.label) && parts >> detect.objectClass;
+            const auto byte = [](int value) { return 0 <= value && value <= 255; }; // a state or rarity is a byte's value
+            for (std::string word; good && parts >> word;) {
+                std::string range;
+                ManifestDetect::Condition condition;
+                const auto path = std::ranges::find(kDetectPaths, word, [](const auto& option) { return std::string_view(option.first); });
+                if (path != std::end(kDetectPaths)) {
+                    good = static_cast<bool>(parts >> detect.*(path->second));
+                } else if (word == "state" && parts >> condition.path >> range) {
+                    const std::size_t dash = range.find('-');
+                    // Each bound a whole number, nothing after it: "2-4x" is refused.
+                    const auto whole = [](const char* first, const char* last, int& out) {
+                        const auto [ptr, ec] = std::from_chars(first, last, out);
+                        return ec == std::errc{} && ptr == last;
+                    };
+                    good = dash != std::string::npos && whole(range.data(), range.data() + dash, condition.min) &&
+                           whole(range.data() + dash + 1, range.data() + range.size(), condition.max) && byte(condition.min) &&
+                           byte(condition.max) && condition.min <= condition.max;
+                    detect.conditions.push_back(std::move(condition));
+                } else if (word == "named" && parts >> condition.path >> condition.name) {
+                    detect.conditions.push_back(std::move(condition));
+                } else if (word == "quest") {
+                    good = static_cast<bool>(parts >> detect.rarityQuest) && byte(detect.rarityQuest);
+                } else if (word == "lowest") {
+                    good = static_cast<bool>(parts >> detect.rarityLowest) && byte(detect.rarityLowest);
+                } else if (word == "beep") {
+                    detect.beep = true;
+                } else if (word == "hostile") {
+                    detect.hostile = true;
+                } else if (word == "bar" && parts >> detect.barPath >> detect.barMaxPath) {
+                } else if (word == "icon" && parts >> detect.icon) {
+                    // the overlay's drawings: another name (a typo) would silently show a ring
+                    good = std::ranges::contains(std::array<std::string_view, 6>{"chest", "gem", "sword", "swords", "leaf", "bag"}, detect.icon);
+                } else {
+                    good = false;
+                }
+            }
+            if (!good) {
+                error = std::format("line {}: detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... "
+                                    "[value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>] [icon <name>] [hostile] [beep]", number);
+                return std::nullopt;
+            }
+            manifest.detects.push_back(std::move(detect));
+        } else if (key == "recipes") {
+            std::istringstream parts(rest);
+            ManifestRecipes recipes;
+            std::string extra;
+            if (!(parts >> recipes.objectClass >> recipes.function >> recipes.table >> recipes.ingredients) || parts >> extra) {
+                error = std::format("line {}: recipes <class> <function> <table field> <ingredients field>", number);
+                return std::nullopt;
+            }
+            manifest.recipes = std::move(recipes);
         } else if (key == "stop") {
             std::string_view remaining = rest;
             ManifestStop stop;
@@ -518,7 +588,7 @@ std::string inventoryLines(const ManifestInventory& i)
     for (const std::string& prefix : i.excluded)
         text += "exclude " + prefix + "\n";
     for (const ManifestDetail& detail : i.details) {
-        text += "detail " + (detail.label.contains(' ') ? "\"" + detail.label + "\"" : detail.label);
+        text += "detail " + labelWord(detail.label);
         for (const std::string& field : detail.fields)
             text += " " + field;
         text += "\n";
@@ -551,32 +621,55 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += toLine(effect) + "\n";
     for (const ManifestBlock& block : manifest.blocks) {
         if (!block.answer.empty()) {
-            text += std::format("answer {} {} {}\n", block.label.contains(' ') ? "\"" + block.label + "\"" : block.label, block.function,
-                                block.answer);
+            text += std::format("answer {} {} {}\n", labelWord(block.label), block.function, block.answer);
             continue;
         }
-        text += std::format("block {} {} {}", block.label.contains(' ') ? "\"" + block.label + "\"" : block.label, block.function,
-                            block.parameter);
+        text += std::format("block {} {} {}", labelWord(block.label), block.function, block.parameter);
         for (std::size_t i = 0; i < block.fromPlayer.size(); ++i)
             text += (i ? "." : " ") + block.fromPlayer[i];
         text += "\n";
     }
+    for (const ManifestDetect& detect : manifest.detects) {
+        text += std::format("detect \"{}\" {}", detect.label, detect.objectClass);
+        for (const ManifestDetect::Condition& condition : detect.conditions)
+            text += condition.name.empty() ? std::format(" state {} {}-{}", condition.path, condition.min, condition.max)
+                                           : std::format(" named {} {}", condition.path, condition.name);
+        for (const auto& [word, path] : kDetectPaths)
+            if (!(detect.*path).empty())
+                text += std::format(" {} {}", word, detect.*path);
+        if (detect.rarityLowest != 0)
+            text += std::format(" lowest {}", detect.rarityLowest);
+        if (detect.rarityQuest >= 0)
+            text += std::format(" quest {}", detect.rarityQuest);
+        if (!detect.barPath.empty())
+            text += std::format(" bar {} {}", detect.barPath, detect.barMaxPath);
+        if (!detect.icon.empty())
+            text += " icon " + detect.icon;
+        if (detect.hostile)
+            text += " hostile";
+        if (detect.beep)
+            text += " beep";
+        text += "\n";
+    }
+    if (manifest.recipes)
+        text += std::format("recipes {} {} {} {}\n", manifest.recipes->objectClass, manifest.recipes->function, manifest.recipes->table,
+                            manifest.recipes->ingredients);
     for (const ManifestStop& stop : manifest.stops)
         text += std::format("stop \"{}\" {} 0x{:X}\n", stop.label, stop.objectClass, stop.offset);
     for (const ManifestLiteral& literal : manifest.literals)
         text += std::format("literal \"{}\" {} {} {} {}\n", literal.label, literal.blueprintClass, literal.callee, literal.parameter,
                             literal.value ? "true" : "false");
     for (const std::string& label : manifest.order)
-        text += std::format("order {}\n", label.contains(' ') ? "\"" + label + "\"" : label);
+        text += std::format("order {}\n", labelWord(label));
     for (const std::string& label : manifest.world)
-        text += std::format("world {}\n", label.contains(' ') ? "\"" + label + "\"" : label);
+        text += std::format("world {}\n", labelWord(label));
     for (const auto& [label, line] : manifest.descriptions)
-        text += std::format("describe {} \"{}\"\n", label.contains(' ') ? "\"" + label + "\"" : label, line);
+        text += std::format("describe {} \"{}\"\n", labelWord(label), line);
     for (const ManifestSet& set : manifest.sets)
-        text += std::format("set {} {} {} {}\n", set.label.contains(' ') ? "\"" + set.label + "\"" : set.label, set.objectClass,
+        text += std::format("set {} {} {} {}\n", labelWord(set.label), set.objectClass,
                             set.field, set.value);
     for (const ManifestEach& each : manifest.eaches) {
-        text += std::format("each {} {} {}", each.label.contains(' ') ? "\"" + each.label + "\"" : each.label, each.objectClass, each.function);
+        text += std::format("each {} {} {}", labelWord(each.label), each.objectClass, each.function);
         for (const std::string& arg : each.onArgs)
             text += " " + arg;
         if (each.restores)

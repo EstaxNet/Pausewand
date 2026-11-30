@@ -13,7 +13,7 @@ HANDLE g_file = INVALID_HANDLE_VALUE;
 
 void openLog(const std::filesystem::path& path)
 {
-    // Other game processes also load the ASI (crashpad_handler.exe on Crimson Desert):
+    // Other game processes also load the ASI (a crash reporter such as crashpad_handler.exe):
     // append to the log, never erase it while another process is writing to it.
     // shortcut: the log is only cleared past 4 MB, switch to one file per session if that gets in the way.
     std::error_code error;

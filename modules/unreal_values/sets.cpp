@@ -5,6 +5,7 @@
 #include "sets.hpp"
 
 #include "descriptions.hpp"
+#include "objects.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -48,18 +49,10 @@ struct Line {
     bool told = false;
 };
 
-// UObjectBase::InternalIndex, after the vtable and the object flags; -1 if unreadable.
-std::int32_t indexOf(std::uintptr_t object)
-{
-    std::int32_t index = -1;
-    g_host->read(object + 0xC, &index, sizeof(index));
-    return index;
-}
-
 // The object as it was set: still alive, at the same index.
 bool same(const xm::unreal::Reader& ue, std::uintptr_t object, const Original& original)
 {
-    return ue.itemOf(object) && indexOf(object) == original.index;
+    return objects::alive(ue, *g_host, object, original.index);
 }
 
 struct Group {
@@ -170,7 +163,7 @@ void work(Group& group, const xm::unreal::Reader& ue)
             if (!target.size || !g_host->read(object + static_cast<std::uintptr_t>(target.offset), &now, target.size))
                 continue;
             if (!line.originals.contains(object)) {
-                line.originals[object] = {now, indexOf(object)};
+                line.originals[object] = {now, objects::indexOf(*g_host, object)};
                 ++set;
             }
             if (now != target.value)

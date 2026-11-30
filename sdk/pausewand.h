@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT (sdk/LICENSE): include it in modules of any license, closed ones too. */
-/* Pausewand SDK 1.0: the C interface between the menu and its modules.
+/* Pausewand SDK 1.x: the C interface between the menu and its modules.
  *
  * A module is a DLL in the modules/ folder of Pausewand.pak, next to Pausewand.asi (added with the pwfs tool). It exports
  *
@@ -37,10 +37,12 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 1
+#define PW_SDK_VERSION_MINOR 2
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
+/* Where an overlay draws, during its draw call only (see overlay). */
+typedef struct PwCanvas PwCanvas;
 
 typedef struct PwHost {
     /* Size of the structure on the runtime side: fields added later lie beyond it. */
@@ -95,7 +97,7 @@ typedef struct PwHost {
     /* a line saying what the last row added to `page` does, shown under its label and in its detail. In an item grid's
      * fill: the last tile's description, shown beside the grid when it is focused and on hover. */
     void (*describe)(PwPage* page, const char* text);
-    /* the page's icon (player, inventory, add, world, settings, status, search) and a line under its title;
+    /* the page's icon (player, inventory, add, world, settings, status, search; radar since 1.2) and a line under its title;
      * either may be null or empty. */
     void (*decorate)(PwPage* page, const char* icon, const char* subtitle);
     /* item grid: a page rebuilt when it opens and about once a second while open, whose `fill` adds tiles.
@@ -157,7 +159,9 @@ typedef struct PwHost {
      * made, kept apart in their own store, which no update touches. fileRead copies up to `capacity` bytes into `buffer`
      * (which may be null to ask the size) and returns the file's size, or (size_t)-1 if there is none: the player's file
      * if there is one, else the shipped one. fileWrite adds or replaces a file in the player's store, saved within a
-     * second. fileList calls `each` with every name in either that starts with `prefix`. Any thread. A theme's fonts and
+     * second. fileList calls `each` with every name in either that starts with `prefix`. Any thread. Files under
+     * "cache/" are what a module read from the game and can read again: the menu removes them when the game's
+     * executable changes, or when the player asks. A theme's fonts and
      * images (theme()) are looked up in the files first, under `folder`. */
     size_t (*fileRead)(const char* name, void* buffer, size_t capacity);
     bool (*fileWrite)(const char* name, const void* data, size_t size);
@@ -180,6 +184,27 @@ typedef struct PwHost {
      * bottom right of the menu beside the menu's own. Without it, the menu shows the executable's version when that one
      * is short and readable. Any thread. */
     void (*gameVersion)(const char* text);
+    /* since 1.2 (PW_HAS(host, overlay) first): drawing over the game while the menu is closed (markers, a radar).
+     * `draw` is called at each frame the menu is closed, on the render thread, with a canvas valid during the call
+     * only: it must be quick (what it shows read earlier, on the module's own thread). Under the pinned options and
+     * the banners. One per module: another call replaces it, a null `draw` takes it away (a frame
+     * under way may still call the old one once: keep `user` alive). Any thread. While one is set,
+     * the menu draws at every frame of the game: set it only while there is something to show. */
+    void (*overlay)(void (*draw)(PwCanvas* canvas, void* user), void* user);
+    /* The canvas's size in pixels, and the menu's scale (1 at 1080 pixels of height): sizes multiplied by it look the
+     * same on every screen. */
+    void (*canvasInfo)(PwCanvas* canvas, float* width, float* height, float* scale);
+    /* Colors are 0xAABBGGRR (0xFF0000FF: opaque red). Sizes in pixels; a `thickness` of 0 fills a circle or a
+     * rectangle, and draws a line 1 pixel thick (its least). */
+    void (*drawLine)(PwCanvas* canvas, float x0, float y0, float x1, float y1, uint32_t color, float thickness);
+    void (*drawCircle)(PwCanvas* canvas, float x, float y, float radius, uint32_t color, float thickness);
+    void (*drawRect)(PwCanvas* canvas, float x0, float y0, float x1, float y1, uint32_t color, float rounding, float thickness);
+    /* UTF-8 text in the menu's font, `size` pixels high, from (x, y) its top; `align` 0 left of x, 1 centered on x, 2
+     * right of x. A dark outline keeps it readable over any scene. */
+    void (*drawText)(PwCanvas* canvas, float x, float y, const char* text, uint32_t color, float size, int align);
+    /* since 1.2 (PW_HAS(host, tone) first): a short sound made by the menu (no file), `frequency` in Hz (200 to 4000),
+     * `milliseconds` (10 to 2000), `volume` 0 to 1; up to 8 may play at once, more are not played. Any thread. */
+    void (*tone)(float frequency, int milliseconds, float volume);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

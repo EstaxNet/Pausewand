@@ -162,10 +162,14 @@ call <label> <class> <function> [arguments]
 unavailable "<label>" "<reason>" <class> <function or field>
 ```
 
-`show` displays what a function without arguments returns, or a field (the level, the experience). `call` makes a
+`show` displays what a function without arguments returns, or a field (the level, the experience);
+`<function>.<field>` displays a field of what the function gives back (`GetPlan.HoursLeft`). `call` makes a
 button; `then <function>` after its arguments calls a function of the object the first one returned. `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
+
+Both wait 10 s after a character appears (a save loaded): a game function called into a character still being set up
+could crash the game. Until then, a `show` value not read yet reads "...".
 
 On the Player page, what `show` lines read comes first, then the buttons, then the switches.
 
@@ -214,8 +218,8 @@ order "Infinite Health" Invincible "Damage ×5"
 world <row text> [row text...]
 ```
 
-Rows named by world lines show on the World page instead, after its buttons (positions, the map's marker) and before
-its switches, in the order the order lines give them. For what concerns the world rather than the character, such as
+Rows named by world lines show on the World page instead: the values shown at its top, the others after its buttons
+(positions, the map's marker) and before its switches, in the order the order lines give them. For what concerns the world rather than the character, such as
 revealing the map.
 
 ## Setting a field everywhere
@@ -253,6 +257,73 @@ for every 5 s until it is loaded: a screen's blueprint may load the first time t
 ```
 literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
 ```
+
+## Marking what is around the player
+
+```
+detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... [value <path>] [title <path>]
+       [rarity <path>] [lowest <value>] [quest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>] [icon <name>] [hostile] [beep]
+```
+
+The Overlay page (a page of its own, menu closed, SDK 1.2) marks the live objects of the class within its range that
+pass every condition, one switch per label: a circle where the camera sees them, with their distance; an arrow at the
+screen's edge for the closest one out of view. The class may be a component's: its actor gives the place.
+
+- `state`: a byte reached by a path of fields from the object, and the values it must have (an interaction available,
+  not used up; a rarity).
+- `named`: the object such a path leads to, by name (a chest's loot table).
+- `value`: a number reached the same way (an item's price), for the page's minimum value.
+- `beep`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
+- `title`: the item definition a path leads to; its title in the inventory's catalog names the point (with its value,
+  when the line has one), for the near points and the closest of each line.
+- `rarity`: a byte whose value colors the point, from junk (0) through common, superior, master, epic, unique, mythic.
+  `lowest` gives junk's value when the game's scale starts higher (a "None" before it): `lowest 1` colors 1 as junk.
+  `quest` gives the value of quest items, drawn in their own color (yellow) rather than as the top rarity.
+- `stolen`, `locked`: a bool that, set, marks the point as theft (red) or locked (a padlock).
+- `bar`: a value and its maximum (attributes of the Gameplay Ability System, or numbers) drawn as a bar over the
+  point; a point whose value is 0 (dead) is left out.
+- `hostile`: only the characters the game lists as the player's enemies (the `hostiles` line), the object's actor
+  tested. Without a `hostiles` line and an `enemies` line, such a line marks nothing.
+- `icon`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
+  `leaf`, `bag` (another name is refused); a ring without. The map's marker is a pin.
+
+Paths go through objects with `/` and into structures with `.` (`Config.Item`).
+
+An object goes to the first line it passes: write the narrower lines first (rare items before items).
+
+The page also has a radar (a small map at the screen's left, the view's direction up, the page's range at its edge)
+and a session summary: per line, what was used up before the player or killed while the overlay was on (a point that
+stops passing its line's conditions, or whose bar empties), and how far the player walked.
+
+What the page asks the game itself (the `hostiles` list, the recipes, the map's marker) waits 10 s after a character
+appears, as `show` lines do: until then, `hostile` lines mark nothing.
+
+```
+detect Caches ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot beep
+detect "Rare items" PickupComponent state State 4-4 state Item/Rarity 6-7 beep
+detect Items PickupComponent state State 4-4 value Item/Price
+```
+
+## Recipes for the herbalist
+
+```
+recipes <class> <function> <table field> <ingredients field>
+```
+
+The Overlay page's Herbalist switch circles in gold the plants and items the player's known recipes lack; it needs
+the `inventory` section too, for what the player carries. The function, called on the first live object of the class, returns the known recipes as row indices (int32) into the
+DataTable the object holds in `<table field>`; each row's `<ingredients field>` is a map from an item definition to how
+many the recipe needs. An ingredient is missing when one recipe needs more of it than the player carries; a point is
+circled when its `title` path leads to a missing definition. The recipes are asked again every 30 seconds.
+
+```
+recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients
+```
+
+## The map's marker on the Overlay page
+
+When the manifest has a `marker` line, the Overlay page also has a Map marker switch: the marker's distance, and an
+arrow toward it when it is out of view. On the radar it is a larger dot, held at the edge when it is beyond the range.
 
 ## Stopping a C++ function
 

@@ -9,7 +9,10 @@
 #include "sets.hpp"
 #include "literals.hpp"
 #include "stops.hpp"
+#include "rows.hpp"
+#include "overlay.hpp"
 #include "enemies.hpp"
+#include "objects.hpp"
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
@@ -324,7 +327,7 @@ void showReturn(const xm::unreal::Reader& ue, std::uintptr_t function, const std
 }
 
 // Calls a command's function; its return value as text in `result`. "" on success, else what failed. Arguments after
-// "then" name a function called next on the object the first one returned (Solasta's experience: a functor made, then
+// "then" name a function called next on the object the first one returned (a turn-based RPG's experience: a functor made, then
 // Activate). `pawn` is the character the player controls.
 // "{=Function.Field}": that function of `object` called without arguments, and that field of what it gives (an out
 // parameter or ReturnValue), as a call's argument is written: a number, true or false. "" on success, else what failed.
@@ -367,6 +370,13 @@ std::string resultOf(const xm::unreal::Reader& ue, std::uintptr_t object, const 
 std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::string* result, std::uintptr_t pawn)
 {
     const std::uintptr_t object = commandObject(ue, command.objectClass, pawn);
+    // A show line may name a field of the function's result ("GetPlan.HoursLeft"): an out parameter.
+    if (object && result && command.function.contains('.') && command.args.empty()) {
+        std::string failed = resultOf(ue, object, "{=" + command.function + "}", *result);
+        if (failed.empty() && (*result == "true" || *result == "false")) // a bool as the menu shows it (conditions, isSet)
+            *result = *result == "true" ? xm::tr("Yes") : xm::tr("No");
+        return failed;
+    }
     const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), command.function) : 0;
     // A show line may name a field instead ("Hero_Level": underscores for the spaces of Blueprint names).
     if (!function && object && result && command.args.empty())
@@ -420,6 +430,10 @@ void readShown()
     if (!g_manifest || g_manifest->shows.empty() || g_readQueued.exchange(true))
         return;
     g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        if (!objects::settled(*g_host, pawn)) { // "..." until then
+            g_readQueued = false;
+            return;
+        }
         std::vector<std::string> values;
         for (const xm::ManifestCommand& show : g_manifest->shows) {
             std::string value = "-";
@@ -433,6 +447,104 @@ void readShown()
         }
         g_readQueued = false;
     });
+}
+
+// A TMap's elements, {key, value, hash links}, with an 8-byte key and a value of at most 8 bytes: both maps read below
+// (RowMap, FName -> row; a row's ingredients, object -> int32) are laid out so.
+constexpr std::uintptr_t kMapElementBytes = 24;
+constexpr std::uintptr_t kMapValueAt = 8;
+// Caps on counts read from the game: a count read wrongly would otherwise walk far into memory.
+constexpr std::int32_t kMostRecipes = 1000;
+constexpr std::int32_t kMostIngredients = 64;
+
+// The recipe table's rows, read from its object: none when the table or its row structure is not there.
+struct RecipeRows {
+    std::uintptr_t rows = 0;          // RowMap's elements
+    std::int32_t count = 0;           // and how many
+    bool read = false;                // false if RowMap could not be read
+    std::int32_t ingredientsAt = -1;  // the ingredients map in a row, -1 if the row structure has none
+};
+std::optional<RecipeRows> recipeRows(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestRecipes& line)
+{
+    const std::int32_t tableAt = object ? ue.offsetOf(ue.classOf(object), line.table) : -1;
+    std::uintptr_t table = 0;
+    if (tableAt < 0 || !readGame(object + static_cast<std::uintptr_t>(tableAt), &table, 8) || !table)
+        return std::nullopt;
+    const std::uintptr_t tableClass = ue.classOf(table);
+    const std::int32_t rowStructAt = tableClass ? ue.offsetOf(tableClass, "RowStruct") : -1;
+    std::uintptr_t rowStruct = 0;
+    if (rowStructAt < 0 || !readGame(table + static_cast<std::uintptr_t>(rowStructAt), &rowStruct, 8) || !rowStruct)
+        return std::nullopt;
+    RecipeRows found{.ingredientsAt = ue.offsetOf(rowStruct, line.ingredients)};
+    // RowMap is not reflected: a TMap<FName, uint8*> right after RowStruct, the row its element's value.
+    const std::uintptr_t rowMap = table + static_cast<std::uintptr_t>(rowStructAt) + 8;
+    found.read = readGame(rowMap, &found.rows, 8) && readGame(rowMap + 8, &found.count, 4);
+    return found;
+}
+
+// Adds to `missing` the item definitions a row's ingredients map (object -> how many) asks more of than is carried.
+void addMissing(const xm::unreal::Reader& ue, std::uintptr_t map, std::unordered_map<std::uintptr_t, int>& carried,
+                std::unordered_set<std::uintptr_t>& missing)
+{
+    std::uintptr_t elements = 0;
+    std::int32_t used = 0;
+    if (!readGame(map, &elements, 8) || !readGame(map + 8, &used, 4))
+        return;
+    for (std::int32_t e = 0; e < used && e < kMostIngredients; ++e) {
+        const std::uintptr_t element = elements + kMapElementBytes * static_cast<std::uintptr_t>(e);
+        std::uintptr_t definition = 0;
+        std::int32_t needed = 0;
+        if (readGame(element, &definition, 8) && definition && ue.itemOf(definition) &&
+            readGame(element + kMapValueAt, &needed, 4) && carried[definition] < needed)
+            missing.insert(definition);
+    }
+}
+
+// The item definitions the recipes line's recipes ask more of than the player carries (the herbalist's), each recipe on
+// its own: one ingredient short for one of them makes it missing. The function returns the known recipes as indices
+// into the table its object holds; each row has a map, item definition -> how many. None when it cannot be asked yet
+// (no recipes line or inventory, the object not there, what the player carries not read).
+std::optional<std::unordered_set<std::uintptr_t>> missingIngredients(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    std::unordered_set<std::uintptr_t> missing;
+    const auto& line = g_manifest ? g_manifest->recipes : std::nullopt;
+    if (!line || !g_inventory)
+        return std::nullopt;
+    const std::uintptr_t object = commandObject(ue, line->objectClass, pawn);
+    if (object && ue.nameOf(object).starts_with("Default__")) {
+        g_commandObjects.erase(line->objectClass); // only the default yet: the live one looked for at the next ask
+        return std::nullopt;
+    }
+    const auto table = recipeRows(ue, object, *line);
+    if (!table)
+        return std::nullopt;
+    const std::uintptr_t function = calls::findFunction(ue, ue.classOf(object), line->function);
+    std::unordered_map<std::uintptr_t, int> carried;
+    g_inventory->refresh(); // read again for the next time (the handle model reads only while asked)
+    for (const auto& item : g_inventory->carried())
+        carried[item.definition] += item.count;
+    if (!g_inventory->carriedRead())
+        return std::nullopt; // not read yet: every ingredient would seem missing (and the game's call is not made for nothing)
+    std::vector<std::uint8_t> params;
+    if (!function || table->ingredientsAt < 0 || !table->read ||
+        !calls::fillParams(ue, readGame, function, {}, params).empty() || !calls::call(object, function, params.data()).empty())
+        return std::nullopt;
+    // shortcut: the returned array is the game's allocation and is never freed (4 bytes per recipe, every 30 s while the
+    // herbalist is on); free it through the engine's allocator if a session ever runs long enough to matter.
+    for (const auto& field : ue.fields(function)) {
+        const auto array = field.name == "ReturnValue" && field.type == "ArrayProperty" ? calls::arrayIn(params, field.offset) : std::nullopt;
+        if (!array)
+            continue;
+        for (std::int32_t k = 0; k < array->count && k < kMostRecipes; ++k) {
+            std::int32_t index = -1;
+            std::uintptr_t row = 0;
+            if (!readGame(array->data + 4 * static_cast<std::uintptr_t>(k), &index, 4) || index < 0 || index >= table->count ||
+                !readGame(table->rows + kMapElementBytes * static_cast<std::uintptr_t>(index) + kMapValueAt, &row, 8) || !row)
+                continue;
+            addMissing(ue, row + static_cast<std::uintptr_t>(table->ingredientsAt), carried, missing);
+        }
+    }
+    return missing;
 }
 
 void runCharacterCall(void* user)
@@ -481,7 +593,7 @@ void watchConditions()
         for (;; Sleep(1000))
             if (!queued.exchange(true))
             g_holder->run([&greyed, &queued](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
-                for (std::size_t i = 0; i < g_manifest->conditions.size(); ++i) {
+                for (std::size_t i = 0; i < g_manifest->conditions.size() && objects::settled(*g_host, pawn); ++i) {
                     const xm::ManifestCondition& condition = g_manifest->conditions[i];
                     std::string value;
                     const xm::ManifestCommand probe{condition.label, condition.objectClass, condition.function, {}};
@@ -507,8 +619,7 @@ void watchConditions()
 void shownValue(void* user, char* buffer, std::size_t size)
 {
     static std::atomic<long long> asked = 0;
-    const long long now = GetTickCount64();
-    if (now - asked.load() > 1000) {
+    if (const long long now = GetTickCount64(); now - asked.load() > 1000) {
         asked = now;
         readShown();
     }
@@ -644,76 +755,6 @@ void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
         g_inventory->add(g_catalog[tiles[i]], quantity);
 }
 
-// The Player page's rows, from every part of the module (values, calls, sets, blocks, enemies), given to the menu in one
-// order: the character's values, then what is done once (buttons, an amount to type), then the switches; within each,
-// as the manifest's order lines say, the rows they do not name after in the order they came.
-namespace rows {
-
-struct Row {
-    int kind = 0; // 0: a value shown, 1: a button or a text, 2: a switch
-    std::string label;
-    std::function<void(const PwHost&, PwPage*)> add;
-    std::optional<std::string> description;
-};
-
-const PwHost* g_real = nullptr;
-PwHost g_recorder{};
-std::vector<Row> g_rows;
-std::vector<Row> g_world; // the ones the manifest's world lines send to the World page, in the same order
-
-// A host like the module's, whose Player page rows are kept for later; anything else goes through.
-const PwHost* recorder(const PwHost* real)
-{
-    g_real = real;
-    std::memcpy(&g_recorder, real, std::min<std::size_t>(real->size, sizeof(PwHost)));
-    g_recorder.log = [](const PwHost*, const char* text) { g_real->log(g_real, text); };
-    g_recorder.info = [](PwPage*, const char* label, void (*value)(void*, char*, std::size_t), void* user) {
-        g_rows.push_back({0, label, [label = std::string(label), value, user](const PwHost& h, PwPage* p) { h.info(p, label.c_str(), value, user); }});
-    };
-    g_recorder.action = [](PwPage*, const char* label, void (*run)(void*), void* user) {
-        g_rows.push_back({1, label, [label = std::string(label), run, user](const PwHost& h, PwPage* p) { h.action(p, label.c_str(), run, user); }});
-    };
-    g_recorder.text = [](PwPage*, const char* label, char* buffer, std::size_t size, void (*changed)(void*), void* user) {
-        g_rows.push_back({1, label, [label = std::string(label), buffer, size, changed, user](const PwHost& h, PwPage* p) {
-                              h.text(p, label.c_str(), buffer, size, changed, user);
-                          }});
-    };
-    g_recorder.toggle = [](PwPage*, const char* label, bool* value) {
-        g_rows.push_back({2, label, [label = std::string(label), value](const PwHost& h, PwPage* p) { h.toggle(p, label.c_str(), value); }});
-    };
-    g_recorder.describe = [](PwPage*, const char* text) {
-        if (!g_rows.empty())
-            g_rows.back().description = text;
-    };
-    return &g_recorder;
-}
-
-// A row, with its line, on `page` of the real host.
-void add(const Row& row, PwPage* page)
-{
-    row.add(*g_real, page);
-    if (row.description)
-        g_real->describe(page, row.description->c_str());
-}
-
-// The rows kept, on `page` of the real host; those named by `world` kept for the World page.
-void show(PwPage* page, const std::vector<std::string>& order, const std::vector<std::string>& world)
-{
-    const auto rank = [&](const Row& row) {
-        const auto named = std::ranges::find(order, row.label);
-        return std::pair(row.kind, named - order.begin()); // not named: order.size(), after the named ones
-    };
-    std::ranges::stable_sort(g_rows, {}, rank);
-    for (Row& row : g_rows)
-        if (std::ranges::find(world, row.label) != world.end())
-            g_world.push_back(std::move(row));
-        else
-            add(row, page);
-    g_rows.clear();
-}
-
-} // namespace rows
-
 // The World page, in every game whose functions can be called: the game's speed (Unreal's own), positions, and photo
 // mode: the world almost stopped (the engine's pause would stop the free camera too), the camera free, the game's
 // interface hidden.
@@ -721,6 +762,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
 {
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
+    rows::showWorld(world, true); // the values the manifest's world lines name, first
     host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
     host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
     positions::MarkerSet isSet;
@@ -733,8 +775,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
         };
     positions::add(*host, *g_holder, world, "teleport/" + std::filesystem::path(exe).stem().string() + ".txt", std::move(marker),
                    std::move(isSet));
-    for (const rows::Row& row : rows::g_world) // the manifest's world lines
-        rows::add(row, world);
+    rows::showWorld(world, false); // the manifest's world lines: buttons and switches
     host->toggle(world, "Free camera", &g_freeCamera);
     g_switchesByLabel["Free camera"] = &g_freeCamera;
     host->describe(world, "The view leaves the character, the game gets no keys: mouse or arrows turn, the game's movement keys move (jump up, crouch down, sprint faster), Page Up and Down zoom.");
@@ -892,6 +933,16 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
         host->decorate(host->grid(host->root, "Add items", "Add", fillCatalog, addCatalog, nullptr), "add", "");
         g_inventory->onMissing(reportMissing);
         g_inventory->onIcon([](std::uintptr_t texture) { g_host->keep(reinterpret_cast<void*>(texture)); });
+        // The titles and descriptions read last time: the catalog is ready in a moment rather than half a minute.
+        if (PW_HAS(g_host, fileWrite)) {
+            static constexpr const char* kCache = "cache/inventory.txt";
+            const std::optional<std::string> saved = stored(kCache);
+            g_inventory->useCache(saved.value_or(""), [hadCache = saved.has_value()](const std::string& text) {
+                // Cleared by the player since (the Pausewand page): the texts taken from it are not written back.
+                if (!hadCache || stored(kCache))
+                    g_host->fileWrite(kCache, text.data(), text.size());
+            });
+        }
         g_inventory->start();
     }
 }
@@ -920,7 +971,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         else if (!host->theme(text.c_str(), "modules"))
             say("theme " + manifest->theme + " refused (see the line above)");
     }
-    if (manifest->engine != "unreal5" && manifest->engine != "unreal4") { // the same reader works on 4.27 (Of Ash and Steel)
+    if (manifest->engine != "unreal5" && manifest->engine != "unreal4") { // the same reader works on 4.27 (seen in an RPG)
         say("manifest engine " + manifest->engine + " not handled by this module");
         return false;
     }
@@ -955,8 +1006,14 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     rows::show(page, manifest->order, manifest->world);
     if (manifest->artwork && manifest->processEventSlot >= 0)
         artwork::start(host, *g_holder, *manifest->artwork);
-    if (manifest->processEventSlot >= 0)
+    if (manifest->processEventSlot >= 0) {
         addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker);
+        overlay::start(host, *g_holder, manifest->detects, // its page after the World page
+                       {.catalog = [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; },
+                        .hostile = enemies::hostileTest,
+                        .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
+                        .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{}});
+    }
     g_holder->start();
     watchConditions();
     if (manifest->processEventSlot >= 0) // the holder runs requests only where game functions can be called

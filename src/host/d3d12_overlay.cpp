@@ -1,7 +1,7 @@
 // Menu rendering in a D3D12 or D3D11 game.
 //
 // Method taken from Trinity (MIT, github.com/XeTrinityz/Trinity), which validated it on
-// Crimson Desert: we replace CreateSwapChainForHwnd in the DXGI factory vtable
+// a D3D12 game: we replace CreateSwapChainForHwnd in the DXGI factory vtable
 // and hand the game a wrapper around its swapchain. The menu is drawn in Present,
 // on the game's buffers, before frame generation receives them.
 //
@@ -56,7 +56,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr UINT kFramesInFlight = 3;
-// ImGui uses a few; the rest are tile pictures, one per game texture shown (1 111 in Of Ash and Steel).
+// ImGui uses a few; the rest are tile pictures, one per game texture shown (1 111 in one RPG's inventory).
 constexpr UINT kSrvCount = 4096;
 constexpr UINT kOffscreenSrv = kSrvCount - 1;
 constexpr DXGI_FORMAT kOffscreenFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -600,6 +600,39 @@ void takeNews(Menu& menu, FrameUi& frame, Clock::time_point now)
         frame.activity = g.activity;
 }
 
+struct Overlay {
+    const void* owner;
+    void (*draw)(PwCanvas* canvas, void* user);
+    void* user;
+};
+std::mutex g_overlayLock;
+std::vector<Overlay> g_overlays;
+std::atomic<bool> g_anyOverlay = false;
+
+struct Canvas {
+    ImDrawList* list;
+    float width, height, scale;
+};
+
+// The SDK's PwCanvas is opaque to modules: here it is a Canvas.
+Canvas& canvasOf(PwCanvas* canvas)
+{
+    return *reinterpret_cast<Canvas*>(canvas);
+}
+
+// The modules' overlays, menu closed, under the pinned options and banners.
+void drawOverlays(float width, float height, float scale)
+{
+    std::vector<Overlay> overlays;
+    {
+        const std::lock_guard lock(g_overlayLock);
+        overlays = g_overlays;
+    }
+    Canvas canvas{ImGui::GetBackgroundDrawList(), width, height, scale};
+    for (const Overlay& overlay : overlays)
+        overlay.draw(reinterpret_cast<PwCanvas*>(&canvas), overlay.user);
+}
+
 // Reads input and queued letters into the menu, once per Present. Null when there is nothing to draw.
 std::optional<FrameUi> prepareFrame(HWND window)
 {
@@ -627,8 +660,8 @@ std::optional<FrameUi> prepareFrame(HWND window)
     g.last = now;
     takeNews(*menu, frame, now);
     g.menuOpen = menu->isOpen();
-    // Menu closed: drawn only for a banner or the pinned options.
-    if (!menu->isOpen() && frame.notice.empty() && !(menu->showPinned() && !menu->pinned().empty()))
+    // Menu closed: drawn only for a banner, the pinned options or a module's overlay.
+    if (!menu->isOpen() && frame.notice.empty() && !(menu->showPinned() && !menu->pinned().empty()) && !g_anyOverlay)
         return std::nullopt;
     return frame;
 }
@@ -638,7 +671,7 @@ unsigned long long picture12(void* texture);
 void recordCopies(ID3D12GraphicsCommandList* list);
 
 // The game executable's product version, when it reads as one ("1.2.0", "1.0.4.2"): digits and dots, 24 characters
-// at most. Empty otherwise (Dawnwalker's is "dw1-pc-271441-shipping-Patch4-all-CL-271441": a module gives a better one).
+// at most. Empty otherwise (one game's is "rpg-pc-104233-shipping-Patch2-all-CL-104233": a module gives a better one).
 std::string executableVersion()
 {
     wchar_t exe[MAX_PATH] = {};
@@ -721,6 +754,8 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
     ImGui::NewFrame();
     useTheme(&g.theme); // the pinned options and banners too, before the menu is ever opened
     const Frame area = frameFor(static_cast<float>(width), static_cast<float>(height));
+    if (!frame.menu->isOpen() && g_anyOverlay)
+        drawOverlays(static_cast<float>(width), static_cast<float>(height), area.scale);
     if (frame.menu->isOpen())
         drawMenu(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area,
                  {g.game, g.modules, frame.activity, frame.notice, std::function<unsigned long long(void*)>(g.device11 ? picture11 : picture12), &g.theme,
@@ -1113,7 +1148,7 @@ ID3D12Resource* gameTexture12(void* texture, D3D12_RESOURCE_DESC* desc)
 }
 
 // The textures handed by keepTexture, copied into textures of the menu's own: Unreal 5 may free a texture it loaded for
-// the menu (seen in Dawnwalker, despite the RootSet flag), and its memory then holds another texture. The source is
+// the menu (seen in an open-world RPG, despite the RootSet flag), and its memory then holds another texture. The source is
 // assumed in the state Unreal leaves textures in (readable by shaders).
 void recordCopies(ID3D12GraphicsCommandList* list)
 {
@@ -1799,6 +1834,63 @@ void notify(std::string text)
 void setArtwork(void* texture)
 {
     g.artwork = texture;
+}
+
+void setOverlay(const void* owner, void (*draw)(PwCanvas* canvas, void* user), void* user)
+{
+    const std::lock_guard lock(g_overlayLock);
+    std::erase_if(g_overlays, [&](const Overlay& overlay) { return overlay.owner == owner; });
+    if (draw)
+        g_overlays.push_back({owner, draw, user});
+    g_anyOverlay = !g_overlays.empty();
+}
+
+void canvasInfo(PwCanvas* canvas, float* width, float* height, float* scale)
+{
+    const Canvas& c = canvasOf(canvas);
+    if (width)
+        *width = c.width;
+    if (height)
+        *height = c.height;
+    if (scale)
+        *scale = c.scale;
+}
+
+void canvasLine(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float thickness)
+{
+    canvasOf(canvas).list->AddLine({x0, y0}, {x1, y1}, color, std::max(thickness, 1.0f));
+}
+
+void canvasCircle(PwCanvas* canvas, float x, float y, float radius, std::uint32_t color, float thickness)
+{
+    ImDrawList& list = *canvasOf(canvas).list;
+    if (thickness <= 0.0f)
+        list.AddCircleFilled({x, y}, radius, color);
+    else
+        list.AddCircle({x, y}, radius, color, 0, thickness);
+}
+
+void canvasRect(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float rounding, float thickness)
+{
+    ImDrawList& list = *canvasOf(canvas).list;
+    if (thickness <= 0.0f)
+        list.AddRectFilled({x0, y0}, {x1, y1}, color, rounding);
+    else
+        list.AddRect({x0, y0}, {x1, y1}, color, rounding, 0, thickness);
+}
+
+void canvasText(PwCanvas* canvas, float x, float y, const char* text, std::uint32_t color, float size, int align)
+{
+    ImDrawList& list = *canvasOf(canvas).list;
+    ImFont* font = g.fonts.semibold ? g.fonts.semibold : g.fonts.regular;
+    if (!font || !text || !*text)
+        return;
+    const float width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    const float left = align == 1 ? x - width / 2.0f : align == 2 ? x - width : x;
+    const ImU32 outline = IM_COL32(0, 0, 0, (color >> 24) * 3 / 4); // readable over snow and night alike
+    for (const ImVec2 off : {ImVec2{-1, 0}, ImVec2{1, 0}, ImVec2{0, -1}, ImVec2{0, 1}})
+        list.AddText(font, size, {left + off.x, y + off.y}, outline, text);
+    list.AddText(font, size, {left, y}, color, text);
 }
 
 void setGameVersion(std::string text)

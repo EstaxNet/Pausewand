@@ -144,7 +144,7 @@ flowchart TB
 | Store | Where | Holds | Written by |
 |---|---|---|---|
 | Shipped | `Pausewand.pak`, next to the ASI | modules, packs, fonts, images | `pwfs` only, never the menu |
-| Player | `%LOCALAPPDATA%\Pausewand\<game>\player.pak` | settings, shortcuts, saved positions, what modules write | the menu, in the background, a second at most after a change |
+| Player | `%LOCALAPPDATA%\Pausewand\<game>\player.pak` | settings, shortcuts, saved positions, what modules write; `cache/`, emptied when the game's executable changes | the menu, in the background, a second at most after a change |
 
 Reads look in the player's store first, then in the shipped one; every write goes to the player's store. A module may
 therefore ship default files (a list of positions) that the player's own version replaces once written. At the first

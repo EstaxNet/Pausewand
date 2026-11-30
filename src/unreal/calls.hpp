@@ -10,6 +10,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +27,22 @@ std::uintptr_t findFunction(const xm::unreal::Reader& ue, std::uintptr_t structu
 // Parameters not given stay zero. "" on success, or an error.
 std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t function,
                        const std::vector<std::string>& args, std::vector<std::uint8_t>& buffer);
+
+// An array a call gave back in its parameter block at `offset` (a TArray: its data pointer, then its count); none if
+// it does not fit in the block.
+struct Array {
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+};
+inline std::optional<Array> arrayIn(const std::vector<std::uint8_t>& params, std::int32_t offset)
+{
+    if (offset < 0 || static_cast<std::size_t>(offset) + 12 > params.size())
+        return std::nullopt;
+    Array array;
+    std::memcpy(&array.data, params.data() + offset, 8);
+    std::memcpy(&array.count, params.data() + offset + 8, 4);
+    return array;
+}
 
 // Detours the function in slot `slot` of `object`'s virtual table (ProcessEvent: 82 on Unreal 5.5, 76 on 5.6).
 // Returns an error message starting with "error", or a report when the detour is in place.

@@ -2,6 +2,7 @@
 
 #include "core/manifest.hpp"
 
+#include <array>
 #include <functional>
 #include <optional>
 
@@ -23,5 +24,9 @@ namespace positions {
 using MarkerSet = std::function<bool(const xm::unreal::Reader&, std::uintptr_t pawn)>;
 void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file,
          std::optional<xm::ManifestMarker> marker = std::nullopt, MarkerSet isSet = {});
+
+// Where the marker set on the game's map is (its altitude 0 when the map gives none); none without one, or without a
+// marker line. The holder's thread.
+std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, std::uintptr_t pawn);
 
 } // namespace positions

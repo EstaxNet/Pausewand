@@ -5,6 +5,7 @@
 #include "core/unreal.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/details.hpp"
+#include "unreal/text_cache.hpp"
 
 #include <windows.h>
 
@@ -24,6 +25,7 @@ namespace {
 
 // The marker Unreal shows for a text whose translation is missing: an item left over from development.
 constexpr const char* kMissingText = "<MISSING STRING TABLE ENTRY>";
+constexpr int kCacheChecks = 3; // the first saved texts used, checked against the game's (see cachedText)
 
 std::string hex(std::uintptr_t value)
 {
@@ -92,7 +94,7 @@ std::optional<Field> fieldNamed(const Reader& ue, std::uintptr_t structure, cons
 
 // First live instance of a class, or its default object when there is none (a function library), or 0. A template
 // (a Blueprint's component archetype, "..._GEN_VARIABLE", whose Outer is a class) is not a live instance either: it
-// comes first in the table, and a call on it changes nothing in the game (seen with Of Ash and Steel's gold).
+// comes first in the table, and a call on it changes nothing in the game (seen with an RPG's gold).
 // Walks the whole object table.
 std::uintptr_t firstInstance(const Reader& ue, const std::string& className)
 {
@@ -106,6 +108,13 @@ std::uintptr_t firstInstance(const Reader& ue, const std::string& className)
                 fallback = object;
         }
     return fallback;
+}
+
+// A definition's text in the cache: its package and name (its address changes from one launch to the next), then the
+// field the text comes from.
+std::string cacheKey(Reader& ue, std::uintptr_t definition, const std::string& field)
+{
+    return ue.nameOf(ue.outerOf(definition)) + "." + ue.nameOf(definition) + "|" + field;
 }
 
 } // namespace
@@ -280,9 +289,8 @@ void Inventory::buildCatalog(Reader& ue)
     for (const auto& p : toString ? ue.fields(toString) : std::vector<Field>{})
         if (p.flags & kReturnParm)
             textReturn_ = p.offset;
-    const auto titleOf = [&](std::uintptr_t address) { return textAt(ue, address); };
     if (manifest_.rows()) {
-        buildRows(ue, titleOf);
+        buildRows(ue);
         return;
     }
 
@@ -316,7 +324,7 @@ void Inventory::buildCatalog(Reader& ue)
         const std::uintptr_t definition = definitions[n];
         std::uint32_t tagName = 0;
         access_.read(definition + static_cast<std::uintptr_t>(tagOffset), &tagName, 4);
-        const std::string title = titleOf(definition + static_cast<std::uintptr_t>(titleOffset));
+        const std::string title = cachedText(ue, cacheKey(ue, definition, manifest_.titleField), definition + static_cast<std::uintptr_t>(titleOffset));
         titles.emplace_back(definition, title);
         const std::string tag = tagName ? ue.name(tagName) : "";
         const std::string category = tag.contains('.') ? categoryOf(tag) : categoryOfClass(ue.nameOf(ue.classOf(definition)), manifest_.catalogClass);
@@ -403,12 +411,51 @@ void Inventory::loadDescriptions(Reader& ue)
     for (std::size_t n = 0; n < kPerPass && !descriptionQueue_.empty(); ++n) {
         const auto [definition, text] = descriptionQueue_.front();
         descriptionQueue_.pop_front();
-        read.emplace_back(definition, textAt(ue, text));
+        read.emplace_back(definition, cachedText(ue, cacheKey(ue, definition, manifest_.descriptionField), text));
     }
     descriptionsPending_ = !descriptionQueue_.empty();
+    if (!descriptionsPending_)
+        saveCache();
     const std::lock_guard guard(lock_);
     for (auto& [definition, text] : read)
         descriptions_[definition] = std::move(text);
+}
+
+void Inventory::useCache(std::string_view saved, std::function<void(const std::string& text)> save)
+{
+    saveCache_ = std::move(save);
+    cached_ = readTextCache(saved);
+    access_.log(std::format("inventory: {} texts in the cache", cached_.size()));
+}
+
+// textAt, or the text saved last time under `key`. The first three saved texts used are checked against the game: one
+// that differs (the game's language changed) drops the cache, the texts after it are read through the engine; one the
+// game gives empty (not readable now) is no check. Empty texts are not kept.
+std::string Inventory::cachedText(Reader& ue, const std::string& key, std::uintptr_t address)
+{
+    std::string text;
+    if (const auto found = cached_.find(key); found == cached_.end()) {
+        text = textAt(ue, address);
+    } else if (cacheChecks_ < kCacheChecks && !(text = textAt(ue, address)).empty()) {
+        ++cacheChecks_;
+        if (text != found->second) {
+            access_.log("inventory: the cached texts are not the game's (another language?): read again");
+            cached_.clear();
+        }
+    } else {
+        text = found->second;
+    }
+    if (!text.empty())
+        used_[key] = text;
+    return text;
+}
+
+// Writes what this session used: texts no longer in the game are left out.
+void Inventory::saveCache() const
+{
+    if (!saveCache_ || used_.empty())
+        return;
+    saveCache_(writeTextCache(used_));
 }
 
 std::string Inventory::description(std::uintptr_t definition) const
@@ -464,7 +511,7 @@ std::string Inventory::rowTag(Reader& ue, std::uintptr_t row, const Field& id)
 }
 
 // A catalog row's title: the row's own text field when it has one, else the text field of its item class's defaults
-// (Of Ash and Steel's Name, on BP_MainItem_C); "" if neither.
+// (a Name field on BP_BaseItem_C); "" if neither.
 std::string Inventory::rowTitle(Reader& ue, std::uintptr_t row, const std::optional<Field>& titleInRow, std::uintptr_t itemClass,
                                 const std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults,
                                 const std::function<std::string(std::uintptr_t)>& titleOf)
@@ -477,7 +524,7 @@ std::string Inventory::rowTitle(Reader& ue, std::uintptr_t row, const std::optio
     return {};
 }
 
-void Inventory::buildRows(Reader& ue, const std::function<std::string(std::uintptr_t)>& titleOf)
+void Inventory::buildRows(Reader& ue)
 {
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> tables; // table, its RowMap
     std::unordered_map<std::uintptr_t, std::uintptr_t> defaults;    // class -> its default object
@@ -527,7 +574,8 @@ void Inventory::buildRows(Reader& ue, const std::function<std::string(std::uintp
             access_.read(row + static_cast<std::uintptr_t>(definition->offset), &itemClass, 8);
             if (tag.empty() || !itemClass || !seen.insert(tag).second)
                 continue;
-            const std::string title = rowTitle(ue, row, titleInRow, itemClass, defaults, titleOf);
+            const std::string title = rowTitle(ue, row, titleInRow, itemClass, defaults,
+                                               [&](std::uintptr_t address) { return cachedText(ue, tag + "|" + manifest_.titleField, address); });
             titles.emplace_back(itemClass, title);
             if (excluded(tag, title, category)) {
                 excludedDefinitions_[itemClass] = true;
@@ -542,8 +590,8 @@ void Inventory::buildRows(Reader& ue, const std::function<std::string(std::uintp
                 }
             ++kept;
         }
-        // A small loot table (a few items of its own, the rest found in larger tables, or one or two rows: "GoldRND_25",
-        // "Tier3_NPC" in Of Ash and Steel) is not a category for players: its items go with the miscellaneous ones.
+        // A small loot table (a few items of its own, the rest found in larger tables, or one or two rows: "CoinsRND_10",
+        // "Rank2_NPC") is not a category for players: its items go with the miscellaneous ones.
         if (kept > 0 && kept < 10 && (kept < count || count < 3))
             for (auto it = items.end() - kept; it != items.end(); ++it)
                 it->category = "Other items";
@@ -799,7 +847,7 @@ void Inventory::remove(const CarriedItem& item, int count)
 void Inventory::addGold(int amount)
 {
     post([this, amount](Reader& ue) {
-        // The inventory itself when it is of that class (Of Ash and Steel), else the first live object of it.
+        // The inventory itself when it is of that class (a Blueprint inventory), else the first live object of it.
         const std::uintptr_t inventory = owner(ue);
         const std::uintptr_t holder = inventory && ue.isA(inventory, manifest_.gold.objectClass) ? inventory : instance(ue, manifest_.gold.objectClass);
         const std::string failed = holder ? call(ue, holder, manifest_.gold, {.count = amount}) : "no " + manifest_.gold.objectClass;
@@ -903,7 +951,7 @@ void Inventory::loadIcons(Reader& ue)
 
 // A picture is handed to the menu 3 s after its Direct3D texture appears (the engine uploads the picture into it a
 // little after creating it), if the texture object is still alive and still leads to the same Direct3D texture: Unreal 5
-// games free them quickly despite the RootSet flag (Dawnwalker), and the menu copies them at once. A dead one is loaded
+// games free them quickly despite the RootSet flag (seen in an open-world RPG), and the menu copies them at once. A dead one is loaded
 // again.
 void Inventory::settleIcons(Reader& ue)
 {
@@ -976,16 +1024,31 @@ void Inventory::loop()
                 continue;
             }
         }
-        // The catalog waits for a game to be loaded: some definitions load with the world.
-        // Not readable once (a title screen's world): tried again with another character, every 30 s at most, since each
-        // try walks the object table.
+        // The catalog waits for a game to be loaded: some definitions load with the world. And for the character to be
+        // there for 10 s: its reading calls the game, and a call into a part not set up yet (a save just loaded) crashed
+        // the game. Not readable once (a title screen's world): tried again with another character, every 30 s at most,
+        // since each try walks the object table.
         const auto now = std::chrono::steady_clock::now();
-        if (catalog().empty() && (waiting_ || now - catalogTried_ > std::chrono::seconds(30))) {
+        const std::uintptr_t pawn = catalog().empty() ? ue->playerPawn() : 0;
+        std::int32_t pawnIndex = -1; // a save loaded may make the new character at the old one's address
+        if (pawn && access_.read(pawn + xm::unreal::kInternalIndex, &pawnIndex, 4) && (pawn != pawnSeen_ || pawnIndex != pawnSeenIndex_)) {
+            pawnSeen_ = pawn;
+            pawnSeenIndex_ = pawnIndex;
+            pawnSince_ = now;
+        }
+        if (pawn && now - pawnSince_ > std::chrono::seconds(10) && (waiting_ || now - catalogTried_ > std::chrono::seconds(30))) {
             if (!waiting_)
                 catalogTried_ = now;
-            if (const std::uintptr_t pawn = ue->playerPawn(); pawn && (waiting_ || pawn != catalogTriedFor_)) {
+            if (waiting_ || pawn != catalogTriedFor_) {
                 catalogTriedFor_ = pawn;
+                const auto started = std::chrono::steady_clock::now();
                 buildCatalog(*ue);
+                // Not with descriptions pending (saved once they are read) nor an empty catalog (a title screen): a save
+                // now would drop last time's texts.
+                if (!descriptionsPending_ && !catalog().empty())
+                    saveCache();
+                access_.log(std::format("inventory: catalog read in {} ms",
+                                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()));
                 readCarried(*ue);
                 carriedRead_ = true;
             }
@@ -1013,7 +1076,7 @@ void Inventory::loop()
     }
 }
 
-// Finds ahead what the first action needs, each a walk of the object table (6 s in Dawnwalker): the player's inventory
+// Finds ahead what the first action needs, each a walk of the object table (6 s in an open-world RPG): the player's inventory
 // and the objects of the classes the manifest names. Otherwise the player's first add waits for all of them. Until there
 // is an inventory (main menu), tried every 30 s only, not to keep a core busy.
 void Inventory::prepare(Reader& ue)

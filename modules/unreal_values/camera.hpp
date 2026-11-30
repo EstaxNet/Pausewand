@@ -3,7 +3,7 @@
 // Free camera and photo mode for Unreal games, through the engine's own functions only (no per-game discovery):
 // a CameraActor spawned where the view is, the player's view switched to it, moved from the keyboard; the game's
 // widgets hidden; the world slowed almost to a stop by the caller (the engine's pause freezes the camera too).
-// Found on The Blood of Dawnwalker (Unreal 5.5), 27 November 2026.
+// Found on an open-world RPG (Unreal 5.5), 27 November 2026.
 
 #include <functional>
 #include <string>

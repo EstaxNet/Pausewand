@@ -42,12 +42,12 @@ add_library(xm_view STATIC src/view/menu_view.cpp src/view/image.cpp)
 target_link_libraries(xm_view PUBLIC xm_core imgui ole32 windowscodecs)
 target_compile_definitions(xm_view PRIVATE NOMINMAX)
 
-add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src/host/diagnostic.cpp src/host/files.cpp src/host/iat.cpp src/host/input_guard.cpp
+add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src/host/tone.cpp src/host/diagnostic.cpp src/host/files.cpp src/host/iat.cpp src/host/input_guard.cpp
     src/host/log.cpp src/host/modules.cpp src/host/nav_input.cpp)
 target_include_directories(Pausewand PRIVATE sdk)
 set_target_properties(Pausewand PROPERTIES SUFFIX ".asi")
 target_compile_definitions(Pausewand PRIVATE NOMINMAX PAUSEWAND_VERSION="${PROJECT_VERSION}")
-target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput ole32 windowscodecs version)
+target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput ole32 windowscodecs version xaudio2)
 
 # Example module; built into modules\, then installed into the test Pausewand.pak (below).
 add_library(example_module SHARED examples/example_module/example_module.cpp)
@@ -86,7 +86,7 @@ target_link_libraries(xm_pack PUBLIC bcrypt)
 target_compile_definitions(xm_pack PRIVATE NOMINMAX)
 
 # Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/blocks.cpp
+add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp
             modules/unreal_values/positions.cpp)
 target_include_directories(unreal_values PRIVATE sdk)
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)

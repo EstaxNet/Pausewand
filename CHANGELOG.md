@@ -13,6 +13,9 @@ What the first published version will hold.
 
 ### Menu
 
+- A cache in the player's store (`cache/`): what modules read from the game once and can read again. Emptied when the
+  game's executable changes, or with the Pausewand page's Clear the cache button. The item catalog's titles and
+  descriptions are kept there: on a game tested, the catalog is ready in 2 s instead of 32, its descriptions at once.
 - Injected menu (`Pausewand.asi`, loaded by Ultimate ASI Loader), drawn in Direct3D 12 and Direct3D 11, in HDR10, at any
   resolution and with frame generation (DLSS-G) on; the game gets no keyboard or mouse input while it is open.
 - Full-screen layout: sections, pages of rows (switches, sliders, choices, actions, texts, live values), and item grids
@@ -76,6 +79,22 @@ What the first published version will hold.
   a page), a slimmer header, and the selected row's detail only as tall as what it says. A list or an item grid longer
   than the page reaches its bottom: no strip left empty under the last row.
 - `order` lines: the Player page in the creator's order; buttons and typed amounts always above the switches.
+- SDK 1.2: `overlay` and the canvas functions draw over the game while the menu is closed; `tone` plays a beep. The
+  example module shows both.
+- `recipes` lines: the Overlay page's herbalist circles in gold what the known recipes lack.
+- What calls the game by itself (the Overlay page, show and unavailable lines, the item catalog) waits 10 s after a
+  character appears (a save loaded): a call into a part still being set up could crash the game. Show values read "..."
+  until then.
+- Tones no longer set the calling thread's COM apartment (a game thread could then fail to make it single-threaded).
+- The Overlay page's radar (around the player, the view's direction up) and session summary (what was emptied,
+  gathered or defeated while the overlay was on, the distance walked).
+- Each Overlay category has its own icon (`icon` on detect lines: chest, gem, sword, crossed swords, leaf, bag), the
+  map's marker a pin. The Overlay page's icon is a radar. `detect` lines name points by their item's title and value,
+  color them by rarity (`lowest` when the game's scale starts above junk, `quest` for quest items in yellow), mark
+  theft and locks, draw health bars, and may keep to the game's enemies; the page shows the map's marker.
+- A `show` line may read a field of its function's result (`Function.Field`).
+- `detect` lines: the Overlay page marks what is around the player (circles with the distance, an arrow for what is out
+  of view), with a range, a minimum value and a treasure detector that beeps faster as the player nears.
 - `stop` lines: a switch under which one of the game's C++ functions does nothing (the clock frozen); the menu's buttons
   still get it. `{=Function.Field}` gives a call what another function of the object returns.
 - `literal` lines: a switch that makes a blueprint pass another bool constant to a game function (free crafting).

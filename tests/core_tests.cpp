@@ -13,6 +13,7 @@
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
 #include "unreal/enemies.hpp"
+#include "unreal/text_cache.hpp"
 
 #include <pausewand.h>
 
@@ -637,7 +638,7 @@ static void itemGrid()
 
     CHECK(folded("ÉCAILLE Àbc") == "ecaille abc");
     CHECK(displayName("CraftingIngredients") == "Crafting ingredients" && displayName("OtherItems") == "Other items");
-    CHECK(displayName("Junk_NPC") == "Junk NPC" && displayName("NPCItems") == "NPC items" && displayName("Tier3_NPC") == "Tier3 NPC");
+    CHECK(displayName("Junk_NPC") == "Junk NPC" && displayName("NPCItems") == "NPC items" && displayName("Rank2_NPC") == "Rank2 NPC");
     CHECK(displayName("Potion") == "Potion" && displayName("lightSource") == "Light source" && displayName("__") == "");
     CHECK(menu.play("/unterminated") == '/');
 }
@@ -1046,7 +1047,7 @@ static void unrealReflection()
     CHECK(reader.follow(controller, "Pawn/Stats", &parent) == heroStats && parent == hero);
     CHECK(reader.follow(hero, "Stats") == heroStats);
     CHECK(reader.follow(controller, "Missing/Stats") == 0);
-    // A field that leads to the owner itself (Hogwarts Legacy's state object, owned by something else than the pawn).
+    // A field that leads to the owner itself (an open-world game's state object, owned by something else than the pawn).
     // Its parent is its Outer: the holder checks at each pass that the owner still belongs to its parent, and the owner
     // given as its own parent made each pass a new world (asking the speed back to 1 was then never applied).
     put64(hero + 0x20, controller);
@@ -1056,12 +1057,12 @@ static void unrealReflection()
 static void manifestParsing()
 {
     std::string error;
-    const auto manifest = parseManifest("# found 2026-11-26\r\ngame The Blood of Dawnwalker\nexe Dawnwalker.exe\n\n"
+    const auto manifest = parseManifest("# found 2026-11-26\r\ngame The Lantern Keeper\nexe LanternKeeper.exe\n\n"
                                         "value Health HeroAttributeSet Health gas MaxHealth\n"
                                         "value Gold Wallet Coins int32\n",
                                         error);
     CHECK(manifest && error.empty());
-    CHECK(manifest->game == "The Blood of Dawnwalker" && manifest->exe == "Dawnwalker.exe");
+    CHECK(manifest->game == "The Lantern Keeper" && manifest->exe == "LanternKeeper.exe");
     CHECK(manifest->values.size() == 2);
     CHECK(manifest->values[0].kind == ValueKind::Gas && manifest->values[0].maxField == "MaxHealth");
     CHECK(manifest->values[1].kind == ValueKind::Int32 && manifest->values[1].maxField.empty());
@@ -1071,9 +1072,9 @@ static void manifestParsing()
     CHECK(!parseManifest("speed 2\n", error));
 
     // An owner path and a held number: a game that counts the damage taken keeps it at 0.
-    const auto solasta = parseManifest("value Health AvatarActor/VitalityAttributeSet WoundPoints gas =0\n", error);
-    CHECK(solasta && solasta->values[0].owner == "AvatarActor/VitalityAttributeSet");
-    CHECK(solasta->values[0].constant == 0.0 && solasta->values[0].maxField.empty());
+    const auto wounds = parseManifest("value Health AvatarActor/VitalityAttributeSet WoundPoints gas =0\n", error);
+    CHECK(wounds && wounds->values[0].owner == "AvatarActor/VitalityAttributeSet");
+    CHECK(wounds->values[0].constant == 0.0 && wounds->values[0].maxField.empty());
     CHECK(!parseManifest("value A B C gas =x\n", error) && error.starts_with("line 1:"));
 
     // An effect removed through the game's function, and where ProcessEvent sits.
@@ -1115,7 +1116,7 @@ static void manifestParsing()
     CHECK(inventory->inventory->gold.objectClass == "CompanyComponent" && inventory->inventory->gold.args[0] == "{count}");
     const auto again = parseManifest(toText(*inventory), error);
     CHECK(again && again->inventory && toText(*again) == toText(*inventory));
-    // The handle model (Dawnwalker): no item objects, an id made from each definition.
+    // The handle model (an open-world RPG): no item objects, an id made from each definition.
     const auto handles = parseManifest("inventory ItemStoreComponent\nitems ListItems 16 0 8\n"
                                        "catalog ItemDataAsset ItemKey ItemTitle ItemLore\n"
                                        "handle ItemFunctionLibrary MakeItemHandle {owner} {definition} 0\n"
@@ -1129,7 +1130,7 @@ static void manifestParsing()
     CHECK(handlesAgain && toText(*handlesAgain) == toText(*handles));
     CHECK(!parseManifest("items ListItems 16 x 8\n", error) && error.starts_with("line 1:"));
 
-    // The rows model (Of Ash and Steel): copies of DataTable rows, kept in several array fields of the owner.
+    // The rows model (an Unreal 4 RPG): copies of DataTable rows, kept in several array fields of the owner.
     const auto rows = parseManifest("inventory BP_Backpack_C\ncatalog S_ItemRow ID Name\nrows Class Quantity\n"
                                     "slots Pocket1 Pocket2 Pocket3 Pocket4\n"
                                     "give Put_Item_In_Backpack {row} {field:Hero_Gear}\nremove Take_Item_Amount {entry} {count}\n"
@@ -1371,28 +1372,28 @@ static void layeredFiles()
     xm::Store shipped;
     CHECK(shipped.open(dir / L"Pausewand.pak", error));
     shipped.write("modules/unreal_values.dll", "dll");
-    shipped.write("settings/Dawnwalker.txt", "language fr");
-    shipped.write("teleport/Dawnwalker.txt", "Camp 1 2 3");
+    shipped.write("settings/LanternKeeper.txt", "language fr");
+    shipped.write("teleport/LanternKeeper.txt", "Camp 1 2 3");
     xm::Store player;
     CHECK(player.open(dir / L"player.pak", error));
 
     xm::Layers files(shipped, player);
     CHECK(files.migrate() == 2); // settings and teleport, not the module
-    CHECK(player.read("teleport/Dawnwalker.txt") == "Camp 1 2 3" && !player.read("modules/unreal_values.dll"));
+    CHECK(player.read("teleport/LanternKeeper.txt") == "Camp 1 2 3" && !player.read("modules/unreal_values.dll"));
     CHECK(files.migrate() == 0); // once only: the player's store says it is in the current format
-    files.write("teleport/Dawnwalker.txt", "Camp 1 2 3\nTower 4 5 6");
-    CHECK(shipped.read("teleport/Dawnwalker.txt") == "Camp 1 2 3");           // the shipped file is never written
-    CHECK(files.read("teleport/Dawnwalker.txt") == "Camp 1 2 3\nTower 4 5 6"); // the player's comes first
+    files.write("teleport/LanternKeeper.txt", "Camp 1 2 3\nTower 4 5 6");
+    CHECK(shipped.read("teleport/LanternKeeper.txt") == "Camp 1 2 3");           // the shipped file is never written
+    CHECK(files.read("teleport/LanternKeeper.txt") == "Camp 1 2 3\nTower 4 5 6"); // the player's comes first
     CHECK(files.read("modules/unreal_values.dll") == "dll");                     // the shipped one beneath
     // Each name once, from both: a module listing its files sees the shipped and the player's together.
-    CHECK(files.list("teleport/") == std::vector<std::string>{"teleport/Dawnwalker.txt"});
+    CHECK(files.list("teleport/") == std::vector<std::string>{"teleport/LanternKeeper.txt"});
     CHECK(files.list().size() == 4 && files.list().front() == "modules/unreal_values.dll"); // with the format mark
     // A player's store made before (no format mark, but files): kept as it is, nothing copied over it.
     xm::Store older;
     CHECK(older.open(dir / L"older.pak", error));
-    older.write("teleport/Dawnwalker.txt", "Mine");
+    older.write("teleport/LanternKeeper.txt", "Mine");
     xm::Layers again(shipped, older);
-    CHECK(again.migrate() == 0 && older.read("teleport/Dawnwalker.txt") == "Mine");
+    CHECK(again.migrate() == 0 && older.read("teleport/LanternKeeper.txt") == "Mine");
     std::filesystem::remove_all(dir);
 }
 
@@ -1419,6 +1420,91 @@ static void eachLines()
           text.contains("each \"Calm animals\" AnimalAgent SetCalm 1\n"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent\n", error) && error.starts_with("line 1: each"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when\n", error) && error.starts_with("line 1: each"));
+}
+
+// The detect lines: what the Overlay page marks, with its conditions and options. Each one round-trips (read again
+// from its own text); a range out of a byte's values, an option without its value or an unknown one is refused.
+static void detectLines()
+{
+    std::string error;
+    const auto reparsed = [&error](const Manifest& manifest) { return parseManifest(toText(manifest), error); };
+
+    // Conditions: state ranges and a named object, then a value.
+    const auto manifest = parseManifest("detect Caches ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot beep\n"
+                                        "detect \"Lying items\" PickupComponent state State 4-4 state Item/Rarity 6-7 value Item/Price\n", error);
+    CHECK(manifest && manifest->detects.size() == 2);
+    const ManifestDetect& caches = manifest->detects[0];
+    CHECK(caches.conditions.size() == 2 && caches.beep);
+    CHECK(caches.conditions[0].path == "Interaction/State" && caches.conditions[0].min == 2 && caches.conditions[0].max == 4);
+    CHECK(caches.conditions[1].name == "HiddenLoot");
+    const ManifestDetect& items = manifest->detects[1];
+    CHECK(items.label == "Lying items" && items.valuePath == "Item/Price" && !items.beep);
+    CHECK(items.conditions.size() == 2 && items.conditions[1].min == 6);
+    const auto again = reparsed(*manifest);
+    CHECK(again && again->detects.size() == 2 && again->detects[0].beep && again->detects[0].conditions[1].path == "Loot/Table" &&
+          again->detects[1].conditions[1].max == 7 && again->detects[1].valuePath == "Item/Price");
+
+    // Paths that name and color a point.
+    const auto paths = parseManifest("detect Items PickupComponent title Item rarity Item/Rarity stolen bStolen locked Lock.bOn\n", error);
+    CHECK(paths && paths->detects[0].titlePath == "Item" && paths->detects[0].rarityPath == "Item/Rarity" &&
+          paths->detects[0].stolenPath == "bStolen" && paths->detects[0].lockedPath == "Lock.bOn");
+    const auto pathsAgain = reparsed(*paths);
+    CHECK(pathsAgain && pathsAgain->detects[0].lockedPath == "Lock.bOn" && pathsAgain->detects[0].titlePath == "Item");
+
+    // The rarity scale: junk's value and quest items' value; without quest, none (-1).
+    const auto rarity = parseManifest("detect Items PickupComponent rarity Item/Rarity lowest 1 quest 8\n", error);
+    CHECK(rarity && rarity->detects[0].rarityLowest == 1 && rarity->detects[0].rarityQuest == 8);
+    const auto rarityAgain = reparsed(*rarity);
+    CHECK(rarityAgain && rarityAgain->detects[0].rarityLowest == 1 && rarityAgain->detects[0].rarityQuest == 8);
+    CHECK(parseManifest("detect Items PickupComponent\n", error)->detects[0].rarityQuest == -1);
+
+    // An enemy's bar, among the game's enemies only.
+    const auto enemy = parseManifest("detect Enemies HealthSet bar Health MaxHealth hostile\n", error);
+    CHECK(enemy && enemy->detects[0].hostile && enemy->detects[0].barPath == "Health" && enemy->detects[0].barMaxPath == "MaxHealth");
+    const auto enemyAgain = reparsed(*enemy);
+    CHECK(enemyAgain && enemyAgain->detects[0].hostile && enemyAgain->detects[0].barMaxPath == "MaxHealth");
+
+    const auto icon = parseManifest("detect Plants PlantActor icon leaf\n", error);
+    CHECK(icon && icon->detects[0].icon == "leaf");
+    const auto iconAgain = reparsed(*icon);
+    CHECK(iconAgain && iconAgain->detects[0].icon == "leaf");
+
+    // Refused.
+    CHECK(!parseManifest("detect Chests ChestActor state Interaction/State 4-2\n", error) && error.starts_with("line 1: detect")); // min above max
+    CHECK(!parseManifest("detect Chests ChestActor state Interaction/State 2-4x\n", error));  // not a number
+    CHECK(!parseManifest("detect Chests ChestActor state Interaction/State 2-300\n", error)); // beyond a byte
+    CHECK(!parseManifest("detect Items PickupComponent quest x\n", error));
+    CHECK(!parseManifest("detect Items PickupComponent lowest 300\n", error));
+    CHECK(!parseManifest("detect Enemies HealthSet bar Health\n", error)); // a bar without its maximum
+    CHECK(!parseManifest("detect Chests\n", error));                       // no class
+    CHECK(!parseManifest("detect Chests ChestActor color red\n", error));  // an unknown option
+    CHECK(!parseManifest("detect Plants PlantActor icon lef\n", error));   // an unknown icon
+}
+
+// The recipes line, for the Overlay page's herbalist: it round-trips; one without its ingredients field is refused.
+static void recipesLine()
+{
+    std::string error;
+    const auto recipes = parseManifest("recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients\n", error);
+    CHECK(recipes && recipes->recipes && recipes->recipes->table == "RecipeTable" && recipes->recipes->ingredients == "Ingredients");
+    const auto again = parseManifest(toText(*recipes), error);
+    CHECK(again && again->recipes && again->recipes->function == "GetKnownRecipes");
+    CHECK(!parseManifest("recipes CraftingSystem GetKnownRecipes RecipeTable\n", error) && error.starts_with("line 1: recipes"));
+}
+
+// The texts cache's file: tabs, line breaks and backslashes survive it, in texts and keys; another format, or a line
+// without a tab, is not read.
+static void textCache()
+{
+    const std::unordered_map<std::string, std::string> texts{
+        {"Pkg.Sword|Title", "Sword"}, {"Pkg.Note|Desc", "Line one\nline\ttwo \\n end\\"}, {"row_7|Title", ""},
+        {"row\t8\n|Title", "Odd id"}};
+    const std::string file = xm::unreal::writeTextCache(texts);
+    CHECK(file.starts_with("pausewand texts 1\n") && std::ranges::count(file, '\n') == 4);
+    CHECK(xm::unreal::readTextCache(file) == texts);
+    CHECK(xm::unreal::readTextCache("pausewand texts 12\nA\tB").empty());
+    CHECK(xm::unreal::readTextCache("pausewand texts 1\nno tab\nA\tB\n") == (std::unordered_map<std::string, std::string>{{"A", "B"}}));
+    CHECK(xm::unreal::readTextCache("").empty());
 }
 
 // The block lines: a game function whose calls about the player (a parameter holding the player's character) never
@@ -1630,6 +1716,9 @@ int main()
     boolArguments();
     literalLines();
     stopLines();
+    detectLines();
+    recipesLine();
+    textCache();
     locations();
     enemyHealthRule();
     navigationWraps();
