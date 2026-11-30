@@ -4,6 +4,7 @@
 
 #include "artwork.hpp"
 #include "blocks.hpp"
+#include "descriptions.hpp"
 #include "eaches.hpp"
 #include "sets.hpp"
 #include "enemies.hpp"
@@ -640,7 +641,7 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
             host->info(page, g_manifest->shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
         for (const xm::ManifestCommand& call : g_manifest->calls) {
             host->action(page, call.label.c_str(), runCharacterCall, const_cast<xm::ManifestCommand*>(&call));
-            host->describe(page, "Through the game's own function: its interface and saves follow.");
+            host->describe(page, descriptions::of(call.label, "Through the game's own function: its interface and saves follow."));
         }
     }
     // Gold, through the inventory made in addInventory (before the menu can be opened).
@@ -665,10 +666,13 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
         host->toggle(page, text.c_str(), switches[i]);
         g_switchesByLabel[text] = switches[i]; // an unavailable line greys it out and turns it off
         const bool whole = value ? values[i].whole : effects[i - values.size()].whole;
-        host->describe(page, (whole ? std::string(xm::tr("The game keeps this while it is on."))
-                              : value ? xm::trf("Keeps {} at its maximum.", xm::tr(label.c_str()))
-                                      : xm::trf("Removes {} as soon as it comes back.", xm::tr(label.c_str())))
-                                 .c_str());
+        if (descriptions::g_byLabel.contains(text))
+            host->describe(page, descriptions::of(text, ""));
+        else
+            host->describe(page, (whole ? std::string(xm::tr("The game keeps this while it is on."))
+                                  : value ? xm::trf("Keeps {} at its maximum.", xm::tr(label.c_str()))
+                                          : xm::trf("Removes {} as soon as it comes back.", xm::tr(label.c_str())))
+                                     .c_str());
     }
     followSwitches();
     // The switches the character lacks, greyed out; one found again after a load is given back.
@@ -752,6 +756,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         say("no manifest for this game in Pausewand.pak (modules/)");
         return false;
     }
+    descriptions::g_byLabel = manifest->descriptions; // before any page is built
     // The game's look: the theme sealed with the manifest, else the theme file the manifest names, in modules/ too.
     // Fonts are relative to modules/.
     if (!sealedTheme.empty() || !manifest->theme.empty()) {

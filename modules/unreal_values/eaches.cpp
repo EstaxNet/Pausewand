@@ -6,6 +6,8 @@
 
 #include "eaches.hpp"
 
+#include "descriptions.hpp"
+
 #include "unreal/calls.hpp"
 
 #include <pausewand.h>
@@ -211,7 +213,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             g_groups.emplace_back().label = line.label;
             group = std::prev(g_groups.end());
             host->toggle(page, line.label.c_str(), &group->on);
-            host->describe(page, "Every character the game has, the ones that appear later too.");
+            host->describe(page, descriptions::of(line.label, "Every character the game has, the ones that appear later too."));
         }
         group->lines.push_back(line);
     }

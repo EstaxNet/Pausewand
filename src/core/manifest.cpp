@@ -270,6 +270,25 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.blocks.push_back(std::move(block));
+        } else if (key == "describe") {
+            std::string_view remaining = rest;
+            std::string label, said;
+            const bool quoted = takeQuoted(remaining, label);
+            if (!quoted) { // one word, then the text
+                const std::size_t space = remaining.find(' ');
+                label = std::string(remaining.substr(0, space));
+                remaining.remove_prefix(space == std::string_view::npos ? remaining.size() : space);
+            }
+            if (!takeQuoted(remaining, said)) { // the text quoted, or the rest of the line
+                while (remaining.starts_with(' '))
+                    remaining.remove_prefix(1);
+                said = std::string(remaining);
+            }
+            if (label.empty() || said.empty()) {
+                error = std::format("line {}: describe <switch or button text> <its line>", number);
+                return std::nullopt;
+            }
+            manifest.descriptions[label] = said;
         } else if (key == "set") {
             std::string_view remaining = rest;
             ManifestSet set;
@@ -471,6 +490,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += (i ? "." : " ") + block.fromPlayer[i];
         text += "\n";
     }
+    for (const auto& [label, line] : manifest.descriptions)
+        text += std::format("describe {} \"{}\"\n", label.contains(' ') ? "\"" + label + "\"" : label, line);
     for (const ManifestSet& set : manifest.sets)
         text += std::format("set {} {} {} {}\n", set.label.contains(' ') ? "\"" + set.label + "\"" : set.label, set.objectClass,
                             set.field, set.value);

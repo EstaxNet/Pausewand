@@ -169,6 +169,20 @@ ones that appear later. After `/`, the arguments of a call made when the switch 
 the object, without arguments, that returns true for the objects to act on; an object for which it turns false is
 left, and acted on again when it turns true.
 
+## Describing a row
+
+```
+describe <switch or button text> <its line>
+```
+
+The line shown under a switch or a button, by the text the player reads in English: a quoted label as written,
+"Infinite Health" for `value Health ...`, a button's label. Without one, the row keeps its default line. The menu
+translates the line into the player's language when its translations have it.
+
+```
+describe "Unlimited item use" "Items used are not consumed."
+```
+
 ## Setting a field everywhere
 
 ```

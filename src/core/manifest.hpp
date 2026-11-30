@@ -69,6 +69,7 @@
 // and {tag} (the definition's tag), {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
 // of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
 
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -214,6 +215,11 @@ struct ManifestSet {
     std::string value;
 };
 
+// The line under a switch or a button of the player module, by the text the player reads in English ("Infinite Health"
+// for a value line labelled Health); without one, the row keeps its default line. Translated by the menu when its
+// translations have the text.
+//     describe "Unlimited item use" "Items used are not consumed."
+//
 // A function of the menu greyed out while a game value is true ("Free camera" while a battle is in progress), the reason
 // shown in its place; a switch that is on is turned off.
 struct ManifestCondition {
@@ -239,6 +245,7 @@ struct Manifest {
     std::vector<ManifestCommand> calls;
     std::vector<ManifestEach> eaches;
     std::vector<ManifestSet> sets;
+    std::map<std::string, std::string> descriptions; // describe lines: a row's text -> its line
     std::vector<ManifestBlock> blocks;
     std::vector<ManifestCondition> conditions;
 };

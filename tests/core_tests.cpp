@@ -1412,6 +1412,21 @@ static void eachLines()
 // The block lines: a game function whose calls about the player (a parameter holding the player's character) never
 // reach the game while a switch is on; lines with one label share it. They round-trip; a line without its parameter
 // is refused.
+static void describeLines()
+{
+    std::string error;
+    const auto manifest = parseManifest("describe \"Unlimited item use\" \"Items used are not consumed.\"\n"
+                                        "describe Slow Everything goes slower.\n", error);
+    CHECK(manifest && manifest->descriptions.size() == 2);
+    CHECK(manifest->descriptions.at("Unlimited item use") == "Items used are not consumed.");
+    CHECK(manifest->descriptions.at("Slow") == "Everything goes slower.");
+    const std::string text = toText(*manifest);
+    CHECK(text.contains("describe \"Unlimited item use\" \"Items used are not consumed.\"\n") &&
+          text.contains("describe Slow \"Everything goes slower.\"\n"));
+    CHECK(parseManifest(text, error)->descriptions == manifest->descriptions);
+    CHECK(!parseManifest("describe \"Unlimited item use\"\n", error) && error.starts_with("line 1: describe"));
+}
+
 static void setLines()
 {
     std::string error;
@@ -1529,6 +1544,7 @@ int main()
     eachLines();
     blockLines();
     setLines();
+    describeLines();
     locations();
     enemyHealthRule();
     navigationWraps();

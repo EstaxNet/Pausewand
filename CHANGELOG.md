@@ -71,6 +71,8 @@ What the first published version will hold.
   ProcessEvent trace; functions of blueprints loaded later (with each character) are found at each load.
 - `answer` lines: under the same switch, a native function without parameters answers a fixed value (true, false or a
   number) to the blueprints and game calls asking it, for a check the game makes in native code.
+- `describe` lines: the line under any switch or button of the player module, by its English text; the menu
+  translates it when it knows it. Without one, a row keeps its default line.
 - `set` lines: a switch under which a field (bool, int or float) of every object of a class holds a value, the
   objects loaded later too; each object gets its own value back when the switch goes off.
 - Switches hold again sooner after a load (about 1.5 s instead of 8): each owner of the manifest's values is looked

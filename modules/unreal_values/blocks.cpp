@@ -6,6 +6,8 @@
 
 #include "blocks.hpp"
 
+#include "descriptions.hpp"
+
 #include "unreal/calls.hpp"
 
 #include <pausewand.h>
@@ -114,7 +116,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             g_groups.emplace_back().label = block.label;
             group = std::prev(g_groups.end());
             host->toggle(page, block.label.c_str(), &group->on);
-            host->describe(page, "No character sees or hears you: no one attacks you, no one witnesses a theft.");
+            host->describe(page, descriptions::of(block.label, "The game keeps this while it is on."));
         }
         group->lines.emplace_back().block = block;
     }

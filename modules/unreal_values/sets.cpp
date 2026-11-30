@@ -4,6 +4,8 @@
 
 #include "sets.hpp"
 
+#include "descriptions.hpp"
+
 #include <pausewand.h>
 #include <windows.h>
 
@@ -136,6 +138,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             g_groups.emplace_back().label = line.label;
             group = std::prev(g_groups.end());
             host->toggle(page, line.label.c_str(), &group->on);
+            host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
         }
         group->lines.emplace_back().set = line;
     }

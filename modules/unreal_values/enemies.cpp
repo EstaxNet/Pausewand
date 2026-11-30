@@ -3,6 +3,8 @@
 
 #include "enemies.hpp"
 
+#include "descriptions.hpp"
+
 #include "unreal/enemies.hpp"
 
 #include <pausewand.h>
@@ -109,7 +111,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
     g_host = host;
     g_line = line;
     host->toggle(page, "Super damage", &g_superDamage);
-    host->describe(page, "Other characters die from the first hit.");
+    host->describe(page, descriptions::of("Super damage", "Other characters die from the first hit."));
     // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now. One
     // waiting more than 2 s (dropped during a load) no longer blocks the next.
     std::thread([&holder] {
