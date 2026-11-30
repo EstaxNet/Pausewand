@@ -31,12 +31,34 @@ struct Target {
     std::uint64_t value = 0;
 };
 
+// An object set, with the value it had and its index in the object table: an object freed and another made at the same
+// address has another index, and must not get the first one's value back.
+struct Original {
+    std::uint64_t value = 0;
+    std::int32_t index = -1;
+};
+
 struct Line {
     xm::ManifestSet set;
-    std::unordered_map<std::uintptr_t, Target> targets;         // per class
-    std::unordered_map<std::uintptr_t, std::uint64_t> originals; // per object: the value it had
+    std::unordered_map<std::uintptr_t, Target> targets;     // per class
+    std::unordered_map<std::uintptr_t, bool> ofClass;       // per class: the line's class, or deriving from it
+    std::unordered_map<std::uintptr_t, Original> originals; // per object
     bool told = false;
 };
+
+// UObjectBase::InternalIndex, after the vtable and the object flags; -1 if unreadable.
+std::int32_t indexOf(std::uintptr_t object)
+{
+    std::int32_t index = -1;
+    g_host->read(object + 0xC, &index, sizeof(index));
+    return index;
+}
+
+// The object as it was set: still alive, at the same index.
+bool same(const xm::unreal::Reader& ue, std::uintptr_t object, const Original& original)
+{
+    return ue.itemOf(object) && indexOf(object) == original.index;
+}
 
 struct Group {
     std::string label;
@@ -99,25 +121,39 @@ void work(Group& group, const xm::unreal::Reader& ue)
     for (Line& line : group.lines) {
         if (!on) {
             for (const auto& [object, original] : line.originals)
-                if (ue.itemOf(object)) // still alive
+                if (same(ue, object, original))
                     if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size)
-                        g_host->write(object + static_cast<std::uintptr_t>(target.offset), &original, target.size);
+                        g_host->write(object + static_cast<std::uintptr_t>(target.offset), &original.value, target.size);
             line.originals.clear();
             continue;
         }
         group.applied = true;
+        // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
+        // put its own back.
+        std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, entry.first, entry.second); });
         std::size_t set = 0;
         for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
             const std::uintptr_t object = ue.object(i);
-            if (!object || line.originals.contains(object) || !ue.isA(object, line.set.objectClass))
+            if (!object)
                 continue;
-            const Target target = targetOf(line, ue, ue.classOf(object));
-            std::uint64_t original = 0;
-            if (!target.size || !g_host->read(object + static_cast<std::uintptr_t>(target.offset), &original, target.size))
+            // The class test once per class: a walk of the object table stays a read per object (the holder's thread
+            // also keeps the values held).
+            const std::uintptr_t structure = ue.classOf(object);
+            auto kind = line.ofClass.find(structure);
+            if (kind == line.ofClass.end())
+                kind = line.ofClass.emplace(structure, ue.isA(object, line.set.objectClass)).first;
+            if (!kind->second)
                 continue;
-            line.originals[object] = original;
-            g_host->write(object + static_cast<std::uintptr_t>(target.offset), &target.value, target.size);
-            ++set;
+            const Target target = targetOf(line, ue, structure);
+            std::uint64_t now = 0;
+            if (!target.size || !g_host->read(object + static_cast<std::uintptr_t>(target.offset), &now, target.size))
+                continue;
+            if (!line.originals.contains(object)) {
+                line.originals[object] = {now, indexOf(object)};
+                ++set;
+            }
+            if (now != target.value)
+                g_host->write(object + static_cast<std::uintptr_t>(target.offset), &target.value, target.size);
         }
         if (set)
             g_host->log(g_host, std::format("{}: {} {} set to {} ({} in all)", line.set.label, set, line.set.field, line.set.value,
@@ -142,15 +178,15 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         }
         group->lines.emplace_back().set = line;
     }
-    // Every 5 s while a switch is on (objects loaded since get the value too), and once after it goes off. A request
-    // waiting more than 10 s (dropped during a load) no longer blocks the next.
+    // At once when a switch goes on, then every 15 s (objects loaded since get the value too: definitions load rarely),
+    // and once after it goes off. A request waiting more than 10 s (dropped during a load) no longer blocks the next.
     std::thread([&holder] {
         for (;; Sleep(500))
             for (Group& group : g_groups) {
                 const bool on = std::atomic_ref(group.on).load();
                 const bool undo = !on && group.applied;
                 const unsigned long long now = GetTickCount64(), asked = group.queuedAt;
-                if ((!on && !undo) || (asked && now - asked < 10000) || (on && !asked && now - group.lastRun < 5000))
+                if ((!on && !undo) || (asked && now - asked < 10000) || (on && group.applied && !asked && now - group.lastRun < 15000))
                     continue;
                 group.queuedAt = now;
                 holder.run([&group](const xm::unreal::Reader& ue, std::uintptr_t) {
