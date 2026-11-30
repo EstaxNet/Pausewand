@@ -30,6 +30,10 @@ struct Holder::Item {
     std::uintptr_t mapField = 0, mapData = 0;
     std::vector<std::uint8_t> params;
     std::string lastReport; // logged only when it changes: an effect's lookup is retried every 2 s
+    // value with a number: what the field held before the switch went on, given back when it goes off (the game does
+    // not compute a multiplier or a speed again by itself). 8 bytes: an attribute's base and current values.
+    std::uintptr_t savedAt = 0;
+    std::uint8_t saved[8] = {};
 
     bool isOn() const { return std::atomic_ref(const_cast<bool&>(on)).load(std::memory_order_relaxed); }
     bool ready() const { return value ? address && (max || value->constant) : !params.empty(); }
@@ -244,6 +248,14 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
     };
     const auto write = [this](std::uintptr_t address, float value) { access_.write(address, &value, 4); };
     for (const auto& item : items_) {
+        if (item->value && item->value->constant && !item->isOn() && item->savedAt) {
+            // shortcut: a change the game made to the field while the switch was on is lost; fine for the multipliers
+            // and speeds such lines hold.
+            if (item->savedAt == item->address)
+                access_.write(item->savedAt + (item->value->kind == ValueKind::Gas ? kAttributeBaseValue : 0), item->saved,
+                              item->value->kind == ValueKind::Gas ? 8 : 4);
+            item->savedAt = 0;
+        }
         if (!item->value || !item->isOn())
             continue;
         if (item->mapField) { // a map rebuilt by the game: its elements moved
@@ -257,6 +269,11 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
         if (!item->ready())
             continue;
         const ManifestValue& value = *item->value;
+        if (value.constant && item->savedAt != item->address) {
+            item->savedAt = item->address; // another character, or a field found again: its own value is kept
+            access_.read(item->address + (value.kind == ValueKind::Gas ? kAttributeBaseValue : 0), item->saved,
+                         value.kind == ValueKind::Gas ? 8 : 4);
+        }
         if (value.kind == ValueKind::Int32) {
             std::int32_t held = static_cast<std::int32_t>(value.constant.value_or(0));
             if (!value.constant)

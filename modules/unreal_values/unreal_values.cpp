@@ -7,6 +7,7 @@
 #include "descriptions.hpp"
 #include "eaches.hpp"
 #include "sets.hpp"
+#include "literals.hpp"
 #include "enemies.hpp"
 #include "core/build.hpp"
 #include "core/i18n.hpp"
@@ -32,7 +33,9 @@
 #include <cwctype>
 #include <deque>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <format>
 #include <fstream>
 #include <optional>
@@ -212,6 +215,11 @@ std::string argumentOf(const xm::unreal::Reader& ue, const std::string& word, st
 {
     if (!word.starts_with('{') || !word.ends_with('}'))
         return word;
+    // "{object:Class}": the first live object of that class (a subsystem a static function wants).
+    if (word.starts_with("{object:")) {
+        const std::uintptr_t object = commandObject(ue, word.substr(8, word.size() - 9), pawn);
+        return object ? std::format("{:X}", object) : "-";
+    }
     std::uintptr_t object = pawn;
     const std::string path = word.substr(1, word.size() - 2);
     for (std::size_t start = 0; object && path != "pawn" && start < path.size();) {
@@ -481,7 +489,7 @@ void reportMissing(const std::vector<std::string>& features)
             g_host->unavailable("Add items", kMissing); // the page's entry
             g_host->unavailable("Add", kMissing);       // its command, and the inventory's
         } else if (feature == "Gold") {
-            g_host->unavailable("Add 1,000 gold", kMissing);
+            g_host->unavailable("Gold to add", kMissing);
         } else if (feature == "Remove") {
             g_host->unavailable("Remove", kMissing);
         } // "Item pictures": tiles keep their letter, nothing to grey
@@ -589,16 +597,97 @@ void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
         g_inventory->add(g_catalog[tiles[i]], quantity);
 }
 
+// The Player page's rows, from every part of the module (values, calls, sets, blocks, enemies), given to the menu in one
+// order: the character's values, then what is done once (buttons, an amount to type), then the switches; within each,
+// as the manifest's order lines say, the rows they do not name after in the order they came.
+namespace rows {
+
+struct Row {
+    int kind = 0; // 0: a value shown, 1: a button or a text, 2: a switch
+    std::string label;
+    std::function<void(const PwHost&, PwPage*)> add;
+    std::optional<std::string> description;
+};
+
+const PwHost* g_real = nullptr;
+PwHost g_recorder{};
+std::vector<Row> g_rows;
+std::vector<Row> g_world; // the ones the manifest's world lines send to the World page, in the same order
+
+// A host like the module's, whose Player page rows are kept for later; anything else goes through.
+const PwHost* recorder(const PwHost* real)
+{
+    g_real = real;
+    std::memcpy(&g_recorder, real, std::min<std::size_t>(real->size, sizeof(PwHost)));
+    g_recorder.log = [](const PwHost*, const char* text) { g_real->log(g_real, text); };
+    g_recorder.info = [](PwPage*, const char* label, void (*value)(void*, char*, std::size_t), void* user) {
+        g_rows.push_back({0, label, [label = std::string(label), value, user](const PwHost& h, PwPage* p) { h.info(p, label.c_str(), value, user); }});
+    };
+    g_recorder.action = [](PwPage*, const char* label, void (*run)(void*), void* user) {
+        g_rows.push_back({1, label, [label = std::string(label), run, user](const PwHost& h, PwPage* p) { h.action(p, label.c_str(), run, user); }});
+    };
+    g_recorder.text = [](PwPage*, const char* label, char* buffer, std::size_t size, void (*changed)(void*), void* user) {
+        g_rows.push_back({1, label, [label = std::string(label), buffer, size, changed, user](const PwHost& h, PwPage* p) {
+                              h.text(p, label.c_str(), buffer, size, changed, user);
+                          }});
+    };
+    g_recorder.toggle = [](PwPage*, const char* label, bool* value) {
+        g_rows.push_back({2, label, [label = std::string(label), value](const PwHost& h, PwPage* p) { h.toggle(p, label.c_str(), value); }});
+    };
+    g_recorder.describe = [](PwPage*, const char* text) {
+        if (!g_rows.empty())
+            g_rows.back().description = text;
+    };
+    return &g_recorder;
+}
+
+// A row, with its line, on `page` of the real host.
+void add(const Row& row, PwPage* page)
+{
+    row.add(*g_real, page);
+    if (row.description)
+        g_real->describe(page, row.description->c_str());
+}
+
+// The rows kept, on `page` of the real host; those named by `world` kept for the World page.
+void show(PwPage* page, const std::vector<std::string>& order, const std::vector<std::string>& world)
+{
+    const auto rank = [&](const Row& row) {
+        const auto named = std::ranges::find(order, row.label);
+        return std::pair(row.kind, named - order.begin()); // not named: order.size(), after the named ones
+    };
+    std::ranges::stable_sort(g_rows, {}, rank);
+    for (Row& row : g_rows)
+        if (std::ranges::find(world, row.label) != world.end())
+            g_world.push_back(std::move(row));
+        else
+            add(row, page);
+    g_rows.clear();
+}
+
+} // namespace rows
+
 // The World page, in every game whose functions can be called: the game's speed (Unreal's own), positions, and photo
 // mode: the world almost stopped (the engine's pause would stop the free camera too), the camera free, the game's
 // interface hidden.
-void addWorldPage(const PwHost* host, const std::string& exe, int processEventSlot)
+void addWorldPage(const PwHost* host, const std::string& exe, int processEventSlot, std::optional<xm::ManifestMarker> marker)
 {
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
     host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
     host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
-    positions::add(*host, *g_holder, world, "teleport/" + std::filesystem::path(exe).stem().string() + ".txt");
+    positions::MarkerSet isSet;
+    if (marker && !marker->isSetFunction.empty())
+        isSet = [check = xm::ManifestCommand{"", marker->isSetClass, marker->isSetFunction, marker->isSetArgs}](
+                    const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            std::string result;
+            // A bool comes back as the menu shows it.
+            return runCommand(ue, check, &result, pawn).empty() && result == xm::tr("Yes");
+        };
+    positions::add(*host, *g_holder, world, "teleport/" + std::filesystem::path(exe).stem().string() + ".txt", std::move(marker),
+                   std::move(isSet));
+    for (const rows::Row& row : rows::g_world) // the manifest's world lines
+        rows::add(row, world);
     host->toggle(world, "Free camera", &g_freeCamera);
     g_switchesByLabel["Free camera"] = &g_freeCamera;
     host->describe(world, "The view leaves the character, the game gets no keys: mouse or arrows turn, the game's movement keys move (jump up, crouch down, sprint faster), Page Up and Down zoom.");
@@ -648,10 +737,24 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
             host->describe(page, descriptions::of(call.label, "Through the game's own function: its interface and saves follow."));
         }
     }
-    // Gold, through the inventory made in addInventory (before the menu can be opened).
+    // Gold, through the inventory made in addInventory (before the menu can be opened): an amount, 1,000 at first, added
+    // at each Enter; one typed instead is kept, in the player's files, for the next times. A negative one takes gold
+    // away, when the game's function allows it.
     if (manifest.inventory && manifest.processEventSlot >= 0 && !manifest.inventory->gold.function.empty()) {
-        host->action(page, "Add 1,000 gold", [](void*) { g_inventory->addGold(1000); }, nullptr);
-        host->describe(page, "Through the game's own function: its interface and saves follow.");
+        static char amount[16] = "1000";
+        static const std::string file = "gold/" + std::filesystem::path(manifest.exe).stem().string() + ".txt";
+        if (PW_HAS(g_host, fileRead)) {
+            char kept[sizeof(amount)] = {};
+            if (const std::size_t size = g_host->fileRead(file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
+                std::memcpy(amount, kept, sizeof(kept));
+        }
+        host->text(page, "Gold to add", amount, sizeof(amount), [](void*) {
+            if (const int count = std::atoi(amount))
+                g_inventory->addGold(count);
+            if (PW_HAS(g_host, fileWrite))
+                g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
+        }, nullptr);
+        host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
     }
     std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
     for (std::size_t i = 0; i < switches.size(); ++i) {
@@ -788,18 +891,24 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     }
 
     g_holder = new xm::unreal::Holder(gameAccess());
-    PwPage* page = addPlayerPage(host, *manifest);
+    const PwHost* gathering = rows::recorder(host); // the Player page's rows, shown in order below
+    PwPage* page = addPlayerPage(gathering, *manifest);
     if (manifest->enemies)
-        enemies::start(host, *g_holder, *manifest->enemies, page);
+        enemies::start(gathering, *g_holder, *manifest->enemies, manifest->hostiles,
+                       {[](const xm::unreal::Reader& ue, const std::string& objectClass, std::uintptr_t pawn) { return commandObject(ue, objectClass, pawn); },
+                        [](const xm::unreal::Reader& ue, const std::string& word, std::uintptr_t pawn) { return argumentOf(ue, word, pawn); }},
+                       page);
     if (manifest->processEventSlot >= 0) {
-        eaches::start(host, *g_holder, manifest->eaches, page);
-        sets::start(host, *g_holder, manifest->sets, page);
-        blocks::start(host, *g_holder, manifest->blocks, page);
+        eaches::start(gathering, *g_holder, manifest->eaches, page);
+        sets::start(gathering, *g_holder, manifest->sets, page);
+        literals::start(gathering, *g_holder, manifest->literals, page);
+        blocks::start(gathering, *g_holder, manifest->blocks, page);
     }
+    rows::show(page, manifest->order, manifest->world);
     if (manifest->artwork && manifest->processEventSlot >= 0)
         artwork::start(host, *g_holder, *manifest->artwork);
     if (manifest->processEventSlot >= 0)
-        addWorldPage(host, manifest->exe, manifest->processEventSlot);
+        addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker);
     g_holder->start();
     watchConditions();
     if (manifest->processEventSlot >= 0) // the holder runs requests only where game functions can be called

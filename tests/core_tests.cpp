@@ -340,6 +340,17 @@ static void textRows()
     menu.type("xx");
     CHECK(!menu.play("b") && !menu.editing() && name == "Camp Nord" && menu.path().size() == 3); // Esc gives up only
     CHECK(!menu.play("b") && menu.current().rows()[0].label == "Camp Nord"); // the list, rebuilt
+
+    // A shortcut on a text row keeps its text again as it is, menu closed (an amount of gold added at each press).
+    std::string amount = "1000";
+    int added = 0;
+    Menu gold("Root");
+    gold.page("Player").text("Gold to add", [&] { return amount; }, [&](std::string value) { amount = std::move(value); ++added; }, 15);
+    gold.toggleOpen();
+    CHECK(!gold.play("sk") && gold.binding());
+    CHECK(gold.press(0x70).empty() && gold.current().rows()[0].shortcut == 0x70);
+    gold.toggleOpen();
+    CHECK(gold.press(0x70) == "Gold to add: 1000" && added == 1 && amount == "1000");
 }
 
 // Sorting a grid (Ctrl+S): game order, name, quantity largest first; kept in the settings.
@@ -510,19 +521,20 @@ static void selectDoesNotRepeat()
 
 static void layoutAnchoring()
 {
-    // 16:9: the whole screen less a 24-pixel margin.
+    // 16:9: the screen's height less a 24-pixel margin, 1.55 times as wide, centered.
     const Frame full = frameFor(1920.0f, 1080.0f);
-    CHECK(near(full.scale, 1.0f) && near(full.x, 24.0f) && near(full.y, 24.0f));
-    CHECK(near(full.width, 1872.0f) && near(full.height, 1032.0f));
+    CHECK(near(full.scale, 1.0f) && near(full.y, 24.0f) && near(full.height, 1032.0f));
+    CHECK(near(full.width, 1032.0f * kFrameAspect) && near(full.x, (1920.0f - full.width) / 2.0f));
 
-    // Ultrawide: the centered 16:9 area (2560 of 5120), the margin scaled with it.
+    // Ultrawide: the same shape, centered, the margin scaled with the height.
     const Frame wide = frameFor(5120.0f, 1440.0f);
-    CHECK(near(wide.scale, 1440.0f / 1080.0f) && near(wide.x, 1280.0f + 32.0f) && near(wide.y, 32.0f));
-    CHECK(near(wide.width, 2560.0f - 64.0f));
+    CHECK(near(wide.scale, 1440.0f / 1080.0f) && near(wide.y, 32.0f) && near(wide.width, (1440.0f - 64.0f) * kFrameAspect));
+    CHECK(near(wide.x, (5120.0f - wide.width) / 2.0f));
 
-    // Narrower than 16:9: the 16:9 area as wide as the screen, centered vertically.
-    const Frame narrow = frameFor(1024.0f, 1080.0f);
-    CHECK(near(narrow.height + narrow.scale * 48.0f, 576.0f) && near(narrow.y, (1080.0f - 576.0f) / 2.0f + narrow.scale * 24.0f));
+    // Narrower (4:3): the same shape as wide as the screen allows, the text scaled with it, centered vertically.
+    const Frame narrow = frameFor(1024.0f, 768.0f);
+    CHECK(near(narrow.scale, 1024.0f / (1080.0f * kFrameAspect)) && near(narrow.width, narrow.height * kFrameAspect));
+    CHECK(narrow.width <= 1024.0f - narrow.scale * 48.0f + 0.5f && near(narrow.y, (768.0f - narrow.height) / 2.0f));
 }
 
 static void itemGrid()
@@ -1412,6 +1424,58 @@ static void eachLines()
 // The block lines: a game function whose calls about the player (a parameter holding the player's character) never
 // reach the game while a switch is on; lines with one label share it. They round-trip; a line without its parameter
 // is refused.
+// A bool constant passed to a call, found by what follows it: the item's variable, false, the quantity 1, the end.
+static void literalLines()
+{
+    std::string error;
+    const auto manifest = parseManifest("literal \"Free crafting\" CraftingScreen_C CraftingSystem.CraftItem bFree true\n", error);
+    CHECK(manifest && manifest->literals.size() == 1 && manifest->literals[0].blueprintClass == "CraftingScreen_C" &&
+          manifest->literals[0].callee == "CraftingSystem.CraftItem" && manifest->literals[0].parameter == "bFree" && manifest->literals[0].value);
+    CHECK(parseManifest(toText(*manifest), error)->literals[0].label == "Free crafting");
+    CHECK(!parseManifest("literal Free CraftingScreen_C CraftItem bFree true\n", error)); // no class before the function
+    CHECK(!parseManifest("literal Free CraftingScreen_C CraftingSystem.CraftItem bFree yes\n", error));
+}
+
+static void boolArguments()
+{
+    using xm::unreal::boolArgument;
+    const std::vector<std::uint8_t> call{0x00, 0x80, 0xF0, 0xD8, 0x0F, 0xA0, 0x01, 0x00, 0x00, 0x28, 0x1D, 0x01, 0x00, 0x00, 0x00, 0x16, 0x14};
+    CHECK(boolArgument(call, 0, 1) == 9u);
+    CHECK(!boolArgument(call, 0, 0)); // false is followed by an argument, not by the end
+    CHECK(!boolArgument(call, 0, 2));
+    const std::vector<std::uint8_t> last{0x00, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x27, 0x16};
+    CHECK(boolArgument(last, 0, 0) == 9u); // a byte 0x28 of a pointer is no constant: what follows it is no end
+    CHECK(!boolArgument(std::vector<std::uint8_t>{0x28, 0x99, 0x16}, 0, 1)); // an expression of unknown size
+}
+
+static void orderLines()
+{
+    std::string error;
+    const auto manifest = parseManifest("order Level \"Gain a level\" \"Infinite Health\"\norder Invisibility\n", error);
+    CHECK((manifest && manifest->order == std::vector<std::string>{"Level", "Gain a level", "Infinite Health", "Invisibility"}));
+    CHECK(parseManifest(toText(*manifest), error)->order == manifest->order);
+    CHECK(!parseManifest("order \"Gain a level\n", error) && error.starts_with("line 1: order"));
+    const auto world = parseManifest("world \"Reveal the map\" Teleport\n", error);
+    CHECK((world && world->world == std::vector<std::string>{"Reveal the map", "Teleport"} && world->order.empty()));
+    CHECK(parseManifest(toText(*world), error)->world == world->world);
+}
+
+static void markerLine()
+{
+    std::string error;
+    const auto manifest = parseManifest("marker MapMarkerSystem 0x568\n", error);
+    CHECK(manifest && manifest->marker && manifest->marker->objectClass == "MapMarkerSystem" && manifest->marker->offset == 0x568);
+    CHECK(toText(*manifest).contains("marker MapMarkerSystem 0x568\n"));
+    CHECK(parseManifest(toText(*manifest), error)->marker->offset == 0x568);
+    CHECK(!parseManifest("marker MapMarkerSystem\n", error) && error.starts_with("line 1: marker"));
+    CHECK(!parseManifest("marker MapMarkerSystem 568\n", error));
+    const auto checked = parseManifest("marker MapMarkerSystem 0x568 MapLibrary IsMarkerSet {object:MapMarkerSystem}\n", error);
+    CHECK(checked && checked->marker->isSetClass == "MapLibrary" && checked->marker->isSetFunction == "IsMarkerSet" &&
+          checked->marker->isSetArgs == std::vector<std::string>{"{object:MapMarkerSystem}"});
+    CHECK(toText(*checked).contains("marker MapMarkerSystem 0x568 MapLibrary IsMarkerSet {object:MapMarkerSystem}\n"));
+    CHECK(!parseManifest("marker MapMarkerSystem 0x568 MapLibrary\n", error));
+}
+
 static void describeLines()
 {
     std::string error;
@@ -1507,6 +1571,11 @@ static void enemiesLine()
           manifest->enemies->health == "Health");
     CHECK(toText(*manifest).contains("enemies CreatureAttributeSet Health\n"));
     CHECK(!parseManifest("enemies CreatureAttributeSet\n", error) && error.starts_with("line 1:"));
+    const auto hostile = parseManifest("hostiles AgentComponent/Agent AISubsystem GetEnemiesInRange {AgentComponent/Agent} 4000\n", error);
+    CHECK(hostile && hostile->hostiles && hostile->hostiles->fromCharacter == "AgentComponent/Agent" &&
+          hostile->hostiles->function == "GetEnemiesInRange" && hostile->hostiles->args.size() == 2);
+    CHECK(toText(*hostile).contains("hostiles AgentComponent/Agent AISubsystem GetEnemiesInRange {AgentComponent/Agent} 4000\n"));
+    CHECK(!parseManifest("hostiles AgentComponent/Agent AISubsystem\n", error) && error.starts_with("line 1: hostiles"));
 }
 
 // A file saved with a UTF-8 byte order mark (Notepad, PowerShell 5) reads as the same text: a creator's theme or
@@ -1545,6 +1614,10 @@ int main()
     blockLines();
     setLines();
     describeLines();
+    markerLine();
+    orderLines();
+    boolArguments();
+    literalLines();
     locations();
     enemyHealthRule();
     navigationWraps();

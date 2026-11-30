@@ -504,7 +504,7 @@ void sections(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
     const Page& root = *menu.path().front();
     const bool atHome = menu.path().size() == 1;
     const Page* open = atHome ? nullptr : menu.path()[1];
-    const float rowHeight = 56.0f * s, gap = 6.0f * s, pad = 12.0f * s;
+    const float rowHeight = 46.0f * s, gap = 4.0f * s, pad = 10.0f * s;
     float y = box.y0 + pad;
     const auto rows = root.rows();
     const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (box.height() - pad * 2.0f + gap) / (rowHeight + gap)));
@@ -518,12 +518,12 @@ void sections(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
         spot(line, Spot::Section, i);
         if (isOpen || focused)
             card(draw, line, th().radiusChip * s, th().chip, focused ? th().focus : th().borderStrong, focused ? 2.0f * s : 1.0f);
-        const float cx = line.x0 + 30.0f * s, cy = y + rowHeight / 2.0f;
-        draw.AddCircleFilled({cx, cy}, 18.0f * s, isOpen || focused ? th().borderStrong : th().chip);
-        icon(draw, kindIcon(row), cx, cy, 19.0f * s, th().text);
+        const float cx = line.x0 + 26.0f * s, cy = y + rowHeight / 2.0f;
+        draw.AddCircleFilled({cx, cy}, 15.0f * s, isOpen || focused ? th().borderStrong : th().chip);
+        icon(draw, kindIcon(row), cx, cy, 16.0f * s, th().text);
         draw.PushClipRect({line.x0, line.y0}, {line.x1 - 30.0f * s, line.y1}, true);
-        label.left(line.x0 + 60.0f * s, y, rowHeight, menu.unavailable(row.label) ? th().faint : th().text,
-                   fitted(label, tr(row.label.c_str()), line.x1 - 30.0f * s - (line.x0 + 60.0f * s)));
+        label.left(line.x0 + 52.0f * s, y, rowHeight, menu.unavailable(row.label) ? th().faint : th().text,
+                   fitted(label, tr(row.label.c_str()), line.x1 - 30.0f * s - (line.x0 + 52.0f * s)));
         draw.PopClipRect();
         if (focused)
             icon(draw, "chevron", line.x1 - 18.0f * s, cy, 15.0f * s, th().text);
@@ -544,15 +544,15 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
         draw.AddRectFilled({line.x0 + 5.0f * s, line.y0 + 14.0f * s}, {line.x0 + 8.0f * s, line.y1 - 14.0f * s}, th().accent, 2.0f * s);
     const Toggle* toggle = std::get_if<Toggle>(&row.kind);
     const bool lit = toggle && *toggle->value;
-    const float ix = line.x0 + 16.0f * s, iy = y + (cardHeight - 48.0f * s) / 2.0f;
-    draw.AddRectFilled({ix, iy}, {ix + 48.0f * s, iy + 48.0f * s}, lit ? th().chipOn : th().chip, th().radiusChip * s);
-    icon(draw, kindIcon(row), ix + 24.0f * s, iy + 24.0f * s, 22.0f * s, lit ? th().chipOnText : th().text);
+    const float ix = line.x0 + 12.0f * s, iy = y + (cardHeight - 40.0f * s) / 2.0f;
+    draw.AddRectFilled({ix, iy}, {ix + 40.0f * s, iy + 40.0f * s}, lit ? th().chipOn : th().chip, th().radiusChip * s);
+    icon(draw, kindIcon(row), ix + 20.0f * s, iy + 20.0f * s, 20.0f * s, lit ? th().chipOnText : th().text);
 
     // An unavailable switch shows no state: it does nothing whatever it says.
     float used = 0.0f;
     if (focused && menu.editing()) {
         const std::string typed = menu.draft() + "|";
-        const float w = std::max(value.width(typed) + 24.0f * s, 220.0f * s), h = 40.0f * s, top = y + (cardHeight - h) / 2.0f;
+        const float w = std::max(value.width(typed) + 24.0f * s, 220.0f * s), h = 36.0f * s, top = y + (cardHeight - h) / 2.0f;
         card(draw, {line.x1 - 20.0f * s - w, top, line.x1 - 20.0f * s, top + h}, th().radiusChip * s, th().well, th().focus, 2.0f * s);
         value.left(line.x1 - 20.0f * s - w + 12.0f * s, top, h, th().text, typed);
         used = w;
@@ -579,15 +579,15 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
             spot(cap, Spot::Shortcut, *index);
         used += capWidth + (used > 0 ? 16.0f * s : 0.0f);
     }
-    const float textX = ix + 64.0f * s, textRoom = line.x1 - 40.0f * s - used - textX;
+    const float textX = ix + 54.0f * s, textRoom = line.x1 - 40.0f * s - used - textX;
     draw.PushClipRect({textX, line.y0}, {line.x1 - 40.0f * s - used, line.y1}, true);
     const std::string* off = menu.unavailable(row.label);
     const std::string note = off ? tr(off->c_str()) : tr(row.description.c_str());
     if (note.empty()) {
         label.left(textX, y, cardHeight, th().text, fitted(label, tr(row.label.c_str()), textRoom));
     } else {
-        label.at(textX, y + cardHeight / 2.0f - label.size - 1.0f * s, off ? th().faint : th().text, fitted(label, tr(row.label.c_str()), textRoom));
-        detail.at(textX, y + cardHeight / 2.0f + 4.0f * s, off ? th().warnText : th().muted, fitted(detail, note, textRoom));
+        label.at(textX, y + cardHeight / 2.0f - label.size, off ? th().faint : th().text, fitted(label, tr(row.label.c_str()), textRoom));
+        detail.at(textX, y + cardHeight / 2.0f + 3.0f * s, off ? th().warnText : th().muted, fitted(detail, note, textRoom));
     }
     draw.PopClipRect();
 }
@@ -597,23 +597,23 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
 void pageHeader(ImDrawList& draw, const Fonts& fonts, const Box& head, float headHeight, const Menu& menu, const Page* shown, float s)
 {
     card(draw, head, th().radiusCard * s, th().card, th().border, 1.0f);
-    const float cx = head.x0 + 58.0f * s, cy = head.y0 + headHeight / 2.0f;
-    draw.AddCircle({cx, cy}, 36.0f * s, th().focus, 0, 2.0f * s);
-    icon(draw, shown && !shown->icon().empty() ? shown->icon() : "chevron", cx, cy, 32.0f * s, th().text);
-    const Pen title{draw, fonts.display, 30.0f * s, true};
-    const Pen sub{draw, fonts.regular, 15.0f * s};
-    const float tx = head.x0 + 112.0f * s;
+    const float cx = head.x0 + 44.0f * s, cy = head.y0 + headHeight / 2.0f;
+    draw.AddCircle({cx, cy}, 24.0f * s, th().focus, 0, 2.0f * s);
+    icon(draw, shown && !shown->icon().empty() ? shown->icon() : "chevron", cx, cy, 22.0f * s, th().text);
+    const Pen title{draw, fonts.display, 26.0f * s, true};
+    const Pen sub{draw, fonts.regular, 14.0f * s};
+    const float tx = head.x0 + 84.0f * s;
     const float room = head.x1 - tx - 24.0f * s;
     if (shown) {
         const float lines = (menu.path().size() > 2 ? 1.0f : 0.0f) + (shown->subtitle().empty() ? 0.0f : 1.0f);
-        float ty = cy - (title.size + lines * 22.0f * s) / 2.0f;
+        float ty = cy - (title.size + lines * 19.0f * s) / 2.0f;
         if (menu.path().size() > 2) {
             sub.at(tx, ty, th().muted, fitted(sub, tr(menu.path()[1]->title().c_str()), room));
-            ty += 22.0f * s;
+            ty += 19.0f * s;
         }
         title.at(tx, ty, th().title, fitted(title, tr(shown->title().c_str()), room));
         if (!shown->subtitle().empty())
-            sub.at(tx, ty + title.size + 4.0f * s, th().muted, fitted(sub, tr(shown->subtitle().c_str()), room));
+            sub.at(tx, ty + title.size + 2.0f * s, th().muted, fitted(sub, tr(shown->subtitle().c_str()), room));
     }
 }
 
@@ -627,13 +627,13 @@ void page(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
         shown = link ? link->page.get() : nullptr;
     }
 
-    const float headHeight = 104.0f * s;
+    const float headHeight = 72.0f * s;
     const Box head{box.x0, box.y0, box.x1, box.y0 + headHeight};
     pageHeader(draw, fonts, head, headHeight, menu, shown, s);
 
-    const Box list{box.x0, head.y1 + 16.0f * s, box.x1, box.y1};
-    const Pen label{draw, fonts.regular, 19.0f * s};
-    const Pen detail{draw, fonts.regular, 14.0f * s};
+    const Box list{box.x0, head.y1 + 10.0f * s, box.x1, box.y1};
+    const Pen label{draw, fonts.regular, 18.0f * s};
+    const Pen detail{draw, fonts.regular, 13.0f * s};
     const Pen value{draw, fonts.regular, 16.0f * s};
     if (!shown || shown->rows().empty()) {
         const std::string note = !shown ? "" : atHome ? tr("Opens with Enter") : tr("Nothing here yet");
@@ -641,8 +641,11 @@ void page(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
         return;
     }
     const auto rows = shown->rows();
-    const float cardHeight = 74.0f * s, gap = 10.0f * s;
+    const float gap = 6.0f * s;
+    float cardHeight = 58.0f * s;
     const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (list.height() + gap) / (cardHeight + gap)));
+    if (rows.size() > capacity) // a page longer than the list: its cards a little taller, down to the list's bottom
+        cardHeight = (list.height() + gap) / static_cast<float>(capacity) - gap;
     const std::size_t first = firstVisible(shown->selected(), rows.size(), capacity);
     float y = list.y0;
     for (std::size_t i = first; i < std::min(rows.size(), first + capacity); ++i) {
@@ -664,10 +667,10 @@ void page(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
 }
 
 // The right column: the selected row's detail, recent activity, the controls.
-// The selected row's detail in `detailBox`: its icon, name and kind, its state, what it does, its shortcut and pin, and
-// how to use it.
-void rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& body, const Pen& pillPen, const Box& detailBox,
-               const Menu& menu, const Row& row, float s)
+// The selected row's detail from the top of `detailBox`: its icon, name and kind, its state, what it does, its shortcut
+// and pin, and how to use it. Returns where it ends: the card is as tall as that. `artHeight`: the picture's at most.
+float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& body, const Pen& pillPen, const Box& detailBox,
+                const Menu& menu, const Row& row, float artHeight, float s)
 {
     const float pad = 18.0f * s;
     float top = detailBox.y0;
@@ -683,7 +686,7 @@ void rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& b
         art._TexID = static_cast<ImTextureID>(id);
     }
     if (art._TexData || art._TexID != ImTextureID_Invalid) {
-        const float width = detailBox.width() - 2.0f, height = std::min(detailBox.height() * 0.45f, width * 0.75f);
+        const float width = detailBox.width() - 2.0f, height = std::min(artHeight, width * 0.75f);
         const float x0 = detailBox.x0 + 1.0f, y0 = detailBox.y0 + 1.0f;
         // Cover: the middle of the picture, cropped on the sides or at the top and bottom, whichever overflows.
         const float wide = std::min(1.0f, (width / height) / aspect), tall = std::min(1.0f, aspect / (width / height));
@@ -696,14 +699,14 @@ void rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& b
         top = y0 + height - 56.0f * s - pad;
     }
     const float ix = detailBox.x0 + pad, iy = top + pad;
-    draw.AddRectFilled({ix, iy}, {ix + 56.0f * s, iy + 56.0f * s}, th().chipOn, th().radiusChip * s);
-    icon(draw, kindIcon(row), ix + 28.0f * s, iy + 28.0f * s, 26.0f * s, th().chipOnText);
+    draw.AddRectFilled({ix, iy}, {ix + 48.0f * s, iy + 48.0f * s}, th().chipOn, th().radiusChip * s);
+    icon(draw, kindIcon(row), ix + 24.0f * s, iy + 24.0f * s, 22.0f * s, th().chipOnText);
     draw.PushClipRect({detailBox.x0, detailBox.y0}, {detailBox.x1 - pad, detailBox.y1}, true);
-    name.at(ix + 72.0f * s, iy + 6.0f * s, th().text, fitted(name, tr(row.label.c_str()), detailBox.x1 - pad - (ix + 72.0f * s)));
+    name.at(ix + 62.0f * s, iy + 3.0f * s, th().text, fitted(name, tr(row.label.c_str()), detailBox.x1 - pad - (ix + 62.0f * s)));
     draw.PopClipRect();
-    small.at(ix + 72.0f * s, iy + 34.0f * s, th().muted, kindName(row));
+    small.at(ix + 62.0f * s, iy + 29.0f * s, th().muted, kindName(row));
 
-    float y = iy + 74.0f * s;
+    float y = iy + 62.0f * s;
     if (menu.unavailable(row.label) && !std::holds_alternative<Link>(row.kind))
         pill(draw, pillPen, ix, y, tr("Not available"), th().warn, th().border, th().warnText);
     else std::visit(Overloaded{
@@ -718,7 +721,7 @@ void rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& b
         [&](const Info& info) { pill(draw, pillPen, ix, y, info.get().empty() ? "-" : info.get(), th().well, th().borderStrong, th().text); },
         [&](const Link&) { pill(draw, pillPen, ix, y, "PAGE", th().well, th().borderStrong, th().text); },
     }, row.kind);
-    y += 40.0f * s;
+    y += 36.0f * s;
     const std::string* off = menu.unavailable(row.label);
     if (off)
         y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().warnText, tr(off->c_str())) + 12.0f * s;
@@ -747,8 +750,9 @@ void rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& b
         [](const Info&) { return std::string(tr("Read from the game.")); },
         [](const Link&) { return std::string(tr("Enter or right opens it.")); },
     }, row.kind);
-    draw.AddLine({ix, detailBox.y1 - 46.0f * s}, {detailBox.x1 - pad, detailBox.y1 - 46.0f * s}, th().border, 1.0f);
-    small.left(ix, detailBox.y1 - 44.0f * s, 40.0f * s, th().muted, how);
+    draw.AddLine({ix, y}, {detailBox.x1 - pad, y}, th().border, 1.0f);
+    small.left(ix, y + 2.0f * s, 34.0f * s, th().muted, how);
+    return y + 36.0f * s;
 }
 
 // A list page's controls: the keys and what they do.
@@ -757,15 +761,15 @@ void listControls(ImDrawList& draw, const Fonts& fonts, const Box& controls, flo
     const float pad = 18.0f * s;
     const Pen heading{draw, fonts.semibold, 14.0f * s};
     card(draw, controls, th().radiusCard * s, th().card, th().border, 1.0f);
-    heading.at(controls.x0 + pad, controls.y0 + 14.0f * s, th().text, tr("CONTROLS"));
+    heading.at(controls.x0 + pad, controls.y0 + 12.0f * s, th().text, tr("CONTROLS"));
     const Pen key{draw, fonts.regular, 13.0f * s};
     const float half = controls.x0 + controls.width() / 2.0f;
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 38.0f * s, 30.0f * s, "Enter", "Select");
-    keyHint(draw, key, half, controls.y0 + 38.0f * s, 30.0f * s, "Esc", "Back");
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 70.0f * s, 30.0f * s, "Up / Down", "Move");
-    keyHint(draw, key, half, controls.y0 + 70.0f * s, 30.0f * s, "Left / Right", "Adjust");
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 102.0f * s, 30.0f * s, "K", "Shortcut");
-    keyHint(draw, key, half, controls.y0 + 102.0f * s, 30.0f * s, "P", "Pin");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 34.0f * s, 28.0f * s, "Enter", "Select");
+    keyHint(draw, key, half, controls.y0 + 34.0f * s, 28.0f * s, "Esc", "Back");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 63.0f * s, 28.0f * s, "Up / Down", "Move");
+    keyHint(draw, key, half, controls.y0 + 63.0f * s, 28.0f * s, "Left / Right", "Adjust");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 92.0f * s, 28.0f * s, "K", "Shortcut");
+    keyHint(draw, key, half, controls.y0 + 92.0f * s, 28.0f * s, "P", "Pin");
 }
 
 // The latest banners in `activity`, the newest brightest.
@@ -799,20 +803,30 @@ void side(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
     const Pen heading{draw, fonts.semibold, 14.0f * s};
     const Pen pillPen{draw, fonts.bold, 12.0f * s};
 
-    // Detail.
-    const float detailHeight = box.height() * 0.42f;
-    const Box detailBox{box.x0, box.y0, box.x1, box.y0 + detailHeight};
-    card(draw, detailBox, th().radiusCard * s, th().card, th().border, 1.0f);
-    if (row)
-        rowDetail(draw, name, small, body, pillPen, detailBox, menu, *row, s);
-
     // Controls, at the bottom.
-    const float controlsHeight = 140.0f * s;
+    const float controlsHeight = 126.0f * s;
     const Box controls{box.x0, box.y1 - controlsHeight, box.x1, box.y1};
     listControls(draw, fonts, controls, s);
 
+    // Detail, at the top, as tall as what it says (its card drawn under it once that is known), at most down to a
+    // little room for the activity.
+    const Box room{box.x0, box.y0, box.x1, controls.y0 - 12.0f * s - 110.0f * s};
+    float detailBottom = box.y0 + 120.0f * s;
+    if (row) {
+        draw.ChannelsSplit(2);
+        draw.ChannelsSetCurrent(1);
+        draw.PushClipRect({room.x0, room.y0}, {room.x1, room.y1}, true);
+        detailBottom = std::clamp(rowDetail(draw, name, small, body, pillPen, room, menu, *row, box.height() * 0.19f, s), detailBottom, room.y1);
+        draw.PopClipRect();
+        draw.ChannelsSetCurrent(0);
+        card(draw, {box.x0, box.y0, box.x1, detailBottom}, th().radiusCard * s, th().card, th().border, 1.0f);
+        draw.ChannelsMerge();
+    } else {
+        card(draw, {box.x0, box.y0, box.x1, detailBottom}, th().radiusCard * s, th().card, th().border, 1.0f);
+    }
+
     // Activity, between them: the latest banners.
-    const Box activity{box.x0, detailBox.y1 + 14.0f * s, box.x1, controls.y0 - 14.0f * s};
+    const Box activity{box.x0, detailBottom + 12.0f * s, box.x1, controls.y0 - 12.0f * s};
     activityPanel(draw, heading, small, body, activity, chrome, s);
 }
 
@@ -1100,12 +1114,15 @@ void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& pag
     const float height = width * 0.72f + 44.0f * s;
     const std::size_t rows = (page.visible().size() + kGridColumns - 1) / kGridColumns;
     const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (area.height() + gap) / (height + gap)));
+    // More rows than the area holds: the gap between them wider, the last one down to the area's bottom (the tiles
+    // keep their shape).
+    const float rowGap = rows > capacity && capacity > 1 ? (area.height() - height * static_cast<float>(capacity)) / static_cast<float>(capacity - 1) : gap;
     const std::size_t firstRow = firstVisible(page.selected() / kGridColumns, rows, capacity);
     for (std::size_t i = firstRow * kGridColumns; i < std::min(page.visible().size(), (firstRow + capacity) * kGridColumns); ++i) {
         const std::size_t index = page.visible()[i];
         const Tile& tile = page.tiles()[index];
         const float x = area.x0 + static_cast<float>(i % kGridColumns) * (width + gap);
-        const float y = area.y0 + static_cast<float>(i / kGridColumns - firstRow) * (height + gap);
+        const float y = area.y0 + static_cast<float>(i / kGridColumns - firstRow) * (height + rowGap);
         const bool focused = i == page.selected(), checked = page.checked(index);
         const Box cell{x, y, x + width, y + height};
         spot(cell, Spot::Tile, i);
@@ -1442,7 +1459,7 @@ void drawMenu(ImDrawList& draw, const Fonts& given, const Menu& menu, const Fram
     card(draw, all, th().radiusFrame * s, th().panel, th().frame, 1.0f);
 
     const float pad = 16.0f * s;
-    const float headerHeight = 78.0f * s, footerHeight = 50.0f * s;
+    const float headerHeight = 64.0f * s, footerHeight = 42.0f * s;
     header(draw, fonts, {all.x0 + 22.0f * s, all.y0, all.x1 - 22.0f * s, all.y0 + headerHeight}, chrome, s);
     draw.AddLine({all.x0, all.y0 + headerHeight}, {all.x1, all.y0 + headerHeight}, th().border, 1.0f);
     draw.AddLine({all.x0, all.y1 - footerHeight}, {all.x1, all.y1 - footerHeight}, th().border, 1.0f);
@@ -1461,7 +1478,7 @@ void drawMenu(ImDrawList& draw, const Fonts& given, const Menu& menu, const Fram
         tileSide(draw, fonts, sideBox, menu, s);
         return;
     }
-    const float navWidth = 290.0f * s, sideWidth = 410.0f * s;
+    const float navWidth = 250.0f * s, sideWidth = 340.0f * s;
     const Box nav{all.x0 + pad, top, all.x0 + pad + navWidth, bottom};
     const Box detail{all.x1 - pad - sideWidth, top, all.x1 - pad, bottom};
     const Box middle{nav.x1 + pad, top, detail.x0 - pad - 10.0f * s, bottom};

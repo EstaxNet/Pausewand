@@ -553,7 +553,8 @@ void Menu::togglePin()
 // K: waiting for the key that will switch or run the selected row (switches and actions only, available ones).
 bool Menu::bindable(const Row& row) const
 {
-    return !insideFill() && !unavailable(row.label) && (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind));
+    return !insideFill() && !unavailable(row.label) &&
+           (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind) || std::holds_alternative<Text>(row.kind));
 }
 
 void Menu::startBinding()
@@ -856,15 +857,17 @@ std::optional<Nav> Repeater::update(std::optional<Nav> held, double now)
 
 Frame frameFor(float screenWidth, float screenHeight)
 {
-    const float zoneWidth = std::min(screenWidth, screenHeight * 16.0f / 9.0f);
-    const float zoneHeight = std::min(screenHeight, zoneWidth * 9.0f / 16.0f);
-    const float scale = zoneHeight / 1080.0f;
+    // Drawn for 1080 pixels of height, at most 1.55 times as wide as high (wider, the rows' cards would only grow
+    // longer, with nothing more in them): the scale is the one at which that shape fills the screen's height, or its
+    // width on a narrower screen (4:3), less a 24-pixel margin; centered.
+    const float scale = std::min(screenHeight / 1080.0f, screenWidth / (1080.0f * kFrameAspect));
     const float margin = 24.0f * scale;
+    const float height = 1080.0f * scale - margin * 2.0f, width = height * kFrameAspect;
     return {
-        .x = (screenWidth - zoneWidth) / 2.0f + margin,
-        .y = (screenHeight - zoneHeight) / 2.0f + margin,
-        .width = zoneWidth - margin * 2.0f,
-        .height = zoneHeight - margin * 2.0f,
+        .x = (screenWidth - width) / 2.0f,
+        .y = (screenHeight - height) / 2.0f,
+        .width = width,
+        .height = height,
         .scale = scale,
     };
 }
@@ -1072,6 +1075,10 @@ std::string Menu::runShortcut(Shortcut shortcut)
             } else if (Action* action = std::get_if<Action>(&row.kind)) {
                 action->run();
                 done = tr(row.label.c_str());
+            } else if (Text* field = std::get_if<Text>(&row.kind)) { // its text kept again, as typed: an amount added
+                const std::string text = field->get();
+                field->set(text);
+                done = std::format("{}: {}", tr(row.label.c_str()), text);
             }
             return;
         }

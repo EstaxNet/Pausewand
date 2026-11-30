@@ -6,6 +6,7 @@
 #include "unreal/calls.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -122,8 +123,8 @@ std::vector<std::uint8_t> locationOf(const xm::unreal::Reader& ue, std::uintptr_
     return {};
 }
 
-// K2_SetActorLocation(location, no sweep, teleport): "" on success.
-std::string moveTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::vector<std::uint8_t>& location)
+// K2_SetActorLocation(location, teleport; swept: stopped by what it meets on the way): "" on success.
+std::string moveTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::vector<std::uint8_t>& location, bool swept = false)
 {
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(pawn), "K2_SetActorLocation");
     if (!function)
@@ -143,6 +144,8 @@ std::string moveTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std:
             placed = true;
         } else if (p.name == "bTeleport") {
             params[static_cast<std::size_t>(p.offset)] = 1; // no physics on the way
+        } else if (p.name == "bSweep") {
+            params[static_cast<std::size_t>(p.offset)] = swept ? 1 : 0;
         }
     }
     if (!placed)
@@ -193,6 +196,75 @@ void teleport(Position target)
                 g_lastPoint = Position{target.map, "Last point", std::move(here)};
         }
         g_host->notify(xm::trf("Teleported: {}", xm::tr(target.name.c_str())).c_str());
+    });
+}
+
+std::optional<xm::ManifestMarker> g_marker;
+MarkerSet g_markerSet;
+
+// An FVector as doubles, from 12 (floats) or 24 bytes, and back in the same size.
+std::array<double, 3> vectorOf(const std::vector<std::uint8_t>& bytes)
+{
+    std::array<double, 3> v{};
+    for (std::size_t i = 0; i < 3; ++i)
+        if (bytes.size() == 24) {
+            std::memcpy(&v[i], bytes.data() + 8 * i, 8);
+        } else {
+            float f = 0;
+            std::memcpy(&f, bytes.data() + 4 * i, 4);
+            v[i] = f;
+        }
+    return v;
+}
+
+std::vector<std::uint8_t> bytesOf(const std::array<double, 3>& v, std::size_t size)
+{
+    std::vector<std::uint8_t> bytes(size, 0);
+    for (std::size_t i = 0; i < 3; ++i)
+        if (size == 24) {
+            std::memcpy(bytes.data() + 8 * i, &v[i], 8);
+        } else {
+            const float f = static_cast<float>(v[i]);
+            std::memcpy(bytes.data() + 4 * i, &f, 4);
+        }
+    return bytes;
+}
+
+// The marker kept by the game (its altitude is not the ground's: a map click gives none), reached from far above, then
+// moved straight down until the character meets the ground (or a roof) there.
+void goToMarker(void*)
+{
+    g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        std::uintptr_t system = 0;
+        for (std::size_t i = 0, count = ue.objectCount(); i < count && !system; ++i)
+            if (const std::uintptr_t object = ue.object(i);
+                object && ue.isA(object, g_marker->objectClass) && !ue.nameOf(object).starts_with("Default__"))
+                system = object;
+        auto here = locationOf(ue, pawn);
+        std::vector<std::uint8_t> raw(here.size(), 0);
+        if (!system || here.empty() || !g_host->read(system + static_cast<std::uintptr_t>(g_marker->offset), raw.data(), raw.size())) {
+            say("teleport: the map's marker cannot be read");
+            g_host->notify(xm::tr("No marker on the map"));
+            return;
+        }
+        const auto marker = vectorOf(raw);
+        if ((marker[0] == 0 && marker[1] == 0) || (g_markerSet && !g_markerSet(ue, pawn))) {
+            g_host->notify(xm::tr("No marker on the map"));
+            return;
+        }
+        constexpr double kHigh = 300000, kLow = -300000; // centimetres: above any ground, below any
+        const std::string up = moveTo(ue, pawn, bytesOf({marker[0], marker[1], kHigh}, here.size()));
+        const std::string down = up.empty() ? moveTo(ue, pawn, bytesOf({marker[0], marker[1], kLow}, here.size()), true) : up;
+        if (!down.empty()) {
+            say("teleport to the map's marker: " + down);
+            g_host->notify(xm::tr("Could not go to the map marker"));
+            return;
+        }
+        {
+            const std::lock_guard lock(g_positionsLock);
+            g_lastPoint = Position{mapOf(ue, pawn), "Last point", std::move(here)};
+        }
+        g_host->notify(xm::tr("Teleported to the map marker"));
     });
 }
 
@@ -298,7 +370,8 @@ void fillPositions(PwPage* page, void*)
 
 } // namespace
 
-void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file)
+void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file, std::optional<xm::ManifestMarker> marker,
+         MarkerSet isSet)
 {
     g_host = &host;
     g_holder = &holder;
@@ -306,6 +379,12 @@ void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::str
     loadPositions();
     host.action(world, "Save this position", savePosition, nullptr);
     host.describe(world, "Where the character stands, kept for this game and its map.");
+    if (marker) {
+        g_marker = std::move(marker);
+        g_markerSet = std::move(isSet);
+        host.action(world, "Go to the map marker", goToMarker, nullptr);
+        host.describe(world, "To the marker set on the game's map, on the ground there.");
+    }
     host.action(world, "Back to the last point", backToLastPoint, nullptr);
     host.describe(world, "Where the character was before the last teleport.");
     host.dynamic(world, "Saved positions", fillPositions, nullptr);

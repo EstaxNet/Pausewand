@@ -66,7 +66,8 @@
 // create, handle, locked and gold: a function of the first live object of that class, or of its default object for a
 // function library (create returns the new item, handle the id, locked a bool); give, remove, consume, items: functions
 // of the inventory owner. Arguments are words in parameter order: numbers, true/false, - for zero,
-// and {tag} (the definition's tag), {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
+// {object:Class} (the first live object of that class, for a show or call line), and {tag} (the definition's tag),
+// {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
 // of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
 
 #include <map>
@@ -110,11 +111,33 @@ struct ManifestEnemies {
     std::string health;
 };
 
+// Who the player's enemies are, by the game's own reckoning, for "Kill nearby enemies": a function returning (or giving
+// out) an array of objects, and the path from a character to the object of it that array holds (its AI, say).
+//     hostiles AgentComponent/Agent AISubsystem GetEnemiesInRange {AgentComponent/Agent} 4000
+struct ManifestHostiles {
+    std::string fromCharacter; // fields from a character, '/' between them
+    std::string objectClass;   // as a command's
+    std::string function;
+    std::vector<std::string> args;
+};
+
 // A game picture for the right panel: a texture by its asset path ("/Game/UI/T_Loading.T_Loading"), loaded through the
 // engine, and the offsets from the texture object down to its Direct3D texture (as an icon line's).
 struct ManifestArtwork {
     std::string path;
     std::vector<std::int32_t> offsets;
+};
+
+// Where the game keeps the marker the player sets on its map, out of reflection: an object (the first live one of a
+// class) and the offset of an FVector in it. The World page gets "Go to the map marker". After them, a call returning
+// true while a marker is set (the game may keep the place of one taken away).
+//     marker MapMarkerSystem 0x568 MapLibrary IsMarkerSet {object:MapMarkerSystem}
+
+struct ManifestMarker {
+    std::string objectClass;
+    std::int32_t offset = 0;
+    std::string isSetClass, isSetFunction; // empty: none
+    std::vector<std::string> isSetArgs;
 };
 
 // A game function and its arguments, as words.
@@ -205,9 +228,22 @@ struct ManifestBlock {
 };
 
 // A switch under which a field of every object of a class (or deriving from it) holds a value, the objects loaded later
-// too; each one gets its own value back when the switch goes off. The field is a bool (true, false), an int or a float.
+// too; each one gets its own value back when the switch goes off. The field is a bool (true, false), an int, a float, or
+// an object or class reference (none: no object).
 // Lines with one label share one switch, whose text is the label.
 //     set "Unlimited item use" ItemDataAsset ConsumedOnUse false        items used are not consumed
+// A switch that, while on, makes a blueprint pass another bool constant to a function: in every function of the
+// blueprint class, each call to `callee` ("Class.Function") gets `value` for `parameter` instead of the constant
+// written there.
+//     literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
+struct ManifestLiteral {
+    std::string label;
+    std::string blueprintClass;
+    std::string callee;
+    std::string parameter;
+    bool value = true;
+};
+
 struct ManifestSet {
     std::string label;
     std::string objectClass;
@@ -237,7 +273,9 @@ struct Manifest {
     std::vector<ManifestValue> values;
     std::vector<ManifestEffect> effects;
     std::optional<ManifestEnemies> enemies;
+    std::optional<ManifestHostiles> hostiles;
     std::optional<ManifestArtwork> artwork;
+    std::optional<ManifestMarker> marker;
     std::optional<ManifestInventory> inventory;
     std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
     std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
@@ -245,7 +283,13 @@ struct Manifest {
     std::vector<ManifestCommand> calls;
     std::vector<ManifestEach> eaches;
     std::vector<ManifestSet> sets;
+    std::vector<ManifestLiteral> literals;
     std::map<std::string, std::string> descriptions; // describe lines: a row's text -> its line
+    // order lines: the Player page's rows by their English text, in the order they are shown (within the values shown,
+    // the buttons, then the switches; rows not named come after the named ones).
+    std::vector<std::string> order;
+    // world lines: rows of the Player page shown on the World page instead (after its buttons, before its switches).
+    std::vector<std::string> world;
     std::vector<ManifestBlock> blocks;
     std::vector<ManifestCondition> conditions;
 };

@@ -86,7 +86,7 @@ target_link_libraries(xm_pack PUBLIC bcrypt)
 target_compile_definitions(xm_pack PRIVATE NOMINMAX)
 
 # Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/blocks.cpp
+add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/literals.cpp modules/unreal_values/blocks.cpp
             modules/unreal_values/positions.cpp)
 target_include_directories(unreal_values PRIVATE sdk)
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)

@@ -103,7 +103,8 @@ what to look for again. The rest of this page lists every line.
   functions of a function library). Or a path from the character, as for an owner.
 - **Arguments** are words in parameter order: numbers, `true` or `false`, `-` for zero, objects as `class:Name`,
   structures as `hex:<bytes>`; `{pawn}` is the character, `{Field/Field}` an object reached through the character's
-  fields. Parameters not given are zero.
+  fields, `{object:Class}` the first live object of a class (a subsystem a static function wants). Parameters not
+  given are zero.
 - Blueprint names with spaces are written with underscores (`Put_Item_In_Backpack`). A field of a structure made in the
   editor carries a generated suffix (`Quantity_76_AD4B...`): name it by its start.
 
@@ -140,6 +141,15 @@ enemies <attribute set class> <health field>
 ```
 
 **Super damage**: a switch under which any other character that loses health dies, through the game's own death.
+
+```
+hostiles <path from a character> <class> <function> [arguments]
+```
+
+"Kill nearby enemies", beside super damage, kills the enemies within 40 m: the ones the game itself lists as the
+player's enemies, through a function returning (or giving out) an array of objects, each character matched by the
+object a path of fields leads to from it (its AI, say). Without a hostiles line the button kills no one, so that
+townsfolk and quest characters are never caught.
 Every character has an attribute set of that class; when one that is still alive loses health, its health is set to
 zero, and the game runs its death as it would after a normal blow.
 
@@ -183,19 +193,64 @@ translates the line into the player's language when its translations have it.
 describe "Unlimited item use" "Items used are not consumed."
 ```
 
+## Ordering the Player page
+
+```
+order <row text> [row text...]
+```
+
+The Player page shows the character's values first, then the buttons and typed amounts, then the switches. Within
+each, the rows named by order lines come first, in the order the lines name them (one line or several, read one after
+the other), the others after in the order they came. Rows are named by the text the player reads in English, as for
+describe lines.
+
+```
+order "Gain a level" "Gold to add"
+order "Infinite Health" Invincible "Damage ×5"
+```
+
+```
+world <row text> [row text...]
+```
+
+Rows named by world lines show on the World page instead, after its buttons (positions, the map's marker) and before
+its switches, in the order the order lines give them. For what concerns the world rather than the character, such as
+revealing the map.
+
 ## Setting a field everywhere
 
 ```
 set <label> <class> <field> <true, false or a number>
 ```
 
+The field may be inside a structure the object holds, its names joined by dots (`Config.RunScale`). The
+class may name one object of it, after a colon (`MovementProfile:PlayerRunProfile`): only that object is set, so that
+a definition shared with other characters is left alone; one line per object.
+
 While the switch is on, the field of every live object of that class (or deriving from it) holds the value, the
-objects loaded later too; when it goes off, each object gets back the value it had. The field is a bool, an int or a
-float. A bool that shares its byte with other bools (a bit field) is refused, and the log says so. It suits flags kept
+objects loaded later too; when it goes off, each object gets back the value it had. The field is a bool, an int, a
+float, or an object or class reference: `none` takes it away (an effect a configuration names, for instance). A bool that shares its byte with other bools (a bit field) is refused, and the log says so. It suits flags kept
 on definitions, such as whether an item is used up:
 
 ```
 set "Unlimited item use" ItemDataAsset ConsumedOnUse false
+```
+
+## Changing a constant a blueprint passes
+
+```
+literal <label> <blueprint class> <Class.Function> <parameter> <true or false>
+```
+
+While the switch is on, every call to that function in the blueprint class's functions passes the given bool for that
+parameter, instead of the constant written there; when it goes off, each call gets its own back. For a game function
+that already knows how to do what the switch wants, when a screen always asks it otherwise: a crafting screen that
+passes `false` for "free". Only a constant is changed (not a variable), and only where what follows it in the call
+is read with certainty; the log names each call changed, and each one where it found no constant. The class is looked
+for every 5 s until it is loaded: a screen's blueprint may load the first time the screen opens.
+
+```
+literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
 ```
 
 ## Blocking and answering
@@ -317,6 +372,17 @@ remove <function> [arguments]
 of the first live object of their class. Their arguments may use `{count}` (the quantity chosen), `{tag}` (the
 definition's tag), `{definition}`, `{item}` (the item object), `{handle}`, `{owner}`, `{row}` (a copy of the catalog
 row, its quantity set to `{count}`), `{entry}` (the carried row) and `{field:Name}` (an object field of the owner).
+
+## The map's marker
+
+```
+marker <class> <hex offset> [<class> <function> [arguments]]
+```
+
+Where the game keeps the marker the player sets on its map, when no function gives it: the first live object of that
+class, and the offset of an FVector in it. The World page then gets "Go to the map marker": the character is placed far
+above the marker, then moved straight down until it meets the ground there (a map click gives no altitude). The call
+after the offset, when there is one, returns true while a marker is set: a game may keep the place of one taken away.
 
 ## Artwork
 

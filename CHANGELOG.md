@@ -71,6 +71,21 @@ What the first published version will hold.
   ProcessEvent trace; functions of blueprints loaded later (with each character) are found at each load.
 - `answer` lines: under the same switch, a native function without parameters answers a fixed value (true, false or a
   number) to the blueprints and game calls asking it, for a check the game makes in native code.
+- The menu takes less room: 1.55 times as wide as high, as high as the screen (no longer the whole 16:9 area; on a
+  4:3 or 5:4 screen as wide as the screen, so taller and with larger text than before), denser rows (more on
+  a page), a slimmer header, and the selected row's detail only as tall as what it says. A list or an item grid longer
+  than the page reaches its bottom: no strip left empty under the last row.
+- `order` lines: the Player page in the creator's order; buttons and typed amounts always above the switches.
+- `literal` lines: a switch that makes a blueprint pass another bool constant to a game function (free crafting).
+- `world` lines: rows of the Player page shown on the World page instead (revealing the map, say).
+- `set` lines reach a field inside a structure (`Config.Speed`) and may name one object of the class (`Class:Name`).
+- "Gold to add" replaces "Add 1,000 gold": 1,000 at first, and an amount typed is kept for the next times.
+- A text row takes a shortcut (K): menu closed, it keeps its text again as it is ("Gold to add": the amount added).
+- `marker` line: "Go to the map marker" on the World page, on the ground at the marker set on the game's map.
+- "Kill nearby enemies" beside super damage (the enemies within 40 m, as the game lists them).
+- `set` lines take `none` for an object or class reference; `{object:Class}` gives a call the first live object of a
+  class.
+- A `value` line with a number gives the field back its own value when its switch goes off.
 - Fly, on the World page of any Unreal game: the character held in the air by its movement component's flying mode
   and moved by the module along the view, walls stopping it; the free camera and flying exclude each other, a banner
   saying which was turned off.

@@ -5,12 +5,23 @@
 #include "core/manifest.hpp"
 #include "unreal/holder.hpp"
 
+#include <functional>
+#include <optional>
+#include <string>
+
 struct PwHost;
 struct PwPage;
 
 namespace enemies {
 
 // Adds the switch to `page` and starts applying them through `holder`, which outlives the module.
-void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEnemies& line, PwPage* page);
+// `hostiles` names the player's enemies for "Kill nearby enemies" (none: the button kills no one); `object` and
+// `argument` are the module's own: the object a command's class names, and a command's word as a call takes it.
+struct Calls {
+    std::function<std::uintptr_t(const xm::unreal::Reader&, const std::string& objectClass, std::uintptr_t pawn)> object;
+    std::function<std::string(const xm::unreal::Reader&, const std::string& word, std::uintptr_t pawn)> argument;
+};
+void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEnemies& line, std::optional<xm::ManifestHostiles> hostiles,
+           Calls calls, PwPage* page);
 
 } // namespace enemies

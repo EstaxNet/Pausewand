@@ -23,6 +23,7 @@ struct Field {
     std::string name;
     std::int32_t size = 0;    // FProperty::ElementSize
     std::uint64_t flags = 0;  // FProperty::PropertyFlags (parameters: kParm, kOutParm, kReturnParm)
+    std::uintptr_t structure = 0; // StructProperty: the structure it holds (its fields: fields(structure)), 0 if unknown
 };
 
 // FProperty::PropertyFlags of function parameters.
@@ -44,6 +45,12 @@ std::uintptr_t findNamePool(const Read& read, std::uintptr_t begin, std::uintptr
 // FUObjectArray: three ints and a bool, then the chunk table, its sizes and chunk count.
 // Recognized by consistent counts and by its first two objects holding indexes 0 and 1.
 std::uintptr_t findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end);
+
+// In blueprint bytecode, the bool constant (0x27 true, 0x28 false) passed as a call's argument that `following` other
+// arguments follow, the call's arguments starting at `start` (right after the called function's pointer): its index in
+// `script`, or none. Found by its place before the end of the arguments: those after it must be constants or variables
+// whose size is known, then the end mark (0x16); the arguments before it are not read.
+std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following);
 
 class Reader {
 public:
@@ -71,6 +78,8 @@ public:
     std::int32_t structSize(std::uintptr_t structure) const;
     // A blueprint function's bytecode (UStruct::Script, after PropertiesSize and MinAlignment); empty for a native one.
     std::vector<std::uint8_t> script(std::uintptr_t function) const;
+    // Where that bytecode lies (UStruct::Script's data), to change it in place; 0 if none.
+    std::uintptr_t scriptAddress(std::uintptr_t function) const;
     // UFunctions declared by this class only. A UFunction is a structure: fields() gives its parameters.
     std::vector<std::uintptr_t> functions(std::uintptr_t structure) const;
     // A UFunction of the class or of its parents, by name; 0 if absent.

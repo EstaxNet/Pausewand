@@ -1,5 +1,10 @@
 #pragma once
 
+#include "core/manifest.hpp"
+
+#include <functional>
+#include <optional>
+
 // Teleport for Unreal games: positions of the character saved with their map (in Pausewand.pak, teleport/<game>.txt),
 // named, gone back to, and the point before the last teleport; through K2_GetActorLocation and K2_SetActorLocation,
 // called on the holder's thread.
@@ -14,6 +19,9 @@ namespace positions {
 
 // Adds the World page's rows (save, back to the last point, the saved positions) and reads the positions kept in `file`.
 // `host` and `holder` live as long as the game.
-void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file);
+// With `marker`, "Go to the map marker" too; `isSet`, when given, says whether the player has one set.
+using MarkerSet = std::function<bool(const xm::unreal::Reader&, std::uintptr_t pawn)>;
+void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file,
+         std::optional<xm::ManifestMarker> marker = std::nullopt, MarkerSet isSet = {});
 
 } // namespace positions

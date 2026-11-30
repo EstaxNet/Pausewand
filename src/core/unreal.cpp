@@ -254,6 +254,11 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
         out.push_back({get<std::int32_t>(field + fieldName_ + 0x24), name(get<std::uint32_t>(get<std::uint64_t>(field + 8))),
                        name(get<std::uint32_t>(field + fieldName_)), get<std::int32_t>(field + fieldName_ + 0x14),
                        get<std::uint64_t>(field + fieldName_ + 0x18)});
+        // FStructProperty::Struct, after FProperty's RepNotifyFunc (+0x28) and its four link pointers; kept only if it
+        // is a structure indeed.
+        if (out.back().type == "StructProperty")
+            if (const auto inner = get<std::uint64_t>(field + fieldName_ + 0x50); inner && nameOf(classOf(inner)).ends_with("Struct"))
+                out.back().structure = inner;
         field = get<std::uint64_t>(field + fieldName_ - 8);
     }
     return out;
@@ -274,6 +279,53 @@ std::int32_t Reader::structSize(std::uintptr_t structure) const
     ensureLayout(structure);
     // UStruct: ChildProperties, then PropertiesSize.
     return fieldName_ && structure ? get<std::int32_t>(structure + childProperties_ + 8) : 0;
+}
+
+std::uintptr_t Reader::scriptAddress(std::uintptr_t function) const
+{
+    ensureLayout(function);
+    return fieldName_ && function ? get<std::uintptr_t>(function + childProperties_ + 0x10) : 0;
+}
+
+namespace {
+
+// The size of an expression of known size at `at` (a constant, a variable, self, no object), 0 for any other.
+std::size_t simpleExpression(const std::vector<std::uint8_t>& script, std::size_t at)
+{
+    if (at >= script.size())
+        return 0;
+    switch (script[at]) {
+    case 0x00: case 0x01: case 0x02: case 0x48: // a variable: local, member, default, local out; its property's pointer
+        return 9;
+    case 0x1D: case 0x1E: // int, float
+        return 5;
+    case 0x24: case 0x2C: // byte, int as a byte
+        return 2;
+    case 0x35: case 0x36: case 0x37: // int64, uint64, double
+        return 9;
+    case 0x17: case 0x25: case 0x26: case 0x27: case 0x28: case 0x2A: // self, 0, 1, true, false, no object
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+} // namespace
+
+std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following)
+{
+    constexpr std::size_t kReach = 256; // a call's arguments, at most
+    for (std::size_t at = start; at < script.size() && at < start + kReach; ++at) {
+        if (script[at] != 0x27 && script[at] != 0x28)
+            continue;
+        std::size_t next = at + 1;
+        int read = 0;
+        for (std::size_t size = 0; read < following && (size = simpleExpression(script, next)) != 0; ++read)
+            next += size;
+        if (read == following && next < script.size() && script[next] == 0x16)
+            return at;
+    }
+    return std::nullopt;
 }
 
 std::vector<std::uint8_t> Reader::script(std::uintptr_t function) const

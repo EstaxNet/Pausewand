@@ -149,7 +149,8 @@ typedef struct PwHost {
     void (*unavailable)(const char* label, const char* reason);
     /* a text the player types (a name): Enter starts typing, Enter keeps it, Esc gives up. The menu writes it into
      * `buffer` (UTF-8, `size` bytes with the final zero, cut between characters), then calls `changed`, which may be
-     * null. Both on the render thread. The buffer must stay alive as long as the row. */
+     * null. Both on the render thread. The buffer must stay alive as long as the row. The player may give it a
+     * shortcut: with the menu closed, it keeps the text again as it is, and `changed` is called (an amount added). */
     void (*text)(PwPage* page, const char* label, char* buffer, size_t size, void (*changed)(void* user), void* user);
     /* the menu's files ("modules/MyGame.pwpack", "teleport/MyGame.txt"; '/' between folders): what is shipped in
      * Pausewand.pak next to the ASI (modules, packs, fonts, images), which an update replaces, under what the player

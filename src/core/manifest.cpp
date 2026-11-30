@@ -289,6 +289,38 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.descriptions[label] = said;
+        } else if (key == "order" || key == "world") {
+            std::string_view remaining = rest;
+            for (;;) {
+                std::string label;
+                if (!takeQuoted(remaining, label)) {
+                    while (remaining.starts_with(' '))
+                        remaining.remove_prefix(1);
+                    if (remaining.empty())
+                        break;
+                    const std::size_t space = remaining.find(' ');
+                    label = std::string(remaining.substr(0, space));
+                    remaining.remove_prefix(space == std::string_view::npos ? remaining.size() : space);
+                    if (label.starts_with('"')) {
+                        error = std::format("line {}: {} <row text> [row text...]: a quote is not closed", number, key);
+                        return std::nullopt;
+                    }
+                }
+                (key == "order" ? manifest.order : manifest.world).push_back(std::move(label));
+            }
+        } else if (key == "literal") {
+            std::string_view remaining = rest;
+            ManifestLiteral literal;
+            const bool quoted = takeQuoted(remaining, literal.label);
+            std::istringstream parts{std::string(remaining)};
+            std::string value, extra;
+            if (!((quoted || parts >> literal.label) && parts >> literal.blueprintClass >> literal.callee >> literal.parameter >> value) ||
+                (value != "true" && value != "false") || !literal.callee.contains('.') || parts >> extra) {
+                error = std::format("line {}: literal <label> <blueprint class> <Class.Function> <parameter> <true or false>", number);
+                return std::nullopt;
+            }
+            literal.value = value == "true";
+            manifest.literals.push_back(std::move(literal));
         } else if (key == "set") {
             std::string_view remaining = rest;
             ManifestSet set;
@@ -360,6 +392,21 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             (manifest.inventory ? *manifest.inventory : manifest.inventory.emplace()).details.push_back(std::move(detail));
+        } else if (key == "marker") {
+            std::istringstream parts(rest);
+            std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
+            std::vector<std::int32_t> offset;
+            if (fields.size() < 2 || fields.size() == 3 || !parseOffsets({fields[0], fields[1]}, 1, offset) || offset.size() != 1 || offset[0] < 0) {
+                error = std::format("line {}: marker <class> <hex offset 0x...> [<class> <function> [arguments]]", number);
+                return std::nullopt;
+            }
+            ManifestMarker marker{fields[0], offset[0]};
+            if (fields.size() > 3) {
+                marker.isSetClass = fields[2];
+                marker.isSetFunction = fields[3];
+                marker.isSetArgs.assign(fields.begin() + 4, fields.end());
+            }
+            manifest.marker = std::move(marker);
         } else if (key == "artwork") {
             std::istringstream parts(rest);
             std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
@@ -378,6 +425,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.enemies = std::move(enemies);
+        } else if (key == "hostiles") {
+            std::istringstream parts(rest);
+            ManifestHostiles hostiles;
+            if (!(parts >> hostiles.fromCharacter >> hostiles.objectClass >> hostiles.function)) {
+                error = std::format("line {}: hostiles <path from a character> <class> <function> [arguments]", number);
+                return std::nullopt;
+            }
+            for (std::string arg; parts >> arg;)
+                hostiles.args.push_back(arg);
+            manifest.hostiles = std::move(hostiles);
         } else if (key == "value") {
             auto value = parseValue(rest, number, error);
             if (!value)
@@ -490,6 +547,13 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += (i ? "." : " ") + block.fromPlayer[i];
         text += "\n";
     }
+    for (const ManifestLiteral& literal : manifest.literals)
+        text += std::format("literal \"{}\" {} {} {} {}\n", literal.label, literal.blueprintClass, literal.callee, literal.parameter,
+                            literal.value ? "true" : "false");
+    for (const std::string& label : manifest.order)
+        text += std::format("order {}\n", label.contains(' ') ? "\"" + label + "\"" : label);
+    for (const std::string& label : manifest.world)
+        text += std::format("world {}\n", label.contains(' ') ? "\"" + label + "\"" : label);
     for (const auto& [label, line] : manifest.descriptions)
         text += std::format("describe {} \"{}\"\n", label.contains(' ') ? "\"" + label + "\"" : label, line);
     for (const ManifestSet& set : manifest.sets)
@@ -507,10 +571,25 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " when " + each.condition;
         text += "\n";
     }
+    if (manifest.marker)
+    {
+        text += std::format("marker {} 0x{:X}", manifest.marker->objectClass, manifest.marker->offset);
+        if (!manifest.marker->isSetFunction.empty())
+            text += " " + manifest.marker->isSetClass + " " + manifest.marker->isSetFunction;
+        for (const std::string& arg : manifest.marker->isSetArgs)
+            text += " " + arg;
+        text += "\n";
+    }
     if (manifest.artwork)
         text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
     if (manifest.enemies)
         text += std::format("enemies {} {}\n", manifest.enemies->setClass, manifest.enemies->health);
+    if (manifest.hostiles) {
+        text += std::format("hostiles {} {} {}", manifest.hostiles->fromCharacter, manifest.hostiles->objectClass, manifest.hostiles->function);
+        for (const std::string& arg : manifest.hostiles->args)
+            text += " " + arg;
+        text += "\n";
+    }
     if (manifest.inventory)
         text += inventoryLines(*manifest.inventory);
     const auto command = [&](const char* key, const ManifestCommand& c) {

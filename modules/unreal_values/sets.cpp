@@ -15,6 +15,7 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -40,6 +41,7 @@ struct Original {
 
 struct Line {
     xm::ManifestSet set;
+    std::string objectClass, objectName; // "Class:ObjectName": only the object of that name
     std::unordered_map<std::uintptr_t, Target> targets;     // per class
     std::unordered_map<std::uintptr_t, bool> ofClass;       // per class: the line's class, or deriving from it
     std::unordered_map<std::uintptr_t, Original> originals; // per object
@@ -84,33 +86,52 @@ Target encode(const xm::unreal::Field& field, const std::string& text)
         float number = 0;
         if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
             std::memcpy(&target.value, &number, target.size = 4);
+    } else if ((field.type == "ObjectProperty" || field.type == "ClassProperty") && text == "none") {
+        target.size = 8; // no object: what the game would use there is not used
     }
     return target;
 }
 
-// The field in this class or a parent. A bool sharing its byte with another bool (a bit field) is refused: writing the
-// byte would change its neighbors.
+// The field in this class or a parent, or inside a structure field of it ("Config.RunScale"). A bool
+// sharing its byte with another bool (a bit field) is refused: writing the byte would change its neighbors.
 Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structure)
 {
     if (const auto known = line.targets.find(structure); known != line.targets.end())
         return known->second;
     Target target;
-    for (std::uintptr_t c = structure; c && !target.size; c = ue.superOf(c)) {
-        const auto fields = ue.fields(c);
-        for (const auto& field : fields)
-            if (field.name == line.set.field) {
-                const bool shared = field.type == "BoolProperty" &&
-                                    std::ranges::count_if(fields, [&](const auto& f) { return f.offset == field.offset; }) > 1;
-                target = shared ? Target{} : encode(field, line.set.value);
-                if (!target.size && !line.told) {
-                    line.told = true;
-                    g_host->log(g_host, std::format("{}: {}.{} cannot be set to {} ({}{})", line.set.label, ue.nameOf(c), field.name,
-                                                    line.set.value, field.type, shared ? ", a bit field" : "").c_str());
-                }
-                break;
+    const std::uintptr_t objectClass = structure;
+    std::int32_t base = 0; // where the structure walked into starts
+    for (std::size_t start = 0; structure;) {
+        const std::size_t dot = line.set.field.find('.', start);
+        const std::string name = line.set.field.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        std::optional<xm::unreal::Field> found;
+        bool shared = false;
+        for (std::uintptr_t c = structure; c && !found; c = ue.superOf(c)) {
+            const auto fields = ue.fields(c);
+            if (const auto field = std::ranges::find(fields, name, &xm::unreal::Field::name); field != fields.end()) {
+                found = *field;
+                shared = field->type == "BoolProperty" &&
+                         std::ranges::count_if(fields, [&](const auto& f) { return f.offset == field->offset; }) > 1;
             }
+        }
+        if (!found)
+            break;
+        if (dot != std::string::npos) { // into the structure the field holds
+            base += found->offset;
+            structure = found->type == "StructProperty" ? found->structure : 0;
+            start = dot + 1;
+            continue;
+        }
+        target = shared ? Target{} : encode(*found, line.set.value);
+        target.offset += base;
+        if (!target.size && !line.told) {
+            line.told = true;
+            g_host->log(g_host, std::format("{}: {} cannot be set to {} ({}{})", line.set.label, line.set.field, line.set.value,
+                                            found->type, shared ? ", a bit field" : "").c_str());
+        }
+        break;
     }
-    return line.targets[structure] = target;
+    return line.targets[objectClass] = target;
 }
 
 void work(Group& group, const xm::unreal::Reader& ue)
@@ -141,8 +162,8 @@ void work(Group& group, const xm::unreal::Reader& ue)
             const std::uintptr_t structure = ue.classOf(object);
             auto kind = line.ofClass.find(structure);
             if (kind == line.ofClass.end())
-                kind = line.ofClass.emplace(structure, ue.isA(object, line.set.objectClass)).first;
-            if (!kind->second)
+                kind = line.ofClass.emplace(structure, ue.isA(object, line.objectClass)).first;
+            if (!kind->second || (!line.objectName.empty() && ue.nameOf(object) != line.objectName))
                 continue;
             const Target target = targetOf(line, ue, structure);
             std::uint64_t now = 0;
@@ -176,7 +197,12 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             host->toggle(page, line.label.c_str(), &group->on);
             host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
         }
-        group->lines.emplace_back().set = line;
+        Line& added = group->lines.emplace_back();
+        added.set = line;
+        const std::size_t colon = line.objectClass.find(':');
+        added.objectClass = line.objectClass.substr(0, colon);
+        if (colon != std::string::npos)
+            added.objectName = line.objectClass.substr(colon + 1);
     }
     // At once when a switch goes on, then every 15 s (objects loaded since get the value too: definitions load rarely),
     // and once after it goes off. A request waiting more than 10 s (dropped during a load) no longer blocks the next.

@@ -53,7 +53,7 @@ struct Row {
     std::string label;
     std::variant<Toggle, Slider, Choice, Action, Link, Text, Info> kind;
     std::string description; // what it does, shown under the label and in its detail; may be empty
-    Shortcut shortcut = 0;   // switches or runs it with the menu closed (switches and actions only)
+    Shortcut shortcut = 0;   // switches or runs it with the menu closed (switches, actions, texts: kept again as they are)
     bool pinned = false;     // shown in the bar drawn over the game while the menu is closed
 };
 
@@ -311,6 +311,8 @@ struct Frame {
 };
 
 // The menu's frame: the centered 16:9 area of the screen, so it stays readable on ultrawide screens, less a margin.
+// The menu's widest shape (width over height).
+constexpr float kFrameAspect = 1.55f;
 Frame frameFor(float screenWidth, float screenHeight);
 
 // First row to show so the selection stays visible.
