@@ -33,6 +33,9 @@ std::string install(std::uintptr_t object, int slot);
 bool retryable(const std::string& error);
 // ProcessEvent(object, function, params) on the game thread. Waits up to 3 s. "" on success, or an error.
 std::string call(std::uintptr_t object, std::uintptr_t function, void* params);
+// Writes `size` bytes of code at `at` (a function's first bytes), every other thread suspended, once none of them is
+// running those bytes; false if it cannot (not executable code, or a thread kept running them).
+bool patchCode(std::uintptr_t at, const std::uint8_t* bytes, std::size_t size);
 // Counters of the detour, to check that it runs and on which thread.
 std::string stats();
 

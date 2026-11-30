@@ -103,8 +103,9 @@ what to look for again. The rest of this page lists every line.
   functions of a function library). Or a path from the character, as for an owner.
 - **Arguments** are words in parameter order: numbers, `true` or `false`, `-` for zero, objects as `class:Name`,
   structures as `hex:<bytes>`; `{pawn}` is the character, `{Field/Field}` an object reached through the character's
-  fields, `{object:Class}` the first live object of a class (a subsystem a static function wants). Parameters not
-  given are zero.
+  fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{=Function.Field}`
+  what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
+  Parameters not given are zero.
 - Blueprint names with spaces are written with underscores (`Put_Item_In_Backpack`). A field of a structure made in the
   editor carries a generated suffix (`Quantity_76_AD4B...`): name it by its start.
 
@@ -251,6 +252,23 @@ for every 5 s until it is loaded: a screen's blueprint may load the first time t
 
 ```
 literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
+```
+
+## Stopping a C++ function
+
+```
+stop <label> <class> <hex offset in its virtual functions>
+```
+
+While the switch is on, one of the class's own C++ functions does nothing: the one at that place in the class's table
+of virtual functions (a pointer's place, a multiple of 8), whose first bytes become "return 0". When the switch goes
+off, its own bytes are written back. For what a game does natively, out of every blueprint's reach: the clock that
+activities move forward, say. The place is found by reading the native code of a function the class shows
+(`ue impl` in the creators' tools: a `call [rax+0x...]`). The menu's own buttons still get the function: a button
+that needs it works while the switch is on.
+
+```
+stop "Freeze the clock" ClockSystem 0x2A8
 ```
 
 ## Blocking and answering

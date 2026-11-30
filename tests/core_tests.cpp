@@ -1425,6 +1425,17 @@ static void eachLines()
 // reach the game while a switch is on; lines with one label share it. They round-trip; a line without its parameter
 // is refused.
 // A bool constant passed to a call, found by what follows it: the item's variable, false, the quantity 1, the end.
+static void stopLines()
+{
+    std::string error;
+    const auto manifest = parseManifest("stop \"Freeze the clock\" ClockSystem 0x2A8\n", error);
+    CHECK(manifest && manifest->stops.size() == 1 && manifest->stops[0].label == "Freeze the clock" &&
+          manifest->stops[0].objectClass == "ClockSystem" && manifest->stops[0].offset == 0x2A8);
+    CHECK(parseManifest(toText(*manifest), error)->stops[0].offset == 0x2A8);
+    CHECK(!parseManifest("stop Clock ClockSystem 0x2A9\n", error)); // not a pointer's place
+    CHECK(!parseManifest("stop Clock ClockSystem 310\n", error) && error.starts_with("line 1: stop"));
+}
+
 static void literalLines()
 {
     std::string error;
@@ -1618,6 +1629,7 @@ int main()
     orderLines();
     boolArguments();
     literalLines();
+    stopLines();
     locations();
     enemyHealthRule();
     navigationWraps();

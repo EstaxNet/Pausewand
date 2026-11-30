@@ -598,6 +598,11 @@ constexpr auto kThunks = thunks(std::make_integer_sequence<int, kMaxAnswers>{});
 
 } // namespace
 
+bool patchCode(std::uintptr_t at, const std::uint8_t* bytes, std::size_t size)
+{
+    return at && executable(at) && writePatch(at, bytes, size);
+}
+
 bool answer(std::uintptr_t function, std::uint64_t value, int size, const bool* active)
 {
     const std::lock_guard guard(g_answerLock);

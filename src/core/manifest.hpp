@@ -244,6 +244,16 @@ struct ManifestLiteral {
     bool value = true;
 };
 
+// A switch that, while on, makes one of a class's own C++ functions do nothing (it returns at once, giving 0): the one
+// at `offset` in its table of virtual functions, as the game's code reaches it (found by reading a function's native
+// code). For what the game does natively, out of any blueprint's reach. The menu's own buttons still get it.
+//     stop "Freeze the clock" ClockSystem 0x2A8
+struct ManifestStop {
+    std::string label;
+    std::string objectClass;
+    std::int32_t offset = 0;
+};
+
 struct ManifestSet {
     std::string label;
     std::string objectClass;
@@ -284,6 +294,7 @@ struct Manifest {
     std::vector<ManifestEach> eaches;
     std::vector<ManifestSet> sets;
     std::vector<ManifestLiteral> literals;
+    std::vector<ManifestStop> stops;
     std::map<std::string, std::string> descriptions; // describe lines: a row's text -> its line
     // order lines: the Player page's rows by their English text, in the order they are shown (within the values shown,
     // the buttons, then the switches; rows not named come after the named ones).

@@ -8,6 +8,7 @@
 #include "eaches.hpp"
 #include "sets.hpp"
 #include "literals.hpp"
+#include "stops.hpp"
 #include "enemies.hpp"
 #include "core/build.hpp"
 #include "core/i18n.hpp"
@@ -325,6 +326,44 @@ void showReturn(const xm::unreal::Reader& ue, std::uintptr_t function, const std
 // Calls a command's function; its return value as text in `result`. "" on success, else what failed. Arguments after
 // "then" name a function called next on the object the first one returned (Solasta's experience: a functor made, then
 // Activate). `pawn` is the character the player controls.
+// "{=Function.Field}": that function of `object` called without arguments, and that field of what it gives (an out
+// parameter or ReturnValue), as a call's argument is written: a number, true or false. "" on success, else what failed.
+std::string resultOf(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& word, std::string& value)
+{
+    const std::string inside = word.substr(2, word.size() - 3);
+    const std::size_t dot = inside.find('.');
+    const std::uintptr_t function = dot == std::string::npos ? 0 : calls::findFunction(ue, ue.classOf(object), inside.substr(0, dot));
+    if (!word.ends_with('}') || !function)
+        return word + ": no such function";
+    std::vector<std::uint8_t> params;
+    if (std::string failed = calls::fillParams(ue, readGame, function, {}, params); !failed.empty())
+        return failed;
+    if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+        return failed;
+    for (const auto& field : ue.fields(function)) {
+        if (field.name != inside.substr(dot + 1) || field.offset < 0 || static_cast<std::size_t>(field.offset + field.size) > params.size())
+            continue;
+        const std::uint8_t* at = params.data() + field.offset;
+        if (field.type == "IntProperty") {
+            std::int32_t v = 0;
+            std::memcpy(&v, at, 4);
+            value = std::to_string(v);
+        } else if (field.type == "FloatProperty") {
+            float v = 0;
+            std::memcpy(&v, at, 4);
+            value = std::format("{}", v);
+        } else if (field.type == "BoolProperty") {
+            value = *at ? "true" : "false";
+        } else if (field.type == "ByteProperty" || field.type == "EnumProperty") {
+            value = std::to_string(*at);
+        } else {
+            return word + ": a " + field.type + " is not passed on";
+        }
+        return {};
+    }
+    return word + ": no such field";
+}
+
 std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::string* result, std::uintptr_t pawn)
 {
     const std::uintptr_t object = commandObject(ue, command.objectClass, pawn);
@@ -341,6 +380,13 @@ std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         if (command.args[i] == "then" && i + 1 < command.args.size()) {
             then = command.args[i + 1];
             break;
+        }
+        if (command.args[i].starts_with("{=")) { // what another function of the object gives
+            std::string value;
+            if (std::string failed = resultOf(ue, object, command.args[i], value); !failed.empty())
+                return failed;
+            args.push_back(value);
+            continue;
         }
         args.push_back(argumentOf(ue, command.args[i], pawn));
     }
@@ -393,6 +439,7 @@ void runCharacterCall(void* user)
 {
     const auto* command = static_cast<const xm::ManifestCommand*>(user);
     g_holder->run([command](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        const stops::Lift lift; // a button may need what a switch stops: the next phase while the clock is frozen
         if (const std::string failed = runCommand(ue, *command, nullptr, pawn); !failed.empty()) {
             say("character: " + command->label + ": " + failed);
             g_host->notify(xm::trf("Could not do it: {}", xm::tr(command->label.c_str())).c_str());
@@ -902,6 +949,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         eaches::start(gathering, *g_holder, manifest->eaches, page);
         sets::start(gathering, *g_holder, manifest->sets, page);
         literals::start(gathering, *g_holder, manifest->literals, page);
+        stops::start(gathering, *g_holder, manifest->stops, page);
         blocks::start(gathering, *g_holder, manifest->blocks, page);
     }
     rows::show(page, manifest->order, manifest->world);

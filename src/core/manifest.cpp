@@ -308,6 +308,20 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 }
                 (key == "order" ? manifest.order : manifest.world).push_back(std::move(label));
             }
+        } else if (key == "stop") {
+            std::string_view remaining = rest;
+            ManifestStop stop;
+            const bool quoted = takeQuoted(remaining, stop.label);
+            std::istringstream parts{std::string(remaining)};
+            std::string offset, extra;
+            std::vector<std::int32_t> parsed;
+            if (!((quoted || parts >> stop.label) && parts >> stop.objectClass >> offset) || parts >> extra ||
+                !parseOffsets({"", offset}, 1, parsed) || parsed.size() != 1 || parsed[0] < 0 || parsed[0] % 8) {
+                error = std::format("line {}: stop <label> <class> <hex offset in its virtual functions, 0x...>", number);
+                return std::nullopt;
+            }
+            stop.offset = parsed[0];
+            manifest.stops.push_back(std::move(stop));
         } else if (key == "literal") {
             std::string_view remaining = rest;
             ManifestLiteral literal;
@@ -547,6 +561,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += (i ? "." : " ") + block.fromPlayer[i];
         text += "\n";
     }
+    for (const ManifestStop& stop : manifest.stops)
+        text += std::format("stop \"{}\" {} 0x{:X}\n", stop.label, stop.objectClass, stop.offset);
     for (const ManifestLiteral& literal : manifest.literals)
         text += std::format("literal \"{}\" {} {} {} {}\n", literal.label, literal.blueprintClass, literal.callee, literal.parameter,
                             literal.value ? "true" : "false");

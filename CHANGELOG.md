@@ -76,6 +76,8 @@ What the first published version will hold.
   a page), a slimmer header, and the selected row's detail only as tall as what it says. A list or an item grid longer
   than the page reaches its bottom: no strip left empty under the last row.
 - `order` lines: the Player page in the creator's order; buttons and typed amounts always above the switches.
+- `stop` lines: a switch under which one of the game's C++ functions does nothing (the clock frozen); the menu's buttons
+  still get it. `{=Function.Field}` gives a call what another function of the object returns.
 - `literal` lines: a switch that makes a blueprint pass another bool constant to a game function (free crafting).
 - `world` lines: rows of the Player page shown on the World page instead (revealing the map, say).
 - `set` lines reach a field inside a structure (`Config.Speed`) and may name one object of the class (`Class:Name`).
