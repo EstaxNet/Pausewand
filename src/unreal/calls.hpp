@@ -7,6 +7,7 @@
 #include "core/unreal.hpp"
 #include "unreal/location.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -65,5 +66,16 @@ struct Traced {
 };
 void startTrace(std::vector<std::uintptr_t> watched);
 std::unordered_map<std::uintptr_t, Traced> stopTrace();
+
+// For creator tools: the game's calls of chosen functions, captured as they pass through the detour (the object, and
+// the first kEventBytes bytes of the parameters), kept until taken; past kMaxEvents the oldest go. An empty list stops.
+inline constexpr std::size_t kEventBytes = 256, kMaxEvents = 4096;
+struct Event {
+    std::uintptr_t object = 0, function = 0;
+    std::uint64_t tick = 0; // GetTickCount64 when it passed
+    std::array<std::uint8_t, kEventBytes> params{};
+};
+void captureEvents(std::vector<std::uintptr_t> functions);
+std::vector<Event> takeEvents();
 
 } // namespace calls

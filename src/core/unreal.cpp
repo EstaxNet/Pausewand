@@ -276,6 +276,19 @@ std::int32_t Reader::structSize(std::uintptr_t structure) const
     return fieldName_ && structure ? get<std::int32_t>(structure + childProperties_ + 8) : 0;
 }
 
+std::vector<std::uint8_t> Reader::script(std::uintptr_t function) const
+{
+    ensureLayout(function);
+    if (!fieldName_ || !function)
+        return {};
+    const auto data = get<std::uintptr_t>(function + childProperties_ + 0x10);
+    const auto count = get<std::int32_t>(function + childProperties_ + 0x18);
+    std::vector<std::uint8_t> bytes(count > 0 && count < (1 << 20) && data ? static_cast<std::size_t>(count) : 0);
+    if (!bytes.empty() && !read_(data, bytes.data(), bytes.size()))
+        bytes.clear();
+    return bytes;
+}
+
 std::vector<std::uintptr_t> Reader::functions(std::uintptr_t structure) const
 {
     ensureLayout(structure);

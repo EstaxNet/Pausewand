@@ -69,6 +69,8 @@ public:
     // A structure (ScriptStruct) by name, or 0; and the size of a structure or class (UStruct::PropertiesSize).
     std::uintptr_t findStruct(std::string_view structName) const;
     std::int32_t structSize(std::uintptr_t structure) const;
+    // A blueprint function's bytecode (UStruct::Script, after PropertiesSize and MinAlignment); empty for a native one.
+    std::vector<std::uint8_t> script(std::uintptr_t function) const;
     // UFunctions declared by this class only. A UFunction is a structure: fields() gives its parameters.
     std::vector<std::uintptr_t> functions(std::uintptr_t structure) const;
     // A UFunction of the class or of its parents, by name; 0 if absent.

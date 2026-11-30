@@ -9,6 +9,7 @@
 #include <array>
 #include <utility>
 #include <atomic>
+#include <deque>
 #include <charconv>
 #include <cstring>
 #include <format>
@@ -102,6 +103,36 @@ void trace(void* function, void* params)
         ++entry.watched;
 }
 
+std::atomic<bool> g_capturing{false};
+std::mutex g_eventLock;
+std::vector<std::uintptr_t> g_captured;
+std::deque<calls::Event> g_events;
+
+// The parameters' first bytes; a block shorter than kEventBytes is followed by the caller's stack, readable but
+// meaningless, so the reader decodes only the fields the function declares.
+bool copyParams(const void* from, std::uint8_t* to)
+{
+    __try {
+        std::memcpy(to, from, calls::kEventBytes);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void capture(void* object, void* function, void* params)
+{
+    const std::lock_guard guard(g_eventLock);
+    if (std::ranges::find(g_captured, reinterpret_cast<std::uintptr_t>(function)) == g_captured.end())
+        return;
+    calls::Event event{reinterpret_cast<std::uintptr_t>(object), reinterpret_cast<std::uintptr_t>(function), GetTickCount64()};
+    if (params)
+        copyParams(params, event.params.data());
+    if (g_events.size() >= calls::kMaxEvents)
+        g_events.pop_front();
+    g_events.push_back(event);
+}
+
 // The word the block compares: at its offset, or behind the pointer there; 0 if it cannot be read.
 std::uintptr_t heldAt(const void* params, const xm::unreal::Location& at)
 {
@@ -158,6 +189,8 @@ void __fastcall detour(void* object, void* function, void* params)
     }
     if (g_tracing.load(std::memory_order_relaxed))
         trace(function, params);
+    if (g_capturing.load(std::memory_order_relaxed))
+        capture(object, function, params);
     if (!dropped(function, params))
         g_original(object, function, params);
 }
@@ -611,6 +644,23 @@ std::string answer(const xm::unreal::Reader& ue, std::uintptr_t function, const 
         return "its return value is a " + type + ": only bool, int and float are answered";
     }
     return answer(function, value, size, active) ? "" : "no native pointer found, or no room left";
+}
+
+void captureEvents(std::vector<std::uintptr_t> functions)
+{
+    const std::lock_guard guard(g_eventLock);
+    g_captured = std::move(functions);
+    g_capturing = !g_captured.empty();
+    if (!g_capturing)
+        g_events.clear();
+}
+
+std::vector<Event> takeEvents()
+{
+    const std::lock_guard guard(g_eventLock);
+    std::vector<Event> taken(g_events.begin(), g_events.end());
+    g_events.clear();
+    return taken;
 }
 
 void startTrace(std::vector<std::uintptr_t> watched)
