@@ -1412,6 +1412,22 @@ static void eachLines()
 // The block lines: a game function whose calls about the player (a parameter holding the player's character) never
 // reach the game while a switch is on; lines with one label share it. They round-trip; a line without its parameter
 // is refused.
+static void setLines()
+{
+    std::string error;
+    const auto manifest = parseManifest("set \"Unlimited item use\" ItemDataAsset ConsumedOnUse false\n"
+                                        "set Slow GameSettings TimeScale 0.5\n", error);
+    CHECK(manifest && manifest->sets.size() == 2);
+    CHECK(manifest->sets[0].label == "Unlimited item use" && manifest->sets[0].objectClass == "ItemDataAsset" &&
+          manifest->sets[0].field == "ConsumedOnUse" && manifest->sets[0].value == "false");
+    CHECK(manifest->sets[1].label == "Slow" && manifest->sets[1].value == "0.5");
+    const std::string text = toText(*manifest);
+    CHECK(text.contains("set \"Unlimited item use\" ItemDataAsset ConsumedOnUse false\n") && text.contains("set Slow GameSettings TimeScale 0.5\n"));
+    CHECK(parseManifest(text, error)->sets.size() == 2);
+    CHECK(!parseManifest("set Slow GameSettings TimeScale\n", error) && error.starts_with("line 1: set"));
+    CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 extra\n", error));
+}
+
 static void blockLines()
 {
     std::string error;
@@ -1512,6 +1528,7 @@ int main()
     layeredFiles();
     eachLines();
     blockLines();
+    setLines();
     locations();
     enemyHealthRule();
     navigationWraps();

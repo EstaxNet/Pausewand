@@ -5,6 +5,7 @@
 #include "artwork.hpp"
 #include "blocks.hpp"
 #include "eaches.hpp"
+#include "sets.hpp"
 #include "enemies.hpp"
 #include "core/build.hpp"
 #include "core/i18n.hpp"
@@ -783,6 +784,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         enemies::start(host, *g_holder, *manifest->enemies, page);
     if (manifest->processEventSlot >= 0) {
         eaches::start(host, *g_holder, manifest->eaches, page);
+        sets::start(host, *g_holder, manifest->sets, page);
         blocks::start(host, *g_holder, manifest->blocks, page);
     }
     if (manifest->artwork && manifest->processEventSlot >= 0)

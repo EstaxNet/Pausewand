@@ -169,6 +169,21 @@ ones that appear later. After `/`, the arguments of a call made when the switch 
 the object, without arguments, that returns true for the objects to act on; an object for which it turns false is
 left, and acted on again when it turns true.
 
+## Setting a field everywhere
+
+```
+set <label> <class> <field> <true, false or a number>
+```
+
+While the switch is on, the field of every live object of that class (or deriving from it) holds the value, the
+objects loaded later too; when it goes off, each object gets back the value it had. The field is a bool, an int or a
+float. A bool that shares its byte with other bools (a bit field) is refused, and the log says so. It suits flags kept
+on definitions, such as whether an item is used up:
+
+```
+set "Unlimited item use" ItemDataAsset ConsumedOnUse false
+```
+
 ## Blocking and answering
 
 ```

@@ -203,6 +203,17 @@ struct ManifestBlock {
     std::string answer;    // an answer line's value; "" for a block line
 };
 
+// A switch under which a field of every object of a class (or deriving from it) holds a value, the objects loaded later
+// too; each one gets its own value back when the switch goes off. The field is a bool (true, false), an int or a float.
+// Lines with one label share one switch, whose text is the label.
+//     set "Unlimited item use" ItemDataAsset ConsumedOnUse false        items used are not consumed
+struct ManifestSet {
+    std::string label;
+    std::string objectClass;
+    std::string field;
+    std::string value;
+};
+
 // A function of the menu greyed out while a game value is true ("Free camera" while a battle is in progress), the reason
 // shown in its place; a switch that is on is turned off.
 struct ManifestCondition {
@@ -227,6 +238,7 @@ struct Manifest {
     std::vector<ManifestCommand> shows; // the Character page's values, then its buttons
     std::vector<ManifestCommand> calls;
     std::vector<ManifestEach> eaches;
+    std::vector<ManifestSet> sets;
     std::vector<ManifestBlock> blocks;
     std::vector<ManifestCondition> conditions;
 };

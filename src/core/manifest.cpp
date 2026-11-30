@@ -270,6 +270,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.blocks.push_back(std::move(block));
+        } else if (key == "set") {
+            std::string_view remaining = rest;
+            ManifestSet set;
+            const bool quoted = takeQuoted(remaining, set.label);
+            std::istringstream parts{std::string(remaining)};
+            std::string extra;
+            if (!((quoted || parts >> set.label) && parts >> set.objectClass >> set.field >> set.value) || parts >> extra) {
+                error = std::format("line {}: set <label> <class> <field> <true, false or a number>", number);
+                return std::nullopt;
+            }
+            manifest.sets.push_back(std::move(set));
         } else if (key == "answer") {
             std::string_view remaining = rest;
             ManifestBlock answer;
@@ -460,6 +471,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += (i ? "." : " ") + block.fromPlayer[i];
         text += "\n";
     }
+    for (const ManifestSet& set : manifest.sets)
+        text += std::format("set {} {} {} {}\n", set.label.contains(' ') ? "\"" + set.label + "\"" : set.label, set.objectClass,
+                            set.field, set.value);
     for (const ManifestEach& each : manifest.eaches) {
         text += std::format("each {} {} {}", each.label.contains(' ') ? "\"" + each.label + "\"" : each.label, each.objectClass, each.function);
         for (const std::string& arg : each.onArgs)
