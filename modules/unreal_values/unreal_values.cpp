@@ -1,0 +1,799 @@
+﻿// "Game values" module, for players: infinite health, stamina..., and the inventory, in Unreal games.
+// A manifest next to this DLL (<anything>.manifest, whose "exe" line names the game) lists the values by
+// name; they are found by reflection after each game load, so nothing depends on addresses.
+
+#include "artwork.hpp"
+#include "blocks.hpp"
+#include "eaches.hpp"
+#include "enemies.hpp"
+#include "core/build.hpp"
+#include "core/i18n.hpp"
+#include "core/manifest.hpp"
+#include "pack/pack.hpp"
+#ifdef XM_PACK_KEYS
+#include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
+#endif
+#include "camera.hpp"
+#include "positions.hpp"
+#include "unreal/calls.hpp"
+#include "unreal/holder.hpp"
+#include "unreal/inventory.hpp"
+
+#include <pausewand.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <atomic>
+#include <cctype>
+#include <cwctype>
+#include <deque>
+#include <cstdio>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <optional>
+#include <cstring>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+const PwHost* g_host = nullptr;
+xm::unreal::Holder* g_holder = nullptr;       // lives until the game exits
+xm::unreal::Inventory* g_inventory = nullptr; // same
+
+// What the open grids show, in tile order: kept until they are filled again.
+std::vector<xm::unreal::CarriedItem> g_carried;
+std::vector<xm::unreal::CatalogItem> g_catalog;
+
+void say(const std::string& text)
+{
+    g_host->log(g_host, text.c_str());
+}
+
+// The game's memory, through the host.
+bool readGame(std::uintptr_t address, void* out, std::size_t size)
+{
+    return g_host->read(address, out, size);
+}
+
+// What the holder and the inventory work with: the game's memory and the log.
+xm::unreal::Access gameAccess()
+{
+    return {readGame, [](std::uintptr_t address, const void* data, std::size_t size) { return g_host->write(address, data, size); }, say};
+}
+
+std::wstring lower(std::wstring text)
+{
+    for (wchar_t& c : text)
+        c = static_cast<wchar_t>(std::towlower(c));
+    return text;
+}
+
+// A file of Pausewand.pak, or nullopt.
+std::optional<std::string> stored(const std::string& name)
+{
+    const std::size_t size = g_host->fileRead(name.c_str(), nullptr, 0);
+    if (size == static_cast<std::size_t>(-1))
+        return std::nullopt;
+    std::string content(size, '\0');
+    g_host->fileRead(name.c_str(), content.data(), content.size());
+    return content;
+}
+
+std::vector<std::string> storedNames(const std::string& prefix)
+{
+    std::vector<std::string> names;
+    g_host->fileList(prefix.c_str(), [](const char* name, void* user) { static_cast<std::vector<std::string>*>(user)->push_back(name); },
+                     &names);
+    return names;
+}
+
+// What a sealed pack (.pwpack) holds, opened with the keys this module was built with; nullopt if it has none.
+std::optional<xm::pack::Files> openPack(const std::string& content, std::string& error)
+{
+#ifdef XM_PACK_KEYS
+    const xm::pack::Bytes bytes(content.begin(), content.end());
+    // The secret is kept as two halves; it appears whole only here, on the stack.
+    std::array<std::uint8_t, 32> secret{};
+    for (std::size_t i = 0; i < secret.size(); ++i)
+        secret[i] = xm::packkeys::kSecretA[i] ^ xm::packkeys::kSecretB[i];
+    auto files = xm::pack::open(bytes, secret, xm::packkeys::kPublic, error);
+    secret.fill(0);
+    return files;
+#else
+    (void)content;
+    error = "this build of the module opens no packs";
+    return std::nullopt;
+#endif
+}
+
+// Whether a manifest is the running game's: its exe line names the executable, in any case (`game` is in lower case).
+bool forGame(const xm::Manifest& manifest, const std::wstring& game)
+{
+    return lower(std::filesystem::path(manifest.exe).wstring()) == game;
+}
+
+// The manifest of the running game, among the sealed packs (*.pwpack) then the plain manifests (*.manifest) of the
+// modules/ folder of Pausewand.pak; `theme` receives the theme a pack holds.
+std::optional<xm::Manifest> findManifest(std::string& theme)
+{
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const std::wstring game = lower(std::filesystem::path(exe).filename().wstring());
+    const auto ends = [](const std::string& name, std::string_view end) {
+        return name.size() > end.size() && _stricmp(name.c_str() + name.size() - end.size(), end.data()) == 0;
+    };
+    const auto names = storedNames("modules/");
+    for (const std::string& name : names) {
+        if (!ends(name, ".pwpack"))
+            continue;
+        std::string error;
+        const auto content = stored(name);
+        const auto files = content ? openPack(*content, error) : std::nullopt;
+        const std::string* text = files ? xm::pack::find(*files, "manifest") : nullptr;
+        auto manifest = text ? xm::parseManifest(*text, error) : std::nullopt;
+        if (!manifest) {
+            say(std::format("{}: {}", name, files && !text ? "no manifest in the pack" : error));
+        } else if (forGame(*manifest, game)) {
+            if (const std::string* sealedTheme = xm::pack::find(*files, "theme"))
+                theme = *sealedTheme;
+            say(name + ": sealed manifest opened");
+            return manifest;
+        }
+    }
+    for (const std::string& name : names) {
+        if (!ends(name, ".manifest"))
+            continue;
+        std::string error;
+        auto manifest = xm::parseManifest(stored(name).value_or(""), error);
+        if (!manifest)
+            say(std::format("{}: {}", name, error));
+        else if (forGame(*manifest, game))
+            return manifest;
+    }
+    return std::nullopt;
+}
+
+constexpr const char* kMissing = "Not available in this game version";
+
+// ---- Character: the manifest's show and call lines, game functions called on the holder's thread.
+
+const xm::Manifest* g_manifest = nullptr;
+std::mutex g_shownLock;
+std::vector<std::string> g_shown;           // each show line's value, as last read ("16")
+std::atomic<bool> g_readQueued = false;
+// Per class: the character it was found with, and the object. The holder's thread only.
+std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> g_commandObjects;
+
+// The object of a path from the character the player controls ("AvatarActor/ExperienceAttributeSet": its fields,
+// then the object of that class it owns), kept while the character is the same; or, for a class name alone, the first
+// live object of that class, else its default object (static functions). Looked for again with each new character: a
+// load frees the old objects (one may still look alive), and a live one may appear after the default was taken.
+std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& className, std::uintptr_t pawn)
+{
+    if (className.find('/') != std::string::npos) {
+        static std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> byPath; // path: pawn, object
+        if (const auto known = byPath.find(className); known != byPath.end() && known->second.first == pawn && pawn)
+            return known->second.second;
+        const std::uintptr_t object = pawn ? ue.follow(pawn, className) : 0;
+        byPath[className] = {pawn, object};
+        return object;
+    }
+    if (const auto known = g_commandObjects.find(className);
+        known != g_commandObjects.end() && known->second.first == pawn && ue.isA(known->second.second, className))
+        return known->second.second;
+    std::uintptr_t fallback = 0;
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
+        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, className)) {
+            const bool isDefault = ue.nameOf(object).starts_with("Default__");
+            if (!isDefault && !ue.isClass(ue.outerOf(object))) {
+                g_commandObjects[className] = {pawn, object};
+                return object;
+            }
+            if (isDefault && !fallback)
+                fallback = object;
+        }
+    g_commandObjects[className] = {pawn, fallback};
+    return fallback;
+}
+
+// An object field of the character, or a chain of them ("{AvatarActor}" in a call's arguments), as the hex address
+// fillParams reads; "{pawn}" is the character itself. The word as it is otherwise.
+std::string argumentOf(const xm::unreal::Reader& ue, const std::string& word, std::uintptr_t pawn)
+{
+    if (!word.starts_with('{') || !word.ends_with('}'))
+        return word;
+    std::uintptr_t object = pawn;
+    const std::string path = word.substr(1, word.size() - 2);
+    for (std::size_t start = 0; object && path != "pawn" && start < path.size();) {
+        const std::size_t end = std::min(path.find('/', start), path.size());
+        const std::int32_t offset = ue.offsetOf(ue.classOf(object), path.substr(start, end - start));
+        std::uintptr_t next = 0;
+        if (offset < 0 || !g_host->read(object + static_cast<std::uintptr_t>(offset), &next, 8))
+            return "-";
+        object = next;
+        start = end + 1;
+    }
+    return object ? std::format("{:X}", object) : "-";
+}
+
+// A number as the Player page shows it: to the hundredth, never in scientific notation (2500000 stays 2500000, not
+// 2.5e+06), without trailing zeros ("12.5", "3").
+std::string decimal(double value)
+{
+    std::string text = std::format("{:.2f}", value);
+    while (text.ends_with('0'))
+        text.pop_back();
+    if (text.ends_with('.'))
+        text.pop_back();
+    return text == "-0" ? "0" : text;
+}
+
+// The field `name` of `object` ("Hero Level" for "Hero_Level"), as text in `result`, floats to the hundredth:
+// "" when shown, what failed for a type not shown, nullopt if the object has no such field.
+std::optional<std::string> readField(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& name, std::string& result)
+{
+    std::string spaced = name;
+    std::ranges::replace(spaced, '_', ' ');
+    // Bounded: a class read wrongly, or pointing to itself, would keep the holder's thread here forever.
+    std::uintptr_t structure = ue.classOf(object);
+    for (int depth = 0; structure && depth < xm::unreal::kMaxClassDepth; ++depth, structure = ue.superOf(structure))
+        for (const auto& f : ue.fields(structure)) {
+            if (f.name != name && f.name != spaced)
+                continue;
+            // A field read wrongly, or a value that cannot be read (the character gone): said, never shown as 0.
+            const std::string unreadable = f.name + ": unreadable";
+            if (f.offset < 0)
+                return unreadable;
+            const std::uintptr_t at = object + static_cast<std::uintptr_t>(f.offset);
+            if (f.type == "IntProperty") {
+                std::int32_t v = 0;
+                if (!g_host->read(at, &v, 4))
+                    return unreadable;
+                result = std::to_string(v);
+            } else if (f.type == "FloatProperty") {
+                float v = 0;
+                if (!g_host->read(at, &v, 4))
+                    return unreadable;
+                result = decimal(v);
+            } else if (f.type == "DoubleProperty") {
+                double v = 0;
+                if (!g_host->read(at, &v, 8))
+                    return unreadable;
+                result = decimal(v);
+            } else if (f.type == "StructProperty" && f.size == 16) { // a gameplay attribute: its current value
+                float v = 0;
+                if (!g_host->read(at + xm::unreal::kAttributeCurrentValue, &v, 4))
+                    return unreadable;
+                result = decimal(v);
+            } else {
+                return f.name + ": " + f.type + " not shown";
+            }
+            return std::string{}; // shown (not nullopt: that says there is no such field)
+        }
+    return std::nullopt;
+}
+
+// The return value of `function`, in the parameters the call filled, as text in `result`; unchanged for a type not shown.
+void showReturn(const xm::unreal::Reader& ue, std::uintptr_t function, const std::vector<std::uint8_t>& params, std::string& result)
+{
+    for (const auto& p : ue.fields(function)) {
+        if (p.name != "ReturnValue" || p.offset < 0 || static_cast<std::size_t>(p.offset + p.size) > params.size())
+            continue;
+        const std::uint8_t* at = params.data() + p.offset;
+        if (p.type == "IntProperty") {
+            std::int32_t v = 0;
+            std::memcpy(&v, at, 4);
+            result = std::to_string(v);
+        } else if (p.type == "Int64Property") {
+            std::int64_t v = 0;
+            std::memcpy(&v, at, 8);
+            result = std::to_string(v);
+        } else if (p.type == "FloatProperty") {
+            float v = 0;
+            std::memcpy(&v, at, 4);
+            result = decimal(v);
+        } else if (p.type == "DoubleProperty") {
+            double v = 0;
+            std::memcpy(&v, at, 8);
+            result = decimal(v);
+        } else if (p.type == "BoolProperty") {
+            result = *at ? xm::tr("Yes") : xm::tr("No");
+        } else if (p.type == "ByteProperty" || p.type == "EnumProperty") {
+            result = std::to_string(*at);
+        }
+    }
+}
+
+// Calls a command's function; its return value as text in `result`. "" on success, else what failed. Arguments after
+// "then" name a function called next on the object the first one returned (Solasta's experience: a functor made, then
+// Activate). `pawn` is the character the player controls.
+std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::string* result, std::uintptr_t pawn)
+{
+    const std::uintptr_t object = commandObject(ue, command.objectClass, pawn);
+    const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), command.function) : 0;
+    // A show line may name a field instead ("Hero_Level": underscores for the spaces of Blueprint names).
+    if (!function && object && result && command.args.empty())
+        if (auto shown = readField(ue, object, command.function, *result))
+            return *shown;
+    if (!function)
+        return command.objectClass + "." + command.function + " not found";
+    std::vector<std::string> args;
+    std::string then;
+    for (std::size_t i = 0; i < command.args.size(); ++i) {
+        if (command.args[i] == "then" && i + 1 < command.args.size()) {
+            then = command.args[i + 1];
+            break;
+        }
+        args.push_back(argumentOf(ue, command.args[i], pawn));
+    }
+    std::vector<std::uint8_t> params;
+    if (std::string failed = calls::fillParams(ue, readGame, function, args, params); !failed.empty())
+        return failed;
+    if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+        return failed;
+    if (!then.empty()) {
+        std::uintptr_t made = 0;
+        for (const auto& p : ue.fields(function))
+            if (p.name == "ReturnValue" && p.type == "ObjectProperty" && p.offset >= 0 && static_cast<std::size_t>(p.offset) + 8 <= params.size())
+                std::memcpy(&made, params.data() + p.offset, 8);
+        const std::uintptr_t next = made ? calls::findFunction(ue, ue.classOf(made), then) : 0;
+        if (!next)
+            return command.function + " gave nothing to call " + then + " on";
+        // Its parameters, all zero, in a block of their own size: the call may write past a fixed one.
+        std::vector<std::uint8_t> none;
+        if (std::string failed = calls::fillParams(ue, readGame, next, {}, none); !failed.empty())
+            return failed;
+        return calls::call(made, next, none.data());
+    }
+    if (result)
+        showReturn(ue, function, params, *result);
+    return {};
+}
+
+// The show values, read again on the holder's thread; one read waiting at most.
+void readShown()
+{
+    if (!g_manifest || g_manifest->shows.empty() || g_readQueued.exchange(true))
+        return;
+    g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        std::vector<std::string> values;
+        for (const xm::ManifestCommand& show : g_manifest->shows) {
+            std::string value = "-";
+            if (const std::string failed = runCommand(ue, show, &value, pawn); !failed.empty())
+                say("character: " + show.label + ": " + failed);
+            values.push_back(value);
+        }
+        {
+            const std::lock_guard lock(g_shownLock);
+            g_shown = std::move(values);
+        }
+        g_readQueued = false;
+    });
+}
+
+void runCharacterCall(void* user)
+{
+    const auto* command = static_cast<const xm::ManifestCommand*>(user);
+    g_holder->run([command](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        if (const std::string failed = runCommand(ue, *command, nullptr, pawn); !failed.empty()) {
+            say("character: " + command->label + ": " + failed);
+            g_host->notify(xm::trf("Could not do it: {}", xm::tr(command->label.c_str())).c_str());
+        } else {
+            g_host->notify(xm::tr(command->label.c_str()));
+        }
+    });
+    readShown(); // after the call, in the holder's order
+}
+
+// The module's own switches, by label: one greyed out by an unavailable line is also turned off.
+std::unordered_map<std::string, bool*> g_switchesByLabel;
+// A value's or an effect's label -> the text of the switch that holds it (several labels may share one).
+std::unordered_map<std::string, std::string> g_switchTextOf;
+// Switches without a row of their own, and the switch they follow: values grouped under one text ("Super damage").
+std::vector<std::pair<bool*, bool*>> g_followers;
+
+// Keeps each grouped switch as its row's switch, ten times a second, on a thread of its own.
+void followSwitches()
+{
+    if (g_followers.empty())
+        return;
+    std::thread([] {
+        for (;; Sleep(100))
+            for (const auto& [leader, follower] : g_followers)
+                std::atomic_ref(*follower).store(std::atomic_ref(*leader).load());
+    }).detach();
+}
+
+// The manifest's unavailable lines, checked every second on the holder's thread: greyed out with their reason while true.
+void watchConditions()
+{
+    if (!g_manifest || g_manifest->conditions.empty())
+        return;
+    std::thread([] {
+        std::vector<int> greyed(g_manifest->conditions.size(), -1); // unknown, then 0 or 1
+        // One check waiting at most: the holder drops requests during loads, and stops if the game is not Unreal.
+        std::atomic<bool> queued = false;
+        for (;; Sleep(1000))
+            if (!queued.exchange(true))
+            g_holder->run([&greyed, &queued](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+                for (std::size_t i = 0; i < g_manifest->conditions.size(); ++i) {
+                    const xm::ManifestCondition& condition = g_manifest->conditions[i];
+                    std::string value;
+                    const xm::ManifestCommand probe{condition.label, condition.objectClass, condition.function, {}};
+                    if (const std::string failed = runCommand(ue, probe, &value, pawn); !failed.empty()) {
+                        if (greyed[i] != 0)
+                            say("unavailable " + condition.label + ": " + failed); // logged once, then treated as false
+                        value.clear();
+                    }
+                    const bool now = !value.empty() && value != "0" && value != xm::tr("No") && value != "-";
+                    if (static_cast<int>(now) == greyed[i])
+                        continue;
+                    greyed[i] = now;
+                    g_host->unavailable(condition.label.c_str(), now ? condition.reason.c_str() : nullptr);
+                    if (const auto found = g_switchesByLabel.find(condition.label); now && found != g_switchesByLabel.end())
+                        std::atomic_ref(*found->second).store(false);
+                }
+                queued = false;
+            });
+    }).detach();
+}
+
+// A show line's value as last read; asks a new read at most once a second (drawn each frame).
+void shownValue(void* user, char* buffer, std::size_t size)
+{
+    static std::atomic<long long> asked = 0;
+    const long long now = GetTickCount64();
+    if (now - asked.load() > 1000) {
+        asked = now;
+        readShown();
+    }
+    const std::size_t index = reinterpret_cast<std::uintptr_t>(user);
+    const std::lock_guard lock(g_shownLock);
+    std::snprintf(buffer, size, "%s", index < g_shown.size() ? g_shown[index].c_str() : "...");
+}
+
+// The game's speed, from the World page: the menu changes the choice on its thread, the holder reads it on its own.
+constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
+constexpr float kSpeeds[] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
+int g_speed = 2;
+// Free camera and photo mode, from the World page.
+bool g_freeCamera = false;
+bool g_freezeWorld = false;
+bool g_hideInterface = false;
+
+// What this game version lacks of the inventory, greyed out where the menu shows it.
+void reportMissing(const std::vector<std::string>& features)
+{
+    for (const std::string& feature : features) {
+        say("not available in this game version: " + feature);
+        if (feature == "Add items") {
+            g_host->unavailable("Add items", kMissing); // the page's entry
+            g_host->unavailable("Add", kMissing);       // its command, and the inventory's
+        } else if (feature == "Gold") {
+            g_host->unavailable("Add 1,000 gold", kMissing);
+        } else if (feature == "Remove") {
+            g_host->unavailable("Remove", kMissing);
+        } // "Item pictures": tiles keep their letter, nothing to grey
+    }
+}
+
+// Nothing to show yet (no game loaded, catalog being read): says so with the menu's spinner. False then.
+bool ready(PwPage* page, const char* icon, const std::string& subtitle)
+{
+    const std::string status = g_inventory->status();
+    g_host->decorate(page, icon, status.empty() ? subtitle.c_str() : "");
+    if (!status.empty())
+        g_host->loading(page, status.c_str());
+    return status.empty();
+}
+
+// The pictures still loading, after the tiles: a small spinner in the grid header.
+void picturesLoading(PwPage* page)
+{
+    if (const auto [loaded, total] = g_inventory->iconProgress(); loaded < total)
+        g_host->loading(page, xm::trf("Loading pictures {}/{}", loaded, total).c_str());
+}
+
+// An item's text in the grid: its details, then the game's description, a blank line between.
+std::string described(const std::string& details, const std::string& description)
+{
+    return details.empty() || description.empty() ? details + description : details + "\n\n" + description;
+}
+
+void fillCarried(PwPage* page, void*)
+{
+    g_carried = g_inventory->carried();
+    if (!ready(page, "inventory", xm::trf("Items carried: {}", g_carried.size())))
+        return;
+    g_inventory->refresh();
+    if (!g_inventory->carriedRead()) {
+        g_host->decorate(page, "inventory", "");
+        g_host->loading(page, "Reading the items carried");
+        return;
+    }
+    // Filed under their catalog category, found by title: the carried list does not say. Their details by definition.
+    std::unordered_map<std::string, std::string> categories;
+    std::unordered_map<std::uintptr_t, std::string> details;
+    for (const auto& item : g_inventory->catalog()) {
+        categories.emplace(item.title, item.category);
+        details.emplace(item.definition, item.details);
+    }
+    for (const auto& item : g_carried) {
+        const auto found = categories.find(item.title);
+        g_host->tile(page, item.title.c_str(), found == categories.end() ? xm::tr("Other items") : found->second.c_str(),
+                     std::format("x {}", item.count).c_str(), item.locked ? xm::tr("KEPT") : "", item.locked);
+        g_host->image(page, reinterpret_cast<void*>(g_inventory->icon(item.definition)));
+        const auto detail = details.find(item.definition);
+        g_host->describe(page, described(detail == details.end() ? "" : detail->second, g_inventory->description(item.definition)).c_str());
+    }
+    picturesLoading(page);
+}
+
+// More of the items carried: their catalog entry, found by definition (the same object in every model), or by title.
+void addCarried(void*, const size_t* tiles, size_t count, int quantity)
+{
+    const auto catalog = g_inventory->catalog();
+    for (size_t i = 0; i < count; ++i) {
+        const auto& item = g_carried[tiles[i]];
+        auto found = std::ranges::find(catalog, item.definition, &xm::unreal::CatalogItem::definition);
+        if (found == catalog.end())
+            found = std::ranges::find(catalog, item.title, &xm::unreal::CatalogItem::title);
+        if (found != catalog.end())
+            g_inventory->add(*found, quantity);
+        else
+            g_host->notify(xm::trf("{} is not in the catalog: it cannot be added", item.title).c_str());
+    }
+}
+
+void removeCarried(void*, const size_t* tiles, size_t count, int quantity)
+{
+    for (size_t i = 0; i < count; ++i)
+        g_inventory->remove(g_carried[tiles[i]], quantity);
+}
+
+void fillCatalog(PwPage* page, void*)
+{
+    g_catalog = g_inventory->catalog();
+    if (!ready(page, "add", xm::trf("Items in the catalog: {}", g_catalog.size())))
+        return;
+    std::unordered_map<std::string, int> owned, titles;
+    for (const auto& item : g_inventory->carried())
+        owned[item.title] += item.count;
+    for (const auto& item : g_catalog)
+        ++titles[item.title];
+    for (const auto& item : g_catalog) {
+        // Several items can share a title ("Scimitar"): the end of their tag tells them apart.
+        const std::string label = titles[item.title] > 1 ? std::format("{} ({})", item.title, item.tag.substr(item.tag.rfind('.') + 1)) : item.title;
+        const auto found = owned.find(item.title);
+        g_host->tile(page, label.c_str(), item.category.c_str(), found == owned.end() ? "" : std::format("x {}", found->second).c_str(), "", false);
+        g_host->image(page, reinterpret_cast<void*>(g_inventory->icon(item.definition)));
+        g_host->describe(page, described(item.details, g_inventory->description(item.definition)).c_str());
+    }
+    picturesLoading(page);
+}
+
+void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
+{
+    for (size_t i = 0; i < count; ++i)
+        g_inventory->add(g_catalog[tiles[i]], quantity);
+}
+
+// The World page, in every game whose functions can be called: the game's speed (Unreal's own), positions, and photo
+// mode: the world almost stopped (the engine's pause would stop the free camera too), the camera free, the game's
+// interface hidden.
+void addWorldPage(const PwHost* host, const std::string& exe, int processEventSlot)
+{
+    PwPage* world = host->page(host->root, "World");
+    host->decorate(world, "world", "");
+    host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
+    host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
+    positions::add(*host, *g_holder, world, "teleport/" + std::filesystem::path(exe).stem().string() + ".txt");
+    host->toggle(world, "Free camera", &g_freeCamera);
+    g_switchesByLabel["Free camera"] = &g_freeCamera;
+    host->describe(world, "The view leaves the character, the game gets no keys: mouse or arrows turn, W A S D (by key position) move, Q and E down and up, Shift faster, Page Up and Down zoom.");
+    host->toggle(world, "Freeze the world", &g_freezeWorld);
+    g_switchesByLabel["Freeze the world"] = &g_freezeWorld;
+    host->describe(world, "Time almost stops; the free camera still moves. For photos.");
+    host->toggle(world, "Hide the interface", &g_hideInterface);
+    g_switchesByLabel["Hide the interface"] = &g_hideInterface;
+    host->describe(world, "The game's own interface, given back as it was when switched off.");
+    camera::start({&g_freeCamera, &g_hideInterface}, processEventSlot,
+                  {[] { return g_host->menuOpen(); }, [](bool hold) { g_host->holdInput(hold); },
+                   [](long& dx, long& dy) { g_host->pointerMotion(&dx, &dy); }, host->window(), say,
+                   [](const std::string& text) { g_host->notify(text.c_str()); }});
+    g_holder->holdSpeed([] {
+        if (std::atomic_ref(g_freezeWorld).load(std::memory_order_relaxed))
+            return 0.0001f; // the engine's lowest
+        const int choice = std::atomic_ref(g_speed).load(std::memory_order_relaxed);
+        return choice >= 0 && choice < static_cast<int>(std::size(kSpeeds)) ? kSpeeds[choice] : 1.0f;
+    });
+}
+
+// The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
+// manifest names (show and call lines). Switches the character lacks are greyed out, and given back once found.
+PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
+{
+    // Only what can be held: a value with a maximum or a number, an effect to remove.
+    std::vector<xm::ManifestValue> values;
+    for (const xm::ManifestValue& value : manifest.values)
+        if (!value.maxField.empty() || value.constant)
+            values.push_back(value);
+    const auto effects = manifest.processEventSlot >= 0 ? manifest.effects : std::vector<xm::ManifestEffect>{};
+    const auto switches = g_holder->replace(values, effects, manifest.processEventSlot);
+
+    PwPage* page = host->page(host->root, "Player");
+    host->decorate(page, "player", xm::trf("{}: what the character controlled keeps", manifest.game).c_str());
+    // From the top: what the character has (show lines), what can be done once (call lines, gold), then the switches.
+    // The character's values and the game functions the manifest names: on this page too.
+    if (manifest.processEventSlot >= 0 && (!manifest.shows.empty() || !manifest.calls.empty() || !manifest.conditions.empty())) {
+        g_manifest = new xm::Manifest(manifest); // lives as long as the game: the rows point into it
+        for (std::size_t i = 0; i < g_manifest->shows.size(); ++i)
+            host->info(page, g_manifest->shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
+        for (const xm::ManifestCommand& call : g_manifest->calls) {
+            host->action(page, call.label.c_str(), runCharacterCall, const_cast<xm::ManifestCommand*>(&call));
+            host->describe(page, "Through the game's own function: its interface and saves follow.");
+        }
+    }
+    // Gold, through the inventory made in addInventory (before the menu can be opened).
+    if (manifest.inventory && manifest.processEventSlot >= 0 && !manifest.inventory->gold.function.empty()) {
+        host->action(page, "Add 1,000 gold", [](void*) { g_inventory->addGold(1000); }, nullptr);
+        host->describe(page, "Through the game's own function: its interface and saves follow.");
+    }
+    std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
+    for (std::size_t i = 0; i < switches.size(); ++i) {
+        const bool value = i < values.size();
+        const std::string& label = value ? values[i].label : effects[i - values.size()].label;
+        // In English: the menu translates the phrase when it knows it ("Infinite Health": "Santé infinie"), and keeps the
+        // player's choice under this name whatever the language.
+        const std::string text = value ? values[i].switchText() : effects[i - values.size()].switchText();
+        g_switchTextOf[label] = text;
+        // Lines with the same text share the first one's row: their switches follow it.
+        if (const auto first = shown.find(text); first != shown.end()) {
+            g_followers.emplace_back(first->second, switches[i]);
+            continue;
+        }
+        shown.emplace(text, switches[i]);
+        host->toggle(page, text.c_str(), switches[i]);
+        g_switchesByLabel[text] = switches[i]; // an unavailable line greys it out and turns it off
+        const bool whole = value ? values[i].whole : effects[i - values.size()].whole;
+        host->describe(page, (whole ? std::string(xm::tr("The game keeps this while it is on."))
+                              : value ? xm::trf("Keeps {} at its maximum.", xm::tr(label.c_str()))
+                                      : xm::trf("Removes {} as soon as it comes back.", xm::tr(label.c_str())))
+                                 .c_str());
+    }
+    followSwitches();
+    // The switches the character lacks, greyed out; one found again after a load is given back.
+    g_holder->onMissing([](const std::vector<std::string>& labels) {
+        static std::vector<std::string> greyed;
+        for (const std::string& switchLabel : greyed)
+            g_host->unavailable(switchLabel.c_str(), nullptr);
+        greyed.clear();
+        for (const std::string& label : labels) {
+            const auto text = g_switchTextOf.find(label); // as the switches are named
+            greyed.push_back(text != g_switchTextOf.end() ? text->second : "Infinite " + label);
+            say("not available in this game version: " + greyed.back());
+            g_host->unavailable(greyed.back().c_str(), kMissing);
+        }
+    });
+    return page;
+}
+
+// The game's version as it shows it: the project's version (GeneralProjectSettings.ProjectVersion, "1.2.0"), read once
+// through the holder, for the menu's bottom right corner. Nothing when the project gives none.
+void tellGameVersion(const PwHost* host)
+{
+    if (!PW_HAS(host, gameVersion))
+        return;
+    g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t) {
+        for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+            const std::uintptr_t settings = ue.object(i);
+            if (!settings || ue.nameOf(settings) != "Default__GeneralProjectSettings")
+                continue;
+            const std::int32_t at = ue.offsetOf(ue.classOf(settings), "ProjectVersion");
+            struct {
+                std::uint64_t data;
+                std::int32_t count, capacity;
+            } text{};
+            if (at < 0 || !g_host->read(settings + static_cast<std::uintptr_t>(at), &text, sizeof(text)) || !text.data ||
+                text.count <= 1 || text.count > 64)
+                return;
+            std::wstring wide(static_cast<std::size_t>(text.count - 1), L'\0');
+            if (!g_host->read(text.data, wide.data(), wide.size() * sizeof(wchar_t)))
+                return;
+            char utf8[256] = {};
+            if (WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), utf8, sizeof(utf8) - 1, nullptr, nullptr) > 0) {
+                g_host->gameVersion(utf8);
+                say(std::string("game version ") + utf8);
+            }
+            return;
+        }
+    });
+}
+
+// The inventory pages (items carried, items to add), when the manifest has an inventory and game functions can be
+// called. The gold action on the Player page uses it.
+void addInventory(const PwHost* host, const xm::Manifest& manifest)
+{
+    if (manifest.inventory && manifest.processEventSlot < 0)
+        say("inventory ignored: the manifest gives no processevent slot");
+    if (manifest.inventory && manifest.processEventSlot >= 0) {
+        g_inventory = new xm::unreal::Inventory(
+            gameAccess(), [](const std::string& text) { g_host->notify(text.c_str()); }, *manifest.inventory, manifest.processEventSlot);
+        PwPage* carried = host->grid(host->root, "Inventory", "Add", fillCarried, addCarried, nullptr);
+        host->alternate(carried, "Remove", removeCarried, nullptr);
+        host->decorate(carried, "inventory", "");
+        host->decorate(host->grid(host->root, "Add items", "Add", fillCatalog, addCatalog, nullptr), "add", "");
+        g_inventory->onMissing(reportMissing);
+        g_inventory->onIcon([](std::uintptr_t texture) { g_host->keep(reinterpret_cast<void*>(texture)); });
+        g_inventory->start();
+    }
+}
+
+} // namespace
+
+PW_EXPORT bool pw_module_start(const PwHost* host)
+{
+    if (host->version >> 16 != PW_SDK_VERSION_MAJOR || host->size < offsetof(PwHost, info) + sizeof(host->info))
+        return false;
+    g_host = host;
+    xm::setLanguageSource(host->language);
+    std::string sealedTheme;
+    const auto manifest = findManifest(sealedTheme);
+    if (!manifest) {
+        say("no manifest for this game in Pausewand.pak (modules/)");
+        return false;
+    }
+    // The game's look: the theme sealed with the manifest, else the theme file the manifest names, in modules/ too.
+    // Fonts are relative to modules/.
+    if (!sealedTheme.empty() || !manifest->theme.empty()) {
+        const std::string text = !sealedTheme.empty() ? sealedTheme : stored("modules/" + manifest->theme).value_or("");
+        if (text.empty())
+            say("theme " + manifest->theme + " not found in modules/");
+        else if (!host->theme(text.c_str(), "modules"))
+            say("theme " + manifest->theme + " refused (see the line above)");
+    }
+    if (manifest->engine != "unreal5" && manifest->engine != "unreal4") { // the same reader works on 4.27 (Of Ash and Steel)
+        say("manifest engine " + manifest->engine + " not handled by this module");
+        return false;
+    }
+    if (manifest->processEventSlot < 0 && !manifest->effects.empty())
+        say("effects ignored: the manifest gives no processevent slot");
+    // A game updated since its manifest was made: said once, nothing turned off; what no longer works is greyed out as
+    // it is found missing.
+    if (!manifest->build.empty()) {
+        wchar_t exe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (const std::string build = xm::exeBuild(exe); build != manifest->build) {
+            say(std::format("game updated since its manifest: made on build {}, running {}", manifest->build, build));
+            host->notify(xm::tr("This game was updated since its menu was made: what no longer works is greyed out"));
+        }
+    }
+
+    g_holder = new xm::unreal::Holder(gameAccess());
+    PwPage* page = addPlayerPage(host, *manifest);
+    if (manifest->enemies)
+        enemies::start(host, *g_holder, *manifest->enemies, page);
+    if (manifest->processEventSlot >= 0) {
+        eaches::start(host, *g_holder, manifest->eaches, page);
+        blocks::start(host, *g_holder, manifest->blocks, page);
+    }
+    if (manifest->artwork && manifest->processEventSlot >= 0)
+        artwork::start(host, *g_holder, *manifest->artwork);
+    if (manifest->processEventSlot >= 0)
+        addWorldPage(host, manifest->exe, manifest->processEventSlot);
+    g_holder->start();
+    watchConditions();
+    if (manifest->processEventSlot >= 0) // the holder runs requests only where game functions can be called
+        tellGameVersion(host);
+
+    addInventory(host, *manifest);
+    return true;
+}

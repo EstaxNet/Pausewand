@@ -1,0 +1,9 @@
+build/
+out/
+.vs/
+*.user
+__pycache__/
+*.log
+CLAUDE.md
+# Pack keys (pwpack): kept outside every repository, never committed
+pack_keys.*

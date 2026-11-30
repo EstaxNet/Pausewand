@@ -1,0 +1,193 @@
+/* SPDX-License-Identifier: MIT (sdk/LICENSE): include it in modules of any license, closed ones too. */
+/* Pausewand SDK 1.0: the C interface between the menu and its modules.
+ *
+ * A module is a DLL in the modules/ folder of Pausewand.pak, next to Pausewand.asi (added with the pwfs tool). It exports
+ *
+ *     PW_EXPORT bool pw_module_start(const PwHost* host);
+ *
+ * Life: pw_module_start is called once, when the game has created its render window, on that thread. It checks the
+ * version, builds its pages and starts its own threads if it needs any; false means it did not start (said in the log).
+ * A module is never stopped or unloaded: it lives as long as the game.
+ *
+ * Threads: the functions that build the menu (page, toggle, slider, choice, action, dynamic, grid, tile, alternate, image,
+ * loading, describe, decorate, text, info) are called only in pw_module_start, or in the fill function of a dynamic page
+ * or an item grid. Every other function may be called from any thread, the module's own included, unless its comment says
+ * otherwise. Rows' callbacks (actions, fill, run, changed, value) run on the game's render thread: they must be quick, and
+ * must never wait for the next frame (capture would deadlock there).
+ *
+ * Memory: strings are UTF-8, copied by the menu unless said otherwise. What a row points to (a bool, a float, an index,
+ * a text buffer, `user`) stays in the module's memory, alive as long as the row: for a dynamic page, until it is rebuilt.
+ *
+ * Versions: PwHost.version is the runtime's PW_SDK_VERSION. A module refuses to start if the major version differs.
+ * Every 1.x keeps the fields below as they are and only adds new ones after them: PW_HAS(host, field) tells whether the
+ * runtime has a field newer than the module's minimum, so that a module built with 1.2 can still start on a 1.0 runtime.
+ */
+#ifndef PAUSEWAND_H
+#define PAUSEWAND_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+#define PW_EXPORT extern "C" __declspec(dllexport)
+extern "C" {
+#else
+#define PW_EXPORT __declspec(dllexport)
+#endif
+
+#define PW_SDK_VERSION_MAJOR 1
+#define PW_SDK_VERSION_MINOR 1
+#define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
+
+typedef struct PwPage PwPage;
+
+typedef struct PwHost {
+    /* Size of the structure on the runtime side: fields added later lie beyond it. */
+    uint32_t size;
+    /* PW_SDK_VERSION of the runtime. Refuse to start if the major version differs. */
+    uint32_t version;
+    /* Home page of the menu. */
+    PwPage* root;
+
+    PwPage* (*page)(PwPage* parent, const char* title);
+    /* Values stay in the module's memory, which must keep them alive. */
+    void (*toggle)(PwPage* page, const char* label, bool* value);
+    void (*slider)(PwPage* page, const char* label, float* value, float min, float max, float step);
+    void (*choice)(PwPage* page, const char* label, int* index, const char* const* options, int count);
+    void (*action)(PwPage* page, const char* label, void (*run)(void* user), void* user);
+
+    /* Line in the Pausewand.log log, prefixed with the module name. */
+    void (*log)(const struct PwHost* host, const char* text);
+
+    /* Address of the first occurrence of the signature ("48 8B ?? 05") in the code
+     * of the game executable, or 0. */
+    uintptr_t (*find)(const char* pattern);
+    /* Read and write the game's memory. Return false on an invalid address
+     * instead of crashing. Writing also works on code. */
+    bool (*read)(uintptr_t address, void* out, size_t size);
+    bool (*write)(uintptr_t address, const void* data, size_t size);
+
+    /* banner shown on screen for a few seconds, even with the menu closed. Usable from any thread. */
+    void (*notify)(const char* text);
+
+    /* the game window (an HWND), to post input messages to it. */
+    void* (*window)(void);
+    /* Creator tool: saves the next frame shown, menu included, as a PNG file (UTF-8 path), keeping one pixel out of
+     * `step` in each direction. HDR is brought back to SDR. Waits up to 5 seconds for a frame: never call
+     * it from an action, which runs on the render thread. */
+    bool (*capture)(const char* path, int step);
+    /* makes the game believe its window is in front, so that it takes keys posted to `window`
+     * without stealing the player's focus. Creator tool: turn it off when done. */
+    void (*activate)(bool active);
+    /* Creator tool: while active, the cursor position the game reads, in window client pixels.
+     * The player's real cursor does not move. */
+    void (*pointer)(int x, int y);
+
+    /* page rebuilt each time it opens, for lists known only at runtime: `fill` adds its rows to `page`
+     * (toggle, action...). Called on the render thread while the menu is open; the values it points to must stay
+     * alive until the page is rebuilt. */
+    PwPage* (*dynamic)(PwPage* parent, const char* title, void (*fill)(PwPage* page, void* user), void* user);
+    /* Creator tool: plays navigation letters on the menu at the next frame, as a player would: u d l r (directions),
+     * s (select), b (back), x (open or close). For automated tests and creator tools. Any thread. */
+    void (*play)(const char* letters);
+
+    /* a line saying what the last row added to `page` does, shown under its label and in its detail. In an item grid's
+     * fill: the last tile's description, shown beside the grid when it is focused and on hover. */
+    void (*describe)(PwPage* page, const char* text);
+    /* the page's icon (player, inventory, add, world, settings, status, search) and a line under its title;
+     * either may be null or empty. */
+    void (*decorate)(PwPage* page, const char* icon, const char* subtitle);
+    /* item grid: a page rebuilt when it opens and about once a second while open, whose `fill` adds tiles.
+     * The player searches it by typing, filters it by group, checks tiles and picks a quantity; Enter calls `run`
+     * with the checked tiles, or the focused one, given by their index in the order `fill` added them. `verb` names
+     * what run does ("Add"). Both run on the render thread. */
+    PwPage* (*grid)(PwPage* parent, const char* title, const char* verb, void (*fill)(PwPage* page, void* user),
+                    void (*run)(void* user, const size_t* tiles, size_t count, int quantity), void* user);
+    /* a tile of an item grid, from its fill. `group` files it ("Potions"), `note` shows in its corner ("x 5"),
+     * `badge` too, in its place ("QUEST"); a locked tile is shown but never acted on. Strings may be null. */
+    void (*tile)(PwPage* page, const char* title, const char* group, const char* note, const char* badge, bool locked);
+    /* a second command for an item grid, on the Delete key and a second button ("Remove" where Enter adds). */
+    void (*alternate)(PwPage* grid, const char* verb, void (*run)(void* user, const size_t* tiles, size_t count, int quantity),
+                      void* user);
+    /* the picture of the last tile added: the game's own Direct3D texture (an ID3D11Resource, or an ID3D12Resource
+     * in the state for pixel shaders), drawn as it is. The menu only reads it and never releases it: it must live as
+     * long as the game. Anything else is ignored. */
+    void (*image)(PwPage* page, void* texture);
+    /* hands the menu a game texture (as for image) as soon as it exists, from any thread. In D3D12 the menu copies
+     * it at once, then shows its copy: the game may free its own afterwards. Call it before the first image() of it. */
+    void (*keep)(void* texture);
+    /* what is still loading on this page, from its fill ("Reading the items carried"): a spinner shows with the
+     * text until a fill gives none. */
+    void (*loading)(PwPage* page, const char* text);
+    /* the menu's look, for the game the module serves: a theme's text and the folder its font files are relative to
+     * (UTF-8). "key value" lines, # for comments, every key optional:
+     *   name <words>                              shown under the brand
+     *   font.display | font.body | font.strong <TrueType file>
+     *   artwork <PNG or JPEG file>                drawn at the top of the right panel (since 1.1)
+     *   logo <PNG or JPEG file>                   the game's name, in the middle of the menu's top band (since 1.1)
+     *   display.case upper|normal, display.tracking <ems>, title.gradient <top color> <bottom color>
+     *   motif plain|diamond|ring|notch            how focus, checks, the chosen group and the brand mark are drawn
+     *   radius.frame | radius.card | radius.tile | radius.chip | radius.button <pixels at 1080 lines>
+     *   colors, #RRGGBB or #RRGGBBAA: panel frame card card.focus well chip tile tile.checked border border.strong focus
+     *   checked.border text title muted faint accent on.accent on on.text on.fill on.border primary primary.text
+     *   primary.border danger danger.text danger.border chip.on chip.on.text chip.on.border badge badge.text warn
+     *   warn.text glow
+     * Returns false if the text is malformed (the reason goes to the log), and the look stays. Any thread; in place at
+     * the next frame. */
+    bool (*theme)(const char* text, const char* folder);
+    /* the menu's language: "en", "fr", "de", "es", "it", "pl", "ru", "ja", "ko" or "zh". It may change while the
+     * game runs (the player's choice): ask it when it matters. */
+    const char* (*language)(void);
+    /* an English text of the menu's vocabulary in the menu's language ("Add items", "Items: {}"), or the text
+     * itself when the menu has no translation for it. The pointer lives as long as the game. */
+    const char* (*translate)(const char* english);
+    /* greys out what the menu shows under `label`, on every page: a row, a page's entry or a grid's command (its
+     * verb). `reason` shows in its place ("Not available in this game version"), translated like any English text of
+     * the menu's vocabulary; acting on it does nothing (a page's entry still opens). For what the game version lacks,
+     * found out after start. A null or empty reason makes it available again. Any thread; in place at the next frame. */
+    void (*unavailable)(const char* label, const char* reason);
+    /* a text the player types (a name): Enter starts typing, Enter keeps it, Esc gives up. The menu writes it into
+     * `buffer` (UTF-8, `size` bytes with the final zero, cut between characters), then calls `changed`, which may be
+     * null. Both on the render thread. The buffer must stay alive as long as the row. */
+    void (*text)(PwPage* page, const char* label, char* buffer, size_t size, void (*changed)(void* user), void* user);
+    /* the menu's files ("modules/MyGame.pwpack", "teleport/MyGame.txt"; '/' between folders): what is shipped in
+     * Pausewand.pak next to the ASI (modules, packs, fonts, images), which an update replaces, under what the player
+     * made, kept apart in their own store, which no update touches. fileRead copies up to `capacity` bytes into `buffer`
+     * (which may be null to ask the size) and returns the file's size, or (size_t)-1 if there is none: the player's file
+     * if there is one, else the shipped one. fileWrite adds or replaces a file in the player's store, saved within a
+     * second. fileList calls `each` with every name in either that starts with `prefix`. Any thread. A theme's fonts and
+     * images (theme()) are looked up in the files first, under `folder`. */
+    size_t (*fileRead)(const char* name, void* buffer, size_t capacity);
+    bool (*fileWrite)(const char* name, const void* data, size_t size);
+    void (*fileList)(const char* prefix, void (*each)(const char* name, void* user), void* user);
+    /* whether the menu is open: its keys are then the menu's, not the module's. Any thread. */
+    bool (*menuOpen)(void);
+    /* while held, the game gets neither keyboard nor mouse (as when the menu is open), and the module reads them:
+     * the keyboard with GetAsyncKeyState, the mouse with pointerMotion (its motion since the last call, in Raw Input
+     * counts; 0 in games that do not read Raw Input). Give it back when done. Any thread. */
+    void (*holdInput)(bool hold);
+    void (*pointerMotion)(long* dx, long* dy);
+    /* a value read from the game (a level): `value` writes it into `buffer` (UTF-8, `size` bytes with the final zero)
+     * each time the row is drawn, on the render thread, so it must be quick (a value read earlier). It can be pinned. */
+    void (*info)(PwPage* page, const char* label, void (*value)(void* user, char* buffer, size_t size), void* user);
+    /* since 1.1 (PW_HAS(host, artwork) first): a picture of the game at the top of the right panel, under the selected
+     * row's name. A game texture as for image(), given to keep() first; wide (16:9), cropped to the panel. A theme's
+     * artwork image comes first. Null takes it away. Any thread; in place at the next frame. */
+    void (*artwork)(void* texture);
+    /* since 1.1 (PW_HAS(host, gameVersion) first): the game's version as the game itself shows it ("1.2.0"), at the
+     * bottom right of the menu beside the menu's own. Without it, the menu shows the executable's version when that one
+     * is short and readable. Any thread. */
+    void (*gameVersion)(const char* text);
+} PwHost;
+
+typedef bool (*PwModuleStart)(const PwHost* host);
+
+/* Whether the runtime's PwHost has `field`: one added in a later 1.x lies beyond an older runtime's size. */
+#define PW_HAS(host, field) ((host)->size >= offsetof(PwHost, field) + sizeof((host)->field))
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,0 +1,1061 @@
+#include "unreal/inventory.hpp"
+
+#include "core/i18n.hpp"
+#include "core/menu.hpp"
+#include "core/unreal.hpp"
+#include "unreal/calls.hpp"
+#include "unreal/details.hpp"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstring>
+#include <tuple>
+#include <format>
+#include <optional>
+#include <unordered_set>
+#include <thread>
+#include <unordered_map>
+
+namespace xm::unreal {
+namespace {
+
+// The marker Unreal shows for a text whose translation is missing: an item left over from development.
+constexpr const char* kMissingText = "<MISSING STRING TABLE ENTRY>";
+
+std::string hex(std::uintptr_t value)
+{
+    return std::format("{:X}", value);
+}
+
+// An FString (character pointer, count with the terminating zero, capacity) as UTF-8.
+std::string readString(const Access& access, const std::uint8_t* bytes)
+{
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    std::memcpy(&data, bytes, 8);
+    std::memcpy(&count, bytes + 8, 4);
+    if (!data || count < 1 || count > 4096)
+        return {};
+    std::wstring text(static_cast<std::size_t>(count), L'\0');
+    if (!access.read(data, text.data(), text.size() * 2))
+        return {};
+    text.resize(wcsnlen(text.c_str(), text.size()));
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string utf8(static_cast<std::size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), utf8.data(), size, nullptr, nullptr);
+    return utf8;
+}
+
+// "Equipment.Potion.Healing" -> "Potion".
+std::string categoryOf(const std::string& tag)
+{
+    const auto first = tag.find('.');
+    if (first == std::string::npos)
+        return "Other";
+    const auto second = tag.find('.', first + 1);
+    return second == std::string::npos ? tag.substr(0, first) : tag.substr(first + 1, second - first - 1);
+}
+
+// A definition's category from its class, when its tag has no parts: what the subclass adds to the catalog class's
+// name ("ItemFoodDataAsset" under "ItemDataAsset": "Consumable").
+std::string categoryOfClass(const std::string& name, const std::string& base)
+{
+    std::size_t prefix = 0, suffix = 0;
+    while (prefix < name.size() && prefix < base.size() && name[prefix] == base[prefix])
+        ++prefix;
+    while (suffix < name.size() - prefix && suffix < base.size() && name[name.size() - 1 - suffix] == base[base.size() - 1 - suffix])
+        ++suffix;
+    // Cut between words only: "ItemFoodDataAsset" and "ItemDataAsset" share "eDataAsset", not just "DataAsset".
+    while (prefix > 0 && prefix < name.size() && !std::isupper(static_cast<unsigned char>(name[prefix])))
+        --prefix;
+    while (suffix > 0 && !std::isupper(static_cast<unsigned char>(name[name.size() - suffix])))
+        --suffix;
+    const std::string middle = name.substr(prefix, name.size() - prefix - suffix);
+    return middle.empty() ? "Other" : middle;
+}
+
+// A field of a structure or class (and its parents) by name: exact, with underscores read as spaces, or the start of a
+// Blueprint structure field's name, which carries a generated suffix ("Quantity_76_AD4B...").
+std::optional<Field> fieldNamed(const Reader& ue, std::uintptr_t structure, const std::string& name)
+{
+    std::string spaced = name;
+    std::ranges::replace(spaced, '_', ' ');
+    for (int depth = 0; structure && depth < kMaxClassDepth; ++depth, structure = ue.superOf(structure))
+        for (const Field& field : ue.fields(structure))
+            if (field.name == name || field.name == spaced || field.name.starts_with(name + "_"))
+                return field;
+    return std::nullopt;
+}
+
+// First live instance of a class, or its default object when there is none (a function library), or 0. A template
+// (a Blueprint's component archetype, "..._GEN_VARIABLE", whose Outer is a class) is not a live instance either: it
+// comes first in the table, and a call on it changes nothing in the game (seen with Of Ash and Steel's gold).
+// Walks the whole object table.
+std::uintptr_t firstInstance(const Reader& ue, const std::string& className)
+{
+    std::uintptr_t fallback = 0;
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
+        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, className)) {
+            const bool isDefault = ue.nameOf(object).starts_with("Default__");
+            if (!isDefault && !ue.isClass(ue.outerOf(object)))
+                return object;
+            if (isDefault && !fallback)
+                fallback = object;
+        }
+    return fallback;
+}
+
+} // namespace
+
+Inventory::Inventory(Access access, std::function<void(const std::string&)> notify, ManifestInventory manifest, int processEventSlot)
+    : access_(std::move(access)), notify_(std::move(notify)), manifest_(std::move(manifest)), processEventSlot_(processEventSlot)
+{
+}
+
+void Inventory::start()
+{
+    std::thread([this] { loop(); }).detach();
+}
+
+std::vector<CatalogItem> Inventory::catalog() const
+{
+    const std::lock_guard guard(lock_);
+    return catalog_;
+}
+
+std::vector<CarriedItem> Inventory::carried() const
+{
+    const std::lock_guard guard(lock_);
+    return carried_;
+}
+
+std::string Inventory::status() const
+{
+    const std::lock_guard guard(lock_);
+    return status_;
+}
+
+void Inventory::setStatus(std::string text)
+{
+    const std::lock_guard guard(lock_);
+    status_ = std::move(text);
+    waiting_ = false;
+}
+
+void Inventory::post(std::function<void(Reader&)> task)
+{
+    {
+        const std::lock_guard guard(lock_);
+        tasks_.push_back(std::move(task));
+    }
+    wake_.notify_one();
+}
+
+void Inventory::refresh()
+{
+    // Called about once a second by an open grid: the worker rereads every 2 s while wanted, a read is only queued
+    // when the menu comes back after a while.
+    const auto now = std::chrono::steady_clock::now();
+    const bool stale = now - wanted_.load() > std::chrono::seconds(2);
+    wanted_ = now;
+    if (stale)
+        post([this](Reader& ue) { readCarried(ue); });
+}
+
+bool Inventory::lockedTag(const std::string& tag) const
+{
+    return std::ranges::any_of(manifest_.excluded, [&](const std::string& rule) { return tag.starts_with(rule); });
+}
+
+bool Inventory::excluded(const std::string& tag, const std::string& title, const std::string& category) const
+{
+    return title.empty() || title == kMissingText || lockedTag(tag) ||
+           std::ranges::any_of(manifest_.excluded, [&](const std::string& rule) { return title == rule || category == rule; });
+}
+
+// firstInstance, remembered: a walk of the object table takes seconds, and these objects (a subsystem, the game
+// state's components, a library's default object) live as long as the game, or the world, does.
+std::uintptr_t Inventory::instance(Reader& ue, const std::string& className)
+{
+    if (const auto known = instances_.find(className); known != instances_.end() && ue.isA(known->second, className))
+        return known->second;
+    const std::uintptr_t found = firstInstance(ue, className);
+    if (found)
+        instances_[className] = found;
+    return found;
+}
+
+// Finding the controller and the inventory walks the object table (seconds): kept while the controller still has
+// the same pawn and the inventory the same Outer, as the Holder does for values. A load, or another hero, finds it again.
+std::uintptr_t Inventory::owner(Reader& ue)
+{
+    if (owner_.found && ue.pawnOf(owner_.controller) == owner_.pawn && ue.outerOf(owner_.found) == owner_.parent)
+        return owner_.found;
+    owner_ = {};
+    owner_.controller = ue.playerController();
+    owner_.pawn = ue.pawnOf(owner_.controller);
+    owner_.found = owner_.pawn ? ue.follow(owner_.pawn, manifest_.owner, &owner_.parent) : 0;
+    return owner_.found;
+}
+
+std::string Inventory::call(Reader& ue, std::uintptr_t object, const ManifestCall& what, const Slots& slots,
+                            std::vector<std::uint8_t>* returned)
+{
+    const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), what.function) : 0;
+    if (!function)
+        return std::format("error: no function {} on {}", what.function, ue.nameOf(ue.classOf(object)));
+    std::vector<std::string> args;
+    for (const std::string& arg : what.args) {
+        if (arg.starts_with("{field:") && arg.ends_with("}")) {
+            // An object field of the owner, by name.
+            const auto field = slots.owner ? fieldNamed(ue, ue.classOf(slots.owner), arg.substr(7, arg.size() - 8)) : std::nullopt;
+            std::uintptr_t value = 0;
+            if (!field || !access_.read(slots.owner + static_cast<std::uintptr_t>(field->offset), &value, 8))
+                return "error: no field " + arg.substr(7, arg.size() - 8) + " on the inventory owner";
+            args.push_back(hex(value));
+            continue;
+        }
+        args.push_back(arg == "{row}"          ? "hex:" + slots.row
+                       : arg == "{entry}"      ? "copy:" + hex(slots.entry)
+                       : arg == "{item}"       ? hex(slots.item)
+                       : arg == "{definition}" ? hex(slots.definition)
+                       : arg == "{owner}"      ? hex(slots.owner)
+                       : arg == "{count}"      ? std::to_string(slots.count)
+                       : arg == "{tag}"        ? "copy:" + hex(slots.tagAddress)
+                       : arg == "{handle}"     ? "hex:" + slots.handle
+                                               : arg);
+    }
+    std::vector<std::uint8_t> params;
+    if (std::string failed = calls::fillParams(ue, access_.read, function, args, params); !failed.empty())
+        return failed;
+    if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+        return failed;
+    if (returned)
+        for (const auto& p : ue.fields(function))
+            if (p.flags & kReturnParm)
+                returned->assign(params.data() + p.offset, params.data() + p.offset + p.size);
+    return {};
+}
+
+// The handle model's id for a definition, from the manifest's handle call, as hex bytes.
+std::string Inventory::makeHandle(Reader& ue, std::uintptr_t owner, std::uintptr_t definition, std::string& handle)
+{
+    std::vector<std::uint8_t> bytes;
+    if (std::string failed = call(ue, instance(ue, manifest_.handle.objectClass), manifest_.handle,
+                                  {.definition = definition, .owner = owner}, &bytes);
+        !failed.empty())
+        return failed;
+    handle.clear();
+    for (const std::uint8_t byte : bytes)
+        handle += std::format("{:02X}", byte);
+    return handle.empty() ? "error: the handle call returns nothing" : "";
+}
+
+// The object a call returned, from its return value's bytes.
+static std::uintptr_t objectIn(const std::vector<std::uint8_t>& bytes)
+{
+    std::uintptr_t object = 0;
+    if (bytes.size() >= 8)
+        std::memcpy(&object, bytes.data(), 8);
+    return object;
+}
+
+// Every definition of the catalog class, its title read through the engine: a translated FText holds its string
+// behind the engine's text tables, so KismetTextLibrary.Conv_TextToString reads it, one call per item.
+void Inventory::buildCatalog(Reader& ue)
+{
+    const std::uintptr_t textLibrary = [&] {
+            for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
+                if (const std::uintptr_t object = ue.object(i); object && ue.nameOf(object) == "Default__KismetTextLibrary")
+                    return object;
+            return std::uintptr_t{0};
+        }();
+    const std::uintptr_t toString = textLibrary ? ue.findFunction(ue.classOf(textLibrary), "Conv_TextToString") : 0;
+    textLibrary_ = textLibrary;
+    toString_ = toString;
+    textReturn_ = -1;
+    for (const auto& p : toString ? ue.fields(toString) : std::vector<Field>{})
+        if (p.flags & kReturnParm)
+            textReturn_ = p.offset;
+    const auto titleOf = [&](std::uintptr_t address) { return textAt(ue, address); };
+    if (manifest_.rows()) {
+        buildRows(ue, titleOf);
+        return;
+    }
+
+    const std::uintptr_t definitionClass = ue.findClass(manifest_.catalogClass);
+    const std::int32_t tagOffset = definitionClass ? ue.offsetOf(definitionClass, manifest_.tagField) : -1;
+    const std::int32_t titleOffset = definitionClass ? ue.offsetOf(definitionClass, manifest_.titleField) : -1;
+    const std::int32_t descriptionOffset =
+        definitionClass && !manifest_.descriptionField.empty() ? ue.offsetOf(definitionClass, manifest_.descriptionField) : -1;
+    if (!manifest_.descriptionField.empty() && descriptionOffset < 0)
+        access_.log("inventory: no description field " + manifest_.descriptionField + " on " + manifest_.catalogClass);
+    const auto iconField = definitionClass && !manifest_.iconField.empty() ? fieldNamed(ue, definitionClass, manifest_.iconField) : std::nullopt;
+    iconSoft_ = iconField && iconField->type == "SoftObjectProperty";
+    if (tagOffset < 0 || titleOffset < 0 || !toString) {
+        access_.log(std::format("inventory: catalog not readable ({} {} {}, Conv_TextToString {})", manifest_.catalogClass,
+                                manifest_.tagField, manifest_.titleField, toString ? "found" : "missing"));
+        setStatus(tr("Catalog not readable in this game version"));
+        return;
+    }
+
+    std::vector<std::uintptr_t> definitions;
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
+        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, manifest_.catalogClass) && !ue.nameOf(object).starts_with("Default__"))
+            definitions.push_back(object);
+
+    std::vector<CatalogItem> items;
+    std::vector<std::pair<std::uintptr_t, std::string>> titles;
+    std::deque<std::pair<std::uintptr_t, std::uintptr_t>> descriptions;
+    for (std::size_t n = 0; n < definitions.size(); ++n) {
+        if (n % 25 == 0)
+            setStatus(trf("Reading the catalog: {}/{}", n, definitions.size()));
+        const std::uintptr_t definition = definitions[n];
+        std::uint32_t tagName = 0;
+        access_.read(definition + static_cast<std::uintptr_t>(tagOffset), &tagName, 4);
+        const std::string title = titleOf(definition + static_cast<std::uintptr_t>(titleOffset));
+        titles.emplace_back(definition, title);
+        const std::string tag = tagName ? ue.name(tagName) : "";
+        const std::string category = tag.contains('.') ? categoryOf(tag) : categoryOfClass(ue.nameOf(ue.classOf(definition)), manifest_.catalogClass);
+        if (excluded(tag, title, category))
+            continue;
+        items.push_back({tag, title, category, definition, definition + static_cast<std::uintptr_t>(tagOffset), 0,
+                         iconField ? definition + static_cast<std::uintptr_t>(iconField->offset) : 0});
+        items.back().details = detailsOf(ue, definition);
+        if (descriptionOffset >= 0)
+            descriptions.emplace_back(definition, definition + static_cast<std::uintptr_t>(descriptionOffset));
+    }
+    for (CatalogItem& item : items)
+        item.category = displayName(item.category); // after the manifest's exclusions, which use the game's names
+    std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
+    access_.log(std::format("inventory: catalog of {} items ({} definitions)", items.size(), definitions.size()));
+    descriptionQueue_ = std::move(descriptions);
+    descriptionsPending_ = !descriptionQueue_.empty();
+    const std::lock_guard guard(lock_);
+    catalog_ = std::move(items);
+    titles_ = std::move(titles);
+    descriptions_.clear();
+    status_.clear();
+}
+
+// The manifest's detail lines, read from a definition: a number field of its class (float, double, or a whole number)
+// for each, under its translated label; a line whose field its class lacks, or whose values are all zero, is left out.
+std::string Inventory::detailsOf(const Reader& ue, std::uintptr_t definition)
+{
+    if (manifest_.details.empty())
+        return {};
+    const std::uintptr_t itemClass = ue.classOf(definition);
+    auto [found, fresh] = detailFields_.try_emplace(itemClass);
+    if (fresh)
+        for (const ManifestDetail& detail : manifest_.details) {
+            std::vector<Field> fields;
+            for (const std::string& name : detail.fields)
+                if (const auto field = fieldNamed(ue, itemClass, name))
+                    fields.push_back(*field);
+            found->second.push_back(fields.size() == detail.fields.size() ? fields : std::vector<Field>{});
+        }
+    std::string text;
+    for (std::size_t i = 0; i < manifest_.details.size(); ++i) {
+        std::vector<double> values;
+        for (const Field& field : found->second[i]) {
+            const std::uintptr_t at = definition + static_cast<std::uintptr_t>(field.offset);
+            if (field.type == "FloatProperty") {
+                float value = 0;
+                access_.read(at, &value, 4);
+                values.push_back(value);
+            } else if (field.type == "DoubleProperty") {
+                double value = 0;
+                access_.read(at, &value, 8);
+                values.push_back(value);
+            } else if (field.type == "IntProperty" || field.type == "ByteProperty") {
+                std::int32_t value = 0;
+                access_.read(at, &value, field.type == "ByteProperty" ? 1 : 4);
+                values.push_back(value);
+            }
+        }
+        // All zero: nothing to say (a quest item weighs nothing, a key has no price).
+        if (!values.empty() && values.size() == found->second[i].size() && std::ranges::any_of(values, [](double v) { return v != 0.0; }))
+            text += std::format("{}{}: {}", text.empty() ? "" : "\n", tr(manifest_.details[i].label.c_str()), detailText(values, language()));
+    }
+    return text;
+}
+
+// The text an FText at `address` shows: a translated FText holds its string behind the engine's text tables, so
+// KismetTextLibrary.Conv_TextToString reads it. shortcut: the FString returned is the game's allocation and is never
+// freed (one per text, once per session).
+std::string Inventory::textAt(Reader& ue, std::uintptr_t address)
+{
+    std::vector<std::uint8_t> params;
+    return toString_ && textReturn_ >= 0 && calls::fillParams(ue, access_.read, toString_, {"copy:" + hex(address)}, params).empty() &&
+                   calls::call(textLibrary_, toString_, params.data()).empty()
+               ? readString(access_, params.data() + textReturn_)
+               : std::string{};
+}
+
+// A few descriptions per pass, so that a request waits for 25 calls at most.
+void Inventory::loadDescriptions(Reader& ue)
+{
+    constexpr std::size_t kPerPass = 25;
+    std::vector<std::pair<std::uintptr_t, std::string>> read;
+    for (std::size_t n = 0; n < kPerPass && !descriptionQueue_.empty(); ++n) {
+        const auto [definition, text] = descriptionQueue_.front();
+        descriptionQueue_.pop_front();
+        read.emplace_back(definition, textAt(ue, text));
+    }
+    descriptionsPending_ = !descriptionQueue_.empty();
+    const std::lock_guard guard(lock_);
+    for (auto& [definition, text] : read)
+        descriptions_[definition] = std::move(text);
+}
+
+std::string Inventory::description(std::uintptr_t definition) const
+{
+    const std::lock_guard guard(lock_);
+    const auto found = descriptions_.find(definition);
+    return found == descriptions_.end() ? std::string{} : found->second;
+}
+
+// The rows model's catalog: every DataTable whose row structure is the manifest's, each row an item. The category is
+// the table's name ("DT_Consumables": "Consumables"); the title is an FText of the row, or of the default object of
+// the row's definition class. An id seen in an earlier table (a loot table reusing the structure) is skipped.
+// One pass over the object table: the DataTables whose rows are the catalog's structure (with their RowMap), and the
+// default object of each class. Returns that structure, or 0 if no table has it.
+std::uintptr_t Inventory::findRowTables(Reader& ue, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& tables,
+                                        std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults)
+{
+    std::uintptr_t rowStruct = 0;
+    const std::uintptr_t tableClass = ue.findClass("DataTable");
+    const std::int32_t rowStructOffset = tableClass ? ue.offsetOf(tableClass, "RowStruct") : -1;
+    for (std::size_t i = 0, count = ue.objectCount(); i < count && rowStructOffset >= 0; ++i) {
+        const std::uintptr_t object = ue.object(i);
+        if (!object)
+            continue;
+        if (ue.nameOf(object).starts_with("Default__")) {
+            defaults.emplace(ue.classOf(object), object);
+            continue;
+        }
+        if (!ue.isA(object, "DataTable"))
+            continue;
+        std::uintptr_t structure = 0;
+        access_.read(object + static_cast<std::uintptr_t>(rowStructOffset), &structure, 8);
+        if (structure && ue.nameOf(structure) == manifest_.catalogClass) {
+            rowStruct = structure;
+            // RowMap is not reflected: a TMap<FName, uint8*> right after RowStruct.
+            tables.emplace_back(object, object + static_cast<std::uintptr_t>(rowStructOffset) + 8);
+        }
+    }
+    return rowStruct;
+}
+
+// A catalog row's id: its string or name field `id`.
+std::string Inventory::rowTag(Reader& ue, std::uintptr_t row, const Field& id)
+{
+    if (id.type == "StrProperty") {
+        std::uint8_t bytes[16] = {};
+        access_.read(row + static_cast<std::uintptr_t>(id.offset), bytes, 16);
+        return readString(access_, bytes);
+    }
+    std::uint32_t name = 0;
+    access_.read(row + static_cast<std::uintptr_t>(id.offset), &name, 4);
+    return name ? ue.name(name) : "";
+}
+
+// A catalog row's title: the row's own text field when it has one, else the text field of its item class's defaults
+// (Of Ash and Steel's Name, on BP_MainItem_C); "" if neither.
+std::string Inventory::rowTitle(Reader& ue, std::uintptr_t row, const std::optional<Field>& titleInRow, std::uintptr_t itemClass,
+                                const std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults,
+                                const std::function<std::string(std::uintptr_t)>& titleOf)
+{
+    if (titleInRow && titleInRow->type == "TextProperty")
+        return titleOf(row + static_cast<std::uintptr_t>(titleInRow->offset));
+    if (const auto object = defaults.find(itemClass); object != defaults.end())
+        if (const auto field = fieldNamed(ue, itemClass, manifest_.titleField); field && field->type == "TextProperty")
+            return titleOf(object->second + static_cast<std::uintptr_t>(field->offset));
+    return {};
+}
+
+void Inventory::buildRows(Reader& ue, const std::function<std::string(std::uintptr_t)>& titleOf)
+{
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> tables; // table, its RowMap
+    std::unordered_map<std::uintptr_t, std::uintptr_t> defaults;    // class -> its default object
+    const std::uintptr_t rowStruct = findRowTables(ue, tables, defaults);
+    const auto id = rowStruct ? fieldNamed(ue, rowStruct, manifest_.tagField) : std::nullopt;
+    const auto definition = rowStruct ? fieldNamed(ue, rowStruct, manifest_.rowDefinition) : std::nullopt;
+    const auto quantity = rowStruct ? fieldNamed(ue, rowStruct, manifest_.rowCount) : std::nullopt;
+    const auto titleInRow = rowStruct ? fieldNamed(ue, rowStruct, manifest_.titleField) : std::nullopt;
+    if (!id || !definition || !quantity) {
+        access_.log(std::format("inventory: rows not readable ({} tables of {}, fields {} {} {})", tables.size(), manifest_.catalogClass,
+                                id ? "id" : "-", definition ? "definition" : "-", quantity ? "quantity" : "-"));
+        setStatus(tr("Catalog not readable in this game version"));
+        return;
+    }
+    rowSize_ = ue.structSize(rowStruct);
+    rowDefinitionOffset_ = definition->offset;
+    rowCountOffset_ = quantity->offset;
+
+    // The largest tables first: the main lists (DT_Weapons) keep their items, and a small loot table reusing the
+    // structure only adds what is its own.
+    std::ranges::sort(tables, std::greater{}, [&](const auto& table) {
+        std::int32_t count = 0;
+        access_.read(table.second + 8, &count, 4);
+        return count;
+    });
+    std::vector<CatalogItem> items;
+    std::vector<std::pair<std::uintptr_t, std::string>> titles;
+    std::unordered_set<std::string> seen;
+    std::string read;
+    for (const auto& [table, rowMap] : tables) {
+        std::uintptr_t data = 0;
+        std::int32_t count = 0;
+        access_.read(rowMap, &data, 8);
+        access_.read(rowMap + 8, &count, 4);
+        std::string category = ue.nameOf(table);
+        if (category.starts_with("DT_"))
+            category = category.substr(3);
+        int kept = 0;
+        // shortcut: a RowMap with removed rows (holes in its sparse array) would show stale rows; cooked tables have none.
+        for (std::int32_t r = 0; r < std::clamp(count, 0, 100000); ++r) {
+            std::uintptr_t row = 0;
+            access_.read(data + 24 * static_cast<std::uintptr_t>(r) + 8, &row, 8);
+            if (!row)
+                continue;
+            const std::string tag = rowTag(ue, row, *id);
+            std::uintptr_t itemClass = 0;
+            access_.read(row + static_cast<std::uintptr_t>(definition->offset), &itemClass, 8);
+            if (tag.empty() || !itemClass || !seen.insert(tag).second)
+                continue;
+            const std::string title = rowTitle(ue, row, titleInRow, itemClass, defaults, titleOf);
+            titles.emplace_back(itemClass, title);
+            if (excluded(tag, title, category)) {
+                excludedDefinitions_[itemClass] = true;
+                continue;
+            }
+            items.push_back({tag, title, category, itemClass, 0, row});
+            // The picture is a field of the item class defaults.
+            if (const auto object = defaults.find(itemClass); object != defaults.end() && !manifest_.iconField.empty())
+                if (const auto field = fieldNamed(ue, itemClass, manifest_.iconField)) {
+                    items.back().iconSource = object->second + static_cast<std::uintptr_t>(field->offset);
+                    iconSoft_ = field->type == "SoftObjectProperty";
+                }
+            ++kept;
+        }
+        // A small loot table (a few items of its own, the rest found in larger tables, or one or two rows: "GoldRND_25",
+        // "Tier3_NPC" in Of Ash and Steel) is not a category for players: its items go with the miscellaneous ones.
+        if (kept > 0 && kept < 10 && (kept < count || count < 3))
+            for (auto it = items.end() - kept; it != items.end(); ++it)
+                it->category = "Other items";
+        read += std::format("{}{} {}/{}", read.empty() ? "" : ", ", ue.nameOf(table), kept, count);
+        setStatus(trf("Reading the catalog: {}", items.size()));
+    }
+    for (CatalogItem& item : items)
+        item.category = displayName(item.category); // after the manifest's exclusions, which use the game's names
+    std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
+    access_.log(std::format("inventory: catalog of {} items from rows of {}: {}", items.size(), manifest_.catalogClass, read));
+    const std::lock_guard guard(lock_);
+    catalog_ = std::move(items);
+    titles_ = std::move(titles);
+    status_.clear();
+}
+
+// The rows model's carried items: the owner's slot arrays hold rows of the structure; an empty slot has no definition
+// or no quantity. Each item is its slot, removed by copying it.
+void Inventory::readRows(Reader& ue, std::uintptr_t inventory)
+{
+    const auto titles = titlesCopy();
+    std::vector<CarriedItem> list;
+    const auto stride = static_cast<std::uintptr_t>((rowSize_ + 7) / 8 * 8); // array elements are 8-byte aligned
+    for (const std::string& slot : inventory && rowSize_ > 0 ? manifest_.slots : std::vector<std::string>{}) {
+        const auto field = fieldNamed(ue, ue.classOf(inventory), slot);
+        std::uintptr_t data = 0;
+        std::int32_t count = 0;
+        if (!field || !access_.read(inventory + static_cast<std::uintptr_t>(field->offset), &data, 8) ||
+            !access_.read(inventory + static_cast<std::uintptr_t>(field->offset) + 8, &count, 4))
+            continue;
+        for (std::int32_t i = 0; i < std::clamp(count, 0, 10000); ++i) {
+            const std::uintptr_t entry = data + stride * static_cast<std::uintptr_t>(i);
+            std::uintptr_t itemClass = 0;
+            std::int32_t quantity = 0;
+            access_.read(entry + static_cast<std::uintptr_t>(rowDefinitionOffset_), &itemClass, 8);
+            access_.read(entry + static_cast<std::uintptr_t>(rowCountOffset_), &quantity, 4);
+            if (!itemClass || quantity <= 0)
+                continue;
+            const auto title = titles.find(itemClass);
+            list.push_back({entry, itemClass, title != titles.end() && !title->second.empty() ? title->second : ue.nameOf(itemClass), quantity,
+                            excludedDefinitions_.contains(itemClass)});
+        }
+    }
+    std::ranges::stable_sort(list, {}, &CarriedItem::title);
+    const std::lock_guard guard(lock_);
+    carried_ = std::move(list);
+}
+
+// The items carried by the character controlled, with their title and quantity. One pass over the object table
+// finds each item's definition component and quantity attribute set (their Outer is the item).
+// The titles of the definitions (definition: title), copied under the lock: the catalog's thread may be filling them.
+std::unordered_map<std::uintptr_t, std::string> Inventory::titlesCopy() const
+{
+    const std::lock_guard guard(lock_);
+    return {titles_.begin(), titles_.end()};
+}
+
+void Inventory::readCarried(Reader& ue)
+{
+    const std::uintptr_t inventory = owner(ue);
+    if (manifest_.handles()) {
+        readEntries(ue, inventory);
+        return;
+    }
+    if (manifest_.rows()) {
+        readRows(ue, inventory);
+        return;
+    }
+    const std::int32_t arrayOffset = inventory ? ue.offsetOf(ue.classOf(inventory), manifest_.array) : -1;
+    if (arrayOffset < 0) {
+        const std::lock_guard guard(lock_);
+        carried_.clear();
+        return;
+    }
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    access_.read(inventory + static_cast<std::uintptr_t>(arrayOffset), &data, 8);
+    access_.read(inventory + static_cast<std::uintptr_t>(arrayOffset) + 8, &count, 4);
+    std::unordered_map<std::uintptr_t, CarriedItem> items;
+    std::vector<std::uintptr_t> order;
+    for (std::int32_t i = 0; i < std::clamp(count, 0, 10000); ++i) {
+        std::uintptr_t item = 0;
+        access_.read(data + 8 * static_cast<std::uintptr_t>(i), &item, 8);
+        if (item && !items.contains(item)) {
+            items[item] = {item, 0, ue.nameOf(item), 1, false};
+            order.push_back(item);
+        }
+    }
+
+    const auto titles = titlesCopy();
+    const std::uintptr_t definitionClass = ue.findClass(manifest_.catalogClass);
+    const std::int32_t tagOffset = definitionClass ? ue.offsetOf(definitionClass, manifest_.tagField) : -1;
+    for (std::size_t i = 0, total = ue.objectCount(); i < total; ++i) {
+        const std::uintptr_t object = ue.object(i);
+        const auto found = object ? items.find(ue.outerOf(object)) : items.end();
+        if (found == items.end())
+            continue;
+        CarriedItem& item = found->second;
+        if (ue.isA(object, manifest_.definitionClass)) {
+            const std::int32_t offset = ue.offsetOf(ue.classOf(object), manifest_.definitionField);
+            std::uintptr_t definition = 0;
+            if (offset >= 0)
+                access_.read(object + static_cast<std::uintptr_t>(offset), &definition, 8);
+            std::uint32_t tagName = 0;
+            if (definition && tagOffset >= 0)
+                access_.read(definition + static_cast<std::uintptr_t>(tagOffset), &tagName, 4);
+            const auto title = titles.find(definition);
+            if (title != titles.end() && !title->second.empty())
+                item.title = title->second;
+            item.definition = definition;
+            item.locked = !tagName || lockedTag(ue.name(tagName));
+        } else if (ue.isA(object, manifest_.countClass)) {
+            // A Gameplay Ability System attribute: its current value.
+            const std::int32_t offset = ue.offsetOf(ue.classOf(object), manifest_.countField);
+            float value = 0;
+            if (offset >= 0 && access_.read(object + static_cast<std::uintptr_t>(offset) + kAttributeCurrentValue, &value, 4))
+                item.count = static_cast<int>(value + 0.5f);
+        }
+    }
+    std::vector<CarriedItem> list;
+    for (const std::uintptr_t item : order)
+        list.push_back(items[item]);
+    std::ranges::stable_sort(list, {}, &CarriedItem::title);
+    const std::lock_guard guard(lock_);
+    carried_ = std::move(list);
+}
+
+// The handle model: the owner's items function returns entries (definition pointer, int32 quantity). Whether the
+// game keeps an item (quest item) is asked once per definition.
+void Inventory::readEntries(Reader& ue, std::uintptr_t inventory)
+{
+    std::vector<std::uint8_t> array;
+    const std::string failed = inventory ? call(ue, inventory, {{}, manifest_.itemsFunction, {}}, {}, &array) : "no character";
+    std::vector<CarriedItem> list;
+    if (!failed.empty())
+        access_.log("inventory: reading the items carried: " + failed);
+    if (failed.empty() && array.size() >= 12) {
+        // shortcut: the array the game returns is its allocation and is never freed (a few KB each time the
+        // inventory page opens); upgrade by reading the owner's item field once its layout is known.
+        std::uintptr_t data = 0;
+        std::int32_t count = 0;
+        std::memcpy(&data, array.data(), 8);
+        std::memcpy(&count, array.data() + 8, 4);
+        const auto titles = titlesCopy();
+        const auto size = static_cast<std::uintptr_t>(manifest_.itemSize);
+        for (std::int32_t i = 0; i < std::clamp(count, 0, 10000); ++i) {
+            const std::uintptr_t entry = data + size * static_cast<std::uintptr_t>(i);
+            std::uintptr_t definition = 0;
+            std::int32_t quantity = 0;
+            access_.read(entry + static_cast<std::uintptr_t>(manifest_.itemDefinitionOffset), &definition, 8);
+            access_.read(entry + static_cast<std::uintptr_t>(manifest_.itemCountOffset), &quantity, 4);
+            if (!definition)
+                continue;
+            const auto title = titles.find(definition);
+            CarriedItem item{definition, definition, title != titles.end() && !title->second.empty() ? title->second : ue.nameOf(definition), quantity, false};
+            if (!manifest_.locked.function.empty()) {
+                auto known = lockedDefinitions_.find(definition);
+                if (known == lockedDefinitions_.end()) {
+                    std::string handle;
+                    std::vector<std::uint8_t> answer;
+                    const bool asked = makeHandle(ue, inventory, definition, handle).empty() &&
+                                       call(ue, instance(ue, manifest_.locked.objectClass), manifest_.locked, {.handle = handle}, &answer).empty();
+                    if (!asked) { // no answer (the game thread busy): kept for this read, asked again at the next
+                        item.locked = true;
+                        list.push_back(item);
+                        continue;
+                    }
+                    known = lockedDefinitions_.emplace(definition, answer.empty() || answer[0]).first;
+                }
+                item.locked = known->second;
+            }
+            list.push_back(item);
+        }
+    }
+    std::ranges::stable_sort(list, {}, &CarriedItem::title);
+    const std::lock_guard guard(lock_);
+    carried_ = std::move(list);
+}
+
+void Inventory::add(const CatalogItem& item, int count)
+{
+    post([this, item, count](Reader& ue) {
+        const std::uintptr_t inventory = owner(ue);
+        std::string failed = inventory ? "" : "no character";
+        Slots slots{.definition = item.definition, .tagAddress = item.tagAddress, .count = count, .owner = inventory};
+        if (failed.empty() && manifest_.rows()) {
+            // A copy of the catalog row, its quantity set: the game copies it into the inventory.
+            std::vector<std::uint8_t> row(static_cast<std::size_t>(std::max(rowSize_, 0)));
+            if (row.empty() || rowCountOffset_ < 0 || rowCountOffset_ + 4 > rowSize_ || !access_.read(item.row, row.data(), row.size()))
+                failed = "catalog row not readable";
+            if (failed.empty()) {
+                std::memcpy(row.data() + rowCountOffset_, &count, 4);
+                for (const std::uint8_t byte : row)
+                    slots.row += std::format("{:02X}", byte);
+            }
+        } else if (failed.empty() && manifest_.handles()) {
+            failed = makeHandle(ue, inventory, item.definition, slots.handle);
+        } else if (failed.empty()) {
+            std::vector<std::uint8_t> created;
+            const std::uintptr_t factory = instance(ue, manifest_.create.objectClass);
+            failed = factory ? call(ue, factory, manifest_.create, slots, &created) : "no " + manifest_.create.objectClass;
+            slots.item = objectIn(created);
+            if (failed.empty() && !slots.item)
+                failed = "the game created nothing";
+        }
+        if (failed.empty())
+            failed = call(ue, inventory, manifest_.give, slots);
+        access_.log(std::format("inventory: add {} x{}: {}", item.tag, count, failed.empty() ? "done" : failed));
+        if (!failed.empty())
+            notify_(trf("Could not add {}", item.title));
+        readCarried(ue);
+    });
+}
+
+void Inventory::remove(const CarriedItem& item, int count)
+{
+    post([this, item, count](Reader& ue) {
+        // The menu may show a list older than the last change: only an item still carried is removed, and the
+        // quantity is the one carried now.
+        readCarried(ue);
+        const auto now = carried();
+        const auto current = std::ranges::find(now, item.object, &CarriedItem::object);
+        if (current == now.end() || current->locked) {
+            notify_(trf("Could not remove {}", item.title));
+            return;
+        }
+        // The handle and rows models remove a quantity; the object model removes the whole item, or part of it with consume.
+        const bool part = count < current->count && (quantities() || !manifest_.consume.function.empty());
+        const std::uintptr_t inventory = owner(ue);
+        Slots slots{.item = item.object, .definition = item.definition, .count = part ? count : current->count, .owner = inventory,
+                    .entry = item.object};
+        std::string failed = manifest_.handles() ? makeHandle(ue, inventory, item.definition, slots.handle) : "";
+        if (failed.empty())
+            failed = call(ue, inventory, part && !quantities() ? manifest_.consume : manifest_.remove, slots);
+        const std::string what = part ? std::format("{} x{}", item.title, count) : item.title;
+        access_.log(std::format("inventory: remove {}: {}", what, failed.empty() ? "done" : failed));
+        notify_(failed.empty() ? trf("Removed {}", what) : trf("Could not remove {}", what));
+        // The game updates its quantity, or destroys the item, a little later: rereading now would show the old state.
+        if (failed.empty() && part) {
+            const std::lock_guard guard(lock_);
+            for (CarriedItem& c : carried_)
+                if (c.object == item.object)
+                    c.count -= count;
+            return;
+        }
+        if (failed.empty()) {
+            const std::lock_guard guard(lock_);
+            std::erase_if(carried_, [&](const CarriedItem& c) { return c.object == item.object; });
+        }
+    });
+}
+
+void Inventory::addGold(int amount)
+{
+    post([this, amount](Reader& ue) {
+        // The inventory itself when it is of that class (Of Ash and Steel), else the first live object of it.
+        const std::uintptr_t inventory = owner(ue);
+        const std::uintptr_t holder = inventory && ue.isA(inventory, manifest_.gold.objectClass) ? inventory : instance(ue, manifest_.gold.objectClass);
+        const std::string failed = holder ? call(ue, holder, manifest_.gold, {.count = amount}) : "no " + manifest_.gold.objectClass;
+        access_.log(std::format("inventory: add {} gold: {}", amount, failed.empty() ? "done" : failed));
+        notify_(failed.empty() ? trf("Added {} gold", amount) : std::string(tr("Could not add gold")));
+    });
+}
+
+std::pair<std::size_t, std::size_t> Inventory::iconProgress() const
+{
+    const std::lock_guard guard(lock_);
+    return {icons_.size(), iconsPending_ ? iconsToLoad_.load() : icons_.size()};
+}
+
+std::uintptr_t Inventory::icon(std::uintptr_t definition) const
+{
+    const std::lock_guard guard(lock_);
+    const auto found = icons_.find(definition);
+    return found == icons_.end() ? 0 : found->second;
+}
+
+// Each picture: the texture object, loaded through the game's own KismetSystemLibrary.LoadAsset_Blocking when the
+// field is a soft reference (a load blocks the game thread a moment: two per pass); kept from garbage collection
+// (RootSet internal flag); then the manifest's offsets down to the Direct3D texture, which the render thread creates
+// a little after the load: retried.
+void Inventory::loadIcons(Reader& ue)
+{
+    if (manifest_.iconField.empty() || manifest_.iconPath.empty()) {
+        iconsQueued_ = true;
+        return;
+    }
+    if (!iconsQueued_) {
+        iconsQueued_ = true;
+        std::unordered_set<std::uintptr_t> carriedDefinitions, queued;
+        for (const CarriedItem& item : carried())
+            carriedDefinitions.insert(item.definition);
+        const auto items = catalog();
+        for (const bool carriedPass : {true, false})
+            for (const CatalogItem& item : items)
+                if (item.iconSource && carriedDefinitions.contains(item.definition) == carriedPass && queued.insert(item.definition).second)
+                    iconQueue_.push_back({item.definition, item.iconSource});
+        iconsToLoad_ = iconQueue_.size();
+        access_.log(std::format("inventory: {} pictures to load", iconQueue_.size()));
+        if (iconSoft_)
+            for (std::size_t i = 0, count = ue.objectCount(); i < count && !systemLibrary_; ++i)
+                if (const std::uintptr_t object = ue.object(i); object && ue.nameOf(object) == "Default__KismetSystemLibrary")
+                    systemLibrary_ = object;
+    }
+    for (int n = 0; n < 2 && !iconQueue_.empty(); ++n) {
+        IconJob job = iconQueue_.front();
+        iconQueue_.pop_front();
+        if (!job.texture) {
+            std::vector<std::uint8_t> returned;
+            if (!iconSoft_)
+                access_.read(job.source, &job.texture, 8);
+            else if (systemLibrary_ && call(ue, systemLibrary_, {{}, "LoadAsset_Blocking", {"copy:" + hex(job.source)}}, {}, &returned).empty() &&
+                     returned.size() >= 8)
+                std::memcpy(&job.texture, returned.data(), 8);
+            if (!job.texture)
+                continue; // no picture for this item
+            job.name = ue.nameOf(job.texture);
+            std::int32_t flags = 0;
+            if (const std::uintptr_t item = ue.itemOf(job.texture); item && access_.read(item + 8, &flags, 4)) {
+                // EInternalObjectFlags::RootSet: never garbage collected. In one step: the collector's threads change
+                // the same flags meanwhile (in-process, the address is ours to write).
+                InterlockedOr(reinterpret_cast<volatile LONG*>(item + 8), 1 << 30);
+                ++iconsKept_;
+            } else {
+                ++iconsUnkept_;
+            }
+        }
+        if (const std::uintptr_t native = followIcon(job.texture)) {
+            job.native = native;
+            job.seen = std::chrono::steady_clock::now();
+            settling_.push_back(std::move(job));
+        } else if (++job.tries < 40) {
+            iconQueue_.push_back(job); // the render thread has not made it yet
+        }
+    }
+    settleIcons(ue);
+    if (iconQueue_.empty() && settling_.empty() && iconsPending_ && iconsToLoad_ > 0 && onMissing_) {
+        bool none = false;
+        {
+            const std::lock_guard guard(lock_);
+            none = icons_.empty();
+        }
+        if (none) // called without the lock: the host's own locks are taken in the other order by the menu
+            onMissing_({"Item pictures"}); // the icon field or the offsets to the texture no longer hold
+    }
+    if (iconQueue_.empty() && settling_.empty() && iconsPending_) {
+        std::size_t loaded = 0;
+        {
+            const std::lock_guard guard(lock_);
+            loaded = icons_.size();
+        }
+        access_.log(std::format("inventory: {} pictures loaded, {} textures kept from garbage collection, {} without an object table entry",
+                                loaded, iconsKept_, iconsUnkept_));
+    }
+    iconsPending_ = !iconQueue_.empty() || !settling_.empty();
+}
+
+// A picture is handed to the menu 3 s after its Direct3D texture appears (the engine uploads the picture into it a
+// little after creating it), if the texture object is still alive and still leads to the same Direct3D texture: Unreal 5
+// games free them quickly despite the RootSet flag (Dawnwalker), and the menu copies them at once. A dead one is loaded
+// again.
+void Inventory::settleIcons(Reader& ue)
+{
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<IconJob> waiting;
+    for (IconJob& job : settling_) {
+        if (now - job.seen < std::chrono::seconds(3)) {
+            waiting.push_back(std::move(job));
+            continue;
+        }
+        const bool alive = ue.itemOf(job.texture) && ue.nameOf(job.texture) == job.name && followIcon(job.texture) == job.native;
+        if (alive) {
+            if (iconReady_)
+                iconReady_(job.native); // copied at the next frame
+            const std::lock_guard guard(lock_);
+            icons_[job.definition] = job.native;
+        } else if (++job.tries < 40) {
+            job.texture = job.native = 0;
+            iconQueue_.push_front(job); // freed meanwhile: loaded again, first
+        }
+    }
+    settling_ = std::move(waiting);
+}
+
+std::uintptr_t Inventory::followIcon(std::uintptr_t texture) const
+{
+    std::uintptr_t native = texture;
+    for (const std::int32_t offset : manifest_.iconPath)
+        if (!native || !access_.read(native + static_cast<std::uintptr_t>(offset), &native, 8))
+            native = 0;
+    return native;
+}
+
+void Inventory::loop()
+{
+    std::optional<Reader> ue;
+    for (;;) {
+        std::function<void(Reader&)> task;
+        {
+            std::unique_lock guard(lock_);
+            // Faster while pictures load, a few at a time.
+            wake_.wait_for(guard, iconsPending_ || descriptionsPending_ ? std::chrono::milliseconds(50) : std::chrono::milliseconds(2000),
+                           [this] { return !tasks_.empty(); });
+            if (!tasks_.empty()) {
+                task = std::move(tasks_.front());
+                tasks_.pop_front();
+            }
+        }
+        if (!ue) {
+            ue = attach(access_.read, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
+            if (!ue) {
+                access_.log("inventory: no Unreal object table found");
+                setStatus(tr("Not an Unreal game"));
+                return;
+            }
+            const std::string hooked = calls::install(ue->object(0), processEventSlot_);
+            if (hooked.starts_with("error")) {
+                access_.log("inventory: " + hooked);
+                if (!calls::retryable(hooked)) {
+                    setStatus(tr("Game functions cannot be called"));
+                    return;
+                }
+                // A matter of timing: tried again in 2 s, the request taken kept for then.
+                if (task) {
+                    const std::lock_guard guard(lock_);
+                    tasks_.push_front(std::move(task));
+                }
+                ue.reset();
+                Sleep(2000);
+                continue;
+            }
+        }
+        // The catalog waits for a game to be loaded: some definitions load with the world.
+        // Not readable once (a title screen's world): tried again with another character, every 30 s at most, since each
+        // try walks the object table.
+        const auto now = std::chrono::steady_clock::now();
+        if (catalog().empty() && (waiting_ || now - catalogTried_ > std::chrono::seconds(30))) {
+            if (!waiting_)
+                catalogTried_ = now;
+            if (const std::uintptr_t pawn = ue->playerPawn(); pawn && (waiting_ || pawn != catalogTriedFor_)) {
+                catalogTriedFor_ = pawn;
+                buildCatalog(*ue);
+                readCarried(*ue);
+                carriedRead_ = true;
+            }
+        }
+        // A request runs even without a catalog (gold needs none): taken from the queue, it would be lost otherwise.
+        if (task) {
+            task(*ue);
+            continue;
+        }
+        if (catalog().empty())
+            continue;
+        // Every 2 s, so that the menu opens on what the character carries now. The handle model calls the game to read
+        // its items: only while the inventory page has been opened in the last 30 s.
+        const bool wanted = !manifest_.handles() || std::chrono::steady_clock::now() - wanted_.load() < std::chrono::seconds(30);
+        if (iconsPending_ || !iconsQueued_)
+            loadIcons(*ue);
+        if (descriptionsPending_)
+            loadDescriptions(*ue);
+        if ((iconsPending_ || descriptionsPending_) && std::chrono::steady_clock::now() - lastRead_ < std::chrono::seconds(2))
+            continue; // the 2 s pace for the rest
+        lastRead_ = std::chrono::steady_clock::now();
+        if (wanted)
+            readCarried(*ue);
+        prepare(*ue); // costs nothing once ready
+    }
+}
+
+// Finds ahead what the first action needs, each a walk of the object table (6 s in Dawnwalker): the player's inventory
+// and the objects of the classes the manifest names. Otherwise the player's first add waits for all of them. Until there
+// is an inventory (main menu), tried every 30 s only, not to keep a core busy.
+void Inventory::prepare(Reader& ue)
+{
+    const auto now = std::chrono::steady_clock::now();
+    // Ready for this inventory, and the same character: nothing to do. (The periodic read may already have found the
+    // inventory: what counts is that the other objects were looked for too.)
+    if (preparedFor_ && preparedFor_ == owner_.found && ue.pawnOf(owner_.controller) == owner_.pawn)
+        return;
+    if (now - lastPrepare_ < std::chrono::seconds(30))
+        return;
+    lastPrepare_ = now;
+    const std::uintptr_t inventory = owner(ue);
+    if (!inventory)
+        return;
+    for (const ManifestCall* call : {&manifest_.create, &manifest_.handle, &manifest_.locked, &manifest_.gold})
+        if (!call->objectClass.empty())
+            instance(ue, call->objectClass);
+    preparedFor_ = inventory;
+    access_.log("inventory: ready for the first action");
+
+    // What a game update may have broken: each call the manifest names, on the class it is called on.
+    if (checked_)
+        return;
+    checked_ = true;
+    std::vector<std::string> missing;
+    const auto has = [&](std::uintptr_t structure, const std::string& function) {
+        return function.empty() || (structure && calls::findFunction(ue, structure, function));
+    };
+    const std::uintptr_t ownerClass = ue.classOf(inventory);
+    const auto classOf = [&](const ManifestCall& call) { return call.objectClass.empty() ? ownerClass : ue.findClass(call.objectClass); };
+    if (!has(ownerClass, manifest_.give.function) || !has(classOf(manifest_.create), manifest_.create.function) ||
+        !has(classOf(manifest_.handle), manifest_.handle.function))
+        missing.push_back("Add items");
+    if (!has(ownerClass, manifest_.remove.function))
+        missing.push_back("Remove");
+    if (hasGold() && !has(classOf(manifest_.gold), manifest_.gold.function))
+        missing.push_back("Gold");
+    for (const std::string& feature : missing)
+        access_.log("inventory: not available in this game version: " + feature);
+    if (!missing.empty() && onMissing_)
+        onMissing_(missing);
+}
+
+} // namespace xm::unreal

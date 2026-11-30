@@ -1,0 +1,37 @@
+#pragma once
+
+#include "core/menu.hpp"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace xm {
+
+struct NavFrame {
+    std::optional<Nav> nav;  // held directions repeat
+    bool toggle = false;
+    std::vector<Nav> pressed; // one-shot grid keys: check, group, quantity
+    std::string text;         // typed this frame, UTF-8, in the player's keyboard layout
+    bool click = false;       // left mouse button pressed
+    bool rightClick = false;
+    Shortcut shortcut = 0;    // a key that can be a shortcut pressed this frame, with Ctrl, Shift and Alt held
+};
+
+// Polls the keyboard and gamepad, without relying on the game's messages.
+class NavInput {
+public:
+    // `typing`: a text row is being edited, so minus and plus are text, not a quantity.
+    NavFrame poll(double now, bool focused, bool typing = false);
+
+private:
+    Repeater repeater_;
+    bool toggleHeld_ = false;
+    std::array<bool, 256> keys_{}; // last state of each virtual key, to find presses
+    std::uint16_t buttons_ = 0;
+    bool triggers_[2] = {};
+};
+
+} // namespace xm

@@ -1,0 +1,315 @@
+# Unreal manifests
+
+The generic module `unreal_values` supports an Unreal Engine 4.27 or 5 game **without writing code**. You describe
+the game in a **manifest**, a text file of one line per fact: which value to hold, which effect to remove, which
+function to call. Each line names classes, fields and functions **by their names in the game's reflection**, never by
+address, so the module finds them again after each load and each launch, and a manifest usually survives the game's
+updates.
+
+New to Unreal reflection, owners or gameplay effects? [Concepts](concepts.md) explains them in a few minutes.
+
+## How the module uses a manifest
+
+```mermaid
+flowchart TB
+    pak[("Pausewand.pak<br/>modules/")] --> pick{"Which manifest?"}
+    pick -->|"sealed packs *.pwpack first,<br/>then *.manifest"| match["The one whose exe line<br/>names the running game"]
+    match --> menu["Builds the pages:<br/>Player, Inventory, World"]
+    menu --> wait["Waits for the player's character"]
+    wait --> resolve["Finds each line's objects<br/>and fields by name"]
+    resolve --> run["Holds values, removes effects,<br/>runs calls while switches are on"]
+    run -->|"a save is loaded:<br/>new character"| resolve
+```
+
+What the module found, and every line it could not use, goes to `Pausewand.log`, next to `Pausewand.asi`: read it
+after each try.
+
+## Tutorial: a first manifest
+
+Say your game keeps the player's health and stamina in a Gameplay Ability System attribute set, puts a cooldown
+effect on skills, and has an experience component.
+
+### 1. Name the game
+
+```
+# My Game, version 1.0
+game My Game
+exe MyGame-Win64-Shipping.exe
+engine unreal5
+processevent 76
+```
+
+`exe` must be the executable that actually runs (for most Unreal games, the one in `<Game>\Binaries\Win64\`).
+`processevent` is the slot of `UObject::ProcessEvent` in the object virtual table: every line that calls a game
+function needs it. It depends on the engine version and build (68 to 79 seen so far).
+
+### 2. Hold a value
+
+```
+value Health HeroAttributeSet Health gas MaxHealth
+```
+
+Read it as: "the switch **Infinite Health** holds the `Health` field of the `HeroAttributeSet` the character owns,
+a GAS attribute, at the value of `MaxHealth`."
+
+```mermaid
+flowchart LR
+    pawn["Player character"] -->|"owns"| set["HeroAttributeSet"]
+    set --> h["Health"]
+    set --> m["MaxHealth"]
+    m -->|"copied while the switch is on"| h
+```
+
+### 3. Remove an effect
+
+```
+effect "No skill cooldown" AbilitySystemComponent GE_SkillCooldown_C
+```
+
+While the switch is on, the cooldown effect is removed from the character's ability system as soon as it is applied.
+The label is quoted, so it is the switch's whole text; a one-word label would make "Infinite <label>".
+
+### 4. Show and call
+
+```
+show Level ExperienceComponent GetLevel
+call "Gain a level" ExperienceComponent GrantLevel
+```
+
+The Player page now shows the character's level, and a button that calls the game's own `GrantLevel`.
+
+### 5. Install and try
+
+```powershell
+pwfs add "<game folder>\Pausewand.pak" modules MyGame.manifest
+```
+
+`unreal_values.dll` must be in the same `modules/` folder. Start the game, load a save, open the menu: the Player page
+has your rows. If one is missing, `Pausewand.log` says which line, and why (a class not found, a field misspelt).
+
+### 6. Grow it
+
+Add one line at a time, and keep a comment above each saying how you found it: when the game updates, you will know
+what to look for again. The rest of this page lists every line.
+
+## Conventions
+
+- `#` starts a comment line. Words are separated by spaces.
+- A **label** is one word, or a phrase in double quotes. A value's or effect's one-word label makes the switch
+  "Infinite <label>"; a quoted label is the switch's whole text. Lines with the same switch text share one switch.
+- An **owner** is a class: the object of that class the player's character owns (its Outer is the character). Or a
+  path of object fields from the character, ending with the class: `AvatarActor/VitalityAttributeSet`.
+- A **class** in a command is the first live object of that class, or its default object when none lives (for static
+  functions of a function library). Or a path from the character, as for an owner.
+- **Arguments** are words in parameter order: numbers, `true` or `false`, `-` for zero, objects as `class:Name`,
+  structures as `hex:<bytes>`; `{pawn}` is the character, `{Field/Field}` an object reached through the character's
+  fields. Parameters not given are zero.
+- Blueprint names with spaces are written with underscores (`Put_Item_In_Backpack`). A field of a structure made in the
+  editor carries a generated suffix (`Quantity_76_AD4B...`): name it by its start.
+
+## Game
+
+| Line | Meaning |
+|---|---|
+| `game <name>` | The game's name, shown in the menu. |
+| `exe <file>` | The executable this manifest is for. |
+| `engine unreal5` or `engine unreal4` | The engine. Unreal 4.27 reads like 5. |
+| `processevent <slot>` | `UObject::ProcessEvent`'s index in the object virtual table. It varies with the engine version and build (68 to 79 seen); every line that calls a game function needs it. |
+| `build <id>` | The executable's build the manifest was made on: when the game changed since, the player is told. |
+| `theme <file>` | A [theme](themes.md) file in `modules/`. |
+
+## Values and effects
+
+```
+value <label> <owner> <field> <kind> <hold>
+effect <label> <owner> <gameplay effect class>
+```
+
+Lines that make the same switch text share one switch: "Infinite Health" can hold the health of the human form and of
+another form at once, and a quoted `"Super damage"` can group several values.
+
+A **value** is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
+base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), or `=` and a number
+(`=0`, for a "damage taken" counter).
+
+An **effect** is a gameplay effect removed from the owner, an `AbilitySystemComponent`, as soon as it is applied,
+through the game's own function: cooldowns, a movement cost, a debuff.
+
+```
+enemies <attribute set class> <health field>
+```
+
+**Super damage**: a switch under which any other character that loses health dies, through the game's own death.
+Every character has an attribute set of that class; when one that is still alive loses health, its health is set to
+zero, and the game runs its death as it would after a normal blow.
+
+## Commands
+
+```
+show <label> <class> <function or field>
+call <label> <class> <function> [arguments]
+unavailable "<label>" "<reason>" <class> <function or field>
+```
+
+`show` displays what a function without arguments returns, or a field (the level, the experience). `call` makes a
+button; `then <function>` after its arguments calls a function of the object the first one returned. `unavailable`
+greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
+`unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
+
+On the Player page, what `show` lines read comes first, then the buttons, then the switches.
+
+## Calling a function on many objects
+
+```
+each <label> <class> <function> [arguments] [/ arguments] [when <function>]
+```
+
+While the switch is on, the function is called once on every object of that class (that class exactly), and on the
+ones that appear later. After `/`, the arguments of a call made when the switch goes off. After `when`, a function of
+the object, without arguments, that returns true for the objects to act on; an object for which it turns false is
+left, and acted on again when it turns true.
+
+## Blocking and answering
+
+```
+block <label> <function> <parameter or location> [path from the character]
+answer <label> <function> <true, false or a number>
+```
+
+A **block** line drops the game's own calls of a function, in every class that has one, when they are about the
+player: when the named object parameter holds the player's character, or the object reached through a path of fields
+from it (`AgentComponent.Agent`). Where no parameter names the player (it is inside a structure, or behind a pointer),
+give its location: `+0x20` is the pointer-sized word at that offset of the parameters, `+0x10>+0x8` the word at 0x8
+in what the word at 0x10 points to. Only calls made through `ProcessEvent` are seen: events and functions called from
+blueprints or delegates. Nothing of the game's state changes, so nothing has to be given back when the switch goes off
+or a save is loaded.
+
+An **answer** line makes a native function without parameters, in every class that has one, answer a fixed value
+while the switch is on, to blueprints and `ProcessEvent` callers: a check the game makes in native code ("is the
+player at risk of punishment?"). Its reflection's native pointer is swapped; the game's code is untouched, and it
+answers for itself again when the switch is off. Native code that calls it directly is not affected.
+
+How the two differ:
+
+```mermaid
+flowchart TB
+    subgraph blockLine["block: a call about the player is dropped"]
+        direction LR
+        ai["AI blueprint"] -->|"OnTargetPerceptionUpdated(Actor = player)"| pe["ProcessEvent"]
+        pe -->|"switch on: dropped"| x["never arrives"]
+        pe -->|"switch off, or not about the player"| fn["the game's function"]
+    end
+    subgraph answerLine["answer: a check gets a fixed reply"]
+        direction LR
+        ui["Looting panel blueprint"] -->|"IsWatchedByGuards()"| ptr["the function's<br/>native pointer"]
+        ptr -->|"switch on"| ours["false"]
+        ptr -->|"switch off"| native["the game's own code"]
+    end
+```
+
+How to choose: a `block` line fits when the game **tells** something about the player through an event (an AI saw
+them, a hit landed). An `answer` line fits when the game **asks** a yes-or-no question in native code and acts on the
+reply. A trace of `ProcessEvent` calls shows which calls carry the player, and where in their parameters.
+
+Block and answer lines with the same label share one switch:
+
+```
+block Invisibility OnTargetPerceptionUpdated Actor
+answer Invisibility IsWatchedByGuards false
+```
+
+## Inventory
+
+The inventory pages let the player add and remove the game's items, with their pictures, through the game's own
+functions, so that its interface, quests and saves follow. Games keep items in one of three ways, each with its lines:
+
+```mermaid
+flowchart LR
+    q{"How does the game<br/>keep a carried item?"}
+    q -->|"an object, with components<br/>for its definition and count"| obj["Objects model:<br/>inventory + itemdefinition + itemcount"]
+    q -->|"an entry the game makes<br/>from a definition (a handle)"| hnd["Handles model:<br/>inventory + items + handle"]
+    q -->|"a copy of a DataTable row,<br/>often in a blueprint inventory"| row["Rows model:<br/>inventory + catalog + rows + slots"]
+```
+
+The module tells the models apart from the lines given, and refuses an inventory that lacks one of its model's lines
+(the log says which).
+
+Every model:
+
+```
+catalog <definition class> <tag field> <title field> [description field]
+exclude <tag prefix, title or category>          (repeatable)
+gold <class> <function> [arguments]              (optional: "Add gold")
+detail <label> <field> [<field>]                 (optional, repeatable: a number shown with an item)
+icon <field> <hex offsets>                       (optional: the item's picture)
+```
+
+`catalog` lists every item definition the game has, with its title in the player's language and its description.
+`detail` lines show numbers from the definition (`detail Weight ItemMass`; two fields for a range,
+`detail "Base damage" DamageMin DamageMax`). `icon` names the definition's texture field, then the offsets from the
+texture object to its Direct3D texture (`UTexture` resource, its RHI texture, its native object), which depend on the
+engine version.
+
+**Objects** carried by the character:
+
+```
+inventory <owner> <array field>
+itemdefinition <owned class> <field>
+itemcount <owned class> <field>
+create <class> <function> [arguments]
+give <function> [arguments]
+remove <function> [arguments]
+consume <function> [arguments]                   (optional: removes part of a stack)
+```
+
+**Handles**, entries the game makes from a definition:
+
+```
+inventory <owner>
+items <function> <entry size> <definition offset> <quantity offset>
+handle <class> <function> [arguments]
+give <function> [arguments]
+remove <function> [arguments]
+locked <class> <function> [arguments]            (optional: true for an item never removed)
+```
+
+**Rows**, copies of DataTable rows:
+
+```
+inventory <owner>
+catalog <row structure> <id field> <title field>
+rows <definition class field> <quantity field>
+slots <array field>...
+give <function> [arguments]
+remove <function> [arguments]
+```
+
+`give`, `remove`, `consume` and `items` are functions of the inventory owner; `create`, `handle`, `locked` and `gold`
+of the first live object of their class. Their arguments may use `{count}` (the quantity chosen), `{tag}` (the
+definition's tag), `{definition}`, `{item}` (the item object), `{handle}`, `{owner}`, `{row}` (a copy of the catalog
+row, its quantity set to `{count}`), `{entry}` (the carried row) and `{field:Name}` (an object field of the owner).
+
+## Artwork
+
+```
+artwork <texture path> <hex offsets>
+```
+
+A game texture, by its asset path (`/Game/UI/T_Loading.T_Loading`), drawn at the top of the right panel, loaded
+through the engine when it is not in memory; the offsets as for `icon`. A theme's own `artwork` image comes first.
+
+## Finding names
+
+Everything a manifest names comes from the game's reflection: class, field and function names, as an object browser
+for Unreal (an SDK dump, or the live object tree of a scripting mod) shows them. A way to work:
+
+1. **Find the owner.** List the objects the player's character owns: attribute sets, components. Their class names are
+   the owners of your lines.
+2. **Find the field.** List the owner's fields, and watch which one moves when you take a hit, sprint or spend money.
+3. **Find the function.** For an action (gain a level, add money), look at the owner's functions and their
+   parameters; most games have the ones their own interface uses.
+4. **Write one line, try it, read the log.** Then the next.
+
+Back up your saves before testing, and test in single-player only.
+
+A manifest can ship sealed, unreadable and unchangeable in a text editor: see [Building](building.md#sealed-packs).

@@ -1,0 +1,1093 @@
+#include "core/menu.hpp"
+
+#include "core/i18n.hpp"
+
+#include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
+#include <format>
+#include <charconv>
+#include <cctype>
+
+namespace xm {
+
+Page::Page(std::string title, Fill fill) : title_(std::move(title)), fill_(std::move(fill)) {}
+
+Page& Page::page(std::string title)
+{
+    return dynamic(std::move(title), {});
+}
+
+Page& Page::dynamic(std::string title, Fill fill)
+{
+    auto child = std::make_unique<Page>(title, std::move(fill));
+    Page& ref = *child;
+    rows_.push_back({std::move(title), Link{std::move(child)}});
+    return ref;
+}
+
+void Page::toggle(std::string label, bool* value)
+{
+    rows_.push_back({std::move(label), Toggle{value}});
+}
+
+void Page::slider(std::string label, float* value, float min, float max, float step)
+{
+    rows_.push_back({std::move(label), Slider{value, min, max, step}});
+}
+
+void Page::choice(std::string label, int* index, std::vector<std::string> options)
+{
+    rows_.push_back({std::move(label), Choice{index, std::move(options)}});
+}
+
+void Page::text(std::string label, std::function<std::string()> get, std::function<void(std::string)> set, std::size_t max)
+{
+    rows_.push_back({std::move(label), Text{std::move(get), std::move(set), max}});
+}
+
+void Page::info(std::string label, std::function<std::string()> get)
+{
+    rows_.push_back({std::move(label), Info{std::move(get)}});
+}
+
+void Page::action(std::string label, std::function<void()> run)
+{
+    rows_.push_back({std::move(label), Action{std::move(run)}});
+}
+
+Page& Page::grid(std::string title, std::string verb, Fill fill, GridRun run)
+{
+    Page& built = dynamic(std::move(title), std::move(fill));
+    built.verb_ = std::move(verb);
+    built.run_ = std::move(run);
+    return built;
+}
+
+void Page::tile(Tile tile)
+{
+    tiles_.push_back(std::move(tile));
+}
+
+void Page::image(void* texture)
+{
+    if (!tiles_.empty())
+        tiles_.back().image = texture;
+}
+
+void Page::alternate(std::string verb, GridRun run)
+{
+    verb2_ = std::move(verb);
+    run2_ = std::move(run);
+}
+
+void Page::command(const GridRun& run)
+{
+    std::vector<std::size_t> targets = checked_;
+    if (targets.empty() && focused() && !focused()->locked)
+        targets.push_back(visible_[selected_]);
+    if (targets.empty() || !run)
+        return;
+    checked_.clear();
+    std::vector<std::string> titles;
+    for (const std::size_t i : targets)
+        titles.push_back(tiles_[i].title);
+    run(targets, quantity());
+    for (auto title = titles.rbegin(); title != titles.rend(); ++title) {
+        std::erase(recent_, *title);
+        recent_.insert(recent_.begin(), *title);
+    }
+    if (recent_.size() > kKeptRecent)
+        recent_.resize(kKeptRecent);
+    filter();
+}
+
+// How recent a tile is: its place in the recent list (0 the latest), or the list's size when it is not in it.
+std::ptrdiff_t Page::recentRank(const Tile& tile) const
+{
+    return std::ranges::find(recent_, tile.title) - recent_.begin();
+}
+
+// The groups and their counts: All, then Favorites and Recent when they have tiles, then the module's. The group shown
+// is kept by name: Favorites or Recent appearing moves the others.
+void Page::countGroups()
+{
+    const std::string before = group_ > 0 && group_ < groups_.size() ? groups_[group_].first : "";
+    groups_.assign(1, {"All", tiles_.size()});
+    builtIn_ = 1;
+    const auto isRecent = [&](const Tile& tile) { return recentRank(tile) < static_cast<std::ptrdiff_t>(recent_.size()); };
+    if (const auto count = std::ranges::count_if(tiles_, [&](const Tile& tile) { return favorite(tile); })) {
+        groups_.push_back({kFavorites, static_cast<std::size_t>(count)});
+        ++builtIn_;
+    }
+    if (const auto count = std::ranges::count_if(tiles_, isRecent)) {
+        groups_.push_back({kRecent, static_cast<std::size_t>(count)});
+        ++builtIn_;
+    }
+    for (const Tile& tile : tiles_) {
+        // After the menu's own: a game category named "Recent" is the game's.
+        const auto found = std::find_if(groups_.begin() + static_cast<std::ptrdiff_t>(builtIn_), groups_.end(),
+                                        [&](const auto& group) { return group.first == tile.group; });
+        if (found == groups_.end())
+            groups_.push_back({tile.group, 1});
+        else
+            ++found->second;
+    }
+    if (!before.empty()) {
+        const auto found = std::ranges::find(groups_, before, &std::pair<std::string, std::size_t>::first);
+        group_ = found == groups_.end() ? 0 : static_cast<std::size_t>(found - groups_.begin());
+    }
+    if (group_ >= groups_.size())
+        group_ = 0;
+}
+
+// The visible tiles in the order chosen; the recent ones, most recent first, whatever the order chosen.
+void Page::sortVisible(bool recent)
+{
+    if (recent) {
+        std::ranges::stable_sort(visible_, {}, [&](std::size_t i) { return recentRank(tiles_[i]); });
+    } else if (sort_ == 1) {
+        std::ranges::stable_sort(visible_, {}, [&](std::size_t i) { return folded(tiles_[i].title); });
+    } else if (sort_ == 2) { // the number in the note, largest first; tiles without one after
+        const auto count = [&](std::size_t i) {
+            const std::string& note = tiles_[i].note;
+            const auto digit = std::ranges::find_if(note, [](char c) { return c >= '0' && c <= '9'; });
+            long long number = -1;
+            if (digit != note.end())
+                std::from_chars(&*digit, note.data() + note.size(), number);
+            return -number;
+        };
+        std::ranges::stable_sort(visible_, {}, count);
+    }
+}
+
+void Page::filter()
+{
+    countGroups();
+    const auto isRecent = [&](const Tile& tile) { return recentRank(tile) < static_cast<std::ptrdiff_t>(recent_.size()); };
+    const std::string needle = folded(search_);
+    visible_.clear();
+    const std::string& shown = groups_[group_].first;
+    const bool ours = group_ > 0 && group_ < builtIn_;
+    const bool favorites = ours && shown == kFavorites, recent = ours && shown == kRecent;
+    for (std::size_t i = 0; i < tiles_.size(); ++i)
+        if ((group_ == 0 || (favorites && favorite(tiles_[i])) || (recent && isRecent(tiles_[i])) ||
+             (!favorites && !recent && tiles_[i].group == shown)) &&
+            (needle.empty() || folded(tiles_[i].title).find(needle) != std::string::npos))
+            visible_.push_back(i);
+    sortVisible(recent);
+    selected_ = visible_.empty() ? 0 : std::min(selected_, visible_.size() - 1);
+}
+
+// A list page built again from its module, on the same row (the last one if it has fewer now).
+void Page::rebuildOnRow()
+{
+    const std::size_t selected = selected_;
+    rebuild(false);
+    selected_ = rows_.empty() ? 0 : std::min(selected, rows_.size() - 1);
+}
+
+void Page::rebuild(bool keepState)
+{
+    if (!fill_)
+        return;
+    // Remembered by content: indices change when the list does.
+    const auto key = [](const Tile& tile) { return tile.group + '\n' + tile.title; };
+    std::vector<std::string> checks;
+    std::string focus, group;
+    const std::size_t oldSelected = selected_;
+    if (keepState) {
+        for (const std::size_t i : checked_)
+            checks.push_back(key(tiles_[i]));
+        if (const Tile* tile = focused())
+            focus = key(*tile);
+        if (group_ > 0 && group_ < groups_.size())
+            group = groups_[group_].first;
+    } else {
+        search_.clear();
+    }
+    rows_.clear();
+    tiles_.clear();
+    checked_.clear();
+    loading_.clear();
+    selected_ = 0;
+    group_ = 0;
+    fill_(*this);
+    if (!isGrid()) {
+        if (keepState && !rows_.empty())
+            selected_ = std::min(oldSelected, rows_.size() - 1);
+        return;
+    }
+    for (std::size_t i = 0; i < tiles_.size(); ++i)
+        if (!tiles_[i].locked && std::ranges::find(checks, key(tiles_[i])) != checks.end()) // locked since: not acted on
+            checked_.push_back(i);
+    filter();
+    for (std::size_t i = 1; i < groups_.size() && !group.empty(); ++i)
+        if (groups_[i].first == group)
+            group_ = i;
+    selected_ = keepState ? oldSelected : 0;
+    filter();
+    for (std::size_t i = 0; i < visible_.size() && !focus.empty(); ++i)
+        if (key(tiles_[visible_[i]]) == focus)
+            selected_ = i;
+}
+
+void Page::handleGrid(Nav nav)
+{
+    const std::size_t count = visible_.size();
+    switch (nav) {
+    case Nav::Up:
+        if (selected_ >= kGridColumns)
+            selected_ -= kGridColumns;
+        break;
+    case Nav::Down:
+        if (selected_ + kGridColumns < count)
+            selected_ += kGridColumns;
+        else if (count > 0 && selected_ / kGridColumns < (count - 1) / kGridColumns)
+            selected_ = count - 1; // the last row is short: its last tile
+        break;
+    case Nav::Left:
+        if (selected_ > 0)
+            --selected_;
+        break;
+    case Nav::Right:
+        if (selected_ + 1 < count)
+            ++selected_;
+        break;
+    case Nav::Check:
+        if (const Tile* tile = focused(); tile && !tile->locked) {
+            const std::size_t index = visible_[selected_];
+            if (const auto found = std::ranges::find(checked_, index); found != checked_.end())
+                checked_.erase(found);
+            else
+                checked_.push_back(index);
+        }
+        break;
+    case Nav::NextGroup:
+    case Nav::PrevGroup:
+        group_ = (group_ + (nav == Nav::NextGroup ? 1 : groups_.size() - 1)) % groups_.size();
+        selected_ = 0;
+        filter();
+        break;
+    case Nav::More:
+        quantity_ = std::min(quantity_ + 1, std::size(kQuantities) - 1);
+        break;
+    case Nav::Less:
+        quantity_ = quantity_ > 0 ? quantity_ - 1 : 0;
+        break;
+    case Nav::Select:
+        command(run_);
+        break;
+    case Nav::Sort:
+        sort_ = (sort_ + 1) % std::size(kSorts);
+        selected_ = 0;
+        filter();
+        break;
+    case Nav::Favorite:
+        if (const Tile* tile = focused()) {
+            if (favorite(*tile))
+                std::erase(favorites_, tile->title);
+            else
+                favorites_.push_back(tile->title);
+            filter();
+        }
+        break;
+    case Nav::Alternate:
+        command(run2_);
+        break;
+    default:
+        break;
+    }
+}
+
+void Page::describe(std::string text)
+{
+    if (isGrid()) {
+        if (!tiles_.empty())
+            tiles_.back().description = std::move(text);
+    } else if (!rows_.empty()) {
+        rows_.back().description = std::move(text);
+    }
+}
+
+void Page::decorate(std::string icon, std::string subtitle)
+{
+    icon_ = std::move(icon);
+    subtitle_ = std::move(subtitle);
+}
+
+Menu::Menu(std::string title) : root_(std::move(title)), path_{&root_} {}
+
+// The last character of UTF-8 text removed whole: its continuation bytes, then its first byte.
+static void eraseLastCharacter(std::string& text)
+{
+    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80)
+        text.pop_back();
+    if (!text.empty())
+        text.pop_back();
+}
+
+char Menu::play(std::string_view script)
+{
+    for (std::size_t i = 0; i < script.size(); ++i) {
+        const char letter = script[i];
+        switch (letter) {
+        case 'u': handle(Nav::Up); break;
+        case 'd': handle(Nav::Down); break;
+        case 'l': handle(Nav::Left); break;
+        case 'r': handle(Nav::Right); break;
+        case 's': handle(Nav::Select); break;
+        case 'b': handle(Nav::Back); break;
+        case 'x': toggleOpen(); break; // closes the menu: the game gets its input back
+        case 'c': handle(Nav::Check); break;
+        case 'n': handle(Nav::NextGroup); break;
+        case 'p': handle(Nav::PrevGroup); break;
+        case '+': handle(Nav::More); break;
+        case '-': handle(Nav::Less); break;
+        case 'e': handle(Nav::Erase); break;
+        case 'a': handle(Nav::Alternate); break;
+        case 'k': handle(Nav::Bind); break;
+        case 'P': handle(Nav::Pin); break;
+        case 'F': handle(Nav::Favorite); break;
+        case 'S': handle(Nav::Sort); break;
+        case '/': { // "/text/": typed text
+            const std::size_t end = script.find('/', i + 1);
+            if (end == std::string_view::npos)
+                return letter;
+            type(script.substr(i + 1, end - i - 1));
+            i = end;
+            break;
+        }
+        default: return letter;
+        }
+    }
+    return '\0';
+}
+
+void Menu::type(std::string_view text)
+{
+    Page& page = *path_.back();
+    if (open_ && editing_ && page.selected_ < page.rows_.size()) {
+        if (const Text* field = std::get_if<Text>(&page.rows_[page.selected_].kind); field && draft_.size() + text.size() <= field->max)
+            draft_ += text;
+        return;
+    }
+    if (!open_ || !page.isGrid() || text.empty())
+        return;
+    page.search_ += text;
+    page.selected_ = 0;
+    page.filter();
+}
+
+void Menu::click(Spot spot, std::size_t index, bool alternate)
+{
+    if (!open_)
+        return;
+    binding_ = false;
+    editing_ = false; // a click elsewhere gives up the typing
+    Page& page = *path_.back();
+    switch (spot) {
+    case Spot::Close:
+        open_ = false;
+        break;
+    case Spot::Section:
+        if (index < root_.rows_.size()) {
+            path_.resize(1);
+            root_.selected_ = index;
+            handle(Nav::Select);
+        }
+        break;
+    case Spot::Shortcut:
+        // Its cap: a click waits for its key, a right click takes it away (switches and actions only).
+        if (!page.isGrid() && index < page.rows_.size()) {
+            page.selected_ = index;
+            if (alternate)
+                page.rows_[index].shortcut = 0;
+            else
+                startBinding();
+        }
+        break;
+    case Spot::Row:
+        if (!page.isGrid() && index < page.rows_.size()) {
+            page.selected_ = index;
+            const auto& kind = page.rows_[index].kind;
+            const bool steps = std::holds_alternative<Slider>(kind) || std::holds_alternative<Choice>(kind);
+            handle(steps ? (alternate ? Nav::Left : Nav::Right) : Nav::Select);
+        }
+        break;
+    case Spot::Group:
+        if (page.isGrid() && index < page.groups_.size()) {
+            page.group_ = index;
+            page.selected_ = 0;
+            page.filter();
+        }
+        break;
+    case Spot::Tile:
+        if (page.isGrid() && index < page.visible_.size()) {
+            page.selected_ = index;
+            if (!alternate)
+                page.handleGrid(Nav::Check);
+        }
+        break;
+    case Spot::Quantity:
+        if (page.isGrid() && index < std::size(kQuantities))
+            page.quantity_ = index;
+        break;
+    case Spot::Command:
+        if (page.isGrid())
+            handle(index == 1 ? Nav::Alternate : Nav::Select);
+        break;
+    }
+}
+
+void Menu::refill()
+{
+    if (!open_)
+        return;
+    Page& page = *path_.back();
+    if (page.isGrid()) {
+        page.rebuild(true);
+    } else if (page.fill_ && !editing_ && !binding_) { // values that change in the game (a level), on the same row
+        page.rebuildOnRow();
+    }
+}
+
+// Waiting for a shortcut key: Back gives up, Delete (a grid's second command elsewhere) takes the shortcut away.
+void Menu::handleBinding(Nav nav)
+{
+    if (nav == Nav::Back || nav == Nav::Erase || nav == Nav::Alternate) {
+        binding_ = false;
+        Page& page = *path_.back();
+        if (nav == Nav::Alternate && page.selected_ < page.rows_.size())
+            page.rows_[page.selected_].shortcut = 0;
+    }
+}
+
+// Typing in a text row: Enter keeps, Esc gives up, Backspace erases, Space types a space; the rest waits.
+void Menu::handleTyping(Nav nav)
+{
+    Page& page = *path_.back();
+    Text* field = page.selected_ < page.rows_.size() ? std::get_if<Text>(&page.rows_[page.selected_].kind) : nullptr;
+    if (!field || nav == Nav::Back) {
+        editing_ = false;
+    } else if (nav == Nav::Erase) {
+        eraseLastCharacter(draft_);
+    } else if (nav == Nav::Check) {
+        if (draft_.size() < field->max)
+            draft_ += ' ';
+    } else if (nav == Nav::Select) {
+        editing_ = false;
+        field->set(std::move(draft_));
+        draft_.clear();
+        if (page.fill_ && !page.isGrid()) // what a rebuilt page shows may follow the text
+            page.rebuildOnRow();
+    }
+}
+
+// Acts on the row selected on `page`, a list page: Left and Right change a value, Enter switches, runs, types or opens.
+void Menu::activate(Page& page, Nav nav)
+{
+    if (unavailable(page.rows_[page.selected_].label) && !std::holds_alternative<Link>(page.rows_[page.selected_].kind))
+        return;
+    const int direction = nav == Nav::Left ? -1 : 1;
+    const bool action = std::holds_alternative<Action>(page.rows_[page.selected_].kind);
+    std::visit(Overloaded{
+        [&](Toggle& toggle) {
+            if (nav == Nav::Select)
+                *toggle.value = !*toggle.value;
+        },
+        [&](Slider& slider) {
+            if (nav != Nav::Select)
+                *slider.value = std::clamp(*slider.value + direction * slider.step, slider.min, slider.max);
+        },
+        [&](Choice& choice) {
+            const int size = static_cast<int>(choice.options.size());
+            if (size > 0)
+                *choice.index = (*choice.index + direction + size) % size;
+        },
+        [&](Action& action) {
+            // shortcut: action runs on the calling thread, route it through the game tick queue in phase 4.
+            if (nav == Nav::Select)
+                action.run();
+        },
+        [](Info&) {},
+        [&](Text& field) {
+            if (nav == Nav::Select) {
+                editing_ = true;
+                draft_ = field.get();
+            }
+        },
+        [&](Link& link) {
+            // Right opens a page too: from the sections on the left to the page in the middle.
+            if (nav != Nav::Select && nav != Nav::Right)
+                return;
+            Page& next = *link.page;
+            next.rebuild(false);
+            path_.push_back(&next);
+        },
+    }, page.rows_[page.selected_].kind);
+    // An action may change what a page rebuilt on opening lists ("Forget every saved position"): built again at once,
+    // on the same row. After the visit, which held a reference to the row.
+    if (nav == Nav::Select && action && page.fill_ && !page.isGrid() && path_.back() == &page)
+        page.rebuildOnRow();
+}
+
+// Whether the page shown is rebuilt on opening, or made by one that is: its rows come and go, so nothing is kept on them.
+bool Menu::insideFill() const
+{
+    return std::ranges::any_of(path_, [](const Page* page) { return static_cast<bool>(page->fill_); });
+}
+
+// P: the selected row pinned to the bar shown over the game, or unpinned; kMaxPinned at most, never a page's entry, never
+// a row of a page rebuilt on opening (it comes and goes).
+void Menu::togglePin()
+{
+    Page& page = *path_.back();
+    if (page.isGrid() || insideFill() || page.selected_ >= page.rows_.size())
+        return;
+    Row& row = page.rows_[page.selected_];
+    if (!std::holds_alternative<Link>(row.kind) && (row.pinned || pinned().size() < kMaxPinned))
+        row.pinned = !row.pinned;
+}
+
+// K: waiting for the key that will switch or run the selected row (switches and actions only, available ones).
+bool Menu::bindable(const Row& row) const
+{
+    return !insideFill() && !unavailable(row.label) && (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind));
+}
+
+void Menu::startBinding()
+{
+    const Page& page = *path_.back();
+    if (page.isGrid() || page.selected_ >= page.rows_.size())
+        return;
+    binding_ = bindable(page.rows_[page.selected_]);
+}
+
+void Menu::handle(Nav nav)
+{
+    if (!open_)
+        return;
+    if (binding_) {
+        handleBinding(nav);
+        return;
+    }
+    if (editing_) {
+        handleTyping(nav);
+        return;
+    }
+    if (nav == Nav::Pin) {
+        togglePin();
+        return;
+    }
+    if (nav == Nav::Bind) {
+        startBinding();
+        return;
+    }
+
+    Page& shown = *path_.back();
+    // In a grid, Back and Erase work on the search first: Back clears it, Erase drops its last letter.
+    if (shown.isGrid() && (nav == Nav::Back || nav == Nav::Erase) && !shown.search_.empty()) {
+        if (nav == Nav::Back)
+            shown.search_.clear();
+        else
+            eraseLastCharacter(shown.search_);
+        shown.selected_ = 0;
+        shown.filter();
+        return;
+    }
+    if (nav == Nav::Erase)
+        nav = Nav::Back;
+
+    if (nav == Nav::Back) {
+        if (path_.size() > 1) {
+            path_.pop_back();
+            // Back to a page rebuilt on opening: rebuilt now, so that it shows what the page left changed (a name).
+            if (Page& back = *path_.back(); back.fill_ && !back.isGrid())
+                back.rebuildOnRow();
+        } else {
+            open_ = false;
+        }
+        return;
+    }
+
+    Page& page = *path_.back();
+    if (page.isGrid()) {
+        if ((nav == Nav::Select && unavailable(page.verb_)) || (nav == Nav::Alternate && unavailable(page.verb2_)))
+            return;
+        page.handleGrid(nav);
+        return;
+    }
+    if (nav != Nav::Up && nav != Nav::Down && nav != Nav::Left && nav != Nav::Right && nav != Nav::Select)
+        return;
+    const std::size_t count = page.rows_.size();
+    if (count == 0)
+        return;
+
+    if (nav == Nav::Up || nav == Nav::Down) {
+        page.selected_ = (page.selected_ + (nav == Nav::Up ? count - 1 : 1)) % count;
+        return;
+    }
+
+    activate(page, nav);
+}
+
+namespace {
+
+// Each page reachable through links, with its path ("Player", "Player/Gear"); the root has none.
+template <class P, class F>
+void eachPage(P& page, const std::string& path, F each)
+{
+    each(page, path);
+    for (auto& row : page.rows())
+        if (const Link* link = std::get_if<Link>(&row.kind))
+            eachPage(*link->page, path.empty() ? link->page->title() : path + "/" + link->page->title(), each);
+}
+
+} // namespace
+
+// A grid's settings as lines "<path>/#<setting>\t<value>": its quantity, favorites, order and recent items.
+void Menu::gridSettings(const Page& page, const std::string& path, std::vector<std::string>& lines)
+{
+    lines.push_back(std::format("{}/#quantity\t{}", path, page.quantity()));
+    const auto joined = [](const std::vector<std::string>& titles) {
+        std::string text;
+        for (const std::string& title : titles) {
+            text += text.empty() ? std::string_view{} : kTitleSeparator;
+            text += title;
+        }
+        return text;
+    };
+    if (!page.favorites_.empty())
+        lines.push_back(path + "/#favorites\t" + joined(page.favorites_));
+    if (page.sort_ != 0)
+        lines.push_back(path + "/#sort\t" + kSorts[page.sort_]);
+    if (!page.recent_.empty())
+        lines.push_back(path + "/#recent\t" + joined(page.recent_));
+}
+
+// A row's settings under `key`: its shortcut, its pin, its value (switches, sliders and choices only).
+void Menu::rowSettings(const Row& row, const std::string& key, std::vector<std::string>& lines)
+{
+    if (const std::string name = shortcutName(row.shortcut); !name.empty())
+        lines.push_back(key + "#shortcut\t" + name);
+    if (row.pinned)
+        lines.push_back(key + "#pinned\ton");
+    std::visit(Overloaded{
+        [&](const Toggle& toggle) { lines.push_back(key + "\t" + (*toggle.value ? "on" : "off")); },
+        [&](const Slider& slider) { lines.push_back(std::format("{}\t{}", key, *slider.value)); },
+        [&](const Choice& choice) {
+            if (*choice.index >= 0 && *choice.index < static_cast<int>(choice.options.size()))
+                lines.push_back(key + "\t" + choice.options[static_cast<std::size_t>(*choice.index)]);
+        },
+        [](const auto&) {},
+    }, row.kind);
+}
+
+std::string Menu::settings(std::string_view kept) const
+{
+    std::vector<std::string> lines;
+    std::unordered_set<std::string> owned; // the rows' keys and the grids' "path/#": what this session writes itself
+    eachPage(root_, "", [&](const Page& page, const std::string& path) {
+        if (page.isGrid()) {
+            owned.insert(path + "/#");
+            gridSettings(page, path, lines);
+            return;
+        }
+        if (page.fill_)
+            return; // rebuilt on opening: what it shows is the module's, not a setting
+        for (const Row& row : page.rows()) {
+            const std::string key = (path.empty() ? "" : path + "/") + row.label;
+            owned.insert(key);
+            rowSettings(row, key, lines);
+        }
+    });
+    for (std::size_t start = 0; start < kept.size();) {
+        const std::size_t end = std::min(kept.find('\n', start), kept.size());
+        std::string_view line = kept.substr(start, end - start);
+        start = end + 1;
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
+        const std::size_t tab = line.find('\t');
+        if (tab == std::string_view::npos)
+            continue;
+        const std::string_view key = line.substr(0, tab);
+        const std::size_t grid = key.find("/#");
+        const std::string_view base = grid != std::string_view::npos ? key.substr(0, grid + 2) : key.substr(0, key.find('#'));
+        if (!owned.contains(std::string(base)))
+            lines.emplace_back(line);
+    }
+    std::ranges::sort(lines);
+    std::string text;
+    for (const std::string& line : lines)
+        text += line + "\n";
+    return text;
+}
+
+// A grid's settings: its order, favorites, recent items and quantity. How many were put back.
+int Menu::applyGridSettings(Page& page, const std::string& path, const std::unordered_map<std::string, std::string>& wanted)
+{
+    int applied = 0;
+    const auto split = [](const std::string& text) {
+        std::vector<std::string> titles;
+        for (std::size_t start = 0; start < text.size();) {
+            const std::size_t end = std::min(text.find(kTitleSeparator, start), text.size());
+            if (end > start)
+                titles.push_back(text.substr(start, end - start));
+            start = end + kTitleSeparator.size();
+        }
+        return titles;
+    };
+    if (const auto found = wanted.find(path + "/#sort"); found != wanted.end())
+        for (std::size_t i = 0; i < std::size(kSorts); ++i)
+            if (found->second == kSorts[i]) {
+                page.sort_ = i;
+                ++applied;
+            }
+    if (const auto found = wanted.find(path + "/#favorites"); found != wanted.end()) {
+        page.favorites_ = split(found->second);
+        ++applied;
+    }
+    if (const auto found = wanted.find(path + "/#recent"); found != wanted.end()) {
+        page.recent_ = split(found->second);
+        if (page.recent_.size() > kKeptRecent)
+            page.recent_.resize(kKeptRecent);
+        ++applied;
+    }
+    if (const auto found = wanted.find(path + "/#quantity"); found != wanted.end())
+        for (std::size_t i = 0; i < std::size(kQuantities); ++i)
+            if (std::to_string(kQuantities[i]) == found->second) {
+                page.quantity_ = i;
+                ++applied;
+            }
+    return applied;
+}
+
+// A row's settings, under `key` ("Player/Infinite Health"): its shortcut, its pin, its value. How many were put back.
+int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordered_map<std::string, std::string>& wanted)
+{
+    int applied = 0;
+    if (const auto shortcut = wanted.find(key + "#shortcut"); shortcut != wanted.end() &&
+        (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind))) {
+        if (const Shortcut code = shortcutNamed(shortcut->second)) {
+            row.shortcut = code;
+            ++applied;
+        }
+    }
+    if (const auto pin = wanted.find(key + "#pinned"); pin != wanted.end() && pin->second == "on" &&
+        !std::holds_alternative<Link>(row.kind) && !row.pinned) {
+        row.pinned = true;
+        ++applied;
+    }
+    const auto found = wanted.find(key);
+    if (found == wanted.end())
+        return applied;
+    const std::string& value = found->second;
+    std::visit(Overloaded{
+        [&](Toggle& toggle) {
+            if (value == "on" || value == "off") {
+                *toggle.value = value == "on";
+                ++applied;
+            }
+        },
+        [&](Slider& slider) {
+            float number = 0;
+            const auto [end, failure] = std::from_chars(value.data(), value.data() + value.size(), number);
+            if (failure == std::errc{} && end == value.data() + value.size()) {
+                *slider.value = std::clamp(number, slider.min, slider.max);
+                ++applied;
+            }
+        },
+        [&](Choice& choice) {
+            if (const auto option = std::ranges::find(choice.options, value); option != choice.options.end()) {
+                *choice.index = static_cast<int>(option - choice.options.begin());
+                ++applied;
+            }
+        },
+        [](auto&) {},
+    }, row.kind);
+    return applied;
+}
+
+int Menu::applySettings(std::string_view text)
+{
+    std::unordered_map<std::string, std::string> wanted;
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = std::min(text.find('\n', start), text.size());
+        std::string_view line = text.substr(start, end - start);
+        if (line.ends_with('\r')) // edited in Notepad
+            line.remove_suffix(1);
+        if (const std::size_t tab = line.find('\t'); tab != std::string_view::npos)
+            wanted[std::string(line.substr(0, tab))] = std::string(line.substr(tab + 1));
+        start = end + 1;
+    }
+    int applied = 0;
+    eachPage(root_, "", [&](Page& page, const std::string& path) {
+        if (page.isGrid()) {
+            applied += applyGridSettings(page, path, wanted);
+            return;
+        }
+        if (page.fill_)
+            return;
+        for (Row& row : page.rows_)
+            applied += applyRowSettings(row, (path.empty() ? "" : path + "/") + row.label, wanted);
+    });
+    return applied;
+}
+
+std::optional<Nav> Repeater::update(std::optional<Nav> held, double now)
+{
+    constexpr double kFirstDelay = 0.35;
+    constexpr double kInterval = 0.08;
+
+    if (held != held_) {
+        held_ = held;
+        next_ = now + kFirstDelay;
+        return held;
+    }
+    const bool repeats = held && (*held == Nav::Up || *held == Nav::Down || *held == Nav::Left || *held == Nav::Right ||
+                                  *held == Nav::More || *held == Nav::Less);
+    if (repeats && now >= next_) {
+        next_ = now + kInterval;
+        return held;
+    }
+    return std::nullopt;
+}
+
+Frame frameFor(float screenWidth, float screenHeight)
+{
+    const float zoneWidth = std::min(screenWidth, screenHeight * 16.0f / 9.0f);
+    const float zoneHeight = std::min(screenHeight, zoneWidth * 9.0f / 16.0f);
+    const float scale = zoneHeight / 1080.0f;
+    const float margin = 24.0f * scale;
+    return {
+        .x = (screenWidth - zoneWidth) / 2.0f + margin,
+        .y = (screenHeight - zoneHeight) / 2.0f + margin,
+        .width = zoneWidth - margin * 2.0f,
+        .height = zoneHeight - margin * 2.0f,
+        .scale = scale,
+    };
+}
+
+std::size_t firstVisible(std::size_t selected, std::size_t count, std::size_t capacity)
+{
+    if (count <= capacity)
+        return 0;
+    const std::size_t half = capacity / 2;
+    return std::min(selected > half ? selected - half : 0, count - capacity);
+}
+
+std::string displayName(std::string_view name)
+{
+    const auto upper = [](char c) { return std::isupper(static_cast<unsigned char>(c)) != 0; };
+    const auto lower = [](char c) { return std::islower(static_cast<unsigned char>(c)) != 0; };
+    std::vector<std::string> words(1);
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        if (c == '_' || c == ' ') {
+            if (!words.back().empty())
+                words.emplace_back();
+            continue;
+        }
+        // A capital starts a word after a small letter ("craftingI"), or ends an acronym before a small letter ("NPCItems").
+        const bool starts = !words.back().empty() && upper(c) &&
+                            (lower(name[i - 1]) || (i + 1 < name.size() && lower(name[i + 1]) && upper(name[i - 1])));
+        if (starts)
+            words.emplace_back();
+        words.back() += c;
+    }
+    std::string text;
+    for (std::string& word : words) {
+        if (word.empty())
+            continue;
+        const bool acronym = word.size() > 1 && std::ranges::none_of(word, lower);
+        if (!text.empty() && !acronym)
+            word[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(word[0])));
+        else if (text.empty())
+            word[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(word[0])));
+        text += (text.empty() ? "" : " ") + word;
+    }
+    return text;
+}
+
+std::string folded(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) {
+            out += static_cast<char>(std::tolower(c));
+            continue;
+        }
+        if (c == 0xC3 && i + 1 < text.size())
+            if (const std::string base = initialOf(text.substr(i, 2)); base != "#") {
+                out += static_cast<char>(std::tolower(static_cast<unsigned char>(base[0])));
+                ++i;
+                continue;
+            }
+        out += static_cast<char>(c);
+    }
+    return out;
+}
+
+std::string initialOf(std::string_view title)
+{
+    if (title.empty())
+        return "#";
+    const auto first = static_cast<unsigned char>(title[0]);
+    if (first < 0x80)
+        return std::isalpha(first) ? std::string(1, static_cast<char>(std::toupper(first))) : "#";
+    // Two-byte UTF-8 letters of Latin-1 (C3 xx): the accented capitals and small letters French uses.
+    if (first == 0xC3 && title.size() > 1) {
+        const auto second = static_cast<unsigned char>(title[1]) & 0x1F; // same for capitals (0x80..) and small (0xA0..)
+        if (second <= 0x05)
+            return "A";
+        if (second == 0x07)
+            return "C";
+        if (second >= 0x08 && second <= 0x0B)
+            return "E";
+        if (second >= 0x0C && second <= 0x0F)
+            return "I";
+        if (second >= 0x12 && second <= 0x16)
+            return "O";
+        if (second >= 0x19 && second <= 0x1C)
+            return "U";
+    }
+    return "#";
+}
+
+} // namespace xm
+
+namespace xm {
+
+std::string shortcutName(Shortcut shortcut)
+{
+    const int key = shortcut & 0xFF;
+    const int modifiers = shortcut & (kCtrl | kShift | kAlt);
+    // The menu's own keys, which binding would also act on: K binds, P pins, Ctrl+F favorites, Ctrl+S sorts.
+    if (((key == 'K' || key == 'P') && !modifiers) || ((key == 'F' || key == 'S') && modifiers == kCtrl))
+        return {};
+    std::string name;
+    if (key >= '0' && key <= '9')
+        name = std::string(1, static_cast<char>(key));
+    else if (key >= 'A' && key <= 'Z')
+        name = std::string(1, static_cast<char>(key));
+    else if (key >= 0x60 && key <= 0x69) // numeric keypad digits
+        name = std::format("Num {}", key - 0x60);
+    else if (key >= 0x70 && key <= 0x87)
+        name = std::format("F{}", key - 0x6F);
+    else
+        switch (key) {
+        case 0x6A: name = "Num *"; break;
+        case 0x6B: name = "Num +"; break;
+        case 0x6D: name = "Num -"; break;
+        case 0x6E: name = "Num ."; break;
+        case 0x6F: name = "Num /"; break;
+        case 0x21: name = "Page Up"; break;
+        case 0x22: name = "Page Down"; break;
+        case 0x23: name = "End"; break;
+        case 0x24: name = "Home"; break;
+        default: return {};
+        }
+    return std::string(shortcut & kCtrl ? "Ctrl+" : "") + (shortcut & kShift ? "Shift+" : "") + (shortcut & kAlt ? "Alt+" : "") + name;
+}
+
+Shortcut shortcutNamed(std::string_view name)
+{
+    for (Shortcut code = 1; code < 0x800; ++code)
+        if ((code & 0xFF) && shortcutName(code) == name)
+            return code;
+    return 0;
+}
+
+std::vector<const Row*> Menu::pinned() const
+{
+    std::vector<const Row*> rows;
+    eachPage(root_, "", [&](const Page& page, const std::string&) {
+        if (!page.fill_)
+            for (const Row& row : page.rows())
+                if (row.pinned && rows.size() < kMaxPinned)
+                    rows.push_back(&row);
+    });
+    return rows;
+}
+
+// While binding: `shortcut` taken from any row that had it (one row per key) and given to the selected row.
+std::string Menu::assignShortcut(Shortcut shortcut)
+{
+    binding_ = false;
+    Page& page = *path_.back();
+    Row* target = page.selected_ < page.rows_.size() ? &page.rows_[page.selected_] : nullptr;
+    std::string moved;
+    eachPage(root_, "", [&](Page& each, const std::string&) {
+        for (Row& row : each.rows_)
+            if (row.shortcut == shortcut && &row != target) {
+                row.shortcut = 0;
+                moved = trf("{} moved from {}", shortcutName(shortcut), tr(row.label.c_str()));
+            }
+    });
+    if (target)
+        target->shortcut = shortcut;
+    return moved;
+}
+
+std::vector<Menu::GivenShortcut> Menu::shortcuts() const
+{
+    std::vector<GivenShortcut> given;
+    eachPage(root_, "", [&](const Page& page, const std::string& path) {
+        for (const Row& row : page.rows())
+            if (row.shortcut)
+                given.push_back({path, row.label, row.shortcut});
+    });
+    return given;
+}
+
+std::size_t Menu::clearShortcuts()
+{
+    std::size_t cleared = 0;
+    eachPage(root_, "", [&](Page& page, const std::string&) {
+        for (Row& row : page.rows_)
+            if (row.shortcut) {
+                row.shortcut = 0;
+                ++cleared;
+            }
+    });
+    return cleared;
+}
+
+// Menu closed: the row bound to `shortcut` switched or run; what was done, for the banner, or "".
+std::string Menu::runShortcut(Shortcut shortcut)
+{
+    std::string done;
+    eachPage(root_, "", [&](Page& page, const std::string&) {
+        if (page.fill_ || !done.empty())
+            return; // rows of a page rebuilt on opening come and go: no shortcuts there
+        for (Row& row : page.rows_) {
+            if (row.shortcut != shortcut || unavailable(row.label))
+                continue;
+            if (Toggle* toggle = std::get_if<Toggle>(&row.kind)) {
+                *toggle->value = !*toggle->value;
+                done = std::format("{}: {}", tr(row.label.c_str()), tr(*toggle->value ? "ON" : "OFF"));
+            } else if (Action* action = std::get_if<Action>(&row.kind)) {
+                action->run();
+                done = tr(row.label.c_str());
+            }
+            return;
+        }
+    });
+    return done;
+}
+
+std::string Menu::press(Shortcut shortcut)
+{
+    if (shortcutName(shortcut).empty())
+        return {};
+    if (!open_)
+        return runShortcut(shortcut);
+    if (binding_)
+        return assignShortcut(shortcut);
+    return {};
+}
+
+} // namespace xm

@@ -1,0 +1,1557 @@
+#include "core/build.hpp"
+#include "core/i18n.hpp"
+#include "core/manifest.hpp"
+#include "core/menu.hpp"
+#include "store/layers.hpp"
+#include "store/store.hpp"
+#include "core/pattern.hpp"
+#include "core/pixels.hpp"
+#include "core/scan.hpp"
+#include "core/theme.hpp"
+#include "pack/pack.hpp"
+#include "core/unreal.hpp"
+#include "unreal/details.hpp"
+#include "unreal/location.hpp"
+#include "unreal/enemies.hpp"
+
+#include <pausewand.h>
+
+#include <cmath>
+#include <cstdlib>
+#include <bit>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <format>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <span>
+#include <vector>
+
+using namespace xm;
+
+static int failures = 0;
+
+// Not assert(): it vanishes in Release.
+#define CHECK(condition)                                                        \
+    do {                                                                        \
+        if (!(condition)) {                                                     \
+            std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #condition);     \
+            ++failures;                                                         \
+        }                                                                       \
+    } while (0)
+
+static bool near(float a, float b) { return std::fabs(a - b) < 0.001f; }
+
+static void navigationWraps()
+{
+    Menu menu("Root");
+    bool a = false, b = false, c = false;
+    menu.root().toggle("A", &a);
+    menu.root().toggle("B", &b);
+    menu.root().toggle("C", &c);
+    menu.toggleOpen();
+
+    menu.handle(Nav::Up);
+    CHECK(menu.current().selected() == 2);
+    menu.handle(Nav::Down);
+    CHECK(menu.current().selected() == 0);
+    menu.handle(Nav::Down);
+    menu.handle(Nav::Select);
+    CHECK(!a && b && !c);
+    menu.handle(Nav::Left);
+    CHECK(b);
+}
+
+static void closedMenuIgnoresInput()
+{
+    Menu menu("Root");
+    bool value = false;
+    menu.root().toggle("A", &value);
+    menu.handle(Nav::Select);
+    CHECK(!value);
+}
+
+static void emptyPage()
+{
+    Menu menu("Root");
+    menu.toggleOpen();
+    menu.handle(Nav::Down);
+    menu.handle(Nav::Select);
+    CHECK(menu.current().selected() == 0);
+    CHECK(menu.isOpen());
+}
+
+static void subMenusAndBack()
+{
+    Menu menu("Root");
+    bool value = false;
+    menu.page("Player").toggle("A", &value);
+    menu.toggleOpen();
+
+    menu.handle(Nav::Select);
+    CHECK(menu.current().title() == "Player");
+    CHECK(menu.path().size() == 2);
+    menu.handle(Nav::Back);
+    CHECK(menu.current().title() == "Root");
+    CHECK(menu.isOpen());
+    menu.handle(Nav::Back);
+    CHECK(!menu.isOpen());
+}
+
+static void sliderClamped()
+{
+    Menu menu("Root");
+    float value = 1.0f;
+    menu.root().slider("V", &value, 0.0f, 1.5f, 0.4f);
+    menu.toggleOpen();
+
+    menu.handle(Nav::Right);
+    CHECK(near(value, 1.4f));
+    menu.handle(Nav::Right);
+    CHECK(near(value, 1.5f));
+    menu.handle(Nav::Select);
+    CHECK(near(value, 1.5f));
+    for (int i = 0; i < 10; ++i)
+        menu.handle(Nav::Left);
+    CHECK(near(value, 0.0f));
+}
+
+static void choiceWraps()
+{
+    Menu menu("Root");
+    int index = 0;
+    menu.root().choice("C", &index, {"a", "b", "c"});
+    menu.toggleOpen();
+
+    menu.handle(Nav::Left);
+    CHECK(index == 2);
+    menu.handle(Nav::Right);
+    CHECK(index == 0);
+    menu.handle(Nav::Select);
+    CHECK(index == 1);
+}
+
+static void choiceWithoutOptions()
+{
+    Menu menu("Root");
+    int index = 0;
+    menu.root().choice("C", &index, {});
+    menu.toggleOpen();
+    menu.handle(Nav::Right);
+    CHECK(index == 0);
+}
+
+static void action()
+{
+    Menu menu("Root");
+    int calls = 0;
+    menu.root().action("Go", [&] { ++calls; });
+    menu.toggleOpen();
+
+    menu.handle(Nav::Right);
+    CHECK(calls == 0);
+    menu.handle(Nav::Select);
+    CHECK(calls == 1);
+}
+
+// What the game version lacks: greyed rows and grid commands do nothing, until given back.
+static void unavailableDoesNothing()
+{
+    Menu menu("Root");
+    bool on = false;
+    int added = 0, removed = 0;
+    menu.root().toggle("Infinite Stamina", &on);
+    auto& grid = menu.root().grid("Inventory", "Add", [](Page& page) { page.tile({"Sword"}); },
+                                  [&](const std::vector<std::size_t>&, int) { ++added; });
+    grid.alternate("Remove", [&](const std::vector<std::size_t>&, int) { ++removed; });
+    menu.setUnavailable({{"Infinite Stamina", "Not available in this game version"}, {"Remove", "Not available in this game version"}});
+    menu.toggleOpen();
+
+    menu.handle(Nav::Select);
+    CHECK(!on);
+    CHECK(menu.unavailable("Infinite Stamina") && !menu.unavailable("Add"));
+    menu.handle(Nav::Down);
+    menu.handle(Nav::Select); // opens the grid: a page's entry is never blocked
+    menu.handle(Nav::Alternate);
+    menu.click(Spot::Command, 1, false);
+    CHECK(removed == 0);
+    menu.handle(Nav::Select);
+    CHECK(added == 1);
+
+    menu.setUnavailable({});
+    menu.handle(Nav::Alternate);
+    CHECK(removed == 1);
+}
+
+// Shortcuts: given with K then a key, used with the menu closed, one row per key, kept in the settings.
+static void shortcuts()
+{
+    CHECK(shortcutName(kCtrl | kShift | 0x7B) == "Ctrl+Shift+F12" && shortcutNamed("Ctrl+Shift+F12") == (kCtrl | kShift | 0x7B));
+    CHECK(shortcutName('K').empty() && shortcutName('P').empty() && shortcutName(kCtrl | 'F').empty() && shortcutName(kCtrl | 'S').empty());
+    CHECK(shortcutName(kShift | 'K') == "Shift+K" && shortcutName('F') == "F");
+    CHECK(shortcutName(0x61) == "Num 1" && shortcutName(0x2D).empty() && shortcutNamed("Insert") == 0); // Insert opens the menu
+
+    const auto build = [](Menu& menu, bool& god, int& heals, float& speed) {
+        Page& player = menu.page("Player");
+        player.toggle("Infinite Health", &god);
+        player.action("Heal", [&heals] { ++heals; });
+        player.slider("Speed", &speed, 0, 2, 1);
+    };
+    Menu menu("Root");
+    bool god = false;
+    int heals = 0;
+    float speed = 1;
+    build(menu, god, heals, speed);
+    const auto rows = [&] { return menu.current().rows(); };
+    menu.toggleOpen();
+    CHECK(!menu.play("sk") && menu.binding());
+    CHECK(menu.press(kCtrl | 'H').empty() && !menu.binding() && rows()[0].shortcut == (kCtrl | 'H'));
+    CHECK(!menu.play("dk"));
+    menu.press(0x70);
+    CHECK(rows()[1].shortcut == 0x70);
+    CHECK(!menu.play("dk") && !menu.binding()); // a slider takes none
+    const std::string saved = menu.settings();
+    CHECK(saved.contains("Player/Infinite Health#shortcut\tCtrl+H\n") && saved.contains("Player/Heal#shortcut\tF1\n"));
+
+    CHECK(menu.press(0x70).empty() && heals == 0); // menu open: keys are the menu's
+    menu.toggleOpen();
+    CHECK(menu.press(kCtrl | 'H') == "Infinite Health: ON" && god);
+    CHECK(menu.press(0x70) == "Heal" && heals == 1);
+    CHECK(menu.press('H').empty() && god); // without Ctrl: another key
+    menu.setUnavailable({{"Heal", "Not available in this game version"}});
+    CHECK(menu.press(0x70).empty() && heals == 1);
+    menu.setUnavailable({});
+
+    menu.toggleOpen();
+    CHECK(!menu.play("uk"));
+    // Moved to Heal: said, so that the player knows the other row lost it.
+    CHECK(menu.press(kCtrl | 'H') == "Ctrl+H moved from Infinite Health");
+    CHECK(rows()[0].shortcut == 0 && rows()[1].shortcut == (kCtrl | 'H'));
+    CHECK(!menu.play("kb") && !menu.binding() && rows()[1].shortcut == (kCtrl | 'H')); // Esc cancels
+    CHECK(!menu.play("ka") && rows()[1].shortcut == 0);                              // Delete removes
+
+    // With the mouse: a click on a row's shortcut cap waits for its key; a right click takes it away.
+    menu.click(Spot::Shortcut, 0, false);
+    CHECK(menu.binding() && menu.current().selected() == 0);
+    CHECK(menu.press(0x71).empty() && rows()[0].shortcut == 0x71);
+    menu.click(Spot::Shortcut, 1, false);
+    CHECK(menu.binding() && menu.current().selected() == 1);
+    menu.press(0x72);
+    menu.click(Spot::Shortcut, 0, true);
+    CHECK(!menu.binding() && rows()[0].shortcut == 0 && rows()[1].shortcut == 0x72);
+    menu.click(Spot::Shortcut, 2, false); // a slider takes none
+    CHECK(!menu.binding());
+
+    // Every shortcut given, where it is: for the Shortcuts page; and all of them taken away at once.
+    menu.click(Spot::Shortcut, 0, false);
+    menu.press(kAlt | 0x70);
+    const auto given = menu.shortcuts();
+    CHECK(given.size() == 2 && given[0].page == "Player" && given[0].label == "Infinite Health" && given[0].shortcut == (kAlt | 0x70));
+    CHECK(given[1].label == "Heal" && given[1].shortcut == 0x72);
+    CHECK(menu.clearShortcuts() == 2 && menu.shortcuts().empty() && rows()[1].shortcut == 0);
+
+    Menu again("Root");
+    bool god2 = false;
+    int heals2 = 0;
+    float speed2 = 1;
+    build(again, god2, heals2, speed2);
+    again.applySettings(saved);
+    CHECK(again.press(0x70) == "Heal" && heals2 == 1);
+}
+
+// Pins: P on a row, kMaxPinned at most, never a page's entry, kept in the settings.
+static void pins()
+{
+    Menu menu("Root");
+    bool values[6] = {};
+    Page& player = menu.page("Player");
+    for (int i = 0; i < 6; ++i)
+        player.toggle(std::format("Switch {}", i), &values[i]);
+    menu.toggleOpen();
+    CHECK(!menu.play("P") && menu.pinned().empty()); // the home page's entry is a link
+    CHECK(!menu.play("sPdPdPdPdP"));                  // five asked, four kept
+    CHECK(menu.pinned().size() == kMaxPinned && menu.pinned()[0]->label == "Switch 0" && !menu.current().rows()[4].pinned);
+    CHECK(!menu.play("uP") && menu.pinned().size() == kMaxPinned - 1 && !menu.current().rows()[3].pinned); // unpinned
+    const std::string saved = menu.settings();
+    CHECK(saved.contains("Player/Switch 0#pinned\ton\n") && !saved.contains("Switch 3#pinned"));
+
+    Menu again("Root");
+    bool more[6] = {};
+    Page& page = again.page("Player");
+    for (int i = 0; i < 6; ++i)
+        page.toggle(std::format("Switch {}", i), &more[i]);
+    again.applySettings(saved);
+    CHECK(again.pinned().size() == 3 && again.pinned()[2]->label == "Switch 2");
+}
+
+// Favorites (Ctrl+F) and Recent: groups after All, by title, kept in the settings.
+static void favoritesAndRecent()
+{
+    const auto build = [](Menu& menu, std::vector<std::size_t>& ran) -> Page& {
+        return menu.root().grid("Items", "Add", [](Page& page) {
+            for (const char* title : {"Sword", "Shield", "Potion", "Bread"})
+                page.tile({title, "Things"});
+        }, [&ran](const std::vector<std::size_t>& tiles, int) { ran = tiles; });
+    };
+    Menu menu("Root");
+    std::vector<std::size_t> ran;
+    Page& grid = build(menu, ran);
+    menu.toggleOpen();
+    CHECK(!menu.play("srrF") && grid.favorite(grid.tiles()[2]) && grid.groups()[1].first == "Favorites");
+    CHECK(!menu.play("F") && !grid.favorite(grid.tiles()[2]) && grid.groups()[1].first == "Things"); // unmarked
+    CHECK(!menu.play("Fls") && grid.groups()[2].first == "Recent"); // Potion favorite, Shield added
+    CHECK(!menu.play("rrrs")); // Bread added after
+    CHECK(!menu.play("nn") && grid.groups()[grid.group()].first == "Recent");
+    CHECK(grid.visible().size() == 2 && grid.tiles()[grid.visible()[0]].title == "Bread"); // most recent first
+
+    Menu again("Root");
+    std::vector<std::size_t> ran2;
+    Page& other = build(again, ran2);
+    again.applySettings(menu.settings());
+    again.toggleOpen();
+    CHECK(!again.play("s") && other.groups().size() == 4 && other.groups()[1].first == "Favorites" && other.groups()[2].first == "Recent");
+}
+
+// Text rows: Enter starts typing, Backspace erases, Space types a space, Enter keeps, Esc gives up; a page rebuilt on
+// opening shows the new text when the player comes back to it.
+static void textRows()
+{
+    std::string name = "Position 1";
+    Menu menu("Root");
+    menu.root().dynamic("Positions", [&](Page& list) {
+        list.dynamic(name, [&](Page& page) {
+            page.text("Name", [&] { return name; }, [&](std::string value) { name = std::move(value); }, 12);
+        });
+    });
+    menu.toggleOpen();
+    CHECK(!menu.play("sss") && menu.editing() && menu.draft() == "Position 1");
+    CHECK(!menu.play("eeeeeeeeee") && menu.draft().empty());
+    menu.type("Camp");
+    CHECK(!menu.play("c") && menu.draft() == "Camp ");
+    menu.type("Valley!!");
+    CHECK(menu.draft() == "Camp "); // 13 bytes would pass the 12 allowed: refused whole
+    menu.type("Nord");
+    CHECK(!menu.play("s") && !menu.editing() && name == "Camp Nord");
+    CHECK(!menu.play("s") && menu.editing());
+    menu.type("xx");
+    CHECK(!menu.play("b") && !menu.editing() && name == "Camp Nord" && menu.path().size() == 3); // Esc gives up only
+    CHECK(!menu.play("b") && menu.current().rows()[0].label == "Camp Nord"); // the list, rebuilt
+}
+
+// Sorting a grid (Ctrl+S): game order, name, quantity largest first; kept in the settings.
+static void gridSort()
+{
+    Menu menu("Root");
+    Page& grid = menu.root().grid("Items", "Add", [](Page& page) {
+        page.tile({"Sword", "Things", "x 2"});
+        page.tile({"apple", "Things", "x 17"});
+        page.tile({"Bread", "Things", ""});
+    }, [](const std::vector<std::size_t>&, int) {});
+    menu.toggleOpen();
+    const auto order = [&] {
+        std::string titles;
+        for (const std::size_t i : grid.visible())
+            titles += grid.tiles()[i].title + ",";
+        return titles;
+    };
+    CHECK(!menu.play("s") && order() == "Sword,apple,Bread," && grid.sort() == std::string("Game order"));
+    CHECK(!menu.play("S") && order() == "apple,Bread,Sword,"); // by name, small letters too
+    CHECK(!menu.play("S") && order() == "apple,Sword,Bread,"); // by quantity, none last
+    Menu again("Root");
+    Page& other = again.root().grid("Items", "Add", [](Page&) {}, [](const std::vector<std::size_t>&, int) {});
+    again.applySettings(menu.settings());
+    CHECK(other.sort() == std::string("Quantity"));
+    CHECK(!menu.play("S") && grid.sort() == std::string("Game order"));
+}
+
+// Pausewand.pak: files written, saved, read back; compressed when it pays; a damaged file refused, never overwritten.
+static void store()
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "pausewand_store_test.pak";
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    xm::Store first;
+    std::string error;
+    CHECK(first.open(path, error) && first.list().empty()); // absent: empty
+    const std::string big(100000, 'a');
+    first.write("modules/a.dll", big);
+    first.write("modules/fonts/b.ttf", "tiny");
+    first.write("settings/Game.txt", "Player/Infinite health on");
+    CHECK(first.dirty() && first.save(error) && !first.dirty());
+    CHECK(std::filesystem::file_size(path) < 5000); // 100 kB of one letter, compressed
+
+    xm::Store second;
+    CHECK(second.open(path, error) && second.list().size() == 3 && second.read("modules/a.dll") == big);
+    CHECK(second.read("modules/fonts/b.ttf") == "tiny" && !second.read("nothing"));
+    CHECK(second.list("modules/").size() == 2 && second.remove("modules/") == 2 && second.list().size() == 1);
+    second.write("settings/Game.txt", "Player/Infinite health on");
+    CHECK(second.save(error));
+
+    // One byte changed: refused.
+    std::string bytes;
+    {
+        std::ifstream in(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    bytes[20] ^= 0x55;
+    std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    xm::Store damaged;
+    CHECK(!damaged.open(path, error) && error.starts_with("damaged"));
+    std::filesystem::remove(path, ignored);
+}
+
+// Paks found faulty by code review (2026-11-28), their checksum right: nothing of them is loaded, nothing throws.
+static void reviewedStoreCases()
+{
+    const auto fnv = [](std::string_view bytes) {
+        std::uint32_t hash = 2166136261u;
+        for (const char c : bytes)
+            hash = (hash ^ static_cast<std::uint8_t>(c)) * 16777619u;
+        return hash;
+    };
+    const auto put = [](std::string& out, auto value) { out.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+    const auto entry = [&](std::string& out, std::string_view name, std::uint8_t method, std::uint32_t size, std::string_view stored) {
+        put(out, static_cast<std::uint16_t>(name.size()));
+        out += name;
+        put(out, method);
+        put(out, size);
+        put(out, static_cast<std::uint32_t>(stored.size()));
+        out += stored;
+    };
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "pausewand_review_test.pak";
+    const auto write = [&](std::uint32_t count, const std::string& entries) {
+        std::string bytes("PWFS", 4);
+        put(bytes, std::uint32_t{1});
+        put(bytes, count);
+        bytes += entries;
+        put(bytes, fnv(bytes));
+        std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+    std::string error;
+    // The second entry is malformed: the first one is not kept either.
+    std::string two;
+    entry(two, "modules/a.dll", 0, 3, "abc");
+    entry(two, "modules/b.dll", 7, 3, "abc");
+    write(2, two);
+    xm::Store first;
+    CHECK(!first.open(path, error) && first.list().empty());
+    // Bytes left after the entries: damaged.
+    std::string one;
+    entry(one, "a", 0, 1, "x");
+    write(1, one + "zz");
+    xm::Store second;
+    CHECK(!second.open(path, error) && second.list().empty());
+    // A compressed entry that claims 4 GB: refused when opened, not an allocation that would end the game.
+    std::string huge;
+    entry(huge, "big", 1, 0xFFFFFFFFu, "abcd");
+    write(1, huge);
+    xm::Store third;
+    CHECK(!third.open(path, error) && third.list().empty());
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
+static void dynamicPageRebuilt()
+{
+    Menu menu("Root");
+    int items = 3;
+    bool value = false;
+    menu.root().dynamic("List", [&](Page& page) {
+        for (int i = 0; i < items; ++i)
+            page.toggle("x", &value);
+    });
+    menu.toggleOpen();
+
+    menu.handle(Nav::Select);
+    CHECK(menu.current().rows().size() == 3);
+    menu.handle(Nav::Up);
+    CHECK(menu.current().selected() == 2);
+
+    items = 1;
+    menu.handle(Nav::Back);
+    menu.handle(Nav::Select);
+    CHECK(menu.current().rows().size() == 1);
+    CHECK(menu.current().selected() == 0);
+    // An action that changes the list shows at once, focus kept within it.
+    Menu forget("Root");
+    int saved = 3;
+    forget.root().dynamic("Positions", [&](Page& page) {
+        for (int i = 0; i < saved; ++i)
+            page.action("Go", [] {});
+        page.action("Forget", [&] { saved = 0; });
+    });
+    forget.toggleOpen();
+    CHECK(!forget.play("sus") && forget.current().rows().size() == 1 && forget.current().selected() == 0);
+}
+
+static void heldDirectionRepeats()
+{
+    Repeater repeater;
+    CHECK(!repeater.update(std::nullopt, 0.0));
+    CHECK(repeater.update(Nav::Down, 1.0) == Nav::Down);
+    CHECK(!repeater.update(Nav::Down, 1.2));
+    CHECK(repeater.update(Nav::Down, 1.36) == Nav::Down);
+    CHECK(!repeater.update(Nav::Down, 1.40));
+    CHECK(repeater.update(Nav::Down, 1.45) == Nav::Down);
+    CHECK(!repeater.update(std::nullopt, 1.5));
+    CHECK(repeater.update(Nav::Up, 1.6) == Nav::Up);
+}
+
+static void selectDoesNotRepeat()
+{
+    Repeater repeater;
+    CHECK(repeater.update(Nav::Select, 0.0) == Nav::Select);
+    CHECK(!repeater.update(Nav::Select, 5.0));
+}
+
+static void layoutAnchoring()
+{
+    // 16:9: the whole screen less a 24-pixel margin.
+    const Frame full = frameFor(1920.0f, 1080.0f);
+    CHECK(near(full.scale, 1.0f) && near(full.x, 24.0f) && near(full.y, 24.0f));
+    CHECK(near(full.width, 1872.0f) && near(full.height, 1032.0f));
+
+    // Ultrawide: the centered 16:9 area (2560 of 5120), the margin scaled with it.
+    const Frame wide = frameFor(5120.0f, 1440.0f);
+    CHECK(near(wide.scale, 1440.0f / 1080.0f) && near(wide.x, 1280.0f + 32.0f) && near(wide.y, 32.0f));
+    CHECK(near(wide.width, 2560.0f - 64.0f));
+
+    // Narrower than 16:9: the 16:9 area as wide as the screen, centered vertically.
+    const Frame narrow = frameFor(1024.0f, 1080.0f);
+    CHECK(near(narrow.height + narrow.scale * 48.0f, 576.0f) && near(narrow.y, (1080.0f - 576.0f) / 2.0f + narrow.scale * 24.0f));
+}
+
+static void itemGrid()
+{
+    Menu menu("Pausewand");
+    std::vector<std::size_t> ran;
+    int ranQuantity = 0, fills = 0;
+    bool potionsTwice = false; // the second fill adds a tile, as the items carried change
+    menu.root().grid("Add items", "Add", [&](Page& page) {
+        ++fills;
+        page.tile({"Potion de soin", "Potions"});
+        page.tile({"Épée", "Weapons"});
+        page.describe("A sharp blade."); // after a tile: its description
+        page.tile({"Clé", "Quest", "", "QUEST", true});
+        if (potionsTwice)
+            page.tile({"Potion de nuit", "Potions"});
+        page.tile({"Potion de feu", "Potions"});
+        for (int i = 0; i < 6; ++i)
+            page.tile({"Bois " + std::to_string(i), "Wood"});
+    }, [&](const std::vector<std::size_t>& tiles, int quantity) {
+        ran = tiles;
+        ranQuantity = quantity;
+    });
+    menu.toggleOpen();
+    CHECK(menu.play("s") == '\0');
+    const Page& grid = menu.current();
+    CHECK(grid.isGrid() && grid.verb() == "Add" && fills == 1);
+    CHECK(grid.visible().size() == 10 && grid.groups().size() == 5 && grid.groups()[1].first == "Potions" && grid.groups()[1].second == 2);
+    CHECK(grid.tiles()[1].description == "A sharp blade." && grid.tiles()[0].description.empty());
+
+    // Five columns: down from the first tile is the sixth; two full rows, so down stops there.
+    CHECK(menu.play("d") == '\0' && grid.selected() == 5);
+    CHECK(menu.play("d") == '\0' && grid.selected() == 5);
+    CHECK(menu.play("uuu") == '\0' && grid.selected() == 0);
+
+    // Search, accents folded; Erase drops a letter, Back clears the search before leaving.
+    CHECK(menu.play("/EPE/") == '\0' && grid.visible().size() == 1 && grid.focused()->title == "Épée");
+    CHECK(menu.play("e") == '\0' && grid.search() == "EP" && grid.visible().size() == 1);
+    CHECK(menu.play("b") == '\0' && grid.search().empty() && menu.path().size() == 2);
+
+    // Groups: next is Potions; quantity steps and stops at its ends.
+    CHECK(menu.play("n") == '\0' && grid.visible().size() == 2 && grid.focused()->title == "Potion de soin");
+    CHECK(menu.play("++++") == '\0' && grid.quantity() == 10);
+    CHECK(menu.play("------") == '\0' && grid.quantity() == 1);
+    CHECK(menu.play("+") == '\0' && grid.quantity() == 2);
+
+    // Enter alone acts on the focused tile, by fill index.
+    CHECK(menu.play("s") == '\0' && ran == std::vector<std::size_t>{0} && ranQuantity == 2);
+    // Checked tiles instead, then the checks are cleared; a locked tile is never checked.
+    CHECK(menu.play("crc") == '\0' && grid.checks().size() == 2);
+    CHECK(menu.play("s") == '\0' && ran == (std::vector<std::size_t>{0, 3}) && grid.checks().empty());
+    CHECK(menu.play("nn") =='\0' && grid.groups()[grid.group()].first == "Quest" && grid.focused()->locked);
+    ran.clear();
+    CHECK(menu.play("cs") == '\0' && grid.checks().empty() && ran.empty());
+
+    // Refill keeps the group, the focus and the checks by content, though indices moved.
+    CHECK(menu.play("nnnnrc") =='\0' && grid.groups()[grid.group()].first == "Potions" && grid.focused()->title == "Potion de feu");
+    potionsTwice = true;
+    menu.refill();
+    CHECK(fills == 2 && grid.groups()[grid.group()].first == "Potions" && grid.visible().size() == 3);
+    CHECK(grid.focused()->title == "Potion de feu" && grid.checks().size() == 1 && grid.tiles()[grid.checks()[0]].title == "Potion de feu");
+
+    // Reopened: search and checks start over.
+    CHECK(menu.play("/x/bbs") == '\0' && fills == 3 && grid.search().empty() && grid.checks().empty());
+
+    // Clicks: a group, a tile checks, a right click only focuses, a quantity, the command.
+    menu.click(Spot::Group, 2, false); // Recent, the tiles acted on, comes after All
+    CHECK(grid.groups()[grid.group()].first == "Potions" && grid.visible().size() == 3);
+    menu.click(Spot::Tile, 1, false);
+    menu.click(Spot::Tile, 2, true);
+    CHECK(grid.checks().size() == 1 && grid.selected() == 2);
+    menu.click(Spot::Quantity, 4, false);
+    menu.click(Spot::Command, 0, false);
+    CHECK(ran.size() == 1 && grid.tiles()[ran[0]].title == "Potion de nuit" && ranQuantity == 10);
+    // A section opens it from anywhere; Close closes the menu.
+    menu.click(Spot::Section, 0, false);
+    CHECK(menu.path().size() == 2 && fills == 4);
+    menu.click(Spot::Close, 0, false);
+    CHECK(!menu.isOpen());
+    menu.toggleOpen();
+
+    // A second command, on Delete or the second button; without one, Delete does nothing.
+    std::vector<std::size_t> removed;
+    int removedQuantity = 0;
+    Page& carried = menu.root().grid("Inventory", "Add", [](Page& page) {
+        page.tile({"Potion de soin", "Potions", "x 5"});
+        page.tile({"Épée", "Weapons", "x 1"});
+    }, [&](const std::vector<std::size_t>& tiles, int quantity) { ran = tiles; ranQuantity = quantity; });
+    carried.alternate("Remove", [&](const std::vector<std::size_t>& tiles, int quantity) { removed = tiles; removedQuantity = quantity; });
+    ran.clear();
+    CHECK(menu.play("a") == '\0' && removed.empty() && ran.empty()); // the first grid has none
+    menu.click(Spot::Section, 1, false); // root: Add items, then this one
+    CHECK(&menu.current() == &carried && carried.alternateVerb() == "Remove");
+    CHECK(menu.play("ra") == '\0' && removed == std::vector<std::size_t>{1} && ran.empty());
+    menu.click(Spot::Command, 0, false);
+    CHECK(ran == std::vector<std::size_t>{1} && removed.size() == 1);
+    menu.click(Spot::Tile, 0, false);
+    menu.click(Spot::Command, 1, false);
+    CHECK(removed == std::vector<std::size_t>{0} && removedQuantity == carried.quantity());
+
+    CHECK(folded("ÉCAILLE Àbc") == "ecaille abc");
+    CHECK(displayName("CraftingIngredients") == "Crafting ingredients" && displayName("OtherItems") == "Other items");
+    CHECK(displayName("Junk_NPC") == "Junk NPC" && displayName("NPCItems") == "NPC items" && displayName("Tier3_NPC") == "Tier3 NPC");
+    CHECK(displayName("Potion") == "Potion" && displayName("lightSource") == "Light source" && displayName("__") == "");
+    CHECK(menu.play("/unterminated") == '/');
+}
+
+static void themeParsing()
+{
+    std::string error;
+    const auto theme = parseTheme("# My Game\nname Night market\naccent #E0B25C\npanel #12100EE6\nradius.card 4\n"
+                                  "font.display fonts/Display-600.ttf\ndisplay.case upper\ndisplay.tracking 0.12\n"
+                                  "title.gradient #FFF8EE #C9B79C\nmotif diamond\nartwork MyGame-art.png\nlogo MyGame-logo.png\n", error);
+    CHECK(theme && error.empty());
+    CHECK(theme && theme->artwork == "MyGame-art.png" && theme->logo == "MyGame-logo.png"); // image files, beside the fonts
+    // Packed as ImGui does: red in the low byte, alpha in the high byte.
+    CHECK(theme && theme->accent == (0xE0u | 0xB2u << 8 | 0x5Cu << 16 | 0xFFu << 24));
+    CHECK(theme && theme->panel == (0x12u | 0x10u << 8 | 0x0Eu << 16 | 0xE6u << 24));
+    CHECK(theme && theme->name == "Night market" && theme->radiusCard == 4.0f && theme->displayFont == "fonts/Display-600.ttf");
+    CHECK(theme && theme->displayUpper && theme->displayTracking == 0.12f && theme->motif == Motif::Diamond);
+    CHECK(theme && theme->titleTop && *theme->titleBottom == (0xC9u | 0xB7u << 8 | 0x9Cu << 16 | 0xFFu << 24));
+    // Keys left out keep the menu's own look.
+    CHECK(theme && theme->text == defaultTheme().text && theme->radiusTile == defaultTheme().radiusTile && defaultTheme().artwork.empty());
+
+    CHECK(!parseTheme("accent #F8B36\n", error) && error == "line 1: accent takes a color, #RRGGBB or #RRGGBBAA");
+    CHECK(!parseTheme("\nsparkle on\n", error) && error == "line 2: sparkle is not a theme key");
+    CHECK(!parseTheme("motif star\n", error) && error.starts_with("line 1: motif is"));
+    CHECK(!parseTheme("radius.card -2\n", error) && error.starts_with("line 1: radius.card"));
+    CHECK(!parseTheme("title.gradient #FFFFFF\n", error) && error.starts_with("line 1: title.gradient"));
+    CHECK(!parseTheme("name\n", error) && error == "line 1: name needs a value");
+}
+
+static void sealedPacks()
+{
+    std::string error;
+    const auto keys = pack::newKeys(error);
+    CHECK(keys && keys->privateKey.size() > keys->publicKey.size());
+    if (!keys)
+        return;
+    const pack::Files files{{"manifest", "game My Game\nexe MyGame-Win64-Shipping.exe\n"}, {"theme", "accent #F8B36F\n"}, {"empty", ""}};
+    const pack::Bytes sealed = pack::seal(files, keys->secret, keys->privateKey, error);
+    CHECK(!sealed.empty() && error.empty());
+
+    // Opened with its keys: the same files. The manifest is not readable in the pack itself.
+    const auto opened = pack::open(sealed, keys->secret, keys->publicKey, error);
+    CHECK(opened && *opened == files && pack::find(*opened, "theme") && *pack::find(*opened, "theme") == "accent #F8B36F\n");
+    CHECK(std::search(sealed.begin(), sealed.end(), std::begin("My Game"), std::end("My Game") - 1) == sealed.end());
+
+    // One byte changed anywhere: refused, by the signature.
+    for (const std::size_t at : {std::size_t{5}, std::size_t{12}, sealed.size() / 2, sealed.size() - 1}) {
+        pack::Bytes modified = sealed;
+        modified[at] ^= 0x40;
+        CHECK(!pack::open(modified, keys->secret, keys->publicKey, error));
+    }
+    // Other keys: refused, by the signature or by the encryption.
+    const auto other = pack::newKeys(error);
+    CHECK(other && !pack::open(sealed, keys->secret, other->publicKey, error) && error.starts_with("signature"));
+    CHECK(other && !pack::open(sealed, other->secret, keys->publicKey, error) && error.starts_with("cannot decrypt"));
+    // Not a pack, truncated.
+    CHECK(!pack::open(pack::Bytes{'g', 'a', 'm', 'e'}, keys->secret, keys->publicKey, error) && error == "not a pack");
+    CHECK(!pack::open(std::span(sealed).first(sealed.size() - 1), keys->secret, keys->publicKey, error));
+}
+
+static void keptSettings()
+{
+    bool god = false, stamina = true;
+    float speed = 1.0f;
+    int weather = 1;
+    Menu menu("Pausewand");
+    Page& player = menu.page("Player");
+    player.toggle("Infinite health", &god);
+    player.toggle("Infinite stamina", &stamina);
+    Page& world = menu.page("World");
+    world.slider("Game speed", &speed, 0.25f, 2.0f, 0.25f);
+    world.choice("Weather", &weather, {"Clear", "Rain", "Snow"});
+    world.page("Sky").toggle("Stars", &god);
+    menu.root().dynamic("Letters", [](Page& page) { page.toggle("not kept", nullptr); });
+    menu.root().grid("Add items", "Add", [](Page&) {}, [](const std::vector<std::size_t>&, int) {});
+
+    god = true;
+    speed = 1.5f;
+    weather = 2;
+    menu.toggleOpen();
+    menu.play("ddds++++x"); // Add items, quantity 10
+    const std::string saved = menu.settings();
+    CHECK(saved == "Add items/#quantity\t10\nPlayer/Infinite health\ton\nPlayer/Infinite stamina\ton\n"
+                   "World/Game speed\t1.5\nWorld/Sky/Stars\ton\nWorld/Weather\tSnow\n");
+
+    // Another session: the menu as the modules make it, then the saved values put back.
+    bool god2 = false, stamina2 = false;
+    float speed2 = 1.0f;
+    int weather2 = 0;
+    Menu again("Pausewand");
+    again.page("Player").toggle("Infinite health", &god2);
+    again.page("Player").toggle("Infinite stamina", &stamina2);
+    Page& world2 = again.page("World");
+    world2.slider("Game speed", &speed2, 0.25f, 1.25f, 0.25f); // its maximum lowered since
+    world2.choice("Weather", &weather2, {"Snow", "Clear"});      // options reordered, Rain gone
+    Page& grid2 = again.root().grid("Add items", "Add", [](Page&) {}, [](const std::vector<std::size_t>&, int) {});
+    CHECK(again.applySettings(saved + "Gone/Row\ton\nbroken line\n") == 5);
+    CHECK(god2 && stamina2 && speed2 == 1.25f && weather2 == 0 && grid2.quantity() == 10);
+    CHECK(again.applySettings("Player/Infinite health\tmaybe\n") == 0 && god2);
+}
+
+static void languagesAndTranslations()
+{
+    CHECK(checkTranslations().empty());
+    CHECK(languages().size() == 10 && std::string_view(languages()[0].code) == "en");
+
+    setLanguage("fr-FR");
+    CHECK(std::string_view(language()) == "fr" && std::string_view(tr("Add items")) == "Ajouter des objets");
+    CHECK(trf("Items: {}", 22) == "Objets : 22" && trf("Loading pictures {}/{}", 3, 22) == "Chargement des images 3/22");
+    CHECK(std::string_view(tr("Not in the table")) == "Not in the table");
+    setLanguage("zh-CN");
+    CHECK(std::string_view(language()) == "zh" && std::string_view(tr("Inventory")) == "物品栏");
+    setLanguage("ru");
+    CHECK(trf("Removed {}", "Зелье") == "Убрано: Зелье");
+    // English shows the key, or its English wording when the key is a game's name ("CarryWeight").
+    setLanguage("en");
+    CHECK(std::string_view(tr("Add items")) == "Add items" && std::string_view(tr("Infinite CarryWeight")) == "Unlimited carry weight");
+    // A translation left out falls back to English.
+    setLanguage("pl");
+    CHECK(std::string_view(tr("Enter")) == "Enter");
+    setLanguage("xx");
+    CHECK(std::string_view(language()) == "en");
+
+    // A module reads the host's language.
+    setLanguageSource([] { return "ja"; });
+    CHECK(std::string_view(tr("Remove")) == "削除");
+    setLanguageSource(nullptr);
+    CHECK(std::string_view(tr("Remove")) == "Remove");
+}
+
+static void rowDescriptionsAndPageLook()
+{
+    Menu menu("Pausewand");
+    bool on = false;
+    Page& player = menu.page("Player");
+    player.decorate("player", "Survival and movement");
+    player.describe("ignored: no row yet");
+    player.toggle("Infinite Health", &on);
+    player.describe("Keeps health at its maximum.");
+    CHECK(player.icon() == "player" && player.subtitle() == "Survival and movement");
+    CHECK(player.rows().size() == 1 && player.rows()[0].description == "Keeps health at its maximum.");
+
+    // Right opens a page, as Enter does: from the sections on the left to the page in the middle.
+    menu.toggleOpen();
+    menu.handle(Nav::Right);
+    CHECK(menu.path().size() == 2 && &menu.current() == &player);
+}
+
+static void visibleRowWindow()
+{
+    CHECK(firstVisible(0, 5, 12) == 0);
+    CHECK(firstVisible(4, 5, 12) == 0);
+    CHECK(firstVisible(0, 40, 12) == 0);
+    CHECK(firstVisible(20, 40, 12) == 14);
+    CHECK(firstVisible(39, 40, 12) == 28);
+
+    // Index letters of long lists: capitals, French accents dropped, "#" otherwise.
+    CHECK(initialOf("aconit") == "A" && initialOf("Bouclier") == "B");
+    CHECK(initialOf("\xC3\x89""caille de dragon") == "E" && initialOf("\xC3\xA9p\xC3\xA9""e") == "E"); // Écaille, épée
+    CHECK(initialOf("\xC3\x80 la carte") == "A" && initialOf("\xC3\xA7""a") == "C" && initialOf("\xC3\xB4") == "O");
+    CHECK(initialOf("2 pommes") == "#" && initialOf("") == "#" && initialOf("\xD0\x90") == "#"); // Cyrillic A
+}
+
+static void playScript()
+{
+    Menu menu("Root");
+    bool a = false;
+    menu.page("Page").toggle("A", &a);
+    menu.toggleOpen();
+    CHECK(menu.play("ss") == '\0');
+    CHECK(a);
+    CHECK(menu.play("bz") == 'z');
+    CHECK(menu.path().size() == 1);
+    CHECK(menu.play("x") == '\0' && !menu.isOpen());
+}
+
+static void memoryScan()
+{
+    const auto f = [](float value) { return std::bit_cast<std::uint32_t>(value); };
+    // Four floats: 100 -> 90 (decreased), 5 -> 5 (unchanged), 1 -> 2 (increased), 7 -> 7 (unchanged, but already ruled out).
+    std::vector<std::uint32_t> before{f(100.0f), f(5.0f), f(1.0f), f(7.0f)};
+    const std::vector<std::uint32_t> now{f(90.0f), f(5.0f), f(2.0f), f(7.0f)};
+    std::vector<std::uint64_t> alive{0b0111};
+    CHECK(filterWords(before, now, alive, ValueType::Float, Change::Decreased) == 1);
+    CHECK(alive[0] == 0b0001);
+    CHECK(before == now);
+
+    std::vector<std::uint64_t> all{0b1111};
+    std::vector<std::uint32_t> again{f(100.0f), f(5.0f), f(1.0f), f(7.0f)};
+    CHECK(filterWords(again, now, all, ValueType::Float, Change::Unchanged) == 2);
+    CHECK(all[0] == 0b1010);
+
+    // As a signed integer, -1 is less than 0; read as a float, it would be a NaN.
+    std::vector<std::uint32_t> ints{0u};
+    const std::vector<std::uint32_t> lower{0xFFFFFFFFu};
+    std::vector<std::uint64_t> one{1};
+    CHECK(filterWords(ints, lower, one, ValueType::Int32, Change::Decreased) == 1);
+
+    // A block of more than 64 words: bit 70 is in the second mask word.
+    std::vector<std::uint32_t> big(80, 0u);
+    std::vector<std::uint32_t> changed(80, 0u);
+    changed[70] = 3;
+    std::vector<std::uint64_t> mask{~std::uint64_t{0}, (std::uint64_t{1} << 16) - 1};
+    CHECK(filterWords(big, changed, mask, ValueType::Int32, Change::Changed) == 1);
+    CHECK(mask[0] == 0 && mask[1] == (std::uint64_t{1} << 6));
+
+    // Equal: exact for integers, within 1 for floats (87.4 shown as 87).
+    const std::vector<std::uint32_t> gold250{250u, 251u};
+    std::vector<std::uint32_t> gold2(2, 0u);
+    std::vector<std::uint64_t> both{0b11};
+    CHECK(filterWords(gold2, gold250, both, ValueType::Int32, Change::Equal, 250u) == 1);
+    CHECK(both[0] == 0b01);
+    std::vector<std::uint32_t> hp(3, 0u);
+    const std::vector<std::uint32_t> hpNow{f(87.4f), f(88.2f), f(86.5f)};
+    std::vector<std::uint64_t> three{0b111};
+    CHECK(filterWords(hp, hpNow, three, ValueType::Float, Change::Equal, f(87.0f)) == 2);
+    CHECK(three[0] == 0b101);
+}
+
+static void pixelConversion()
+{
+    std::uint8_t out[12] = {};
+    // SDR: RGBA swapped to BGRA, alpha forced opaque.
+    const std::uint8_t rgba[] = {10, 20, 30, 0};
+    toBgra8(rgba, PixelLayout::Rgba8, PixelEncoding::Srgb, 203.0f, 1, 1, out);
+    CHECK(out[0] == 30 && out[1] == 20 && out[2] == 10 && out[3] == 255);
+
+    // HDR10: PQ code 0 is black, paper white (203 nits = code 595) is white, gray stays gray.
+    const auto packed = [](std::uint32_t r, std::uint32_t g, std::uint32_t b) { return r | g << 10 | b << 20 | 3u << 30; };
+    const std::uint32_t hdr[] = {packed(0, 0, 0), packed(595, 595, 595), packed(450, 450, 450)};
+    toBgra8(reinterpret_cast<const std::uint8_t*>(hdr), PixelLayout::Rgb10a2, PixelEncoding::Pq, 203.0f, 3, 1, out);
+    CHECK(out[0] == 0 && out[1] == 0 && out[2] == 0);
+    CHECK(out[4] >= 254 && out[5] >= 254 && out[6] >= 254);
+    CHECK(out[8] > 60 && out[8] < 200 && std::abs(out[8] - out[9]) <= 1 && std::abs(out[9] - out[10]) <= 1);
+
+    // Every second pixel: the third source pixel lands in the second output pixel.
+    toBgra8(reinterpret_cast<const std::uint8_t*>(hdr), PixelLayout::Rgb10a2, PixelEncoding::Pq, 203.0f, 2, 2, out);
+    CHECK(out[4] > 60 && out[4] < 200);
+}
+
+// A fake Unreal 5.5 memory: name pool, object array, classes with fields, one instance.
+static void unrealReflection()
+{
+    std::map<std::uintptr_t, std::vector<std::uint8_t>> memory;
+    const auto put = [&](std::uintptr_t address, const void* data, std::size_t size) {
+        auto& block = memory[address & ~std::uintptr_t{0xFFFF}];
+        block.resize(0x10000);
+        std::memcpy(block.data() + (address & 0xFFFF), data, size);
+    };
+    const auto put64 = [&](std::uintptr_t address, std::uint64_t value) { put(address, &value, 8); };
+    const auto put32 = [&](std::uintptr_t address, std::uint32_t value) { put(address, &value, 4); };
+    const unreal::Read read = [&](std::uintptr_t address, void* out, std::size_t size) {
+        const auto found = memory.find(address & ~std::uintptr_t{0xFFFF});
+        if (found == memory.end() || (address & 0xFFFF) + size > 0x10000)
+            return false;
+        std::memcpy(out, found->second.data() + (address & 0xFFFF), size);
+        return true;
+    };
+
+    // Names: block 0 at 0x100000, entries 2-byte aligned, index = offset / 2.
+    std::uintptr_t cursor = 0x100000;
+    const auto addName = [&](const std::string& text) {
+        const auto index = static_cast<std::uint32_t>((cursor - 0x100000) / 2);
+        const auto header = static_cast<std::uint16_t>(text.size() << 6);
+        put(cursor, &header, 2);
+        put(cursor + 2, text.data(), text.size());
+        cursor += (2 + text.size() + 1) & ~std::uintptr_t{1};
+        return index;
+    };
+    addName("None");
+    const auto nClass = addName("Class"), nObject = addName("Object"), nActor = addName("Actor"), nStats = addName("Stats"),
+               nStats0 = addName("Stats"), nObjectProperty = addName("ObjectProperty"), nStructProperty = addName("StructProperty"),
+               nRoot = addName("RootComponent"), nHealth = addName("Health"), nStamina = addName("Stamina"),
+               nController = addName("Controller"), nPlayerController = addName("PlayerController"), nPawn = addName("Pawn"),
+               nHero = addName("Hero");
+    (void)nStats0;
+
+    // .data at 0x200000: a structure that also starts with the first name block (one block), one that starts with it
+    // and goes on with pointers that are not blocks, then the FNamePool at +0x40 (lock, current block, cursor, blocks:
+    // two), then FUObjectArray at +0x100. Only the last has all its blocks.
+    put32(0x200008, 0);
+    put32(0x20000C, 0x100);
+    put64(0x200010, 0x100000);
+    put32(0x200028, 2);
+    put64(0x200030, 0x100000);
+    put64(0x200038, 0x300000);
+    put32(0x200048, 1);
+    put32(0x20004C, static_cast<std::uint32_t>(cursor - 0x100000));
+    put64(0x200050, 0x100000);
+    put64(0x200058, 0x110000);
+    const std::uintptr_t array = 0x200100;
+    put64(array + 0x10, 0x300000); // chunk table
+    put32(array + 0x20, 1000);     // max elements
+    put32(array + 0x24, 10);       // elements
+    put32(array + 0x28, 10);       // max chunks
+    put32(array + 0x2C, 1);        // chunks
+    put64(0x300000, 0x310000);     // chunk 0: items of 24 bytes
+
+    // Objects 0x400000 + i * 0x100: index, class, name, outer. UStruct: Super at 0x40, ChildProperties at 0x50.
+    const auto object = [&](std::uint32_t i, std::uintptr_t cls, std::uint32_t name, std::uint32_t number = 0) {
+        const std::uintptr_t at = 0x400000 + i * 0x100;
+        put64(0x310000 + i * 24, at);
+        put32(at + 0x0C, i);
+        put64(at + 0x10, cls);
+        put32(at + 0x18, name);
+        put32(at + 0x1C, number);
+        return at;
+    };
+    const std::uintptr_t classClass = object(0, 0x400000, nClass);
+    const std::uintptr_t objectClass = object(1, classClass, nObject);
+    const std::uintptr_t actorClass = object(2, classClass, nActor);
+    const std::uintptr_t statsClass = object(3, classClass, nStats);
+    const std::uintptr_t instance = object(4, statsClass, nStats, 1);
+    put64(actorClass + 0x40, objectClass);
+    put64(statsClass + 0x40, actorClass);
+    // FFieldClass: its FName first. FField: class at 8, Next at 0x18, name at 0x20, offset at 0x44.
+    put32(0x500000, nObjectProperty);
+    put32(0x500100, nStructProperty);
+    const auto field = [&](std::uintptr_t at, std::uintptr_t type, std::uint32_t name, std::int32_t offset, std::uintptr_t next) {
+        put64(at + 0x08, type);
+        put64(at + 0x18, next);
+        put32(at + 0x20, name);
+        put32(at + 0x44, static_cast<std::uint32_t>(offset));
+        return at;
+    };
+    put64(actorClass + 0x50, field(0x600000, 0x500000, nRoot, 0x1B8, 0));
+    put64(statsClass + 0x50, field(0x600100, 0x500100, nHealth, 0x40, field(0x600200, 0x500100, nStamina, 0x80, 0)));
+    // A player controller whose Pawn is "Hero", and the stats owned by Hero.
+    const std::uintptr_t controllerClass = object(5, classClass, nController);
+    const std::uintptr_t playerControllerClass = object(6, classClass, nPlayerController);
+    const std::uintptr_t controller = object(7, playerControllerClass, nPlayerController, 1);
+    const std::uintptr_t hero = object(8, actorClass, nHero);
+    const std::uintptr_t heroStats = object(9, statsClass, nStats, 2);
+    put64(controllerClass + 0x40, actorClass);
+    put64(playerControllerClass + 0x40, controllerClass);
+    put64(controllerClass + 0x50, field(0x600300, 0x500000, nPawn, 0x2F8, 0));
+    put64(controller + 0x2F8, hero);
+    put64(heroStats + 0x20, hero);
+
+    CHECK(unreal::findNamePool(read, 0x200000, 0x200400) == 0x200040);
+    CHECK(unreal::findObjectArray(read, 0x200000, 0x200400) == array);
+
+    const unreal::Reader reader(read, 0x200040, array);
+    CHECK(reader.name(nStamina) == "Stamina");
+    CHECK(reader.objectCount() == 10);
+    CHECK(reader.object(4) == instance);
+    CHECK(reader.nameOf(instance) == "Stats_0");
+    CHECK(reader.findClass("Stats") == statsClass);
+    CHECK(reader.isA(instance, "Actor") && !reader.isA(instance, "Pawn"));
+    const auto fields = reader.fields(statsClass);
+    CHECK(fields.size() == 2 && fields[1].name == "Stamina" && fields[1].offset == 0x80 && fields[1].type == "StructProperty");
+    CHECK(reader.offsetOf(statsClass, "RootComponent") == 0x1B8);
+    CHECK(reader.offsetOf(statsClass, "Mana") == -1);
+    CHECK(reader.playerPawn() == hero);
+    CHECK(reader.playerController() == controller && reader.pawnOf(controller) == hero);
+
+    // attach: PE headers at 0xF0000, one section ".data" covering the name pool and the object array.
+    put32(0xF003C, 0x80);
+    const std::uint16_t sections = 1, optionalSize = 0xF0;
+    put(0xF0080 + 6, &sections, 2);
+    put(0xF0080 + 20, &optionalSize, 2);
+    const std::uintptr_t section = 0xF0080 + 24 + optionalSize;
+    put(section, ".xpdata", 8);                    // any name: a protected executable renames .data
+    put32(section + 36, 0xC0000040);                // initialized data, readable, writable
+    put32(section + 8, 0x400);
+    put32(section + 12, 0x200000 - 0xF0000);
+    const auto attached = unreal::attach(read, 0xF0000);
+    CHECK(attached && attached->objectCount() == 10 && attached->playerPawn() == hero);
+    CHECK(!unreal::attach(read, 0xE0000));
+
+    // A blueprint class is a class too: its own class is BlueprintGeneratedClass, not Class.
+    const auto nGenerated = addName("BlueprintGeneratedClass"), nHeroC = addName("Hero_C");
+    const std::uintptr_t generatedClass = object(10, classClass, nGenerated);
+    const std::uintptr_t heroBlueprint = object(11, generatedClass, nHeroC);
+    put32(array + 0x24, 12);
+    CHECK(reader.findClass("Hero_C") == heroBlueprint && reader.isClass(heroBlueprint) && !reader.isClass(hero));
+
+    // A UFunction "Heal(float Amount)" in Stats: listed through UStruct::Children, its parameter through fields().
+    const auto nFunction = addName("Function"), nHeal = addName("Heal"), nAmount = addName("Amount"),
+               nFloatProperty = addName("FloatProperty");
+    const std::uintptr_t functionClass = object(12, classClass, nFunction);
+    const std::uintptr_t heal = object(13, functionClass, nHeal);
+    put32(array + 0x24, 14);
+    put64(statsClass + 0x48, heal);
+    put32(0x500200, nFloatProperty);
+    const std::uintptr_t amount = field(0x600400, 0x500200, nAmount, 0, 0);
+    put32(amount + 0x34, 4);                        // ElementSize
+    put64(amount + 0x38, unreal::kParm);             // PropertyFlags
+    put64(heal + 0x50, amount);
+    CHECK(reader.functions(statsClass) == std::vector<std::uintptr_t>{heal});
+    CHECK(reader.findFunction(statsClass, "Heal") == heal && reader.findFunction(statsClass, "Kill") == 0);
+    const auto parameters = reader.fields(heal);
+    CHECK(parameters.size() == 1 && parameters[0].name == "Amount" && parameters[0].size == 4
+          && parameters[0].flags == unreal::kParm);
+
+    // A ScriptStruct found by name, its size read after ChildProperties.
+    const auto nScriptStruct = addName("ScriptStruct"), nEffect = addName("ActiveGameplayEffect");
+    const std::uintptr_t scriptStructClass = object(14, classClass, nScriptStruct);
+    const std::uintptr_t effectStruct = object(15, scriptStructClass, nEffect);
+    put32(array + 0x24, 16);
+    put32(effectStruct + 0x58, 0x360);
+    CHECK(reader.findStruct("ActiveGameplayEffect") == effectStruct && reader.findStruct("Stats") == 0);
+    CHECK(reader.structSize(effectStruct) == 0x360);
+    CHECK(reader.ownedBy(hero, "Stats") == heroStats && reader.ownedBy(hero, "Controller") == 0);
+    std::uintptr_t parent = 0;
+    CHECK(reader.follow(controller, "Pawn/Stats", &parent) == heroStats && parent == hero);
+    CHECK(reader.follow(hero, "Stats") == heroStats);
+    CHECK(reader.follow(controller, "Missing/Stats") == 0);
+    // A field that leads to the owner itself (Hogwarts Legacy's state object, owned by something else than the pawn).
+    // Its parent is its Outer: the holder checks at each pass that the owner still belongs to its parent, and the owner
+    // given as its own parent made each pass a new world (asking the speed back to 1 was then never applied).
+    put64(hero + 0x20, controller);
+    CHECK(reader.follow(controller, "Pawn/Actor", &parent) == hero && parent == reader.outerOf(hero) && parent == controller);
+}
+
+static void manifestParsing()
+{
+    std::string error;
+    const auto manifest = parseManifest("# found 2026-11-26\r\ngame The Blood of Dawnwalker\nexe Dawnwalker.exe\n\n"
+                                        "value Health HeroAttributeSet Health gas MaxHealth\n"
+                                        "value Gold Wallet Coins int32\n",
+                                        error);
+    CHECK(manifest && error.empty());
+    CHECK(manifest->game == "The Blood of Dawnwalker" && manifest->exe == "Dawnwalker.exe");
+    CHECK(manifest->values.size() == 2);
+    CHECK(manifest->values[0].kind == ValueKind::Gas && manifest->values[0].maxField == "MaxHealth");
+    CHECK(manifest->values[1].kind == ValueKind::Int32 && manifest->values[1].maxField.empty());
+
+    CHECK(!parseManifest("value Health HeroAttributeSet\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("game x\nvalue A B C double\n", error) && error.starts_with("line 2:"));
+    CHECK(!parseManifest("speed 2\n", error));
+
+    // An owner path and a held number: a game that counts the damage taken keeps it at 0.
+    const auto solasta = parseManifest("value Health AvatarActor/VitalityAttributeSet WoundPoints gas =0\n", error);
+    CHECK(solasta && solasta->values[0].owner == "AvatarActor/VitalityAttributeSet");
+    CHECK(solasta->values[0].constant == 0.0 && solasta->values[0].maxField.empty());
+    CHECK(!parseManifest("value A B C gas =x\n", error) && error.starts_with("line 1:"));
+
+    // An effect removed through the game's function, and where ProcessEvent sits.
+    const auto effects = parseManifest("processevent 76\neffect Movement AvatarActor/AbilitySystemComponent GE_StepCost_C\n", error);
+    CHECK(effects && effects->processEventSlot == 76 && effects->effects.size() == 1);
+    CHECK(effects->effects[0].owner == "AvatarActor/AbilitySystemComponent" && effects->effects[0].effectClass == "GE_StepCost_C");
+    CHECK(!parseManifest("processevent x\n", error) && !parseManifest("effect Movement Owner\n", error));
+
+    // Written then read back: the same manifest (what the discovery tool exports, the player module reads).
+    Manifest written{"My Game", "MyGame-Win64-Shipping.exe", "unreal5", 76, {}, {}};
+    written.values.push_back({"Health", "AvatarActor/VitalityAttributeSet", "WoundPoints", ValueKind::Gas, "", 0.0});
+    written.values.push_back({"Stamina", "HeroAttributeSet", "Stamina", ValueKind::Gas, "MaxStamina", std::nullopt});
+    written.values.push_back({"Gold", "Wallet", "Coins", ValueKind::Int32, "", 9999.0});
+    written.effects.push_back({"Movement", "AvatarActor/AbilitySystemComponent", "GE_StepCost_C"});
+    const std::string text = toText(written, {"exported by discovery"});
+    const auto read = parseManifest(text, error);
+    CHECK(text.starts_with("# exported by discovery\ngame My Game\n"));
+    CHECK(read && read->game == written.game && read->exe == written.exe && read->processEventSlot == 76);
+    CHECK(read->values.size() == 3 && read->values[0].constant == 0.0 && read->values[1].maxField == "MaxStamina"
+          && read->values[2].kind == ValueKind::Int32 && read->values[2].constant == 9999.0);
+    CHECK(read->effects.size() == 1 && read->effects[0].effectClass == "GE_StepCost_C");
+
+    // Inventory: all its lines, read, written, read back.
+    const char* inventoryLines = "inventory AvatarActor/BagComponent HeldItems\n"
+                                 "itemdefinition ItemInfoComponent ItemArchetype\n"
+                                 "itemcount QuantityAttributeSet StackCount\n"
+                                 "catalog ItemArchetype ItemTag Title\n"
+                                 "exclude Equipment.Quest.\nexclude Items.Cosmetic.\n"
+                                 "create ItemFactoryComponent SpawnItem {tag} - 0 true false {count} 0 false 0\n"
+                                 "give AddToBag {item} false false true\n"
+                                 "remove DropFromBag {item} - true true\n"
+                                 "consume SpendStack {item} {count}\n"
+                                 "gold CompanyComponent AddCoins {count}\n";
+    const auto inventory = parseManifest(inventoryLines, error);
+    CHECK(inventory && inventory->inventory && inventory->inventory->excluded.size() == 2);
+    CHECK(inventory->inventory->create.objectClass == "ItemFactoryComponent" && inventory->inventory->create.args.size() == 9);
+    CHECK(inventory->inventory->give.objectClass.empty() && inventory->inventory->give.args[0] == "{item}");
+    CHECK(inventory->inventory->consume.function == "SpendStack" && inventory->inventory->consume.args.size() == 2);
+    CHECK(inventory->inventory->gold.objectClass == "CompanyComponent" && inventory->inventory->gold.args[0] == "{count}");
+    const auto again = parseManifest(toText(*inventory), error);
+    CHECK(again && again->inventory && toText(*again) == toText(*inventory));
+    // The handle model (Dawnwalker): no item objects, an id made from each definition.
+    const auto handles = parseManifest("inventory ItemStoreComponent\nitems ListItems 16 0 8\n"
+                                       "catalog ItemDataAsset ItemKey ItemTitle ItemLore\n"
+                                       "handle ItemFunctionLibrary MakeItemHandle {owner} {definition} 0\n"
+                                       "give GiveItem {handle} {count} false\nremove TakeItem {handle} {count}\n"
+                                       "locked ItemRulesSubsystem IsKeyItem {handle}\n", error);
+    CHECK(handles && handles->inventory->handles() && handles->inventory->array.empty());
+    CHECK(handles->inventory->titleField == "ItemTitle" && handles->inventory->descriptionField == "ItemLore"); // optional 4th word
+    CHECK(handles->inventory->itemSize == 16 && handles->inventory->itemDefinitionOffset == 0 && handles->inventory->itemCountOffset == 8);
+    CHECK(handles->inventory->locked.objectClass == "ItemRulesSubsystem" && handles->inventory->handle.args.size() == 3);
+    const auto handlesAgain = parseManifest(toText(*handles), error);
+    CHECK(handlesAgain && toText(*handlesAgain) == toText(*handles));
+    CHECK(!parseManifest("items ListItems 16 x 8\n", error) && error.starts_with("line 1:"));
+
+    // The rows model (Of Ash and Steel): copies of DataTable rows, kept in several array fields of the owner.
+    const auto rows = parseManifest("inventory BP_Backpack_C\ncatalog S_ItemRow ID Name\nrows Class Quantity\n"
+                                    "slots Pocket1 Pocket2 Pocket3 Pocket4\n"
+                                    "give Put_Item_In_Backpack {row} {field:Hero_Gear}\nremove Take_Item_Amount {entry} {count}\n"
+                                    "gold BP_Backpack_C Add_Coins_To_Owner {count}\n", error);
+    CHECK(rows && rows->inventory->rows() && !rows->inventory->handles() && rows->inventory->slots.size() == 4);
+    CHECK(rows->inventory->rowDefinition == "Class" && rows->inventory->rowCount == "Quantity");
+    const auto rowsAgain = parseManifest(toText(*rows), error);
+    CHECK(rowsAgain && toText(*rowsAgain) == toText(*rows) && rows->inventory->descriptionField.empty());
+    CHECK(!parseManifest("catalog S_ItemRow ID Name Description Extra\n", error) && error.starts_with("line 1: catalog"));
+    CHECK(!parseManifest("rows Class\n", error) && error.starts_with("line 1:"));
+    // The picture: a field, then hex offsets to the Direct3D texture.
+    const auto icon = parseManifest("inventory BP_Backpack_C\ncatalog S_ItemRow ID Name\nrows Class Quantity\nslots P1\n"
+                                    "give Add {row}\nremove Remove {entry} {count}\nicon Icon 0x150 0x88 0x28\n", error);
+    CHECK(icon && icon->inventory->iconField == "Icon" && icon->inventory->iconPath == (std::vector<std::int32_t>{0x150, 0x88, 0x28}));
+    CHECK(icon && parseManifest(toText(*icon), error) && toText(*parseManifest(toText(*icon), error)) == toText(*icon));
+    CHECK(!parseManifest("icon Image 150\n", error) && error.starts_with("line 1: icon"));
+    // The theme file, written back.
+    const auto themed = parseManifest("game My Game\nexe MyGame-Win64-Shipping.exe\nengine unreal5\ntheme MyGame.theme\n", error);
+    CHECK(themed && themed->theme == "MyGame.theme" && toText(*themed).contains("theme MyGame.theme\n"));
+    // The Character page: shown values and called functions; a label with spaces in quotes; written back as read.
+    const auto character = parseManifest("show Level ProgressionSubsystem GetLevel\n"
+                                         "call \"Gain a skill point\" ProgressionSubsystem GrantTalentPoints 1\n", error);
+    CHECK(character && character->shows.size() == 1 && character->shows[0].label == "Level" && character->calls.size() == 1);
+    CHECK(character && character->calls[0].label == "Gain a skill point" && character->calls[0].function == "GrantTalentPoints" &&
+          character->calls[0].args == std::vector<std::string>{"1"});
+    CHECK(character && toText(*character).contains("call \"Gain a skill point\" ProgressionSubsystem GrantTalentPoints 1\n") &&
+          toText(*parseManifest(toText(*character), error)) == toText(*character));
+    CHECK(!parseManifest("show Level ProgressionSubsystem GetLevel 3\n", error) && error.starts_with("line 1: show"));
+    // A function greyed out while a game value is true, with its reason; written back as read.
+    const auto battle = parseManifest("unavailable \"Free camera\" \"In combat\" CombatStateComponent IsInCombat\n", error);
+    CHECK(battle && battle->conditions.size() == 1 && battle->conditions[0].label == "Free camera" &&
+          battle->conditions[0].reason == "In combat" && battle->conditions[0].function == "IsInCombat");
+    CHECK(battle && toText(*battle).contains("unavailable \"Free camera\" \"In combat\" CombatStateComponent IsInCombat\n"));
+    CHECK(!parseManifest("unavailable Free camera In combat X Y\n", error) && error.starts_with("line 1: unavailable"));
+    CHECK(!parseManifest("call \"Gain a level ProgressionSubsystem GrantLevel\n", error) && error.starts_with("line 1: call"));
+    CHECK(!parseManifest("inventory ItemStoreComponent\ncatalog A B C\ngive G\nremove R\n", error)); // neither model complete
+    CHECK(!parseManifest("inventory A B C\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("catalog ItemArchetype ItemTag Title\n", error)); // the other lines are missing
+}
+
+static void signaturePatterns()
+{
+    CHECK((parsePattern("48 8B ?? 05") == std::vector<int>{0x48, 0x8B, -1, 0x05}));
+    CHECK((parsePattern("  ? ff	A0 ") == std::vector<int>{-1, 0xFF, 0xA0}));
+    CHECK(parsePattern("48 8").empty());
+    CHECK(parsePattern("48 GG").empty());
+    CHECK(parsePattern("-1").empty());
+    CHECK(parsePattern("488B").empty());
+
+    const std::uint8_t memory[] = {0x10, 0x48, 0x8B, 0x77, 0x05, 0x48, 0x8B};
+    CHECK(findPattern(memory, parsePattern("48 8B ?? 05")) == memory + 1);
+    CHECK(findPattern(memory, parsePattern("48 8B")) == memory + 1);
+    CHECK(findPattern(std::span(memory).subspan(2), parsePattern("48 8B")) == memory + 5);
+    CHECK(findPattern(memory, parsePattern("8B 05")) == nullptr);
+    CHECK(findPattern(memory, std::vector<int>{}) == nullptr);
+}
+
+// Found by code review (2026-11-28): each fails on the code before its fix.
+static void reviewedMenuCases()
+{
+    // Erase in a grid's search drops a whole character, not half of "é".
+    {
+        Menu menu("Pausewand");
+        menu.root().grid("Items", "Add", [](Page& page) { page.tile({"Épée", "Weapons"}); }, [](const std::vector<std::size_t>&, int) {});
+        menu.toggleOpen();
+        CHECK(menu.play("s/aé/e") == '\0' && menu.current().search() == "a");
+    }
+    // A tile that became locked (a quest item now) is no longer checked after a refill.
+    {
+        bool locked = false;
+        Menu menu("Pausewand");
+        menu.root().grid("Items", "Remove", [&](Page& page) { page.tile({"Key", "Misc", "", "", locked}); },
+                         [](const std::vector<std::size_t>&, int) {});
+        menu.toggleOpen();
+        CHECK(menu.play("sc") == '\0' && menu.current().checks().size() == 1);
+        locked = true;
+        menu.refill();
+        CHECK(menu.current().checks().empty());
+    }
+    // A page made by a dynamic page's fill comes and goes: no pin, no shortcut on its rows.
+    {
+        bool go = false;
+        Menu menu("Pausewand");
+        menu.root().dynamic("Saved positions", [&](Page& page) { page.page("Position 1").toggle("Go there", &go); });
+        menu.toggleOpen();
+        CHECK(menu.play("ssP") == '\0' && menu.pinned().empty());
+        CHECK(menu.play("k") == '\0' && !menu.binding());
+    }
+    // Settings edited in Notepad (CRLF line ends) are put back all the same.
+    {
+        bool god = false;
+        Menu menu("Pausewand");
+        menu.page("Player").toggle("Infinite health", &god);
+        CHECK(menu.applySettings("Player/Infinite health\ton\r\n") == 1 && god);
+    }
+    // A game category named "Recent" (or "Favorites") is the game's own when the menu's is not there.
+    {
+        Menu menu("Pausewand");
+        menu.root().grid("Items", "Add", [](Page& page) {
+            page.tile({"Fresh bread", "Recent"});
+            page.tile({"Old sword", "Weapons"});
+        }, [](const std::vector<std::size_t>&, int) {});
+        menu.toggleOpen();
+        CHECK(menu.play("sn") == '\0' && menu.current().groups()[menu.current().group()].first == "Recent");
+        CHECK(menu.current().visible().size() == 1);
+    }
+}
+
+// A module that did not start this session (signature not found, DLL missing): what the player set for it is kept.
+static void settingsOfAbsentModules()
+{
+    bool health = false;
+    Menu menu("Pausewand");
+    menu.page("Player").toggle("Infinite health", &health);
+    const std::string previous = "Player/Infinite health\toff\nPlayer/Infinite health#shortcut\tF5\n"
+                                 "Survival/Infinite movement\ton\r\nSurvival/Infinite movement#pinned\ton\nItems/#quantity\t10\n";
+    health = true;
+    // Its own rows written as they are now (the shortcut taken away since is gone), the absent module's lines kept.
+    CHECK(menu.settings(previous) == "Items/#quantity\t10\nPlayer/Infinite health\ton\n"
+                                     "Survival/Infinite movement\ton\nSurvival/Infinite movement#pinned\ton\n");
+}
+
+// Theme and manifest cases found by code review (2026-11-28).
+static void reviewedFileCases()
+{
+    std::string error;
+    // A key followed only by spaces: an error, not an exception that would end the game.
+    CHECK(!parseTheme("accent    \n", error) && error == "line 1: accent needs a value");
+    // Not a number of pixels nor ems.
+    CHECK(!parseTheme("radius.card nan\n", error) && error.starts_with("line 1: radius.card"));
+    CHECK(!parseTheme("display.tracking nan\n", error) && error.starts_with("line 1: display.tracking"));
+    // Trailing spaces after a manifest value are not part of it.
+    const auto spaced = parseManifest("game Test \nexe Game.exe \nengine unreal5\nprocessevent 76 \n", error);
+    CHECK(spaced && spaced->exe == "Game.exe" && spaced->game == "Test" && spaced->processEventSlot == 76);
+    // The word count said as it is: at least, or one or two.
+    CHECK(!parseManifest("inventory A B C\n", error) && error == "line 1: inventory takes 1 or 2 words");
+    CHECK(!parseManifest("give\n", error) && error == "line 1: give takes at least 1 words");
+}
+
+// The build of a game's executable, and the manifest's build line: a game updated since its manifest is told.
+static void gameBuilds()
+{
+    const std::filesystem::path exe = std::filesystem::temp_directory_path() / "pausewand_build_test.exe";
+    std::string bytes(0x200, '\0');
+    bytes[0] = 'M', bytes[1] = 'Z';
+    bytes[0x3C] = 0x40;                                         // e_lfanew
+    std::memcpy(bytes.data() + 0x40, "PE\0\0", 4);
+    const std::uint32_t linked = 0x6754A3F1;                    // IMAGE_FILE_HEADER::TimeDateStamp, 8 bytes in
+    std::memcpy(bytes.data() + 0x48, &linked, 4);
+    std::ofstream(exe, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    CHECK(exeBuild(exe) == "6754A3F1-512");
+    std::ofstream(exe, std::ios::binary) << "not an executable";
+    CHECK(exeBuild(exe).empty());
+    CHECK(exeBuild(exe.parent_path() / "missing.exe").empty());
+    std::error_code ignored;
+    std::filesystem::remove(exe, ignored);
+
+    std::string error;
+    const auto manifest = parseManifest("game Test\nexe Game.exe\nengine unreal5\nbuild 6754A3F1-512\n", error);
+    CHECK(manifest && manifest->build == "6754A3F1-512" && toText(*manifest).contains("\nbuild 6754A3F1-512\n"));
+    CHECK(toText(*parseManifest(toText(*manifest), error)) == toText(*manifest));
+}
+
+// A value line whose label is quoted names its switch whole ("No sword skill cooldown"), where a plain one is
+// "Infinite <label>"; it is written back quoted.
+static void wholeValueLabels()
+{
+    std::string error;
+    const auto manifest = parseManifest(
+        "value \"No sword skill cooldown\" ProgressAttributeSet BladeCooldownScale gas =0\n"
+        "value Health HeroAttributeSet Health gas MaxHealth\n", error);
+    CHECK(manifest && manifest->values.size() == 2);
+    const ManifestValue& cooldown = manifest->values[0];
+    CHECK(cooldown.whole && cooldown.label == "No sword skill cooldown" && cooldown.owner == "ProgressAttributeSet" &&
+          cooldown.field == "BladeCooldownScale" && cooldown.constant == 0.0);
+    CHECK(cooldown.switchText() == "No sword skill cooldown");
+    CHECK(!manifest->values[1].whole && manifest->values[1].switchText() == "Infinite Health");
+    CHECK(toLine(cooldown) == "value \"No sword skill cooldown\" ProgressAttributeSet BladeCooldownScale gas =0");
+
+    // An effect line too: its quoted label is its switch's whole text, shared with values of the same text.
+    const auto effects = parseManifest("effect \"No skill cooldown\" AbilitySystemComponent GE_SkillCooldown_C\n"
+                                       "effect Movement AbilitySystemComponent GE_StepCost_C\n", error);
+    CHECK(effects && effects->effects.size() == 2);
+    const ManifestEffect& cooldownEffect = effects->effects[0];
+    CHECK(cooldownEffect.whole && cooldownEffect.label == "No skill cooldown" && cooldownEffect.owner == "AbilitySystemComponent" &&
+          cooldownEffect.effectClass == "GE_SkillCooldown_C" && cooldownEffect.switchText() == "No skill cooldown");
+    CHECK(!effects->effects[1].whole && effects->effects[1].switchText() == "Infinite Movement");
+    CHECK(toLine(cooldownEffect) == "effect \"No skill cooldown\" AbilitySystemComponent GE_SkillCooldown_C");
+}
+
+// Super damage kills on the first hit (the game sees 0 and runs its death).
+static void enemyHealthRule()
+{
+    using xm::unreal::killedByHit;
+    CHECK(killedByHit(10859, 10500)); // lost anything: killed
+    CHECK(!killedByHit(1000, 1000));  // nothing lost: left as it is
+    CHECK(!killedByHit(900, 950));    // healed: left as it is
+    CHECK(!killedByHit(50, 0));       // dead: left to the game
+}
+
+// The detail lines: numbers read from an item's definition, shown with its description under a label (one field, or
+// two for a range); they round-trip, in order, and a line without a field is refused.
+static void detailLines()
+{
+    std::string error;
+    const auto manifest = parseManifest("inventory ItemStoreComponent\nitems ListItems 16 0 8\ncatalog ItemDataAsset ItemKey ItemTitle\n"
+                                        "handle ItemFunctionLibrary MakeItemHandle {owner} {definition} 0\n"
+                                        "give GiveItem {handle} {count} false\nremove TakeItem {handle} {count}\n"
+                                        "detail Weight ItemMass\ndetail \"Base damage\" Blade_Damage_Min Blade_Damage_Max\n", error);
+    CHECK(manifest && manifest->inventory && manifest->inventory->details.size() == 2);
+    const auto& details = manifest->inventory->details;
+    CHECK(details[0].label == "Weight" && details[0].fields == std::vector<std::string>{"ItemMass"});
+    CHECK(details[1].label == "Base damage" && details[1].fields == (std::vector<std::string>{"Blade_Damage_Min", "Blade_Damage_Max"}));
+    CHECK(toText(*manifest).contains("detail Weight ItemMass\ndetail \"Base damage\" Blade_Damage_Min Blade_Damage_Max\n"));
+    CHECK(!parseManifest("detail Weight\n", error) && error.starts_with("line 1: detail"));
+    CHECK(!parseManifest("detail Damage A B C\n", error) && error.starts_with("line 1: detail"));
+}
+
+// An item's detail as the player reads it: whole numbers plain, others with two decimals at most, a comma in the
+// languages that write one, and a range with a dash.
+static void detailText()
+{
+    using xm::unreal::detailText;
+    CHECK(detailText({2.2}, "fr") == "2,2" && detailText({2.2}, "en") == "2.2" && detailText({2.0}, "fr") == "2");
+    CHECK(detailText({0.126}, "de") == "0,13" && detailText({740.0}, "en") == "740");
+    CHECK(detailText({44.0, 63.0}, "fr") == "44\xE2\x80\x93" "63"); // an en dash between
+    CHECK(detailText({}, "en").empty());
+}
+
+// What is shipped and what the player made, kept apart: reads look in the player's store first, then in the shipped
+// one; writes go to the player's only, so that an update replacing the shipped file loses nothing. The first time, what
+// an older version kept in the shipped file (everything but modules/) moves to the player's store, once.
+static void layeredFiles()
+{
+    const auto dir = std::filesystem::temp_directory_path() / L"pausewand_layers_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::string error;
+    xm::Store shipped;
+    CHECK(shipped.open(dir / L"Pausewand.pak", error));
+    shipped.write("modules/unreal_values.dll", "dll");
+    shipped.write("settings/Dawnwalker.txt", "language fr");
+    shipped.write("teleport/Dawnwalker.txt", "Camp 1 2 3");
+    xm::Store player;
+    CHECK(player.open(dir / L"player.pak", error));
+
+    xm::Layers files(shipped, player);
+    CHECK(files.migrate() == 2); // settings and teleport, not the module
+    CHECK(player.read("teleport/Dawnwalker.txt") == "Camp 1 2 3" && !player.read("modules/unreal_values.dll"));
+    CHECK(files.migrate() == 0); // once only: the player's store says it is in the current format
+    files.write("teleport/Dawnwalker.txt", "Camp 1 2 3\nTower 4 5 6");
+    CHECK(shipped.read("teleport/Dawnwalker.txt") == "Camp 1 2 3");           // the shipped file is never written
+    CHECK(files.read("teleport/Dawnwalker.txt") == "Camp 1 2 3\nTower 4 5 6"); // the player's comes first
+    CHECK(files.read("modules/unreal_values.dll") == "dll");                     // the shipped one beneath
+    // Each name once, from both: a module listing its files sees the shipped and the player's together.
+    CHECK(files.list("teleport/") == std::vector<std::string>{"teleport/Dawnwalker.txt"});
+    CHECK(files.list().size() == 4 && files.list().front() == "modules/unreal_values.dll"); // with the format mark
+    // A player's store made before (no format mark, but files): kept as it is, nothing copied over it.
+    xm::Store older;
+    CHECK(older.open(dir / L"older.pak", error));
+    older.write("teleport/Dawnwalker.txt", "Mine");
+    xm::Layers again(shipped, older);
+    CHECK(again.migrate() == 0 && older.read("teleport/Dawnwalker.txt") == "Mine");
+    std::filesystem::remove_all(dir);
+}
+
+// The each lines: a function called on every object of a class (that class exactly) while a switch is on, with the
+// arguments after "/" when it goes off; lines with one label share the switch. They round-trip; a line without a
+// function is refused.
+static void eachLines()
+{
+    std::string error;
+    // "when": a function of the object, true for the ones to act on (a character present in the world).
+    const auto manifest = parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false / true when HasPawn\n"
+                                        "each Invisibility GuardAIAgent ResetSenses true when HasPawn\n"
+                                        "each \"Calm animals\" AnimalAgent SetCalm 1\n", error);
+    CHECK(manifest && manifest->eaches.size() == 3);
+    const auto& first = manifest->eaches[0];
+    CHECK(first.label == "Invisibility" && first.objectClass == "GuardAIAgent" && first.function == "SetSensesEnabled");
+    CHECK(first.onArgs == std::vector<std::string>{"false"} && first.offArgs == std::vector<std::string>{"true"} && first.restores);
+    CHECK(first.condition == "HasPawn");
+    CHECK(manifest->eaches[1].onArgs == std::vector<std::string>{"true"} && !manifest->eaches[1].restores &&
+          manifest->eaches[1].condition == "HasPawn");
+    CHECK(manifest->eaches[2].label == "Calm animals" && manifest->eaches[2].condition.empty());
+    const std::string text = toText(*manifest);
+    CHECK(text.contains("each Invisibility GuardAIAgent SetSensesEnabled false / true when HasPawn\n") &&
+          text.contains("each \"Calm animals\" AnimalAgent SetCalm 1\n"));
+    CHECK(!parseManifest("each Invisibility GuardAIAgent\n", error) && error.starts_with("line 1: each"));
+    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when\n", error) && error.starts_with("line 1: each"));
+}
+
+// The block lines: a game function whose calls about the player (a parameter holding the player's character) never
+// reach the game while a switch is on; lines with one label share it. They round-trip; a line without its parameter
+// is refused.
+static void blockLines()
+{
+    std::string error;
+    // After the parameter, the path from the player's character to the object it holds, when it is not the character
+    // itself (its AI stub: the character's AgentComponent, then that component's Stub).
+    const auto manifest = parseManifest("block Invisibility OnTargetPerceptionUpdated Actor\n"
+                                        "block \"Quiet steps\" OnNoiseHeard Instigator\n"
+                                        "block Invisibility BP_MarkEnemy Agent AgentComponent.Agent\n"
+                                        "answer Invisibility IsWatchedByGuards false\n", error);
+    CHECK(manifest && manifest->blocks.size() == 4);
+    CHECK(manifest->blocks[3].label == "Invisibility" && manifest->blocks[3].function == "IsWatchedByGuards" &&
+          manifest->blocks[3].answer == "false" && manifest->blocks[3].parameter.empty());
+    CHECK(manifest->blocks[0].answer.empty());
+    CHECK(!parseManifest("answer Invisibility IsWatchedByGuards\n", error) && error.contains("answer <label>"));
+    CHECK(!parseManifest("answer Invisibility IsWatchedByGuards false extra\n", error));
+    CHECK(manifest->blocks[0].label == "Invisibility" && manifest->blocks[0].function == "OnTargetPerceptionUpdated" &&
+          manifest->blocks[0].parameter == "Actor" && manifest->blocks[0].fromPlayer.empty());
+    CHECK(manifest->blocks[1].label == "Quiet steps");
+    CHECK(manifest->blocks[2].fromPlayer == (std::vector<std::string>{"AgentComponent", "Agent"}));
+    const std::string text = toText(*manifest);
+    CHECK(text.contains("block Invisibility OnTargetPerceptionUpdated Actor\n") && text.contains("block \"Quiet steps\" OnNoiseHeard Instigator\n") &&
+          text.contains("block Invisibility BP_MarkEnemy Agent AgentComponent.Agent\n") &&
+          text.contains("answer Invisibility IsWatchedByGuards false\n"));
+    CHECK(parseManifest(text, error)->blocks[3].answer == "false");
+    CHECK(!parseManifest("block Invisibility OnTargetPerceptionUpdated\n", error) && error.starts_with("line 1: block"));
+    CHECK(!parseManifest("block Invisibility BP_MarkEnemy Agent AgentComponent..Agent\n", error) && error.starts_with("line 1: block"));
+}
+
+// A place in a function's parameters given by hand: a word at an offset, or behind the pointer at one; written back as
+// read, and anything else refused.
+static void locations()
+{
+    using xm::unreal::parseLocation;
+    using xm::unreal::locationText;
+    CHECK(parseLocation("+0x20") && parseLocation("+0x20")->offset == 0x20 && parseLocation("+0x20")->inner == -1);
+    CHECK(parseLocation("+0x8>+0x10") && parseLocation("+0x8>+0x10")->offset == 8 && parseLocation("+0x8>+0x10")->inner == 0x10);
+    CHECK(locationText(*parseLocation("+0x8>+0x10")) == "+0x8>+0x10" && locationText(*parseLocation("+0x20")) == "+0x20");
+    CHECK(!parseLocation("Actor") && !parseLocation("+0x") && !parseLocation("0x20") && !parseLocation("+0x8>") &&
+          !parseLocation("+0x8>Actor") && !parseLocation("+0xZZ"));
+}
+
+// The artwork line: a game texture by its asset path, and the hex offsets from it to its Direct3D texture; it
+// round-trips, and a line without offsets, or with one not in hex, is refused.
+static void artworkLine()
+{
+    std::string error;
+    const auto manifest = parseManifest("artwork /Game/UI/T_Loading_Fresco2.T_Loading_Fresco2 0x110 0x10 0xB8 0x20\n", error);
+    CHECK(manifest && manifest->artwork && manifest->artwork->path == "/Game/UI/T_Loading_Fresco2.T_Loading_Fresco2" &&
+          manifest->artwork->offsets == (std::vector<std::int32_t>{0x110, 0x10, 0xB8, 0x20}));
+    CHECK(toText(*manifest).contains("artwork /Game/UI/T_Loading_Fresco2.T_Loading_Fresco2 0x110 0x10 0xB8 0x20\n"));
+    CHECK(!parseManifest("artwork /Game/UI/T_Loading_Fresco2.T_Loading_Fresco2\n", error) && error.starts_with("line 1: artwork"));
+    CHECK(!parseManifest("artwork /Game/UI/T.T 110\n", error) && error.starts_with("line 1: artwork"));
+}
+
+// The enemies line: where characters other than the player keep their health (for super damage); it round-trips, and a
+// short line is refused.
+static void enemiesLine()
+{
+    std::string error;
+    const auto manifest = parseManifest("enemies CreatureAttributeSet Health\n", error);
+    CHECK(manifest && manifest->enemies && manifest->enemies->setClass == "CreatureAttributeSet" &&
+          manifest->enemies->health == "Health");
+    CHECK(toText(*manifest).contains("enemies CreatureAttributeSet Health\n"));
+    CHECK(!parseManifest("enemies CreatureAttributeSet\n", error) && error.starts_with("line 1:"));
+}
+
+// A file saved with a UTF-8 byte order mark (Notepad, PowerShell 5) reads as the same text: a creator's theme or
+// manifest edited there is not refused for its first three bytes.
+static void byteOrderMark()
+{
+    std::string error;
+    const auto theme = parseTheme("\xEF\xBB\xBF# edited in Notepad\nname Marked\n", error);
+    CHECK(theme && theme->name == "Marked");
+    const auto manifest = parseManifest("\xEF\xBB\xBFgame Marked\nexe Marked.exe\n", error);
+    CHECK(manifest && manifest->game == "Marked");
+}
+
+// PW_HAS: a field newer than the runtime's structure is told missing, so that a module built with a later 1.x can still
+// start on an older runtime and do without it.
+static void sdkFieldsAdded()
+{
+    PwHost host{};
+    host.size = static_cast<std::uint32_t>(offsetof(PwHost, info)); // an older runtime: its structure ends before info
+    CHECK(PW_HAS(&host, pointerMotion) && !PW_HAS(&host, info));
+    host.size = sizeof(PwHost);
+    CHECK(PW_HAS(&host, info));
+}
+
+int main()
+{
+    sdkFieldsAdded();
+    byteOrderMark();
+    wholeValueLabels();
+    enemiesLine();
+    artworkLine();
+    detailLines();
+    detailText();
+    layeredFiles();
+    eachLines();
+    blockLines();
+    locations();
+    enemyHealthRule();
+    navigationWraps();
+    closedMenuIgnoresInput();
+    emptyPage();
+    subMenusAndBack();
+    sliderClamped();
+    choiceWraps();
+    choiceWithoutOptions();
+    action();
+    unavailableDoesNothing();
+    shortcuts();
+    pins();
+    favoritesAndRecent();
+    textRows();
+    gridSort();
+    store();
+    dynamicPageRebuilt();
+    heldDirectionRepeats();
+    selectDoesNotRepeat();
+    layoutAnchoring();
+    rowDescriptionsAndPageLook();
+    themeParsing();
+    sealedPacks();
+    keptSettings();
+    languagesAndTranslations();
+    itemGrid();
+    reviewedMenuCases();
+    reviewedFileCases();
+    settingsOfAbsentModules();
+    reviewedStoreCases();
+    gameBuilds();
+    visibleRowWindow();
+    signaturePatterns();
+    memoryScan();
+    pixelConversion();
+    unrealReflection();
+    manifestParsing();
+    playScript();
+
+    std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
+    return failures != 0;
+}

@@ -1,0 +1,242 @@
+#pragma once
+
+// Manifest: what discovery found in a game, by name rather than by address, so that it holds across launches.
+//
+//     # comment
+//     game The Blood of Dawnwalker
+//     exe Dawnwalker.exe
+//     engine unreal5
+//     value <label> <owner> <field> <kind> [hold]
+//
+// owner: "Class", an object owned by the player's pawn (Unreal: its Outer is the pawn), or
+//        "Field/.../Class", following object fields from the pawn first (Solasta: AvatarActor/VitalityAttributeSet).
+// kind: float, int32, or gas (an FGameplayAttributeData: base value at +8, current value at +12).
+// hold: what "infinite" keeps the value at: a field of the owner (MaxHealth) or a number (=0, for lost hit points).
+//
+//     processevent <slot>
+//     effect <label> <owner> <gameplay effect class>
+//
+// effect: "infinite" keeps removing that active gameplay effect from the owner, an AbilitySystemComponent
+//         (Solasta: GE_StepCost_C carries the movement spent). Goes through the game's own function, called
+//         with ProcessEvent, whose slot in the UObject virtual table depends on the engine version.
+//
+// Inventory. Three models: items are objects carried by the player (Solasta II), entries handled by an id that the
+// game makes from a definition (The Blood of Dawnwalker), or copies of DataTable rows (Of Ash and Steel, a Blueprint
+// inventory). Lines of the object model, Solasta II's values shown:
+//
+//     inventory AvatarActor/BagComponent HeldItems   the player's items: owner, array field
+//     itemdefinition ItemInfoComponent ItemArchetype                  an item's definition: owned object, field
+//     itemcount QuantityAttributeSet StackCount                           its quantity: owned attribute set, field
+//     create ItemFactoryComponent SpawnItem {tag} - 0 true true {count} 0 false 0
+//     give AddToBag {item} false false true false true false false false false false
+//     remove DropFromBag {item} - true true
+//     consume SpendStack {item} {count}                                  optional: removes part of a stack
+//
+// Lines of the handle model, Dawnwalker's values shown:
+//
+//     inventory ItemStoreComponent                                         the owner only
+//     items ListItems 16 0 8                                         owner function returning an array: entry
+//                                                                          size, definition pointer and int32 quantity offsets
+//     handle ItemFunctionLibrary MakeItemHandle {owner} {definition} 0    makes {handle} from a definition
+//     give GiveItem {handle} {count} false
+//     remove TakeItem {handle} {count}
+//     locked ItemRulesSubsystem IsKeyItem {handle}                       optional: true for an item never removed
+//
+// Lines of the rows model, Of Ash and Steel's values shown:
+//
+//     inventory BP_Backpack_C                                       the owner only
+//     catalog S_ItemRow ID Name                                           every row of every DataTable of that row structure:
+//                                                                          its id (FString or FName) and title (FText, in the row
+//                                                                          or on the default object of the row's definition class)
+//     rows Class Quantity                                                  the row's definition class and int32 quantity fields
+//     slots Pocket1 Pocket2 Pocket3 Pocket4                owner array fields holding the carried rows
+//     give Put_Item_In_Backpack {row} {field:Hero_Gear}
+//     remove Take_Item_Amount {entry} {count}
+//
+// A field of a structure made in the editor carries a generated suffix ("Quantity_76_AD4B..."): it is named by its start.
+// Function and field names with spaces are written with underscores.
+//
+// All models:
+//
+//     catalog ItemArchetype ItemTag Title [Description]                  every definition: class, tag (FName), title (FText),
+//                                                                          and optionally its description (FText)
+//     exclude Equipment.Quest.                                             one word: tag prefix, title or category kept out (repeatable)
+//     gold CompanyComponent AddCoins {count}                            optional: adds money
+//
+// create, handle, locked and gold: a function of the first live object of that class, or of its default object for a
+// function library (create returns the new item, handle the id, locked a bool); give, remove, consume, items: functions
+// of the inventory owner. Arguments are words in parameter order: numbers, true/false, - for zero,
+// and {tag} (the definition's tag), {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
+// of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace xm {
+
+enum class ValueKind { Float, Int32, Gas };
+
+struct ManifestValue {
+    std::string label;
+    std::string owner;
+    std::string field;
+    ValueKind kind = ValueKind::Float;
+    std::string maxField;           // the field to copy, empty if none
+    std::optional<double> constant; // or the number to keep
+    bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
+
+    // The text of the switch that holds it: the quoted label as it is, else "Infinite <label>". Lines with the same text
+    // share one switch ("Super damage": melee, claws and magic).
+    std::string switchText() const { return whole ? label : "Infinite " + label; }
+};
+
+struct ManifestEffect {
+    std::string label;
+    std::string owner;
+    std::string effectClass;
+    bool whole = false; // the label was quoted: it is the switch's whole text, as for a value
+
+    // The text of the switch that removes it: the quoted label, else "Infinite <label>"; shared with values of that text.
+    std::string switchText() const { return whole ? label : "Infinite " + label; }
+};
+
+// Where characters other than the player keep their health: the attribute set each one has, and its health field (a GAS
+// attribute). For super damage: one that loses health is killed.
+struct ManifestEnemies {
+    std::string setClass;
+    std::string health;
+};
+
+// A game picture for the right panel: a texture by its asset path ("/Game/UI/T_Loading.T_Loading"), loaded through the
+// engine, and the offsets from the texture object down to its Direct3D texture (as an icon line's).
+struct ManifestArtwork {
+    std::string path;
+    std::vector<std::int32_t> offsets;
+};
+
+// A game function and its arguments, as words.
+struct ManifestCall {
+    std::string objectClass; // create, handle, locked, gold
+    std::string function;
+    std::vector<std::string> args;
+};
+
+// A number shown with an item's description: its label ("Weight") and the definition's field, or two for a range
+// ("Base damage": min and max). A field the item's class lacks is left out.
+struct ManifestDetail {
+    std::string label;
+    std::vector<std::string> fields;
+};
+
+struct ManifestInventory {
+    std::string owner;
+    std::string catalogClass, tagField, titleField;
+    std::string descriptionField; // optional: the definition's FText shown with the item (definitions only, not rows)
+    std::vector<ManifestDetail> details; // optional: numbers shown with it (definitions only)
+    std::vector<std::string> excluded;
+    ManifestCall give, remove;
+    ManifestCall gold; // optional: function empty if not given
+    // Object model.
+    std::string array;
+    std::string definitionClass, definitionField;
+    std::string countClass, countField;
+    ManifestCall create;
+    ManifestCall consume; // optional
+    // Handle model.
+    std::string itemsFunction;
+    int itemSize = 0, itemDefinitionOffset = 0, itemCountOffset = 0;
+    ManifestCall handle;
+    ManifestCall locked; // optional
+    // Rows model: catalogClass is the row structure.
+    std::string rowDefinition, rowCount;
+    std::vector<std::string> slots;
+    // Optional: the field of an item's definition (or of its class defaults, rows model) holding its picture, an object
+    // or soft object property to a Texture2D; then the offsets followed from that texture to the Direct3D texture:
+    // UTexture::Resource, the resource's RHI texture, its native object. Not reflected: they depend on the engine version.
+    std::string iconField;
+    std::vector<std::int32_t> iconPath;
+
+    bool handles() const { return !itemsFunction.empty(); }
+    bool rows() const { return !slots.empty(); }
+};
+
+// A game function the menu shows the result of ("show": a level) or calls from a button ("call": gain a level), on the
+// first live object of a class, or the class default object when there is none (static functions).
+struct ManifestCommand {
+    std::string label;             // "Gain a level": in quotes in the manifest when it has spaces
+    std::string objectClass;       // "ProgressionSubsystem"
+    std::string function;          // "GrantLevel"
+    std::vector<std::string> args; // in parameter order: numbers, true or false
+};
+
+// A switch that calls a game function on every object of a class (that class only, not those deriving from it: the
+// player's own may derive from the others'), each object once while the switch is on, the ones that appear later too;
+// when it goes off, the same function with the arguments after "/", if the line has them. After "when", a function of
+// the object, without arguments, that returns true for the objects to act on (a character present in the world); one
+// for which it turns false is left, and acted on again when it turns true. Lines with one label share one switch,
+// whose text is the label.
+//     each Invisibility GuardAIAgent SetSensesEnabled false / true when HasPawn
+struct ManifestEach {
+    std::string label;
+    std::string objectClass;
+    std::string function;
+    std::vector<std::string> onArgs, offArgs;
+    bool restores = false; // the line has "/": something to call when the switch goes off
+    std::string condition; // after "when"; empty: every object
+};
+
+// A switch under which the game's calls of a function about the player never reach it: the calls whose parameter holds
+// the player's character, or the object a path of fields leads to from it, are dropped; the others go on. Lines with
+// one label share one switch, whose text is the label.
+//     block Invisibility OnTargetPerceptionUpdated Actor              no AI learns it has seen or heard the player
+//     block Invisibility BP_MarkEnemy Agent AgentComponent.Agent        nor makes the player's AI stub a hostile
+// An answer line, under the same switch, makes a native function without parameters answer a fixed value (true,
+// false or a number) to the blueprints and game calls asking it, as long as the switch is on:
+//     answer Invisibility IsWatchedByGuards false                   stealing is never seen as risky
+struct ManifestBlock {
+    std::string label;
+    std::string function;  // by name, in every class that has one
+    std::string parameter; // the object parameter compared with the player's character; "" for an answer line
+    std::vector<std::string> fromPlayer; // field names from the character to the object compared; empty: the character
+    std::string answer;    // an answer line's value; "" for a block line
+};
+
+// A function of the menu greyed out while a game value is true ("Free camera" while a battle is in progress), the reason
+// shown in its place; a switch that is on is turned off.
+struct ManifestCondition {
+    std::string label;       // the row: "Free camera"
+    std::string reason;      // "In combat"
+    std::string objectClass; // as a command's: a class, or a path from the character
+    std::string function;    // a function returning a bool, or a field
+};
+
+struct Manifest {
+    std::string game;
+    std::string exe;
+    std::string engine;
+    int processEventSlot = -1; // -1: not given
+    std::vector<ManifestValue> values;
+    std::vector<ManifestEffect> effects;
+    std::optional<ManifestEnemies> enemies;
+    std::optional<ManifestArtwork> artwork;
+    std::optional<ManifestInventory> inventory;
+    std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
+    std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
+    std::vector<ManifestCommand> shows; // the Character page's values, then its buttons
+    std::vector<ManifestCommand> calls;
+    std::vector<ManifestEach> eaches;
+    std::vector<ManifestBlock> blocks;
+    std::vector<ManifestCondition> conditions;
+};
+
+// nullopt and `error` set ("line 4: ...") if a line is malformed.
+std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
+// The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.
+std::string toText(const Manifest& manifest, const std::vector<std::string>& header = {});
+// One "value" or "effect" line, without its end of line.
+std::string toLine(const ManifestValue& value);
+std::string toLine(const ManifestEffect& effect);
+
+} // namespace xm

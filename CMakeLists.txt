@@ -1,0 +1,135 @@
+cmake_minimum_required(VERSION 3.25)
+project(Pausewand VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Static CRT: the player may not have the MSVC redistributable installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_compile_options(/utf-8 /W4)
+
+include(FetchContent)
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.93.0
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(imgui)
+
+add_library(imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_compile_options(imgui PRIVATE /W0)
+
+add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp)
+target_include_directories(xm_core PUBLIC src)
+
+# Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).
+add_library(xm_store STATIC src/store/store.cpp src/store/layers.cpp)
+target_include_directories(xm_store PUBLIC src)
+target_link_libraries(xm_store PUBLIC cabinet)
+target_compile_definitions(xm_store PRIVATE NOMINMAX)
+
+# pwfs: installs files into Pausewand.pak (pwfs add Pausewand.pak modules unreal_values.dll), lists and extracts them.
+add_executable(pwfs tools/pwfs/pwfs.cpp)
+target_link_libraries(pwfs PRIVATE xm_store)
+
+add_library(xm_view STATIC src/view/menu_view.cpp src/view/image.cpp)
+target_link_libraries(xm_view PUBLIC xm_core imgui ole32 windowscodecs)
+target_compile_definitions(xm_view PRIVATE NOMINMAX)
+
+add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src/host/diagnostic.cpp src/host/files.cpp src/host/iat.cpp src/host/input_guard.cpp
+    src/host/log.cpp src/host/modules.cpp src/host/nav_input.cpp)
+target_include_directories(Pausewand PRIVATE sdk)
+set_target_properties(Pausewand PROPERTIES SUFFIX ".asi")
+target_compile_definitions(Pausewand PRIVATE NOMINMAX PAUSEWAND_VERSION="${PROJECT_VERSION}")
+target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput ole32 windowscodecs version)
+
+# Example module; built into modules\, then installed into the test Pausewand.pak (below).
+add_library(example_module SHARED examples/example_module/example_module.cpp)
+target_include_directories(example_module PRIVATE sdk)
+set_target_properties(example_module PROPERTIES OUTPUT_NAME example
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
+# Second example (docs/sdk.md): built to check it against the SDK, not put in the test pak, whose screens are references.
+add_library(item_grid_example SHARED examples/item_grid/item_grid.cpp)
+target_include_directories(item_grid_example PRIVATE sdk)
+set_target_properties(item_grid_example PROPERTIES OUTPUT_NAME item_grid RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/examples)
+
+# Disassembler (MIT): instruction lengths for the ProcessEvent detour of xm_unreal, and creator tools
+# built on it. The runtime does not link it.
+set(ZYDIS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(ZYDIS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(ZYDIS_BUILD_DOXYGEN OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zydis
+    GIT_REPOSITORY https://github.com/zyantific/zydis.git
+    GIT_TAG v4.1.1
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES dependencies/zycore)
+FetchContent_MakeAvailable(zydis)
+
+# Unreal game values held for the player (holder) and calls of game functions (ProcessEvent detour):
+# shared by the player module and creator tools.
+add_library(xm_unreal STATIC src/unreal/calls.cpp src/unreal/holder.cpp src/unreal/inventory.cpp)
+target_include_directories(xm_unreal PUBLIC src)
+target_link_libraries(xm_unreal PUBLIC xm_core PRIVATE Zydis)
+target_compile_definitions(xm_unreal PRIVATE NOMINMAX)
+
+# Sealed packs (a game's manifest and theme, encrypted and signed): sealed by the creators' tools, opened by player
+# modules. Windows CNG; no key in this repository.
+add_library(xm_pack STATIC src/pack/pack.cpp)
+target_include_directories(xm_pack PUBLIC src)
+target_link_libraries(xm_pack PUBLIC bcrypt)
+target_compile_definitions(xm_pack PRIVATE NOMINMAX)
+
+# Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
+add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/blocks.cpp
+            modules/unreal_values/positions.cpp)
+target_include_directories(unreal_values PRIVATE sdk)
+target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
+# The keys of the packs the module opens: a folder outside every repository, holding the pack_keys.inc written by the
+# creators' pwpack tool. Without it the module reads plain manifests only.
+set(PAUSEWAND_PACK_KEYS_DIR "" CACHE PATH "Folder of pack_keys.inc (pwpack keys), outside the repositories")
+if(PAUSEWAND_PACK_KEYS_DIR)
+    if(NOT EXISTS "${PAUSEWAND_PACK_KEYS_DIR}/pack_keys.inc")
+        message(FATAL_ERROR "PAUSEWAND_PACK_KEYS_DIR: no pack_keys.inc in ${PAUSEWAND_PACK_KEYS_DIR}")
+    endif()
+    target_include_directories(unreal_values PRIVATE "${PAUSEWAND_PACK_KEYS_DIR}")
+    target_compile_definitions(unreal_values PRIVATE XM_PACK_KEYS)
+    message(STATUS "unreal_values opens packs sealed with the keys of ${PAUSEWAND_PACK_KEYS_DIR}")
+endif()
+target_compile_definitions(unreal_values PRIVATE NOMINMAX)
+set_target_properties(unreal_values PROPERTIES OUTPUT_NAME unreal_values
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
+
+# The Pausewand.pak next to the built ASI, with the example module only: what host_d3d12 --asi and host_d3d11 load.
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak
+    COMMAND pwfs add ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak modules $<TARGET_FILE:example_module>
+    DEPENDS pwfs example_module
+    COMMENT "Pausewand.pak for the test hosts")
+add_custom_target(test_pak ALL DEPENDS ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak)
+
+enable_testing()
+
+add_executable(core_tests tests/core_tests.cpp)
+target_link_libraries(core_tests PRIVATE xm_core xm_pack xm_store)
+target_include_directories(core_tests PRIVATE sdk)
+add_test(NAME core COMMAND core_tests)
+
+add_executable(input_tests tests/input_tests.cpp src/host/iat.cpp src/host/input_guard.cpp src/host/log.cpp)
+target_link_libraries(input_tests PRIVATE xm_core)
+add_test(NAME input COMMAND input_tests)
+
+# A game-like D3D11 swapchain for the ASI: host_d3d11 Pausewand.asi shot.bmp.
+add_executable(host_d3d11 tests/host_d3d11/main.cpp)
+target_compile_definitions(host_d3d11 PRIVATE UNICODE NOMINMAX)
+target_link_libraries(host_d3d11 PRIVATE d3d11 dxgi)
+
+add_executable(host_d3d12 tests/host_d3d12/main.cpp src/host/nav_input.cpp)
+target_compile_definitions(host_d3d12 PRIVATE PAUSEWAND_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(host_d3d12 PRIVATE UNICODE)
+target_link_libraries(host_d3d12 PRIVATE xm_view d3d12 dxgi xinput)

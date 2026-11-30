@@ -1,0 +1,1892 @@
+// Menu rendering in a D3D12 or D3D11 game.
+//
+// Method taken from Trinity (MIT, github.com/XeTrinityz/Trinity), which validated it on
+// Crimson Desert: we replace CreateSwapChainForHwnd in the DXGI factory vtable
+// and hand the game a wrapper around its swapchain. The menu is drawn in Present,
+// on the game's buffers, before frame generation receives them.
+//
+// The menu is first drawn into an SDR texture, then composited onto the game's image
+// in its real color space (SDR, scRGB or HDR10), otherwise it comes out blown out in HDR.
+
+#include "host/d3d12_overlay.hpp"
+#include "host/files.hpp"
+#include "host/iat.hpp"
+#include "host/input_guard.hpp"
+#include "host/log.hpp"
+#include "host/nav_input.hpp"
+#include "view/menu_view.hpp"
+
+#include "core/pixels.hpp"
+#include "core/theme.hpp"
+
+#include <imgui.h>
+#include <imgui_impl_dx11.h>
+#include <imgui_impl_dx12.h>
+
+#include <d3d11_1.h>
+#include <d3d12.h>
+#include <d3dcompiler.h>
+#include <dxgi1_5.h>
+#include <intrin.h>
+#include <wincodec.h>
+#include <windows.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <climits>
+#include <condition_variable>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+#include <string>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+
+namespace xm {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr UINT kFramesInFlight = 3;
+// ImGui uses a few; the rest are tile pictures, one per game texture shown (1 111 in Of Ash and Steel).
+constexpr UINT kSrvCount = 4096;
+constexpr UINT kOffscreenSrv = kSrvCount - 1;
+constexpr DXGI_FORMAT kOffscreenFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+// UI white level in HDR, recommended by the ITU (BT.2408).
+constexpr float kPaperWhiteNits = 203.0f;
+
+// The offscreen menu uses premultiplied alpha: ImGui draws it on a transparent background.
+constexpr char kCompositeHlsl[] = R"(
+Texture2D menu : register(t0);
+cbuffer Params : register(b0) { uint mode; float paperWhite; };
+
+static const float3x3 bt709To2020 = {
+    0.6274040, 0.3292820, 0.0433136,
+    0.0690970, 0.9195400, 0.0113612,
+    0.0163916, 0.0880132, 0.8955950,
+};
+
+float4 vs(uint id : SV_VertexID) : SV_Position
+{
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float3 toLinear(float3 c)
+{
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+// ST.2084: nits to PQ code.
+float3 toPq(float3 nits)
+{
+    float3 y = pow(max(nits / 10000.0, 0.0), 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
+}
+
+float4 ps(float4 position : SV_Position) : SV_Target
+{
+    float4 c = menu.Load(int3(position.xy, 0));
+    if (mode == 0 || c.a <= 0.0)
+        return c;
+    float3 nits = toLinear(c.rgb / c.a) * paperWhite;
+    float3 rgb = mode == 1 ? nits / 80.0 : toPq(mul(bt709To2020, nits));
+    return float4(rgb * c.a, c.a);
+}
+)";
+
+// A frame capture asked by another thread, filled on the render thread at the next Present.
+struct CaptureRequest {
+    int step = 1;
+    bool done = false;
+    UINT width = 0;
+    UINT height = 0;
+    std::vector<std::uint8_t> bgra;
+};
+
+struct Renderer {
+    std::atomic<Menu*> menu = nullptr;
+    std::atomic<bool> inputHeld = false;   // a module takes the keyboard and mouse from the game (free camera)
+    std::atomic<long> heldDx = 0, heldDy = 0; // the mouse motion kept for it meanwhile
+    std::atomic<int> picturesMade = 0; // game pictures turned into the menu's (copies, views): for the hitch log
+    NavInput input;
+    Clock::time_point start = Clock::now();
+    Clock::time_point last = start;
+    Clock::time_point refilled = start; // last Menu::refill
+    std::string settingsFile;           // what the player sets, kept between sessions: its name in Pausewand.pak
+    std::string savedSettings;          // as last written (as read at start, until then)
+    std::string startSettings;          // as read at start: the lines of a module that did not start are kept from it
+    Clock::time_point settingsChecked{}; // the first frame checks at once
+    // The menu's mouse pointer, in swapchain pixels, and what can be clicked in the last frame drawn.
+    float pointerX = -1, pointerY = -1;
+    float screenWidth = 0, screenHeight = 0;
+    std::vector<Hotspot> spots;
+    std::function<void()> frameHook; // onFrame
+    // The game's textures shown as tile pictures (D3D11): a view of each, made once and kept, as the textures are.
+    std::unordered_map<void*, ID3D11ShaderResourceView*> pictures11;
+    std::unordered_map<void*, UINT64> pictures12; // D3D12: the GPU handle of a descriptor in srvHeap, 0 if not shown
+    // D3D12: game textures waiting to be copied (any thread adds, under copyLock), then the menu's copies.
+    std::mutex copyLock;
+    std::vector<std::pair<void*, Clock::time_point>> toCopy; // and when it was handed
+    std::unordered_map<void*, ComPtr<ID3D12Resource>> copies;
+    std::vector<ID3D12Resource*> copySources; // a reference on each source, never released: the copy may still run
+    bool failed = false;
+    bool loggedFirstFrame = false;
+
+    ComPtr<ID3D12Device> device;
+    // ImGui uploads its textures on this queue without holding a reference: we keep it alive.
+    ComPtr<ID3D12CommandQueue> uploadQueue;
+    ComPtr<ID3D12DescriptorHeap> rtvHeap; // 0: menu texture, 1: game buffer
+    ComPtr<ID3D12DescriptorHeap> srvHeap;
+    std::vector<UINT> freeSrv;
+    UINT rtvSize = 0;
+    UINT srvSize = 0;
+
+    std::array<ComPtr<ID3D12CommandAllocator>, kFramesInFlight> allocators;
+    std::array<UINT64, kFramesInFlight> allocatorFence{};
+    UINT frame = 0;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    UINT64 fenceValue = 0;
+    HANDLE fenceEvent = nullptr;
+    const ID3D12CommandQueue* lastQueue = nullptr; // identity only
+
+    ComPtr<ID3DBlob> vs;
+    ComPtr<ID3DBlob> ps;
+    ComPtr<ID3D12RootSignature> rootSignature;
+    ComPtr<ID3D12PipelineState> pso;
+    DXGI_FORMAT psoFormat = DXGI_FORMAT_UNKNOWN;
+    ComPtr<ID3D12Resource> offscreen;
+    UINT offscreenWidth = 0;
+    UINT offscreenHeight = 0;
+    Fonts fonts;
+    Theme theme = defaultTheme(); // render thread
+    std::mutex themeLock;
+    std::optional<std::pair<Theme, std::string>> pendingTheme; // and the folder of its fonts
+    std::string game; // the game window's title, read once
+    std::mutex versionLock;
+    std::string gameVersion; // a module's, else the executable's when short and readable (see setGameVersion)
+    int modules = 0;
+
+    // D3D11: the menu draws in its own context state, swapped in and out around it, so the game's bindings
+    // come back untouched.
+    ComPtr<ID3D11Device> device11;
+    ComPtr<ID3D11DeviceContext1> context11;
+    ComPtr<ID3DDeviceContextState> state11;
+    ComPtr<ID3DDeviceContextState> gameState11; // the game's, while the menu's is in place: given back if drawing throws
+    ComPtr<ID3D11VertexShader> vs11;
+    ComPtr<ID3D11PixelShader> ps11;
+    ComPtr<ID3D11Buffer> constants11;
+    ComPtr<ID3D11BlendState> blend11;
+    ComPtr<ID3D11RasterizerState> raster11;
+    ComPtr<ID3D11Texture2D> offscreen11;
+    ComPtr<ID3D11RenderTargetView> offscreenTarget11;
+    ComPtr<ID3D11ShaderResourceView> offscreenView11;
+
+    // Written from any thread (modules), read when rendering.
+    std::mutex noticeLock;
+    std::string notice;
+    std::map<std::string, std::string> unavailable; // label: reason, see setUnavailable
+    bool unavailableChanged = false;
+    std::atomic<bool> menuOpen = false; // menu->isOpen() for the modules' threads, set by the render thread
+    std::atomic<void*> artwork = nullptr; // a module's game picture for the right panel, see setArtwork
+    ImTextureData* themeArtwork = nullptr; // the theme's picture for it (render thread)
+    ImTextureData* themeLogo = nullptr;    // the theme's logo for the top band (render thread)
+    std::vector<std::string> activity; // the latest notices, most recent first
+    std::mutex scriptLock;
+    std::string script; // menu letters waiting for the next frame
+    Clock::time_point noticeUntil;
+    HANDLE wrapped = nullptr; // signaled on the first wrapped swapchain
+
+    // Held by the render thread for the whole capture: the requester cannot leave while it is filled.
+    std::mutex captureLock;
+    std::condition_variable captureDone;
+    CaptureRequest* capture = nullptr;
+};
+
+// Never destroyed: nothing is freed during game shutdown, when D3D12 may already be gone.
+Renderer& g = *new Renderer;
+
+bool ok(HRESULT hr, const char* what)
+{
+    if (FAILED(hr))
+        log("failed: {} (0x{:08X})", what, static_cast<unsigned>(hr));
+    return SUCCEEDED(hr);
+}
+
+std::string moduleOf(const void* address)
+{
+    HMODULE module = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<const char*>(address), &module))
+        GetModuleFileNameA(module, path, MAX_PATH);
+    const std::string full = path;
+    return full.substr(full.find_last_of('\\') + 1);
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE rtv(UINT index)
+{
+    auto handle = g.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += static_cast<SIZE_T>(index) * g.rtvSize;
+    return handle;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE srvCpu(UINT index)
+{
+    auto handle = g.srvHeap->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += static_cast<SIZE_T>(index) * g.srvSize;
+    return handle;
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE srvGpu(UINT index)
+{
+    auto handle = g.srvHeap->GetGPUDescriptorHandleForHeapStart();
+    handle.ptr += static_cast<UINT64>(index) * g.srvSize;
+    return handle;
+}
+
+D3D12_RESOURCE_BARRIER transition(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+{
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = resource;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = after;
+    return barrier;
+}
+
+void waitFor(UINT64 value)
+{
+    if (value && g.fence->GetCompletedValue() < value) {
+        g.fence->SetEventOnCompletion(value, g.fenceEvent);
+        WaitForSingleObject(g.fenceEvent, INFINITE);
+    }
+}
+
+// Waits for the menu's last GPU work to finish, before freeing what it uses.
+void waitIdle()
+{
+    if (g.fence)
+        waitFor(g.fenceValue);
+}
+
+// The menu's command list, open on the next frame slot once the GPU is done with that slot's allocator; the slot, or
+// nullopt if a reset failed. submitList sends it and marks the slot busy until the GPU gets there.
+std::optional<UINT> beginList()
+{
+    const UINT slot = g.frame++ % kFramesInFlight;
+    waitFor(g.allocatorFence[slot]);
+    if (!ok(g.allocators[slot]->Reset(), "allocator Reset") || !ok(g.list->Reset(g.allocators[slot].Get(), nullptr), "list Reset"))
+        return std::nullopt;
+    return slot;
+}
+
+bool submitList(ID3D12CommandQueue* queue, UINT slot)
+{
+    if (!ok(g.list->Close(), "Close"))
+        return false;
+    ID3D12CommandList* lists[] = {g.list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(g.fence.Get(), ++g.fenceValue);
+    g.allocatorFence[slot] = g.fenceValue;
+    return true;
+}
+
+bool compile(const char* entry, const char* target, ComPtr<ID3DBlob>& out)
+{
+    ComPtr<ID3DBlob> errors;
+    const HRESULT hr = D3DCompile(kCompositeHlsl, sizeof(kCompositeHlsl) - 1, "composite", nullptr, nullptr, entry,
+                                  target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &errors);
+    if (FAILED(hr) && errors)
+        log("{}", static_cast<const char*>(errors->GetBufferPointer()));
+    return ok(hr, entry);
+}
+
+bool createRootSignature()
+{
+    const D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+    D3D12_ROOT_PARAMETER params[2]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants = {0, 0, 2};
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable = {1, &range};
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    const D3D12_ROOT_SIGNATURE_DESC desc{2, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> errors;
+    return ok(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors), "root signature")
+        && ok(g.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                            IID_PPV_ARGS(&g.rootSignature)), "CreateRootSignature");
+}
+
+// The ImGui context and font, shared by the D3D12 and D3D11 paths: only one of them renders in a process.
+void initImGui()
+{
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    // Every script the menu's languages and the games' item names use: Windows' CJK fonts merged behind Segoe UI.
+    g.fonts.regular = loadFont("C:\\Windows\\Fonts\\segoeui.ttf");
+    if (!g.fonts.regular)
+        g.fonts.regular = io.Fonts->AddFontDefault();
+    g.fonts.semibold = loadFont("C:\\Windows\\Fonts\\seguisb.ttf");
+    g.fonts.bold = loadFont("C:\\Windows\\Fonts\\segoeuib.ttf");
+}
+
+bool init(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue)
+{
+    if (!ok(swapChain->GetDevice(IID_PPV_ARGS(&g.device)), "GetDevice"))
+        return false;
+    g.uploadQueue = queue;
+
+    const D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    const D3D12_DESCRIPTOR_HEAP_DESC srvDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount,
+                                             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    if (!ok(g.device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&g.rtvHeap)), "RTV heap")
+        || !ok(g.device->CreateDescriptorHeap(&srvDesc, IID_PPV_ARGS(&g.srvHeap)), "SRV heap"))
+        return false;
+    g.rtvSize = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    g.srvSize = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT i = kOffscreenSrv; i > 0; --i)
+        g.freeSrv.push_back(i - 1);
+
+    for (auto& allocator : g.allocators)
+        if (!ok(g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "allocator"))
+            return false;
+    if (!ok(g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g.allocators[0].Get(), nullptr,
+                                        IID_PPV_ARGS(&g.list)), "command list")
+        || !ok(g.list->Close(), "Close")
+        || !ok(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g.fence)), "fence"))
+        return false;
+    g.list->SetName(L"Pausewand");
+    g.fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+    if (!compile("vs", "vs_5_0", g.vs) || !compile("ps", "ps_5_0", g.ps) || !createRootSignature())
+        return false;
+
+    initImGui();
+    ImGui_ImplDX12_InitInfo info{};
+    info.Device = g.device.Get();
+    info.CommandQueue = queue;
+    info.NumFramesInFlight = kFramesInFlight;
+    info.RTVFormat = kOffscreenFormat;
+    info.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    info.SrvDescriptorHeap = g.srvHeap.Get();
+    info.SrvDescriptorAllocFn = [](ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+        const UINT index = g.freeSrv.back();
+        g.freeSrv.pop_back();
+        *cpu = srvCpu(index);
+        *gpu = srvGpu(index);
+    };
+    info.SrvDescriptorFreeFn = [](ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE) {
+        g.freeSrv.push_back(static_cast<UINT>((cpu.ptr - srvCpu(0).ptr) / g.srvSize));
+    };
+    if (!ImGui_ImplDX12_Init(&info)) {
+        log("failed: ImGui_ImplDX12_Init");
+        return false;
+    }
+    log("menu rendering ready (D3D12)");
+    reportUnguardedInputs();
+    return true;
+}
+
+bool ensureOffscreen(UINT width, UINT height)
+{
+    if (g.offscreen && g.offscreenWidth == width && g.offscreenHeight == height)
+        return true;
+    waitIdle();
+    g.offscreen.Reset();
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = kOffscreenFormat;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE clear{};
+    clear.Format = kOffscreenFormat;
+    if (!ok(g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
+                                              IID_PPV_ARGS(&g.offscreen)), "menu texture"))
+        return false;
+    g.offscreen->SetName(L"Pausewand");
+    g.device->CreateRenderTargetView(g.offscreen.Get(), nullptr, rtv(0));
+    g.device->CreateShaderResourceView(g.offscreen.Get(), nullptr, srvCpu(kOffscreenSrv));
+    g.offscreenWidth = width;
+    g.offscreenHeight = height;
+    return true;
+}
+
+bool ensurePipeline(DXGI_FORMAT format)
+{
+    if (g.pso && g.psoFormat == format)
+        return true;
+    waitIdle();
+    g.pso.Reset();
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = g.rootSignature.Get();
+    desc.VS = {g.vs->GetBufferPointer(), g.vs->GetBufferSize()};
+    desc.PS = {g.ps->GetBufferPointer(), g.ps->GetBufferSize()};
+    auto& blend = desc.BlendState.RenderTarget[0];
+    blend.BlendEnable = TRUE;
+    blend.SrcBlend = D3D12_BLEND_ONE;
+    blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOp = D3D12_BLEND_OP_ADD;
+    blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    // The image alpha belongs to the game and to frame generation: leave it untouched.
+    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    desc.SampleMask = UINT_MAX;
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.RasterizerState.DepthClipEnable = TRUE;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = format;
+    desc.SampleDesc.Count = 1;
+    if (!ok(g.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&g.pso)), "composite pipeline"))
+        return false;
+    g.psoFormat = format;
+    return true;
+}
+
+// 0: SDR as is, 1: linear scRGB, 2: HDR10 (PQ).
+UINT compositeMode(DXGI_COLOR_SPACE_TYPE colorSpace, DXGI_FORMAT format)
+{
+    if (colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+        return 2;
+    if (colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 || format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+        return 1;
+    return 0;
+}
+
+// What a frame shows, whatever the graphics API.
+struct FrameUi {
+    Menu* menu = nullptr;
+    std::string notice;
+    std::vector<std::string> activity;
+    float delta = 0;
+};
+
+// The menu's own pointer: moved by the mouse motion kept from the game (Raw Input), or the real cursor otherwise.
+void pointer(Menu& menu, const NavFrame& nav, HWND window)
+{
+    const PointerMotion motion = takePointerMotion();
+    if (!menu.isOpen() && g.inputHeld) { // the module holding the input reads the mouse
+        g.heldDx += motion.dx;
+        g.heldDy += motion.dy;
+    }
+    if (!menu.isOpen() || g.screenWidth <= 0) {
+        g.pointerX = g.pointerY = -1; // back to the middle when the menu opens again
+        g.spots.clear();
+        return;
+    }
+    if (g.pointerX < 0) {
+        g.pointerX = g.screenWidth / 2.0f;
+        g.pointerY = g.screenHeight / 2.0f;
+    }
+    if (motion.raw) {
+        g.pointerX += static_cast<float>(motion.dx);
+        g.pointerY += static_cast<float>(motion.dy);
+    } else {
+        POINT cursor{};
+        RECT client{};
+        if (GetCursorPos(&cursor) && ScreenToClient(window, &cursor) && GetClientRect(window, &client) && client.right > 0 && client.bottom > 0) {
+            g.pointerX = static_cast<float>(cursor.x) * g.screenWidth / static_cast<float>(client.right);
+            g.pointerY = static_cast<float>(cursor.y) * g.screenHeight / static_cast<float>(client.bottom);
+        }
+    }
+    g.pointerX = std::clamp(g.pointerX, 0.0f, g.screenWidth - 1.0f);
+    g.pointerY = std::clamp(g.pointerY, 0.0f, g.screenHeight - 1.0f);
+    if (nav.click || nav.rightClick)
+        if (const Hotspot* under = hotspotAt(g.spots, g.pointerX, g.pointerY))
+            menu.click(under->spot, under->index, nav.rightClick);
+    // A notch of the wheel moves as an arrow key does; what is left of a notch is kept (fine wheels, touchpads).
+    static int wheel = 0;
+    wheel += motion.wheel;
+    const int turned = wheel / WHEEL_DELTA;
+    wheel -= turned * WHEEL_DELTA;
+    for (int notches = turned; notches != 0; notches += notches > 0 ? -1 : 1)
+        menu.handle(notches > 0 ? Nav::Up : Nav::Down);
+}
+
+// What the player sets, written to Pausewand.pak when it changes, every 2 s at most, from the render thread (the only one
+// that touches the menu); the store's own thread saves it to disk.
+void saveSettings(const Menu& menu, Clock::time_point now)
+{
+    if (g.settingsFile.empty() || now - g.settingsChecked <= std::chrono::seconds(2))
+        return;
+    g.settingsChecked = now;
+    if (std::string current = menu.settings(g.startSettings); current != g.savedSettings) {
+        files().write(g.settingsFile, current);
+        g.savedSettings = std::move(current);
+    }
+}
+
+// The player's keys, buttons, typing and pointer, applied to the menu.
+void applyInput(Menu& menu, HWND window, Clock::time_point now)
+{
+    const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), GetForegroundWindow() == window, menu.editing());
+    if (nav.toggle)
+        menu.toggleOpen();
+    if (const std::string done = menu.press(nav.shortcut); !done.empty())
+        notify(done);
+    if (nav.nav)
+        menu.handle(*nav.nav);
+    for (const Nav pressed : nav.pressed)
+        menu.handle(pressed);
+    menu.type(nav.text);
+    pointer(menu, nav, window);
+}
+
+// Letters queued by playMenu, played here, on the only thread that touches the menu.
+void playQueuedLetters(Menu& menu)
+{
+    std::string script;
+    {
+        const std::lock_guard lock(g.scriptLock);
+        script.swap(g.script);
+    }
+    if (!script.empty())
+        if (const char unknown = menu.play(script))
+            log("unknown menu letter: {}", unknown);
+}
+
+// The game window's title in UTF-8, shown in the menu's header; "game" when it has none.
+std::string executableVersion(); // below
+std::string gameVersion();
+
+std::string windowTitle(HWND window)
+{
+    wchar_t title[256] = {};
+    GetWindowTextW(window, title, 256);
+    char text[768] = {};
+    WideCharToMultiByte(CP_UTF8, 0, title, -1, text, sizeof(text), nullptr, nullptr);
+    return text[0] ? text : "game";
+}
+
+// What the modules sent since the last frame (any thread): the functions greyed out, given to the menu; the banner
+// still shown and, menu open, the recent activity, into this frame.
+void takeNews(Menu& menu, FrameUi& frame, Clock::time_point now)
+{
+    const std::lock_guard lock(g.noticeLock);
+    if (g.unavailableChanged) {
+        g.unavailableChanged = false;
+        menu.setUnavailable(g.unavailable);
+    }
+    if (now < g.noticeUntil)
+        frame.notice = g.notice;
+    if (menu.isOpen())
+        frame.activity = g.activity;
+}
+
+// Reads input and queued letters into the menu, once per Present. Null when there is nothing to draw.
+std::optional<FrameUi> prepareFrame(HWND window)
+{
+    Menu* menu = g.menu;
+    if (!menu)
+        return std::nullopt;
+    const auto now = Clock::now();
+    if (g.frameHook)
+        g.frameHook();
+    applyInput(*menu, window, now);
+    saveSettings(*menu, now);
+    // An item grid follows what changes while it is open (items added or removed by its own commands).
+    if (now - g.refilled > std::chrono::seconds(1)) {
+        g.refilled = now;
+        menu->refill();
+    }
+    playQueuedLetters(*menu);
+    if (g.game.empty()) {
+        g.game = windowTitle(window);
+        const std::lock_guard lock(g.versionLock);
+        if (g.gameVersion.empty())
+            g.gameVersion = executableVersion();
+    }
+    FrameUi frame{menu, {}, {}, std::max(std::chrono::duration<float>(now - g.last).count(), 1e-4f)};
+    g.last = now;
+    takeNews(*menu, frame, now);
+    g.menuOpen = menu->isOpen();
+    // Menu closed: drawn only for a banner or the pinned options.
+    if (!menu->isOpen() && frame.notice.empty() && !(menu->showPinned() && !menu->pinned().empty()))
+        return std::nullopt;
+    return frame;
+}
+
+unsigned long long picture11(void* texture); // below, with the D3D11 path
+unsigned long long picture12(void* texture);
+void recordCopies(ID3D12GraphicsCommandList* list);
+
+// The game executable's product version, when it reads as one ("1.2.0", "1.0.4.2"): digits and dots, 24 characters
+// at most. Empty otherwise (Dawnwalker's is "dw1-pc-271441-shipping-Patch4-all-CL-271441": a module gives a better one).
+std::string executableVersion()
+{
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    DWORD ignored = 0;
+    std::vector<std::uint8_t> info(GetFileVersionInfoSizeW(exe, &ignored));
+    wchar_t* text = nullptr;
+    UINT length = 0;
+    if (info.empty() || !GetFileVersionInfoW(exe, 0, static_cast<DWORD>(info.size()), info.data()))
+        return {};
+    // The first language and code page the file lists.
+    struct Translation {
+        WORD language, codePage;
+    }* translation = nullptr;
+    UINT size = 0;
+    if (!VerQueryValueW(info.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translation), &size) || size < sizeof(Translation))
+        return {};
+    const std::wstring key = std::format(L"\\StringFileInfo\\{:04x}{:04x}\\ProductVersion", translation->language, translation->codePage);
+    if (!VerQueryValueW(info.data(), key.c_str(), reinterpret_cast<void**>(&text), &length) || !text || length == 0)
+        return {};
+    const std::wstring version(text);
+    if (version.empty() || version.size() > 24 || !(version[0] >= L'0' && version[0] <= L'9') ||
+        !std::ranges::all_of(version, [](wchar_t c) { return (c >= L'0' && c <= L'9') || c == L'.'; }))
+        return {};
+    std::string ascii; // digits and dots only, checked above
+    for (const wchar_t c : version)
+        ascii += static_cast<char>(c);
+    return ascii;
+}
+
+std::string gameVersion()
+{
+    const std::lock_guard lock(g.versionLock);
+    return g.gameVersion;
+}
+
+// The menu and banner as ImGui draw data, after the backend's NewFrame.
+// A theme handed by a module, put in place between two frames: its fonts join ImGui's atlas, its picture becomes a
+// texture.
+void applyPendingTheme()
+{
+    std::optional<std::pair<Theme, std::string>> pending;
+    {
+        const std::lock_guard lock(g.themeLock);
+        pending.swap(g.pendingTheme);
+    }
+    if (!pending)
+        return;
+    Fonts fonts = g.fonts;
+    const auto stored = [](const std::string& name) { return files().read(name); };
+    if (const std::string failed = loadThemeFonts(pending->first, pending->second, fonts, stored); !failed.empty())
+        log("theme {}: fonts not loaded, the menu's own are kept: {}", pending->first.name, failed);
+    g.fonts = fonts;
+    // shortcut: a picture replaced by a later theme stays loaded (one theme per game session); unregister it if themes
+    // ever change while playing.
+    const auto image = [&](const std::string& file) -> ImTextureData* {
+        if (file.empty())
+            return nullptr;
+        const std::string& folder = pending->second;
+        std::string name = folder.empty() ? file : folder + "/" + file; // in the store, '/' between folders
+        std::ranges::replace(name, '\\', '/');
+        std::string failed;
+        ImTextureData* texture = loadImage(folder.empty() ? file : folder + "\\" + file, stored(name), failed);
+        if (!texture)
+            log("theme {}: image not loaded: {}", pending->first.name, failed);
+        return texture;
+    };
+    g.themeArtwork = image(pending->first.artwork);
+    g.themeLogo = image(pending->first.logo);
+    g.theme = std::move(pending->first);
+    log("theme {} in place", g.theme.name.empty() ? "(unnamed)" : g.theme.name);
+}
+
+void buildUi(const FrameUi& frame, UINT width, UINT height)
+{
+    applyPendingTheme();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = {static_cast<float>(width), static_cast<float>(height)};
+    io.DeltaTime = frame.delta;
+    ImGui::NewFrame();
+    useTheme(&g.theme); // the pinned options and banners too, before the menu is ever opened
+    const Frame area = frameFor(static_cast<float>(width), static_cast<float>(height));
+    if (frame.menu->isOpen())
+        drawMenu(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area,
+                 {g.game, g.modules, frame.activity, frame.notice, std::function<unsigned long long(void*)>(g.device11 ? picture11 : picture12), &g.theme,
+                  g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion()},
+                 &g.spots);
+    else if (frame.menu->showPinned())
+        drawPinned(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area);
+    if (!frame.notice.empty() && !frame.menu->isOpen()) // open: in the menu's footer
+        drawNotice(*ImGui::GetForegroundDrawList(), g.fonts, frame.notice, area);
+    g.screenWidth = static_cast<float>(width);
+    g.screenHeight = static_cast<float>(height);
+    if (frame.menu->isOpen() && g.pointerX >= 0)
+        drawPointer(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, g.spots, g.pointerX, g.pointerY, area.scale);
+    ImGui::Render();
+}
+
+// Returns true if GPU work was submitted.
+bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND window, DXGI_COLOR_SPACE_TYPE colorSpace)
+{
+    const auto frame = prepareFrame(window);
+    bool copiesWaiting = false;
+    {
+        const std::lock_guard lock(g.copyLock);
+        copiesWaiting = !g.toCopy.empty();
+    }
+    if (!frame && !copiesWaiting)
+        return false;
+
+    if (!g.device && !init(swapChain, queue)) {
+        g.failed = true;
+        log("menu disabled for this session");
+        return false;
+    }
+
+    ComPtr<ID3D12Resource> target;
+    if (!ok(swapChain->GetBuffer(swapChain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&target)), "GetBuffer"))
+        return false;
+    const D3D12_RESOURCE_DESC targetDesc = target->GetDesc();
+    const auto width = static_cast<UINT>(targetDesc.Width);
+    const UINT height = targetDesc.Height;
+
+    // Fence values must keep increasing: drain the old queue before switching.
+    if (queue != g.lastQueue) {
+        waitIdle();
+        g.lastQueue = queue;
+    }
+    if (!frame) {
+        // Menu closed: only the texture copies.
+        const auto slot = beginList();
+        if (!slot)
+            return false;
+        recordCopies(g.list.Get());
+        return submitList(queue, *slot);
+    }
+    if (!ensureOffscreen(width, height) || !ensurePipeline(targetDesc.Format))
+        return false;
+
+    const UINT mode = compositeMode(colorSpace, targetDesc.Format);
+    if (!g.loggedFirstFrame) {
+        g.loggedFirstFrame = true;
+        log("first frame: {}x{}, format {}, color space {}, composite mode {}", width, height,
+            static_cast<int>(targetDesc.Format), static_cast<int>(colorSpace), mode);
+    }
+
+    ImGui_ImplDX12_NewFrame();
+    buildUi(*frame, width, height);
+
+    const auto slot = beginList();
+    if (!slot)
+        return false;
+    ID3D12GraphicsCommandList* list = g.list.Get();
+    recordCopies(list);
+
+    const auto toDraw = transition(g.offscreen.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    list->ResourceBarrier(1, &toDraw);
+    const float transparent[4] = {};
+    const auto menuView = rtv(0);
+    list->ClearRenderTargetView(menuView, transparent, 0, nullptr);
+    list->OMSetRenderTargets(1, &menuView, FALSE, nullptr);
+    ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), list);
+
+    const D3D12_RESOURCE_BARRIER toComposite[] = {
+        transition(g.offscreen.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+        transition(target.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET),
+    };
+    list->ResourceBarrier(2, toComposite);
+    // An RTV is read at record time: the slot can be rewritten every frame.
+    const auto gameView = rtv(1);
+    g.device->CreateRenderTargetView(target.Get(), nullptr, gameView);
+    list->OMSetRenderTargets(1, &gameView, FALSE, nullptr);
+    const D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+    list->SetGraphicsRootSignature(g.rootSignature.Get());
+    list->SetPipelineState(g.pso.Get());
+    const UINT constants[2] = {mode, std::bit_cast<UINT>(kPaperWhiteNits)};
+    list->SetGraphicsRoot32BitConstants(0, 2, constants, 0);
+    list->SetGraphicsRootDescriptorTable(1, srvGpu(kOffscreenSrv));
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->DrawInstanced(3, 1, 0, 0);
+    const auto toPresent = transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    list->ResourceBarrier(1, &toPresent);
+    return submitList(queue, *slot);
+}
+
+// How a back buffer format is read for a capture.
+std::optional<PixelLayout> pixelLayout(DXGI_FORMAT format)
+{
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return PixelLayout::Rgba8;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return PixelLayout::Bgra8;
+    case DXGI_FORMAT_R10G10B10A2_UNORM: return PixelLayout::Rgb10a2;
+    // shortcut: no FP16 (scRGB) buffers yet, add them when a game uses one.
+    default: return std::nullopt;
+    }
+}
+
+// The capture request filled from a mapped copy of a width x height buffer: one pixel out of the request's step, in 8-bit
+// BGRA (composite mode 2: HDR10, PQ-encoded; otherwise sRGB).
+void fillCapture(CaptureRequest& request, const std::uint8_t* pixels, UINT width, UINT height, UINT pitch, PixelLayout layout, UINT mode)
+{
+    const auto step = static_cast<UINT>(request.step);
+    request.width = width / step;
+    request.height = height / step;
+    request.bgra.resize(static_cast<std::size_t>(request.width) * request.height * 4);
+    for (UINT y = 0; y < request.height; ++y)
+        toBgra8(pixels + static_cast<std::size_t>(y) * step * pitch, layout, mode == 2 ? PixelEncoding::Pq : PixelEncoding::Srgb,
+                kPaperWhiteNits, request.width, step, request.bgra.data() + static_cast<std::size_t>(y) * request.width * 4);
+}
+
+// Copies the buffer about to be shown into the pending capture request, if any. Render thread only.
+// The game waits for the copy: a hitch of a few dozen ms, only when a capture is asked.
+void captureIfAsked(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, DXGI_COLOR_SPACE_TYPE colorSpace)
+{
+    const std::unique_lock lock(g.captureLock, std::try_to_lock);
+    if (!lock || !g.capture || g.capture->done)
+        return;
+    CaptureRequest& request = *g.capture;
+    request.done = true; // even on failure: the requester sees an empty image
+    g.captureDone.notify_all();
+
+    if (!g.device && !init(swapChain, queue)) {
+        g.failed = true; // half made: never drawn with (as when drawFrame's own init fails)
+        return;
+    }
+    ComPtr<ID3D12Resource> target;
+    if (!ok(swapChain->GetBuffer(swapChain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&target)), "GetBuffer"))
+        return;
+    const D3D12_RESOURCE_DESC desc = target->GetDesc();
+    const auto pixels = pixelLayout(desc.Format);
+    if (!pixels) {
+        log("capture: buffer format {} not supported", static_cast<int>(desc.Format));
+        return;
+    }
+    const PixelLayout layout = *pixels;
+    const UINT mode = compositeMode(colorSpace, desc.Format);
+    if (mode == 1) {
+        log("capture: scRGB not supported");
+        return;
+    }
+
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT64 total = 0;
+    g.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = total;
+    buffer.Height = 1;
+    buffer.DepthOrArraySize = 1;
+    buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> readback;
+    if (!ok(g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST,
+                                              nullptr, IID_PPV_ARGS(&readback)), "capture buffer"))
+        return;
+
+    if (queue != g.lastQueue) {
+        waitIdle();
+        g.lastQueue = queue;
+    }
+    const auto slot = beginList();
+    if (!slot)
+        return;
+    const auto toCopy = transition(target.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    g.list->ResourceBarrier(1, &toCopy);
+    D3D12_TEXTURE_COPY_LOCATION source{};
+    source.pResource = target.Get();
+    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION destination{};
+    destination.pResource = readback.Get();
+    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    destination.PlacedFootprint = footprint;
+    g.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    const auto toPresent = transition(target.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    g.list->ResourceBarrier(1, &toPresent);
+    if (!submitList(queue, *slot))
+        return;
+    waitFor(g.fenceValue);
+
+    void* mapped = nullptr;
+    if (!ok(readback->Map(0, nullptr, &mapped), "Map"))
+        return;
+    fillCapture(request, static_cast<const std::uint8_t*>(mapped), static_cast<UINT>(desc.Width), desc.Height,
+                footprint.Footprint.RowPitch, layout, mode);
+    readback->Unmap(0, nullptr);
+}
+
+// The device the menu was made on, or none made yet: a game that made a new one (renderer restart) is not drawn on, and
+// the menu then takes no key either.
+bool sameDevice(IDXGISwapChain3* swapChain)
+{
+    if (g.device11) {
+        ComPtr<ID3D11Device> device;
+        return SUCCEEDED(swapChain->GetDevice(IID_PPV_ARGS(&device))) && device == g.device11;
+    }
+    if (g.device) {
+        ComPtr<ID3D12Device> device;
+        return SUCCEEDED(swapChain->GetDevice(IID_PPV_ARGS(&device))) && device == g.device;
+    }
+    return true;
+}
+
+// Menu off (failed, or another device): the game gets its input back, but for what a module holds (the free camera).
+bool skipped(IDXGISwapChain3* swapChain)
+{
+    if (!g.failed && sameDevice(swapChain))
+        return false;
+    g.menuOpen = false;
+    setInputBlocked(!g.failed && g.inputHeld);
+    return true;
+}
+
+
+// ---- D3D11: the same menu, drawn the same way (offscreen SDR texture, then composited in the game's color space).
+
+bool init11(IDXGISwapChain3* swapChain)
+{
+    ComPtr<ID3D11DeviceContext> context;
+    if (!ok(swapChain->GetDevice(IID_PPV_ARGS(&g.device11)), "GetDevice (D3D11)"))
+        return false;
+    g.device11->GetImmediateContext(&context);
+    // ID3D11DeviceContext1 (Windows 8 and later): SwapDeviceContextState keeps the menu's state apart from the game's.
+    if (!ok(context.As(&g.context11), "ID3D11DeviceContext1"))
+        return false;
+    const D3D_FEATURE_LEVEL level = g.device11->GetFeatureLevel();
+    ComPtr<ID3D11Device1> device1;
+    if (!ok(g.device11.As(&device1), "ID3D11Device1")
+        || !ok(device1->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &g.state11),
+               "CreateDeviceContextState"))
+        return false;
+
+    if (!compile("vs", "vs_5_0", g.vs) || !compile("ps", "ps_5_0", g.ps)
+        || !ok(g.device11->CreateVertexShader(g.vs->GetBufferPointer(), g.vs->GetBufferSize(), nullptr, &g.vs11), "vertex shader")
+        || !ok(g.device11->CreatePixelShader(g.ps->GetBufferPointer(), g.ps->GetBufferSize(), nullptr, &g.ps11), "pixel shader"))
+        return false;
+    const D3D11_BUFFER_DESC constants{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    D3D11_BLEND_DESC blend{};
+    auto& target = blend.RenderTarget[0];
+    target.BlendEnable = TRUE;
+    target.SrcBlend = D3D11_BLEND_ONE;
+    target.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    target.BlendOp = D3D11_BLEND_OP_ADD;
+    target.SrcBlendAlpha = D3D11_BLEND_ONE;
+    target.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    // The image alpha belongs to the game: leave it untouched, as in D3D12.
+    target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+    D3D11_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.DepthClipEnable = TRUE;
+    if (!ok(g.device11->CreateBuffer(&constants, nullptr, &g.constants11), "constant buffer")
+        || !ok(g.device11->CreateBlendState(&blend, &g.blend11), "blend state")
+        || !ok(g.device11->CreateRasterizerState(&raster, &g.raster11), "rasterizer state"))
+        return false;
+
+    initImGui();
+    if (!ImGui_ImplDX11_Init(g.device11.Get(), g.context11.Get())) {
+        log("failed: ImGui_ImplDX11_Init");
+        return false;
+    }
+    log("menu rendering ready (D3D11, feature level 0x{:X})", static_cast<unsigned>(level));
+    reportUnguardedInputs();
+    return true;
+}
+
+bool ensureOffscreen11(UINT width, UINT height)
+{
+    if (g.offscreen11 && g.offscreenWidth == width && g.offscreenHeight == height)
+        return true;
+    g.offscreenView11.Reset();
+    g.offscreenTarget11.Reset();
+    g.offscreen11.Reset();
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = kOffscreenFormat;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (!ok(g.device11->CreateTexture2D(&desc, nullptr, &g.offscreen11), "menu texture")
+        || !ok(g.device11->CreateRenderTargetView(g.offscreen11.Get(), nullptr, &g.offscreenTarget11), "menu texture RTV")
+        || !ok(g.device11->CreateShaderResourceView(g.offscreen11.Get(), nullptr, &g.offscreenView11), "menu texture SRV"))
+        return false;
+    g.offscreenWidth = width;
+    g.offscreenHeight = height;
+    return true;
+}
+
+// A view format for a typeless back buffer or texture, which cannot be bound as is: plain UNORM, as the menu draws in
+// an UNORM texture (an sRGB view would darken the picture). Unknown: not handled.
+DXGI_FORMAT viewFormat(DXGI_FORMAT format)
+{
+    switch (format) {
+    case DXGI_FORMAT_BC1_TYPELESS: return DXGI_FORMAT_BC1_UNORM;
+    case DXGI_FORMAT_BC2_TYPELESS: return DXGI_FORMAT_BC2_UNORM;
+    case DXGI_FORMAT_BC3_TYPELESS: return DXGI_FORMAT_BC3_UNORM;
+    case DXGI_FORMAT_BC4_TYPELESS: return DXGI_FORMAT_BC4_UNORM;
+    case DXGI_FORMAT_BC5_TYPELESS: return DXGI_FORMAT_BC5_UNORM;
+    case DXGI_FORMAT_BC7_TYPELESS: return DXGI_FORMAT_BC7_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    default: return format;
+    }
+}
+
+// A module's image in memory.
+std::pair<std::uintptr_t, std::uintptr_t> imageOf(const wchar_t* name)
+{
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(name));
+    const auto* nt = base ? reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew) : nullptr;
+    return {base, nt ? base + nt->OptionalHeader.SizeOfImage : 0};
+}
+
+// A texture pointer from a module is only used when its vtable lies in the Direct3D runtime of that API.
+bool vtableIn(const void* object, std::initializer_list<std::pair<std::uintptr_t, std::uintptr_t>> images)
+{
+    std::uintptr_t vtable = 0;
+    SIZE_T done = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), object, &vtable, 8, &done))
+        return false;
+    for (const auto& [begin, end] : images)
+        if (begin && vtable >= begin && vtable < end)
+            return true;
+    return false;
+}
+
+bool inD3D11(const void* object)
+{
+    static const auto d3d11 = imageOf(L"d3d11.dll");
+    return vtableIn(object, {d3d11});
+}
+
+bool inD3D12(const void* object)
+{
+    // The runtime proper: D3D12Core.dll (the system's, or the Agility SDK copy a game ships).
+    static const auto core = imageOf(L"D3D12Core.dll"), d3d12 = imageOf(L"d3d12.dll");
+    return vtableIn(object, {core, d3d12});
+}
+
+// The game texture as an ID3D12Resource with its description, or null; the reference is the caller's. No C++ object
+// with a destructor here: __try does not allow it.
+ID3D12Resource* gameTexture12(void* texture, D3D12_RESOURCE_DESC* desc)
+{
+    ID3D12Resource* resource = nullptr;
+    __try {
+        if (FAILED(static_cast<IUnknown*>(texture)->QueryInterface(IID_PPV_ARGS(&resource))))
+            return nullptr;
+        *desc = resource->GetDesc();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+    if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc->DepthOrArraySize != 1 || desc->SampleDesc.Count != 1) {
+        resource->Release();
+        return nullptr;
+    }
+    return resource;
+}
+
+// The textures handed by keepTexture, copied into textures of the menu's own: Unreal 5 may free a texture it loaded for
+// the menu (seen in Dawnwalker, despite the RootSet flag), and its memory then holds another texture. The source is
+// assumed in the state Unreal leaves textures in (readable by shaders).
+void recordCopies(ID3D12GraphicsCommandList* list)
+{
+    // Copied at the next frame: the module hands a texture once the engine has filled it, and checked it alive just
+    // before (Unreal 5 frees them within seconds).
+    std::vector<void*> pending;
+    {
+        const std::lock_guard lock(g.copyLock);
+        for (const auto& [texture, handed] : g.toCopy)
+            pending.push_back(texture);
+        g.toCopy.clear();
+    }
+    constexpr auto kReadable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    for (void* texture : pending) {
+        if (g.copies.contains(texture) || !inD3D12(texture))
+            continue;
+        D3D12_RESOURCE_DESC desc{};
+        ID3D12Resource* source = gameTexture12(texture, &desc);
+        if (!source)
+            continue;
+        D3D12_RESOURCE_DESC own = desc;
+        own.Alignment = 0;
+        own.Flags = D3D12_RESOURCE_FLAG_NONE;
+        const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+        ComPtr<ID3D12Resource> copy;
+        if (FAILED(g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &own, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                     IID_PPV_ARGS(&copy)))) {
+            source->Release();
+            continue;
+        }
+        g.copySources.push_back(source);
+        const auto toSource = transition(source, kReadable, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &toSource);
+        list->CopyResource(copy.Get(), source);
+        const D3D12_RESOURCE_BARRIER back[] = {transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, kReadable),
+                                               transition(copy.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)};
+        list->ResourceBarrier(2, back);
+        g.copies.emplace(texture, std::move(copy));
+        ++g.picturesMade;
+    }
+}
+
+// What ImGui draws for a tile's picture in D3D12: a descriptor of the menu's copy of the texture, made once. 0 while
+// the copy is not made.
+unsigned long long picture12(void* texture)
+{
+    if (const auto found = g.pictures12.find(texture); found != g.pictures12.end())
+        return found->second;
+    const auto copy = g.copies.find(texture);
+    if (copy == g.copies.end())
+        return 0;
+    UINT64 handle = 0;
+    const D3D12_RESOURCE_DESC desc = copy->second->GetDesc();
+    const DXGI_FORMAT format = desc.Format;
+    if (g.freeSrv.size() > 8) { // a few left for ImGui
+        const UINT index = g.freeSrv.back();
+        g.freeSrv.pop_back();
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = viewFormat(desc.Format);
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Texture2D.MipLevels = static_cast<UINT>(-1);
+        g.device->CreateShaderResourceView(copy->second.Get(), &view, srvCpu(index));
+        handle = srvGpu(index).ptr;
+    }
+    static bool logged = false;
+    if (!logged && handle)
+        log("first tile picture shown, format {}", static_cast<int>(format));
+    logged |= handle != 0;
+    // A refusal is not kept: the module follows the texture again when the engine moves it.
+    if (handle)
+        g.pictures12.emplace(texture, handle);
+    return handle;
+}
+
+// A view of a game texture, or null. No C++ object with a destructor here: __try does not allow it.
+ID3D11ShaderResourceView* makeView11(void* texture, DXGI_FORMAT* format)
+{
+    ID3D11ShaderResourceView* view = nullptr;
+    __try {
+        ID3D11Texture2D* texture2d = nullptr;
+        if (FAILED(static_cast<IUnknown*>(texture)->QueryInterface(IID_PPV_ARGS(&texture2d))))
+            return nullptr;
+        D3D11_TEXTURE2D_DESC desc{};
+        texture2d->GetDesc(&desc);
+        *format = desc.Format;
+        D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+        viewDesc.Format = viewFormat(desc.Format);
+        viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        viewDesc.Texture2D.MipLevels = static_cast<UINT>(-1);
+        if (FAILED(g.device11->CreateShaderResourceView(texture2d, &viewDesc, &view)))
+            view = nullptr;
+        texture2d->Release();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        view = nullptr;
+    }
+    return view;
+}
+
+// What ImGui draws for a tile's picture: the view of the game's texture, made once.
+unsigned long long picture11(void* texture)
+{
+    if (const auto found = g.pictures11.find(texture); found != g.pictures11.end())
+        return reinterpret_cast<unsigned long long>(found->second);
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    ID3D11ShaderResourceView* view = inD3D11(texture) ? makeView11(texture, &format) : nullptr;
+    if (g.pictures11.empty() && view)
+        log("first tile picture shown, format {}", static_cast<int>(format));
+    // A refusal is not kept: the module follows the texture again when the engine moves it.
+    if (view) {
+        g.pictures11.emplace(texture, view);
+        ++g.picturesMade;
+    }
+    return reinterpret_cast<unsigned long long>(view);
+}
+
+bool drawFrame11(IDXGISwapChain3* swapChain, HWND window, DXGI_COLOR_SPACE_TYPE colorSpace)
+{
+    const auto frame = prepareFrame(window);
+    if (!frame)
+        return false;
+    if (!g.device11 && !init11(swapChain)) {
+        g.failed = true;
+        log("menu disabled for this session");
+        return false;
+    }
+    // In D3D11, buffer 0 is always the one about to be shown.
+    ComPtr<ID3D11Texture2D> target;
+    if (!ok(swapChain->GetBuffer(0, IID_PPV_ARGS(&target)), "GetBuffer"))
+        return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    target->GetDesc(&desc);
+    if (desc.SampleDesc.Count > 1) {
+        // shortcut: multisampled back buffers are not drawn on; add a resolve if a game uses one.
+        log("multisampled back buffer: menu not drawn");
+        g.failed = true;
+        return false;
+    }
+    D3D11_RENDER_TARGET_VIEW_DESC viewDesc{};
+    viewDesc.Format = viewFormat(desc.Format);
+    viewDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    ComPtr<ID3D11RenderTargetView> gameView;
+    if (!ensureOffscreen11(desc.Width, desc.Height)
+        || !ok(g.device11->CreateRenderTargetView(target.Get(), &viewDesc, &gameView), "back buffer RTV"))
+        return false;
+
+    const UINT mode = compositeMode(colorSpace, viewDesc.Format);
+    if (!g.loggedFirstFrame) {
+        g.loggedFirstFrame = true;
+        log("first frame: {}x{}, format {}, color space {}, composite mode {}", desc.Width, desc.Height,
+            static_cast<int>(desc.Format), static_cast<int>(colorSpace), mode);
+    }
+    ImGui_ImplDX11_NewFrame();
+    buildUi(*frame, desc.Width, desc.Height);
+
+    ID3D11DeviceContext1* context = g.context11.Get();
+    context->SwapDeviceContextState(g.state11.Get(), &g.gameState11);
+    const float transparent[4] = {};
+    context->ClearRenderTargetView(g.offscreenTarget11.Get(), transparent);
+    ID3D11RenderTargetView* menuTarget = g.offscreenTarget11.Get();
+    context->OMSetRenderTargets(1, &menuTarget, nullptr);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+
+    ID3D11RenderTargetView* gameTarget = gameView.Get();
+    context->OMSetRenderTargets(1, &gameTarget, nullptr);
+    const D3D11_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 1.0f};
+    context->RSSetViewports(1, &viewport);
+    context->RSSetState(g.raster11.Get());
+    context->OMSetBlendState(g.blend11.Get(), nullptr, UINT_MAX);
+    const UINT constants[4] = {mode, std::bit_cast<UINT>(kPaperWhiteNits), 0, 0};
+    context->UpdateSubresource(g.constants11.Get(), 0, nullptr, constants, 0, 0);
+    ID3D11Buffer* buffers[] = {g.constants11.Get()};
+    context->PSSetConstantBuffers(0, 1, buffers);
+    ID3D11ShaderResourceView* views[] = {g.offscreenView11.Get()};
+    context->PSSetShaderResources(0, 1, views);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(g.vs11.Get(), nullptr, 0);
+    context->PSSetShader(g.ps11.Get(), nullptr, 0);
+    context->Draw(3, 0);
+    // Nothing of the game stays bound in the menu's state: ResizeBuffers needs every reference to the buffers gone.
+    ID3D11ShaderResourceView* noView = nullptr;
+    context->PSSetShaderResources(0, 1, &noView);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->SwapDeviceContextState(g.gameState11.Get(), nullptr);
+    g.gameState11.Reset();
+    return true;
+}
+
+// Copies the buffer about to be shown into the pending capture request, if any. Render thread only.
+void captureIfAsked11(IDXGISwapChain3* swapChain, DXGI_COLOR_SPACE_TYPE colorSpace)
+{
+    const std::unique_lock lock(g.captureLock, std::try_to_lock);
+    if (!lock || !g.capture || g.capture->done)
+        return;
+    CaptureRequest& request = *g.capture;
+    request.done = true; // even on failure: the requester sees an empty image
+    g.captureDone.notify_all();
+    if (!g.device11 && !init11(swapChain)) {
+        g.failed = true; // half made: never drawn with (as when drawFrame11's own init fails)
+        return;
+    }
+
+    ComPtr<ID3D11Texture2D> target;
+    if (!ok(swapChain->GetBuffer(0, IID_PPV_ARGS(&target)), "GetBuffer"))
+        return;
+    D3D11_TEXTURE2D_DESC desc{};
+    target->GetDesc(&desc);
+    const auto layout = pixelLayout(viewFormat(desc.Format));
+    const UINT mode = compositeMode(colorSpace, viewFormat(desc.Format));
+    if (!layout || mode == 1 || desc.SampleDesc.Count > 1) {
+        log("capture: buffer format {} not supported", static_cast<int>(desc.Format));
+        return;
+    }
+    D3D11_TEXTURE2D_DESC stagingDesc = desc;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    stagingDesc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    if (!ok(g.device11->CreateTexture2D(&stagingDesc, nullptr, &staging), "capture texture"))
+        return;
+    g.context11->CopyResource(staging.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (!ok(g.context11->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Map"))
+        return;
+    fillCapture(request, static_cast<const std::uint8_t*>(mapped.pData), desc.Width, desc.Height, mapped.RowPitch, *layout, mode);
+    g.context11->Unmap(staging.Get(), 0);
+}
+
+// The menu drawn on the frame about to be shown: D3D12 with the game's queue, D3D11 without. An exception turns the menu
+// off for the session and gives the game back its input (and, in D3D11, its graphics state). No C++ object to destroy:
+// __try does not allow it in the same function.
+bool drawGuarded(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND window, DXGI_COLOR_SPACE_TYPE colorSpace)
+{
+    if (skipped(swapChain))
+        return false;
+    DWORD code = 0;
+    __try {
+        // Input is hidden from the game only if the menu is really on screen.
+        const bool drew = queue ? drawFrame(swapChain, queue, window, colorSpace) : drawFrame11(swapChain, window, colorSpace);
+        const Menu* menu = g.menu;
+        setInputBlocked((drew && menu && menu->isOpen()) || g.inputHeld);
+        if (queue)
+            captureIfAsked(swapChain, queue, colorSpace);
+        else
+            captureIfAsked11(swapChain, colorSpace);
+        return drew;
+    } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        g.failed = true;
+        setInputBlocked(false);
+        if (g.gameState11) { // thrown while the menu's D3D11 state was in place
+            g.context11->SwapDeviceContextState(g.gameState11.Get(), nullptr);
+            g.gameState11.Reset();
+        }
+    }
+    log("exception 0x{:08X} in menu rendering{}, menu turned off, game continues", code, queue ? "" : " (D3D11)");
+    return false;
+}
+
+void checkDevice()
+{
+    const HRESULT reason = g.device11 ? g.device11->GetDeviceRemovedReason() : g.device->GetDeviceRemovedReason();
+    if (reason != S_OK) {
+        g.failed = true;
+        log("GPU lost after drawing the menu (0x{:08X}), menu turned off", static_cast<unsigned>(reason));
+    }
+}
+
+// Present rate of a swapchain, logged when it changes by more than 30%: frame generation doubles the Presents.
+// Hitches too: frames over 50 ms in each 5 s, with what the menu did meanwhile, to tell its own from the game's.
+struct PresentRate {
+    Clock::time_point since = Clock::now();
+    Clock::time_point last = since;
+    int count = 0;
+    int logged = 0;
+    int hitches = 0;
+    double longest = 0; // ms
+    bool menuOpen = false;
+    int pictures = g.picturesMade;
+    bool first = true; // no frame before it to measure from
+
+    void add(int id)
+    {
+        const auto now = Clock::now();
+        const double frame = std::chrono::duration<double, std::milli>(now - last).count();
+        last = now;
+        const bool measured = !std::exchange(first, false);
+        if (measured && frame > 50.0) {
+            ++hitches;
+            longest = std::max(longest, frame);
+        }
+        if (const Menu* menu = g.menu; menu && menu->isOpen())
+            menuOpen = true;
+        ++count;
+        const auto elapsed = std::chrono::duration<double>(now - since).count();
+        if (elapsed < 5.0)
+            return;
+        if (hitches > 0)
+            log("swapchain #{}: {} frames over 50 ms in {:.0f} s, longest {:.0f} ms; menu {}; pictures made {}", id, hitches, elapsed,
+                longest, menuOpen ? "open" : "closed", g.picturesMade - pictures);
+        hitches = 0;
+        longest = 0;
+        menuOpen = false;
+        pictures = g.picturesMade;
+        const auto rate = static_cast<int>(count / elapsed);
+        if (rate * 10 > logged * 13 || rate * 13 < logged * 10) {
+            log("swapchain #{}: {} Present per second", id, rate);
+            logged = rate;
+        }
+        count = 0;
+        since = Clock::now();
+    }
+};
+
+// Forwards everything to the real swapchain, except Present, which draws the menu first.
+class SwapChain final : public IDXGISwapChain4 {
+public:
+    SwapChain(int id, ComPtr<IDXGISwapChain4> inner, ComPtr<ID3D12CommandQueue> queue, HWND window)
+        : id_(id), inner_(std::move(inner)), queue_(std::move(queue)), window_(window) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override
+    {
+        if (!out)
+            return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IDXGIObject) || riid == __uuidof(IDXGIDeviceSubObject)
+            || riid == __uuidof(IDXGISwapChain) || riid == __uuidof(IDXGISwapChain1) || riid == __uuidof(IDXGISwapChain2)
+            || riid == __uuidof(IDXGISwapChain3) || riid == __uuidof(IDXGISwapChain4)) {
+            *out = static_cast<IDXGISwapChain4*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return inner_->QueryInterface(riid, out);
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG refs = InterlockedDecrement(&refs_);
+        if (refs == 0) {
+            log("swapchain #{} released", id_);
+            delete this;
+        }
+        return refs;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID name, UINT size, const void* data) override { return inner_->SetPrivateData(name, size, data); }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID name, const IUnknown* unknown) override { return inner_->SetPrivateDataInterface(name, unknown); }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID name, UINT* size, void* data) override { return inner_->GetPrivateData(name, size, data); }
+    HRESULT STDMETHODCALLTYPE GetParent(REFIID riid, void** parent) override { return inner_->GetParent(riid, parent); }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID riid, void** device) override { return inner_->GetDevice(riid, device); }
+
+    HRESULT STDMETHODCALLTYPE Present(UINT sync, UINT flags) override
+    {
+        rate_.add(id_);
+        const bool drew = !(flags & DXGI_PRESENT_TEST) && draw();
+        const HRESULT hr = inner_->Present(sync, flags);
+        if (drew)
+            checkDevice();
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE Present1(UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) override
+    {
+        rate_.add(id_);
+        const bool drew = !(flags & DXGI_PRESENT_TEST) && draw();
+        const HRESULT hr = inner_->Present1(sync, flags, params);
+        if (drew)
+            checkDevice();
+        return hr;
+    }
+    // The menu keeps no buffer between frames: waiting for its work to finish is enough.
+    HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags) override
+    {
+        waitIdle();
+        const HRESULT hr = inner_->ResizeBuffers(count, width, height, format, flags);
+        logResize(hr, count, width, height, format);
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE ResizeBuffers1(UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
+                                             const UINT* nodeMasks, IUnknown* const* queues) override
+    {
+        waitIdle();
+        const HRESULT hr = inner_->ResizeBuffers1(count, width, height, format, flags, nodeMasks, queues);
+        logResize(hr, count, width, height, format);
+        return hr;
+    }
+    // DXGI cannot report the current color space: track it as it is set.
+    HRESULT STDMETHODCALLTYPE SetColorSpace1(DXGI_COLOR_SPACE_TYPE colorSpace) override
+    {
+        const HRESULT hr = inner_->SetColorSpace1(colorSpace);
+        if (SUCCEEDED(hr) && colorSpace != colorSpace_) {
+            colorSpace_ = colorSpace;
+            log("color space {}", static_cast<int>(colorSpace));
+        }
+        return hr;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetBuffer(UINT index, REFIID riid, void** surface) override { return inner_->GetBuffer(index, riid, surface); }
+    HRESULT STDMETHODCALLTYPE SetFullscreenState(BOOL fullscreen, IDXGIOutput* target) override { return inner_->SetFullscreenState(fullscreen, target); }
+    HRESULT STDMETHODCALLTYPE GetFullscreenState(BOOL* fullscreen, IDXGIOutput** target) override { return inner_->GetFullscreenState(fullscreen, target); }
+    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC* desc) override { return inner_->GetDesc(desc); }
+    HRESULT STDMETHODCALLTYPE ResizeTarget(const DXGI_MODE_DESC* params) override { return inner_->ResizeTarget(params); }
+    HRESULT STDMETHODCALLTYPE GetContainingOutput(IDXGIOutput** output) override { return inner_->GetContainingOutput(output); }
+    HRESULT STDMETHODCALLTYPE GetFrameStatistics(DXGI_FRAME_STATISTICS* stats) override { return inner_->GetFrameStatistics(stats); }
+    HRESULT STDMETHODCALLTYPE GetLastPresentCount(UINT* count) override { return inner_->GetLastPresentCount(count); }
+    HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_SWAP_CHAIN_DESC1* desc) override { return inner_->GetDesc1(desc); }
+    HRESULT STDMETHODCALLTYPE GetFullscreenDesc(DXGI_SWAP_CHAIN_FULLSCREEN_DESC* desc) override { return inner_->GetFullscreenDesc(desc); }
+    HRESULT STDMETHODCALLTYPE GetHwnd(HWND* window) override { return inner_->GetHwnd(window); }
+    HRESULT STDMETHODCALLTYPE GetCoreWindow(REFIID riid, void** window) override { return inner_->GetCoreWindow(riid, window); }
+    BOOL STDMETHODCALLTYPE IsTemporaryMonoSupported() override { return inner_->IsTemporaryMonoSupported(); }
+    HRESULT STDMETHODCALLTYPE GetRestrictToOutput(IDXGIOutput** output) override { return inner_->GetRestrictToOutput(output); }
+    HRESULT STDMETHODCALLTYPE SetBackgroundColor(const DXGI_RGBA* color) override { return inner_->SetBackgroundColor(color); }
+    HRESULT STDMETHODCALLTYPE GetBackgroundColor(DXGI_RGBA* color) override { return inner_->GetBackgroundColor(color); }
+    HRESULT STDMETHODCALLTYPE SetRotation(DXGI_MODE_ROTATION rotation) override { return inner_->SetRotation(rotation); }
+    HRESULT STDMETHODCALLTYPE GetRotation(DXGI_MODE_ROTATION* rotation) override { return inner_->GetRotation(rotation); }
+    HRESULT STDMETHODCALLTYPE SetSourceSize(UINT width, UINT height) override { return inner_->SetSourceSize(width, height); }
+    HRESULT STDMETHODCALLTYPE GetSourceSize(UINT* width, UINT* height) override { return inner_->GetSourceSize(width, height); }
+    HRESULT STDMETHODCALLTYPE SetMaximumFrameLatency(UINT latency) override { return inner_->SetMaximumFrameLatency(latency); }
+    HRESULT STDMETHODCALLTYPE GetMaximumFrameLatency(UINT* latency) override { return inner_->GetMaximumFrameLatency(latency); }
+    HANDLE STDMETHODCALLTYPE GetFrameLatencyWaitableObject() override { return inner_->GetFrameLatencyWaitableObject(); }
+    HRESULT STDMETHODCALLTYPE SetMatrixTransform(const DXGI_MATRIX_3X2_F* matrix) override { return inner_->SetMatrixTransform(matrix); }
+    HRESULT STDMETHODCALLTYPE GetMatrixTransform(DXGI_MATRIX_3X2_F* matrix) override { return inner_->GetMatrixTransform(matrix); }
+    UINT STDMETHODCALLTYPE GetCurrentBackBufferIndex() override { return inner_->GetCurrentBackBufferIndex(); }
+    HRESULT STDMETHODCALLTYPE CheckColorSpaceSupport(DXGI_COLOR_SPACE_TYPE colorSpace, UINT* support) override { return inner_->CheckColorSpaceSupport(colorSpace, support); }
+    HRESULT STDMETHODCALLTYPE SetHDRMetaData(DXGI_HDR_METADATA_TYPE type, UINT size, void* metadata) override { return inner_->SetHDRMetaData(type, size, metadata); }
+
+private:
+    // D3D12 when the swapchain was created on a queue, D3D11 otherwise (created on the device).
+    bool draw()
+    {
+        return drawGuarded(inner_.Get(), queue_.Get(), window_, colorSpace_);
+    }
+
+    // 0 in the request means "unchanged": log what the swapchain actually took.
+    void logResize(HRESULT hr, UINT count, UINT width, UINT height, DXGI_FORMAT format)
+    {
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        inner_->GetDesc1(&desc);
+        log("ResizeBuffers({}, {}x{}, format {}): 0x{:08X}, now {}x{}, format {}, {} buffers", count, width,
+            height, static_cast<int>(format), static_cast<unsigned>(hr), desc.Width, desc.Height,
+            static_cast<int>(desc.Format), desc.BufferCount);
+    }
+
+    const int id_;
+    PresentRate rate_;
+    ComPtr<IDXGISwapChain4> inner_;
+    ComPtr<ID3D12CommandQueue> queue_; // in D3D12, the queue passed at creation owns the buffers; null in D3D11
+    HWND window_;
+    DXGI_COLOR_SPACE_TYPE colorSpace_ = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    LONG refs_ = 1;
+};
+
+using CreateLegacy = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+using CreateForHwnd = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+                                                  const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+
+// One entry per factory class: the one from dxgi.dll, and the one from a layer like Streamline when the game
+// goes through it. Each class keeps its original functions.
+struct FactoryClass {
+    void* const* vtable;
+    CreateLegacy legacy;
+    CreateForHwnd forHwnd;
+};
+std::array<FactoryClass, 8> g_classes{};
+std::atomic<size_t> g_classCount = 0;
+std::mutex g_patchLock;
+HWND g_window = nullptr;
+// Streamline creates its own swapchain inside the game's call: only the outermost call is wrapped.
+thread_local int t_depth = 0;
+
+const FactoryClass* classOf(const void* factory)
+{
+    void* const* vtable = *static_cast<void* const* const*>(factory);
+    const size_t count = g_classCount.load(std::memory_order_acquire);
+    for (size_t i = 0; i < count; ++i)
+        if (g_classes[i].vtable == vtable)
+            return &g_classes[i];
+    return nullptr;
+}
+
+void wrap(IUnknown* device, HWND window, const void* caller, void** out)
+{
+    auto* created = static_cast<IUnknown*>(*out);
+    const std::string from = moduleOf(caller);
+    ComPtr<IDXGISwapChain4> inner;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D11Device> device11;
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    if (SUCCEEDED(created->QueryInterface(IID_PPV_ARGS(&inner))))
+        inner->GetDesc1(&desc);
+    // D3D12 swapchains are created on a command queue, D3D11 ones on the device.
+    const bool d3d12 = SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&queue)));
+    const bool d3d11 = !d3d12 && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device11)));
+    // Small swapchains are probes, and only one window gets the menu.
+    if (!inner || desc.Width < 100 || desc.Height < 100 || (g_window && window != g_window) || (!d3d12 && !d3d11)) {
+        log("swapchain skipped: {}x{}, created by {}{}", desc.Width, desc.Height, from, d3d12 || d3d11 ? "" : " (neither D3D12 nor D3D11)");
+        return;
+    }
+    if (!g_window) {
+        installInputGuard(window);
+        SetEvent(g.wrapped);
+    }
+    g_window = window;
+    const void* present = (*reinterpret_cast<void* const* const*>(inner.Get()))[8];
+    static std::atomic<int> count = 0;
+    const int id = ++count;
+    log("swapchain #{} wrapped ({}): {}x{}, {} buffers, format {}, flags 0x{:X}, created by {}, Present in {}", id,
+        d3d12 ? "D3D12" : "D3D11", desc.Width, desc.Height, desc.BufferCount, static_cast<int>(desc.Format), desc.Flags, from,
+        moduleOf(present));
+    created->Release();
+    *out = static_cast<IDXGISwapChain4*>(new SwapChain(id, std::move(inner), std::move(queue), window));
+}
+
+HRESULT STDMETHODCALLTYPE createSwapChain(IDXGIFactory* factory, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
+                                          IDXGISwapChain** out)
+{
+    const void* caller = _ReturnAddress();
+    ++t_depth;
+    const HRESULT hr = classOf(factory)->legacy(factory, device, desc, out);
+    --t_depth;
+    if (t_depth == 0 && SUCCEEDED(hr) && device && desc && out && *out)
+        wrap(device, desc->OutputWindow, caller, reinterpret_cast<void**>(out));
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE createForHwnd(IDXGIFactory2* factory, IUnknown* device, HWND window,
+                                        const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+                                        IDXGIOutput* output, IDXGISwapChain1** out)
+{
+    const void* caller = _ReturnAddress();
+    ++t_depth;
+    const HRESULT hr = classOf(factory)->forHwnd(factory, device, window, desc, fullscreen, output, out);
+    --t_depth;
+    if (t_depth == 0 && SUCCEEDED(hr) && device && out && *out)
+        wrap(device, window, caller, reinterpret_cast<void**>(out));
+    return hr;
+}
+
+bool writeSlot(void** slot, void* function)
+{
+    DWORD protection = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection))
+        return false;
+    *slot = function;
+    VirtualProtect(slot, sizeof(void*), protection, &protection);
+    return true;
+}
+
+// The vtable is shared by every factory of the class, including those the game will create.
+void patchClass(IUnknown* object)
+{
+    ComPtr<IDXGIFactory2> factory;
+    if (!object || FAILED(object->QueryInterface(IID_PPV_ARGS(&factory))))
+        return;
+    const std::lock_guard lock(g_patchLock);
+    if (classOf(factory.Get()))
+        return;
+    const size_t count = g_classCount.load();
+    if (count == g_classes.size()) {
+        log("failed: too many factory classes");
+        return;
+    }
+    constexpr int kCreateSwapChain = 10;
+    constexpr int kCreateSwapChainForHwnd = 15;
+    auto** vtable = *reinterpret_cast<void***>(factory.Get());
+    // The entry is published before the patches: a concurrent call always finds it.
+    g_classes[count] = {vtable, reinterpret_cast<CreateLegacy>(vtable[kCreateSwapChain]),
+                        reinterpret_cast<CreateForHwnd>(vtable[kCreateSwapChainForHwnd])};
+    g_classCount.store(count + 1, std::memory_order_release);
+    if (!writeSlot(vtable + kCreateSwapChain, reinterpret_cast<void*>(&createSwapChain))
+        || !writeSlot(vtable + kCreateSwapChainForHwnd, reinterpret_cast<void*>(&createForHwnd))) {
+        log("failed: VirtualProtect on the factory vtable");
+        return;
+    }
+    log("swapchain creation hooked in a factory from {}",
+        moduleOf(reinterpret_cast<const void*>(g_classes[count].forHwnd)));
+}
+
+// One copy per hooked import: each DLL has its own original function.
+template <int N>
+struct FactoryExport {
+    using Fn = HRESULT(WINAPI*)(REFIID, void**);
+    static inline Fn original = nullptr;
+    static HRESULT WINAPI hook(REFIID riid, void** out)
+    {
+        const HRESULT hr = original(riid, out);
+        if (SUCCEEDED(hr) && out)
+            patchClass(static_cast<IUnknown*>(*out));
+        return hr;
+    }
+};
+
+template <int N>
+struct FactoryExport2 {
+    using Fn = HRESULT(WINAPI*)(UINT, REFIID, void**);
+    static inline Fn original = nullptr;
+    static HRESULT WINAPI hook(UINT flags, REFIID riid, void** out)
+    {
+        const HRESULT hr = original(flags, riid, out);
+        if (SUCCEEDED(hr) && out)
+            patchClass(static_cast<IUnknown*>(*out));
+        return hr;
+    }
+};
+
+template <int N>
+void hookFactoryExports(const char* dll)
+{
+    hookImport(dll, "CreateDXGIFactory", 0, &FactoryExport<N>::hook, FactoryExport<N>::original);
+    hookImport(dll, "CreateDXGIFactory1", 0, &FactoryExport<N + 1>::hook, FactoryExport<N + 1>::original);
+    hookImport(dll, "CreateDXGIFactory2", 0, &FactoryExport2<N>::hook, FactoryExport2<N>::original);
+}
+
+} // namespace
+
+void showMenu(Menu& menu, int modules, std::string settings)
+{
+    g.modules = modules;
+    g.settingsFile = std::move(settings);
+    g.startSettings = g.savedSettings = files().read(g.settingsFile).value_or("");
+    g.menu = &menu;
+}
+
+void waitForSwapchain()
+{
+    WaitForSingleObject(g.wrapped, INFINITE);
+}
+
+bool setTheme(std::string_view text, std::string folder, std::string& error)
+{
+    auto theme = parseTheme(text, error);
+    if (!theme)
+        return false;
+    const std::lock_guard lock(g.themeLock);
+    g.pendingTheme.emplace(std::move(*theme), std::move(folder));
+    return true;
+}
+
+void holdInput(bool hold)
+{
+    g.inputHeld = hold;
+    g.heldDx = 0;
+    g.heldDy = 0;
+}
+
+void heldPointerMotion(long* dx, long* dy)
+{
+    const long x = g.heldDx.exchange(0), y = g.heldDy.exchange(0);
+    if (dx)
+        *dx = x;
+    if (dy)
+        *dy = y;
+}
+
+bool menuIsOpen()
+{
+    return g.menuOpen;
+}
+
+void onFrame(std::function<void()> hook)
+{
+    g.frameHook = std::move(hook);
+}
+
+void keepTexture(void* texture)
+{
+    if (g.device11)
+        return; // D3D11 draws the game's texture itself (picture11): nothing would ever empty the queue
+    const std::lock_guard lock(g.copyLock);
+    g.toCopy.emplace_back(texture, Clock::now());
+}
+
+void notify(std::string text)
+{
+    log("notification: {}", text);
+    const std::lock_guard lock(g.noticeLock);
+    g.activity.insert(g.activity.begin(), text);
+    if (g.activity.size() > 12)
+        g.activity.pop_back();
+    g.notice = std::move(text);
+    g.noticeUntil = Clock::now() + std::chrono::seconds(4);
+}
+
+void setArtwork(void* texture)
+{
+    g.artwork = texture;
+}
+
+void setGameVersion(std::string text)
+{
+    const std::lock_guard lock(g.versionLock);
+    g.gameVersion = std::move(text);
+}
+
+void setUnavailable(std::string label, std::string reason)
+{
+    const std::lock_guard lock(g.noticeLock);
+    if (reason.empty())
+        g.unavailable.erase(label);
+    else
+        g.unavailable[std::move(label)] = std::move(reason);
+    g.unavailableChanged = true;
+}
+
+void playMenu(std::string letters)
+{
+    const std::lock_guard lock(g.scriptLock);
+    g.script += letters;
+}
+
+void* gameWindow()
+{
+    return g_window;
+}
+
+bool captureFrame(const std::wstring& path, int step)
+{
+    CaptureRequest request;
+    request.step = std::clamp(step, 1, 16);
+    {
+        std::unique_lock lock(g.captureLock);
+        if (g.capture)
+            return false; // one capture at a time
+        g.capture = &request;
+        const bool shown = g.captureDone.wait_for(lock, std::chrono::seconds(5), [&] { return request.done; });
+        g.capture = nullptr;
+        if (!shown) {
+            log("capture: no frame shown within 5 s (game minimized?)");
+            return false;
+        }
+    }
+    if (request.bgra.empty())
+        return false;
+
+    // WIC writes the PNG. This thread belongs to the caller, not to the game.
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool written = false;
+    {
+        ComPtr<IWICImagingFactory> factory;
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapEncoder> encoder;
+        ComPtr<IWICBitmapFrameEncode> frame;
+        WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+        const UINT stride = request.width * 4;
+        written = ok(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)), "WIC")
+            && ok(factory->CreateStream(&stream), "WIC stream")
+            && ok(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE), "capture file")
+            && ok(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder), "PNG encoder")
+            && ok(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), "PNG Initialize")
+            && ok(encoder->CreateNewFrame(&frame, nullptr), "PNG frame")
+            && ok(frame->Initialize(nullptr), "PNG frame Initialize")
+            && ok(frame->SetSize(request.width, request.height), "PNG SetSize")
+            && ok(frame->SetPixelFormat(&format), "PNG SetPixelFormat")
+            && ok(frame->WritePixels(request.height, stride, static_cast<UINT>(request.bgra.size()), request.bgra.data()),
+                  "PNG WritePixels")
+            && ok(frame->Commit(), "PNG frame Commit")
+            && ok(encoder->Commit(), "PNG Commit");
+    }
+    if (SUCCEEDED(com))
+        CoUninitialize();
+    return written;
+}
+
+bool installD3D12Overlay()
+{
+    g.wrapped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ComPtr<IDXGIFactory2> factory;
+    if (!ok(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2"))
+        return false;
+    patchClass(factory.Get());
+    // A game that goes through a layer (Streamline) gets a factory of another class: catch it when it is created.
+    hookFactoryExports<0>("dxgi.dll");
+    hookFactoryExports<2>("sl.interposer.dll");
+    return true;
+}
+
+} // namespace xm

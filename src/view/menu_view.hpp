@@ -1,0 +1,81 @@
+#pragma once
+
+#include "core/menu.hpp"
+#include "core/theme.hpp"
+
+#include <functional>
+#include <span>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct ImDrawList;
+struct ImFont;
+struct ImTextureData;
+
+namespace xm {
+
+struct Fonts {
+    ImFont* regular = nullptr;
+    ImFont* semibold = nullptr; // regular when absent
+    ImFont* bold = nullptr;     // semibold when absent
+    ImFont* display = nullptr;  // titles; bold when absent
+};
+
+// What the frame around the pages shows.
+struct Chrome {
+    std::string game;                     // "My Game"
+    int modules = 0;                      // modules started
+    std::span<const std::string> activity; // recent banners, most recent first
+    std::string notice;                    // the banner of now, shown in the footer while the menu is open
+    // What ImGui draws for a tile's picture (Tile::image), 0 if it cannot: given by the graphics backend.
+    std::function<unsigned long long(void* texture)> picture;
+    // Colors, shapes and type; the menu's own look when null. Kept for the notice and the pointer drawn after the menu.
+    const Theme* theme = nullptr;
+    // A game picture for the top of the right panel (drawn through `picture`), or null.
+    void* artwork = nullptr;
+    // The theme's picture for the same place, ahead of it: an image ImGui uploads itself, or null.
+    ImTextureData* themeArtwork = nullptr;
+    // The theme's logo for the middle of the top band, the same way, or null.
+    ImTextureData* themeLogo = nullptr;
+    // Where the mouse pointer is, or negative: the row under it offers a shortcut as the focused one does.
+    float pointerX = -1.0f, pointerY = -1.0f;
+    // The menu's version and the game's, at the bottom right; either may be empty.
+    std::string menuVersion, gameVersion;
+};
+
+// A font file loaded into ImGui's atlas, with Windows' own fonts merged behind it for what it lacks: Segoe UI (Latin,
+// Cyrillic), then the Chinese, Japanese and Korean UI fonts, the current language's first (its own forms of the shared
+// ideographs). nullptr if the file does not load. Between frames only.
+ImFont* loadFont(const std::string& path, const std::optional<std::string>& bytes = std::nullopt);
+
+// The fonts a theme names, loaded into ImGui's atlas, relative to `folder` (UTF-8); those it does not name, or that do
+// not load, stay as in `fonts`. Returns what could not be loaded, "" when all did. Between frames only.
+// `stored`, if given, is asked first for each font file ("modules/fonts/Cinzel.ttf"): what it returns is used instead
+// of a file on disk.
+std::string loadThemeFonts(const Theme& theme, const std::string& folder, Fonts& fonts,
+                           const std::function<std::optional<std::string>(const std::string& name)>& stored = {});
+
+// The menu over the whole frame: sections on the left, the page in the middle as cards, the selected row's detail
+// on the right.
+// `spots`, if given, receives where each clickable thing is drawn.
+void drawMenu(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Frame& frame, const Chrome& chrome,
+              std::vector<Hotspot>* spots = nullptr);
+// An image file (PNG, JPEG...) as a texture ImGui uploads at its next frame: from `bytes` when given (a store's copy),
+// else from `path` on disk. Null with the reason in `error` if it cannot be read. Kept as long as the game.
+ImTextureData* loadImage(const std::string& path, const std::optional<std::string>& bytes, std::string& error);
+
+// The mouse pointer at (x, y), and the outline of the clickable thing under it; over a grid's tile that has a
+// description, its title and description in a box beside the pointer, between the two (the outline would otherwise
+// cross the box).
+void drawPointer(ImDrawList& draw, const Fonts& fonts, const Menu& menu, std::span<const Hotspot> spots, float x, float y, float scale);
+// The clickable thing at (x, y), or null.
+const Hotspot* hotspotAt(std::span<const Hotspot> spots, float x, float y);
+// The options pinned by the player, in the frame's top left corner, over the game while the menu is closed.
+void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Frame& frame);
+// The theme drawPinned and drawNotice draw with, menu closed (drawMenu takes the one in its chrome).
+void useTheme(const Theme* theme);
+// A banner in the screen's bottom right corner with the menu closed (open, the menu shows it in its footer).
+void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, const Frame& frame);
+
+} // namespace xm

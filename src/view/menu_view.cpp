@@ -1,0 +1,1529 @@
+#include "view/menu_view.hpp"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include "core/i18n.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <cfloat>
+#include <cmath>
+#include <filesystem>
+#include <format>
+#include <string>
+
+namespace xm {
+namespace {
+
+// Where each clickable thing is drawn, filled during drawMenu.
+std::vector<Hotspot>* g_spots = nullptr;
+// What ImGui draws for a tile's picture, from Chrome::picture, during drawMenu.
+const std::function<unsigned long long(void*)>* g_picture = nullptr;
+void* g_artwork = nullptr;              // Chrome::artwork, while drawMenu runs
+ImTextureData* g_themeArtwork = nullptr; // Chrome::themeArtwork, the same
+ImVec2 g_pointer{-1.0f, -1.0f};          // Chrome::pointerX and pointerY, the same
+
+// The theme of the frame being drawn: set by drawMenu, kept for the notice and the pointer drawn after it.
+const Theme* g_theme = nullptr; // set by useTheme, and by drawMenu from its chrome
+
+const Theme& th()
+{
+    return g_theme ? *g_theme : defaultTheme();
+}
+
+ImU32 withAlpha(ImU32 color, int alpha)
+{
+    return (color & 0x00FFFFFF) | static_cast<ImU32>(std::clamp(alpha, 0, 255)) << 24;
+}
+
+// Capitals for display titles: ASCII and the Latin-1 letters French uses ("é": "É").
+std::string upper(std::string text)
+{
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80)
+            text[i] = static_cast<char>(std::toupper(c));
+        else if (c == 0xC3 && i + 1 < text.size()) {
+            const auto next = static_cast<unsigned char>(text[i + 1]);
+            if (next >= 0xA0 && next <= 0xBE && next != 0xB7)
+                text[i + 1] = static_cast<char>(next - 0x20);
+            ++i;
+        }
+    }
+    return text;
+}
+
+struct Pen {
+    ImDrawList& draw;
+    ImFont* font;
+    float size;
+    bool display = false; // a title: the theme's capitals, letter spacing and gradient
+
+    std::string shown(const std::string& text) const { return display && th().displayUpper ? upper(text) : text; }
+    float tracking() const { return display ? th().displayTracking * size : 0.0f; }
+    // Each glyph of UTF-8 text, for letter spacing.
+    template <class F>
+    static void glyphs(const std::string& text, F each)
+    {
+        for (std::size_t i = 0; i < text.size();) {
+            const auto c = static_cast<unsigned char>(text[i]);
+            const std::size_t length = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+            each(text.substr(i, length));
+            i += length;
+        }
+    }
+    float width(const std::string& raw) const
+    {
+        const std::string text = shown(raw);
+        float extra = 0.0f;
+        if (tracking() > 0.0f)
+            glyphs(text, [&](const std::string&) { extra += tracking(); });
+        return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x + std::max(0.0f, extra - tracking());
+    }
+    void at(float x, float y, ImU32 color, const std::string& raw) const
+    {
+        const std::string text = shown(raw);
+        const int first = draw.VtxBuffer.Size;
+        if (tracking() > 0.0f) {
+            float cx = x;
+            glyphs(text, [&](const std::string& glyph) {
+                draw.AddText(font, size, {cx, y}, color, glyph.c_str());
+                cx += font->CalcTextSizeA(size, FLT_MAX, 0.0f, glyph.c_str()).x + tracking();
+            });
+        } else {
+            draw.AddText(font, size, {x, y}, color, text.c_str());
+        }
+        if (display && th().titleTop)
+            ImGui::ShadeVertsLinearColorGradientKeepAlpha(&draw, first, draw.VtxBuffer.Size, {x, y}, {x, y + size}, *th().titleTop,
+                                                          *th().titleBottom);
+    }
+    // Text centered vertically in a band of height `height`.
+    void left(float x, float y, float height, ImU32 color, const std::string& text) const { at(x, y + (height - size) / 2.0f, color, text); }
+    void right(float x, float y, float height, ImU32 color, const std::string& text) const { left(x - width(text), y, height, color, text); }
+    void center(float x0, float x1, float y, float height, ImU32 color, const std::string& text) const
+    {
+        left((x0 + x1 - width(text)) / 2.0f, y, height, color, text);
+    }
+    // Wrapped in `wrap` pixels; returns the height used.
+    float paragraph(float x, float y, float wrap, ImU32 color, const std::string& text) const
+    {
+        draw.AddText(font, size, {x, y}, color, text.c_str(), nullptr, wrap);
+        return font->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str()).y;
+    }
+};
+
+// `text` cut to `room` pixels with an ellipsis, between glyphs, when it is wider (a module's long page title).
+std::string fitted(const Pen& pen, const std::string& text, float room)
+{
+    if (pen.width(text) <= room)
+        return text;
+    std::vector<std::size_t> ends; // where each glyph ends
+    Pen::glyphs(text, [&](const std::string& glyph) { ends.push_back((ends.empty() ? 0 : ends.back()) + glyph.size()); });
+    for (std::size_t n = ends.size(); n-- > 0;)
+        if (const std::string cut = text.substr(0, ends[n]) + "\xE2\x80\xA6"; pen.width(cut) <= room)
+            return cut;
+    return "\xE2\x80\xA6";
+}
+
+struct Box {
+    float x0, y0, x1, y1;
+    float width() const { return x1 - x0; }
+    float height() const { return y1 - y0; }
+};
+
+void spot(const Box& box, Spot what, std::size_t index)
+{
+    if (g_spots)
+        g_spots->push_back({box.x0, box.y0, box.x1, box.y1, what, index});
+}
+
+void card(ImDrawList& draw, const Box& box, float radius, ImU32 fill, ImU32 border, float thickness)
+{
+    draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, fill, radius);
+    draw.AddRect({box.x0, box.y0}, {box.x1, box.y1}, border, radius, 0, thickness);
+}
+
+// A soft halo around a box: the theme's glow, fading out in a few steps.
+void glow(ImDrawList& draw, float x0, float y0, float x1, float y1, float radius, float s)
+{
+    const int alpha = static_cast<int>(th().glow >> 24);
+    if (alpha == 0)
+        return;
+    for (int i = 1; i <= 5; ++i) {
+        const float grow = static_cast<float>(i) * 2.5f * s;
+        draw.AddRect({x0 - grow, y0 - grow}, {x1 + grow, y1 + grow}, withAlpha(th().glow, alpha * (6 - i) / 8), radius + grow, 0, 2.5f * s);
+    }
+}
+
+// A box with its two top corners cut (Notch), else rounded.
+void shape(ImDrawList& draw, const Box& box, float radius, ImU32 fill, ImU32 border, float thickness, float s)
+{
+    if (th().motif != Motif::Notch) {
+        card(draw, box, radius, fill, border, thickness);
+        return;
+    }
+    const float c = 10.0f * s;
+    const ImVec2 points[] = {{box.x0 + c, box.y0}, {box.x1 - c, box.y0}, {box.x1, box.y0 + c}, {box.x1, box.y1}, {box.x0, box.y1}, {box.x0, box.y0 + c}};
+    draw.AddConvexPolyFilled(points, 6, fill);
+    draw.AddPolyline(points, 6, border, ImDrawFlags_Closed, thickness);
+}
+
+void diamond(ImDrawList& draw, float cx, float cy, float r, ImU32 color, bool filled, float thickness = 1.0f)
+{
+    if (filled)
+        draw.AddQuadFilled({cx, cy - r}, {cx + r, cy}, {cx, cy + r}, {cx - r, cy}, color);
+    else
+        draw.AddQuad({cx, cy - r}, {cx + r, cy}, {cx, cy + r}, {cx - r, cy}, color, thickness);
+}
+
+// The mark of a checked tile, at (x, y), its top left.
+void checkMark(ImDrawList& draw, float x, float y, float s)
+{
+    switch (th().motif) {
+    case Motif::Diamond:
+        diamond(draw, x + 9.0f * s, y + 9.0f * s, 10.0f * s, th().panel, true);
+        diamond(draw, x + 9.0f * s, y + 9.0f * s, 7.0f * s, th().accent, true);
+        break;
+    case Motif::Ring:
+        draw.AddCircleFilled({x + 9.0f * s, y + 9.0f * s}, 8.0f * s, th().danger);
+        draw.AddCircle({x + 9.0f * s, y + 9.0f * s}, 8.0f * s, th().accent, 0, 2.0f * s);
+        break;
+    case Motif::Notch: {
+        const ImVec2 points[] = {{x + 4.0f * s, y}, {x + 18.0f * s, y}, {x + 14.0f * s, y + 14.0f * s}, {x, y + 14.0f * s}};
+        draw.AddConvexPolyFilled(points, 4, th().accent);
+        break;
+    }
+    case Motif::Plain: {
+        const float mark = 24.0f * s;
+        draw.AddRectFilled({x, y}, {x + mark, y + mark}, th().focus, 7.0f * s);
+        const ImVec2 tick[] = {{x + 6.0f * s, y + 12.5f * s}, {x + 10.5f * s, y + 17.0f * s}, {x + 18.5f * s, y + 7.5f * s}};
+        draw.AddPolyline(tick, 3, th().onAccent, 0, 2.6f * s);
+        break;
+    }
+    }
+}
+
+// Line icons, drawn in a square of side `size` centered on (cx, cy).
+void icon(ImDrawList& draw, const std::string& name, float cx, float cy, float size, ImU32 color)
+{
+    const float r = size / 2.0f;
+    const float t = std::max(1.5f, size / 13.0f);
+    const auto p = [&](float x, float y) { return ImVec2{cx + x * r, cy + y * r}; };
+    const auto line = [&](float x0, float y0, float x1, float y1) { draw.AddLine(p(x0, y0), p(x1, y1), color, t); };
+    if (name == "player") {
+        draw.AddCircle(p(0, -0.35f), r * 0.38f, color, 0, t);
+        draw.PathArcTo(p(0, 1.0f), r * 0.85f, 3.4f, 6.02f);
+        draw.PathStroke(color, 0, t);
+    } else if (name == "inventory") {
+        draw.AddRect(p(-0.75f, -0.3f), p(0.75f, 0.85f), color, r * 0.15f, 0, t);
+        draw.PathArcTo(p(0, -0.3f), r * 0.38f, 3.14f, 6.28f);
+        draw.PathStroke(color, 0, t);
+    } else if (name == "add") {
+        line(-0.75f, 0, 0.75f, 0);
+        line(0, -0.75f, 0, 0.75f);
+    } else if (name == "world") {
+        draw.AddCircle(p(0, 0), r * 0.85f, color, 0, t);
+        line(-0.85f, 0, 0.85f, 0);
+        draw.AddEllipse(p(0, 0), {r * 0.38f, r * 0.85f}, color, 0.0f, 0, t);
+    } else if (name == "settings") {
+        draw.AddCircle(p(0, 0), r * 0.32f, color, 0, t);
+        for (int i = 0; i < 8; ++i) {
+            const float a = static_cast<float>(i) * 0.785f;
+            line(std::cos(a) * 0.55f, std::sin(a) * 0.55f, std::cos(a) * 0.88f, std::sin(a) * 0.88f);
+        }
+    } else if (name == "status") {
+        const ImVec2 points[] = {p(-0.9f, 0.1f), p(-0.45f, 0.1f), p(-0.2f, -0.6f), p(0.2f, 0.7f), p(0.45f, 0.1f), p(0.9f, 0.1f)};
+        draw.AddPolyline(points, 6, color, 0, t);
+    } else if (name == "search") {
+        draw.AddCircle(p(-0.15f, -0.15f), r * 0.55f, color, 0, t);
+        line(0.25f, 0.25f, 0.8f, 0.8f);
+    } else if (name == "power") {
+        draw.PathArcTo(p(0, 0.08f), r * 0.68f, -1.0f, 4.14f);
+        draw.PathStroke(color, 0, t);
+        line(0, -0.85f, 0, -0.05f);
+    } else if (name == "sliders") {
+        line(-0.8f, -0.4f, 0.8f, -0.4f);
+        line(-0.8f, 0.4f, 0.8f, 0.4f);
+        draw.AddCircleFilled(p(0.3f, -0.4f), r * 0.2f, color);
+        draw.AddCircleFilled(p(-0.35f, 0.4f), r * 0.2f, color);
+    } else if (name == "choice") {
+        line(-0.35f, -0.5f, -0.8f, 0);
+        line(-0.8f, 0, -0.35f, 0.5f);
+        line(0.35f, -0.5f, 0.8f, 0);
+        line(0.8f, 0, 0.35f, 0.5f);
+    } else if (name == "action") {
+        draw.AddTriangle(p(-0.45f, -0.7f), p(-0.45f, 0.7f), p(0.7f, 0), color, t);
+    } else if (name == "chevron") {
+        line(-0.25f, -0.6f, 0.35f, 0);
+        line(0.35f, 0, -0.25f, 0.6f);
+    } else if (name == "chevron-left") {
+        line(0.25f, -0.6f, -0.35f, 0);
+        line(-0.35f, 0, 0.25f, 0.6f);
+    } else if (name == "close") {
+        line(-0.55f, -0.55f, 0.55f, 0.55f);
+        line(0.55f, -0.55f, -0.55f, 0.55f);
+    } else {
+        draw.AddCircle(p(0, 0), r * 0.5f, color, 0, t);
+    }
+}
+
+std::string kindIcon(const Row& row)
+{
+    return std::visit(Overloaded{
+        [](const Toggle&) { return std::string("power"); },
+        [](const Slider&) { return std::string("sliders"); },
+        [](const Choice&) { return std::string("choice"); },
+        [](const Action&) { return std::string("action"); },
+        [](const Text&) { return std::string("choice"); },
+        [](const Info&) { return std::string("status"); },
+        [](const Link& link) { return link.page->icon().empty() ? std::string("chevron") : link.page->icon(); },
+    }, row.kind);
+}
+
+std::string kindName(const Row& row)
+{
+    return std::visit(Overloaded{
+        [](const Toggle&) { return std::string(tr("Switch")); },
+        [](const Slider&) { return std::string(tr("Slider")); },
+        [](const Choice&) { return std::string(tr("Choice")); },
+        [](const Action&) { return std::string(tr("Action")); },
+        [](const Text&) { return std::string(tr("Text")); },
+        [](const Info&) { return std::string(tr("Value")); },
+        [](const Link&) { return std::string(tr("Page")); },
+    }, row.kind);
+}
+
+std::string choiceText(const Choice& choice)
+{
+    const auto count = static_cast<int>(choice.options.size());
+    return *choice.index >= 0 && *choice.index < count ? tr(choice.options[static_cast<std::size_t>(*choice.index)].c_str()) : "-";
+}
+
+// A rounded label: "ON", "PAGE"...
+// A rounded label; returns its width, the text translated (the caller moves on by what was drawn).
+float pill(ImDrawList& draw, const Pen& pen, float x, float y, const std::string& raw, ImU32 fill, ImU32 border, ImU32 color)
+{
+    const std::string text = tr(raw.c_str());
+    const float height = pen.size * 2.0f;
+    const float width = pen.width(text) + pen.size * 1.8f;
+    card(draw, {x, y, x + width, y + height}, height / 2.0f, fill, border, 1.0f);
+    pen.center(x, x + width, y, height, color, text);
+    return width;
+}
+
+// A key cap followed by what it does; returns the x after it.
+float keyHint(ImDrawList& draw, const Pen& pen, float x, float y, float height, const std::string& rawKey, const std::string& rawWhat)
+{
+    const std::string key = tr(rawKey.c_str()), what = tr(rawWhat.c_str());
+    const float pad = pen.size * 0.55f;
+    const float capHeight = pen.size * 1.9f;
+    const float capWidth = pen.width(key) + pad * 2.0f;
+    const float capY = y + (height - capHeight) / 2.0f;
+    card(draw, {x, capY, x + capWidth, capY + capHeight}, pen.size * 0.4f, IM_COL32(0, 0, 0, 0), th().borderStrong, 1.0f);
+    pen.center(x, x + capWidth, y, height, th().text, key);
+    x += capWidth + pad;
+    pen.left(x, y, height, th().muted, what);
+    return x + pen.width(what) + pen.size * 1.5f;
+}
+
+// The value at the right of a row's card; returns the width it takes.
+float drawValue(ImDrawList& draw, const Pen& pen, const Row& row, float right, float y, float height, float s, bool focused)
+{
+    return std::visit(Overloaded{
+        [&](const Toggle& toggle) {
+            const float w = 72.0f * s, h = 38.0f * s, knob = 15.0f * s;
+            const float top = y + (height - h) / 2.0f;
+            draw.AddRectFilled({right - w, top}, {right, top + h}, *toggle.value ? th().chipOn : th().well, h / 2.0f);
+            draw.AddRect({right - w, top}, {right, top + h}, th().borderStrong, h / 2.0f, 0, 1.0f);
+            const float knobX = *toggle.value ? right - h / 2.0f : right - w + h / 2.0f;
+            draw.AddCircleFilled({knobX, top + h / 2.0f}, knob, *toggle.value ? th().chipOnText : th().muted);
+            return w;
+        },
+        [&](const Slider& slider) {
+            const std::string text = std::format("{:.2f}", *slider.value);
+            pen.right(right, y, height, th().text, text);
+            const float textWidth = pen.width(text) + 14.0f * s;
+            const float barWidth = 180.0f * s;
+            const float x1 = right - textWidth, x0 = x1 - barWidth, mid = y + height / 2.0f;
+            const float range = slider.max - slider.min;
+            const float ratio = range > 0.0f ? std::clamp((*slider.value - slider.min) / range, 0.0f, 1.0f) : 0.0f;
+            draw.AddRectFilled({x0, mid - 3.0f * s}, {x1, mid + 3.0f * s}, th().chip, 3.0f * s);
+            draw.AddRectFilled({x0, mid - 3.0f * s}, {x0 + barWidth * ratio, mid + 3.0f * s}, th().text, 3.0f * s);
+            draw.AddCircleFilled({x0 + barWidth * ratio, mid}, 9.0f * s, th().focus);
+            return textWidth + barWidth + 9.0f * s;
+        },
+        [&](const Choice& choice) {
+            const std::string text = choiceText(choice);
+            const float w = pen.width(text) + 76.0f * s, h = 42.0f * s, top = y + (height - h) / 2.0f;
+            card(draw, {right - w, top, right, top + h}, th().radiusChip * s, IM_COL32(0, 0, 0, 0), th().border, 1.0f);
+            icon(draw, "chevron-left", right - w + 18.0f * s, top + h / 2.0f, 12.0f * s, th().muted);
+            pen.center(right - w, right, top, h, th().text, text);
+            icon(draw, "chevron", right - 18.0f * s, top + h / 2.0f, 12.0f * s, th().muted);
+            return w;
+        },
+        [&](const Info& info) {
+            const std::string text = info.get();
+            pen.right(right, y, height, th().text, text.empty() ? "-" : text);
+            return pen.width(text.empty() ? "-" : text);
+        },
+        [&](const Text& field) {
+            const std::string text = field.get();
+            pen.right(right, y, height, th().muted, text.empty() ? "-" : text);
+            return pen.width(text.empty() ? "-" : text);
+        },
+        [&](const Action&) {
+            // Done at once: the key that does it, as a key cap, lit on the focused row (a chevron opens a page).
+            const std::string key = tr("Enter");
+            const float capHeight = pen.size * 1.9f, capWidth = pen.width(key) + pen.size * 1.4f;
+            const float top = y + (height - capHeight) / 2.0f;
+            card(draw, {right - capWidth, top, right, top + capHeight}, pen.size * 0.4f, focused ? th().primary : th().well,
+                 focused ? th().primaryBorder : th().borderStrong, 1.0f);
+            pen.center(right - capWidth, right, top, capHeight, focused ? th().primaryText : th().muted, key);
+            return capWidth;
+        },
+        [&](const Link&) {
+            icon(draw, "chevron", right - 10.0f * s, y + height / 2.0f, 18.0f * s, th().muted);
+            return 20.0f * s;
+        },
+    }, row.kind);
+}
+
+// The Pausewand mark, in a box of `size` around (cx, cy): the pause sign, its right bar a wand with a spark at its tip.
+void wandMark(ImDrawList& draw, float cx, float cy, float size, ImU32 bars, ImU32 spark)
+{
+    const float u = size / 10.0f; // the mark is drawn on a 20 x 20 grid centred on (cx, cy)
+    const float barWidth = 2.6f * u, radius = 1.3f * u;
+    draw.AddRectFilled({cx - 5.2f * u, cy - 4.0f * u}, {cx - 5.2f * u + barWidth, cy + 6.0f * u}, bars, radius);
+    draw.AddRectFilled({cx + 0.6f * u, cy - 2.2f * u}, {cx + 0.6f * u + barWidth, cy + 6.0f * u}, bars, radius);
+    // The spark: a four-point star above the right bar, and a small one beside it.
+    const auto star = [&](float x, float y, float r) {
+        const float w = r * 0.28f;
+        const ImVec2 points[] = {{x, y - r}, {x + w, y - w}, {x + r, y}, {x + w, y + w}, {x, y + r}, {x - w, y + w}, {x - r, y}, {x - w, y - w}};
+        for (int i = 0; i < 8; ++i) // triangles from the centre: the star is not convex
+            draw.AddTriangleFilled({x, y}, points[i], points[(i + 1) % 8], spark);
+    };
+    star(cx + 1.9f * u, cy - 5.6f * u, 3.4f * u);
+    star(cx + 6.2f * u, cy - 2.4f * u, 1.5f * u);
+}
+
+// The brand's mark at the header's left, in the theme's motif: the wand in a rounded frame, nested diamonds, a glowing
+// ring, or a notched diamond. `left` is the header's left edge, (bx, mid) the mark's centre, `badge` its size.
+void brandMark(ImDrawList& draw, float left, float bx, float mid, float badge, float s)
+{
+    switch (th().motif) {
+    case Motif::Plain:
+        card(draw, {left, mid - badge / 2.0f, left + badge, mid + badge / 2.0f}, 14.0f * s, IM_COL32(0, 0, 0, 0), th().focus, 2.0f * s);
+        wandMark(draw, bx, mid, badge * 0.5f, th().text, th().accent);
+        break;
+    case Motif::Diamond:
+        diamond(draw, bx, mid, 20.0f * s, th().accent, false, 2.0f * s);
+        diamond(draw, bx, mid, 9.0f * s, th().accent, true);
+        break;
+    case Motif::Ring:
+        glow(draw, bx - 16.0f * s, mid - 16.0f * s, bx + 16.0f * s, mid + 16.0f * s, 16.0f * s, s);
+        draw.AddCircleFilled({bx, mid}, 16.0f * s, th().danger);
+        draw.AddCircle({bx, mid}, 16.0f * s, th().accent, 0, 2.0f * s);
+        break;
+    case Motif::Notch:
+        diamond(draw, bx, mid, 18.0f * s, th().titleTop ? *th().titleTop : th().focus, true);
+        if (th().titleBottom)
+            diamond(draw, bx, mid + 4.0f * s, 10.0f * s, *th().titleBottom, true);
+        break;
+    }
+}
+
+void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& chrome, float s)
+{
+    const Pen brand{draw, fonts.display, 24.0f * s, true};
+    const Pen tag{draw, fonts.regular, 11.0f * s};
+    const Pen body{draw, fonts.regular, 15.0f * s};
+    const Pen keyPen{draw, fonts.semibold, 13.0f * s};
+    const float mid = (box.y0 + box.y1) / 2.0f;
+
+    const float badge = 46.0f * s, bx = box.x0 + badge / 2.0f;
+    brandMark(draw, box.x0, bx, mid, badge, s);
+
+    float x = box.x0 + badge + 16.0f * s;
+    if (th().titleTop) {
+        brand.at(x, mid - 24.0f * s, th().title, "PAUSEWAND");
+    } else {
+        brand.at(x, mid - 24.0f * s, th().title, "PAUSE");
+        brand.at(x + brand.width("PAUSE"), mid - 24.0f * s, th().accent, "WAND");
+    }
+    const std::string tagline = th().name.empty() ? tr("MODS FOR SOLO GAMES") : upper(tr(th().name.c_str()));
+    tag.at(x, mid + 6.0f * s, th().muted, tagline);
+    x += std::max(brand.width("PAUSEWAND"), tag.width(tagline)) + 28.0f * s;
+
+    const auto chip = [&](const std::string& text, bool dot) {
+        const float h = 38.0f * s, w = body.width(text) + (dot ? 46.0f : 32.0f) * s;
+        card(draw, {x, mid - h / 2.0f, x + w, mid + h / 2.0f}, std::min(h / 2.0f, th().radiusChip * s * 2.0f), th().chip, th().border, 1.0f);
+        float tx = x + 16.0f * s;
+        if (dot) {
+            draw.AddCircleFilled({tx + 4.5f * s, mid}, 4.5f * s, th().on);
+            tx += 16.0f * s;
+        }
+        body.left(tx, mid - h / 2.0f, h, th().text, text);
+        x += w + 10.0f * s;
+    };
+    if (!chrome.game.empty())
+        chip(chrome.game, true);
+    chip(trf("Modules: {}", chrome.modules), false);
+
+    // Closing: the key, as a reminder.
+    const float h = 42.0f * s;
+    const float right = box.x1;
+    // The theme's logo in the middle, at its own shape, as large as the band and the room beside the chips allow.
+    if (const ImTextureData* logo = chrome.themeLogo; logo && logo->Width > 0 && logo->Height > 0) {
+        const float cx = (box.x0 + box.x1) / 2.0f;
+        const float rightStart = right - h - 14.0f * s - keyPen.width(tr("Insert to close")) - 24.0f * s;
+        const float room = 2.0f * std::min(cx - x - 14.0f * s, rightStart - cx);
+        const float aspect = static_cast<float>(logo->Width) / static_cast<float>(logo->Height);
+        float lh = box.height() * 0.8f, lw = lh * aspect;
+        if (lw > room) {
+            lw = room;
+            lh = lw / aspect;
+        }
+        if (lw > 0.0f) {
+            ImTextureRef ref;
+            ref._TexData = const_cast<ImTextureData*>(logo);
+            draw.AddImage(ref, {cx - lw / 2.0f, mid - lh / 2.0f}, {cx + lw / 2.0f, mid + lh / 2.0f});
+        }
+    }
+    card(draw, {right - h, mid - h / 2.0f, right, mid + h / 2.0f}, th().radiusChip * s, IM_COL32(0, 0, 0, 0), th().borderStrong, 1.0f);
+    spot({right - h, mid - h / 2.0f, right, mid + h / 2.0f}, Spot::Close, 0);
+    icon(draw, "close", right - h / 2.0f, mid, 16.0f * s, th().text);
+    keyPen.right(right - h - 14.0f * s, mid - h / 2.0f, h, th().muted, tr("Insert to close"));
+}
+
+// The sections: the rows of the home page. The one open is filled; at home, the selected one has the focus ring.
+void sections(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, float s)
+{
+    card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
+    const Pen label{draw, fonts.regular, 17.0f * s};
+    const Page& root = *menu.path().front();
+    const bool atHome = menu.path().size() == 1;
+    const Page* open = atHome ? nullptr : menu.path()[1];
+    const float rowHeight = 56.0f * s, gap = 6.0f * s, pad = 12.0f * s;
+    float y = box.y0 + pad;
+    const auto rows = root.rows();
+    const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (box.height() - pad * 2.0f + gap) / (rowHeight + gap)));
+    const std::size_t first = firstVisible(root.selected(), rows.size(), capacity);
+    for (std::size_t i = first; i < std::min(rows.size(), first + capacity); ++i) {
+        const Row& row = rows[i];
+        const Link* link = std::get_if<Link>(&row.kind);
+        const bool isOpen = link && link->page.get() == open;
+        const bool focused = atHome && i == root.selected();
+        const Box line{box.x0 + pad, y, box.x1 - pad, y + rowHeight};
+        spot(line, Spot::Section, i);
+        if (isOpen || focused)
+            card(draw, line, th().radiusChip * s, th().chip, focused ? th().focus : th().borderStrong, focused ? 2.0f * s : 1.0f);
+        const float cx = line.x0 + 30.0f * s, cy = y + rowHeight / 2.0f;
+        draw.AddCircleFilled({cx, cy}, 18.0f * s, isOpen || focused ? th().borderStrong : th().chip);
+        icon(draw, kindIcon(row), cx, cy, 19.0f * s, th().text);
+        draw.PushClipRect({line.x0, line.y0}, {line.x1 - 30.0f * s, line.y1}, true);
+        label.left(line.x0 + 60.0f * s, y, rowHeight, menu.unavailable(row.label) ? th().faint : th().text,
+                   fitted(label, tr(row.label.c_str()), line.x1 - 30.0f * s - (line.x0 + 60.0f * s)));
+        draw.PopClipRect();
+        if (focused)
+            icon(draw, "chevron", line.x1 - 18.0f * s, cy, 15.0f * s, th().text);
+        y += rowHeight + gap;
+    }
+}
+
+// The page in the middle: its header, then one card per row. At home, a preview of the selected section.
+// One row of a list page in `line`: its card (lit when focused, a mark when pinned), its kind's icon, its value or the
+// text being typed, its shortcut's key cap, its label and description, or why it is unavailable.
+// `index`: the row's place on its page, for the click on its shortcut cap; none on the home page.
+void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& value, const Menu& menu, const Row& row,
+             const Box& line, float cardHeight, bool focused, float s, std::optional<std::size_t> index)
+{
+    const float y = line.y0;
+    card(draw, line, th().radiusCard * s, focused ? th().cardFocus : th().card, focused ? th().focus : th().border, focused ? 3.0f * s : 1.0f);
+    if (row.pinned)
+        draw.AddRectFilled({line.x0 + 5.0f * s, line.y0 + 14.0f * s}, {line.x0 + 8.0f * s, line.y1 - 14.0f * s}, th().accent, 2.0f * s);
+    const Toggle* toggle = std::get_if<Toggle>(&row.kind);
+    const bool lit = toggle && *toggle->value;
+    const float ix = line.x0 + 16.0f * s, iy = y + (cardHeight - 48.0f * s) / 2.0f;
+    draw.AddRectFilled({ix, iy}, {ix + 48.0f * s, iy + 48.0f * s}, lit ? th().chipOn : th().chip, th().radiusChip * s);
+    icon(draw, kindIcon(row), ix + 24.0f * s, iy + 24.0f * s, 22.0f * s, lit ? th().chipOnText : th().text);
+
+    // An unavailable switch shows no state: it does nothing whatever it says.
+    float used = 0.0f;
+    if (focused && menu.editing()) {
+        const std::string typed = menu.draft() + "|";
+        const float w = std::max(value.width(typed) + 24.0f * s, 220.0f * s), h = 40.0f * s, top = y + (cardHeight - h) / 2.0f;
+        card(draw, {line.x1 - 20.0f * s - w, top, line.x1 - 20.0f * s, top + h}, th().radiusChip * s, th().well, th().focus, 2.0f * s);
+        value.left(line.x1 - 20.0f * s - w + 12.0f * s, top, h, th().text, typed);
+        used = w;
+    } else if (!menu.unavailable(row.label) || std::holds_alternative<Link>(row.kind)) {
+        used = drawValue(draw, value, row, line.x1 - 20.0f * s, y, cardHeight, s, focused);
+    }
+    // Its shortcut, as a key cap left of the value: the key given; "Press a key..." while the player picks it; on the
+    // focused row or the one under the pointer, "+ Shortcut" to give one. A click on the cap waits for the key, a right
+    // click takes it away.
+    const bool picking = focused && menu.binding();
+    const bool hovered = g_pointer.x >= line.x0 && g_pointer.x < line.x1 && g_pointer.y >= line.y0 && g_pointer.y < line.y1;
+    const bool offer = !row.shortcut && index && (focused || hovered) && menu.bindable(row);
+    const std::string key = picking ? std::string(tr("Press a key...")) : !row.shortcut && offer ? std::string(tr("+ Shortcut")) : shortcutName(row.shortcut);
+    if (!key.empty()) {
+        const float capHeight = detail.size * 1.9f, capWidth = detail.width(key) + detail.size * 1.2f;
+        const float right = line.x1 - 20.0f * s - used - (used > 0 ? 16.0f * s : 0.0f);
+        const float capY = y + (cardHeight - capHeight) / 2.0f;
+        const Box cap{right - capWidth, capY, right, capY + capHeight};
+        const bool given = row.shortcut && !picking;
+        card(draw, cap, detail.size * 0.4f, picking ? th().warn : given ? th().well : IM_COL32(0, 0, 0, 0),
+             picking ? th().warnText : given ? th().borderStrong : th().border, 1.0f);
+        detail.center(cap.x0, cap.x1, capY, capHeight, picking ? th().warnText : given ? th().text : th().muted, key);
+        if (index)
+            spot(cap, Spot::Shortcut, *index);
+        used += capWidth + (used > 0 ? 16.0f * s : 0.0f);
+    }
+    const float textX = ix + 64.0f * s, textRoom = line.x1 - 40.0f * s - used - textX;
+    draw.PushClipRect({textX, line.y0}, {line.x1 - 40.0f * s - used, line.y1}, true);
+    const std::string* off = menu.unavailable(row.label);
+    const std::string note = off ? tr(off->c_str()) : tr(row.description.c_str());
+    if (note.empty()) {
+        label.left(textX, y, cardHeight, th().text, fitted(label, tr(row.label.c_str()), textRoom));
+    } else {
+        label.at(textX, y + cardHeight / 2.0f - label.size - 1.0f * s, off ? th().faint : th().text, fitted(label, tr(row.label.c_str()), textRoom));
+        detail.at(textX, y + cardHeight / 2.0f + 4.0f * s, off ? th().warnText : th().muted, fitted(detail, note, textRoom));
+    }
+    draw.PopClipRect();
+}
+
+// The page's header card in `head`: its icon, its title and subtitle, and the section above the title when deeper than
+// one page. `shown` is the page shown (null on the home page with nothing selected).
+void pageHeader(ImDrawList& draw, const Fonts& fonts, const Box& head, float headHeight, const Menu& menu, const Page* shown, float s)
+{
+    card(draw, head, th().radiusCard * s, th().card, th().border, 1.0f);
+    const float cx = head.x0 + 58.0f * s, cy = head.y0 + headHeight / 2.0f;
+    draw.AddCircle({cx, cy}, 36.0f * s, th().focus, 0, 2.0f * s);
+    icon(draw, shown && !shown->icon().empty() ? shown->icon() : "chevron", cx, cy, 32.0f * s, th().text);
+    const Pen title{draw, fonts.display, 30.0f * s, true};
+    const Pen sub{draw, fonts.regular, 15.0f * s};
+    const float tx = head.x0 + 112.0f * s;
+    const float room = head.x1 - tx - 24.0f * s;
+    if (shown) {
+        const float lines = (menu.path().size() > 2 ? 1.0f : 0.0f) + (shown->subtitle().empty() ? 0.0f : 1.0f);
+        float ty = cy - (title.size + lines * 22.0f * s) / 2.0f;
+        if (menu.path().size() > 2) {
+            sub.at(tx, ty, th().muted, fitted(sub, tr(menu.path()[1]->title().c_str()), room));
+            ty += 22.0f * s;
+        }
+        title.at(tx, ty, th().title, fitted(title, tr(shown->title().c_str()), room));
+        if (!shown->subtitle().empty())
+            sub.at(tx, ty + title.size + 4.0f * s, th().muted, fitted(sub, tr(shown->subtitle().c_str()), room));
+    }
+}
+
+void page(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, float s)
+{
+    const bool atHome = menu.path().size() == 1;
+    const Page* shown = &menu.current();
+    if (atHome) {
+        const auto rows = shown->rows();
+        const Link* link = rows.empty() ? nullptr : std::get_if<Link>(&rows[shown->selected()].kind);
+        shown = link ? link->page.get() : nullptr;
+    }
+
+    const float headHeight = 104.0f * s;
+    const Box head{box.x0, box.y0, box.x1, box.y0 + headHeight};
+    pageHeader(draw, fonts, head, headHeight, menu, shown, s);
+
+    const Box list{box.x0, head.y1 + 16.0f * s, box.x1, box.y1};
+    const Pen label{draw, fonts.regular, 19.0f * s};
+    const Pen detail{draw, fonts.regular, 14.0f * s};
+    const Pen value{draw, fonts.regular, 16.0f * s};
+    if (!shown || shown->rows().empty()) {
+        const std::string note = !shown ? "" : atHome ? tr("Opens with Enter") : tr("Nothing here yet");
+        detail.center(list.x0, list.x1, list.y0, 60.0f * s, th().muted, note);
+        return;
+    }
+    const auto rows = shown->rows();
+    const float cardHeight = 74.0f * s, gap = 10.0f * s;
+    const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (list.height() + gap) / (cardHeight + gap)));
+    const std::size_t first = firstVisible(shown->selected(), rows.size(), capacity);
+    float y = list.y0;
+    for (std::size_t i = first; i < std::min(rows.size(), first + capacity); ++i) {
+        const Row& row = rows[i];
+        const bool focused = !atHome && i == shown->selected();
+        const Box line{list.x0, y, list.x1, y + cardHeight};
+        if (!atHome)
+            spot(line, Spot::Row, i);
+        rowCard(draw, label, detail, value, menu, row, line, cardHeight, focused, s, atHome ? std::nullopt : std::optional(i));
+        y += cardHeight + gap;
+    }
+    if (rows.size() > capacity) {
+        // Scroll position, as a thin bar in the gap at the right.
+        const float track = list.height() - gap;
+        const float thumb = std::max(24.0f * s, track * static_cast<float>(capacity) / static_cast<float>(rows.size()));
+        const float top = list.y0 + (track - thumb) * static_cast<float>(first) / static_cast<float>(rows.size() - capacity);
+        draw.AddRectFilled({list.x1 + 5.0f * s, top}, {list.x1 + 9.0f * s, top + thumb}, th().borderStrong, 2.0f * s);
+    }
+}
+
+// The right column: the selected row's detail, recent activity, the controls.
+// The selected row's detail in `detailBox`: its icon, name and kind, its state, what it does, its shortcut and pin, and
+// how to use it.
+void rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& body, const Pen& pillPen, const Box& detailBox,
+               const Menu& menu, const Row& row, float s)
+{
+    const float pad = 18.0f * s;
+    float top = detailBox.y0;
+    // A picture across the top, fading into the card; the row's name over its lower part. The theme's, at its own
+    // shape; else a module's game texture, taken as 16:9 (shortcut: loading screens are; ask the backend for its size
+    // if a game gives another shape).
+    ImTextureRef art;
+    float aspect = 16.0f / 9.0f;
+    if (g_themeArtwork && g_themeArtwork->Width > 0 && g_themeArtwork->Height > 0) {
+        art._TexData = g_themeArtwork;
+        aspect = static_cast<float>(g_themeArtwork->Width) / static_cast<float>(g_themeArtwork->Height);
+    } else if (const unsigned long long id = g_artwork && g_picture && *g_picture ? (*g_picture)(g_artwork) : 0) {
+        art._TexID = static_cast<ImTextureID>(id);
+    }
+    if (art._TexData || art._TexID != ImTextureID_Invalid) {
+        const float width = detailBox.width() - 2.0f, height = std::min(detailBox.height() * 0.45f, width * 0.75f);
+        const float x0 = detailBox.x0 + 1.0f, y0 = detailBox.y0 + 1.0f;
+        // Cover: the middle of the picture, cropped on the sides or at the top and bottom, whichever overflows.
+        const float wide = std::min(1.0f, (width / height) / aspect), tall = std::min(1.0f, aspect / (width / height));
+        draw.AddImageRounded(art, {x0, y0}, {x0 + width, y0 + height}, {0.5f - wide / 2.0f, 0.5f - tall / 2.0f},
+                             {0.5f + wide / 2.0f, 0.5f + tall / 2.0f}, IM_COL32_WHITE, th().radiusCard * s, ImDrawFlags_RoundCornersTop);
+        // Into the color the card shows under it, opaque: the card's over the panel's (a theme's card may be almost
+        // clear, and the picture would then stop short of it).
+        const ImU32 ground = ImAlphaBlendColors(th().panel | IM_COL32_A_MASK, th().card), clear = ground & ~IM_COL32_A_MASK;
+        draw.AddRectFilledMultiColor({x0, y0 + height * 0.45f}, {x0 + width, y0 + height}, clear, clear, ground, ground);
+        top = y0 + height - 56.0f * s - pad;
+    }
+    const float ix = detailBox.x0 + pad, iy = top + pad;
+    draw.AddRectFilled({ix, iy}, {ix + 56.0f * s, iy + 56.0f * s}, th().chipOn, th().radiusChip * s);
+    icon(draw, kindIcon(row), ix + 28.0f * s, iy + 28.0f * s, 26.0f * s, th().chipOnText);
+    draw.PushClipRect({detailBox.x0, detailBox.y0}, {detailBox.x1 - pad, detailBox.y1}, true);
+    name.at(ix + 72.0f * s, iy + 6.0f * s, th().text, fitted(name, tr(row.label.c_str()), detailBox.x1 - pad - (ix + 72.0f * s)));
+    draw.PopClipRect();
+    small.at(ix + 72.0f * s, iy + 34.0f * s, th().muted, kindName(row));
+
+    float y = iy + 74.0f * s;
+    if (menu.unavailable(row.label) && !std::holds_alternative<Link>(row.kind))
+        pill(draw, pillPen, ix, y, tr("Not available"), th().warn, th().border, th().warnText);
+    else std::visit(Overloaded{
+        [&](const Toggle& toggle) {
+            pill(draw, pillPen, ix, y, *toggle.value ? "ON" : "OFF", *toggle.value ? th().onFill : th().well, *toggle.value ? th().onBorder : th().borderStrong,
+                 *toggle.value ? th().onText : th().muted);
+        },
+        [&](const Slider& slider) { pill(draw, pillPen, ix, y, std::format("{:.2f}", *slider.value), th().well, th().borderStrong, th().text); },
+        [&](const Choice& choice) { pill(draw, pillPen, ix, y, choiceText(choice), th().well, th().borderStrong, th().text); },
+        [&](const Action&) { pill(draw, pillPen, ix, y, "ACTION", th().well, th().borderStrong, th().text); },
+        [&](const Text& field) { pill(draw, pillPen, ix, y, field.get().empty() ? "-" : field.get(), th().well, th().borderStrong, th().text); },
+        [&](const Info& info) { pill(draw, pillPen, ix, y, info.get().empty() ? "-" : info.get(), th().well, th().borderStrong, th().text); },
+        [&](const Link&) { pill(draw, pillPen, ix, y, "PAGE", th().well, th().borderStrong, th().text); },
+    }, row.kind);
+    y += 40.0f * s;
+    const std::string* off = menu.unavailable(row.label);
+    if (off)
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().warnText, tr(off->c_str())) + 12.0f * s;
+    else if (!row.description.empty())
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().text, tr(row.description.c_str())) + 12.0f * s;
+    if (menu.editing())
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().warnText,
+                            tr("Type the text. Enter keeps it, Esc gives up, Backspace erases.")) + 12.0f * s;
+    if (menu.binding())
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().warnText,
+                            tr("Press the shortcut key, with Ctrl, Shift or Alt if wanted. Esc cancels, Delete removes it.")) + 12.0f * s;
+    else if (const std::string key = shortcutName(row.shortcut); !key.empty())
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().muted, trf("Shortcut: {}, menu closed", key)) + 12.0f * s;
+    else if (menu.bindable(row))
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().faint, tr("K, or a click on + Shortcut: a key for it, menu closed")) + 12.0f * s;
+    if (row.pinned)
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().muted, tr("Pinned: shown over the game, menu closed")) + 12.0f * s;
+    else if (!std::holds_alternative<Link>(row.kind) && menu.pinned().size() >= kMaxPinned)
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().faint, trf("Pinned options: {} at most", kMaxPinned)) + 12.0f * s;
+    const std::string how = off && !std::holds_alternative<Link>(row.kind) ? std::string(tr("Not available")) : std::visit(Overloaded{
+        [](const Toggle&) { return std::string(tr("Enter switches it on or off.")); },
+        [](const Slider&) { return std::string(tr("Left and right change the value.")); },
+        [](const Choice&) { return std::string(tr("Left and right pick an option.")); },
+        [](const Action&) { return std::string(tr("Enter runs it.")); },
+        [](const Text&) { return std::string(tr("Enter types in it.")); },
+        [](const Info&) { return std::string(tr("Read from the game.")); },
+        [](const Link&) { return std::string(tr("Enter or right opens it.")); },
+    }, row.kind);
+    draw.AddLine({ix, detailBox.y1 - 46.0f * s}, {detailBox.x1 - pad, detailBox.y1 - 46.0f * s}, th().border, 1.0f);
+    small.left(ix, detailBox.y1 - 44.0f * s, 40.0f * s, th().muted, how);
+}
+
+// A list page's controls: the keys and what they do.
+void listControls(ImDrawList& draw, const Fonts& fonts, const Box& controls, float s)
+{
+    const float pad = 18.0f * s;
+    const Pen heading{draw, fonts.semibold, 14.0f * s};
+    card(draw, controls, th().radiusCard * s, th().card, th().border, 1.0f);
+    heading.at(controls.x0 + pad, controls.y0 + 14.0f * s, th().text, tr("CONTROLS"));
+    const Pen key{draw, fonts.regular, 13.0f * s};
+    const float half = controls.x0 + controls.width() / 2.0f;
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 38.0f * s, 30.0f * s, "Enter", "Select");
+    keyHint(draw, key, half, controls.y0 + 38.0f * s, 30.0f * s, "Esc", "Back");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 70.0f * s, 30.0f * s, "Up / Down", "Move");
+    keyHint(draw, key, half, controls.y0 + 70.0f * s, 30.0f * s, "Left / Right", "Adjust");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 102.0f * s, 30.0f * s, "K", "Shortcut");
+    keyHint(draw, key, half, controls.y0 + 102.0f * s, 30.0f * s, "P", "Pin");
+}
+
+// The latest banners in `activity`, the newest brightest.
+void activityPanel(ImDrawList& draw, const Pen& heading, const Pen& small, const Pen& body, const Box& activity, const Chrome& chrome,
+                   float s)
+{
+    const float pad = 18.0f * s;
+    card(draw, activity, th().radiusCard * s, th().card, th().border, 1.0f);
+    heading.at(activity.x0 + pad, activity.y0 + 16.0f * s, th().text, tr("ACTIVITY"));
+    float y = activity.y0 + 48.0f * s;
+    if (chrome.activity.empty())
+        small.at(activity.x0 + pad, y, th().faint, tr("Nothing yet"));
+    for (std::size_t i = 0; i < chrome.activity.size() && y + 24.0f * s < activity.y1; ++i) {
+        const ImU32 color = i == 0 ? th().text : i < 3 ? th().muted : th().faint;
+        draw.AddCircleFilled({activity.x0 + pad + 3.0f * s, y + body.size / 2.0f + 1.0f * s}, 3.0f * s, color);
+        draw.PushClipRect({activity.x0, y}, {activity.x1 - pad, y + 26.0f * s}, true);
+        body.at(activity.x0 + pad + 16.0f * s, y, color, fitted(body, chrome.activity[i], activity.x1 - pad - (activity.x0 + pad + 16.0f * s)));
+        draw.PopClipRect();
+        y += 28.0f * s;
+    }
+}
+
+void side(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, const Chrome& chrome, float s)
+{
+    const Page& current = menu.current();
+    const auto rows = current.rows();
+    const Row* row = rows.empty() ? nullptr : &rows[current.selected()];
+    const Pen name{draw, fonts.semibold, 20.0f * s};
+    const Pen small{draw, fonts.regular, 13.0f * s};
+    const Pen body{draw, fonts.regular, 15.0f * s};
+    const Pen heading{draw, fonts.semibold, 14.0f * s};
+    const Pen pillPen{draw, fonts.bold, 12.0f * s};
+
+    // Detail.
+    const float detailHeight = box.height() * 0.42f;
+    const Box detailBox{box.x0, box.y0, box.x1, box.y0 + detailHeight};
+    card(draw, detailBox, th().radiusCard * s, th().card, th().border, 1.0f);
+    if (row)
+        rowDetail(draw, name, small, body, pillPen, detailBox, menu, *row, s);
+
+    // Controls, at the bottom.
+    const float controlsHeight = 140.0f * s;
+    const Box controls{box.x0, box.y1 - controlsHeight, box.x1, box.y1};
+    listControls(draw, fonts, controls, s);
+
+    // Activity, between them: the latest banners.
+    const Box activity{box.x0, detailBox.y1 + 14.0f * s, box.x1, controls.y0 - 14.0f * s};
+    activityPanel(draw, heading, small, body, activity, chrome, s);
+}
+
+void footer(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& chrome, float s)
+{
+    const Pen body{draw, fonts.regular, 15.0f * s};
+    const Pen strong{draw, fonts.semibold, 15.0f * s};
+    const float mid = (box.y0 + box.y1) / 2.0f;
+    float x = box.x0;
+    draw.AddCircleFilled({x + 5.0f * s, mid}, 5.0f * s, th().on);
+    x += 18.0f * s;
+    body.left(x, box.y0, box.height(), th().muted, tr("Game detected:"));
+    x += body.width(tr("Game detected:")) + 8.0f * s;
+    const std::string game = chrome.game.empty() ? tr("unknown") : chrome.game;
+    strong.left(x, box.y0, box.height(), th().text, game);
+    x += strong.width(game) + 28.0f * s;
+    body.left(x, box.y0, box.height(), th().muted, tr("Menu:"));
+    strong.left(x + body.width(tr("Menu:")) + 8.0f * s, box.y0, box.height(), th().onText, tr("active"));
+    x += body.width(tr("Menu:")) + 8.0f * s + strong.width(tr("active")) + 40.0f * s;
+    // The versions at the far right.
+    std::string versions = chrome.menuVersion.empty() ? std::string() : "Pausewand " + chrome.menuVersion;
+    if (!chrome.gameVersion.empty())
+        versions += (versions.empty() ? "" : "   \xC2\xB7   ") + trf("Game {}", chrome.gameVersion);
+    const Pen small{draw, fonts.regular, 13.0f * s};
+    small.right(box.x1, box.y0, box.height(), th().muted, versions);
+    // The key that opens the menu is said in the header: not again here.
+    const float hint = box.x1 - (versions.empty() ? 0.0f : small.width(versions) + 32.0f * s);
+    // The banner of now, between the two: the menu's own place, over nothing it would hide.
+    if (!chrome.notice.empty() && hint - x > 120.0f * s) {
+        const float height = 38.0f * s, width = std::min(hint - 24.0f * s - x, strong.width(chrome.notice) + 56.0f * s);
+        const float x0 = x + (hint - 24.0f * s - x - width) / 2.0f, y0 = mid - height / 2.0f;
+        card(draw, {x0, y0, x0 + width, y0 + height}, height / 2.0f, th().cardFocus, th().focus, 1.5f * s);
+        draw.AddCircleFilled({x0 + 20.0f * s, mid}, 5.0f * s, th().on);
+        draw.PushClipRect({x0, y0}, {x0 + width - 16.0f * s, y0 + height}, true);
+        strong.left(x0 + 34.0f * s, y0, height, th().text, fitted(strong, chrome.notice, width - 16.0f * s - 34.0f * s));
+        draw.PopClipRect();
+    }
+}
+
+// ---- Item grids.
+
+// The sections as icons, for grid pages.
+void rail(ImDrawList& draw, const Box& box, const Menu& menu, float s)
+{
+    card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
+    const Page& root = *menu.path().front();
+    const Page* open = menu.path()[1];
+    const float side = 54.0f * s;
+    float y = box.y0 + 12.0f * s;
+    for (const Row& row : root.rows()) {
+        if (y + side > box.y1 - 12.0f * s)
+            break;
+        const Link* link = std::get_if<Link>(&row.kind);
+        const bool isOpen = link && link->page.get() == open;
+        const float x = (box.x0 + box.x1 - side) / 2.0f;
+        spot({x, y, x + side, y + side}, Spot::Section, static_cast<std::size_t>(&row - root.rows().data()));
+        if (isOpen)
+            card(draw, {x, y, x + side, y + side}, th().radiusChip * s, th().chip, th().focus, 2.0f * s);
+        icon(draw, kindIcon(row), x + side / 2.0f, y + side / 2.0f, 24.0f * s, isOpen ? th().text : th().muted);
+        y += side + 10.0f * s;
+    }
+}
+
+// A tile's picture, until games give theirs: its title's initial on a color of its group.
+void picture(ImDrawList& draw, const Pen& pen, const Box& box, const Tile& tile, float radius)
+{
+    static constexpr ImU32 colors[] = {IM_COL32(255, 138, 122, 255), IM_COL32(106, 168, 255, 255), IM_COL32(196, 155, 255, 255),
+                                       IM_COL32(226, 161, 59, 255),  IM_COL32(143, 209, 143, 255), IM_COL32(201, 162, 122, 255)};
+    draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, th().well, radius);
+    // The game's own picture, square, as large as the box allows.
+    if (const unsigned long long id = tile.image && g_picture && *g_picture ? (*g_picture)(tile.image) : 0) {
+        const float side = std::min(box.width(), box.height()) - 8.0f;
+        const float x = (box.x0 + box.x1 - side) / 2.0f, y = (box.y0 + box.y1 - side) / 2.0f;
+        draw.AddImage(ImTextureRef(static_cast<ImTextureID>(id)), {x, y}, {x + side, y + side});
+        return;
+    }
+    const ImU32 color = colors[std::hash<std::string>{}(tile.group) % std::size(colors)];
+    const float cx = (box.x0 + box.x1) / 2.0f, cy = (box.y0 + box.y1) / 2.0f;
+    const float r = std::min(box.width(), box.height()) * 0.3f;
+    draw.AddCircle({cx, cy}, r, color, 0, std::max(1.5f, r / 14.0f));
+    pen.center(box.x0, box.x1, cy - pen.size / 2.0f, pen.size, color, initialOf(tile.title));
+}
+
+// A turning arc: something is loading.
+void spinner(ImDrawList& draw, float cx, float cy, float radius, ImU32 color, float thickness)
+{
+    const float turn = static_cast<float>(ImGui::GetTime()) * 5.0f;
+    draw.AddCircle({cx, cy}, radius, th().border, 0, thickness);
+    draw.PathArcTo({cx, cy}, radius, turn, turn + 1.9f);
+    draw.PathStroke(color, 0, thickness);
+}
+
+// The grid's search field, between `left` and `right` from `y`: what was typed with its caret, or the invitation to type.
+void searchBox(ImDrawList& draw, const Pen& body, float left, float right, float y, float searchHeight, const Page& page, float s)
+{
+    const bool searching = !page.search().empty();
+    card(draw, {left, y, right, y + searchHeight}, th().radiusChip * s, th().well, searching ? th().accent : th().border, searching ? 1.5f * s : 1.0f);
+    icon(draw, "search", left + 22.0f * s, y + searchHeight / 2.0f, 17.0f * s, th().muted);
+    draw.PushClipRect({left, y}, {right - 8.0f * s, y + searchHeight}, true);
+    if (searching) {
+        body.left(left + 42.0f * s, y, searchHeight, th().text, page.search());
+        const float caret = left + 44.0f * s + body.width(page.search());
+        draw.AddLine({caret, y + 13.0f * s}, {caret, y + searchHeight - 13.0f * s}, th().accent, 1.5f * s);
+    } else {
+        body.left(left + 42.0f * s, y, searchHeight, th().faint, tr("Type to search"));
+    }
+    draw.PopClipRect();
+}
+
+// One group of a grid in `line`: its name and how many tiles it has; the chosen one marked in the theme's motif.
+void groupLine(ImDrawList& draw, const Pen& body, const Pen& count, const Box& line, float rowHeight, const std::string& name,
+               std::size_t number, bool chosen, float s)
+{
+    const float y = line.y0;
+    float textX = line.x0 + 14.0f * s;
+    ImU32 color = th().text;
+    if (!chosen || th().motif == Motif::Plain) {
+        card(draw, line, th().radiusChip * s, chosen ? th().chip : IM_COL32(0, 0, 0, 0), chosen ? th().focus : th().border, chosen ? 2.0f * s : 1.0f);
+    } else if (th().motif == Motif::Diamond) {
+        card(draw, line, th().radiusChip * s, withAlpha(th().accent, 22), withAlpha(th().accent, 110), 1.0f);
+        diamond(draw, textX + 4.0f * s, y + rowHeight / 2.0f, 4.5f * s, th().accent, true);
+        textX += 16.0f * s;
+        color = th().accent;
+    } else {
+        const ImU32 fill = th().motif == Motif::Ring ? th().danger : withAlpha(th().accent, 40);
+        draw.AddRectFilledMultiColor({line.x0, line.y0}, {line.x1, line.y1}, fill, withAlpha(fill, 0), withAlpha(fill, 0), fill);
+        if (th().motif == Motif::Ring)
+            draw.AddRectFilled({line.x0, line.y0}, {line.x0 + 2.0f * s, line.y1}, th().accent);
+        else
+            draw.AddRect({line.x0, line.y0}, {line.x1, line.y1}, th().borderStrong, 0, 0, 1.0f);
+        color = th().motif == Motif::Ring ? th().accent : th().title;
+    }
+    draw.PushClipRect({line.x0, line.y0}, {line.x1 - 56.0f * s, line.y1}, true);
+    body.left(textX, y, rowHeight, color, fitted(body, name, line.x1 - 56.0f * s - textX));
+    draw.PopClipRect();
+    count.right(line.x1 - 14.0f * s, y, rowHeight, chosen && th().motif != Motif::Plain ? th().accent : th().muted, std::format("{}", number));
+}
+
+void groups(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& page, float s)
+{
+    card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
+    const Pen heading{draw, fonts.display, 17.0f * s, true};
+    const Pen body{draw, fonts.regular, 16.0f * s};
+    const Pen count{draw, fonts.regular, 14.0f * s};
+    const float pad = 14.0f * s;
+    float y = box.y0 + pad;
+
+    const std::string total = std::format("{}", page.tiles().size());
+    const float titleRoom = box.x1 - pad - 4.0f * s - count.width(total) - 12.0f * s - (box.x0 + pad + 4.0f * s);
+    heading.left(box.x0 + pad + 4.0f * s, y, 28.0f * s, th().title, fitted(heading, tr(page.title().c_str()), titleRoom));
+    count.right(box.x1 - pad - 4.0f * s, y, 28.0f * s, th().muted, total);
+    y += 38.0f * s;
+
+    // The search: typing anywhere fills it.
+    const float searchHeight = 46.0f * s;
+    searchBox(draw, body, box.x0 + pad, box.x1 - pad, y, searchHeight, page, s);
+    y += searchHeight + 12.0f * s;
+
+    const float rowHeight = 46.0f * s, gap = 6.0f * s;
+    const auto list = page.groups();
+    const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (box.y1 - pad - 30.0f * s - y + gap) / (rowHeight + gap)));
+    const std::size_t first = firstVisible(page.group(), list.size(), capacity);
+    for (std::size_t i = first; i < std::min(list.size(), first + capacity); ++i) {
+        const bool chosen = i == page.group();
+        const Box line{box.x0 + pad, y, box.x1 - pad, y + rowHeight};
+        spot(line, Spot::Group, i);
+        groupLine(draw, body, count, line, rowHeight, tr(list[i].first.c_str()), list[i].second, chosen, s);
+        y += rowHeight + gap;
+    }
+    Pen{draw, fonts.regular, 13.0f * s}.left(box.x0 + pad + 4.0f * s, box.y1 - pad - 26.0f * s, 26.0f * s, th().faint, tr("Tab / Shift+Tab: change group"));
+}
+
+// One tile of a grid in `cell`: its frame (lit when focused, the theme's motif), its picture, what marks it (kept by the
+// game, checked, favorite), its corner badge, and its title under it.
+void tileCell(ImDrawList& draw, const Pen& letter, const Pen& badge, const Pen& name, const Page& page, const Tile& tile,
+              const Box& cell, float width, float height, bool focused, bool checked, float s)
+{
+    const float x = cell.x0, y = cell.y0;
+    const bool plain = th().motif == Motif::Plain;
+    if (focused && !plain)
+        glow(draw, cell.x0, cell.y0, cell.x1, cell.y1, th().radiusTile * s, s);
+    shape(draw, cell, th().radiusTile * s, checked ? th().tileChecked : th().tile,
+          focused ? (plain ? th().focus : th().accent) : checked ? th().checkedBorder : th().border,
+          focused ? (plain ? 3.0f : 1.5f) * s : checked ? 2.0f * s : 1.0f, s);
+    const Box image{x + 8.0f * s, y + 8.0f * s, x + width - 8.0f * s, y + height - 40.0f * s};
+    picture(draw, letter, image, tile, std::max(0.0f, th().radiusTile - 4.0f) * s);
+    if (focused && th().motif == Motif::Ring) {
+        const float r = std::min(image.width(), image.height()) * 0.46f;
+        const ImVec2 c{(image.x0 + image.x1) / 2.0f, (image.y0 + image.y1) / 2.0f};
+        for (int g = 1; g <= 4; ++g)
+            draw.AddCircle(c, r + static_cast<float>(g) * 2.0f * s, withAlpha(th().glow, static_cast<int>(th().glow >> 24) * (5 - g) / 6), 0, 2.0f * s);
+        draw.AddCircle(c, r, th().accent, 0, 2.0f * s);
+    }
+    if (focused && th().motif == Motif::Diamond)
+        diamond(draw, (cell.x0 + cell.x1) / 2.0f, cell.y0, 6.0f * s, th().accent, true);
+    if (focused && th().motif == Motif::Notch)
+        draw.AddRectFilled({cell.x0, cell.y1 - 3.0f * s}, {cell.x1, cell.y1}, th().accent);
+    if (tile.locked)
+        draw.AddRectFilled({image.x0, image.y0}, {image.x1, image.y1}, IM_COL32(20, 21, 24, 110), 12.0f * s);
+    if (checked)
+        checkMark(draw, image.x0 + 8.0f * s, image.y0 + 8.0f * s, s);
+    if (page.favorite(tile)) { // a five-point star in the picture's bottom right corner, on a dark disc
+        const float cx = image.x1 - 18.0f * s, cy = image.y1 - 18.0f * s, r = 9.0f * s;
+        draw.AddCircleFilled({cx, cy}, r + 5.0f * s, IM_COL32(0, 0, 0, 150));
+        ImVec2 points[10];
+        for (int k = 0; k < 10; ++k) {
+            const float angle = -1.5707963f + static_cast<float>(k) * 0.6283185f, radius = k % 2 ? r * 0.45f : r;
+            points[k] = {cx + std::cos(angle) * radius, cy + std::sin(angle) * radius};
+        }
+        for (int k = 0; k < 10; ++k) // triangles from the centre: the star is not convex
+            draw.AddTriangleFilled({cx, cy}, points[k], points[(k + 1) % 10], th().accent);
+    }
+    const std::string& corner = !tile.badge.empty() ? tile.badge : tile.note;
+    if (!corner.empty()) {
+        const float w = badge.width(corner) + 16.0f * s;
+        const float bx = image.x1 - 8.0f * s - w, by = image.y0 + 8.0f * s;
+        const bool warn = !tile.badge.empty();
+        draw.AddRectFilled({bx, by}, {bx + w, by + 22.0f * s}, warn ? th().warn : th().badge, 11.0f * s);
+        badge.center(bx, bx + w, by, 22.0f * s, warn ? th().warnText : th().badgeText, corner);
+    }
+    draw.PushClipRect({x + 8.0f * s, y}, {x + width - 8.0f * s, y + height}, true);
+    const std::string shownTitle = fitted(name, tile.title, width - 20.0f * s);
+    const float tw = name.width(shownTitle);
+    name.left(tw <= width - 16.0f * s ? x + (width - tw) / 2.0f : x + 10.0f * s, y + height - 38.0f * s, 34.0f * s,
+              tile.locked ? th().muted : th().text, shownTitle);
+    draw.PopClipRect();
+}
+
+// The grid's header line: the group shown and how many items, then at the right the order chosen and how many are
+// checked. Returns where the right side's free space ends (for the loading spinner).
+float gridHeader(const Pen& heading, const Pen& small, const Box& box, float pad, const Page& page, float s)
+{
+    const std::string group = tr(page.groups()[page.group()].first.c_str());
+    heading.left(box.x0 + pad + 4.0f * s, box.y0 + pad, 28.0f * s, th().title, group);
+    std::string about = trf("Items: {}", page.visible().size());
+    if (!page.search().empty())
+        about = std::format("\"{}\"  /  {}", page.search(), about);
+    small.left(box.x0 + pad + 16.0f * s + heading.width(group), box.y0 + pad, 28.0f * s, th().muted, about);
+    float right = box.x1 - pad - 4.0f * s;
+    if (page.sort() != std::string(kSorts[0])) { // the order chosen, when it is not the game's
+        const std::string order = trf("Sorted by: {}", tr(page.sort()));
+        small.right(right, box.y0 + pad, 28.0f * s, th().muted, order);
+        right -= small.width(order) + 24.0f * s;
+    }
+    if (!page.checks().empty()) {
+        const std::string checked = trf("Checked: {}", page.checks().size());
+        small.right(right, box.y0 + pad, 28.0f * s, th().accent, checked);
+        right -= small.width(checked) + 24.0f * s;
+    }
+    return right;
+}
+
+void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& page, float s)
+{
+    card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
+    const float pad = 14.0f * s;
+    const Pen heading{draw, fonts.display, 17.0f * s, true};
+    const Pen small{draw, fonts.regular, 14.0f * s};
+    const Pen name{draw, fonts.regular, 14.0f * s};
+    const Pen badge{draw, fonts.bold, 11.0f * s};
+    const Pen letter{draw, fonts.semibold, 30.0f * s};
+
+    const float right = gridHeader(heading, small, box, pad, page, s);
+
+    const Box area{box.x0 + pad, box.y0 + pad + 40.0f * s, box.x1 - pad, box.y1 - pad};
+    if (!page.loadingText().empty() && page.visible().empty() && page.search().empty()) {
+        // Nothing to show yet: the spinner in the middle, and what it waits for.
+        const float cy = area.y0 + area.height() * 0.38f;
+        spinner(draw, (area.x0 + area.x1) / 2.0f, cy, 26.0f * s, th().text, 4.0f * s);
+        Pen{draw, fonts.regular, 17.0f * s}.center(area.x0, area.x1, cy + 44.0f * s, 30.0f * s, th().muted, tr(page.loadingText().c_str()));
+        return;
+    }
+    if (!page.loadingText().empty()) {
+        // Tiles shown, more coming (pictures): small, in the header.
+        small.right(right, box.y0 + pad, 28.0f * s, th().muted, tr(page.loadingText().c_str()));
+        spinner(draw, right - small.width(tr(page.loadingText().c_str())) - 16.0f * s, box.y0 + pad + 14.0f * s, 8.0f * s, th().text, 2.0f * s);
+    }
+    if (page.visible().empty()) {
+        const std::string note = !page.subtitle().empty() && page.tiles().empty() ? std::string(tr(page.subtitle().c_str())) : tr("Nothing matches");
+        small.center(area.x0, area.x1, area.y0 + 40.0f * s, 30.0f * s, th().muted, note);
+        return;
+    }
+    const float gap = 12.0f * s;
+    const float width = (area.width() - gap * static_cast<float>(kGridColumns - 1)) / static_cast<float>(kGridColumns);
+    const float height = width * 0.72f + 44.0f * s;
+    const std::size_t rows = (page.visible().size() + kGridColumns - 1) / kGridColumns;
+    const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (area.height() + gap) / (height + gap)));
+    const std::size_t firstRow = firstVisible(page.selected() / kGridColumns, rows, capacity);
+    for (std::size_t i = firstRow * kGridColumns; i < std::min(page.visible().size(), (firstRow + capacity) * kGridColumns); ++i) {
+        const std::size_t index = page.visible()[i];
+        const Tile& tile = page.tiles()[index];
+        const float x = area.x0 + static_cast<float>(i % kGridColumns) * (width + gap);
+        const float y = area.y0 + static_cast<float>(i / kGridColumns - firstRow) * (height + gap);
+        const bool focused = i == page.selected(), checked = page.checked(index);
+        const Box cell{x, y, x + width, y + height};
+        spot(cell, Spot::Tile, i);
+        tileCell(draw, letter, badge, name, page, tile, cell, width, height, focused, checked, s);
+    }
+    if (rows > capacity) {
+        const float track = area.height();
+        const float thumb = std::max(24.0f * s, track * static_cast<float>(capacity) / static_cast<float>(rows));
+        const float top = area.y0 + (track - thumb) * static_cast<float>(firstRow) / static_cast<float>(rows - capacity);
+        draw.AddRectFilled({box.x1 + 5.0f * s, top}, {box.x1 + 9.0f * s, top + thumb}, th().borderStrong, 2.0f * s);
+    }
+}
+
+// The focused tile, the quantity, the command, the checked tiles, the keys.
+// The commands, on the checked tiles or the focused one: Enter's in white, Delete's outlined in red beside it, then what
+// this game version lacks of them. Drawn from `y`; returns where what follows starts.
+float tileCommands(ImDrawList& draw, const Pen& button, const Pen& small, const Pen& body, const Menu& menu, float x, float y,
+                   float width, float s)
+{
+    const Page& page = menu.current();
+    const std::string* off = menu.unavailable(page.verb());
+    const std::string* off2 = menu.unavailable(page.alternateVerb());
+    const bool nothing = page.checks().empty() && (!page.focused() || page.focused()->locked);
+    const bool blocked = nothing || off;
+    const bool two = !page.alternateVerb().empty();
+    // Each button by its own verb: one this game version lacks shows its bare name.
+    const auto label = [&](const std::string& verb, const std::string* unavailable) {
+        std::string upper = verb;
+        for (char& c : upper)
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (unavailable)
+            return upper;
+        if (nothing)
+            return std::string(page.focused() ? tr("KEPT BY THE GAME") : tr("NOTHING SELECTED"));
+        if (!page.checks().empty() && !two)
+            return std::format("{}  ·  {}  ·  x {}", upper, trf("CHECKED: {}", page.checks().size()), page.quantity());
+        return std::format("{}  x {}", upper, page.quantity());
+    };
+    const float buttonHeight = 54.0f * s, buttonGap = 10.0f * s;
+    const float firstWidth = two ? (width - buttonGap) / 2.0f : width;
+    if (!blocked && th().motif == Motif::Ring)
+        glow(draw, x, y, x + firstWidth, y + buttonHeight, th().radiusButton * s, s);
+    if (!blocked && th().motif == Motif::Notch) {
+        const float c = 12.0f * s;
+        const ImVec2 points[] = {{x + c, y}, {x + firstWidth, y}, {x + firstWidth - c, y + buttonHeight}, {x, y + buttonHeight}};
+        draw.AddConvexPolyFilled(points, 4, th().primary);
+    } else {
+        card(draw, {x, y, x + firstWidth, y + buttonHeight}, th().radiusButton * s, blocked ? th().chip : th().primary,
+             blocked ? th().border : th().primaryBorder, 1.0f);
+    }
+    spot({x, y, x + firstWidth, y + buttonHeight}, Spot::Command, 0);
+    button.center(x, x + firstWidth, y, buttonHeight, blocked ? th().muted : th().primaryText, label(tr(page.verb().c_str()), off));
+    small.center(x, x + firstWidth, y + buttonHeight + 8.0f * s, 22.0f * s, th().faint, tr("Enter"));
+    if (two && (!blocked || off)) {
+        const float x2 = x + firstWidth + buttonGap;
+        card(draw, {x2, y, x + width, y + buttonHeight}, th().radiusButton * s, off2 ? th().chip : th().danger,
+             off2 ? th().border : th().dangerBorder, 1.0f);
+        spot({x2, y, x + width, y + buttonHeight}, Spot::Command, 1);
+        button.center(x2, x + width, y, buttonHeight, off2 ? th().muted : th().dangerText, label(tr(page.alternateVerb().c_str()), off2));
+        small.center(x2, x + width, y + buttonHeight + 8.0f * s, 22.0f * s, th().faint, tr("Delete"));
+    }
+    y += buttonHeight + 42.0f * s;
+    // What this game version lacks, said where the player looks for it.
+    for (const std::string* reason : {off, off2 == off ? nullptr : off2})
+        if (reason) {
+            const std::string verb = tr((reason == off ? page.verb() : page.alternateVerb()).c_str());
+            y += body.paragraph(x, y, width, th().warnText, std::format("{}: {}", verb, tr(reason->c_str()))) + 10.0f * s;
+        }
+    return y;
+}
+
+// The grid's controls, under its side panel: the keys and what they do.
+void gridControls(ImDrawList& draw, const Fonts& fonts, const Box& controls, const Page& page, float s)
+{
+    const float pad = 18.0f * s;
+    const Pen heading{draw, fonts.semibold, 13.0f * s};
+    card(draw, controls, th().radiusCard * s, th().card, th().border, 1.0f);
+    heading.at(controls.x0 + pad, controls.y0 + 14.0f * s, th().text, tr("CONTROLS"));
+    const Pen key{draw, fonts.regular, 13.0f * s};
+    const float half = controls.x0 + controls.width() / 2.0f;
+    const float third = controls.x0 + controls.width() * 0.68f;
+    const float second = page.alternateVerb().empty() ? half : controls.x0 + controls.width() * 0.36f;
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 38.0f * s, 30.0f * s, "Enter", page.verb());
+    if (!page.alternateVerb().empty())
+        keyHint(draw, key, second, controls.y0 + 38.0f * s, 30.0f * s, "Del", page.alternateVerb());
+    keyHint(draw, key, page.alternateVerb().empty() ? half : third, controls.y0 + 38.0f * s, 30.0f * s, "Space", "Check");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 70.0f * s, 30.0f * s, "Arrows", "Move");
+    keyHint(draw, key, half, controls.y0 + 70.0f * s, 30.0f * s, "Tab", "Group");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 102.0f * s, 30.0f * s, "Backspace", "Erase");
+    keyHint(draw, key, half, controls.y0 + 102.0f * s, 30.0f * s, "Esc", page.search().empty() ? "Back" : "Clear search");
+    keyHint(draw, key, controls.x0 + pad, controls.y0 + 134.0f * s, 30.0f * s, "Ctrl+F", "Favorite");
+    keyHint(draw, key, half, controls.y0 + 134.0f * s, 30.0f * s, "Ctrl+S", "Sort");
+}
+
+// Quantity: the steps, the current one lit. Drawn from `y`; returns where what follows starts.
+float quantityChips(ImDrawList& draw, const Pen& heading, const Pen& small, const Pen& body, const Page& page, float x, float y,
+                    float width, float s)
+{
+    heading.at(x, y, th().text, tr("QUANTITY"));
+    small.at(x + heading.width(tr("QUANTITY")) + 12.0f * s, y, th().faint, "- / +");
+    y += 26.0f * s;
+    const std::size_t perRow = 5;
+    const float chipGap = 8.0f * s, chipWidth = (width - chipGap * (perRow - 1)) / static_cast<float>(perRow), chipHeight = 40.0f * s;
+    for (std::size_t i = 0; i < std::size(kQuantities); ++i) {
+        const float cx = x + static_cast<float>(i % perRow) * (chipWidth + chipGap);
+        const float cy = y + static_cast<float>(i / perRow) * (chipHeight + chipGap);
+        const bool lit = kQuantities[i] == page.quantity();
+        card(draw, {cx, cy, cx + chipWidth, cy + chipHeight}, th().radiusChip * s, lit ? th().chipOn : th().well,
+             lit ? th().chipOnBorder : th().border, 1.0f);
+        spot({cx, cy, cx + chipWidth, cy + chipHeight}, Spot::Quantity, i);
+        body.center(cx, cx + chipWidth, cy, chipHeight, lit ? th().chipOnText : th().text, std::format("{}", kQuantities[i]));
+    }
+    y += (chipHeight + chipGap) * 2.0f + 8.0f * s;
+    return y;
+}
+
+// The checked tiles, one line each with the quantity, from `y` down to `bottom`, then how many more.
+void checkedList(ImDrawList& draw, const Pen& heading, const Pen& small, const Pen& body, const Page& page, float x, float y,
+                 float width, float bottom, float s)
+{
+    if (page.checks().empty())
+        return;
+    draw.AddLine({x, y}, {x + width, y}, th().border, 1.0f);
+    y += 14.0f * s;
+    heading.at(x, y, th().text, trf("CHECKED: {}", page.checks().size()));
+    y += 28.0f * s;
+    for (std::size_t i = 0; i < page.checks().size(); ++i) {
+        if (y + 40.0f * s > bottom) {
+            small.at(x, y + 4.0f * s, th().muted, trf("More: {}", page.checks().size() - i));
+            break;
+        }
+        const Tile& tile = page.tiles()[page.checks()[i]];
+        draw.AddRectFilled({x, y}, {x + width, y + 36.0f * s}, th().well, th().radiusChip * s);
+        draw.PushClipRect({x, y}, {x + width - 70.0f * s, y + 36.0f * s}, true);
+        body.left(x + 12.0f * s, y, 36.0f * s, th().text, fitted(body, tile.title, width - 70.0f * s - 12.0f * s));
+        draw.PopClipRect();
+        body.right(x + width - 12.0f * s, y, 36.0f * s, th().muted, std::format("x {}", page.quantity()));
+        y += 42.0f * s;
+    }
+}
+
+void tileSide(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, float s)
+{
+    const Page& page = menu.current();
+    const float pad = 18.0f * s;
+    const Pen title{draw, fonts.semibold, 20.0f * s};
+    const Pen small{draw, fonts.regular, 13.0f * s};
+    const Pen body{draw, fonts.regular, 15.0f * s};
+    const Pen heading{draw, fonts.semibold, 13.0f * s};
+    const Pen pillPen{draw, fonts.semibold, 12.0f * s};
+    const Pen button{draw, fonts.bold, 15.0f * s};
+
+    const float controlsHeight = 172.0f * s;
+    const Box main{box.x0, box.y0, box.x1, box.y1 - controlsHeight - 14.0f * s};
+    card(draw, main, th().radiusCard * s, th().card, th().border, 1.0f);
+    float y = main.y0 + pad;
+    const float x = main.x0 + pad, width = main.width() - pad * 2.0f;
+
+    if (const Tile* tile = page.focused()) {
+        const float side = 92.0f * s;
+        picture(draw, Pen{draw, fonts.semibold, 34.0f * s}, {x, y, x + side, y + side}, *tile, 14.0f * s);
+        draw.PushClipRect({x + side, y}, {main.x1 - pad, y + side}, true);
+        title.at(x + side + 16.0f * s, y + 6.0f * s, th().text, fitted(title, tile->title, main.x1 - pad - (x + side + 16.0f * s)));
+        draw.PopClipRect();
+        float px = x + side + 16.0f * s;
+        for (const std::string& text : {tile->group, tile->note, tile->badge}) {
+            if (text.empty())
+                continue;
+            px += pill(draw, pillPen, px, y + 44.0f * s, text, IM_COL32(0, 0, 0, 0), th().borderStrong, th().text) + 8.0f * s;
+        }
+        y += side + 20.0f * s;
+        if (!tile->description.empty())
+            y += body.paragraph(x, y, width, th().muted, tile->description) + 20.0f * s;
+    }
+
+    y = quantityChips(draw, heading, small, body, page, x, y, width, s);
+    y = tileCommands(draw, button, small, body, menu, x, y, width, s);
+    checkedList(draw, heading, small, body, page, x, y, width, main.y1 - pad, s);
+
+    gridControls(draw, fonts, {box.x0, box.y1 - controlsHeight, box.x1, box.y1}, page, s);
+}
+
+} // namespace
+
+// A font from a file, or from `bytes` when given (the atlas keeps its own copy), with Windows' fonts merged behind it.
+ImFont* loadFont(const std::string& path, const std::optional<std::string>& bytes)
+{
+    ImFontAtlas& atlas = *ImGui::GetIO().Fonts;
+    ImFont* font = nullptr;
+    if (bytes && !bytes->empty()) {
+        void* copy = IM_ALLOC(bytes->size());
+        std::memcpy(copy, bytes->data(), bytes->size());
+        font = atlas.AddFontFromMemoryTTF(copy, static_cast<int>(bytes->size()), 32.0f); // the atlas frees it
+    } else {
+        font = atlas.AddFontFromFileTTF(path.c_str(), 32.0f);
+    }
+    if (!font)
+        return nullptr;
+    // Glyphs load on demand (ImGui 1.92+): the merged fonts cost nothing until a character needs them.
+    const std::string_view language = xm::language();
+    std::vector<const char*> behind;
+    if (path.find("segoeui") == std::string::npos)
+        behind.push_back("C:\\Windows\\Fonts\\segoeui.ttf");
+    const char* chinese = "C:\\Windows\\Fonts\\msyh.ttc";
+    const char* japanese = "C:\\Windows\\Fonts\\YuGothM.ttc";
+    const char* korean = "C:\\Windows\\Fonts\\malgun.ttf";
+    if (language == "ja")
+        behind.insert(behind.end(), {japanese, chinese, korean});
+    else if (language == "ko")
+        behind.insert(behind.end(), {korean, chinese, japanese});
+    else
+        behind.insert(behind.end(), {chinese, japanese, korean});
+    for (const char* file : behind) {
+        std::error_code missing;
+        if (!std::filesystem::exists(file, missing))
+            continue;
+        ImFontConfig merge;
+        merge.MergeMode = true;
+        atlas.AddFontFromFileTTF(file, 32.0f, &merge);
+    }
+    return font;
+}
+
+std::string loadThemeFonts(const Theme& theme, const std::string& folder, Fonts& fonts,
+                           const std::function<std::optional<std::string>(const std::string& name)>& stored)
+{
+    std::string failed;
+    const auto load = [&](const std::string& file) -> ImFont* {
+        if (file.empty())
+            return nullptr;
+        const std::string path = folder.empty() ? file : folder + "\\" + file;
+        std::string name = folder.empty() ? file : folder + "/" + file; // in the store, '/' between folders
+        std::ranges::replace(name, '\\', '/');
+        ImFont* font = loadFont(path, stored ? stored(name) : std::nullopt);
+        if (!font)
+            failed += (failed.empty() ? "" : ", ") + path;
+        return font;
+    };
+    if (ImFont* body = load(theme.bodyFont))
+        fonts.regular = body;
+    if (ImFont* strong = load(theme.strongFont))
+        fonts.semibold = fonts.bold = strong;
+    if (ImFont* display = load(theme.displayFont))
+        fonts.display = display;
+    return failed;
+}
+
+const Hotspot* hotspotAt(std::span<const Hotspot> spots, float x, float y)
+{
+    // The last drawn is on top.
+    for (auto it = spots.rbegin(); it != spots.rend(); ++it)
+        if (x >= it->x0 && x < it->x1 && y >= it->y0 && y < it->y1)
+            return &*it;
+    return nullptr;
+}
+
+// Over a grid's tile that has a description, at (x, y): its title and description in a box beside the pointer.
+static void tileTip(ImDrawList& draw, const Fonts& fonts, const Menu& menu, std::span<const Hotspot> spots, float x, float y, float scale)
+{
+    const Hotspot* under = hotspotAt(spots, x, y);
+    const Page& page = menu.current();
+    if (!under || under->spot != Spot::Tile || !page.isGrid() || under->index >= page.visible().size())
+        return;
+    const Tile& tile = page.tiles()[page.visible()[under->index]];
+    if (tile.description.empty() || !fonts.regular)
+        return;
+    const float s = scale, pad = 14.0f * s, wrap = 420.0f * s;
+    const Pen title{draw, fonts.semibold ? fonts.semibold : fonts.regular, 17.0f * s};
+    const Pen body{draw, fonts.regular, 15.0f * s};
+    const float textHeight = body.font->CalcTextSizeA(body.size, FLT_MAX, wrap, tile.description.c_str()).y;
+    const float w = wrap + pad * 2.0f, h = pad * 2.0f + 26.0f * s + textHeight;
+    // Beside the pointer, kept on screen: to its left, or above it, near the right or bottom edge.
+    const ImVec2 screen = draw.GetClipRectMax();
+    float bx = x + 24.0f * s, by = y + 24.0f * s;
+    if (bx + w > screen.x)
+        bx = std::max(0.0f, x - 12.0f * s - w);
+    if (by + h > screen.y)
+        by = std::max(0.0f, screen.y - h);
+    // Opaque over the tiles, and set apart from them: the panel's color under the focused card's (a theme may make both
+    // almost clear, and the tiles are as dark), the focus color around. No shadow: tile names just below it, darkened,
+    // looked seen through it.
+    const float radius = th().radiusCard * s;
+    draw.AddRectFilled({bx, by}, {bx + w, by + h}, th().panel | IM_COL32_A_MASK, radius);
+    card(draw, {bx, by, bx + w, by + h}, radius, th().cardFocus, th().focus, 1.5f * s);
+    title.at(bx + pad, by + pad, th().text, fitted(title, tile.title, wrap));
+    body.paragraph(bx + pad, by + pad + 26.0f * s, wrap, th().text, tile.description);
+}
+
+void drawPointer(ImDrawList& draw, const Fonts& fonts, const Menu& menu, std::span<const Hotspot> spots, float x, float y, float scale)
+{
+    if (const Hotspot* under = hotspotAt(spots, x, y))
+        draw.AddRect({under->x0, under->y0}, {under->x1, under->y1}, withAlpha(th().focus, 90), th().radiusChip * scale, 0, 1.5f * scale);
+    tileTip(draw, fonts, menu, spots, x, y, scale);
+    const float s = scale * 1.3f;
+    const ImVec2 arrow[] = {{x, y}, {x, y + 22.0f * s}, {x + 6.0f * s, y + 16.5f * s}, {x + 10.5f * s, y + 25.0f * s},
+                            {x + 14.0f * s, y + 23.5f * s}, {x + 9.8f * s, y + 15.2f * s}, {x + 17.0f * s, y + 15.2f * s}};
+    draw.AddConcavePolyFilled(arrow, 7, th().focus);
+    draw.AddPolyline(arrow, 7, th().onAccent, ImDrawFlags_Closed, 1.4f * s);
+}
+
+
+void useTheme(const Theme* theme)
+{
+    g_theme = theme;
+}
+
+void drawMenu(ImDrawList& draw, const Fonts& given, const Menu& menu, const Frame& frame, const Chrome& chrome,
+              std::vector<Hotspot>* spots)
+{
+    if (spots)
+        spots->clear();
+    g_spots = spots;
+    g_picture = &chrome.picture;
+    g_artwork = chrome.artwork;
+    g_themeArtwork = chrome.themeArtwork;
+    g_pointer = {chrome.pointerX, chrome.pointerY};
+    g_theme = chrome.theme;
+    struct Reset {
+        ~Reset()
+        {
+            g_spots = nullptr;
+            g_picture = nullptr;
+            g_artwork = nullptr;
+            g_themeArtwork = nullptr;
+            g_pointer = {-1.0f, -1.0f};
+        }
+    } reset;
+    Fonts fonts = given;
+    fonts.semibold = fonts.semibold ? fonts.semibold : fonts.regular;
+    fonts.bold = fonts.bold ? fonts.bold : fonts.semibold;
+    fonts.display = fonts.display ? fonts.display : fonts.bold;
+    const float s = frame.scale;
+    const Box all{frame.x, frame.y, frame.x + frame.width, frame.y + frame.height};
+    card(draw, all, th().radiusFrame * s, th().panel, th().frame, 1.0f);
+
+    const float pad = 16.0f * s;
+    const float headerHeight = 78.0f * s, footerHeight = 50.0f * s;
+    header(draw, fonts, {all.x0 + 22.0f * s, all.y0, all.x1 - 22.0f * s, all.y0 + headerHeight}, chrome, s);
+    draw.AddLine({all.x0, all.y0 + headerHeight}, {all.x1, all.y0 + headerHeight}, th().border, 1.0f);
+    draw.AddLine({all.x0, all.y1 - footerHeight}, {all.x1, all.y1 - footerHeight}, th().border, 1.0f);
+    footer(draw, fonts, {all.x0 + 22.0f * s, all.y1 - footerHeight, all.x1 - 22.0f * s, all.y1}, chrome, s);
+
+    const float top = all.y0 + headerHeight + pad, bottom = all.y1 - footerHeight - pad;
+    if (menu.path().size() > 1 && menu.current().isGrid()) {
+        // Item grid: the sections shrink to a rail of icons, the page's groups take their place.
+        const float railWidth = 76.0f * s, groupsWidth = 300.0f * s, sideWidth = 400.0f * s;
+        const Box railBox{all.x0 + pad, top, all.x0 + pad + railWidth, bottom};
+        const Box groupsBox{railBox.x1 + pad, top, railBox.x1 + pad + groupsWidth, bottom};
+        const Box sideBox{all.x1 - pad - sideWidth, top, all.x1 - pad, bottom};
+        rail(draw, railBox, menu, s);
+        groups(draw, fonts, groupsBox, menu.current(), s);
+        tiles(draw, fonts, {groupsBox.x1 + pad, top, sideBox.x0 - pad - 10.0f * s, bottom}, menu.current(), s);
+        tileSide(draw, fonts, sideBox, menu, s);
+        return;
+    }
+    const float navWidth = 290.0f * s, sideWidth = 410.0f * s;
+    const Box nav{all.x0 + pad, top, all.x0 + pad + navWidth, bottom};
+    const Box detail{all.x1 - pad - sideWidth, top, all.x1 - pad, bottom};
+    const Box middle{nav.x1 + pad, top, detail.x0 - pad - 10.0f * s, bottom};
+    sections(draw, fonts, nav, menu, s);
+    page(draw, fonts, middle, menu, s);
+    side(draw, fonts, detail, menu, chrome, s);
+}
+
+void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Frame& frame)
+{
+    const float s = frame.scale;
+    const Pen label{draw, fonts.regular ? fonts.regular : fonts.semibold, 14.0f * s};
+    const Pen key{draw, fonts.semibold ? fonts.semibold : fonts.regular, 12.0f * s};
+    const float height = 34.0f * s, gap = 6.0f * s, pad = 12.0f * s;
+    float y = frame.y + 22.0f * s;
+    for (const Row* row : menu.pinned()) {
+        // What the option is now: ON / OFF, the slider's value, the choice's option.
+        const std::string state = std::visit(Overloaded{
+            [](const Toggle& toggle) { return std::string(tr(*toggle.value ? "ON" : "OFF")); },
+            [](const Slider& slider) { return std::format("{:.2f}", *slider.value); },
+            [](const Choice& choice) { return choiceText(choice); },
+            [](const Info& info) { return info.get(); },
+            [](const auto&) { return std::string(); },
+        }, row->kind);
+        const bool lit = std::holds_alternative<Toggle>(row->kind) && *std::get<Toggle>(row->kind).value;
+        const bool off = menu.unavailable(row->label) != nullptr;
+        const std::string name = tr(row->label.c_str()), shortcut = shortcutName(row->shortcut);
+        const float keyWidth = shortcut.empty() ? 0.0f : key.width(shortcut) + key.size * 1.2f;
+        const float width = pad * 2.0f + (keyWidth > 0 ? keyWidth + 10.0f * s : 0.0f) + label.width(name) +
+                            (state.empty() ? 0.0f : 14.0f * s + label.width(state));
+        const float x = frame.x + 22.0f * s;
+        card(draw, {x, y, x + width, y + height}, th().radiusChip * s, withAlpha(th().card, 225), lit ? th().onBorder : th().border, 1.0f);
+        float cx = x + pad;
+        if (keyWidth > 0) {
+            const float capHeight = key.size * 1.8f, capY = y + (height - capHeight) / 2.0f;
+            card(draw, {cx, capY, cx + keyWidth, capY + capHeight}, key.size * 0.4f, th().well, th().borderStrong, 1.0f);
+            key.center(cx, cx + keyWidth, capY, capHeight, th().muted, shortcut);
+            cx += keyWidth + 10.0f * s;
+        }
+        label.left(cx, y, height, off ? th().faint : th().text, name);
+        cx += label.width(name) + 14.0f * s;
+        if (!state.empty())
+            label.left(cx, y, height, off ? th().faint : lit ? th().on : th().muted, state);
+        y += height + gap;
+    }
+}
+
+void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, const Frame& frame)
+{
+    const float s = frame.scale;
+    const Pen body{draw, fonts.regular ? fonts.regular : fonts.semibold, 16.0f * s};
+    const float width = std::min(frame.width * 0.4f, body.width(text) + 64.0f * s);
+    const float height = 52.0f * s;
+    // In the screen's bottom right corner, out of the game's way, where the eye looks for what just happened.
+    const ImVec2 screen = draw.GetClipRectMax();
+    const float x1 = screen.x - 32.0f * s, y0 = screen.y - 32.0f * s - height;
+    const Box box{x1 - width, y0, x1, y0 + height};
+    card(draw, box, th().radiusChip * s, withAlpha(th().card, 250), th().borderStrong, 1.0f);
+    draw.AddCircleFilled({box.x0 + 22.0f * s, y0 + height / 2.0f}, 5.0f * s, th().on);
+    draw.PushClipRect({box.x0, box.y0}, {box.x1 - 16.0f * s, box.y1}, true);
+    body.left(box.x0 + 40.0f * s, y0, height, th().text, fitted(body, text, width - 16.0f * s - 40.0f * s));
+    draw.PopClipRect();
+}
+
+} // namespace xm

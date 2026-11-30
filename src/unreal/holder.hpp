@@ -1,0 +1,105 @@
+#pragma once
+
+// Keeps manifest values and effects held on the player of an Unreal game: "infinite health", "infinite movement".
+// Values are found by name after each load (the player changes); effects are removed through the game's own
+// function, called with ProcessEvent. Shared by the player module and creator tools, so that
+// what a creator tests is what players get.
+
+#include "core/manifest.hpp"
+#include "core/unreal.hpp"
+
+#include <cstddef>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace xm::unreal {
+
+struct Access {
+    std::function<bool(std::uintptr_t address, void* out, std::size_t size)> read;
+    std::function<bool(std::uintptr_t address, const void* data, std::size_t size)> write;
+    std::function<void(const std::string& text)> log;
+};
+
+class Holder {
+public:
+    explicit Holder(Access access);
+    Holder(const Holder&) = delete;
+    Holder& operator=(const Holder&) = delete;
+
+    // Replaces what is held. Returns one switch per item, values then effects: the menu points to them,
+    // so replaced items are kept allocated. processEventSlot -1: effects cannot be removed, their switches do nothing.
+    std::vector<bool*> replace(const std::vector<ManifestValue>& values, const std::vector<ManifestEffect>& effects,
+                               int processEventSlot);
+    // Starts the thread that holds what is switched on.
+    void start();
+    // Called on the holder's thread after a game is loaded, with the labels it could not find on the character (a
+    // value, or the call that removes an effect) when they differ from the last call: what a game update broke.
+    void onMissing(std::function<void(const std::vector<std::string>& labels)> report) { onMissing_ = std::move(report); }
+    // Holds the game's speed (Unreal's global time dilation, through GameplayStatics.SetGlobalTimeDilation) at what
+    // `factor` gives, read at each pass: 1 is normal. Set again after each load, which brings the world back to 1.
+    // Runs `job` on the holder's thread at its next pass, once a character is there and ProcessEvent detoured: game
+    // functions may be called from it (never from the render thread, which the game thread may be waiting for).
+    // Any thread.
+    using Job = std::function<void(const Reader& ue, std::uintptr_t pawn)>;
+    void run(Job job)
+    {
+        const std::lock_guard guard(jobsLock_);
+        jobs_.push_back(std::move(job));
+    }
+    // Where each item was found on the character: a value's field and its maximum's (0 when held at a number), in the
+    // order replace was given them; zeros for one not found yet, and for effects. For the creators' test bench, which
+    // lowers a value to see it held. Any thread (waits for the pass in progress).
+    struct Where {
+        std::uintptr_t value = 0, max = 0;
+    };
+    std::vector<Where> where() const;
+    void holdSpeed(std::function<float()> factor)
+    {
+        const std::lock_guard guard(lock_);
+        speed_ = std::move(factor);
+    }
+
+private:
+    struct Item;
+    void loop();
+    void findItems(const Reader& ue, std::uintptr_t pawn);
+    void resolve(const Reader& ue, std::uintptr_t pawn, Item& item);
+    void resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item);
+    void resolveEffect(const Reader& ue, std::uintptr_t pawn, Item& item);
+    bool hook(const Reader& ue); // ProcessEvent detoured once, for the speed, the effects' removal and the jobs
+    void setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
+    void holdValues(const Reader& ue, std::uintptr_t pawn);
+    void removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick);
+
+    Access access_;
+    mutable std::mutex lock_;
+    std::vector<std::unique_ptr<Item>> items_;   // current
+    std::vector<std::unique_ptr<Item>> retired_; // replaced, kept for the menu's pointers
+    int processEventSlot_ = -1;
+    bool changed_ = false;
+    std::function<void(const std::vector<std::string>&)> onMissing_;
+    std::vector<std::string> lastMissing_;
+    // While findItems runs: each owner path followed once ("HeroAttributeSet"), with what it was found on. Most items
+    // share a few owners, and each follow walks the object table (0.4 s each: 18 items kept nothing held for 8 s after
+    // a load).
+    std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> owners_;
+    bool caching_ = false;
+    // The owner of `path` from the character, through owners_ while findItems runs.
+    std::uintptr_t ownerOf(const Reader& ue, std::uintptr_t pawn, const std::string& path, std::uintptr_t* parent);
+    std::function<float()> speed_;
+    std::mutex jobsLock_; // apart from lock_, which a pass holds for seconds
+    std::vector<Job> jobs_;
+    // The holder's thread only.
+    bool hooked_ = false;
+    bool hookFailed_ = false;                               // the detour cannot be made in this game
+    std::chrono::steady_clock::time_point hookRetry_{};      // a detour that may pass is not tried before
+    std::uintptr_t statics_ = 0, dilate_ = 0; // GameplayStatics' default object and its SetGlobalTimeDilation
+};
+
+} // namespace xm::unreal

@@ -1,0 +1,314 @@
+// Teleport: positions of the character, kept per game with their map, through the engine's own functions.
+
+#include "positions.hpp"
+
+#include "core/i18n.hpp"
+#include "unreal/calls.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <format>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace positions {
+namespace {
+
+const PwHost* g_host = nullptr;
+xm::unreal::Holder* g_holder = nullptr;
+
+void say(const std::string& text)
+{
+    g_host->log(g_host, text.c_str());
+}
+
+// A file of Pausewand.pak, or nullopt.
+std::optional<std::string> stored(const std::string& name)
+{
+    const std::size_t size = g_host->fileRead(name.c_str(), nullptr, 0);
+    if (size == static_cast<std::size_t>(-1))
+        return std::nullopt;
+    std::string content(size, '\0');
+    g_host->fileRead(name.c_str(), content.data(), content.size());
+    return content;
+}
+
+
+struct Position {
+    std::string map;                    // the world it was taken in ("L_Main")
+    std::string name;                   // "Position 3", or the player's
+    std::vector<std::uint8_t> location; // the FVector as the game has it: 12 bytes (Unreal 4) or 24 (Unreal 5)
+    std::uint32_t id = 0;               // while the game runs: names change, ids do not
+};
+std::uint32_t g_nextPositionId = 1;
+
+// A position as its page shows it: the name being edited, and the position it belongs to.
+struct PositionRow {
+    std::uint32_t id;
+    char name[64];
+};
+std::mutex g_positionsLock;
+std::vector<Position> g_positions;    // newest last
+std::optional<Position> g_lastPoint;  // where the character was before the last teleport
+std::string g_positionsFile; // in Pausewand.pak: teleport/<exe>.txt
+std::deque<PositionRow> g_positionRows; // what the Saved positions page shows, at stable addresses for its pages
+constexpr std::size_t kKeptPositions = 20;
+
+std::string hexOf(const std::vector<std::uint8_t>& bytes)
+{
+    std::string text;
+    for (const std::uint8_t byte : bytes)
+        text += std::format("{:02x}", byte);
+    return text;
+}
+
+void savePositions()
+{
+    std::string text;
+    for (const Position& position : g_positions)
+        text += position.map + '\t' + position.name + '\t' + hexOf(position.location) + '\n';
+    g_host->fileWrite(g_positionsFile.c_str(), text.data(), text.size());
+}
+
+void loadPositions()
+{
+    std::istringstream file(stored(g_positionsFile).value_or(""));
+    for (std::string line; std::getline(file, line);) {
+        const auto a = line.find('\t'), b = line.find('\t', a + 1);
+        if (a == std::string::npos || b == std::string::npos)
+            continue;
+        Position position{line.substr(0, a), line.substr(a + 1, b - a - 1), {}};
+        const std::string hex = line.substr(b + 1);
+        // A file edited by hand may hold anything: a pair that is not hex leaves the line out (an exception here would end
+        // the game at start).
+        bool readable = true;
+        for (std::size_t i = 0; readable && i + 1 < hex.size(); i += 2) {
+            std::uint8_t byte = 0;
+            const auto [end, failure] = std::from_chars(hex.data() + i, hex.data() + i + 2, byte, 16);
+            readable = failure == std::errc{} && end == hex.data() + i + 2;
+            position.location.push_back(byte);
+        }
+        if (!readable)
+            continue;
+        position.id = g_nextPositionId++;
+        if (position.location.size() == 12 || position.location.size() == 24)
+            g_positions.push_back(std::move(position));
+    }
+}
+
+// The world the character is in: its level's Outer.
+std::string mapOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    return ue.nameOf(ue.outerOf(ue.outerOf(pawn)));
+}
+
+// K2_GetActorLocation on the character: its FVector, or empty.
+std::vector<std::uint8_t> locationOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    const std::uintptr_t function = calls::findFunction(ue, ue.classOf(pawn), "K2_GetActorLocation");
+    for (const auto& p : function ? ue.fields(function) : decltype(ue.fields(function)){})
+        if (p.name == "ReturnValue" && (p.size == 12 || p.size == 24) && p.offset >= 0 && p.offset < 64) {
+            std::vector<std::uint8_t> params(static_cast<std::size_t>(p.offset + p.size), 0);
+            if (!calls::call(pawn, function, params.data()).empty())
+                return {};
+            return {params.begin() + p.offset, params.end()};
+        }
+    return {};
+}
+
+// K2_SetActorLocation(location, no sweep, teleport): "" on success.
+std::string moveTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::vector<std::uint8_t>& location)
+{
+    const std::uintptr_t function = calls::findFunction(ue, ue.classOf(pawn), "K2_SetActorLocation");
+    if (!function)
+        return "K2_SetActorLocation not found";
+    const auto parameters = ue.fields(function);
+    std::size_t size = 16;
+    for (const auto& p : parameters) {
+        if (p.offset < 0 || p.size < 0 || p.offset + p.size > 4096)
+            return "unexpected parameters";
+        size = std::max(size, static_cast<std::size_t>(p.offset + p.size));
+    }
+    std::vector<std::uint8_t> params(size, 0);
+    bool placed = false;
+    for (const auto& p : parameters) {
+        if (p.name == "NewLocation" && static_cast<std::size_t>(p.size) == location.size()) {
+            std::memcpy(params.data() + p.offset, location.data(), location.size());
+            placed = true;
+        } else if (p.name == "bTeleport") {
+            params[static_cast<std::size_t>(p.offset)] = 1; // no physics on the way
+        }
+    }
+    if (!placed)
+        return "the position was taken in another engine version";
+    return calls::call(pawn, function, params.data());
+}
+
+void savePosition(void*)
+{
+    g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        auto location = locationOf(ue, pawn);
+        if (location.empty()) {
+            say("teleport: the character's position cannot be read");
+            g_host->notify(xm::tr("The position could not be read"));
+            return;
+        }
+        const std::lock_guard lock(g_positionsLock);
+        int number = 1;
+        for (const Position& position : g_positions)
+            if (position.name.starts_with("Position "))
+                number = std::max(number, std::atoi(position.name.c_str() + 9) + 1);
+        g_positions.push_back({mapOf(ue, pawn), std::format("Position {}", number), std::move(location), g_nextPositionId++});
+        if (g_positions.size() > kKeptPositions)
+            g_positions.erase(g_positions.begin());
+        savePositions();
+        say("teleport: " + g_positions.back().name + " saved in " + g_positions.back().map);
+        g_host->notify(xm::trf("Position saved: {}", g_positions.back().name).c_str());
+    });
+}
+
+// Moves the character to `target`, keeping where it was as the last point.
+void teleport(Position target)
+{
+    g_holder->run([target](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        if (mapOf(ue, pawn) != target.map) {
+            g_host->notify(xm::trf("{} is on another map ({})", target.name, target.map).c_str());
+            return;
+        }
+        auto here = locationOf(ue, pawn);
+        if (const std::string failed = moveTo(ue, pawn, target.location); !failed.empty()) {
+            say("teleport to " + target.name + ": " + failed);
+            g_host->notify(xm::trf("Could not go to {}", target.name).c_str());
+            return;
+        }
+        {
+            const std::lock_guard lock(g_positionsLock);
+            if (!here.empty())
+                g_lastPoint = Position{target.map, "Last point", std::move(here)};
+        }
+        g_host->notify(xm::trf("Teleported: {}", xm::tr(target.name.c_str())).c_str());
+    });
+}
+
+void backToLastPoint(void*)
+{
+    std::optional<Position> last;
+    {
+        const std::lock_guard lock(g_positionsLock);
+        last = g_lastPoint;
+    }
+    if (last)
+        teleport(*last);
+    else
+        g_host->notify(xm::tr("No last point yet: it is kept at each teleport"));
+}
+
+Position* positionOf(const PositionRow& row) // under g_positionsLock
+{
+    const auto found = std::ranges::find(g_positions, row.id, &Position::id);
+    return found == g_positions.end() ? nullptr : &*found;
+}
+
+void goToPosition(void* user)
+{
+    std::optional<Position> found;
+    {
+        const std::lock_guard lock(g_positionsLock);
+        if (const Position* position = positionOf(*static_cast<PositionRow*>(user)))
+            found = *position;
+    }
+    if (found)
+        teleport(*found);
+}
+
+// The name typed on the position's page: kept, or the old one back if it was emptied.
+void renamePosition(void* user)
+{
+    auto& row = *static_cast<PositionRow*>(user);
+    const std::lock_guard lock(g_positionsLock);
+    Position* position = positionOf(row);
+    if (!position)
+        return;
+    std::string name = row.name;
+    while (!name.empty() && name.back() == ' ')
+        name.pop_back();
+    if (name.empty()) {
+        std::snprintf(row.name, sizeof(row.name), "%s", position->name.c_str());
+        return;
+    }
+    position->name = name;
+    savePositions();
+}
+
+void forgetPosition(void* user)
+{
+    const std::lock_guard lock(g_positionsLock);
+    const auto& row = *static_cast<PositionRow*>(user);
+    std::erase_if(g_positions, [&](const Position& position) { return position.id == row.id; });
+    savePositions();
+    g_host->notify(xm::trf("Forgotten: {}", row.name).c_str());
+}
+
+void forgetPositions(void*)
+{
+    const std::lock_guard lock(g_positionsLock);
+    g_positions.clear();
+    savePositions();
+    g_host->notify(xm::tr("Saved positions forgotten"));
+}
+
+// One position's page: go there, its name, forget it.
+void fillPosition(PwPage* page, void* user)
+{
+    auto& row = *static_cast<PositionRow*>(user);
+    const std::lock_guard lock(g_positionsLock);
+    const Position* position = positionOf(row);
+    if (!position) {
+        g_host->decorate(page, "world", xm::tr("This position was forgotten."));
+        return;
+    }
+    g_host->decorate(page, "world", position->map.c_str());
+    g_host->action(page, "Go there", goToPosition, &row);
+    g_host->text(page, "Name", row.name, sizeof(row.name), renamePosition, &row);
+    g_host->action(page, "Forget this position", forgetPosition, &row);
+}
+
+void fillPositions(PwPage* page, void*)
+{
+    const std::lock_guard lock(g_positionsLock);
+    g_positionRows.clear();
+    g_host->decorate(page, "world", xm::trf("Saved positions: {}", g_positions.size()).c_str());
+    for (auto position = g_positions.rbegin(); position != g_positions.rend(); ++position) {
+        PositionRow& row = g_positionRows.emplace_back(PositionRow{position->id, {}});
+        std::snprintf(row.name, sizeof(row.name), "%s", position->name.c_str());
+        g_host->dynamic(page, position->name.c_str(), fillPosition, &row);
+        g_host->describe(page, position->map.c_str());
+    }
+    if (!g_positions.empty()) {
+        g_host->action(page, "Forget every saved position", forgetPositions, nullptr);
+        g_host->describe(page, "Of every map, in this game.");
+    }
+}
+
+} // namespace
+
+void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file)
+{
+    g_host = &host;
+    g_holder = &holder;
+    g_positionsFile = std::move(file);
+    loadPositions();
+    host.action(world, "Save this position", savePosition, nullptr);
+    host.describe(world, "Where the character stands, kept for this game and its map.");
+    host.action(world, "Back to the last point", backToLastPoint, nullptr);
+    host.describe(world, "Where the character was before the last teleport.");
+    host.dynamic(world, "Saved positions", fillPositions, nullptr);
+}
+
+} // namespace positions

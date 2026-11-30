@@ -1,0 +1,258 @@
+# Writing a module (SDK 1.1)
+
+A module adds pages to a game's Pausewand menu. It is a Windows x64 DLL that includes one file, `sdk/pausewand.h`,
+and exports one function. This guide builds a first module step by step, explains the few rules a module lives by,
+then describes every function the menu offers. The header stays the exact reference: each field is commented there.
+
+For a game made with Unreal Engine, you may not need code at all: see [Unreal manifests](manifest.md).
+
+## What a module is
+
+```mermaid
+flowchart LR
+    menu["Pausewand.asi<br/>(the menu)"] -->|"pw_module_start(host)"| module["Your module<br/>mymodule.dll"]
+    module -->|"host->page, host->toggle, ...<br/>build the pages"| menu
+    menu -->|"the player presses a button:<br/>your callback runs"| module
+    module -->|"host->read, host->write<br/>change the game"| game["The game's memory"]
+```
+
+The menu calls you once; you describe your pages with the functions of `host`, pointing rows at your own variables
+and callbacks. From then on the menu draws, navigates and saves settings; your code runs only when the player acts,
+or on threads of your own.
+
+## Your first module
+
+### 1. Write it
+
+```cpp
+#include <pausewand.h>
+
+namespace {
+const PwHost* g_host = nullptr; // the menu's functions, kept for the callbacks
+bool g_god = false;             // the switch writes here; read it wherever you need it
+
+void heal(void*)
+{
+    g_host->notify("Heal: action received"); // a banner on screen, even with the menu closed
+}
+} // namespace
+
+PW_EXPORT bool pw_module_start(const PwHost* host)
+{
+    if (host->version >> 16 != PW_SDK_VERSION_MAJOR)
+        return false; // a runtime of another major version: do not start
+    g_host = host;
+    PwPage* page = host->page(host->root, "My game"); // a page on the home page
+    host->toggle(page, "Infinite health", &g_god);     // a switch bound to g_god
+    host->action(page, "Heal", heal, nullptr);         // a button calling heal()
+    return true;
+}
+```
+
+The switch only flips `g_god`: what "infinite health" means in your game is up to you, typically a thread of yours
+that writes the health while `g_god` is true.
+
+### 2. Build it
+
+From the "x64 Native Tools Command Prompt for VS 2022":
+
+```bat
+cl /LD /std:c++20 /EHsc /O2 /I path\to\sdk mymodule.cpp /Fe:mymodule.dll
+```
+
+Any language that makes a Windows x64 DLL with a C export works; the header is plain C.
+
+### 3. Try it without a game
+
+`build\Release\host_d3d12.exe` opens the menu in a window and loads the modules of its own `Pausewand.pak`:
+
+```powershell
+pwfs add build\Release\Pausewand.pak modules mymodule.dll
+build\Release\host_d3d12.exe
+```
+
+See [Building](building.md#test-hosts) for scripted runs and screenshots.
+
+### 4. Install it in the game
+
+With the game closed: `pwfs add <game folder>\Pausewand.pak modules mymodule.dll`. At the next launch, the "My game"
+page is in the menu. `Pausewand.log`, next to `Pausewand.asi`, says `module started: mymodule.dll`, or why the module
+was refused.
+
+The full example is `examples/example_module/example_module.cpp`; `examples/item_grid/` shows an item grid. The
+player module `modules/unreal_values` is a real module: held values, inventory grids, theme, saved settings.
+
+## The rules
+
+### Lifetime
+
+```mermaid
+sequenceDiagram
+    participant A as Pausewand.asi
+    participant M as Your module
+    A->>M: pw_module_start(host), once, on the render thread
+    M->>A: builds pages, starts its own threads if needed
+    M-->>A: true (started) or false (refused, logged)
+    loop as long as the game runs
+        A->>M: callbacks when the player acts (render thread)
+        M->>A: notify, log, read, write (any thread)
+    end
+    Note over M: never stopped, never unloaded
+```
+
+`pw_module_start` is called once, when the game has created its render window, on that thread. Check the version,
+build your pages, start your threads. Return `false` to refuse to start; the log says so. A module is never stopped
+or unloaded: it lives as long as the game.
+
+### Threads
+
+| Functions | May be called from |
+|---|---|
+| Building the menu: `page`, `toggle`, `slider`, `choice`, `action`, `text`, `info`, `describe`, `decorate`, `dynamic`, `grid`, `tile`, `alternate`, `image`, `loading` | `pw_module_start`, or the fill function of a dynamic page or a grid |
+| Everything else (`read`, `write`, `notify`, `log`, `fileRead`...) | any thread, yours included, unless its comment says otherwise |
+
+Your **callbacks** (an action's `run`, a fill, a grid's `run`, a text's `changed`, an info's `value`) run on the
+game's render thread, inside its frame. Keep them short, and never wait there for something that needs a next frame:
+the game would freeze. Slow work belongs on a thread of yours, which hands its result back through a variable.
+
+```mermaid
+flowchart LR
+    subgraph render["Game's render thread"]
+        cb["Your callbacks:<br/>short, never waiting"]
+    end
+    subgraph yours["Your threads"]
+        work["Slow work: scans, game calls,<br/>holding values"]
+    end
+    cb -->|"sets a flag"| work
+    work -->|"writes a variable<br/>a row points to"| cb
+```
+
+### Memory
+
+Texts are UTF-8, and the menu copies them unless the header says otherwise. What a row points to (a `bool`, a
+`float`, an index, a text buffer, your `user` pointer) stays in your memory, alive as long as the row: for a dynamic
+page, until it is rebuilt. Globals, or objects you never free, are the simple way.
+
+### Versions
+
+`host->version` is the runtime's `PW_SDK_VERSION`, major version in the high 16 bits. Refuse to start if the major
+version differs. Every 1.x keeps the fields of `PwHost` as they are and only adds new ones at the end. A function
+added after 1.0 is marked "since 1.1" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
+module also starts on an older runtime, without that function.
+
+```cpp
+if (PW_HAS(host, gameVersion))
+    host->gameVersion("1.2.0");
+```
+
+## The menu's structure
+
+```mermaid
+flowchart TD
+    root["host->root<br/>(home page)"] --> page["page: My game"]
+    root --> world["page: World"]
+    page --> t1["toggle: Infinite health"]
+    page --> a1["action: Heal"]
+    page --> s1["slider: Game speed"]
+    page --> sub["page: Teleport"]
+    root --> grid["grid: Add items"]
+    grid --> tiles["tiles, rebuilt by fill<br/>about once a second"]
+    sub --> dyn["dynamic page:<br/>rebuilt at each opening"]
+```
+
+Pages hang from `host->root` or from each other. Rows belong to a page, in the order you add them. A **dynamic page**
+or a **grid** is filled by a function of yours, called when it opens (and, for a grid, about once a second while it
+is open), for lists known only in game.
+
+## The functions
+
+### Building the menu
+
+| Function | What it adds |
+|---|---|
+| `page(parent, title)` | A page, opened from `parent` (`host->root` for the home page). |
+| `toggle(page, label, &value)` | A switch, bound to a `bool`. |
+| `slider(page, label, &value, min, max, step)` | A slider, bound to a `float`. |
+| `choice(page, label, &index, options, count)` | A choice among options, bound to an index. |
+| `action(page, label, run, user)` | A button: `run(user)` on the render thread. |
+| `text(page, label, buffer, size, changed, user)` | A text field the player types in. |
+| `info(page, label, value, user)` | A value read from the game, written by `value` at each display. |
+| `describe(page, text)` | An explanation under the last row added; in a grid's fill, the last tile's description, shown beside the grid when it has focus and on hover. |
+| `decorate(page, icon, subtitle)` | A page's icon (`player`, `inventory`, `add`, `world`, `settings`, `status`, `search`) and its line under the title. |
+| `dynamic(parent, title, fill, user)` | A page rebuilt at each opening. |
+
+Every switch, slider and choice is saved with the player's settings and put back at the next launch, except on
+dynamic pages, which are rebuilt each time. The player can
+also pin a row to see it over the game, and give a switch or an action a key shortcut: your module has nothing to do.
+
+### Item grids
+
+```mermaid
+sequenceDiagram
+    participant P as Player
+    participant A as Menu
+    participant M as Your module
+    P->>A: opens the grid
+    A->>M: fill(page, user)
+    M->>A: tile, image, describe, for each item
+    P->>A: searches, checks tiles, picks a quantity
+    P->>A: Enter
+    A->>M: run(user, tiles, count, quantity)
+    Note over A,M: fill again about once a second while open
+```
+
+`grid(parent, title, verb, fill, run, user)` creates a grid. The player searches it by typing, filters it by group,
+checks tiles and chooses a quantity; Enter calls `run` with the checked tiles, or the focused one, by their index in
+the order `fill` added them. In `fill`:
+
+- `tile(page, title, group, note, badge, locked)` adds a tile: `group` files it ("Potions"), `note` shows in a corner
+  ("x 5"), `badge` too ("QUEST"); a locked tile is shown but never acted on;
+- `image(page, texture)` gives it the game's own picture (its Direct3D texture);
+- `describe(page, text)` gives it a description, lines separated by `\n`: the game's text for the item, and anything
+  worth knowing (its weight, its price);
+- `loading(page, text)` shows what is still loading, with a spinner, until a fill gives none.
+
+`alternate(grid, verb, run, user)` adds a second command, on Delete ("Remove" where Enter adds). `keep(texture)` hands
+a texture to the menu as soon as it exists: in Direct3D 12 the menu copies it at once, since games free textures they
+no longer show.
+
+### Reading and changing the game
+
+| Function | Role |
+|---|---|
+| `find(pattern)` | The address of the first match of a byte signature (`"48 8B ?? 05"`, `??` for any byte) in the executable's code, or 0. |
+| `read(address, out, size)` / `write(address, data, size)` | Read and write the game's memory: `false` on an invalid address, never a crash. `write` also works on code. |
+| `window()` | The game's window (an `HWND`). |
+
+### Talking to the player
+
+| Function | Role |
+|---|---|
+| `log(host, text)` | A line in `Pausewand.log`, prefixed with your module's name. |
+| `notify(text)` | A banner on screen for a few seconds, even with the menu closed. |
+| `language()` / `translate(english)` | The menu's language (`"en"`, `"fr"`...), and the translation of a text the menu knows. |
+| `unavailable(label, reason)` | Greys out a row the game version does not allow, with the reason. |
+| `theme(text, folder)` | The menu's look for this game: see [Themes](themes.md). |
+| `artwork(texture)` | Since 1.1 (`PW_HAS`): a game texture at the top of the right panel, given to `keep` first. A theme's own `artwork` image comes first. |
+| `gameVersion(text)` | Since 1.1 (`PW_HAS`): the game's version as the game shows it ("1.2.0"), at the bottom right of the menu beside the menu's own. Without it, the executable's version, when it is short and readable. |
+
+### Keeping files and reading input
+
+| Function | Role |
+|---|---|
+| `fileRead`, `fileWrite`, `fileList` | The menu's files ("teleport/MyGame.txt", `/` between folders). Reads look in the player's store first, then in `Pausewand.pak`; writes go to the player's store, which no update touches. Ship default files in the pack; the player's version, once written, comes first. |
+| `menuOpen()` | Whether the menu is open: its keys then belong to the menu. |
+| `holdInput(bool)` / `pointerMotion(&dx, &dy)` | Take the keyboard and mouse from the game (for a free camera), then give them back. |
+
+### Creator tools
+
+`capture`, `activate`, `pointer` and `play` are for tools and automatic tests: a screenshot, the window in the
+foreground, a simulated cursor, navigation played in the menu. A module for players does not need them.
+
+## Shipping
+
+A module goes in the `modules/` folder of the game's `Pausewand.pak`, with its fonts and files. Players install the
+pack and the ASI as described in [Installing](installing.md).
+
+Two rules hold for every module: **no network access** (the runtime never connects anywhere, and a module must not
+either), and **single-player games only** (no module for a competitive online game).

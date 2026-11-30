@@ -1,0 +1,496 @@
+#include "core/manifest.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <format>
+#include <iterator>
+#include <sstream>
+
+namespace xm {
+
+namespace {
+
+// The next word in quotes ("Free camera"), taken from the front of `remaining`; false if there is none.
+bool takeQuoted(std::string_view& remaining, std::string& out)
+{
+    while (remaining.starts_with(' '))
+        remaining.remove_prefix(1);
+    if (!remaining.starts_with('"'))
+        return false;
+    const auto close = remaining.find('"', 1);
+    if (close == std::string_view::npos)
+        return false;
+    out = std::string(remaining.substr(1, close - 1));
+    remaining.remove_prefix(close + 1);
+    return !out.empty();
+}
+
+// Hex offsets written "0x110", from words[first] on: false if one is not, or is out of reach.
+bool parseOffsets(const std::vector<std::string>& words, std::size_t first, std::vector<std::int32_t>& offsets)
+{
+    offsets.clear();
+    for (std::size_t i = first; i < words.size(); ++i) {
+        std::int32_t offset = -1;
+        const std::string& word = words[i];
+        const bool prefixed = word.starts_with("0x");
+        const auto [end, failure] = std::from_chars(word.data() + (prefixed ? 2 : 0), word.data() + word.size(), offset, 16);
+        if (!prefixed || failure != std::errc{} || end != word.data() + word.size() || offset < 0 || offset > 0x10000)
+            return false;
+        offsets.push_back(offset);
+    }
+    return true;
+}
+
+std::string offsetsText(const std::vector<std::int32_t>& offsets)
+{
+    std::string text;
+    for (const std::int32_t offset : offsets)
+        text += std::format(" 0x{:X}", offset);
+    return text;
+}
+
+bool inventoryKey(const std::string& key)
+{
+    static constexpr const char* kKeys[] = {"inventory", "itemdefinition", "itemcount", "catalog", "exclude", "items", "create", "handle",
+                                            "locked", "gold", "give", "remove", "consume", "rows", "slots", "icon"};
+    return std::ranges::find(kKeys, key) != std::end(kKeys);
+}
+
+// An inventory line ("inventory", "catalog", "create"...) into `inventory`; false and `error` set if it is malformed.
+bool parseInventoryLine(const std::string& key, const std::string& rest, int number, ManifestInventory& inventory, std::string& error)
+{
+    std::istringstream parts(rest);
+    std::vector<std::string> w;
+    for (std::string word; parts >> word;)
+        w.push_back(word);
+    // Words each line takes: a call names its function, after a class for the ones not called on the owner.
+    const bool hasClass = key == "create" || key == "handle" || key == "locked" || key == "gold";
+    const bool isCall = hasClass || key == "give" || key == "remove" || key == "consume";
+    const std::size_t needed = key == "items" ? 4 : key == "catalog" ? 3 : key == "exclude" || key == "inventory" || key == "slots" || (isCall && !hasClass) ? 1 : 2;
+    const bool exact = !isCall && key != "inventory" && key != "slots" && key != "icon" && key != "catalog";
+    if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 4)) {
+        error = key == "inventory" ? std::format("line {}: inventory takes 1 or 2 words", number)
+                : key == "catalog"   ? std::format("line {}: catalog takes 3 or 4 words", number)
+                                  : std::format("line {}: {} takes {}{} words", number, key, exact ? "" : "at least ", needed);
+        return false;
+    }
+    if (key == "inventory") {
+        inventory.owner = w[0];
+        inventory.array = w.size() > 1 ? w[1] : "";
+    } else if (key == "items") {
+        int* numbers[] = {&inventory.itemSize, &inventory.itemDefinitionOffset, &inventory.itemCountOffset};
+        inventory.itemsFunction = w[0];
+        for (int i = 0; i < 3; ++i) {
+            const auto [end, failure] = std::from_chars(w[i + 1].data(), w[i + 1].data() + w[i + 1].size(), *numbers[i]);
+            if (failure != std::errc{} || end != w[i + 1].data() + w[i + 1].size() || *numbers[i] < 0) {
+                error = std::format("line {}: items <function> <entry size> <definition offset> <quantity offset>", number);
+                return false;
+            }
+        }
+    } else if (key == "rows") {
+        inventory.rowDefinition = w[0], inventory.rowCount = w[1];
+    } else if (key == "slots") {
+        inventory.slots = w;
+    } else if (key == "icon") {
+        inventory.iconField = w[0];
+        if (!parseOffsets(w, 1, inventory.iconPath)) {
+            error = std::format("line {}: icon <field> <hex offsets 0x...>", number);
+            return false;
+        }
+    } else if (key == "itemdefinition")
+        inventory.definitionClass = w[0], inventory.definitionField = w[1];
+    else if (key == "itemcount")
+        inventory.countClass = w[0], inventory.countField = w[1];
+    else if (key == "catalog")
+        inventory.catalogClass = w[0], inventory.tagField = w[1], inventory.titleField = w[2],
+        inventory.descriptionField = w.size() > 3 ? w[3] : "";
+    else if (key == "exclude")
+        inventory.excluded.push_back(w[0]);
+    else if (hasClass)
+        (key == "create" ? inventory.create : key == "handle" ? inventory.handle : key == "locked" ? inventory.locked : inventory.gold) =
+            {w[0], w[1], {w.begin() + 2, w.end()}};
+    else
+        (key == "give" ? inventory.give : key == "remove" ? inventory.remove : inventory.consume) = {{}, w[0], {w.begin() + 1, w.end()}};    return true;
+}
+
+// unavailable "<label>" "<reason>" <class> <function or field>; nullopt and `error` set if malformed.
+std::optional<ManifestCondition> parseCondition(const std::string& rest, int number, std::string& error)
+{
+    ManifestCondition condition;
+    std::string_view remaining = rest;
+    std::istringstream parts;
+    if (takeQuoted(remaining, condition.label) && takeQuoted(remaining, condition.reason))
+        parts.str(std::string(remaining));
+    if (!(parts >> condition.objectClass >> condition.function)) {
+        error = std::format("line {}: unavailable \"<label>\" \"<reason>\" <class> <function or field>", number);
+        return std::nullopt;
+    }
+    return condition;
+}
+
+// show <label> <class> <function>, call <label> <class> <function> [args]; nullopt and `error` set if malformed.
+std::optional<ManifestCommand> parseCommand(const std::string& key, const std::string& rest, int number, std::string& error)
+{
+    ManifestCommand command;
+    std::string_view remaining = rest;
+    if (remaining.starts_with('"')) {
+        const auto close = remaining.find('"', 1);
+        if (close == std::string_view::npos) {
+            error = std::format("line {}: {} \"<label>\" <class> <function>", number, key);
+            return std::nullopt;
+        }
+        command.label = std::string(remaining.substr(1, close - 1));
+        remaining.remove_prefix(close + 1);
+    }
+    std::istringstream parts{std::string(remaining)};
+    if (command.label.empty())
+        parts >> command.label;
+    if (!(parts >> command.objectClass >> command.function) || command.label.empty()) {
+        error = std::format("line {}: {} <label> <class> <function>{}", number, key, key == "call" ? " [arguments]" : "");
+        return std::nullopt;
+    }
+    for (std::string arg; parts >> arg;)
+        command.args.push_back(arg);
+    if (key == "show" && !command.args.empty()) {
+        error = std::format("line {}: show takes no arguments", number);
+        return std::nullopt;
+    }
+    return command;
+}
+
+// value <label> <owner class> <field> <kind> [max field | =number]; nullopt and `error` set if malformed.
+std::optional<ManifestValue> parseValue(const std::string& rest, int number, std::string& error)
+{
+    // The label: one word, or a quoted phrase that is the switch's whole text.
+    std::string_view remaining = rest;
+    ManifestValue value;
+    value.whole = takeQuoted(remaining, value.label);
+    std::istringstream parts{std::string(remaining)};
+    std::string kind;
+    if (!(value.whole || parts >> value.label) || !(parts >> value.owner >> value.field >> kind)) {
+        error = std::format("line {}: value <label> <owner class> <field> <kind> [max field]", number);
+        return std::nullopt;
+    }
+    if (kind == "float")
+        value.kind = ValueKind::Float;
+    else if (kind == "int32")
+        value.kind = ValueKind::Int32;
+    else if (kind == "gas")
+        value.kind = ValueKind::Gas;
+    else {
+        error = std::format("line {}: kind is float, int32 or gas, not {}", number, kind);
+        return std::nullopt;
+    }
+    std::string hold;
+    parts >> hold;
+    if (hold.starts_with('=')) {
+        double held = 0;
+        const auto [end, failure] = std::from_chars(hold.data() + 1, hold.data() + hold.size(), held);
+        if (failure != std::errc{} || end != hold.data() + hold.size()) {
+            error = std::format("line {}: {} is not a number", number, hold);
+            return std::nullopt;
+        }
+        value.constant = held;
+    } else {
+        value.maxField = hold;
+    }
+    return value;
+}
+
+// Whether an inventory has the lines every model needs, and those of its model: objects, handles or rows.
+bool complete(const ManifestInventory& i)
+{
+    const bool common = !i.owner.empty() && !i.catalogClass.empty() && !i.give.function.empty() && !i.remove.function.empty();
+    const bool model = i.rows()      ? !i.rowDefinition.empty()
+                       : i.handles() ? !i.handle.function.empty()
+                                     : !i.array.empty() && !i.definitionClass.empty() && !i.countClass.empty() && !i.create.function.empty();
+    return common && model;
+}
+
+} // namespace
+
+std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
+{
+    if (text.starts_with("\xEF\xBB\xBF")) // a UTF-8 byte order mark (Notepad, PowerShell 5): not the first key
+        text.remove_prefix(3);
+    Manifest manifest;
+    std::istringstream lines{std::string(text)};
+    int number = 0;
+    for (std::string line; std::getline(lines, line);) {
+        ++number;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::istringstream words(line);
+        std::string key;
+        if (!(words >> key) || key.starts_with('#'))
+            continue;
+        std::string rest;
+        std::getline(words >> std::ws, rest);
+        while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t')) // "exe Game.exe ": not part of the name
+            rest.pop_back();
+        if (key == "game") {
+            manifest.game = rest;
+        } else if (key == "exe") {
+            manifest.exe = rest;
+        } else if (key == "engine") {
+            manifest.engine = rest;
+        } else if (key == "theme") {
+            manifest.theme = rest;
+        } else if (key == "build") {
+            manifest.build = rest;
+        } else if (key == "processevent") {
+            const auto [end, failure] = std::from_chars(rest.data(), rest.data() + rest.size(), manifest.processEventSlot);
+            if (failure != std::errc{} || end != rest.data() + rest.size() || manifest.processEventSlot < 0) {
+                error = std::format("line {}: processevent <slot number>", number);
+                return std::nullopt;
+            }
+        } else if (key == "unavailable") {
+            auto condition = parseCondition(rest, number, error);
+            if (!condition)
+                return std::nullopt;
+            manifest.conditions.push_back(std::move(*condition));
+        } else if (key == "block") {
+            std::string_view remaining = rest;
+            ManifestBlock block;
+            const bool quoted = takeQuoted(remaining, block.label);
+            std::istringstream parts{std::string(remaining)};
+            std::string path, extra;
+            bool valid = (quoted || parts >> block.label) && parts >> block.function >> block.parameter;
+            if (valid && parts >> path) {
+                for (std::size_t at = 0; at <= path.size();) {
+                    const std::size_t end = std::min(path.find('.', at), path.size());
+                    block.fromPlayer.push_back(path.substr(at, end - at));
+                    valid &= !block.fromPlayer.back().empty();
+                    at = end + 1;
+                }
+                valid &= !(parts >> extra);
+            }
+            if (!valid) {
+                error = std::format("line {}: block <label> <function> <parameter holding the player> [<field>.<field> from the player]", number);
+                return std::nullopt;
+            }
+            manifest.blocks.push_back(std::move(block));
+        } else if (key == "answer") {
+            std::string_view remaining = rest;
+            ManifestBlock answer;
+            const bool quoted = takeQuoted(remaining, answer.label);
+            std::istringstream parts{std::string(remaining)};
+            std::string extra;
+            if (!((quoted || parts >> answer.label) && parts >> answer.function >> answer.answer) || parts >> extra) {
+                error = std::format("line {}: answer <label> <function> <true, false or a number>", number);
+                return std::nullopt;
+            }
+            manifest.blocks.push_back(std::move(answer));
+        } else if (key == "each") {
+            auto command = parseCommand(key, rest, number, error);
+            if (!command)
+                return std::nullopt;
+            ManifestEach each{command->label, command->objectClass, command->function, {}, {}, false, {}};
+            if (const auto when = std::ranges::find(command->args, std::string("when")); when != command->args.end()) {
+                if (when + 2 != command->args.end()) {
+                    error = std::format("line {}: each ... when <one function of the object>", number);
+                    return std::nullopt;
+                }
+                each.condition = *(when + 1);
+                command->args.erase(when, command->args.end());
+            }
+            const auto slash = std::ranges::find(command->args, std::string("/"));
+            each.onArgs.assign(command->args.begin(), slash);
+            if (slash != command->args.end()) {
+                each.restores = true;
+                each.offArgs.assign(slash + 1, command->args.end());
+            }
+            manifest.eaches.push_back(std::move(each));
+        } else if (key == "show" || key == "call") {
+            auto command = parseCommand(key, rest, number, error);
+            if (!command)
+                return std::nullopt;
+            (key == "show" ? manifest.shows : manifest.calls).push_back(std::move(*command));
+        } else if (key == "effect") {
+            std::string_view remaining = rest; // the label: one word, or a quoted phrase that is the switch's text
+            ManifestEffect effect;
+            effect.whole = takeQuoted(remaining, effect.label);
+            std::istringstream parts{std::string(remaining)};
+            if (!(effect.whole || parts >> effect.label) || !(parts >> effect.owner >> effect.effectClass)) {
+                error = std::format("line {}: effect <label> <owner> <gameplay effect class>", number);
+                return std::nullopt;
+            }
+            manifest.effects.push_back(std::move(effect));
+        } else if (key == "detail") {
+            std::string_view remaining = rest;
+            ManifestDetail detail;
+            const bool quoted = takeQuoted(remaining, detail.label);
+            std::istringstream parts{std::string(remaining)};
+            if (!quoted)
+                parts >> detail.label;
+            for (std::string field; parts >> field;)
+                detail.fields.push_back(field);
+            if (detail.label.empty() || detail.fields.empty() || detail.fields.size() > 2) {
+                error = std::format("line {}: detail <label> <field> [<field>]", number);
+                return std::nullopt;
+            }
+            (manifest.inventory ? *manifest.inventory : manifest.inventory.emplace()).details.push_back(std::move(detail));
+        } else if (key == "artwork") {
+            std::istringstream parts(rest);
+            std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
+            ManifestArtwork artwork;
+            if (fields.size() < 2 || !parseOffsets(fields, 1, artwork.offsets)) {
+                error = std::format("line {}: artwork <texture path> <hex offsets 0x...>", number);
+                return std::nullopt;
+            }
+            artwork.path = fields[0];
+            manifest.artwork = std::move(artwork);
+        } else if (key == "enemies") {
+            std::istringstream parts(rest);
+            ManifestEnemies enemies;
+            if (!(parts >> enemies.setClass >> enemies.health)) {
+                error = std::format("line {}: enemies <attribute set class> <health field>", number);
+                return std::nullopt;
+            }
+            manifest.enemies = std::move(enemies);
+        } else if (key == "value") {
+            auto value = parseValue(rest, number, error);
+            if (!value)
+                return std::nullopt;
+            manifest.values.push_back(std::move(*value));
+        } else if (inventoryKey(key)) {
+            if (!parseInventoryLine(key, rest, number, manifest.inventory ? *manifest.inventory : manifest.inventory.emplace(), error))
+                return std::nullopt;
+        } else {
+            error = std::format("line {}: unknown key {}", number, key);
+            return std::nullopt;
+        }
+    }
+    if (manifest.inventory && !complete(*manifest.inventory)) {
+        error = "inventory needs inventory, catalog, give and remove lines, then either inventory's array field, itemdefinition, "
+                "itemcount and create (items as objects), items and handle (items as handles), or rows and slots (items as rows)";
+        return std::nullopt;
+    }
+    return manifest;
+}
+
+std::string toLine(const ManifestValue& value)
+{
+    static constexpr const char* kKinds[] = {"float", "int32", "gas"};
+    std::string line = std::format("value {} {} {} {}", value.whole ? std::format("\"{}\"", value.label) : value.label, value.owner,
+                                   value.field, kKinds[static_cast<int>(value.kind)]);
+    if (value.constant)
+        line += std::format(" ={}", *value.constant);
+    else if (!value.maxField.empty())
+        line += " " + value.maxField;
+    return line;
+}
+
+std::string toLine(const ManifestEffect& effect)
+{
+    return std::format("effect {} {} {}", effect.whole ? std::format("\"{}\"", effect.label) : effect.label, effect.owner, effect.effectClass);
+}
+
+namespace {
+
+// The inventory's lines, in the order a creator reads them: where the items are, the catalog, then the calls.
+std::string inventoryLines(const ManifestInventory& i)
+{
+    std::string text;
+    // A call line, or nothing for an optional call not given.
+    const auto call = [](const char* key, const ManifestCall& c) {
+        if (c.function.empty())
+            return std::string{};
+        std::string line = std::format("{} {}{}", key, c.objectClass.empty() ? "" : c.objectClass + " ", c.function);
+        for (const std::string& arg : c.args)
+            line += " " + arg;
+        return line + "\n";
+    };
+    if (i.rows()) {
+        text += std::format("inventory {}\nrows {} {}\nslots", i.owner, i.rowDefinition, i.rowCount);
+        for (const std::string& slot : i.slots)
+            text += " " + slot;
+        text += "\n";
+    } else if (i.handles())
+        text += std::format("inventory {}\nitems {} {} {} {}\n", i.owner, i.itemsFunction, i.itemSize,
+                            i.itemDefinitionOffset, i.itemCountOffset);
+    else
+        text += std::format("inventory {} {}\nitemdefinition {} {}\nitemcount {} {}\n", i.owner, i.array,
+                            i.definitionClass, i.definitionField, i.countClass, i.countField);
+    text += std::format("catalog {} {} {}{}\n", i.catalogClass, i.tagField, i.titleField,
+                        i.descriptionField.empty() ? "" : " " + i.descriptionField);
+    for (const std::string& prefix : i.excluded)
+        text += "exclude " + prefix + "\n";
+    for (const ManifestDetail& detail : i.details) {
+        text += "detail " + (detail.label.contains(' ') ? "\"" + detail.label + "\"" : detail.label);
+        for (const std::string& field : detail.fields)
+            text += " " + field;
+        text += "\n";
+    }
+    if (!i.iconField.empty()) {
+        text += "icon " + i.iconField + offsetsText(i.iconPath) + "\n";
+    }
+    text += call("create", i.create) + call("handle", i.handle) + call("give", i.give) + call("remove", i.remove) +
+            call("consume", i.consume) + call("locked", i.locked) + call("gold", i.gold);
+    return text;
+}
+
+} // namespace
+
+std::string toText(const Manifest& manifest, const std::vector<std::string>& header)
+{
+    std::string text;
+    for (const std::string& line : header)
+        text += "# " + line + "\n";
+    text += std::format("game {}\nexe {}\nengine {}\n", manifest.game, manifest.exe, manifest.engine);
+    if (!manifest.theme.empty())
+        text += std::format("theme {}\n", manifest.theme);
+    if (!manifest.build.empty())
+        text += std::format("build {}\n", manifest.build);
+    if (manifest.processEventSlot >= 0)
+        text += std::format("processevent {}\n", manifest.processEventSlot);
+    for (const ManifestValue& value : manifest.values)
+        text += toLine(value) + "\n";
+    for (const ManifestEffect& effect : manifest.effects)
+        text += toLine(effect) + "\n";
+    for (const ManifestBlock& block : manifest.blocks) {
+        if (!block.answer.empty()) {
+            text += std::format("answer {} {} {}\n", block.label.contains(' ') ? "\"" + block.label + "\"" : block.label, block.function,
+                                block.answer);
+            continue;
+        }
+        text += std::format("block {} {} {}", block.label.contains(' ') ? "\"" + block.label + "\"" : block.label, block.function,
+                            block.parameter);
+        for (std::size_t i = 0; i < block.fromPlayer.size(); ++i)
+            text += (i ? "." : " ") + block.fromPlayer[i];
+        text += "\n";
+    }
+    for (const ManifestEach& each : manifest.eaches) {
+        text += std::format("each {} {} {}", each.label.contains(' ') ? "\"" + each.label + "\"" : each.label, each.objectClass, each.function);
+        for (const std::string& arg : each.onArgs)
+            text += " " + arg;
+        if (each.restores)
+            text += " /";
+        for (const std::string& arg : each.offArgs)
+            text += " " + arg;
+        if (!each.condition.empty())
+            text += " when " + each.condition;
+        text += "\n";
+    }
+    if (manifest.artwork)
+        text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
+    if (manifest.enemies)
+        text += std::format("enemies {} {}\n", manifest.enemies->setClass, manifest.enemies->health);
+    if (manifest.inventory)
+        text += inventoryLines(*manifest.inventory);
+    const auto command = [&](const char* key, const ManifestCommand& c) {
+        text += std::format("{} {} {} {}", key, c.label.find(' ') == std::string::npos ? c.label : "\"" + c.label + "\"", c.objectClass, c.function);
+        for (const std::string& arg : c.args)
+            text += " " + arg;
+        text += '\n';
+    };
+    for (const ManifestCommand& c : manifest.shows)
+        command("show", c);
+    for (const ManifestCommand& c : manifest.calls)
+        command("call", c);
+    for (const ManifestCondition& c : manifest.conditions)
+        text += std::format("unavailable \"{}\" \"{}\" {} {}\n", c.label, c.reason, c.objectClass, c.function);
+    return text;
+}
+
+} // namespace xm

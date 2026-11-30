@@ -1,0 +1,23 @@
+#pragma once
+
+#include <filesystem>
+#include <format>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace xm {
+
+// UTF-8 log, shared by every process that loads the ASI.
+void openLog(const std::filesystem::path& path);
+void logLine(std::string_view text);
+// Path as UTF-8, for the log.
+std::string utf8(const std::filesystem::path& path);
+
+template <class... Args>
+void log(std::format_string<Args...> format, Args&&... args)
+{
+    logLine(std::format(format, std::forward<Args>(args)...));
+}
+
+} // namespace xm

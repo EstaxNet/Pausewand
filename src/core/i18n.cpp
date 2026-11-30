@@ -1,0 +1,345 @@
+#include "core/i18n.hpp"
+
+#include <array>
+#include <atomic>
+#include <format>
+#include <unordered_map>
+
+namespace xm {
+namespace {
+
+constexpr Language kLanguages[] = {
+    {"en", "English"}, {"fr", "Français"}, {"de", "Deutsch"}, {"es", "Español"}, {"it", "Italiano"},
+    {"pl", "Polski"},  {"ru", "Русский"},  {"ja", "日本語"},  {"ko", "한국어"},  {"zh", "简体中文"},
+};
+
+// One English text and its translations, in the order of kLanguages; a null English entry shows the key itself,
+// a null translation falls back to English.
+struct Entry {
+    const char* key;
+    std::array<const char*, 10> text;
+};
+
+// clang-format off
+const Entry kTable[] = {
+    // ---- The frame
+    {"MODS FOR SOLO GAMES", {nullptr, "MODS POUR JEUX SOLO", "MODS FÜR EINZELSPIELERSPIELE", "MODS PARA JUEGOS DE UN JUGADOR", "MOD PER GIOCHI IN SINGOLO", "MODY DO GIER JEDNOOSOBOWYCH", "МОДЫ ДЛЯ ОДИНОЧНЫХ ИГР", "シングルプレイ用MOD", "싱글 플레이 게임용 모드", "单人游戏模组"}},
+    {"Modules: {}", {nullptr, "Modules : {}", "Module: {}", "Módulos: {}", "Moduli: {}", "Moduły: {}", "Модули: {}", "モジュール: {}", "모듈: {}", "模块：{}"}},
+    {"Insert to close", {nullptr, "Inser pour fermer", "Einfg zum Schließen", "Insert para cerrar", "Ins per chiudere", "Insert, aby zamknąć", "Insert — закрыть", "Insertで閉じる", "Insert로 닫기", "按 Insert 关闭"}},
+    {"Opens with Enter", {nullptr, "S'ouvre avec Entrée", "Mit Eingabe öffnen", "Se abre con Intro", "Si apre con Invio", "Otwórz klawiszem Enter", "Открывается клавишей Enter", "Enterで開く", "Enter로 열기", "按 Enter 打开"}},
+    {"Nothing here yet", {nullptr, "Rien ici pour l'instant", "Hier ist noch nichts", "Aún no hay nada aquí", "Ancora niente qui", "Na razie nic tu nie ma", "Здесь пока пусто", "まだ何もありません", "아직 아무것도 없습니다", "这里还没有内容"}},
+    {"Switch", {nullptr, "Interrupteur", "Schalter", "Interruptor", "Interruttore", "Przełącznik", "Переключатель", "スイッチ", "스위치", "开关"}},
+    {"Slider", {nullptr, "Curseur", "Regler", "Control deslizante", "Cursore", "Suwak", "Ползунок", "スライダー", "슬라이더", "滑块"}},
+    {"Choice", {nullptr, "Choix", "Auswahl", "Opción", "Scelta", "Wybór", "Выбор", "選択", "선택", "选项"}},
+    {"Action", {nullptr, "Action", "Aktion", "Acción", "Azione", "Akcja", "Действие", "アクション", "동작", "操作"}},
+    {"Page", {nullptr, "Page", "Seite", "Página", "Pagina", "Strona", "Страница", "ページ", "페이지", "页面"}},
+    {"ON", {nullptr, "ACTIVÉ", "AN", "ACTIVADO", "ATTIVO", "WŁ.", "ВКЛ.", "オン", "켜짐", "开"}},
+    {"OFF", {nullptr, "DÉSACTIVÉ", "AUS", "DESACTIVADO", "DISATTIVO", "WYŁ.", "ВЫКЛ.", "オフ", "꺼짐", "关"}},
+    {"ACTION", {nullptr, "ACTION", "AKTION", "ACCIÓN", "AZIONE", "AKCJA", "ДЕЙСТВИЕ", "アクション", "동작", "操作"}},
+    {"PAGE", {nullptr, "PAGE", "SEITE", "PÁGINA", "PAGINA", "STRONA", "СТРАНИЦА", "ページ", "페이지", "页面"}},
+    {"Enter switches it on or off.", {nullptr, "Entrée l'active ou le désactive.", "Eingabe schaltet ein oder aus.", "Intro lo activa o desactiva.", "Invio lo attiva o disattiva.", "Enter włącza lub wyłącza.", "Enter включает или выключает.", "Enterでオン/オフを切り替えます。", "Enter로 켜고 끕니다.", "按 Enter 开启或关闭。"}},
+    {"Left and right change the value.", {nullptr, "Gauche et droite changent la valeur.", "Links und rechts ändern den Wert.", "Izquierda y derecha cambian el valor.", "Sinistra e destra cambiano il valore.", "Lewo i prawo zmieniają wartość.", "Влево и вправо меняют значение.", "左右で値を変更します。", "왼쪽과 오른쪽으로 값을 바꿉니다.", "左右键调整数值。"}},
+    {"Left and right pick an option.", {nullptr, "Gauche et droite choisissent une option.", "Links und rechts wählen eine Option.", "Izquierda y derecha eligen una opción.", "Sinistra e destra scelgono un'opzione.", "Lewo i prawo wybierają opcję.", "Влево и вправо выбирают вариант.", "左右で選択肢を選びます。", "왼쪽과 오른쪽으로 옵션을 고릅니다.", "左右键选择选项。"}},
+    {"Enter runs it.", {nullptr, "Entrée le lance.", "Eingabe führt es aus.", "Intro lo ejecuta.", "Invio lo esegue.", "Enter uruchamia.", "Enter запускает.", "Enterで実行します。", "Enter로 실행합니다.", "按 Enter 执行。"}},
+    {"Enter or right opens it.", {nullptr, "Entrée ou droite l'ouvre.", "Eingabe oder rechts öffnet es.", "Intro o derecha lo abre.", "Invio o destra lo apre.", "Enter lub prawo otwiera.", "Enter или вправо открывает.", "Enterまたは右で開きます。", "Enter 또는 오른쪽으로 엽니다.", "按 Enter 或右键打开。"}},
+    {"CONTROLS", {nullptr, "COMMANDES", "STEUERUNG", "CONTROLES", "COMANDI", "STEROWANIE", "УПРАВЛЕНИЕ", "操作", "조작", "操作"}},
+    {"Select", {nullptr, "Choisir", "Wählen", "Elegir", "Scegli", "Wybierz", "Выбрать", "決定", "선택", "选择"}},
+    {"Back", {nullptr, "Retour", "Zurück", "Volver", "Indietro", "Wróć", "Назад", "戻る", "뒤로", "返回"}},
+    {"Move", {nullptr, "Se déplacer", "Bewegen", "Moverse", "Muoviti", "Poruszanie", "Перемещение", "移動", "이동", "移动"}},
+    {"Adjust", {nullptr, "Régler", "Einstellen", "Ajustar", "Regola", "Dostosuj", "Настроить", "調整", "조정", "调整"}},
+    {"Enter", {nullptr, "Entrée", "Eingabe", "Intro", "Invio", nullptr, nullptr, nullptr, nullptr, nullptr}},
+    {"Esc", {nullptr, "Échap", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},
+    {"Up / Down", {nullptr, "Haut / Bas", "Hoch / Runter", "Arriba / Abajo", "Su / Giù", "Góra / Dół", "Вверх / Вниз", "上 / 下", "위 / 아래", "上 / 下"}},
+    {"Left / Right", {nullptr, "Gauche / Droite", "Links / Rechts", "Izquierda / Derecha", "Sinistra / Destra", "Lewo / Prawo", "Влево / Вправо", "左 / 右", "왼쪽 / 오른쪽", "左 / 右"}},
+    {"Space", {nullptr, "Espace", "Leertaste", "Espacio", "Spazio", "Spacja", "Пробел", "スペース", "스페이스", "空格"}},
+    {"Backspace", {nullptr, "Retour arrière", "Rücktaste", "Retroceso", nullptr, nullptr, nullptr, nullptr, "백스페이스", "退格"}},
+    {"Del", {nullptr, "Suppr", "Entf", "Supr", "Canc", nullptr, nullptr, nullptr, nullptr, nullptr}},
+    {"Delete", {nullptr, "Suppr", "Entf", "Supr", "Canc", nullptr, nullptr, nullptr, nullptr, nullptr}},
+    {"Insert", {nullptr, "Inser", "Einfg", nullptr, "Ins", nullptr, nullptr, nullptr, nullptr, nullptr}},
+    {"Arrows", {nullptr, "Flèches", "Pfeiltasten", "Flechas", "Frecce", "Strzałki", "Стрелки", "矢印キー", "방향키", "方向键"}},
+    {"ACTIVITY", {nullptr, "ACTIVITÉ", "AKTIVITÄT", "ACTIVIDAD", "ATTIVITÀ", "AKTYWNOŚĆ", "АКТИВНОСТЬ", "アクティビティ", "활동", "动态"}},
+    {"Nothing yet", {nullptr, "Rien pour l'instant", "Noch nichts", "Nada todavía", "Ancora niente", "Na razie nic", "Пока ничего", "まだありません", "아직 없음", "暂无"}},
+    {"Game detected:", {nullptr, "Jeu détecté :", "Erkanntes Spiel:", "Juego detectado:", "Gioco rilevato:", "Wykryta gra:", "Обнаружена игра:", "検出されたゲーム:", "감지된 게임:", "检测到的游戏："}},
+    {"unknown", {nullptr, "inconnu", "unbekannt", "desconocido", "sconosciuto", "nieznana", "неизвестно", "不明", "알 수 없음", "未知"}},
+    {"Menu:", {nullptr, "Menu :", "Menü:", "Menú:", "Menu:", "Menu:", "Меню:", "メニュー:", "메뉴:", "菜单："}},
+    {"active", {nullptr, "actif", "aktiv", "activo", "attivo", "aktywne", "активно", "有効", "활성", "已启用"}},
+    {"open / close", {nullptr, "ouvrir / fermer", "öffnen / schließen", "abrir / cerrar", "apri / chiudi", "otwórz / zamknij", "открыть / закрыть", "開く / 閉じる", "열기 / 닫기", "打开 / 关闭"}},
+    // ---- Item grids
+    {"Type to search", {nullptr, "Tapez pour chercher", "Zum Suchen tippen", "Escribe para buscar", "Digita per cercare", "Pisz, aby szukać", "Введите для поиска", "入力して検索", "입력하여 검색", "输入以搜索"}},
+    {"Tab / Shift+Tab: change group", {nullptr, "Tab / Maj+Tab : changer de catégorie", "Tab / Umschalt+Tab: Kategorie wechseln", "Tab / Mayús+Tab: cambiar de categoría", "Tab / Maiusc+Tab: cambia categoria", "Tab / Shift+Tab: zmień kategorię", "Tab / Shift+Tab: сменить категорию", "Tab / Shift+Tab: カテゴリー切替", "Tab / Shift+Tab: 분류 변경", "Tab / Shift+Tab：切换分类"}},
+    {"Items: {}", {nullptr, "Objets : {}", "Gegenstände: {}", "Objetos: {}", "Oggetti: {}", "Przedmioty: {}", "Предметы: {}", "アイテム: {}", "아이템: {}", "物品：{}"}},
+    {"Checked: {}", {nullptr, "Cochés : {}", "Markiert: {}", "Marcados: {}", "Selezionati: {}", "Zaznaczone: {}", "Отмечено: {}", "選択中: {}", "선택됨: {}", "已勾选：{}"}},
+    {"Nothing matches", {nullptr, "Aucun résultat", "Keine Treffer", "Sin resultados", "Nessun risultato", "Brak wyników", "Ничего не найдено", "該当なし", "결과 없음", "无匹配结果"}},
+    {"QUANTITY", {nullptr, "QUANTITÉ", "MENGE", "CANTIDAD", "QUANTITÀ", "ILOŚĆ", "КОЛИЧЕСТВО", "数量", "수량", "数量"}},
+    {"KEPT BY THE GAME", {nullptr, "GARDÉ PAR LE JEU", "VOM SPIEL GESCHÜTZT", "PROTEGIDO POR EL JUEGO", "PROTETTO DAL GIOCO", "CHRONIONE PRZEZ GRĘ", "ЗАЩИЩЕНО ИГРОЙ", "ゲームが保護", "게임에서 보호됨", "受游戏保护"}},
+    {"NOTHING SELECTED", {nullptr, "RIEN DE SÉLECTIONNÉ", "NICHTS AUSGEWÄHLT", "NADA SELECCIONADO", "NIENTE SELEZIONATO", "NIC NIE WYBRANO", "НИЧЕГО НЕ ВЫБРАНО", "未選択", "선택 없음", "未选择"}},
+    {"CHECKED: {}", {nullptr, "COCHÉS : {}", "MARKIERT: {}", "MARCADOS: {}", "SELEZIONATI: {}", "ZAZNACZONE: {}", "ОТМЕЧЕНО: {}", "選択中: {}", "선택됨: {}", "已勾选：{}"}},
+    {"More: {}", {nullptr, "Autres : {}", "Weitere: {}", "Más: {}", "Altri: {}", "Więcej: {}", "Ещё: {}", "他: {}", "추가: {}", "其余：{}"}},
+    {"Check", {nullptr, "Cocher", "Markieren", "Marcar", "Seleziona", "Zaznacz", "Отметить", "選択", "체크", "勾选"}},
+    {"Group", {nullptr, "Catégorie", "Kategorie", "Categoría", "Categoria", "Kategoria", "Категория", "カテゴリー", "분류", "分类"}},
+    {"Erase", {nullptr, "Effacer", "Löschen", "Borrar", "Cancella", "Usuń znak", "Стереть", "消去", "지우기", "删除"}},
+    {"Clear search", {nullptr, "Vider la recherche", "Suche leeren", "Borrar búsqueda", "Cancella ricerca", "Wyczyść wyszukiwanie", "Очистить поиск", "検索をクリア", "검색 지우기", "清除搜索"}},
+    {"All", {nullptr, "Tout", "Alle", "Todo", "Tutto", "Wszystko", "Все", "すべて", "전체", "全部"}},
+    // ---- The menu's own page
+    {"The menu itself", {nullptr, "Le menu lui-même", "Das Menü selbst", "El propio menú", "Il menu stesso", "Samo menu", "Само меню", "メニュー本体", "메뉴 자체", "菜单本身"}},
+    {"Write a diagnostic report", {nullptr, "Écrire un rapport de diagnostic", "Diagnosebericht schreiben", "Escribir un informe de diagnóstico", "Scrivi un rapporto diagnostico", "Zapisz raport diagnostyczny", "Записать диагностический отчёт", "診断レポートを書き出す", "진단 보고서 작성", "生成诊断报告"}},
+    {"A text file to join to a request for help: game version, modules, settings, the end of the log. Nothing is sent.", {nullptr, "Un fichier texte à joindre à une demande d'aide : version du jeu, modules, réglages, fin du journal. Rien n'est envoyé.", "Eine Textdatei für Hilfeanfragen: Spielversion, Module, Einstellungen, Ende des Protokolls. Es wird nichts gesendet.", "Un archivo de texto para adjuntar a una petición de ayuda: versión del juego, módulos, ajustes, final del registro. No se envía nada.", "Un file di testo da allegare a una richiesta di aiuto: versione del gioco, moduli, impostazioni, fine del registro. Non viene inviato nulla.", "Plik tekstowy do dołączenia do prośby o pomoc: wersja gry, moduły, ustawienia, koniec dziennika. Nic nie jest wysyłane.", "Текстовый файл для запроса помощи: версия игры, модули, настройки, конец журнала. Ничего не отправляется.", "サポート依頼に添付するテキストファイル: ゲームのバージョン、モジュール、設定、ログの末尾。何も送信されません。", "도움 요청에 첨부할 텍스트 파일: 게임 버전, 모듈, 설정, 로그 끝부분. 아무것도 전송되지 않습니다.", "用于求助时附上的文本文件：游戏版本、模块、设置、日志末尾。不会发送任何内容。"}},
+    {"The report could not be written", {nullptr, "Le rapport n'a pas pu être écrit", "Der Bericht konnte nicht geschrieben werden", "No se pudo escribir el informe", "Impossibile scrivere il rapporto", "Nie udało się zapisać raportu", "Не удалось записать отчёт", "レポートを書き出せませんでした", "보고서를 작성할 수 없습니다", "无法生成报告"}},
+    {"Report written in Pausewand\\diagnostics: {}", {nullptr, "Rapport écrit dans Pausewand\\diagnostics : {}", "Bericht gespeichert in Pausewand\\diagnostics: {}", "Informe guardado en Pausewand\\diagnostics: {}", "Rapporto salvato in Pausewand\\diagnostics: {}", "Raport zapisano w Pausewand\\diagnostics: {}", "Отчёт записан в Pausewand\\diagnostics: {}", "レポートを Pausewand\\diagnostics に保存しました: {}", "보고서를 Pausewand\\diagnostics에 저장했습니다: {}", "报告已保存到 Pausewand\\diagnostics：{}"}},
+    {"Language", {nullptr, "Langue", "Sprache", "Idioma", "Lingua", "Język", "Язык", "言語", "언어", "语言"}},
+    {"Automatic", {nullptr, "Automatique", "Automatisch", "Automático", "Automatica", "Automatyczny", "Автоматически", "自動", "자동", "自动"}},
+    {"The menu's language. Automatic follows Windows.", {nullptr, "La langue du menu. Automatique suit Windows.", "Die Sprache des Menüs. Automatisch folgt Windows.", "El idioma del menú. Automático sigue a Windows.", "La lingua del menu. Automatica segue Windows.", "Język menu. Automatyczny podąża za Windows.", "Язык меню. «Автоматически» следует языку Windows.", "メニューの言語。自動はWindowsに従います。", "메뉴 언어입니다. 자동은 Windows를 따릅니다.", "菜单语言。“自动”跟随 Windows。"}},
+    {"Dawn light", {nullptr, "Lumière d'aube", "Morgenlicht", "Luz del alba", "Luce dell'alba", "Światło świtu", "Свет зари", "夜明けの光", "새벽빛", "破晓之光"}},
+    {"Blood eclipse", {nullptr, "Éclipse de sang", "Blutfinsternis", "Eclipse de sangre", "Eclissi di sangue", "Krwawe zaćmienie", "Кровавое затмение", "血の蝕", "핏빛 일식", "血色日蚀"}},
+    {"Ash and steel", {nullptr, "Cendre et acier", "Asche und Stahl", "Ceniza y acero", "Cenere e acciaio", "Popiół i stal", "Пепел и сталь", "灰と鋼", "재와 강철", "灰烬与钢铁"}},
+    // ---- Player module
+    {"Player", {nullptr, "Joueur", "Spieler", "Jugador", "Giocatore", "Gracz", "Игрок", "プレイヤー", "플레이어", "玩家"}},
+    {"{}: what the character controlled keeps", {nullptr, "{} : ce que garde le personnage contrôlé", "{}: was die gesteuerte Figur behält", "{}: lo que conserva el personaje controlado", "{}: ciò che mantiene il personaggio controllato", "{}: co zachowuje sterowana postać", "{}: что сохраняет управляемый персонаж", "{}: 操作中のキャラクターが保持するもの", "{}: 조종 중인 캐릭터가 유지하는 것", "{}：所控角色保持的状态"}},
+    {"Infinite Health", {nullptr, "Santé infinie", "Unendliche Gesundheit", "Salud infinita", "Salute infinita", "Nieskończone zdrowie", "Бесконечное здоровье", "体力無限", "무한 체력", "无限生命"}},
+    {"Infinite Stamina", {nullptr, "Endurance infinie", "Unendliche Ausdauer", "Aguante infinito", "Stamina infinita", "Nieskończona wytrzymałość", "Бесконечная выносливость", "スタミナ無限", "무한 스태미나", "无限耐力"}},
+    {"Infinite Movement", {nullptr, "Mouvement infini", "Unendliche Bewegung", "Movimiento infinito", "Movimento infinito", "Nieskończony ruch", "Бесконечное перемещение", "移動無制限", "무한 이동", "无限移动"}},
+    {"Infinite CarryWeight", {"Unlimited carry weight", "Charge illimitée", "Unbegrenzte Traglast", "Carga ilimitada", "Carico illimitato", "Nieograniczony udźwig", "Неограниченный переносимый вес", "所持重量無制限", "무제한 소지 무게", "无限负重"}},
+    {"Infinite {}", {nullptr, "{} infini", "Unendlich: {}", "{} infinito", "{} infinito", "Nieskończone: {}", "Бесконечно: {}", "{}無限", "무한 {}", "无限{}"}},
+    {"Keeps {} at its maximum.", {nullptr, "Garde « {} » au maximum.", "Hält „{}“ auf dem Maximum.", "Mantiene «{}» al máximo.", "Mantiene «{}» al massimo.", "Utrzymuje „{}” na maksimum.", "Держит «{}» на максимуме.", "「{}」を最大に保ちます。", "'{}'을(를) 최대로 유지합니다.", "使“{}”保持最大值。"}},
+    {"Removes {} as soon as it comes back.", {nullptr, "Retire « {} » dès que l'effet revient.", "Entfernt „{}“, sobald es zurückkehrt.", "Quita «{}» en cuanto vuelve.", "Rimuove «{}» appena ritorna.", "Usuwa „{}”, gdy tylko wróci.", "Снимает «{}», как только эффект возвращается.", "「{}」が戻るたびに解除します。", "'{}'이(가) 돌아오면 바로 제거합니다.", "“{}”一出现就将其移除。"}},
+    {"The game keeps this while it is on.", {nullptr, "Le jeu garde ceci tant que c'est activé.", "Das Spiel behält dies, solange es aktiv ist.", "El juego lo mantiene mientras esté activado.", "Il gioco lo mantiene finché è attivo.", "Gra utrzymuje to, dopóki jest włączone.", "Игра сохраняет это, пока опция включена.", "オンの間、ゲームがこれを維持します。", "켜져 있는 동안 게임이 이를 유지합니다.", "开启期间游戏会保持此状态。"}},
+    {"No skill cooldown", {nullptr, "Pas de recharge des compétences", "Keine Abklingzeit für Fertigkeiten", "Sin enfriamiento de habilidades", "Nessuna ricarica delle abilità", "Brak odnowienia umiejętności", "Без перезарядки навыков", "スキルのクールダウンなし", "스킬 재사용 대기시간 없음", "技能无冷却"}},
+    {"Unlimited carry weight", {nullptr, "Poids transportable illimité", "Unbegrenzte Traglast", "Peso de carga ilimitado", "Peso trasportabile illimitato", "Nieograniczony udźwig", "Неограниченный переносимый вес", "所持重量無制限", "소지 무게 무제한", "无限负重"}},
+    {"Unlimited focus range", {nullptr, "Portée de focalisation illimitée", "Unbegrenzte Fokusreichweite", "Alcance de concentración ilimitado", "Raggio di concentrazione illimitato", "Nieograniczony zasięg skupienia", "Неограниченная дальность фокуса", "フォーカス範囲無制限", "집중 범위 무제한", "专注范围无限"}},
+    {"Unlimited scent range", {nullptr, "Portée olfactive illimitée", "Unbegrenzte Witterungsreichweite", "Alcance de olfato ilimitado", "Raggio dell'olfatto illimitato", "Nieograniczony zasięg węchu", "Неограниченная дальность нюха", "嗅覚範囲無制限", "후각 범위 무제한", "嗅觉范围无限"}},
+    {"Unlimited shadowstep range", {nullptr, "Portée du Shadow Step illimitée", "Unbegrenzte Schattenschritt-Reichweite", "Alcance de paso sombrío ilimitado", "Raggio del passo d'ombra illimitato", "Nieograniczony zasięg kroku cienia", "Неограниченная дальность теневого шага", "シャドウステップ範囲無制限", "그림자 걸음 범위 무제한", "暗影步范围无限"}},
+    {"Unlimited torch", {nullptr, "Torche illimitée", "Unbegrenzte Fackel", "Antorcha ilimitada", "Torcia illimitata", "Nieograniczona pochodnia", "Бесконечный факел", "松明無制限", "횃불 무제한", "火把无限"}},
+    {"Action slots always charged", {nullptr, "Emplacements d'action toujours chargés", "Aktionsplätze immer aufgeladen", "Espacios de acción siempre cargados", "Slot azione sempre carichi", "Miejsca akcji zawsze naładowane", "Ячейки действий всегда заряжены", "アクションスロット常時チャージ", "행동 슬롯 항상 충전", "行动槽始终充能"}},
+    {"Super damage", {nullptr, "Super dégâts", "Superschaden", "Superdaño", "Super danno", "Superobrażenia", "Суперурон", "スーパーダメージ", "슈퍼 데미지", "超级伤害"}},
+    {"Other characters die from the first hit.", {nullptr, "Les autres personnages meurent au premier coup.", "Andere Figuren sterben beim ersten Treffer.", "Los demÃ¡s personajes mueren con el primer golpe.", "Gli altri personaggi muoiono al primo colpo.", "Inne postacie ginÄ… od pierwszego ciosu.", "Ð”Ñ€ÑƒÐ³Ð¸Ðµ Ð¿ÐµÑ€ÑÐ¾Ð½Ð°Ð¶Ð¸ ÑƒÐ¼Ð¸Ñ€Ð°ÑŽÑ‚ Ñ Ð¿ÐµÑ€Ð²Ð¾Ð³Ð¾ ÑƒÐ´Ð°Ñ€Ð°.", "ä»–ã®ã‚­ãƒ£ãƒ©ã‚¯ã‚¿ãƒ¼ã¯ä¸€æ’ƒã§å€’ã‚Œã¾ã™ã€‚", "ë‹¤ë¥¸ ìºë¦­í„°ëŠ” ì²« íƒ€ê²©ì— ì“°ëŸ¬ì§‘ë‹ˆë‹¤.", "å…¶ä»–è§’è‰²ä¸€å‡»å³æ­»ã€‚"}},
+    {"Base damage", {nullptr, "Dégâts de base", "Grundschaden", "Daño base", "Danno base", "Obrażenia bazowe", "Базовый урон", "基本ダメージ", "기본 피해", "基础伤害"}},
+    {"Base armor", {nullptr, "Armure de base", "Grundrüstung", "Armadura base", "Armatura base", "Pancerz bazowy", "Базовая броня", "基本防御", "기본 방어구", "基础护甲"}},
+    {"Weight", {nullptr, "Poids", "Gewicht", "Peso", "Peso", "Waga", "Вес", "重量", "무게", "重量"}},
+    {"Base price", {nullptr, "Prix de base", "Grundpreis", "Precio base", "Prezzo base", "Cena bazowa", "Базовая цена", "基本価格", "기본 가격", "基础价格"}},
+    {"Health", {nullptr, "Santé", "Gesundheit", "Salud", "Salute", "Zdrowie", "Здоровье", "体力", "체력", "生命"}},
+    {"Stamina", {nullptr, "Endurance", "Ausdauer", "Aguante", "Stamina", "Wytrzymałość", "Выносливость", "スタミナ", "스태미나", "耐力"}},
+    {"Movement", {nullptr, "Déplacement", "Bewegung", "Movimiento", "Movimento", "Ruch", "Перемещение", "移動", "이동", "移动"}},
+    {"CarryWeight", {"Carry weight", "Surcharge", "Traglast", "Peso cargado", "Peso trasportato", "Udźwig", "Переносимый вес", "所持重量", "소지 무게", "负重"}},
+    {"Add 1,000 gold", {nullptr, "Ajouter 1 000 pièces d'or", "1.000 Gold hinzufügen", "Añadir 1000 de oro", "Aggiungi 1000 monete d'oro", "Dodaj 1000 sztuk złota", "Добавить 1000 золота", "ゴールドを1000追加", "골드 1,000 추가", "增加 1000 金币"}},
+    {"Through the game's own function: its interface and saves follow.", {nullptr, "Par la fonction du jeu lui-même : son interface et ses sauvegardes suivent.", "Über die spieleigene Funktion: Oberfläche und Spielstände ziehen mit.", "Con la propia función del juego: su interfaz y sus partidas guardadas lo reflejan.", "Tramite la funzione del gioco stesso: interfaccia e salvataggi si aggiornano.", "Przez funkcję samej gry: jej interfejs i zapisy to uwzględniają.", "Через функцию самой игры: её интерфейс и сохранения это учитывают.", "ゲーム自身の機能を使うため、画面とセーブに反映されます。", "게임 자체 기능을 사용하므로 화면과 저장에 반영됩니다.", "通过游戏自身的功能完成：界面和存档都会同步。"}},
+    {"Inventory", {nullptr, "Inventaire", "Inventar", "Inventario", "Inventario", "Ekwipunek", "Инвентарь", "インベントリ", "인벤토리", "物品栏"}},
+    {"Add items", {nullptr, "Ajouter des objets", "Gegenstände hinzufügen", "Añadir objetos", "Aggiungi oggetti", "Dodaj przedmioty", "Добавить предметы", "アイテム追加", "아이템 추가", "添加物品"}},
+    {"Add", {nullptr, "Ajouter", "Hinzufügen", "Añadir", "Aggiungi", "Dodaj", "Добавить", "追加", "추가", "添加"}},
+    {"Remove", {nullptr, "Retirer", "Entfernen", "Quitar", "Rimuovi", "Usuń", "Убрать", "削除", "제거", "移除"}},
+    {"Items carried: {}", {nullptr, "Objets portés : {}", "Getragene Gegenstände: {}", "Objetos llevados: {}", "Oggetti trasportati: {}", "Noszone przedmioty: {}", "Предметов при себе: {}", "所持アイテム: {}", "소지 아이템: {}", "携带物品：{}"}},
+    {"Items in the catalog: {}", {nullptr, "Objets du catalogue : {}", "Gegenstände im Katalog: {}", "Objetos en el catálogo: {}", "Oggetti nel catalogo: {}", "Przedmioty w katalogu: {}", "Предметов в каталоге: {}", "カタログのアイテム: {}", "카탈로그 아이템: {}", "图鉴物品：{}"}},
+    {"Reading the items carried", {nullptr, "Lecture des objets portés", "Getragene Gegenstände werden gelesen", "Leyendo los objetos llevados", "Lettura degli oggetti trasportati", "Odczyt noszonych przedmiotów", "Чтение предметов при себе", "所持アイテムを読み込み中", "소지 아이템 읽는 중", "正在读取携带物品"}},
+    {"Loading pictures {}/{}", {nullptr, "Chargement des images {}/{}", "Bilder werden geladen {}/{}", "Cargando imágenes {}/{}", "Caricamento immagini {}/{}", "Wczytywanie obrazów {}/{}", "Загрузка изображений {}/{}", "画像を読み込み中 {}/{}", "이미지 불러오는 중 {}/{}", "正在加载图片 {}/{}"}},
+    {"Waiting for a game to be loaded", {nullptr, "En attente du chargement d'une partie", "Warten auf ein geladenes Spiel", "Esperando a que se cargue una partida", "In attesa del caricamento di una partita", "Oczekiwanie na wczytanie gry", "Ожидание загрузки игры", "ゲームの読み込みを待っています", "게임을 불러오기를 기다리는 중", "等待载入游戏"}},
+    {"Reading the catalog: {}/{}", {nullptr, "Lecture du catalogue : {}/{}", "Katalog wird gelesen: {}/{}", "Leyendo el catálogo: {}/{}", "Lettura del catalogo: {}/{}", "Odczyt katalogu: {}/{}", "Чтение каталога: {}/{}", "カタログを読み込み中: {}/{}", "카탈로그 읽는 중: {}/{}", "正在读取图鉴：{}/{}"}},
+    {"Reading the catalog: {}", {nullptr, "Lecture du catalogue : {}", "Katalog wird gelesen: {}", "Leyendo el catálogo: {}", "Lettura del catalogo: {}", "Odczyt katalogu: {}", "Чтение каталога: {}", "カタログを読み込み中: {}", "카탈로그 읽는 중: {}", "正在读取图鉴：{}"}},
+    {"Catalog not readable in this game version", {nullptr, "Catalogue illisible dans cette version du jeu", "Katalog in dieser Spielversion nicht lesbar", "Catálogo ilegible en esta versión del juego", "Catalogo non leggibile in questa versione del gioco", "Katalog nieczytelny w tej wersji gry", "Каталог не читается в этой версии игры", "このバージョンのゲームではカタログを読めません", "이 게임 버전에서는 카탈로그를 읽을 수 없습니다", "此游戏版本无法读取图鉴"}},
+    {"Game functions cannot be called", {nullptr, "Les fonctions du jeu ne peuvent pas être appelées", "Spielfunktionen können nicht aufgerufen werden", "No se pueden llamar las funciones del juego", "Impossibile chiamare le funzioni del gioco", "Nie można wywołać funkcji gry", "Функции игры недоступны", "ゲームの機能を呼び出せません", "게임 기능을 호출할 수 없습니다", "无法调用游戏功能"}},
+    {"Not an Unreal game", {nullptr, "Ce n'est pas un jeu Unreal", "Kein Unreal-Spiel", "No es un juego de Unreal", "Non è un gioco Unreal", "To nie jest gra na Unreal", "Это не игра на Unreal", "Unrealのゲームではありません", "Unreal 게임이 아닙니다", "不是虚幻引擎游戏"}},
+    {"KEPT", {nullptr, "GARDÉ", "GESCHÜTZT", "PROTEGIDO", "PROTETTO", "CHRONIONE", "ЗАЩИЩЕНО", "保護", "보호됨", "受保护"}},
+    {"Other items", {nullptr, "Autres objets", "Sonstige Gegenstände", "Otros objetos", "Altri oggetti", "Inne przedmioty", "Прочие предметы", "その他のアイテム", "기타 아이템", "其他物品"}},
+    {"{} is not in the catalog: it cannot be added", {nullptr, "{} n'est pas dans le catalogue : impossible de l'ajouter", "{} ist nicht im Katalog und kann nicht hinzugefügt werden", "{} no está en el catálogo: no se puede añadir", "{} non è nel catalogo: impossibile aggiungerlo", "{} nie ma w katalogu: nie można dodać", "{} нет в каталоге: добавить нельзя", "{}はカタログにないため追加できません", "{}은(는) 카탈로그에 없어 추가할 수 없습니다", "{} 不在图鉴中，无法添加"}},
+    {"Could not add {}", {nullptr, "Impossible d'ajouter {}", "{} konnte nicht hinzugefügt werden", "No se pudo añadir {}", "Impossibile aggiungere {}", "Nie udało się dodać: {}", "Не удалось добавить: {}", "{}を追加できませんでした", "{}을(를) 추가하지 못했습니다", "无法添加 {}"}},
+    {"Removed {}", {nullptr, "Retiré : {}", "Entfernt: {}", "Quitado: {}", "Rimosso: {}", "Usunięto: {}", "Убрано: {}", "削除しました: {}", "제거함: {}", "已移除：{}"}},
+    {"Could not remove {}", {nullptr, "Impossible de retirer {}", "{} konnte nicht entfernt werden", "No se pudo quitar {}", "Impossibile rimuovere {}", "Nie udało się usunąć: {}", "Не удалось убрать: {}", "{}を削除できませんでした", "{}을(를) 제거하지 못했습니다", "无法移除 {}"}},
+    {"Added {} gold", {nullptr, "{} pièces d'or ajoutées", "{} Gold hinzugefügt", "Añadidos {} de oro", "Aggiunte {} monete d'oro", "Dodano złoto: {}", "Добавлено золота: {}", "ゴールドを{}追加しました", "골드 {} 추가됨", "已增加 {} 金币"}},
+    {"Could not add gold", {nullptr, "Impossible d'ajouter l'or", "Gold konnte nicht hinzugefügt werden", "No se pudo añadir el oro", "Impossibile aggiungere l'oro", "Nie udało się dodać złota", "Не удалось добавить золото", "ゴールドを追加できませんでした", "골드를 추가하지 못했습니다", "无法增加金币"}},
+    {"Not available in this game version", {nullptr, "Indisponible dans cette version du jeu", "In dieser Spielversion nicht verfügbar", "No disponible en esta versión del juego", "Non disponibile in questa versione del gioco", "Niedostępne w tej wersji gry", "Недоступно в этой версии игры", "このバージョンのゲームでは使用できません", "이 게임 버전에서는 사용할 수 없음", "此游戏版本不可用"}},
+    {"Not available", {nullptr, "Indisponible", "Nicht verfügbar", "No disponible", "Non disponibile", "Niedostępne", "Недоступно", "使用できません", "사용할 수 없음", "不可用"}},
+    {"Shortcut", {nullptr, "Raccourci", "Tastenkürzel", "Atajo", "Scorciatoia", "Skrót", "Горячая клавиша", "ショートカット", "단축키", "快捷键"}},
+    {"Shortcuts", {nullptr, "Raccourcis", "Tastenkürzel", "Atajos", "Scorciatoie", "Skróty", "Горячие клавиши", "ショートカット", "단축키", "快捷键"}},
+    {"No shortcut yet: K on a switch or an action gives one", {nullptr, "Aucun raccourci pour l'instant : K sur un interrupteur ou une action en donne un", "Noch kein Tastenkürzel: K auf einem Schalter oder einer Aktion vergibt eines", "Aún no hay atajos: K sobre un interruptor o una acción asigna uno", "Nessuna scorciatoia per ora: K su un interruttore o un'azione ne assegna una", "Brak skrótów: K na przełączniku lub akcji przypisuje skrót", "Горячих клавиш пока нет: K на переключателе или действии назначает клавишу", "ショートカットはまだありません：スイッチやアクションで K を押すと設定できます", "아직 단축키가 없습니다: 스위치나 동작에서 K를 누르면 지정됩니다", "尚无快捷键：在开关或操作上按 K 即可设置"}},
+    {"Shortcuts given: {}", {nullptr, "Raccourcis affectés : {}", "Vergebene Tastenkürzel: {}", "Atajos asignados: {}", "Scorciatoie assegnate: {}", "Przypisane skróty: {}", "Назначено клавиш: {}", "設定済みのショートカット：{}", "지정된 단축키: {}", "已设置的快捷键：{}"}},
+    {"Remove every shortcut", {nullptr, "Retirer tous les raccourcis", "Alle Tastenkürzel entfernen", "Quitar todos los atajos", "Rimuovi tutte le scorciatoie", "Usuń wszystkie skróty", "Убрать все горячие клавиши", "すべてのショートカットを削除", "모든 단축키 제거", "移除所有快捷键"}},
+    {"Press Enter again to remove every shortcut", {nullptr, "Appuie de nouveau sur Entrée pour retirer tous les raccourcis", "Erneut Enter drücken, um alle Tastenkürzel zu entfernen", "Pulsa Intro de nuevo para quitar todos los atajos", "Premi di nuovo Invio per rimuovere tutte le scorciatoie", "Naciśnij ponownie Enter, aby usunąć wszystkie skróty", "Нажмите Enter ещё раз, чтобы убрать все горячие клавиши", "もう一度 Enter を押すと、すべてのショートカットを削除します", "모든 단축키를 제거하려면 Enter를 한 번 더 누르세요", "再次按 Enter 以移除所有快捷键"}},
+    {"Shortcuts removed: {}", {nullptr, "Raccourcis retirés : {}", "Entfernte Tastenkürzel: {}", "Atajos quitados: {}", "Scorciatoie rimosse: {}", "Usunięte skróty: {}", "Убрано горячих клавиш: {}", "削除したショートカット：{}", "제거된 단축키: {}", "已移除的快捷键：{}"}},
+    {"Asks a second press, within 4 seconds.", {nullptr, "Demande un second appui, dans les 4 secondes.", "Verlangt einen zweiten Druck innerhalb von 4 Sekunden.", "Pide una segunda pulsación, en menos de 4 segundos.", "Richiede una seconda pressione, entro 4 secondi.", "Wymaga drugiego naciśnięcia w ciągu 4 sekund.", "Требует повторного нажатия в течение 4 секунд.", "4 秒以内にもう一度押す必要があります。", "4초 안에 한 번 더 눌러야 합니다.", "需在 4 秒内再按一次。"}},
+    {"Press a key...", {nullptr, "Appuie sur une touche…", "Taste drücken…", "Pulsa una tecla…", "Premi un tasto…", "Naciśnij klawisz…", "Нажмите клавишу…", "キーを押してください…", "키를 누르세요…", "请按一个键…"}},
+    {"+ Shortcut", {nullptr, "+ Raccourci", "+ Tastenkürzel", "+ Atajo", "+ Scorciatoia", "+ Skrót", "+ Клавиша", "+ ショートカット", "+ 단축키", "+ 快捷键"}},
+    {"{} moved from {}", {nullptr, "{} retiré de {}", "{} von {} entfernt", "{} quitado de {}", "{} tolta da {}", "{} usunięty z {}", "{} снята с «{}»", "{} を {} から外しました", "{}을(를) {}에서 해제했습니다", "已将 {} 从 {} 移除"}},
+    {"K, or a click on + Shortcut: a key for it, menu closed", {nullptr, "K, ou un clic sur + Raccourci : une touche pour l'utiliser menu fermé", "K oder ein Klick auf + Tastenkürzel: eine Taste dafür, bei geschlossenem Menü", "K, o un clic en + Atajo: una tecla para usarlo con el menú cerrado", "K, o un clic su + Scorciatoia: un tasto per usarlo a menu chiuso", "K lub kliknięcie + Skrót: klawisz do użycia przy zamkniętym menu", "K или щелчок по «+ Клавиша»: клавиша для вызова при закрытом меню", "K か「+ ショートカット」をクリック：メニューを閉じたまま使うキー", "K 또는 + 단축키 클릭: 메뉴를 닫은 채 쓰는 키", "按 K 或点击 + 快捷键：设置一个在菜单关闭时使用的键"}},
+    {"Game {}", {nullptr, "Jeu {}", "Spiel {}", "Juego {}", "Gioco {}", "Gra {}", "Игра {}", "ゲーム {}", "게임 {}", "游戏 {}"}},
+    {"Invisibility", {nullptr, "Invisibilité", "Unsichtbarkeit", "Invisibilidad", "Invisibilità", "Niewidzialność", "Невидимость", "透明化", "투명화", "隐身"}},
+    {"Every character the game has, the ones that appear later too.", {nullptr, "Tous les personnages du jeu, y compris ceux qui apparaissent ensuite.", "Alle Figuren des Spiels, auch die später erscheinenden.", "Todos los personajes del juego, también los que aparezcan después.", "Tutti i personaggi del gioco, anche quelli che compaiono dopo.", "Wszystkie postacie w grze, także te, które pojawią się później.", "Все персонажи игры, в том числе появившиеся позже.", "ゲーム内のすべてのキャラクター（後から現れるものも含む）。", "게임의 모든 캐릭터, 나중에 나타나는 캐릭터도 포함합니다.", "游戏中的所有角色，包括之后出现的角色。"}},
+    {"No character sees or hears you: no one attacks you, no one witnesses a theft.", {nullptr, "Aucun personnage ne te voit ni ne t'entend : personne ne t'attaque, personne n'est témoin d'un vol.", "Keine Figur sieht oder hört dich: Niemand greift dich an, niemand bezeugt einen Diebstahl.", "Ningún personaje te ve ni te oye: nadie te ataca, nadie presencia un robo.", "Nessun personaggio ti vede né ti sente: nessuno ti attacca, nessuno assiste a un furto.", "Żadna postać cię nie widzi ani nie słyszy: nikt cię nie atakuje, nikt nie widzi kradzieży.", "Никто из персонажей не видит и не слышит вас: никто не нападает, никто не замечает кражу.", "どのキャラクターにも見られず聞かれません：攻撃されず、盗みも目撃されません。", "어떤 캐릭터도 당신을 보거나 듣지 못합니다: 아무도 공격하지 않고, 아무도 도둑질을 목격하지 않습니다.", "没有角色能看见或听见你：没人攻击你，也没人目击偷窃。"}},
+    {"Shortcut: {}, menu closed", {nullptr, "Raccourci : {}, menu fermé", "Tastenkürzel: {}, bei geschlossenem Menü", "Atajo: {}, con el menú cerrado", "Scorciatoia: {}, a menu chiuso", "Skrót: {}, przy zamkniętym menu", "Горячая клавиша: {}, при закрытом меню", "ショートカット: {}（メニューを閉じた状態）", "단축키: {}, 메뉴가 닫혀 있을 때", "快捷键：{}（菜单关闭时）"}},
+    {"Press the shortcut key, with Ctrl, Shift or Alt if wanted. Esc cancels, Delete removes it.", {nullptr, "Appuyez sur la touche du raccourci, avec Ctrl, Maj ou Alt si vous voulez. Échap annule, Suppr l'efface.", "Drücken Sie die Taste für das Kürzel, auf Wunsch mit Strg, Umschalt oder Alt. Esc bricht ab, Entf löscht es.", "Pulse la tecla del atajo, con Ctrl, Mayús o Alt si quiere. Esc cancela, Supr lo borra.", "Premi il tasto della scorciatoia, con Ctrl, Maiusc o Alt se vuoi. Esc annulla, Canc la rimuove.", "Naciśnij klawisz skrótu, z Ctrl, Shift lub Alt, jeśli chcesz. Esc anuluje, Delete usuwa.", "Нажмите клавишу, при желании с Ctrl, Shift или Alt. Esc — отмена, Delete — удалить.", "ショートカットのキーを押してください（Ctrl、Shift、Altとの組み合わせも可）。Escで取り消し、Deleteで削除。", "단축키로 쓸 키를 누르세요. Ctrl, Shift, Alt와 함께 눌러도 됩니다. Esc는 취소, Delete는 삭제입니다.", "请按下快捷键，可配合 Ctrl、Shift 或 Alt。Esc 取消，Delete 删除。"}},
+    {"Pin", {nullptr, "Épingler", "Anheften", "Fijar", "Fissa", "Przypnij", "Закрепить", "ピン留め", "고정", "固定"}},
+    {"Pinned: shown over the game, menu closed", {nullptr, "Épinglée : affichée par-dessus le jeu, menu fermé", "Angeheftet: über dem Spiel angezeigt, bei geschlossenem Menü", "Fijada: se muestra sobre el juego con el menú cerrado", "Fissata: mostrata sopra il gioco a menu chiuso", "Przypięta: widoczna nad grą przy zamkniętym menu", "Закреплено: показывается поверх игры при закрытом меню", "ピン留め中：メニューを閉じるとゲーム上に表示", "고정됨: 메뉴가 닫혀 있을 때 게임 위에 표시", "已固定：菜单关闭时显示在游戏画面上"}},
+    {"Pinned options: {} at most", {nullptr, "Options épinglées : {} au plus", "Angeheftete Optionen: höchstens {}", "Opciones fijadas: {} como máximo", "Opzioni fissate: al massimo {}", "Przypięte opcje: najwyżej {}", "Закреплённых параметров: не более {}", "ピン留めできるのは最大{}個", "고정 옵션: 최대 {}개", "固定选项：最多 {} 个"}},
+    {"Pinned options in game", {nullptr, "Options épinglées en jeu", "Angeheftete Optionen im Spiel", "Opciones fijadas en el juego", "Opzioni fissate in gioco", "Przypięte opcje w grze", "Закреплённые параметры в игре", "ゲーム中のピン留めオプション", "게임 중 고정 옵션", "游戏中的固定选项"}},
+    {"The options pinned with P, at the top left while playing.", {nullptr, "Les options épinglées avec P, en haut à gauche pendant le jeu.", "Die mit P angehefteten Optionen, oben links während des Spiels.", "Las opciones fijadas con P, arriba a la izquierda mientras juegas.", "Le opzioni fissate con P, in alto a sinistra durante il gioco.", "Opcje przypięte klawiszem P, w lewym górnym rogu podczas gry.", "Параметры, закреплённые клавишей P, вверху слева во время игры.", "Pでピン留めしたオプションを、プレイ中に左上に表示します。", "P로 고정한 옵션을 플레이 중 왼쪽 위에 표시합니다.", "用 P 固定的选项，游戏时显示在左上角。"}},
+    {"Game speed", {nullptr, "Vitesse du jeu", "Spielgeschwindigkeit", "Velocidad del juego", "Velocità di gioco", "Szybkość gry", "Скорость игры", "ゲーム速度", "게임 속도", "游戏速度"}},
+    {"Slows the whole game down or speeds it up. Set again after each load.", {nullptr, "Ralentit ou accélère tout le jeu. Réappliquée après chaque chargement.", "Verlangsamt oder beschleunigt das ganze Spiel. Nach jedem Laden erneut gesetzt.", "Ralentiza o acelera todo el juego. Se vuelve a aplicar tras cada carga.", "Rallenta o accelera tutto il gioco. Riapplicata dopo ogni caricamento.", "Spowalnia lub przyspiesza całą grę. Ustawiana ponownie po każdym wczytaniu.", "Замедляет или ускоряет всю игру. Применяется заново после каждой загрузки.", "ゲーム全体を遅く・速くします。ロードのたびに再設定されます。", "게임 전체를 느리게 또는 빠르게 합니다. 불러올 때마다 다시 적용됩니다.", "让整个游戏变慢或变快。每次读档后重新应用。"}},
+    {"Save this position", {nullptr, "Enregistrer cette position", "Diese Position speichern", "Guardar esta posición", "Salva questa posizione", "Zapisz tę pozycję", "Сохранить эту позицию", "この位置を保存", "이 위치 저장", "保存此位置"}},
+    {"Where the character stands, kept for this game and its map.", {nullptr, "L'endroit où se tient le personnage, gardé pour ce jeu et sa carte.", "Wo die Figur steht, für dieses Spiel und seine Karte gespeichert.", "Donde está el personaje, guardado para este juego y su mapa.", "Dove si trova il personaggio, salvato per questo gioco e la sua mappa.", "Miejsce, w którym stoi postać, zapisane dla tej gry i jej mapy.", "Где стоит персонаж; сохраняется для этой игры и её карты.", "キャラクターの現在地を、このゲームとマップ用に保存します。", "캐릭터가 서 있는 곳을 이 게임과 맵에 저장합니다.", "角色所在位置，按游戏和地图保存。"}},
+    {"Back to the last point", {nullptr, "Retour au dernier point", "Zurück zum letzten Punkt", "Volver al último punto", "Torna all'ultimo punto", "Powrót do ostatniego punktu", "Вернуться в последнюю точку", "最後の地点に戻る", "마지막 지점으로 돌아가기", "返回上一个地点"}},
+    {"Where the character was before the last teleport.", {nullptr, "Là où était le personnage avant la dernière téléportation.", "Wo die Figur vor dem letzten Teleport war.", "Donde estaba el personaje antes del último teletransporte.", "Dove si trovava il personaggio prima dell'ultimo teletrasporto.", "Miejsce, w którym postać była przed ostatnią teleportacją.", "Где был персонаж до последней телепортации.", "最後のテレポート前にキャラクターがいた場所。", "마지막 순간이동 전에 캐릭터가 있던 곳입니다.", "上次传送前角色所在的位置。"}},
+    {"Saved positions", {nullptr, "Positions enregistrées", "Gespeicherte Positionen", "Posiciones guardadas", "Posizioni salvate", "Zapisane pozycje", "Сохранённые позиции", "保存した位置", "저장된 위치", "已保存的位置"}},
+    {"Saved positions: {}", {nullptr, "Positions enregistrées : {}", "Gespeicherte Positionen: {}", "Posiciones guardadas: {}", "Posizioni salvate: {}", "Zapisane pozycje: {}", "Сохранённые позиции: {}", "保存した位置: {}", "저장된 위치: {}", "已保存的位置：{}"}},
+    {"Go to {}", {nullptr, "Aller à {}", "Gehe zu {}", "Ir a {}", "Vai a {}", "Przejdź do {}", "Перейти: {}", "{}へ移動", "{}(으)로 이동", "前往 {}"}},
+    {"Forget every saved position", {nullptr, "Oublier toutes les positions", "Alle gespeicherten Positionen vergessen", "Olvidar todas las posiciones", "Dimentica tutte le posizioni", "Zapomnij wszystkie pozycje", "Забыть все позиции", "保存した位置をすべて消去", "저장된 위치 모두 지우기", "清除所有已保存的位置"}},
+    {"Of every map, in this game.", {nullptr, "De toutes les cartes, dans ce jeu.", "Aller Karten, in diesem Spiel.", "De todos los mapas, en este juego.", "Di tutte le mappe, in questo gioco.", "Ze wszystkich map, w tej grze.", "Со всех карт, в этой игре.", "このゲームのすべてのマップ。", "이 게임의 모든 맵.", "本游戏的所有地图。"}},
+    {"Position saved: {}", {nullptr, "Position enregistrée : {}", "Position gespeichert: {}", "Posición guardada: {}", "Posizione salvata: {}", "Zapisano pozycję: {}", "Позиция сохранена: {}", "位置を保存: {}", "위치 저장됨: {}", "已保存位置：{}"}},
+    {"The position could not be read", {nullptr, "Impossible de lire la position", "Die Position konnte nicht gelesen werden", "No se pudo leer la posición", "Impossibile leggere la posizione", "Nie można odczytać pozycji", "Не удалось прочитать позицию", "位置を読み取れませんでした", "위치를 읽을 수 없습니다", "无法读取位置"}},
+    {"{} is on another map ({})", {nullptr, "{} est sur une autre carte ({})", "{} liegt auf einer anderen Karte ({})", "{} está en otro mapa ({})", "{} è su un'altra mappa ({})", "{} jest na innej mapie ({})", "{} на другой карте ({})", "{}は別のマップにあります（{}）", "{}은(는) 다른 맵에 있습니다 ({})", "{} 位于其他地图（{}）"}},
+    {"Could not go to {}", {nullptr, "Impossible d'aller à {}", "{} konnte nicht erreicht werden", "No se pudo ir a {}", "Impossibile andare a {}", "Nie można przejść do {}", "Не удалось перейти: {}", "{}へ移動できませんでした", "{}(으)로 이동할 수 없습니다", "无法前往 {}"}},
+    {"Teleported: {}", {nullptr, "Téléporté : {}", "Teleportiert: {}", "Teletransportado: {}", "Teletrasportato: {}", "Teleportowano: {}", "Телепортация: {}", "テレポート: {}", "순간이동: {}", "已传送：{}"}},
+    {"Last point", {nullptr, "Dernier point", "Letzter Punkt", "Último punto", "Ultimo punto", "Ostatni punkt", "Последняя точка", "最後の地点", "마지막 지점", "上一个地点"}},
+    {"No last point yet: it is kept at each teleport", {nullptr, "Pas encore de dernier point : il est gardé à chaque téléportation", "Noch kein letzter Punkt: Er wird bei jedem Teleport gespeichert", "Aún no hay último punto: se guarda en cada teletransporte", "Ancora nessun ultimo punto: viene salvato a ogni teletrasporto", "Brak ostatniego punktu: zapisuje się przy każdej teleportacji", "Последней точки пока нет: она сохраняется при каждой телепортации", "最後の地点はまだありません。テレポートのたびに保存されます", "아직 마지막 지점이 없습니다. 순간이동할 때마다 저장됩니다", "还没有上一个地点：每次传送时都会保存"}},
+    {"Saved positions forgotten", {nullptr, "Positions oubliées", "Gespeicherte Positionen vergessen", "Posiciones olvidadas", "Posizioni dimenticate", "Zapomniano pozycje", "Позиции забыты", "保存した位置を消去しました", "저장된 위치를 지웠습니다", "已清除保存的位置"}},
+    {"Sort", {nullptr, "Trier", "Sortieren", "Ordenar", "Ordina", "Sortuj", "Сортировка", "並べ替え", "정렬", "排序"}},
+    {"Sorted by: {}", {nullptr, "Trié par : {}", "Sortiert nach: {}", "Ordenado por: {}", "Ordinato per: {}", "Sortowanie: {}", "Сортировка: {}", "並べ替え: {}", "정렬: {}", "排序：{}"}},
+    {"Game order", {nullptr, "Ordre du jeu", "Spielreihenfolge", "Orden del juego", "Ordine del gioco", "Kolejność gry", "Порядок игры", "ゲーム順", "게임 순서", "游戏顺序"}},
+    {"Quantity", {nullptr, "Quantité", "Menge", "Cantidad", "Quantità", "Ilość", "Количество", "数量", "수량", "数量"}},
+    {"Favorites", {nullptr, "Favoris", "Favoriten", "Favoritos", "Preferiti", "Ulubione", "Избранное", "お気に入り", "즐겨찾기", "收藏"}},
+    {"Favorite", {nullptr, "Favori", "Favorit", "Favorito", "Preferito", "Ulubione", "В избранное", "お気に入り", "즐겨찾기", "收藏"}},
+    {"Recent", {nullptr, "Récents", "Zuletzt", "Recientes", "Recenti", "Ostatnie", "Недавние", "最近", "최근", "最近"}},
+    {"Text", {nullptr, "Texte", "Text", "Texto", "Testo", "Tekst", "Текст", "テキスト", "텍스트", "文本"}},
+    {"Enter types in it.", {nullptr, "Entrée pour écrire.", "Enter zum Schreiben.", "Intro para escribir.", "Invio per scrivere.", "Enter, aby pisać.", "Enter — ввести текст.", "Enterで入力します。", "Enter로 입력합니다.", "按 Enter 输入。"}},
+    {"Type the text. Enter keeps it, Esc gives up, Backspace erases.", {nullptr, "Tapez le texte. Entrée le garde, Échap abandonne, Retour arrière efface.", "Text eingeben. Enter übernimmt, Esc bricht ab, Rücktaste löscht.", "Escriba el texto. Intro lo guarda, Esc cancela, Retroceso borra.", "Scrivi il testo. Invio lo conferma, Esc annulla, Backspace cancella.", "Wpisz tekst. Enter zatwierdza, Esc anuluje, Backspace usuwa.", "Введите текст. Enter — сохранить, Esc — отмена, Backspace — стереть.", "テキストを入力。Enterで確定、Escで取り消し、BackSpaceで削除。", "텍스트를 입력하세요. Enter는 저장, Esc는 취소, Backspace는 지우기.", "输入文本。Enter 确认，Esc 放弃，退格删除。"}},
+    {"Name", {nullptr, "Nom", "Name", "Nombre", "Nome", "Nazwa", "Название", "名前", "이름", "名称"}},
+    {"Go there", {nullptr, "Y aller", "Dorthin gehen", "Ir allí", "Vai lì", "Przejdź tam", "Перейти сюда", "ここへ移動", "이곳으로 이동", "前往此处"}},
+    {"Forget this position", {nullptr, "Oublier cette position", "Diese Position vergessen", "Olvidar esta posición", "Dimentica questa posizione", "Zapomnij tę pozycję", "Забыть эту позицию", "この位置を消去", "이 위치 지우기", "清除此位置"}},
+    {"This position was forgotten.", {nullptr, "Cette position a été oubliée.", "Diese Position wurde vergessen.", "Esta posición se olvidó.", "Questa posizione è stata dimenticata.", "Ta pozycja została zapomniana.", "Эта позиция забыта.", "この位置は消去されました。", "이 위치는 지워졌습니다.", "此位置已清除。"}},
+    {"Forgotten: {}", {nullptr, "Oubliée : {}", "Vergessen: {}", "Olvidada: {}", "Dimenticata: {}", "Zapomniano: {}", "Забыто: {}", "消去: {}", "지움: {}", "已清除：{}"}},
+    {"Free camera", {nullptr, "Caméra libre", "Freie Kamera", "Cámara libre", "Telecamera libera", "Wolna kamera", "Свободная камера", "フリーカメラ", "자유 카메라", "自由镜头"}},
+    {"The view leaves the character, the game gets no keys: mouse or arrows turn, W A S D (by key position) move, Q and E down and up, Shift faster, Page Up and Down zoom.", {nullptr, "La vue quitte le personnage, le jeu ne reçoit plus les touches : souris ou flèches pour tourner, Z Q S D (selon la position des touches) pour avancer, A et E pour descendre et monter, Maj plus vite, Page préc. et suiv. pour zoomer.", "Die Ansicht löst sich von der Figur, das Spiel erhält keine Tasten: Maus oder Pfeile drehen, W A S D (nach Tastenposition) bewegen, Q und E ab und auf, Umschalt schneller, Bild auf/ab zoomen.", "La vista deja al personaje y el juego no recibe teclas: ratón o flechas para girar, W A S D (por posición) para moverse, Q y E bajar y subir, Mayús más rápido, Re Pág y Av Pág para el zoom.", "La vista lascia il personaggio, il gioco non riceve tasti: mouse o frecce per ruotare, W A S D (per posizione) per muoversi, Q ed E giù e su, Maiusc più veloce, Pag su e giù per lo zoom.", "Widok opuszcza postać, gra nie dostaje klawiszy: mysz lub strzałki obrót, W A S D (wg położenia) ruch, Q i E w dół i w górę, Shift szybciej, Page Up i Down przybliżenie.", "Камера отделяется от персонажа, игра не получает клавиш: мышь или стрелки — поворот, W A S D (по положению) — движение, Q и E — вниз и вверх, Shift — быстрее, Page Up и Down — зум.", "視点がキャラクターから離れ、ゲームはキー入力を受けません：マウスか矢印で回転、W A S D（キー位置）で移動、Q と E で上下、Shiftで高速、PageUp/Downでズーム。", "시점이 캐릭터를 떠나고 게임은 키를 받지 않습니다: 마우스나 화살표로 회전, W A S D(키 위치) 이동, Q와 E 위아래, Shift 빠르게, Page Up/Down 확대.", "视角离开角色，游戏不再接收按键：鼠标或方向键转向，W A S D（按键位）移动，Q 和 E 下降上升，Shift 加速，Page Up/Down 缩放。"}},
+    {"Freeze the world", {nullptr, "Figer le monde", "Welt einfrieren", "Congelar el mundo", "Congela il mondo", "Zatrzymaj świat", "Заморозить мир", "世界を止める", "세계 정지", "冻结世界"}},
+    {"Time almost stops; the free camera still moves. For photos.", {nullptr, "Le temps s'arrête presque ; la caméra libre bouge toujours. Pour les photos.", "Die Zeit steht fast still; die freie Kamera bewegt sich weiter. Für Fotos.", "El tiempo casi se detiene; la cámara libre sigue moviéndose. Para fotos.", "Il tempo quasi si ferma; la telecamera libera si muove ancora. Per le foto.", "Czas niemal staje; wolna kamera nadal się porusza. Do zdjęć.", "Время почти останавливается; свободная камера продолжает двигаться. Для снимков.", "時間がほぼ止まり、フリーカメラは動かせます。写真用。", "시간이 거의 멈추고 자유 카메라는 계속 움직입니다. 사진용.", "时间几乎停止，自由镜头仍可移动。用于拍照。"}},
+    {"Hide the interface", {nullptr, "Masquer l'interface", "Oberfläche ausblenden", "Ocultar la interfaz", "Nascondi l'interfaccia", "Ukryj interfejs", "Скрыть интерфейс", "UIを隠す", "인터페이스 숨기기", "隐藏界面"}},
+    {"The game's own interface, given back as it was when switched off.", {nullptr, "L'interface du jeu, rendue telle quelle à la désactivation.", "Die Oberfläche des Spiels, beim Ausschalten wie zuvor zurückgegeben.", "La interfaz del juego, devuelta tal cual al desactivarlo.", "L'interfaccia del gioco, restituita com'era allo spegnimento.", "Interfejs gry, przywracany bez zmian po wyłączeniu.", "Интерфейс игры; при выключении возвращается как был.", "ゲームのUI。オフにすると元に戻ります。", "게임 인터페이스이며, 끄면 원래대로 돌아옵니다.", "游戏自身的界面，关闭时恢复原样。"}},
+    {"Free camera not available in this game", {nullptr, "Caméra libre indisponible dans ce jeu", "Freie Kamera in diesem Spiel nicht verfügbar", "Cámara libre no disponible en este juego", "Telecamera libera non disponibile in questo gioco", "Wolna kamera niedostępna w tej grze", "Свободная камера недоступна в этой игре", "このゲームではフリーカメラを使えません", "이 게임에서는 자유 카메라를 사용할 수 없습니다", "此游戏不支持自由镜头"}},
+    {"Character", {nullptr, "Personnage", "Charakter", "Personaje", "Personaggio", "Postać", "Персонаж", "キャラクター", "캐릭터", "角色"}},
+    {"Level", {nullptr, "Niveau", "Stufe", "Nivel", "Livello", "Poziom", "Уровень", "レベル", "레벨", "等级"}},
+    {"Experience", {nullptr, "Expérience", "Erfahrung", "Experiencia", "Esperienza", "Doświadczenie", "Опыт", "経験値", "경험치", "经验"}},
+    {"Gain a level", {nullptr, "Gagner un niveau", "Eine Stufe aufsteigen", "Subir un nivel", "Sali di livello", "Zdobądź poziom", "Получить уровень", "レベルを上げる", "레벨 올리기", "提升一级"}},
+    {"Gain a skill point", {nullptr, "Gagner un point de compétence", "Einen Fertigkeitspunkt erhalten", "Ganar un punto de habilidad", "Ottieni un punto abilità", "Zdobądź punkt umiejętności", "Получить очко навыка", "スキルポイントを得る", "스킬 포인트 얻기", "获得一个技能点"}},
+    {"Could not do it: {}", {nullptr, "Impossible : {}", "Nicht möglich: {}", "No se pudo: {}", "Impossibile: {}", "Nie udało się: {}", "Не удалось: {}", "できませんでした: {}", "할 수 없음: {}", "无法完成：{}"}},
+    {"Value", {nullptr, "Valeur", "Wert", "Valor", "Valore", "Wartość", "Значение", "値", "값", "数值"}},
+    {"Read from the game.", {nullptr, "Lue dans le jeu.", "Aus dem Spiel gelesen.", "Leído del juego.", "Letto dal gioco.", "Odczytane z gry.", "Читается из игры.", "ゲームから読み取ります。", "게임에서 읽어 옵니다.", "从游戏中读取。"}},
+    {"Next level at", {nullptr, "Niveau suivant à", "Nächste Stufe bei", "Siguiente nivel en", "Livello successivo a", "Następny poziom przy", "Следующий уровень при", "次のレベルまで", "다음 레벨 기준", "下一级所需"}},
+    {"Gain 1,000 experience", {nullptr, "Gagner 1 000 points d'expérience", "1.000 Erfahrung erhalten", "Ganar 1.000 de experiencia", "Ottieni 1.000 di esperienza", "Zdobądź 1000 doświadczenia", "Получить 1000 опыта", "経験値を1,000得る", "경험치 1,000 얻기", "获得 1,000 经验"}},
+    {"Gain experience", {nullptr, "Gagner de l'expérience", "Erfahrung erhalten", "Ganar experiencia", "Ottieni esperienza", "Zdobądź doświadczenie", "Получить опыт", "経験値を得る", "경험치 얻기", "获得经验"}},
+    {"This game was updated since its menu was made: what no longer works is greyed out",
+     {nullptr, "Ce jeu a été mis à jour depuis la création de son menu : ce qui ne marche plus est grisé",
+      "Dieses Spiel wurde seit der Erstellung seines Menüs aktualisiert: Was nicht mehr funktioniert, ist ausgegraut",
+      "Este juego se actualizó desde que se creó su menú: lo que ya no funciona aparece en gris",
+      "Questo gioco è stato aggiornato dopo la creazione del suo menu: ciò che non funziona più è in grigio",
+      "Ta gra została zaktualizowana od utworzenia jej menu: to, co już nie działa, jest wyszarzone",
+      "Игра обновилась после создания её меню: то, что больше не работает, отключено",
+      "メニュー作成後にこのゲームが更新されました。動作しなくなった機能はグレー表示されます",
+      "메뉴를 만든 뒤 게임이 업데이트되었습니다. 더 이상 작동하지 않는 기능은 회색으로 표시됩니다",
+      "此游戏在其菜单制作后已更新：不再可用的功能显示为灰色"}},
+    {"In combat", {nullptr, "En combat", "Im Kampf", "En combate", "In combattimento", "W walce", "В бою", "戦闘中", "전투 중", "战斗中"}},
+    {"Yes", {nullptr, "Oui", "Ja", "Sí", "Sì", "Tak", "Да", "はい", "예", "是"}},
+    {"No", {nullptr, "Non", "Nein", "No", "No", "Nie", "Нет", "いいえ", "아니요", "否"}},
+    {"World", {nullptr, "Monde", "Welt", "Mundo", "Mondo", "Świat", "Мир", "ワールド", "월드", "世界"}},
+    {"Gold", {nullptr, "Or", "Gold", "Oro", "Oro", "Złoto", "Золото", "ゴールド", "골드", "金币"}},
+    // ---- Item categories as games name them
+    {"Armor", {nullptr, "Armures", "Rüstungen", "Armaduras", "Armature", "Pancerze", "Броня", "防具", "방어구", "护甲"}},
+    {"Weapons", {nullptr, "Armes", "Waffen", "Armas", "Armi", "Broń", "Оружие", "武器", "무기", "武器"}},
+    {"Weapon", {nullptr, "Armes", "Waffen", "Armas", "Armi", "Broń", "Оружие", "武器", "무기", "武器"}},
+    {"Consumables", {nullptr, "Consommables", "Verbrauchsgüter", "Consumibles", "Consumabili", "Przedmioty użytkowe", "Расходники", "消耗品", "소모품", "消耗品"}},
+    {"Consumable", {nullptr, "Consommables", "Verbrauchsgüter", "Consumibles", "Consumabili", "Przedmioty użytkowe", "Расходники", "消耗品", "소모품", "消耗品"}},
+    {"Crafting ingredients", {nullptr, "Ingrédients d'artisanat", "Handwerkszutaten", "Ingredientes de fabricación", "Ingredienti di creazione", "Składniki rzemieślnicze", "Материалы для крафта", "クラフト素材", "제작 재료", "制作材料"}},
+    {"Currency", {nullptr, "Monnaie", "Währung", "Moneda", "Valuta", "Waluta", "Валюта", "通貨", "화폐", "货币"}},
+    {"Clothing", {nullptr, "Vêtements", "Kleidung", "Ropa", "Abbigliamento", "Odzież", "Одежда", "衣類", "의류", "服装"}},
+    {"Food", {nullptr, "Nourriture", "Nahrung", "Comida", "Cibo", "Jedzenie", "Еда", "食料", "음식", "食物"}},
+    {"Potion", {nullptr, "Potions", "Tränke", "Pociones", "Pozioni", "Mikstury", "Зелья", "ポーション", "물약", "药水"}},
+    {"Scroll", {nullptr, "Parchemins", "Schriftrollen", "Pergaminos", "Pergamene", "Zwoje", "Свитки", "巻物", "두루마리", "卷轴"}},
+    {"Document", {nullptr, "Documents", "Dokumente", "Documentos", "Documenti", "Dokumenty", "Документы", "文書", "문서", "文件"}},
+    {"Key", {nullptr, "Clés", "Schlüssel", "Llaves", "Chiavi", "Klucze", "Ключи", "鍵", "열쇠", "钥匙"}},
+    {"Junk", {nullptr, "Bric-à-brac", "Krempel", "Chatarra", "Cianfrusaglie", "Rupiecie", "Хлам", "がらくた", "잡동사니", "杂物"}},
+    {"Readable", {nullptr, "Lectures", "Lesbares", "Lecturas", "Letture", "Do czytania", "Чтение", "読み物", "읽을거리", "读物"}},
+    {"Recipe", {nullptr, "Recettes", "Rezepte", "Recetas", "Ricette", "Przepisy", "Рецепты", "レシピ", "제조법", "配方"}},
+    {"Ingredient", {nullptr, "Ingrédients", "Zutaten", "Ingredientes", "Ingredienti", "Składniki", "Ингредиенты", "素材", "재료", "材料"}},
+    {"Catalyst", {nullptr, "Catalyseurs", "Katalysatoren", "Catalizadores", "Catalizzatori", "Katalizatory", "Катализаторы", "触媒", "촉매", "催化物"}},
+    {"Silver", {nullptr, "Argent", "Silber", "Plata", "Argento", "Srebro", "Серебро", "銀", "은", "白银"}},
+    {"Cloth", {nullptr, "Tissus", "Stoffe", "Telas", "Tessuti", "Tkaniny", "Ткани", "布", "천", "布料"}},
+    {"Container", {nullptr, "Contenants", "Behälter", "Contenedores", "Contenitori", "Pojemniki", "Контейнеры", "容器", "용기", "容器"}},
+    {"Light source", {nullptr, "Sources de lumière", "Lichtquellen", "Fuentes de luz", "Fonti di luce", "Źródła światła", "Источники света", "光源", "광원", "光源"}},
+    {"Sellable", {nullptr, "Revendables", "Verkaufbares", "Vendibles", "Vendibili", "Na sprzedaż", "На продажу", "売却品", "판매용", "可出售"}},
+};
+// clang-format on
+
+std::atomic<std::size_t> g_language{0};
+std::atomic<const char* (*)()> g_source{nullptr};
+
+const std::unordered_map<std::string_view, const Entry*>& table()
+{
+    static const auto map = [] {
+        std::unordered_map<std::string_view, const Entry*> built;
+        for (const Entry& entry : kTable)
+            built.emplace(entry.key, &entry);
+        return built;
+    }();
+    return map;
+}
+
+std::size_t indexOf(std::string_view code)
+{
+    for (std::size_t i = 0; i < std::size(kLanguages); ++i) {
+        const std::string_view known = kLanguages[i].code;
+        if (code.starts_with(known) && (code.size() == known.size() || code[known.size()] == '-' || code[known.size()] == '_'))
+            return i;
+    }
+    return 0;
+}
+
+std::size_t current()
+{
+    if (const auto source = g_source.load())
+        return indexOf(source());
+    return g_language;
+}
+
+} // namespace
+
+std::string checkTranslations()
+{
+    const auto places = [](std::string_view text) {
+        std::size_t count = 0;
+        for (std::size_t at = text.find("{}"); at != std::string_view::npos; at = text.find("{}", at + 2))
+            ++count;
+        return count;
+    };
+    for (const Entry& entry : kTable)
+        for (std::size_t i = 0; i < entry.text.size(); ++i)
+            if (entry.text[i] && places(entry.text[i]) != places(entry.key))
+                return std::format("{} in {}: {}", entry.key, kLanguages[i].code, entry.text[i]);
+    return {};
+}
+
+std::span<const Language> languages()
+{
+    return kLanguages;
+}
+
+void setLanguage(std::string_view code)
+{
+    g_language = indexOf(code);
+}
+
+const char* language()
+{
+    return kLanguages[current()].code;
+}
+
+void setLanguageSource(const char* (*source)())
+{
+    g_source = source;
+}
+
+const char* tr(const char* english)
+{
+    if (!english)
+        return "";
+    const auto found = table().find(english);
+    if (found == table().end())
+        return english;
+    const char* text = found->second->text[current()];
+    return text ? text : found->second->text[0] ? found->second->text[0] : english;
+}
+
+} // namespace xm

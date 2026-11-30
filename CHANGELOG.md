@@ -1,0 +1,80 @@
+# Changelog
+
+What changes in the menu: `Pausewand.asi`, the SDK (`sdk/pausewand.h`) and the player module for Unreal games
+(`unreal_values`). Each game's own changes (its manifest, theme and pack) are in the changelog of its folder in the
+games repository, with the game version they were made on.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
+date; until then, everything is under "Unreleased".
+
+## Unreleased
+
+What the first published version will hold.
+
+### Menu
+
+- Injected menu (`Pausewand.asi`, loaded by Ultimate ASI Loader), drawn in Direct3D 12 and Direct3D 11, in HDR10, at any
+  resolution and with frame generation (DLSS-G) on; the game gets no keyboard or mouse input while it is open.
+- Full-screen layout: sections, pages of rows (switches, sliders, choices, actions, texts, live values), and item grids
+  with search, groups, multiple selection, quantities and the game's own item pictures.
+- Pinned rows (P) shown over the game with the menu closed, favorites and recent items.
+- A key combination for any switch or action, used with the menu closed: K, or a click on the row's "+ Shortcut" cap,
+  then the keys (Ctrl, Shift, Alt allowed); a right click on the cap or Delete takes it away. A combination already
+  given moves, and a banner says from which row. A Shortcuts page, in the Pausewand section, lists them all and can
+  remove them all (asking twice). What a shortcut did shows in a banner at the screen's bottom right.
+- One theme per game (colors, fonts, motif, radii), given by its module.
+- Ten languages: English, French, German, Spanish, Italian, Polish, Russian, Japanese, Korean, Chinese.
+- Settings kept between sessions; rows a game version lacks are greyed out with the reason; texts too long for their
+  place end with an ellipsis.
+- The menu's version and the game's at the bottom right of the menu; for an Unreal game, the project's own version
+  ("1.2.0"), else the executable's when it reads as one.
+- Item grids show each item's description: in a box beside the pointer on hover, and in the side panel for the item
+  that has focus.
+- A theme may give two images of its own: `artwork`, at the top of the right panel, and `logo`, the game's name in
+  the middle of the top band.
+- `Pausewand.pak`: one compressed file next to the ASI for what is shipped (modules, packs, fonts, images), which the
+  menu never writes: an update can replace it. What the player makes (settings, saved positions, what modules write)
+  is kept apart in `%LOCALAPPDATA%\Pausewand\<game>\player.pak`, which no update touches; an older install's is
+  moved there at the first launch.
+
+### SDK 1.1
+
+- C interface for modules (`sdk/pausewand.h`), frozen: later 1.x versions only add fields, asked with `PW_HAS`.
+- 1.1: `describe` after a tile gives the tile its description; `artwork` puts a game texture at the top of the right
+  panel; `gameVersion` gives the game's version; the theme keys `artwork` and `logo`.
+- Guide and reference in `docs/sdk.md`; two examples in `examples/`.
+- Theme editor: `host_d3d12 --theme my.theme --watch` redraws the menu at each save of the theme; `--pointer X,Y`
+  places the mouse pointer for a `--shot` (what is under it, a tile's description).
+
+### Unreal player module
+
+- Reads the game's objects by reflection, Unreal 4.27 and 5, executables protected or not.
+- Holds values (health, stamina, counters), removes gameplay effects, and reads and changes values kept in a game's
+  stat table or out of reflection (native offsets).
+- Inventory: catalog of the game's items, add and remove items, gold, three item models (objects, handles, table rows).
+- Character page (level, experience, actions such as gaining a level), world page (game speed, teleport to saved
+  positions, free camera and photo mode). On the Player page, from the top: what is read from the game, the actions,
+  then the switches.
+- Several manifest lines may share one switch: a quoted label is the switch's whole text ("No skill cooldown"), for
+  `value` and `effect` lines alike.
+- Super damage (`enemies` line): another character that loses health dies, through the game's own death.
+- Item details (`detail` lines): numbers read from an item's definition (weight, base price, damage), shown with its
+  description; the description itself is the `catalog` line's optional fourth word, read in the background.
+- A game texture for the right panel (`artwork` line), loaded through the engine when it is not in memory.
+- `each` lines: a switch that calls a game function on every object of a class while on (another call, after "/",
+  when it goes off; "when" a function says so), the objects that appear later too, in slices of 25 ms so that held
+  values never wait, and paused for 5 s after each load.
+- `block` lines: a switch under which the game's calls of a function about the player (a parameter holding the
+  player's character, or what a path of fields leads to from it) never reach the game; nothing of the game's state
+  changes, so nothing has to be given back.
+- `block` lines may also say where in the parameters the player is, as `+0x10>+0x8` (behind a pointer), found with a
+  ProcessEvent trace; functions of blueprints loaded later (with each character) are found at each load.
+- `answer` lines: under the same switch, a native function without parameters answers a fixed value (true, false or a
+  number) to the blueprints and game calls asking it, for a check the game makes in native code.
+- Switches hold again sooner after a load (about 1.5 s instead of 8): each owner of the manifest's values is looked
+  for once, not once per value.
+- Switches keep holding after a save is loaded: a character that was unloaded is noticed even when its memory still
+  reads as before.
+- Sealed manifests (`.pwpack`, encrypted and signed): a game's description ships without being readable or editable.
+- Game version tracking: a manifest records the executable it was made on, and the player is told when the game was
+  updated since.

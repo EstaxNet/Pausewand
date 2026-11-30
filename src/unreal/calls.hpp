@@ -1,0 +1,69 @@
+#pragma once
+
+// Calls of game functions through Unreal's UObject::ProcessEvent, on the game thread.
+// ProcessEvent is detoured once: on the game thread (the process's main thread), each pass runs the call
+// queued by the pipe, then the game's own. Creator tool: the detour stays until the game exits.
+
+#include "core/unreal.hpp"
+#include "unreal/location.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace calls {
+
+// A UFunction of the class or its parents. Blueprint functions may have spaces in their names ("Add Item To Player"),
+// which words cannot carry: when the exact name is absent, underscores are read as spaces. 0 if absent.
+std::uintptr_t findFunction(const xm::unreal::Reader& ue, std::uintptr_t structure, const std::string& name);
+
+// The parameter block of a UFunction, filled from words in parameter order: numbers, true/false, objects as hex
+// addresses or class:Name, structures as hex:<bytes> or copy:<address> (bytes read from the game), - for zero.
+// Parameters not given stay zero. "" on success, or an error.
+std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t function,
+                       const std::vector<std::string>& args, std::vector<std::uint8_t>& buffer);
+
+// Detours the function in slot `slot` of `object`'s virtual table (ProcessEvent: 82 on Unreal 5.5, 76 on 5.6).
+// Returns an error message starting with "error", or a report when the detour is in place.
+std::string install(std::uintptr_t object, int slot);
+// Whether an install error may pass on a later try (a timing matter); any other will not change, and is not retried.
+bool retryable(const std::string& error);
+// ProcessEvent(object, function, params) on the game thread. Waits up to 3 s. "" on success, or an error.
+std::string call(std::uintptr_t object, std::uintptr_t function, void* params);
+// Counters of the detour, to check that it runs and on which thread.
+std::string stats();
+
+// While `*active`, the game's own calls of `function` whose parameters hold `*value` (nonzero) at `at` (a word, or one
+// behind a pointer, read under a guard) never reach the game: dropped in the detour, at the cost of one comparison per
+// call. Returns the slot's counter of calls dropped, or null if all kMaxBlocks slots are taken. `active` and `value`
+// must live as long as the game.
+inline constexpr int kMaxBlocks = 64;
+
+// A native function without parameters answering `value` (its return value's bytes, `size` of them) while *active is
+// true, the game's own code otherwise: the native pointer of its reflection (UFunction::Func) is swapped for one of
+// ours, so the blueprints and ProcessEvent calls asking it get our answer; native code calling it directly does not.
+// Never undone: off, ours calls the game's. False if all kMaxAnswers are taken, or no native pointer is found.
+inline constexpr int kMaxAnswers = 16;
+bool answer(std::uintptr_t function, std::uint64_t value, int size, const bool* active);
+// The same from an answer line's text ("false", "true", "12", "0.5"), checked against the function's reflection: no
+// parameter, a bool, int or float return value. "" if done, else why not.
+std::string answer(const xm::unreal::Reader& ue, std::uintptr_t function, const std::string& text, const bool* active);
+const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Location at, const bool* active,
+                                        const std::atomic<std::uintptr_t>* value);
+
+// For creator tools: while tracing, every call through the detour is counted per function, and
+// separately when one of `watched` (the player's character, controller, AI stub...) is in its parameters: in one of the
+// first kTraceWords pointer-sized words (bit i of `direct`), or in one of the first kTraceWords words of what one of
+// them points to (bit i * kTraceWords + j of `behind`: word j behind word i). Stopping returns the counts.
+inline constexpr int kTraceWords = 8;
+struct Traced {
+    std::uint64_t calls = 0, watched = 0;
+    std::uint32_t direct = 0;
+    std::uint64_t behind = 0;
+};
+void startTrace(std::vector<std::uintptr_t> watched);
+std::unordered_map<std::uintptr_t, Traced> stopTrace();
+
+} // namespace calls

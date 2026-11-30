@@ -1,0 +1,73 @@
+#include "host/files.hpp"
+
+#include "host/log.hpp"
+
+#include <windows.h>
+
+#include <atomic>
+#include <thread>
+
+namespace xm {
+namespace {
+
+Store g_shipped;
+Store g_player;
+Layers g_files(g_shipped, g_player);
+std::atomic<bool> g_usable = false;
+
+} // namespace
+
+bool openFiles(const std::filesystem::path& dir, const std::filesystem::path& playerDir)
+{
+    // An install always ships one: none means a broken install (the modules installed later would seem ignored).
+    std::error_code ignored;
+    std::string error;
+    if (!std::filesystem::exists(dir / L"Pausewand.pak", ignored))
+        log("Pausewand.pak not found next to the ASI: no module is loaded");
+    else if (!g_shipped.open(dir / L"Pausewand.pak", error))
+        log("Pausewand.pak: {}; it is left as it is, nothing is loaded from it", error);
+    else
+        log("Pausewand.pak: {} file(s)", g_shipped.list().size());
+
+    std::filesystem::create_directories(playerDir, ignored);
+    const std::filesystem::path player = playerDir / L"player.pak";
+    if (!g_player.open(player, error)) {
+        log("{}: {}; it is left as it is, nothing is loaded from it nor saved to it", utf8(player), error);
+        return false;
+    }
+    if (const std::size_t moved = g_files.migrate())
+        log("{} file(s) moved from Pausewand.pak to {} (settings, saved positions): updates no longer touch them", moved,
+            utf8(player));
+    g_usable = true;
+    log("{}: {} file(s)", utf8(player), g_player.list().size());
+    return true;
+}
+
+Layers& files()
+{
+    return g_files;
+}
+
+bool filesUsable()
+{
+    return g_usable;
+}
+
+void startSavingFiles()
+{
+    if (!g_usable)
+        return;
+    std::thread([] {
+        std::string lastError;
+        for (;; Sleep(1000)) {
+            if (!g_player.dirty())
+                continue;
+            std::string error;
+            if (!g_player.save(error) && error != lastError)
+                log("{} not saved: {}", utf8(g_player.path()), error);
+            lastError = error;
+        }
+    }).detach();
+}
+
+} // namespace xm

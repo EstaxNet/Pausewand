@@ -1,0 +1,185 @@
+#pragma once
+
+// The player's inventory in an Unreal game, described by the manifest's inventory lines: the catalog of every item
+// the game defines (with titles in the player's language), the items carried by the character controlled, and
+// adding or removing items through the game's own functions, so that its interface, quests and saves follow.
+// A worker thread does the work: menu actions run on the render thread and must not wait for the game thread.
+
+#include "core/i18n.hpp"
+#include "core/manifest.hpp"
+#include "unreal/holder.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace xm::unreal {
+
+class Reader;
+
+struct CatalogItem {
+    std::string tag;      // "Equipment.Potion.Healing"
+    std::string title;    // "Potion de soin"
+    std::string category; // "Potion": the tag's second part, or what the definition's class adds to the catalog class
+    std::uintptr_t definition = 0;
+    std::uintptr_t tagAddress = 0; // the definition's tag field, passed to the create function
+    std::uintptr_t row = 0;        // rows model: the DataTable row, copied to add the item
+    std::uintptr_t iconSource = 0; // the manifest's icon field, in the definition or its class defaults; 0 without
+    std::string details;           // the manifest's detail lines read from the definition: "Weight: 2,2", one per line
+};
+
+struct CarriedItem {
+    std::uintptr_t object = 0; // the item object, its definition in the handle model, the carried row in the rows model
+    std::uintptr_t definition = 0;
+    std::string title;
+    int count = 0;
+    bool locked = false; // excluded by the manifest, or a quest item for the game: never removed
+};
+
+class Inventory {
+public:
+    // `notify` shows a banner to the player.
+    Inventory(Access access, std::function<void(const std::string&)> notify, ManifestInventory manifest, int processEventSlot);
+    Inventory(const Inventory&) = delete;
+    Inventory& operator=(const Inventory&) = delete;
+
+    void start();
+
+    // Snapshots, from any thread. The catalog is built once, with the first game loaded.
+    std::vector<CatalogItem> catalog() const;
+    std::vector<CarriedItem> carried() const;
+    std::string status() const; // what is going on, "" when ready
+    bool carriedRead() const { return carriedRead_; } // the items carried have been read once
+    // Pictures loaded so far, and how many there are to load (0 before the catalog, or without pictures).
+    std::pair<std::size_t, std::size_t> iconProgress() const;
+
+    // Queued for the worker. refresh rereads the items carried, and keeps them read every 2 s for 30 s.
+    void refresh();
+    void add(const CatalogItem& item, int count);
+    // Removes `count` of the item: part of its stack through the manifest's consume line, if there is one,
+    // otherwise the whole stack.
+    void remove(const CarriedItem& item, int count);
+    // Money, through the manifest's gold line; hasGold is false without one.
+    bool hasGold() const { return !manifest_.gold.function.empty(); }
+    void addGold(int amount);
+    // The item's picture: the Direct3D texture the game draws it with (ID3D11Resource or ID3D12Resource), 0 until
+    // loaded. Pictures load in the background once the catalog is read, the items carried first.
+    std::uintptr_t icon(std::uintptr_t definition) const;
+    // The item's description, from the manifest's catalog line; "" without one, or until read: descriptions are read in
+    // the background once the catalog is, a few per pass.
+    std::string description(std::uintptr_t definition) const;
+    // Called on the worker thread with what this game version lacks of the manifest's inventory ("Add items", "Gold",
+    // "Item pictures"), once found out; an empty list is not reported.
+    void onMissing(std::function<void(const std::vector<std::string>& features)> report) { onMissing_ = std::move(report); }
+    // Called on the worker thread with each picture's Direct3D texture as soon as it exists, before icon() gives it.
+    void onIcon(std::function<void(std::uintptr_t texture)> ready) { iconReady_ = std::move(ready); }
+
+private:
+    void loop();
+    void post(std::function<void(Reader&)> task);
+    bool lockedTag(const std::string& tag) const;                            // an "exclude" tag prefix
+    bool excluded(const std::string& tag, const std::string& title, const std::string& category) const; // kept out of the catalog
+    void buildCatalog(Reader& ue);
+    void readCarried(Reader& ue);
+    std::unordered_map<std::uintptr_t, std::string> titlesCopy() const;
+    std::uintptr_t owner(Reader& ue); // the inventory of the character controlled, or 0
+    std::uintptr_t instance(Reader& ue, const std::string& className); // firstInstance, remembered
+    void prepare(Reader& ue);                                           // finds ahead what the first action needs
+    void loadIcons(Reader& ue);                                         // a few pictures per pass
+    void loadDescriptions(Reader& ue);                                  // a few descriptions per pass
+    std::string textAt(Reader& ue, std::uintptr_t address);             // an FText's string, through the engine
+    std::string detailsOf(const Reader& ue, std::uintptr_t definition); // the manifest's detail lines, read
+    void settleIcons(Reader& ue);                                       // hands the settled ones to the menu
+    std::uintptr_t followIcon(std::uintptr_t texture) const;            // the manifest's offsets, or 0
+    // What a manifest call's {placeholders} stand for.
+    struct Slots {
+        std::uintptr_t item = 0;
+        std::uintptr_t definition = 0;
+        std::uintptr_t tagAddress = 0;
+        int count = 0;
+        std::string handle; // hex bytes, from the handle call
+        std::uintptr_t owner = 0;
+        std::string row;          // rows model: hex bytes of the catalog row, quantity set
+        std::uintptr_t entry = 0; // rows model: the carried row
+    };
+    // Calls a manifest function on `object`; `returned` receives the bytes of its return value.
+    std::string call(Reader& ue, std::uintptr_t object, const ManifestCall& what, const Slots& slots,
+                     std::vector<std::uint8_t>* returned = nullptr);
+    std::string makeHandle(Reader& ue, std::uintptr_t owner, std::uintptr_t definition, std::string& handle);
+    void readEntries(Reader& ue, std::uintptr_t inventory); // the handle model's readCarried
+    void readRows(Reader& ue, std::uintptr_t inventory);    // the rows model's readCarried
+    // Rows model: the catalog from every DataTable of the row structure; titleOf reads an FText at an address.
+    void buildRows(Reader& ue, const std::function<std::string(std::uintptr_t)>& titleOf);
+    std::uintptr_t findRowTables(Reader& ue, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& tables,
+                                 std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults);
+    std::string rowTag(Reader& ue, std::uintptr_t row, const Field& id);
+    std::string rowTitle(Reader& ue, std::uintptr_t row, const std::optional<Field>& titleInRow, std::uintptr_t itemClass,
+                         const std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults,
+                         const std::function<std::string(std::uintptr_t)>& titleOf);
+    bool quantities() const { return manifest_.handles() || manifest_.rows(); } // removes a quantity, not an item
+    void setStatus(std::string text);
+
+    Access access_;
+    std::function<void(const std::string&)> notify_;
+    ManifestInventory manifest_;
+    int processEventSlot_;
+
+    mutable std::mutex lock_;
+    std::condition_variable wake_;
+    std::deque<std::function<void(Reader&)>> tasks_;
+    std::vector<CatalogItem> catalog_;
+    std::vector<std::pair<std::uintptr_t, std::string>> titles_; // definition -> title, for the items carried
+    std::vector<CarriedItem> carried_;
+    struct Owner {
+        std::uintptr_t controller = 0, pawn = 0, parent = 0, found = 0;
+    } owner_;                                                      // owner(), remembered (worker only)
+    std::unordered_map<std::string, std::uintptr_t> instances_;    // instance(): class name -> object (worker only)
+    std::int32_t rowSize_ = 0, rowDefinitionOffset_ = -1, rowCountOffset_ = -1; // rows model (worker only)
+    std::unordered_map<std::uintptr_t, bool> excludedDefinitions_;               // rows model: kept, never removed
+    std::unordered_map<std::uintptr_t, bool> lockedDefinitions_; // handle model: the game's answer, per definition (worker only)
+    std::atomic<std::chrono::steady_clock::time_point> wanted_{}; // when the menu last asked for the items carried
+    std::chrono::steady_clock::time_point lastPrepare_{};          // prepare(), worker only
+    std::chrono::steady_clock::time_point lastRead_{};             // the periodic read, worker only
+    std::uintptr_t preparedFor_ = 0;                               // the inventory prepare() last got ready for
+    std::string status_ = tr("Waiting for a game to be loaded");
+    bool waiting_ = true; // no catalog read yet, nothing failed
+    std::uintptr_t catalogTriedFor_ = 0;                           // the character the catalog was last read with
+    std::chrono::steady_clock::time_point catalogTried_{};        // when it was last tried again after a failure
+    // Pictures (worker only, but icons_ under lock_).
+    struct IconJob {
+        std::uintptr_t definition = 0, source = 0, texture = 0;
+        int tries = 0;
+        std::uintptr_t native = 0;                  // the Direct3D texture, once there
+        std::string name;                           // the texture object's name, to tell it is still the same object
+        std::chrono::steady_clock::time_point seen; // when native was found
+    };
+    std::vector<IconJob> settling_; // native found, waiting for the engine to fill it
+    std::unordered_map<std::uintptr_t, std::uintptr_t> icons_; // definition -> Direct3D texture
+    std::deque<IconJob> iconQueue_;
+    bool iconsQueued_ = false, iconSoft_ = false;
+    std::atomic<bool> iconsPending_{false};
+    std::uintptr_t systemLibrary_ = 0; // Default__KismetSystemLibrary
+    std::function<void(std::uintptr_t)> iconReady_;
+    std::function<void(const std::vector<std::string>&)> onMissing_;
+    // Text reading (worker only), found by buildCatalog: KismetTextLibrary.Conv_TextToString.
+    std::uintptr_t textLibrary_ = 0, toString_ = 0;
+    std::int32_t textReturn_ = -1;
+    // Descriptions: definition and its FText still to read (worker only); what was read, under lock_.
+    std::deque<std::pair<std::uintptr_t, std::uintptr_t>> descriptionQueue_;
+    std::unordered_map<std::uintptr_t, std::string> descriptions_;
+    std::atomic<bool> descriptionsPending_{false};
+    std::unordered_map<std::uintptr_t, std::vector<std::vector<Field>>> detailFields_; // class -> per detail line (worker only)
+    bool checked_ = false; // the manifest's calls were checked on this game
+    int iconsKept_ = 0, iconsUnkept_ = 0;
+    std::atomic<std::size_t> iconsToLoad_{0};
+    std::atomic<bool> carriedRead_{false};
+};
+
+} // namespace xm::unreal
