@@ -2,7 +2,8 @@
 // line's call, again every 2 s: the objects that appear later too, and the ones the game set back meanwhile (an AI
 // controller starting after the call). When it goes off, the objects still there get the call after "/". On the
 // holder's thread, a few objects per request, so that the values it holds are never kept waiting: a call waits for
-// the game thread. Meant for classes with few objects at a time (the AI perception of the characters around).
+// the game thread. Meant for classes with few objects at a time (the AI perception of the characters around). A class
+// with ">" ("Sky_C>DayTimeline") names one object instead, as a call line's: a sky's timeline, slowed to a stop.
 
 #include "eaches.hpp"
 
@@ -33,6 +34,7 @@ constexpr auto kRescan = std::chrono::seconds(2);    // how often new objects ar
 constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before anything is done
 
 const PwHost* g_host = nullptr;
+Object g_object;
 
 struct Group {
     std::string label;
@@ -43,6 +45,7 @@ struct Group {
     std::deque<std::uintptr_t> pending;
     std::chrono::steady_clock::time_point scanned;
     std::uintptr_t objectClass = 0; // the class, found once: the scan compares addresses, not names
+    std::chrono::steady_clock::time_point missedAt; // ">": its object not found then (each look walks the table)
     bool told = false;              // the count logged since it was switched on
     bool timed = false;             // a scan's duration logged once
     std::uintptr_t pawn = 0;        // the player's character at the last request: another one means a load
@@ -119,6 +122,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         group.applied.clear();
         group.pending.clear();
         group.scanAt = 0;
+        group.missedAt = {}; // a ">" object missed in the world gone is looked for in this one
         group.settled = now + kSettle;
     }
     if (now < group.settled) {
@@ -135,9 +139,20 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
             std::erase_if(group.applied, [&](std::uintptr_t object) { return !ue.itemOf(object); });
             for (auto it = group.applied.begin(); it != group.applied.end();)
                 it = wanted(ue, *it, group.lines.front()) ? std::next(it) : group.applied.erase(it);
-            if (!group.objectClass)
-                group.objectClass = ue.findClass(group.lines.front().objectClass);
-            group.scanAt = group.objectClass ? 1 : 0; // index + 1: 0 means no walk
+            const std::string& objectClass = group.lines.front().objectClass;
+            if (objectClass.find('>') != std::string::npos) {
+                // One object, no walk: the one it names now (another after a load), called again as the walk's are.
+                if (now - group.missedAt > std::chrono::seconds(10)) {
+                    if (const std::uintptr_t object = g_object(ue, objectClass, pawn))
+                        group.pending.push_back(object);
+                    else
+                        group.missedAt = now;
+                }
+            } else {
+                if (!group.objectClass)
+                    group.objectClass = ue.findClass(objectClass);
+                group.scanAt = group.objectClass ? 1 : 0; // index + 1: 0 means no walk
+            }
         }
         // That class exactly: the player's own object may be of a class deriving from it. The object table is walked
         // on the thread that holds the values, so in slices like the calls (710 ms at once during a load): one address
@@ -202,18 +217,21 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
 
 } // namespace
 
-void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestEach>& lines, PwPage* page)
+void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestEach>& lines, Object object, PwPage* page)
 {
     if (lines.empty())
         return;
     g_host = host;
+    g_object = std::move(object);
     for (const xm::ManifestEach& line : lines) {
         auto group = std::ranges::find(g_groups, line.label, &Group::label);
         if (group == g_groups.end()) {
             g_groups.emplace_back().label = line.label;
             group = std::prev(g_groups.end());
             host->toggle(page, line.label.c_str(), &group->on);
-            host->describe(page, descriptions::of(line.label, "Every character the game has, the ones that appear later too."));
+            // One object (">"): no default, only the manifest's own description.
+            const bool one = line.objectClass.find('>') != std::string::npos;
+            host->describe(page, descriptions::of(line.label, one ? "" : "Every character the game has, the ones that appear later too."));
         }
         group->lines.push_back(line);
     }

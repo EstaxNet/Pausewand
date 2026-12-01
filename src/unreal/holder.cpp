@@ -2,6 +2,7 @@
 
 #include "core/unreal.hpp"
 #include "unreal/calls.hpp"
+#include "unreal/map_entry.hpp"
 
 #include <windows.h>
 
@@ -51,29 +52,6 @@ void report(const Access& access, std::string& last, std::string text)
     if (text != last)
         access.log(text);
     last = std::move(text);
-}
-
-// The value of key `key` in the TMap at `field`, whose keys are a byte or an int ("Stats[6]": a stats
-// component's map): its address, or 0. An element is the pair (key, then the value at +4), then the hash links: 16 bytes.
-// `data` receives where the map keeps its elements (the game may build them again elsewhere), once they are read.
-// shortcut: the elements are read as packed, holes of removed entries are not skipped; fine for a fixed table, to
-// revisit for a map the game adds to and removes from.
-std::uintptr_t mapEntry(const Access& access, std::uintptr_t field, int key, std::uintptr_t& data)
-{
-    constexpr std::uintptr_t kElement = 16, kValue = 4;
-    std::uintptr_t elements = 0;
-    std::int32_t count = 0;
-    if (!access.read(field, &elements, 8) || !access.read(field + 8, &count, 4))
-        return 0;
-    data = elements; // 0 for an empty map: watched all the same, so that its first elements are found
-    for (std::int32_t i = 0; elements && i < std::min(count, 4096); ++i) {
-        std::int32_t stored = 0;
-        if (!access.read(elements + kElement * static_cast<std::uintptr_t>(i), &stored, 4))
-            continue; // never taken for key 0
-        if ((key < 256 ? (stored & 0xFF) : stored) == key)
-            return elements + kElement * static_cast<std::uintptr_t>(i) + kValue;
-    }
-    return 0;
 }
 
 } // namespace
@@ -151,7 +129,7 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
             return 0; // no such field, or "Stats[Str]": not a key
         const std::uintptr_t field = item.owner + static_cast<std::uintptr_t>(offset);
         std::uintptr_t data = 0;
-        const std::uintptr_t entry = mapEntry(access_, field, key, data);
+        const std::uintptr_t entry = xm::unreal::mapEntry(access_.read, field, key, data);
         // Watched from now on, even empty: a map built again moves its elements.
         item.mapField = field;
         item.mapData = data;

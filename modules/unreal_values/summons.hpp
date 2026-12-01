@@ -22,8 +22,12 @@ struct Calls {
     std::function<std::string(const xm::unreal::Reader&, const std::string& word, std::uintptr_t pawn)> argument;
     // Kills a creature through the game's own death; false when it cannot (no enemies line): Remove destroys it then.
     std::function<bool(const xm::unreal::Reader&, std::uintptr_t character)> kill;
+    // Whether a creature is dead though still there (a body left lying): no longer counted. None: not known (its health
+    // not readable yet). Empty: none is.
+    std::function<std::optional<bool>(const xm::unreal::Reader&, std::uintptr_t character)> dead;
 };
 using Kill = decltype(Calls::kill);
+using Dead = decltype(Calls::dead);
 
 // The summontable line, and the offsets from a texture down to its Direct3D one (the inventory's icon line): the tiles'
 // pictures and names. No table or no offsets: no pictures (and no names without a table).
@@ -33,7 +37,8 @@ struct Pictures {
 };
 
 // Adds the page under the menu's root and summons through `holder`, which outlives the module.
-void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCall& summoner, const std::vector<xm::ManifestSummon>& lines,
-           Calls calls, Pictures pictures);
+// `unsummon`: a call on an object reached from a creature (its spawner), made once it is dead or gone.
+void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCall& summoner, const std::optional<xm::ManifestCall>& unsummon,
+           const std::vector<xm::ManifestSummon>& lines, Calls calls, Pictures pictures);
 
 } // namespace summons

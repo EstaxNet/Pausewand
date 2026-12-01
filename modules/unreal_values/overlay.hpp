@@ -24,11 +24,14 @@ using Marker = std::function<std::optional<std::array<double, 3>>(const xm::unre
 using Missing = std::function<std::optional<std::unordered_set<std::uintptr_t>>(const xm::unreal::Reader&, std::uintptr_t pawn)>;
 
 // What the rest of the module gives the page; an empty function leaves its rows out.
+using Hostile = std::function<std::function<bool(std::uintptr_t character)>(const xm::unreal::Reader&, std::uintptr_t pawn)>;
+
 struct Sources {
     // The inventory's catalog (item titles), empty until it is read.
     std::function<std::vector<xm::unreal::CatalogItem>()> catalog;
-    // A test of the characters the game lists as the player's enemies now (for "hostile" lines), made once per look.
-    std::function<std::function<bool(std::uintptr_t character)>(const xm::unreal::Reader&, std::uintptr_t pawn)> hostile;
+    // A test of the characters the game lists as the player's enemies now (for "hostile" lines), made once per look;
+    // none without the game's list (no hostiles line): a hostile line's conditions alone say who is an enemy.
+    Hostile hostile;
     // The marker set on the game's map: the "Map marker" switch.
     Marker marker;
     // The item definitions the player's recipes lack: the "Herbalist" switch. Game calls: every 30 s at most.

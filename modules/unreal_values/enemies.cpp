@@ -1,5 +1,7 @@
 // Super damage: every 100 ms, on the holder's thread, each character other than the player that lost health is killed, by
-// the rule in unreal/enemies.hpp. What it applies to comes from the manifest's enemies line.
+// the rule in unreal/enemies.hpp. What it applies to comes from the manifest's enemies line: where the characters keep
+// their health (a GAS attribute, a float, a map's entry), who is an enemy (the hostiles line, or a list of names each
+// keeps), and how one is killed (its health set to 0, or a game function, a mortal hit).
 
 #include "enemies.hpp"
 
@@ -34,17 +36,32 @@ xm::ManifestEnemies g_line;
 std::optional<xm::ManifestHostiles> g_hostiles;
 Calls g_calls;
 bool g_superDamage = false;
+std::atomic<bool> g_superDamageOn = false; // the switch just turned on: what was seen before is forgotten
 constexpr double kKillRangeCm = 4000; // Kill nearby enemies: within 40 m (its description says so)
 
 // The holder's thread only.
 struct State {
-    std::unordered_set<std::uintptr_t> classes; // the attribute set's class and those deriving from it
-    std::vector<std::uintptr_t> sets;            // the characters' attribute sets, but the player's
+    std::uintptr_t baseClass = 0;                        // the attribute set's class
+    std::unordered_map<std::uintptr_t, bool> derives;    // per class met in the walk under way: whether it derives from it
+    std::vector<std::uintptr_t> sets;                    // the characters' attribute sets, but the player's: the last walk's
+    std::vector<std::uintptr_t> walking;                 // the walk under way's
+    std::size_t walkAt = 0;                              // where it goes on, + 1; 0: none under way
     std::unordered_map<std::uintptr_t, float> previous; // health at the last look, of the sets listed now
+    // The sets just hit to death, while they still live: a game may ignore a hit that comes while the character takes
+    // the last one (the player's), so they are hit again, every 300 ms for 3 s at most.
+    struct Dying {
+        std::chrono::steady_clock::time_point since, last;
+    };
+    std::unordered_map<std::uintptr_t, Dying> dying;
     std::chrono::steady_clock::time_point lastLook;
-    std::unordered_map<std::uintptr_t, std::int32_t> offsets; // class -> health
-    std::chrono::steady_clock::time_point classesRead, setsRead;
+    std::uintptr_t pawn = 0; // the player's character at the last look: another one is another world
+    std::chrono::steady_clock::time_point setsRead, baseTried;
 };
+
+// Work per look on the object table: it is walked in slices, so that the thread holding the values and running the
+// menu's requests is never held up (a whole walk took up to 2.3 s on a game, every switch waiting as long).
+constexpr auto kWalkBudget = std::chrono::milliseconds(20);
+constexpr auto kSetsEvery = std::chrono::seconds(2); // a new walk at most this often
 State g_state;
 
 float readNumber(std::uintptr_t address)
@@ -54,11 +71,51 @@ float readNumber(std::uintptr_t address)
     return value;
 }
 
-// A GAS attribute's current value, and its base with it: the game recomputes the current one from the base.
-void writeAttribute(std::uintptr_t attribute, float value)
+// Where a set keeps its health: a GAS attribute (its current value at kAttributeCurrentValue), or a float (a field, a
+// map's entry).
+struct Health {
+    std::uintptr_t at = 0;
+    bool attribute = false;
+
+    float value() const { return readNumber(at + (attribute ? xm::unreal::kAttributeCurrentValue : 0)); }
+    // An attribute's current value, and its base with it: the game recomputes the current one from the base.
+    void zero() const
+    {
+        constexpr float kNone = 0.0f;
+        if (attribute)
+            g_host->write(at + xm::unreal::kAttributeBaseValue, &kNone, sizeof(kNone));
+        g_host->write(at + (attribute ? xm::unreal::kAttributeCurrentValue : 0), &kNone, sizeof(kNone));
+    }
+};
+
+std::optional<Health> healthOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 {
-    g_host->write(attribute + xm::unreal::kAttributeBaseValue, &value, sizeof(value));
-    g_host->write(attribute + xm::unreal::kAttributeCurrentValue, &value, sizeof(value));
+    const auto at = objects::fieldAt(ue, *g_host, set, g_line.health);
+    // A float, or an attribute (its current value a float): another kind would be read and zeroed wrongly.
+    if (!at || (at->field.type != "StructProperty" && at->field.type != "FloatProperty"))
+        return std::nullopt;
+    return Health{at->address, at->field.type == "StructProperty"};
+}
+
+// Kills the character a set belongs to: the line's kill function called on it (a hit the game takes as mortal, its own
+// death following), else its health set to 0 (the game runs the death of a character without health). False if neither
+// could be done.
+bool die(const xm::unreal::Reader& ue, std::uintptr_t set, const Health& health, std::uintptr_t pawn)
+{
+    if (g_line.killFunction.empty()) {
+        health.zero();
+        return true;
+    }
+    const std::uintptr_t character = ue.outerOf(set);
+    const std::uintptr_t function = character ? calls::findFunction(ue, ue.classOf(character), g_line.killFunction) : 0;
+    if (!function)
+        return false;
+    std::vector<std::string> args;
+    for (const std::string& word : g_line.killArgs)
+        args.push_back(g_calls.argument(ue, word, pawn));
+    std::vector<std::uint8_t> params;
+    const auto read = [](std::uintptr_t address, void* to, std::size_t size) { return g_host->read(address, to, size); };
+    return calls::fillParams(ue, read, function, args, params).empty() && calls::call(character, function, params.data()).empty();
 }
 
 // The objects the hostiles line's function gives (its return value or out array): the player's enemies; empty if
@@ -95,96 +152,186 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
     return out;
 }
 
-void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+// `hits`: the hits seen since the last look kill (super damage); without, the sets are only listed (Kill nearby: what a
+// character lost since a look long ago is not the player's doing).
+// The characters' sets, again every 2 s: a slice of the object table walked per call, the whole of it if `whole`.
+void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std::chrono::steady_clock::time_point now)
 {
     State& s = g_state;
-    const auto now = std::chrono::steady_clock::now();
-    // After a pause (the switch was off), what characters lost meanwhile is not this switch's doing.
-    if (now - s.lastLook > std::chrono::seconds(1))
-        s.previous.clear();
-    s.lastLook = now;
-    // The classes, again every 10 s (a game loads new characters' classes as it goes); the sets, every 2 s.
-    if (s.classes.empty() || now - s.classesRead > std::chrono::seconds(10)) {
-        s.classesRead = now;
-        s.classes.clear();
-        for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-            if (const std::uintptr_t object = ue.object(i); object && ue.isClass(object)) {
-                int depth = 0;
-                for (std::uintptr_t c = object; c && depth < xm::unreal::kMaxClassDepth; c = ue.superOf(c), ++depth)
-                    if (ue.nameOf(c) == g_line.setClass) {
-                        s.classes.insert(object);
-                        break;
-                    }
-            }
+    // The characters' sets: every object whose class derives from the set's (classes compared by address, each class's
+    // answer kept for the walk; a game loads new characters' classes as it goes), the walk in slices unless `whole`.
+    if (!s.walkAt && (s.setsRead == std::chrono::steady_clock::time_point{} || now - s.setsRead > kSetsEvery)) {
+        // The set's class, again when it is gone or another object took its address (a blueprint class reloaded).
+        if (s.baseClass && (!ue.itemOf(s.baseClass) || ue.nameOf(s.baseClass) != g_line.setClass))
+            s.baseClass = 0, s.baseTried = {};
+        if (!s.baseClass && now - s.baseTried > std::chrono::seconds(10)) { // not loaded yet: looked for again later
+            s.baseTried = now;
+            s.baseClass = ue.findClass(g_line.setClass);
+        }
+        s.walking.clear();
+        s.derives.clear();
+        s.walkAt = s.baseClass ? 1 : 0;
     }
-    if (now - s.setsRead > std::chrono::seconds(2)) {
-        s.setsRead = now;
-        s.sets.clear();
-        for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+    if (s.walkAt) {
+        const auto deadline = now + kWalkBudget;
+        std::size_t i = s.walkAt - 1;
+        for (const std::size_t count = ue.objectCount(); i < count; ++i) {
+            if (!whole && (i & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
+                break;
             const std::uintptr_t object = ue.object(i);
-            if (object && s.classes.contains(ue.classOf(object)) && ue.outerOf(object) != pawn && !ue.nameOf(object).starts_with("Default__"))
-                s.sets.push_back(object);
+            const std::uintptr_t type = object ? ue.classOf(object) : 0;
+            if (!type)
+                continue;
+            auto [known, added] = s.derives.try_emplace(type, false);
+            if (added) {
+                int depth = 0;
+                for (std::uintptr_t c = type; c && depth < xm::unreal::kMaxClassDepth && !known->second; c = ue.superOf(c), ++depth)
+                    known->second = c == s.baseClass || ue.nameOf(c) == g_line.setClass; // a second class of that name too
+            }
+            // Not a template: an object named Default__, or a part of one (its outer a default object).
+            if (known->second && ue.outerOf(object) != pawn && !ue.nameOf(object).starts_with("Default__") &&
+                !ue.nameOf(ue.outerOf(object)).starts_with("Default__"))
+                s.walking.push_back(object);
         }
-        // A set gone takes its health with it: a new one made at its address starts afresh.
-        const std::unordered_set<std::uintptr_t> listed(s.sets.begin(), s.sets.end());
-        std::erase_if(s.previous, [&listed](const auto& entry) { return !listed.contains(entry.first); });
-    }
-    for (const std::uintptr_t set : s.sets) {
-        const std::uintptr_t structure = ue.classOf(set);
-        auto [entry, fresh] = s.offsets.try_emplace(structure);
-        if (fresh)
-            entry->second = ue.offsetOf(structure, g_line.health);
-        const std::int32_t healthAt = entry->second;
-        if (healthAt < 0)
-            continue;
-        const std::uintptr_t health = set + static_cast<std::uintptr_t>(healthAt);
-        const float current = readNumber(health + xm::unreal::kAttributeCurrentValue);
-        const auto last = s.previous.find(set);
-        float kept = current;
-        if (xm::unreal::killedByHit(last != s.previous.end() ? last->second : current, current)) {
-            writeAttribute(health, 0.0f);
-            kept = 0.0f;
+        if (i < ue.objectCount()) {
+            s.walkAt = i + 1;
+        } else {
+            s.walkAt = 0;
+            s.setsRead = now;
+            s.sets.swap(s.walking);
+            // A set gone takes its health with it: a new one made at its address starts afresh.
+            const std::unordered_set<std::uintptr_t> listed(s.sets.begin(), s.sets.end());
+            std::erase_if(s.previous, [&listed](const auto& entry) { return !listed.contains(entry.first); });
+            std::erase_if(s.dying, [&listed](const auto& entry) { return !listed.contains(entry.first); });
         }
-        s.previous[set] = kept;
     }
 }
 
-// "Kill nearby enemies", on the holder's thread: the hostiles line's enemies within kKillRangeCm lose their health.
+void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false, bool hits = true)
+{
+    State& s = g_state;
+    const auto now = std::chrono::steady_clock::now();
+    // The switch turned on again: what characters lost while it was off is not its doing. (Not by the time between two
+    // looks: a game whose object table takes a second to walk had every look forget the last, and no hit was seen.)
+    if (g_superDamageOn.exchange(false)) {
+        s.previous.clear();
+        s.dying.clear();
+    }
+    s.lastLook = now;
+    // Another character (a load): the sets listed and their health belong to the world gone; an object made since at a
+    // freed set's address must not be compared with what was there.
+    if (std::exchange(s.pawn, pawn) != pawn) {
+        s.previous.clear();
+        s.dying.clear();
+        s.sets.clear();
+        s.walkAt = 0;
+        s.setsRead = {};
+    }
+    listSets(ue, pawn, whole, now);
+    if (!hits)
+        return;
+    for (const std::uintptr_t set : s.sets) {
+        if (!ue.itemOf(set)) // freed since the walk
+            continue;
+        const auto health = healthOf(ue, set);
+        if (!health)
+            continue;
+        const float current = health->value();
+        const auto last = s.previous.find(set);
+        const float before = last != s.previous.end() ? last->second : current; // read before it is replaced
+        s.previous[set] = current;
+        if (const auto hit = s.dying.find(set); hit != s.dying.end()) {
+            if (current <= 0 || now - hit->second.since > std::chrono::seconds(3)) {
+                g_host->log(g_host, std::format("super damage: {} {}", ue.nameOf(ue.outerOf(set)), current <= 0 ? "dead" : "still alive after 3 s").c_str());
+                s.dying.erase(hit);
+            } else if (now - hit->second.last >= std::chrono::milliseconds(300)) {
+                hit->second.last = now;
+                die(ue, set, *health, pawn);
+            }
+        } else if (xm::unreal::killedByHit(before, current) && die(ue, set, *health, pawn)) {
+            s.dying[set] = {now, now};
+            g_host->log(g_host, std::format("super damage: {} hit to death ({} health left)", ue.nameOf(ue.outerOf(set)), current).c_str());
+        }
+    }
+}
+
+// "Kill nearby enemies", on the holder's thread: the enemies within kKillRangeCm die. Enemies: those the game lists (the
+// hostiles line), else those whose list of names holds the line's tag; neither: no one.
 void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
-    g_state.setsRead = {}; // the characters of now
-    look(ue, pawn);
+    g_state.setsRead = {}; // the characters of now, the walk made whole
+    look(ue, pawn, true, false);
     const auto here = objects::placeOf(ue, *g_host, pawn);
     const auto hostile = g_hostiles ? hostileObjects(ue, pawn) : std::unordered_set<std::uintptr_t>{};
+    const auto isEnemy = [&](std::uintptr_t set) {
+        if (g_hostiles)
+            return hostile.contains(objects::follow(ue, *g_host, ue.outerOf(set), std::string_view(g_hostiles->fromCharacter)));
+        const std::uintptr_t names = g_line.tag.empty() ? 0 : objects::fieldAddress(ue, *g_host, set, g_line.tagPath);
+        return names && objects::namesHold(ue, *g_host, names, g_line.tag);
+    };
     int killed = 0;
     std::string names;
     for (const std::uintptr_t set : here ? g_state.sets : std::vector<std::uintptr_t>{}) {
-        const std::int32_t healthAt = ue.offsetOf(ue.classOf(set), g_line.health);
+        if (!ue.itemOf(set))
+            continue;
+        const auto health = healthOf(ue, set);
         const auto there = objects::placeOf(ue, *g_host, ue.outerOf(set));
-        if (healthAt < 0 || !there || !g_hostiles || !hostile.contains(objects::follow(ue, *g_host, ue.outerOf(set), std::string_view(g_hostiles->fromCharacter))))
+        if (!health || !there || !isEnemy(set))
             continue;
         const double dx = (*there)[0] - (*here)[0], dy = (*there)[1] - (*here)[1], dz = (*there)[2] - (*here)[2];
-        const std::uintptr_t health = set + static_cast<std::uintptr_t>(healthAt);
-        if (dx * dx + dy * dy + dz * dz <= kKillRangeCm * kKillRangeCm && readNumber(health + xm::unreal::kAttributeCurrentValue) > 0) {
-            writeAttribute(health, 0.0f);
+        if (dx * dx + dy * dy + dz * dz <= kKillRangeCm * kKillRangeCm && health->value() > 0 && die(ue, set, *health, pawn)) {
             ++killed;
             names += " " + ue.nameOf(ue.outerOf(set));
         }
     }
-    g_host->log(g_host, std::format("kill nearby enemies: {} of {} the game lists:{}", killed, hostile.size(), names).c_str());
+    g_host->log(g_host, std::format("kill nearby enemies: {}{}", killed, names).c_str());
     g_host->notify(xm::trf("Characters killed nearby: {}", killed).c_str());
 }
 
 } // namespace
 
+// The attribute set a character owns, kept once found: finding it walks the object table (seconds on a game of many
+// objects, at each count of the summoned creatures). Checked at each use: still there, still that character's.
+// One without a set is looked for again 10 s later only, not at each count.
+std::uintptr_t setOwnedBy(const xm::unreal::Reader& ue, std::uintptr_t character)
+{
+    struct Known {
+        std::uintptr_t set = 0;
+        unsigned long long lookedAt = 0;
+    };
+    static std::unordered_map<std::uintptr_t, Known> known; // the holder's thread only
+    if (g_line.setClass.empty() || !character)
+        return 0;
+    const unsigned long long now = GetTickCount64();
+    if (const auto found = known.find(character); found != known.end()) {
+        if (found->second.set && ue.itemOf(found->second.set) && ue.outerOf(found->second.set) == character)
+            return found->second.set;
+        if (!found->second.set && now - found->second.lookedAt < 10000)
+            return 0;
+    }
+    if (known.size() > 4096) // characters come and go: what was kept for the gone ones is dropped now and then
+        known.clear();
+    return (known[character] = {ue.ownedBy(character, g_line.setClass), now}).set;
+}
+
+// A character's set and where its health is; none when either is missing.
+std::optional<std::pair<std::uintptr_t, Health>> healthOfCharacter(const xm::unreal::Reader& ue, std::uintptr_t character)
+{
+    const std::uintptr_t set = setOwnedBy(ue, character);
+    const auto health = set ? healthOf(ue, set) : std::nullopt;
+    return health ? std::optional(std::pair{set, *health}) : std::nullopt;
+}
+
 bool kill(const xm::unreal::Reader& ue, std::uintptr_t character)
 {
-    const std::uintptr_t set = g_line.setClass.empty() ? 0 : ue.ownedBy(character, g_line.setClass);
-    const std::int32_t healthAt = set ? ue.offsetOf(ue.classOf(set), g_line.health) : -1;
-    if (healthAt < 0)
-        return false;
-    writeAttribute(set + static_cast<std::uintptr_t>(healthAt), 0.0f);
-    return true;
+    const auto found = healthOfCharacter(ue, character);
+    return found && die(ue, found->first, found->second, ue.playerPawn());
+}
+
+std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character)
+{
+    const auto found = healthOfCharacter(ue, character);
+    return found ? std::optional<bool>(found->second.value() <= 0) : std::nullopt;
 }
 
 std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn)
@@ -205,8 +352,8 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
     g_calls = std::move(calls);
     host->toggle(page, "Super damage", &g_superDamage);
     host->describe(page, descriptions::of("Super damage", "Other characters die from the first hit."));
-    // Within 40 m, on demand: every enemy still alive there (the game's own list of the player's enemies) loses its
-    // health, and the game runs its death. Without that list, no one: townsfolk and quest characters stay alive.
+    // Within 40 m, on demand: every enemy still alive there (the game's own list of the player's enemies, or the line's
+    // tag) dies through the game. Without either, no one: townsfolk and quest characters stay alive.
     static xm::unreal::Holder* s_holder = &holder;
     host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
     host->describe(page, descriptions::of("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
@@ -214,15 +361,25 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
     // waiting more than 2 s (dropped during a load) no longer blocks the next.
     std::thread([&holder] {
         static std::atomic<unsigned long long> queuedAt = 0; // GetTickCount64 when one was asked, 0 when none waits
-        for (;; Sleep(100)) {
+        for (bool wasOn = false;; Sleep(100)) {
             const unsigned long long now = GetTickCount64();
-            if (!std::atomic_ref(g_superDamage).load())
+            const bool on = std::atomic_ref(g_superDamage).load();
+            if (on && !std::exchange(wasOn, true))
+                g_superDamageOn = true;
+            wasOn = on;
+            if (!on)
                 continue;
             if (const unsigned long long asked = queuedAt; asked && now - asked < 2000)
                 continue;
             queuedAt = now;
             holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+                static unsigned long long told = 0; // a slow look said once a minute at most
+                const unsigned long long started = GetTickCount64();
                 look(ue, pawn);
+                if (const unsigned long long took = GetTickCount64() - started; took > 1000 && started - told > 60000) {
+                    told = started;
+                    g_host->log(g_host, std::format("super damage: a look took {} ms", took).c_str());
+                }
                 queuedAt = 0;
             });
         }

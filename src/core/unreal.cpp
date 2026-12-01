@@ -161,30 +161,41 @@ std::uintptr_t Reader::outerOf(std::uintptr_t object) const
     return object ? get<std::uint64_t>(object + kOuter) : 0;
 }
 
-std::string Reader::nameOf(std::uintptr_t object) const
+std::string Reader::name(std::uint32_t index, std::uint32_t number) const
 {
-    if (!object)
-        return {};
-    std::string text = name(get<std::uint32_t>(object + kName));
-    // FName number n > 0 is the suffix "_n-1".
-    if (const auto number = get<std::uint32_t>(object + kName + 4); number > 0 && !text.empty())
+    std::string text = name(index);
+    if (number > 0 && !text.empty())
         text += "_" + std::to_string(number - 1);
     return text;
 }
 
+std::string Reader::nameOf(std::uintptr_t object) const
+{
+    return object ? name(get<std::uint32_t>(object + kName), get<std::uint32_t>(object + kName + 4)) : std::string{};
+}
+
 void Reader::findFieldLayout(std::uintptr_t structure) const
 {
-    for (std::size_t child = 0x30; child < 0x80; child += 8) {
-        const auto field = get<std::uint64_t>(structure + child);
-        if (!plausiblePointer(field))
-            continue;
-        const auto fieldClass = get<std::uint64_t>(field + 8);
+    // A field is a property: its class (FField::ClassPrivate at 8) named "...Property", its name readable.
+    const auto isField = [this](std::uintptr_t field, std::size_t nameOffset) {
+        const auto fieldClass = plausiblePointer(field) ? get<std::uint64_t>(field + 8) : 0;
         const std::string type = fieldClass ? name(get<std::uint32_t>(fieldClass)) : std::string{};
-        if (!type.ends_with("Property"))
-            continue;
+        const std::string fieldName = type.ends_with("Property") ? name(get<std::uint32_t>(field + nameOffset)) : std::string{};
+        // No space: a looser test let a wrong layout pass at a menu (buttons' texts and fields then not found).
+        return !fieldName.empty() && std::ranges::all_of(fieldName, [](char c) { return c > 0x20 && c < 0x7F; });
+    };
+    for (std::size_t child = 0x30; child < 0x80; child += 8) {
+        const auto first = get<std::uint64_t>(structure + child);
         for (const std::size_t nameOffset : {0x20, 0x28, 0x30}) {
-            const std::string fieldName = name(get<std::uint32_t>(field + nameOffset));
-            if (!fieldName.empty() && std::ranges::all_of(fieldName, [](char c) { return c > 0x20 && c < 0x7F; })) {
+            // The whole chain must hold (each field's Next right before its name), not only the first field: a word
+            // read at the wrong offset can pass for one field by chance, and the layout is kept for the session.
+            bool holds = isField(first, nameOffset);
+            int count = 0;
+            for (std::uintptr_t field = first; holds && field && count < 512; ++count) {
+                field = get<std::uint64_t>(field + nameOffset - 8);
+                holds = !field || isField(field, nameOffset);
+            }
+            if (holds) {
                 childProperties_ = child;
                 fieldName_ = nameOffset;
                 return;

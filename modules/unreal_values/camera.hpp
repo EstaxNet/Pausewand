@@ -26,6 +26,8 @@ struct Host {
 };
 
 // Starts the thread that follows the switches. ProcessEvent's slot must be known.
-void start(Switches switches, int processEventSlot, Host host);
+// `inputSettingsKeys`: without Enhanced Input mappings, the player's keys are read from the input settings (the
+// manifest's movekeys line), else keys by position as before.
+void start(Switches switches, int processEventSlot, Host host, bool inputSettingsKeys = false);
 
 } // namespace camera

@@ -37,7 +37,8 @@ std::uintptr_t classNamed(const xm::unreal::Reader& ue, const PwHost& host, cons
 std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uintptr_t structure, std::string_view name);
 
 // Where a path of fields ("Interaction/State", "Config.Item") ends from `object`: the address of the last field; a
-// field before a '/' holds an object, before a '.' a structure the next is in. 0 if a step is missing.
+// field before a '/' holds an object, before a '.' a structure the next is in; the last may be a map's entry, by its
+// byte or int key ("Stats/Stats[1]", a float). 0 if a step is missing.
 std::uintptr_t fieldAddress(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
 // The same, with the last field itself (its type, its size); none if a step is missing.
 struct FieldAt {
@@ -78,6 +79,9 @@ std::uintptr_t nativeOf(const PwHost& host, std::uintptr_t texture, std::span<co
 // Keeps an object from garbage collection for the rest of the session (the RootSet internal flag). False if it has no
 // entry in the object table.
 bool keep(const xm::unreal::Reader& ue, std::uintptr_t object);
+
+// Whether the array of names (TArray<FName>) at `at` holds `name` ("Wolf_1": an FName's number as its suffix).
+bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name);
 
 // An actor's place: its RootComponent's RelativeLocation, doubles (UE5) or floats (UE4).
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);

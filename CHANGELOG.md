@@ -91,6 +91,24 @@ What the first published version will hold.
 - The SDK's `summon` page icon: a summoning circle, a five-pointed star inside.
 - The Summon page (`summoner` and `summon` lines): creatures made in front of the player through the game's own
   function, by group and quantity, and taken away again.
+- `summoner` lines in steps (`then`, `{made}`, `{class}`, `{transform}`): a creature made through a spawner, then moved.
+- `each` lines on one object: a class with `>` (`Sky_C>DayTimeline`), as a call line's.
+- `movekeys inputsettings` line: the free camera and Fly take the player's own movement, jump, crouch and sprint keys
+  from the input settings' mappings, a letter read as the key that types it (AZERTY too).
+- Inventory pages: a catalog of table rows shows each item's description too (`catalog <row structure> <id> <title>
+  <description>`), from the row or its item class.
+- `detail` lines in a catalog of table rows too (read from the item class), and `Stats[10]`: the value of a key in an
+  array of (key, value) pairs.
+- Overlay: `title` may name the catalog's item by its id, `@` paths read on that item, `highest` ends the rarity scale.
+- `unsummon` line: a call on what a summoned creature leaves (its spawner) once it is dead or gone; `{rotation}`, a
+  creature made facing the player.
+- Summon: Remove hits a creature again until it is dead; a dead creature whose body stays is no longer counted.
+- `show`, `call` and `unavailable` lines may name an object as `Class>Field/Field`: a class's object, then its fields (a
+  sky's timeline).
+- `enemies` lines: health by a path (a float or a map's entry), `tagged` (who is an enemy without a `hostiles` line)
+  and `kill` (the game function that makes a character die): super damage and "Kill nearby enemies" in more games.
+- `detect` lines: a `tagged` condition (an array of names holds one: whom a character fights), map entries in paths
+  (`Stats[1]`), and `hostile` lines without a `hostiles` line (their conditions say who is an enemy).
 - The Overlay page's threat alert: an enemy within 20 m, two low beeps and a red warning at the top of the screen.
 - `detect` lines may name several classes separated by `|`; a `scales` icon for merchants.
 - The Overlay page's radar (around the player, the view's direction up) and session summary (what was emptied,

@@ -33,6 +33,7 @@ struct CatalogItem {
     std::uintptr_t row = 0;        // rows model: the DataTable row, copied to add the item
     std::uintptr_t iconSource = 0; // the manifest's icon field, in the definition or its class defaults; 0 without
     std::string details;           // the manifest's detail lines read from the definition: "Weight: 2,2", one per line
+    std::uintptr_t defaults = 0;   // rows model: the item class's default object (its base values); 0 otherwise
 };
 
 struct CarriedItem {
@@ -189,7 +190,12 @@ private:
     std::unordered_map<std::string, std::string> cached_, used_;
     std::function<void(const std::string&)> saveCache_;
     int cacheChecks_ = 0;
-    std::unordered_map<std::uintptr_t, std::vector<std::vector<Field>>> detailFields_; // class -> per detail line (worker only)
+    // A detail line's field: a plain one, or an entry of an array of (key, value) pairs ("Stats[10]", key >= 0).
+    struct DetailField {
+        Field field;
+        int key = -1;
+    };
+    std::unordered_map<std::uintptr_t, std::vector<std::vector<DetailField>>> detailFields_; // class -> per detail line (worker only)
     bool checked_ = false; // the manifest's calls were checked on this game
     int iconsKept_ = 0, iconsUnkept_ = 0;
     std::atomic<std::size_t> iconsToLoad_{0};

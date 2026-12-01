@@ -103,6 +103,9 @@ constexpr float kTitleCm = 1500; // within this, every point shows its title; fa
 
 // Whether `object` passes a line's conditions.
 bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line);
+std::uintptr_t definitionOf(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line);
+std::optional<objects::FieldAt> lineField(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line,
+                                          std::string_view path);
 // A number a path of fields leads to: an attribute's current value, a float or an int; 0 if unreadable.
 float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path);
 
@@ -207,13 +210,24 @@ void findCamera(const xm::unreal::Reader& ue)
 // The item definitions' titles, from the inventory's catalog: taken once it is read (it fills once a game is loaded),
 // asked again at each look until then. The holder's thread only.
 std::unordered_map<std::uintptr_t, std::string> g_titles;
+std::unordered_map<std::string, std::uintptr_t> g_byTag; // the catalog's ids: an item named by its table row
+std::unordered_map<std::uintptr_t, std::uintptr_t> g_defaults; // an item class's default object, as the catalog found it
 
-void takeTitles()
+void takeTitles(std::uintptr_t pawn)
 {
+    static std::uintptr_t takenFor = 0; // another character: the catalog is read again, its classes maybe elsewhere
+    if (std::exchange(takenFor, pawn) != pawn)
+        g_titles.clear();
     if (!g_titles.empty() || !g_sources.catalog)
         return;
-    for (const auto& item : g_sources.catalog())
+    g_byTag.clear();
+    g_defaults.clear();
+    for (const auto& item : g_sources.catalog()) {
         g_titles.emplace(item.definition, item.title);
+        g_byTag.emplace(item.tag, item.definition);
+        if (item.defaults)
+            g_defaults.emplace(item.definition, item.defaults);
+    }
 }
 
 std::string titleOf(std::uintptr_t definition)
@@ -288,7 +302,10 @@ std::optional<Point> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
     // The first line it passes; a line switched off keeps it from the next ones (rare equipment is no plain item).
     std::size_t index = g_lines.size();
     for (const std::size_t l : *candidate.lines)
-        if (passes(ue, object, g_lines[l]) && (!g_lines[l].hostile || (hostile && hostile(actor)))) {
+        // Without the game's list of enemies (no hostiles line), a hostile line's conditions alone say who is one; a line
+        // without any marks no one (the player's own character would pass).
+        if (passes(ue, object, g_lines[l]) &&
+            (!g_lines[l].hostile || (g_sources.hostile ? hostile && hostile(actor) : !g_lines[l].conditions.empty()))) {
             index = l;
             break;
         }
@@ -299,22 +316,37 @@ std::optional<Point> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
         const std::uintptr_t address = path.empty() ? 0 : objects::fieldAddress(ue, *g_host, object, path);
         return address && readGame(address, to, size);
     };
+    const std::uintptr_t definition = definitionOf(ue, object, line);
+    // A path starting with '@' is read on that definition; a price kept as a float is read as one.
+    const auto readItem = [&](const std::string& path, void* to, std::size_t size) {
+        if (!path.starts_with('@'))
+            return readAt(path, to, size);
+        const auto field = lineField(ue, object, line, path);
+        if (!field)
+            return false;
+        if (field->field.type == "FloatProperty" && size == 4) { // a price kept as a float
+            float number = 0;
+            const std::int32_t whole = readGame(field->address, &number, 4) ? static_cast<std::int32_t>(number) : 0;
+            std::memcpy(to, &whole, 4);
+            return true;
+        }
+        return readGame(field->address, to, size);
+    };
     // Its price: below the page's minimum, a line with a price leaves it out (one without has no minimum).
     std::int32_t value = 0;
-    const bool priced = readAt(line.valuePath, &value, 4);
+    const bool priced = readItem(line.valuePath, &value, 4);
     if (!line.valuePath.empty() && minimum > 0 && (!priced || value < minimum))
         return std::nullopt;
     Point point{(*at)[0], (*at)[1], (*at)[2] + kLiftCm, index, distance, object, candidate.index};
     // What names, colors and marks it: its item's title and price, its rarity, theft, a lock.
-    std::uintptr_t definition = 0;
-    if (readAt(line.titlePath, &definition, 8) && definition) {
+    if (definition) {
         point.title = titleOf(definition);
         point.missing = g_missing.contains(definition);
     }
     if (priced)
         point.value = value;
     std::uint8_t flag = 0;
-    if (readAt(line.rarityPath, &flag, 1))
+    if (readItem(line.rarityPath, &flag, 1) && (line.rarityHighest < 0 || flag <= line.rarityHighest || flag == line.rarityQuest))
         point.rarity = flag;
     point.stolen = readAt(line.stolenPath, &flag, 1) && flag;
     point.locked = readAt(line.lockedPath, &flag, 1) && flag;
@@ -377,7 +409,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const unsigned long long started = GetTickCount64();
     static std::vector<Candidate> candidates;
     walk(ue, candidates);
-    takeTitles();
+    takeTitles(pawn);
     const auto here = pawn ? objects::placeOf(ue, *g_host, pawn) : std::nullopt;
     if (!here)
         return; // the points go stale, and are not drawn
@@ -430,7 +462,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     }
     g_lookedAt = GetTickCount64(); // after the points: a fresh time never shows the last world's
     if (const unsigned long long took = g_lookedAt - started; took > 50) // the holder's other work waits meanwhile
-        g_host->log(g_host, std::format("overlay: a look took {} ms ({} points)", took, found).c_str());
+        g_host->log(g_host, std::format("overlay: a look took {} ms ({} points of {} candidates)", took, found, candidates.size()).c_str());
 }
 
 float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path)
@@ -450,13 +482,53 @@ float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::s
     return readGame(at->address, &i, 4) ? static_cast<float>(i) : 0;
 }
 
+// A point's item definition, by the line's title path: an object field, or a name the catalog knows as an item's id (a
+// pickup naming its table row). 0 if none.
+std::uintptr_t definitionOf(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
+{
+    const auto title = line.titlePath.empty() ? std::nullopt : objects::fieldAt(ue, *g_host, object, line.titlePath);
+    if (!title)
+        return 0;
+    if (title->field.type == "NameProperty") {
+        std::uint32_t name[2] = {}; // its index, then its number: "Arrow_2" is "Arrow" numbered 3
+        if (!readGame(title->address, name, 8) || !name[0])
+            return 0;
+        const auto found = g_byTag.find(ue.name(name[0], name[1]));
+        return found == g_byTag.end() ? 0 : found->second;
+    }
+    std::uintptr_t definition = 0;
+    return readGame(title->address, &definition, 8) ? definition : 0;
+}
+
+// A field a line's path names: from the object, or, starting with '@', from its item definition (its class's defaults,
+// as the catalog found them, when the definition is a class: looking for them here would walk the object table). None if
+// not there.
+std::optional<objects::FieldAt> lineField(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line,
+                                          std::string_view path)
+{
+    if (!path.starts_with('@'))
+        return objects::fieldAt(ue, *g_host, object, path);
+    const std::uintptr_t definition = definitionOf(ue, object, line);
+    const auto known = g_defaults.find(definition);
+    // shortcut: the catalog's classes reloaded (its defaults gone) leave '@' paths unread until the catalog is read
+    // again (a new character); have the inventory rebuild it if a game reloads item classes during play.
+    if (known != g_defaults.end() && !ue.itemOf(known->second))
+        return std::nullopt;
+    const std::uintptr_t base = !definition ? 0 : known != g_defaults.end() ? known->second : ue.isClass(definition) ? 0 : definition;
+    return base ? objects::fieldAt(ue, *g_host, base, path.substr(1)) : std::nullopt;
+}
+
 bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
 {
     for (const xm::ManifestDetect::Condition& condition : line.conditions) {
-        const std::uintptr_t at = objects::fieldAddress(ue, *g_host, object, condition.path);
+        const auto field = lineField(ue, object, line, condition.path);
+        const std::uintptr_t at = field ? field->address : 0;
         if (!at)
             return false;
-        if (condition.name.empty()) {
+        if (!condition.tag.empty()) {
+            if (!objects::namesHold(ue, *g_host, at, condition.tag))
+                return false;
+        } else if (condition.name.empty()) {
             std::uint8_t state = 0;
             if (!readGame(at, &state, 1) || state < condition.min || state > condition.max)
                 return false; // used up, another rarity...

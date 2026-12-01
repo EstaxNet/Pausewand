@@ -12,6 +12,7 @@
 #include "core/unreal.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
+#include "unreal/map_entry.hpp"
 #include "unreal/enemies.hpp"
 #include "unreal/text_cache.hpp"
 
@@ -1418,6 +1419,10 @@ static void eachLines()
     const std::string text = toText(*manifest);
     CHECK(text.contains("each Invisibility GuardAIAgent SetSensesEnabled false / true when HasPawn\n") &&
           text.contains("each \"Calm animals\" AnimalAgent SetCalm 1\n"));
+    // One object reached from a class's: a sky's timeline, stopped then given its rate back.
+    const auto one = parseManifest("each \"Freeze time\" Sky_C>DayTimer SetPlayRate 0 / 0.5\n", error);
+    CHECK(one && one->eaches.size() == 1 && one->eaches[0].objectClass == "Sky_C>DayTimer" && one->eaches[0].restores &&
+          one->eaches[0].offArgs == std::vector<std::string>{"0.5"});
     CHECK(!parseManifest("each Invisibility GuardAIAgent\n", error) && error.starts_with("line 1: each"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when\n", error) && error.starts_with("line 1: each"));
 }
@@ -1457,6 +1462,12 @@ static void detectLines()
     const auto rarityAgain = reparsed(*rarity);
     CHECK(rarityAgain && rarityAgain->detects[0].rarityLowest == 1 && rarityAgain->detects[0].rarityQuest == 8);
     CHECK(parseManifest("detect Items PickupComponent\n", error)->detects[0].rarityQuest == -1);
+    // A pickup naming its row: value and rarity read on its item definition ('@'), the scale's top given.
+    const auto row = parseManifest("detect Items Pickup_C title ItemName value @Value rarity @Rarity highest 4\n", error);
+    CHECK(row && row->detects[0].valuePath == "@Value" && row->detects[0].rarityPath == "@Rarity" && row->detects[0].rarityHighest == 4);
+    const auto rowAgain = reparsed(*row);
+    CHECK(rowAgain && rowAgain->detects[0].rarityHighest == 4);
+    CHECK(parseManifest("detect Items PickupComponent\n", error)->detects[0].rarityHighest == -1);
 
     // An enemy's bar, among the game's enemies only.
     const auto enemy = parseManifest("detect Enemies HealthSet bar Health MaxHealth hostile\n", error);
@@ -1495,6 +1506,29 @@ static void recipesLine()
 // Several classes in one detect line, and the merchants' icon.
 static void detectClasses()
 {
+    {
+        // Enemies whose health is a map's entry, told by their list of names, killed by a game function.
+        std::string error;
+        const auto line = parseManifest("enemies NpcStats_C Stats[1] tagged EnemyTags Player kill TakeHit - 100000 {pawn}\n", error);
+        CHECK(line && line->enemies && line->enemies->health == "Stats[1]" && line->enemies->tagPath == "EnemyTags" &&
+              line->enemies->tag == "Player" && line->enemies->killFunction == "TakeHit" && line->enemies->killArgs.size() == 3);
+        const auto again = line ? parseManifest(toText(*line), error) : std::nullopt;
+        CHECK(again && again->enemies->tag == "Player" && again->enemies->killArgs[2] == "{pawn}");
+        const auto plain = parseManifest("enemies HealthSet Health\n", error); // the GAS form, as before
+        CHECK(plain && plain->enemies->tag.empty() && plain->enemies->killFunction.empty());
+        CHECK(!parseManifest("enemies NpcStats_C Stats[1] tagged EnemyTags\n", error)); // no name
+        CHECK(!parseManifest("enemies NpcStats_C Stats[1] extra\n", error));
+    }
+    {
+        // Whom a character fights, by its own list of names; its health in a stats map, by key.
+        std::string error;
+        const auto foes = parseManifest("detect Enemies NPC_C tagged Stats/EnemyTags Player bar Stats/Values[1] Stats/Values[2] hostile icon swords\n", error);
+        CHECK(foes && foes->detects[0].conditions.size() == 1 && foes->detects[0].conditions[0].tag == "Player" &&
+              foes->detects[0].conditions[0].path == "Stats/EnemyTags" && foes->detects[0].barPath == "Stats/Values[1]");
+        const auto again = foes ? parseManifest(toText(*foes), error) : std::nullopt;
+        CHECK(again && again->detects[0].conditions[0].tag == "Player" && again->detects[0].barMaxPath == "Stats/Values[2]");
+        CHECK(!parseManifest("detect Enemies NPC_C tagged Stats/EnemyTags\n", error)); // no name
+    }
     std::string error;
     const auto vendors = parseManifest("detect Merchants ShopPin|SmithPin icon scales\n", error);
     CHECK(vendors && vendors->detects[0].objectClass == "ShopPin|SmithPin" && vendors->detects[0].icon == "scales");
@@ -1504,10 +1538,60 @@ static void detectClasses()
     CHECK(!parseManifest("detect Merchants ShopPin|\n", error) && error.starts_with("line 1: detect"));
 }
 
+// An item's stats, an array of (key, value) pairs: the value of a key, 0 for a key it lacks.
+static void statArrayEntries()
+{
+    struct Pair {
+        std::uint8_t key;
+        std::uint8_t pad[3];
+        float value;
+    };
+    const Pair pairs[] = {{10, {}, 10.0f}, {9, {}, 1.0f}};
+    struct Array {
+        const Pair* data;
+        std::int32_t count, max;
+    } array{pairs, 2, 2};
+    const auto read = [](std::uintptr_t address, void* out, std::size_t size) {
+        std::memcpy(out, reinterpret_cast<const void*>(address), size);
+        return true;
+    };
+    const std::uintptr_t at = xm::unreal::arrayEntry(read, reinterpret_cast<std::uintptr_t>(&array), 9);
+    CHECK(at == reinterpret_cast<std::uintptr_t>(&pairs[1].value));
+    CHECK(xm::unreal::arrayEntry(read, reinterpret_cast<std::uintptr_t>(&array), 8) == 0);
+    // The key in a field's name: "Stats[10]" is Stats and 10; none without one, or with a bad one.
+    const auto keyed = xm::unreal::keyedName("Stats[10]");
+    CHECK(keyed && keyed->first == "Stats" && keyed->second == 10);
+    CHECK(!xm::unreal::keyedName("Stats") && !xm::unreal::keyedName("Stats[x]") && !xm::unreal::keyedName("Stats[-1]"));
+    array.data = nullptr; // an empty array
+    CHECK(xm::unreal::arrayEntry(read, reinterpret_cast<std::uintptr_t>(&array), 10) == 0);
+}
+
 // The Summon page's lines: the summoner's call, definitions with and without a title, read back as written.
 static void summonLines()
 {
     std::string error;
+    {
+        // Steps: an actor made, finished, asked to make its character, which is moved to the place.
+        const auto steps = parseManifest("summoner Statics BeginSpawn {pawn} {class} {transform} 1 - then Statics FinishSpawn {made} {transform} "
+                                         "then {made} SpawnCharacter then {made}/SpawnedActor SetLocation {place}\n",
+                                         error);
+        CHECK(steps && steps->summoner && steps->summoner->function == "BeginSpawn" && steps->summoner->args.size() == 17);
+        const auto again = steps ? parseManifest(toText(*steps), error) : std::nullopt;
+        CHECK(again && again->summoner->args == steps->summoner->args);
+        CHECK(!parseManifest("summoner Statics BeginSpawn {pawn} then {made}\n", error) && error.starts_with("line 1: summoner")); // no function
+        // The player's keys from the input settings, for the free camera: asked for, else not.
+        const auto keys = parseManifest("movekeys inputsettings\n", error);
+        CHECK(keys && keys->moveKeysFromInputSettings && toText(*keys).contains("movekeys inputsettings\n"));
+        const auto plain = parseManifest("exe Game.exe\n", error);
+        CHECK(plain && !plain->moveKeysFromInputSettings);
+        CHECK(!parseManifest("movekeys other\n", error) && error.starts_with("line 1: movekeys"));
+        // Once a creature is dead or gone: its spawner destroyed.
+        const auto un = parseManifest("unsummon Stats/Spawner K2_DestroyActor\n", error);
+        CHECK(un && un->unsummon && un->unsummon->objectClass == "Stats/Spawner" && un->unsummon->function == "K2_DestroyActor" &&
+              un->unsummon->args.empty());
+        CHECK(un && toText(*un).contains("unsummon Stats/Spawner K2_DestroyActor\n"));
+        CHECK(!parseManifest("unsummon Stats/Spawner\n", error) && error.starts_with("line 1: unsummon"));
+    }
     const auto parsed = parseManifest("summoner SpawnAction Spawn {pawn} {definition} {default:AI} {place} {yaw}\n"
                                       "summon Beasts /Game/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C\n"
                                       "summon \"Night things\" /Game/Ghoul/Def_Ghoul.Def_Ghoul_C \"Old ghoul\"\n",
@@ -1768,6 +1852,7 @@ int main()
     recipesLine();
     detectClasses();
     summonLines();
+    statArrayEntries();
     textCache();
     locations();
     enemyHealthRule();

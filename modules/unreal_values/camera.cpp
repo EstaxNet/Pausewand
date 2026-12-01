@@ -113,13 +113,16 @@ void writeVec(Call& call, const char* name, Vec v)
     }
 }
 
-// The keys the player has given the game's own actions (Enhanced Input's applied mappings, the player's settings
-// included): moving (a 2D action: an axis swizzle makes a key forward or backward, a negate the other way), jumping
-// (up), crouching (down) and sprinting (faster). Empty when the game has no such actions.
+// The keys the player has given the game's own actions: moving, jumping (up), crouching (down) and sprinting (faster).
+// Enhanced Input's applied mappings (Unreal 5: a 2D move action, an axis swizzle making a key forward or backward, a
+// negate the other way), else the input settings' axis and action mappings (Unreal 4: an axis "Move..." whose scale
+// says the way). Both hold the player's own keys. Empty when the game has no such actions.
 //
-// Unreal names a letter key by its place on a QWERTY keyboard: its "A" is the key at that place, labelled Q on an
-// AZERTY keyboard (and shown so by the game). A letter is therefore kept as that place (its scan code), read through
-// the keyboard's own layout; other keys (Space, Shift, arrows...) are the same on every layout.
+// A letter: Enhanced Input in a game tried (an open-world RPG) names it by its place on a QWERTY keyboard ("A" is the key at
+// that place, labelled Q on an AZERTY keyboard, and shown so by the game), kept as that place (its scan code) and read
+// through the keyboard's layout. Unreal 4's mappings name it by the letter it types ("Q" is the key labelled Q on an
+// AZERTY keyboard: a player's jump on Q, tried), read as that letter's virtual key. Other keys (Space, Shift,
+// arrows...) are the same on every layout.
 struct Key {
     int vk = 0;     // a key the same on every layout
     UINT scan = 0;  // or a letter's place
@@ -136,11 +139,14 @@ constexpr UINT kLetterScan[26] = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23
 
 int virtualKey(const std::string& name);
 
-// An Unreal key name as a key to read; nothing for keys that are not on the keyboard (mouse, gamepad).
-Key keyOf(const std::string& name)
+// An Unreal key name as a key to read; nothing for keys that are not on the keyboard (mouse, gamepad). A letter by its
+// place (Enhanced Input) or by what it types (Unreal 4's mappings), see above.
+Key keyOf(const std::string& name, bool letterByPlace)
 {
-    if (name.size() == 1 && std::isalpha(static_cast<unsigned char>(name[0])))
-        return {0, kLetterScan[std::toupper(static_cast<unsigned char>(name[0])) - 'A']};
+    if (name.size() == 1 && std::isalpha(static_cast<unsigned char>(name[0]))) {
+        const int letter = std::toupper(static_cast<unsigned char>(name[0]));
+        return letterByPlace ? Key{0, kLetterScan[letter - 'A']} : Key{letter, 0};
+    }
     return {virtualKey(name), 0};
 }
 
@@ -167,13 +173,106 @@ int virtualKey(const std::string& name)
     return 0;
 }
 
+// An action's or axis's name as compared: lower case.
+std::string lowered(std::string name)
+{
+    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name;
+}
+
+// What an action's name says it does: up (jump), down (crouch; with `stance`, an input settings' "stance" too, not a
+// combat stance: a locomotion system's crouch), faster (sprint).
+std::vector<Key>* actionKeys(Bindings& out, const std::string& original, bool stance = false)
+{
+    const std::string name = lowered(original);
+    if (name.contains("jump"))
+        return &out.up;
+    if (name.contains("crouch") || (stance && name.contains("stance") && !name.contains("combat")))
+        return &out.down;
+    if (name.contains("sprint"))
+        return &out.fast;
+    return nullptr;
+}
+
+// Unreal 4: the input settings' axis and action mappings (the default object holds the player's own, a key settings
+// page changing them there). Moving: an axis named "Move..." with "forward" or "right" in it, its scale's sign the way.
+Bindings readLegacyBindings(const Reader& ue)
+{
+    Bindings out;
+    // Found once (two walks of the object table), kept while it lives: the camera asks again at each controller.
+    static std::uintptr_t settingsClass = 0, settings = 0;
+    if (!settings || !ue.itemOf(settings) || ue.classOf(settings) != settingsClass) {
+        settingsClass = ue.findClass("InputSettings");
+        settings = 0;
+        for (std::size_t i = 0, count = settingsClass ? ue.objectCount() : 0; i < count && !settings; ++i)
+            if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == settingsClass)
+                settings = object;
+    }
+    const auto list = [&](const char* field, const char* structName, auto&& each) {
+        const std::int32_t at = settings ? ue.offsetOf(settingsClass, field) : -1;
+        const std::uintptr_t structure = ue.findStruct(structName);
+        const std::int32_t size = structure ? ue.structSize(structure) : 0;
+        std::uintptr_t data = 0;
+        std::int32_t count = 0;
+        if (at < 0 || size <= 0 || !readMemory(settings + static_cast<std::uintptr_t>(at), &data, 8) ||
+            !readMemory(settings + static_cast<std::uintptr_t>(at) + 8, &count, 4) || count <= 0 || count > 4096)
+            return;
+        std::int32_t nameAt = -1, keyAt = -1, scaleAt = -1, flagsAt = -1;
+        for (const auto& f : ue.fields(structure)) {
+            if (f.name == "AxisName" || f.name == "ActionName")
+                nameAt = f.offset;
+            else if (f.name == "Key")
+                keyAt = f.offset;
+            else if (f.name == "Scale")
+                scaleAt = f.offset;
+            else if (f.name == "bShift")
+                flagsAt = f.offset; // bShift, bCtrl, bAlt, bCmd: bits of one byte
+        }
+        if (nameAt < 0 || keyAt < 0)
+            return;
+        for (std::int32_t i = 0; i < count; ++i) {
+            const std::uintptr_t entry = data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(size);
+            std::uint32_t name = 0, keyName = 0;
+            float scale = 0;
+            std::uint8_t flags = 0;
+            readMemory(entry + static_cast<std::uintptr_t>(nameAt), &name, 4);
+            readMemory(entry + static_cast<std::uintptr_t>(keyAt), &keyName, 4); // FKey: its FName first
+            if (scaleAt >= 0)
+                readMemory(entry + static_cast<std::uintptr_t>(scaleAt), &scale, 4);
+            if (flagsAt >= 0)
+                readMemory(entry + static_cast<std::uintptr_t>(flagsAt), &flags, 1);
+            const Key key = keyOf(ue.name(keyName), false);
+            if ((key.vk || key.scan) && !flags) // a key with Shift or Ctrl held is another action
+                each(ue.name(name), scale, key);
+        }
+    };
+    list("AxisMappings", "InputAxisKeyMapping", [&](const std::string& axis, float scale, const Key& key) {
+        const std::string name = lowered(axis);
+        if (!name.contains("move") || scale == 0)
+            return;
+        if (name.contains("forward"))
+            (scale > 0 ? out.forward : out.back).push_back(key);
+        else if (name.contains("right"))
+            (scale > 0 ? out.right : out.left).push_back(key);
+    });
+    list("ActionMappings", "InputActionKeyMapping", [&](const std::string& name, float, const Key& key) {
+        if (std::vector<Key>* keys = actionKeys(out, name, true))
+            keys->push_back(key);
+    });
+    return out;
+}
+
+bool g_inputSettingsKeys = false; // the manifest asks for the input settings' mappings (set once, before the thread)
+
+// Enhanced Input's mappings, else the input settings' when the manifest asks for them, else none (keys by position).
 Bindings readBindings(const Reader& ue, std::uintptr_t controller)
 {
+    const auto fallback = [&ue] { return g_inputSettingsKeys ? readLegacyBindings(ue) : Bindings{}; };
     Bindings out;
     const std::int32_t inputAt = ue.offsetOf(ue.classOf(controller), "PlayerInput");
     std::uintptr_t input = 0;
     if (inputAt < 0 || !readMemory(controller + static_cast<std::uintptr_t>(inputAt), &input, 8) || !input)
-        return out;
+        return fallback();
     const std::int32_t listAt = ue.offsetOf(ue.classOf(input), "EnhancedActionMappings");
     const std::uintptr_t mapping = ue.findStruct("EnhancedActionKeyMapping");
     const std::int32_t size = mapping ? ue.structSize(mapping) : 0;
@@ -191,24 +290,19 @@ Bindings readBindings(const Reader& ue, std::uintptr_t controller)
     if (listAt < 0 || size <= 0 || actionAt < 0 || keyAt < 0 || modifiersAt < 0 ||
         !readMemory(input + static_cast<std::uintptr_t>(listAt), &data, 8) ||
         !readMemory(input + static_cast<std::uintptr_t>(listAt) + 8, &count, 4) || count <= 0 || count > 1024)
-        return out;
+        return fallback();
     for (std::int32_t i = 0; i < count; ++i) {
         const std::uintptr_t entry = data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(size);
         std::uintptr_t action = 0;
         std::uint32_t keyName = 0;
         readMemory(entry + static_cast<std::uintptr_t>(actionAt), &action, 8);
         readMemory(entry + static_cast<std::uintptr_t>(keyAt), &keyName, 4); // FKey: its FName first
-        const Key key = keyOf(ue.name(keyName));
+        const Key key = keyOf(ue.name(keyName), true);
         if (!action || (!key.vk && !key.scan))
             continue;
-        std::string name = ue.nameOf(action);
-        std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (name.contains("jump")) {
-            out.up.push_back(key);
-        } else if (name.contains("crouch")) {
-            out.down.push_back(key);
-        } else if (name.contains("sprint")) {
-            out.fast.push_back(key);
+        const std::string name = lowered(ue.nameOf(action));
+        if (std::vector<Key>* keys = actionKeys(out, name)) {
+            keys->push_back(key);
         } else if (name.ends_with("_move") || name == "move") {
             bool swizzle = false, negate = false;
             std::uintptr_t modifiers = 0;
@@ -282,7 +376,8 @@ public:
             if (!controller_) {
                 controller_ = ue_->playerController();
                 bindings_ = readBindings(*ue_, controller_);
-                if (bindings_.found())
+                static bool told = false; // said once: without a character it is asked again twice a second
+                if (bindings_.found() && !std::exchange(told, true))
                     log_(std::format("camera: the game's movement keys used ({} forward, {} up)", bindings_.forward.size(), bindings_.up.size()));
                 pawn_ = ue_->pawnOf(controller_);
                 if (!pawn_) {
@@ -526,8 +621,8 @@ private:
         call(movement_, set, "SetMovementMode");
     }
 
-    // Movement keys by position (WASD on QWERTY, ZQSD on AZERTY) along the view, Space up, Ctrl down, Shift faster; while
-    // the game is in front and the menu closed. Still: held where it is, its flying mode set again twice a second (a hit
+    // The movement keys (the game's own, else by position: WASD on QWERTY, ZQSD on AZERTY) along the view, while the
+    // game is in front and the menu closed. Still: held where it is, its flying mode set again twice a second (a hit
     // or a landing may change it).
     void fly(double seconds)
     {
@@ -575,8 +670,8 @@ private:
             flyAt_ = readVec(*whereCall_, "ReturnValue"); // stopped by something: from where it stands
     }
 
-    // The keyboard, while the game is in front and the menu closed: movement keys by position (WASD on QWERTY, ZQSD on
-    // AZERTY), Q and E down and up, arrows to turn, Shift faster, Page Up and Down the field of view.
+    // The keyboard, while the game is in front and the menu closed: the movement keys (the game's own, else by position:
+    // WASD on QWERTY, ZQSD on AZERTY), arrows to turn, Page Up and Down the field of view.
     void move(double seconds)
     {
         long dx = 0, dy = 0;
@@ -695,8 +790,9 @@ private:
 
 } // namespace
 
-void start(Switches switches, int processEventSlot, Host host)
+void start(Switches switches, int processEventSlot, Host host, bool inputSettingsKeys)
 {
+    g_inputSettingsKeys = inputSettingsKeys;
     std::thread([switches, processEventSlot, host = std::move(host)] {
         FreeCamera camera(switches, processEventSlot, host);
         camera.run();

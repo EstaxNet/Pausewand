@@ -24,6 +24,18 @@ std::string labelWord(const std::string& label)
 }
 
 // The next word in quotes ("Free camera"), taken from the front of `remaining`; false if there is none.
+// A line naming an object, a function, then words (summoner, unsummon); none without the first two.
+std::optional<ManifestCall> callLine(const std::string& rest)
+{
+    std::istringstream parts(rest);
+    ManifestCall call;
+    if (!(parts >> call.objectClass >> call.function))
+        return std::nullopt;
+    for (std::string word; parts >> word;)
+        call.args.push_back(word);
+    return call;
+}
+
 bool takeQuoted(std::string_view& remaining, std::string& out)
 {
     while (remaining.starts_with(' ') || remaining.starts_with('\t'))
@@ -262,6 +274,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.theme = rest;
         } else if (key == "build") {
             manifest.build = rest;
+        } else if (key == "movekeys") {
+            if (rest != "inputsettings") {
+                error = std::format("line {}: movekeys inputsettings", number);
+                return std::nullopt;
+            }
+            manifest.moveKeysFromInputSettings = true;
         } else if (key == "processevent") {
             const auto [end, failure] = std::from_chars(rest.data(), rest.data() + rest.size(), manifest.processEventSlot);
             if (failure != std::errc{} || end != rest.data() + rest.size() || manifest.processEventSlot < 0) {
@@ -359,10 +377,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     detect.conditions.push_back(std::move(condition));
                 } else if (word == "named" && parts >> condition.path >> condition.name) {
                     detect.conditions.push_back(std::move(condition));
+                } else if (word == "tagged" && parts >> condition.path >> condition.tag) {
+                    detect.conditions.push_back(std::move(condition));
                 } else if (word == "quest") {
                     good = static_cast<bool>(parts >> detect.rarityQuest) && byte(detect.rarityQuest);
                 } else if (word == "lowest") {
                     good = static_cast<bool>(parts >> detect.rarityLowest) && byte(detect.rarityLowest);
+                } else if (word == "highest") {
+                    good = static_cast<bool>(parts >> detect.rarityHighest) && byte(detect.rarityHighest);
                 } else if (word == "beep") {
                     detect.beep = true;
                 } else if (word == "hostile") {
@@ -376,8 +398,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 }
             }
             if (!good) {
-                error = std::format("line {}: detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... "
-                                    "[value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>] [icon <name>] [hostile] [beep]", number);
+                error = std::format("line {}: detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... [tagged <path> <name>]... "
+                                    "[value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>] [icon <name>] [hostile] [beep]", number);
                 return std::nullopt;
             }
             manifest.detects.push_back(std::move(detect));
@@ -391,15 +413,24 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.recipes = std::move(recipes);
         } else if (key == "summoner") {
-            std::istringstream parts(rest);
-            ManifestCall summoner;
-            if (!(parts >> summoner.objectClass >> summoner.function)) {
+            auto summoner = callLine(rest);
+            if (!summoner) {
                 error = std::format("line {}: summoner <class> <function> <arguments>", number);
                 return std::nullopt;
             }
-            for (std::string word; parts >> word;)
-                summoner.args.push_back(word);
-            manifest.summoner = std::move(summoner);
+            // Each "then" starts a step: the object it calls and its function, then its words.
+            for (std::size_t i = 0; i < summoner->args.size(); ++i)
+                if (summoner->args[i] == "then" && i + 2 >= summoner->args.size()) {
+                    error = std::format("line {}: summoner ... then <class or {{made}}> <function> <arguments>", number);
+                    return std::nullopt;
+                }
+            manifest.summoner = std::move(*summoner);
+        } else if (key == "unsummon") {
+            manifest.unsummon = callLine(rest);
+            if (!manifest.unsummon) {
+                error = std::format("line {}: unsummon <path from the creature> <function> <arguments>", number);
+                return std::nullopt;
+            }
         } else if (key == "summontable") {
             std::istringstream parts(rest);
             Manifest::SummonTable table;
@@ -548,8 +579,18 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "enemies") {
             std::istringstream parts(rest);
             ManifestEnemies enemies;
-            if (!(parts >> enemies.setClass >> enemies.health)) {
-                error = std::format("line {}: enemies <attribute set class> <health field>", number);
+            bool good = static_cast<bool>(parts >> enemies.setClass >> enemies.health);
+            for (std::string word; good && parts >> word;) {
+                if (word == "tagged" && enemies.tag.empty())
+                    good = parts >> enemies.tagPath >> enemies.tag && !enemies.tag.empty();
+                else if (word == "kill" && parts >> enemies.killFunction)
+                    for (std::string arg; parts >> arg;)
+                        enemies.killArgs.push_back(arg);
+                else
+                    good = false;
+            }
+            if (!good) {
+                error = std::format("line {}: enemies <class> <health path> [tagged <path> <name>] [kill <function> <arguments>]", number);
                 return std::nullopt;
             }
             manifest.enemies = std::move(enemies);
@@ -683,6 +724,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("build {}\n", manifest.build);
     if (manifest.processEventSlot >= 0)
         text += std::format("processevent {}\n", manifest.processEventSlot);
+    if (manifest.moveKeysFromInputSettings)
+        text += "movekeys inputsettings\n";
     for (const ManifestValue& value : manifest.values)
         text += toLine(value) + "\n";
     for (const ManifestEffect& effect : manifest.effects)
@@ -700,8 +743,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestDetect& detect : manifest.detects) {
         text += std::format("detect \"{}\" {}", detect.label, detect.objectClass);
         for (const ManifestDetect::Condition& condition : detect.conditions)
-            text += condition.name.empty() ? std::format(" state {} {}-{}", condition.path, condition.min, condition.max)
-                                           : std::format(" named {} {}", condition.path, condition.name);
+            text += !condition.tag.empty()   ? std::format(" tagged {} {}", condition.path, condition.tag)
+                    : condition.name.empty() ? std::format(" state {} {}-{}", condition.path, condition.min, condition.max)
+                                             : std::format(" named {} {}", condition.path, condition.name);
         for (const auto& [word, path] : kDetectPaths)
             if (!(detect.*path).empty())
                 text += std::format(" {} {}", word, detect.*path);
@@ -709,6 +753,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += std::format(" lowest {}", detect.rarityLowest);
         if (detect.rarityQuest >= 0)
             text += std::format(" quest {}", detect.rarityQuest);
+        if (detect.rarityHighest >= 0)
+            text += std::format(" highest {}", detect.rarityHighest);
         if (!detect.barPath.empty())
             text += std::format(" bar {} {}", detect.barPath, detect.barMaxPath);
         if (!detect.icon.empty())
@@ -722,12 +768,13 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     if (manifest.recipes)
         text += std::format("recipes {} {} {} {}\n", manifest.recipes->objectClass, manifest.recipes->function, manifest.recipes->table,
                             manifest.recipes->ingredients);
-    if (manifest.summoner) {
-        text += std::format("summoner {} {}", manifest.summoner->objectClass, manifest.summoner->function);
-        for (const std::string& arg : manifest.summoner->args)
-            text += " " + arg;
-        text += "\n";
-    }
+    for (const auto& [key, call] : {std::pair{"summoner", &manifest.summoner}, std::pair{"unsummon", &manifest.unsummon}})
+        if (*call) {
+            text += std::format("{} {} {}", key, (*call)->objectClass, (*call)->function);
+            for (const std::string& arg : (*call)->args)
+                text += " " + arg;
+            text += "\n";
+        }
     for (const ManifestSummon& summon : manifest.summons)
         text += std::format("summon {} {}{}{}\n", labelWord(summon.group), summon.path, summon.title.empty() ? "" : " \"" + summon.title + "\"",
                             summon.row.empty() ? "" : " row " + summon.row);
@@ -770,8 +817,17 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     }
     if (manifest.artwork)
         text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
-    if (manifest.enemies)
-        text += std::format("enemies {} {}\n", manifest.enemies->setClass, manifest.enemies->health);
+    if (manifest.enemies) {
+        const ManifestEnemies& e = *manifest.enemies;
+        text += std::format("enemies {} {}", e.setClass, e.health);
+        if (!e.tag.empty())
+            text += std::format(" tagged {} {}", e.tagPath, e.tag);
+        if (!e.killFunction.empty())
+            text += " kill " + e.killFunction;
+        for (const std::string& arg : e.killArgs)
+            text += " " + arg;
+        text += "\n";
+    }
     if (manifest.hostiles) {
         text += std::format("hostiles {} {} {}", manifest.hostiles->fromCharacter, manifest.hostiles->objectClass, manifest.hostiles->function);
         for (const std::string& arg : manifest.hostiles->args)

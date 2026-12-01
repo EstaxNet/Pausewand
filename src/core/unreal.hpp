@@ -61,6 +61,8 @@ public:
     Reader(Read read, std::uintptr_t namePool, std::uintptr_t objectArray);
 
     std::string name(std::uint32_t index) const; // "" if unreadable
+    // An FName in full: its text, then "_n-1" for a number n > 0 ("Arrow_2" is "Arrow" numbered 3).
+    std::string name(std::uint32_t index, std::uint32_t number) const;
     std::size_t objectCount() const;
     std::uintptr_t object(std::size_t index) const; // 0 if empty or unreadable
     // The object's entry in the object table (FUObjectItem: the object, then its internal flags at +8), or 0.

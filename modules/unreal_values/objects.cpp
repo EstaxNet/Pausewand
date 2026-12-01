@@ -1,11 +1,14 @@
 #include "objects.hpp"
 
 #include "unreal/calls.hpp"
+#include "unreal/map_entry.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
 
 #include <algorithm>
+#include <charconv>
+#include <tuple>
 #include <cstring>
 #include <format>
 #include <string>
@@ -83,10 +86,32 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
     std::uintptr_t structure = object ? ue.classOf(object) : 0; // where the next name is looked for
     for (std::size_t start = 0; object && structure;) {
         const std::size_t end = std::min(path.find_first_of("/.", start), path.size());
-        const auto field = fieldOf(ue, structure, path.substr(start, end - start));
+        std::string_view name = path.substr(start, end - start);
+        // The last step may name an entry of a map whose keys are a byte or an int: "Stats[1]".
+        int key = -1;
+        if (name.find('[') != std::string_view::npos) {
+            const auto keyed = xm::unreal::keyedName(name);
+            if (!keyed || end != path.size())
+                return std::nullopt;
+            std::tie(name, key) = *keyed;
+        }
+        const auto field = fieldOf(ue, structure, name);
         if (!field)
             return std::nullopt;
         const std::uintptr_t at = object + static_cast<std::uintptr_t>(field->offset);
+        if (key >= 0) {
+            std::uintptr_t elements = 0;
+            const auto read = [&host](std::uintptr_t address, void* out, std::size_t size) { return host.read(address, out, size); };
+            const std::uintptr_t entry = field->type == "MapProperty" ? xm::unreal::mapEntry(read, at, key, elements) : 0;
+            if (!entry)
+                return std::nullopt;
+            // shortcut: its value read as a float, as the stats maps hold; a map of ints or structures would need its
+            // value property's type.
+            xm::unreal::Field value = *field;
+            value.type = "FloatProperty";
+            value.size = 4;
+            return FieldAt{entry, value};
+        }
         if (end == path.size())
             return FieldAt{at, *field};
         if (path[end] == '.') { // into the structure the field holds, in place
@@ -261,6 +286,21 @@ bool keep(const xm::unreal::Reader& ue, std::uintptr_t object)
     if (item)
         InterlockedOr(reinterpret_cast<volatile LONG*>(item + 8), 1 << 30);
     return item != 0;
+}
+
+bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name)
+{
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    if (!host.read(at, &data, 8) || !host.read(at + 8, &count, 4))
+        return false;
+    for (std::int32_t i = 0; data && i < std::min(count, 256); ++i) {
+        std::uint32_t each[2]{}; // its index, then its number (n > 0 is the suffix "_n-1")
+        if (host.read(data + 8 * static_cast<std::uintptr_t>(i), each, 8) &&
+            ue.name(each[0], each[1]) == name)
+            return true;
+    }
+    return false;
 }
 
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor)

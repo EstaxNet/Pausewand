@@ -104,11 +104,19 @@ struct ManifestEffect {
     std::string switchText() const { return whole ? label : "Infinite " + label; }
 };
 
-// Where characters other than the player keep their health: the attribute set each one has, and its health field (a GAS
-// attribute). For super damage: one that loses health is killed.
+// Where characters other than the player keep their health: the object each one has (an attribute set, a stats
+// component; the character is its Outer), and a path to its health from it (a GAS attribute, a float, a map's entry:
+// "Stats[1]"). For super damage: one that loses health is killed. Optional: "tagged <path> <name>", who is an enemy when
+// the game gives no list (a hostiles line): an array of names a path from that object leads to holds the name; and
+// "kill <function> <arguments>", the character's function that makes it die (a hit the game takes as mortal), when
+// its health at 0 is not enough; {pawn} names the player. kill comes last: its arguments run to the line's end.
+//     enemies NpcStats_C Stats[1] tagged EnemyTags Player kill TakeHit - 100000 {pawn}
 struct ManifestEnemies {
     std::string setClass;
     std::string health;
+    std::string tagPath, tag;           // empty: none
+    std::string killFunction;           // empty: health set to 0
+    std::vector<std::string> killArgs;
 };
 
 // Who the player's enemies are, by the game's own reckoning, for "Kill nearby enemies": a function returning (or giving
@@ -261,7 +269,12 @@ struct ManifestStop {
 // the page's minimum value; "beep": the treasure detector beeps for these. "title": the item definition a path leads to,
 // whose title (the inventory's catalog) names the point; "rarity": a byte whose value colors it (junk, then common,
 // superior, master, epic, unique, mythic; "lowest" and "quest" below); "stolen" and "locked": a bool that, set, marks it as theft or locked;
+// "title" may lead to a name (FName) instead: the catalog's item of that id (a pickup naming its table row); "value" and
+// "rarity" starting with '@' are read on the item definition the title found (on its class's defaults for a class);
+// "highest": the rarity scale's top value, a higher one coloring nothing.
+// "tagged": an array of names (FName) a path leads to holds that name (the game's own list of whom a character fights);
 // "hostile": only the characters the game lists as the player's enemies (the hostiles line), the object's actor tested;
+// without a hostiles line, the line's conditions alone say who is an enemy (for the threat alert);
 // "icon": what the marker shows (chest, gem, sword, swords, leaf, bag; a ring without);
 // "bar": a value and its maximum (attributes of the Gameplay Ability System, or numbers), drawn as a bar, and the point
 // left out when the value is 0 (dead). An object goes to the first line it passes.
@@ -272,6 +285,7 @@ struct ManifestDetect {
         std::string path;
         int min = 0, max = 255; // state
         std::string name;       // named: not empty
+        std::string tag;        // tagged: an array of names at the path holds it
     };
     std::string label;
     std::string objectClass;
@@ -280,6 +294,7 @@ struct ManifestDetect {
     std::string titlePath, rarityPath, stolenPath, lockedPath;
     int rarityLowest = 0; // lowest: the rarity's value for junk, the first color
     int rarityQuest = -1; // quest: the rarity's value for quest items, their own color; -1 none
+    int rarityHighest = -1; // highest: the scale's top; a value above it (a kind, not a rarity) colors nothing; -1 none
     std::string barPath, barMaxPath;
     std::string icon;
     bool beep = false;
@@ -349,6 +364,9 @@ struct Manifest {
     std::string exe;
     std::string engine;
     int processEventSlot = -1; // -1: not given
+    // movekeys inputsettings: the free camera and flying read the player's keys from the input settings' axis and
+    // action mappings (Unreal 4's input), when the game has no Enhanced Input mappings. Without it: keys by position.
+    bool moveKeysFromInputSettings = false;
     std::vector<ManifestValue> values;
     std::vector<ManifestEffect> effects;
     std::optional<ManifestEnemies> enemies;
@@ -367,6 +385,9 @@ struct Manifest {
     std::vector<ManifestDetect> detects;
     std::optional<ManifestRecipes> recipes;
     std::optional<ManifestCall> summoner;
+    // unsummon <path from the creature> <function> [arguments]: called once a summoned creature is dead or gone, on an
+    // object reached from it (its spawner, destroyed so the game neither keeps nor saves it).
+    std::optional<ManifestCall> unsummon;
     std::vector<ManifestSummon> summons;
     struct SummonTable {
         std::string path;    // the DataTable's object path

@@ -5,12 +5,14 @@
 #include "core/unreal.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/details.hpp"
+#include "unreal/map_entry.hpp"
 #include "unreal/text_cache.hpp"
 
 #include <windows.h>
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <tuple>
@@ -359,18 +361,29 @@ std::string Inventory::detailsOf(const Reader& ue, std::uintptr_t definition)
     auto [found, fresh] = detailFields_.try_emplace(itemClass);
     if (fresh)
         for (const ManifestDetail& detail : manifest_.details) {
-            std::vector<Field> fields;
-            for (const std::string& name : detail.fields)
-                if (const auto field = fieldNamed(ue, itemClass, name))
-                    fields.push_back(*field);
-            found->second.push_back(fields.size() == detail.fields.size() ? fields : std::vector<Field>{});
+            std::vector<DetailField> fields;
+            for (const std::string& name : detail.fields) {
+                // "Stats[10]": the entry of key 10 in an array of (key, value) pairs, read as a float.
+                const auto keyed = xm::unreal::keyedName(name);
+                const int key = keyed ? keyed->second : -1;
+                const std::string base(keyed ? keyed->first : std::string_view(name));
+                if (const auto field = fieldNamed(ue, itemClass, base); field && (key < 0 || field->type == "ArrayProperty"))
+                    fields.push_back({*field, key});
+            }
+            found->second.push_back(fields.size() == detail.fields.size() ? fields : std::vector<DetailField>{});
         }
     std::string text;
     for (std::size_t i = 0; i < manifest_.details.size(); ++i) {
         std::vector<double> values;
-        for (const Field& field : found->second[i]) {
+        for (const auto& [field, key] : found->second[i]) {
             const std::uintptr_t at = definition + static_cast<std::uintptr_t>(field.offset);
-            if (field.type == "FloatProperty") {
+            if (key >= 0) {
+                const std::uintptr_t entry = xm::unreal::arrayEntry(access_.read, at, key);
+                float value = 0;
+                if (entry)
+                    access_.read(entry, &value, 4);
+                values.push_back(value); // absent: 0 (a sword has no armor)
+            } else if (field.type == "FloatProperty") {
                 float value = 0;
                 access_.read(at, &value, 4);
                 values.push_back(value);
@@ -505,9 +518,9 @@ std::string Inventory::rowTag(Reader& ue, std::uintptr_t row, const Field& id)
         access_.read(row + static_cast<std::uintptr_t>(id.offset), bytes, 16);
         return readString(access_, bytes);
     }
-    std::uint32_t name = 0;
-    access_.read(row + static_cast<std::uintptr_t>(id.offset), &name, 4);
-    return name ? ue.name(name) : "";
+    std::uint32_t name[2] = {}; // its index, then its number: "Arrow_2" is "Arrow" numbered 3
+    access_.read(row + static_cast<std::uintptr_t>(id.offset), name, 8);
+    return name[0] ? ue.name(name[0], name[1]) : "";
 }
 
 // A catalog row's title: the row's own text field when it has one, else the text field of its item class's defaults
@@ -533,6 +546,9 @@ void Inventory::buildRows(Reader& ue)
     const auto definition = rowStruct ? fieldNamed(ue, rowStruct, manifest_.rowDefinition) : std::nullopt;
     const auto quantity = rowStruct ? fieldNamed(ue, rowStruct, manifest_.rowCount) : std::nullopt;
     const auto titleInRow = rowStruct ? fieldNamed(ue, rowStruct, manifest_.titleField) : std::nullopt;
+    // The description (the catalog line's fourth word): the row's own text field, else its item class's defaults'.
+    const auto descriptionInRow =
+        rowStruct && !manifest_.descriptionField.empty() ? fieldNamed(ue, rowStruct, manifest_.descriptionField) : std::nullopt;
     if (!id || !definition || !quantity) {
         access_.log(std::format("inventory: rows not readable ({} tables of {}, fields {} {} {})", tables.size(), manifest_.catalogClass,
                                 id ? "id" : "-", definition ? "definition" : "-", quantity ? "quantity" : "-"));
@@ -552,6 +568,8 @@ void Inventory::buildRows(Reader& ue)
     });
     std::vector<CatalogItem> items;
     std::vector<std::pair<std::uintptr_t, std::string>> titles;
+    std::deque<std::pair<std::uintptr_t, std::uintptr_t>> descriptions; // item class, its text: read a few per pass
+    std::unordered_set<std::uintptr_t> described;                        // the classes queued: one text each
     std::unordered_set<std::string> seen;
     std::string read;
     for (const auto& [table, rowMap] : tables) {
@@ -582,6 +600,20 @@ void Inventory::buildRows(Reader& ue)
                 continue;
             }
             items.push_back({tag, title, category, itemClass, 0, row});
+            if (const auto object = defaults.find(itemClass); object != defaults.end()) {
+                items.back().details = detailsOf(ue, object->second); // its class's defaults: the item's base values
+                items.back().defaults = object->second;
+            }
+            // shortcut: kept by item class, as the pages ask for it; rows sharing one class show the first row's text.
+            // Key it by the row's id if a game's rows share classes.
+            if (!described.insert(itemClass).second) {
+            } else if (descriptionInRow && descriptionInRow->type == "TextProperty") {
+                descriptions.emplace_back(itemClass, row + static_cast<std::uintptr_t>(descriptionInRow->offset));
+            } else if (!manifest_.descriptionField.empty()) {
+                if (const auto object = defaults.find(itemClass); object != defaults.end())
+                    if (const auto field = fieldNamed(ue, itemClass, manifest_.descriptionField); field && field->type == "TextProperty")
+                        descriptions.emplace_back(itemClass, object->second + static_cast<std::uintptr_t>(field->offset));
+            }
             // The picture is a field of the item class defaults.
             if (const auto object = defaults.find(itemClass); object != defaults.end() && !manifest_.iconField.empty())
                 if (const auto field = fieldNamed(ue, itemClass, manifest_.iconField)) {
@@ -601,10 +633,14 @@ void Inventory::buildRows(Reader& ue)
     for (CatalogItem& item : items)
         item.category = displayName(item.category); // after the manifest's exclusions, which use the game's names
     std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
-    access_.log(std::format("inventory: catalog of {} items from rows of {}: {}", items.size(), manifest_.catalogClass, read));
+    access_.log(std::format("inventory: catalog of {} items from rows of {}: {}{}", items.size(), manifest_.catalogClass, read,
+                            manifest_.descriptionField.empty() ? "" : std::format(", {} descriptions", descriptions.size())));
+    descriptionQueue_ = std::move(descriptions);
+    descriptionsPending_ = !descriptionQueue_.empty();
     const std::lock_guard guard(lock_);
     catalog_ = std::move(items);
     titles_ = std::move(titles);
+    descriptions_.clear();
     status_.clear();
 }
 

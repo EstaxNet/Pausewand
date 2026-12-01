@@ -119,6 +119,7 @@ what to look for again. The rest of this page lists every line.
 | `processevent <slot>` | `UObject::ProcessEvent`'s index in the object virtual table. It varies with the engine version and build (68 to 79 seen); every line that calls a game function needs it. |
 | `build <id>` | The executable's build the manifest was made on: when the game changed since, the player is told. |
 | `theme <file>` | A [theme](themes.md) file in `modules/`. |
+| `movekeys inputsettings` | The free camera and flying read the player's movement, jump, crouch and sprint keys from the input settings' mappings (Unreal 4's input) when the game has no Enhanced Input mappings; a letter is the key that types it. Without this line, such a game's keys are taken by position (WASD, ZQSD on AZERTY). |
 
 ## Values and effects
 
@@ -138,7 +139,7 @@ An **effect** is a gameplay effect removed from the owner, an `AbilitySystemComp
 through the game's own function: cooldowns, a movement cost, a debuff.
 
 ```
-enemies <attribute set class> <health field>
+enemies <class> <health path> [tagged <path> <name>] [kill <function> <arguments>]
 ```
 
 **Super damage**: a switch under which any other character that loses health dies, through the game's own death.
@@ -149,10 +150,18 @@ hostiles <path from a character> <class> <function> [arguments]
 
 "Kill nearby enemies", beside super damage, kills the enemies within 40 m: the ones the game itself lists as the
 player's enemies, through a function returning (or giving out) an array of objects, each character matched by the
-object a path of fields leads to from it (its AI, say). Without a hostiles line the button kills no one, so that
-townsfolk and quest characters are never caught.
-Every character has an attribute set of that class; when one that is still alive loses health, its health is set to
-zero, and the game runs its death as it would after a normal blow.
+object a path of fields leads to from it (its AI, say). Without a hostiles line, `tagged` says who is an enemy: an array
+of names a path from the enemies line's object leads to holds the name (the character's own list of whom it fights).
+With neither, the button kills no one, so that townsfolk and quest characters are never caught.
+Every character has an object of the enemies line's class (an attribute set, a stats component), and its health is a
+path from it: a GAS attribute, a float, or a map's entry (`Stats[1]`). When one that is still alive loses health, its
+health is set to zero, and the game runs its death as it would after a normal blow. A game that does not (a character
+at 0 stays up) is given `kill`: the character's own function that makes it die, called with those arguments, such as
+a hit the game takes as mortal; `{pawn}` names the player.
+
+```
+enemies NpcStats_C Stats[1] tagged EnemyTags Player kill TakeHit - 100000 {pawn}
+```
 
 ## Commands
 
@@ -167,6 +176,10 @@ unavailable "<label>" "<reason>" <class> <function or field>
 button; `then <function>` after its arguments calls a function of the object the first one returned. `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
+
+The class is the first live object of that class (its default object for a function library), or a path of object
+fields from the character (`AvatarActor/ExperienceAttributeSet`), or a class then object fields from its object after
+`>`: `call Noon Sky_C>DayTimeline SetPlaybackPosition 1200 false true`, a function of the sky's timeline.
 
 Both wait 10 s after a character appears (a save loaded): a game function called into a character still being set up
 could crash the game. Until then, a `show` value not read yet reads "...".
@@ -183,6 +196,13 @@ While the switch is on, the function is called once on every object of that clas
 ones that appear later. After `/`, the arguments of a call made when the switch goes off. After `when`, a function of
 the object, without arguments, that returns true for the objects to act on; an object for which it turns false is
 left, and acted on again when it turns true.
+
+A class with `>`, as a call line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
+call is made on it while the switch is on (on the new one after a load), the call after `/` when it goes off.
+
+```
+each "Freeze time" Sky_C>DayTimeline SetPlayRate 0 / 0.5
+```
 
 ## Describing a row
 
@@ -261,8 +281,9 @@ literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
 ## Marking what is around the player
 
 ```
-detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... [value <path>] [title <path>]
-       [rarity <path>] [lowest <value>] [quest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>] [icon <name>] [hostile] [beep]
+detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... [tagged <path> <name>]... [value <path>]
+       [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>]
+       [bar <path> <max path>] [icon <name>] [hostile] [beep]
 ```
 
 The Overlay page (a page of its own, menu closed, SDK 1.2) marks the live objects of the class within its range that
@@ -273,6 +294,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `state`: a byte reached by a path of fields from the object, and the values it must have (an interaction available,
   not used up; a rarity).
 - `named`: the object such a path leads to, by name (a chest's loot table).
+- `tagged`: an array of names (FName) such a path leads to holds that name: a character's own list of whom it fights
+  (`tagged Stats/EnemyTags Player`).
 - `value`: a number reached the same way (an item's price), for the page's minimum value.
 - `beep`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
 - `title`: the item definition a path leads to; its title in the inventory's catalog names the point (with its value,
@@ -280,16 +303,21 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `rarity`: a byte whose value colors the point, from junk (0) through common, superior, master, epic, unique, mythic.
   `lowest` gives junk's value when the game's scale starts higher (a "None" before it): `lowest 1` colors 1 as junk.
   `quest` gives the value of quest items, drawn in their own color (yellow) rather than as the top rarity.
+  `highest` gives the scale's top: a higher value (a kind of item, not a rarity) colors nothing.
+- `title` may lead to a name (FName) instead of an object: the catalog's item of that id (a pickup naming its table
+  row). A `value`, `rarity` or `state` path starting with `@` is then read on that item (its class's defaults).
 - `stolen`, `locked`: a bool that, set, marks the point as theft (red) or locked (a padlock).
 - `bar`: a value and its maximum (attributes of the Gameplay Ability System, or numbers) drawn as a bar over the
   point; a point whose value is 0 (dead) is left out.
-- `hostile`: only the characters the game lists as the player's enemies (the `hostiles` line), the object's actor
-  tested. Without a `hostiles` line and an `enemies` line, such a line marks nothing. With such a line, the page has a
-  Threat alert switch: an enemy within 20 m sets off two low beeps and a red warning at the top of the screen.
+- `hostile`: the line's points are enemies. With a `hostiles` line (read with an `enemies` line), only the characters
+  the game lists as the player's enemies, the object's actor tested; without one, the line's own conditions say who is an enemy (a `tagged` line).
+  With such a line, the page has a Threat alert switch: an enemy within 20 m sets off two low beeps and a red warning
+  at the top of the screen.
 - `icon`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
   `leaf`, `bag`, `scales` (a merchant; another name is refused); a ring without. The map's marker is a pin.
 
-Paths go through objects with `/` and into structures with `.` (`Config.Item`).
+Paths go through objects with `/` and into structures with `.` (`Config.Item`); the last step may be an entry of a map
+whose keys are a byte or an int, read as a float (`Stats/Stats[1]`, a character's health in its stats map).
 
 An object goes to the first line it passes: write the narrower lines first (rare items before items).
 
@@ -325,7 +353,7 @@ recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients
 ## Summoning creatures
 
 ```
-summoner <class> <function> <arguments>
+summoner <class> <function> <arguments> [then <class or {made}> <function> <arguments>]...
 summon <group> </class/path.Class_C> ["title"] [row <name>]
 summontable </table/path.Table> <picture field> <name field>
 ```
@@ -333,7 +361,9 @@ summontable </table/path.Table> <picture field> <name field>
 Summon lines without a summoner line are refused. The Summon page, after the inventory pages, is a grid of the summon lines' creatures, filed by group. Enter makes the
 chosen quantity (at most 10) side by side, 4 m in front of the player; Remove takes that many of the ones summoned away
 again, the last first: through the game's own death when the manifest has an `enemies` line (their health set to 0),
-else destroyed, which leaves the game's AI pointing at them (a game crashed so). The summoner is the game's own function
+else destroyed, which leaves the game's AI pointing at them (a game crashed so). With an `enemies` line, one killed is
+hit again once a second until its health is at 0 (5 s at most: a game took one hit of three in a frame), and one whose
+body stays there dead is no longer counted. The summoner is the game's own function
 that makes a character from a definition (an asynchronous action, say), called as a call line's: on the first live
 object of the class, or its default object. Its arguments are words as a call's, and four more: `{definition}` (the
 definition's class, loaded through the engine, as a soft class reference), `{default:Field}` (that field of the
@@ -345,6 +375,20 @@ the `_C`: `CreatureDef_Wolf_Alpha` shows "Wolf Alpha".
 ```
 summoner SpawnAction Spawn {pawn} {definition} {default:AIDefinition} {place} {yaw}
 summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf"
+```
+A game that makes its characters in several steps gets them after `then`: each step calls a function of a class's object,
+or of the object the step before gave back (`{made}`, followed by object fields: `{made}/SpawnedActor`); `{made}` is
+also a word for that object, `{class}` the definition's class itself, `{transform}` the place and a facing toward the player
+as a transform, `{rotation}` a rotator facing the player (a creature made looking away does not see them). A single step that gives back an object with an `Activate` function gets it called, as above.
+An `unsummon <path from the creature> <function> [arguments]` line calls that function on an object reached from a
+creature once it is dead or gone (Remove, or killed in the game): its spawner, destroyed, so that the game neither keeps
+nor saves it (`unsummon Stats/Spawner K2_DestroyActor`).
+
+Each step runs about a tenth of a second after the one before, as the game finishes what it started over the next frames; a
+step on a field of `{made}` still empty (a character the game loads first) waits for it, 15 s at most.
+
+```
+summoner GameplayStatics BeginDeferredActorSpawnFromClass {pawn} {class} {transform} 1 - then GameplayStatics FinishSpawningActor {made} {transform} then {made} SpawnCharacter then {made}/SpawnedActor K2_SetActorLocation {place} false - true
 ```
 
 The creatures counted as summoned are the characters that appear within 15 m of the place asked, in the 15 s after: one
@@ -463,7 +507,8 @@ icon <field> <hex offsets>                       (optional: the item's picture)
 
 `catalog` lists every item definition the game has, with its title in the player's language and its description.
 `detail` lines show numbers from the definition (`detail Weight ItemMass`; two fields for a range,
-`detail "Base damage" DamageMin DamageMax`). `icon` names the definition's texture field, then the offsets from the
+`detail "Base damage" DamageMin DamageMax`). A field `Stats[10]` is the value of key 10 in an array of
+(key, value) pairs, the definition's stats; a line whose values are all 0 is not shown. `icon` names the definition's texture field, then the offsets from the
 texture object to its Direct3D texture (`UTexture` resource, its RHI texture, its native object), which depend on the
 engine version.
 
@@ -494,7 +539,7 @@ locked <class> <function> [arguments]            (optional: true for an item nev
 
 ```
 inventory <owner>
-catalog <row structure> <id field> <title field>
+catalog <row structure> <id field> <title field> [description field]
 rows <definition class field> <quantity field>
 slots <array field>...
 give <function> [arguments]

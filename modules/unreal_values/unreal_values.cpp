@@ -188,6 +188,27 @@ std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> g_com
 // load frees the old objects (one may still look alive), and a live one may appear after the default was taken.
 std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& className, std::uintptr_t pawn)
 {
+    // "Class>Field/Field": that class's object (as a class name alone gives it), then object fields from it (a sky's
+    // timeline, whose functions set the time of day).
+    if (const std::size_t arrow = className.find('>'); arrow != std::string::npos) {
+        const std::string baseClass = className.substr(0, arrow);
+        const std::uintptr_t base = commandObject(ue, baseClass, pawn);
+        // Its default object (no live one yet, a level still streaming): its fields lead to template parts, whose calls
+        // do nothing. None for now, and looked for again next time.
+        // Missed then: looked for again 5 s later only (each look walks the object table; unavailable lines ask every
+        // second).
+        static std::unordered_map<std::string, std::pair<std::uintptr_t, unsigned long long>> missed; // class: pawn, when
+        if (const auto miss = missed.find(baseClass); miss != missed.end() && miss->second.first == pawn && GetTickCount64() - miss->second.second < 5000)
+            return 0;
+        if (base && ue.nameOf(base).starts_with("Default__")) {
+            g_commandObjects.erase(baseClass);
+            missed[baseClass] = {pawn, GetTickCount64()};
+            return 0;
+        }
+        if (!base)
+            missed[baseClass] = {pawn, GetTickCount64()};
+        return base ? objects::follow(ue, *g_host, base, std::string_view(className).substr(arrow + 1)) : 0;
+    }
     if (className.find('/') != std::string::npos) {
         static std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> byPath; // path: pawn, object
         if (const auto known = byPath.find(className); known != byPath.end() && known->second.first == pawn && pawn)
@@ -200,8 +221,17 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
         known != g_commandObjects.end() && known->second.first == pawn && ue.isA(known->second.second, className))
         return known->second.second;
     std::uintptr_t fallback = 0;
+    // Whether an object is of that class depends on its class only: answered once per class met (a game of many objects
+    // took 13 s comparing each one's class chain by name).
+    std::unordered_map<std::uintptr_t, bool> isOfClass;
+    const auto of = [&](std::uintptr_t object) {
+        const auto [known, added] = isOfClass.try_emplace(ue.classOf(object), false);
+        if (added)
+            known->second = ue.isA(object, className);
+        return known->second;
+    };
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, className)) {
+        if (const std::uintptr_t object = ue.object(i); object && of(object)) {
             const bool isDefault = ue.nameOf(object).starts_with("Default__");
             if (!isDefault && !ue.isClass(ue.outerOf(object))) {
                 g_commandObjects[className] = {pawn, object};
@@ -759,7 +789,8 @@ void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
 // The World page, in every game whose functions can be called: the game's speed (Unreal's own), positions, and photo
 // mode: the world almost stopped (the engine's pause would stop the free camera too), the camera free, the game's
 // interface hidden.
-void addWorldPage(const PwHost* host, const std::string& exe, int processEventSlot, std::optional<xm::ManifestMarker> marker)
+void addWorldPage(const PwHost* host, const std::string& exe, int processEventSlot, std::optional<xm::ManifestMarker> marker,
+                  bool inputSettingsKeys)
 {
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
@@ -792,7 +823,8 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
     camera::start({&g_freeCamera, &g_hideInterface, &g_fly}, processEventSlot,
                   {[] { return g_host->menuOpen(); }, [](bool hold) { g_host->holdInput(hold); },
                    [](long& dx, long& dy) { g_host->pointerMotion(&dx, &dy); }, host->window(), say,
-                   [](const std::string& text) { g_host->notify(text.c_str()); }});
+                   [](const std::string& text) { g_host->notify(text.c_str()); }},
+                  inputSettingsKeys);
     g_holder->holdSpeed([] {
         if (std::atomic_ref(g_freezeWorld).load(std::memory_order_relaxed))
             return 0.0001f; // the engine's lowest
@@ -990,7 +1022,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         enemies::start(gathering, *g_holder, *manifest->enemies, manifest->hostiles,
                        {commandObject, argumentOf}, page);
     if (manifest->processEventSlot >= 0) {
-        eaches::start(gathering, *g_holder, manifest->eaches, page);
+        eaches::start(gathering, *g_holder, manifest->eaches, commandObject, page);
         sets::start(gathering, *g_holder, manifest->sets, page);
         literals::start(gathering, *g_holder, manifest->literals, page);
         stops::start(gathering, *g_holder, manifest->stops, page);
@@ -1000,10 +1032,12 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (manifest->artwork && manifest->processEventSlot >= 0)
         artwork::start(host, *g_holder, *manifest->artwork);
     if (manifest->processEventSlot >= 0) {
-        addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker);
+        addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker, manifest->moveKeysFromInputSettings);
         overlay::start(host, *g_holder, manifest->detects, // its page after the World page
                        {.catalog = [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; },
-                        .hostile = enemies::hostileTest,
+                        // The game's list, read by the enemies module (an enemies line); without that line the test
+                        // marks no one, rather than every character passing the line's conditions.
+                        .hostile = manifest->hostiles ? overlay::Hostile(enemies::hostileTest) : overlay::Hostile{},
                         .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
                         .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{}});
     }
@@ -1017,8 +1051,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (!manifest->summons.empty() && manifest->processEventSlot < 0)
         say("summon lines ignored: the manifest gives no processevent slot");
     if (manifest->processEventSlot >= 0 && manifest->summoner && !manifest->summons.empty())
-        summons::start(host, *g_holder, *manifest->summoner, manifest->summons,
-                       {commandObject, argumentOf, manifest->enemies ? summons::Kill(enemies::kill) : summons::Kill{}},
+        summons::start(host, *g_holder, *manifest->summoner, manifest->unsummon, manifest->summons,
+                       {commandObject, argumentOf, manifest->enemies ? summons::Kill(enemies::kill) : summons::Kill{},
+                        manifest->enemies ? summons::Dead(enemies::dead) : summons::Dead{}},
                        {manifest->summonTable, manifest->inventory ? manifest->inventory->iconPath : std::vector<std::int32_t>{}});
     return true;
 }
