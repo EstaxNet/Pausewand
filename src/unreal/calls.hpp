@@ -23,7 +23,8 @@ namespace calls {
 std::uintptr_t findFunction(const xm::unreal::Reader& ue, std::uintptr_t structure, const std::string& name);
 
 // The parameter block of a UFunction, filled from words in parameter order: numbers, true/false, objects as hex
-// addresses or class:Name, structures as hex:<bytes> or copy:<address> (bytes read from the game), - for zero.
+// addresses or class:Name, structures as hex:<bytes> or copy:<address> (bytes read from the game), strings as text:<ASCII>,
+// - for zero. The block must not be resized before the call: strings point into it.
 // Parameters not given stay zero. "" on success, or an error.
 std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t function,
                        const std::vector<std::string>& args, std::vector<std::uint8_t>& buffer);

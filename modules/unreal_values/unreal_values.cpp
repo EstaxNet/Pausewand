@@ -43,6 +43,7 @@
 #include <functional>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <cstring>
 #include <mutex>
@@ -50,6 +51,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -583,12 +585,18 @@ void runCharacterCall(void* user)
     const auto* command = static_cast<const xm::ManifestCommand*>(user);
     g_holder->run([command](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         const stops::Lift lift; // a button may need what a switch stops: the next phase while the clock is frozen
-        if (const std::string failed = runCommand(ue, *command, nullptr, pawn); !failed.empty()) {
-            say("character: " + command->label + ": " + failed);
-            g_host->notify(xm::trf("Could not do it: {}", xm::tr(command->label.c_str())).c_str());
-        } else {
-            g_host->notify(xm::tr(command->label.c_str()));
+        // Every call line with this label, in the manifest's order (one button for a game function called on several
+        // places); the first that fails stops the others.
+        for (const xm::ManifestCommand& line : g_manifest->calls) {
+            if (line.label != command->label)
+                continue;
+            if (const std::string failed = runCommand(ue, line, nullptr, pawn); !failed.empty()) {
+                say("character: " + line.label + ": " + failed);
+                g_host->notify(xm::trf("Could not do it: {}", xm::tr(line.label.c_str())).c_str());
+                return;
+            }
         }
+        g_host->notify(xm::tr(command->label.c_str()));
     });
     readShown(); // after the call, in the holder's order
 }
@@ -853,7 +861,10 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
         g_manifest = new xm::Manifest(manifest); // lives as long as the game: the rows point into it
         for (std::size_t i = 0; i < g_manifest->shows.size(); ++i)
             host->info(page, g_manifest->shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
+        std::unordered_set<std::string> buttons; // call lines with the same label: one button
         for (const xm::ManifestCommand& call : g_manifest->calls) {
+            if (!buttons.insert(call.label).second)
+                continue;
             host->action(page, call.label.c_str(), runCharacterCall, const_cast<xm::ManifestCommand*>(&call));
             host->describe(page, descriptions::of(call.label, "Through the game's own function: its interface and saves follow."));
         }
@@ -943,6 +954,84 @@ void tellGameVersion(const PwHost* host)
             return;
         }
     });
+}
+
+// The last word with a digit of a text the game shows ("Some Game - 1.08": "1.08", "(v1.08)": "v1.08"); "" without
+// one (a widget's placeholder, "Text Block", before the game fills it).
+std::string versionIn(const std::string& shown)
+{
+    std::string last;
+    std::istringstream words(shown);
+    for (std::string word; words >> word;)
+        if (std::ranges::any_of(word, [](char c) { return c >= '0' && c <= '9'; }))
+            last = word;
+    const auto edge = [](char c) { return !std::isalnum(static_cast<unsigned char>(c)); };
+    while (!last.empty() && edge(last.back()))
+        last.pop_back();
+    while (!last.empty() && edge(last.front()))
+        last.erase(0, 1);
+    return last;
+}
+
+// The text of an object's FText or FString field, declared in its class `structure` or a parent; "" for another type.
+std::string textField(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t structure, const std::string& name)
+{
+    const std::optional<xm::unreal::Field> found = objects::fieldOf(ue, structure, name);
+    if (!found)
+        return {};
+    const std::uintptr_t address = object + static_cast<std::uintptr_t>(found->offset);
+    if (found->type == "TextProperty")
+        return objects::textOf(ue, *g_host, address);
+    std::uint8_t text[16] = {}; // an FString
+    if (found->type == "StrProperty" && g_host->read(address, text, sizeof(text)))
+        return objects::stringOf(*g_host, text, 255);
+    return {};
+}
+
+// The version a manifest's version line points at (a text of the game's main menu, made a moment after the game
+// starts): looked for every kLookMs for kLookingMs, then told in place of the project's.
+void tellShownVersion(const PwHost* host, const std::pair<std::string, std::string>& where)
+{
+    constexpr DWORD kLookMs = 3000;       // between two looks: a walk of the whole object table each
+    constexpr DWORD kLookingMs = 120000;  // then given up: a game whose menu never shows it keeps the project's
+    if (!PW_HAS(host, gameVersion))
+        return;
+    const std::size_t colon = where.first.find(':');
+    const std::string objectClass = where.first.substr(0, colon);
+    const std::string objectName = colon == std::string::npos ? std::string{} : where.first.substr(colon + 1);
+    std::thread([objectClass, objectName, field = where.second] {
+        auto told = std::make_shared<std::atomic<bool>>(false);
+        auto waiting = std::make_shared<std::atomic<bool>>(false); // a look queued, not run yet (no character): not another
+        for (DWORD waited = 0; waited < kLookingMs && !*told; waited += kLookMs) {
+            Sleep(kLookMs);
+            if (waiting->exchange(true))
+                continue;
+            g_holder->run([=](const xm::unreal::Reader& ue, std::uintptr_t) {
+                std::unordered_map<std::uintptr_t, bool> ofClass; // the class test once per class, as the set lines do
+                for (std::size_t i = 0, count = ue.objectCount(); i < count && !*told; ++i) {
+                    const std::uintptr_t object = ue.object(i);
+                    if (!object)
+                        continue;
+                    const std::uintptr_t structure = ue.classOf(object);
+                    auto kind = ofClass.find(structure);
+                    if (kind == ofClass.end())
+                        kind = ofClass.emplace(structure, ue.isA(object, objectClass)).first;
+                    // Not a default object, nor a widget blueprint's template (its widget tree's outer: the class).
+                    if (!kind->second || ue.nameOf(object).starts_with("Default__") ||
+                        (!objectName.empty() && ue.nameOf(object) != objectName) || ue.isClass(ue.outerOf(ue.outerOf(object))))
+                        continue;
+                    const std::string shown = textField(ue, object, structure, field);
+                    const std::string version = versionIn(shown);
+                    if (version.empty())
+                        continue;
+                    g_host->gameVersion(version.c_str());
+                    say(std::format("game version {} (shown: {})", version, shown));
+                    *told = true;
+                }
+                *waiting = false;
+            });
+        }
+    }).detach();
 }
 
 // The inventory pages (items carried, items to add), when the manifest has an inventory and game functions can be
@@ -1041,10 +1130,16 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
                         .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{}});
     }
+    // This game's support version (its manifest's), at the bottom right beside the menu's and the game's.
+    if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
+        host->supportVersion(manifest->supportVersion.c_str());
     g_holder->start();
     watchConditions();
-    if (manifest->processEventSlot >= 0) // the holder runs requests only where game functions can be called
+    if (manifest->processEventSlot >= 0) { // the holder runs requests only where game functions can be called
         tellGameVersion(host);
+        if (manifest->gameVersion)
+            tellShownVersion(host, *manifest->gameVersion);
+    }
 
     addInventory(host, *manifest);
     // After the inventory pages: the Summon page last.

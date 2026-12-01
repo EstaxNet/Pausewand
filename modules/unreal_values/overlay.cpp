@@ -409,7 +409,9 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const unsigned long long started = GetTickCount64();
     static std::vector<Candidate> candidates;
     walk(ue, candidates);
+    const unsigned long long walkedAt = GetTickCount64();
     takeTitles(pawn);
+    const unsigned long long titledAt = GetTickCount64();
     const auto here = pawn ? objects::placeOf(ue, *g_host, pawn) : std::nullopt;
     if (!here)
         return; // the points go stale, and are not drawn
@@ -421,12 +423,15 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         hostileShown |= g_lines[l].hostile && std::atomic_ref(g_shown[l]).load();
     if (settled && hostileShown && g_sources.hostile)
         hostile = g_sources.hostile(ue, pawn);
+    const unsigned long long hostileAt = GetTickCount64();
     askRecipes(ue, pawn, settled);
+    const unsigned long long recipesAt = GetTickCount64();
     // The map's marker, at the player's height when the map gives none.
     std::optional<std::array<double, 3>> marker;
     if (settled && g_sources.marker && std::atomic_ref(g_marker).load())
         if ((marker = g_sources.marker(ue, pawn)) && (*marker)[2] == 0)
             (*marker)[2] = (*here)[2];
+    const unsigned long long markerAt = GetTickCount64();
     const float range = rangeCm();
     const int minimum = minimumValue();
     std::vector<Point> points;
@@ -443,6 +448,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     // Not from a look long ago (the overlay switched off meanwhile): what changed then, and the way followed, are not
     // the session's.
     const bool followed = started - g_lookedAt < kFollowedMs;
+    const unsigned long long pointsAt = GetTickCount64();
     const std::vector<std::size_t> done = usedUp(ue, points, followed);
     const double stride = lastHere && followed ? std::hypot((*here)[0] - (*lastHere)[0], (*here)[1] - (*lastHere)[1]) : 0;
     lastHere = here;
@@ -462,7 +468,10 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     }
     g_lookedAt = GetTickCount64(); // after the points: a fresh time never shows the last world's
     if (const unsigned long long took = g_lookedAt - started; took > 50) // the holder's other work waits meanwhile
-        g_host->log(g_host, std::format("overlay: a look took {} ms ({} points of {} candidates)", took, found, candidates.size()).c_str());
+        g_host->log(g_host, std::format("overlay: a look took {} ms ({} points of {} candidates; walk {}, titles {}, hostile {}, recipes {}, "
+                                        "marker {}, points {}, rest {})", took, found, candidates.size(), walkedAt - started,
+                                        titledAt - walkedAt, hostileAt - titledAt, recipesAt - hostileAt, markerAt - recipesAt,
+                                        pointsAt - markerAt, g_lookedAt - pointsAt).c_str());
 }
 
 float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path)

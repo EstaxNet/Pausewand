@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -222,6 +223,7 @@ MarkerSet g_markerSet;
 // each second, so a missing one is looked for every 10 s; the player's Go to the map marker looks at once.
 unsigned long long g_markerWalkedAt = 0;
 constexpr unsigned long long kMarkerWalkMs = 10000;
+constexpr double kSamePlaceCm = 3000; // a map click's precision, and more: a go from there is a second one
 
 // An FVector as doubles, from 12 (floats) or 24 bytes, and back in the same size.
 std::array<double, 3> vectorOf(const std::vector<std::uint8_t>& bytes)
@@ -271,9 +273,13 @@ void goToMarker(void*)
             g_host->notify(xm::tr("Could not go to the map marker"));
             return;
         }
+        // Already at the marker (a second go): the point before the first one stays the way back.
+        const auto from = vectorOf(here);
+        std::string map = mapOf(ue, pawn);
         {
             const std::lock_guard lock(g_positionsLock);
-            g_lastPoint = Position{mapOf(ue, pawn), "Last point", std::move(here)};
+            if (!g_lastPoint || g_lastPoint->map != map || std::hypot(from[0] - (*marker)[0], from[1] - (*marker)[1]) > kSamePlaceCm)
+                g_lastPoint = Position{std::move(map), "Last point", std::move(here)};
         }
         g_host->notify(xm::tr("Teleported to the map marker"));
     });
@@ -394,7 +400,9 @@ std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, s
         g_markerWalkedAt = GetTickCount64();
         for (std::size_t i = 0, count = ue.objectCount(); i < count && !system; ++i)
             if (const std::uintptr_t object = ue.object(i);
-                object && ue.isA(object, g_marker->objectClass) && !ue.nameOf(object).starts_with("Default__")) {
+                // Not a default object, nor a component's template (outer: its class), whose fields stay empty.
+                object && ue.isA(object, g_marker->objectClass) && !ue.nameOf(object).starts_with("Default__") &&
+                !ue.isClass(ue.outerOf(object))) {
                 system = object;
                 index = static_cast<std::int32_t>(i);
             }

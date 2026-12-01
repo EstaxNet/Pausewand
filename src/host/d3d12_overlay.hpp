@@ -28,6 +28,7 @@ void keepTexture(void* texture);
 void setArtwork(void* texture);
 // The game's version for the menu's bottom right corner, as the game shows it ("1.2.0"); replaces the executable's.
 void setGameVersion(std::string text);
+void setSupportVersion(std::string text); // the game's support (its manifest), beside it
 // Run at each frame, on the render thread, before input reaches the menu. Set once, before showMenu.
 void onFrame(std::function<void()> hook);
 // Banner shown for a few seconds, even with the menu closed. Usable from any thread.

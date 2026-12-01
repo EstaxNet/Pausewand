@@ -31,6 +31,7 @@ namespace {
 // (40 objects at once kept a sprint's stamina from being held for a second).
 constexpr auto kBudget = std::chrono::milliseconds(25);
 constexpr auto kRescan = std::chrono::seconds(2);    // how often new objects are looked for while on
+constexpr auto kRecheck = std::chrono::seconds(2);   // how often the objects already known are looked at again
 constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before anything is done
 
 const PwHost* g_host = nullptr;
@@ -52,6 +53,10 @@ struct Group {
     std::chrono::steady_clock::time_point settled; // nothing done before then, after a load
     std::size_t scanAt = 0;          // where the walk of the object table goes on; 0: none under way
     std::chrono::milliseconds walked{}; // time spent on the walk under way
+    // The objects the last whole walk found, and the one under way: looked at again every kRecheck without waiting for a
+    // walk, which spans many requests (a flag the game clears, set again within seconds instead of 15 to 20).
+    std::vector<std::uintptr_t> known, walkFound;
+    std::chrono::steady_clock::time_point knownAt;
     // Read by the asking thread.
     std::atomic<bool> busy = false; // objects applied, to undo when off
     std::atomic<unsigned long long> queuedAt = 0; // GetTickCount64 when a request was made, 0 when none waits
@@ -75,7 +80,8 @@ std::uintptr_t functionOf(const xm::unreal::Reader& ue, std::uintptr_t object, c
 }
 
 // Calls `name` on the object; false if it could not (no such function, wrong arguments, an exception in the game),
-// said in the log. `returned`, if given, receives the first byte of the return value (a bool).
+// said in the log. `returned`, if given, receives the first byte of the return value, or of the
+// first out parameter (a bool).
 bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& label, const std::string& name,
             const std::vector<std::string>& args, bool* returned = nullptr)
 {
@@ -91,18 +97,30 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
         g_host->log(g_host, std::format("{}: {} on {}: {}", label, name, ue.nameOf(object), failed).c_str());
         return false;
     }
-    if (returned)
-        for (const auto& p : ue.fields(function))
-            if (p.flags & xm::unreal::kReturnParm)
-                *returned = params[static_cast<std::size_t>(p.offset)] != 0;
+    // The return value, else the first out parameter (Blueprint functions give their answer that way).
+    if (returned) {
+        const auto fields = ue.fields(function);
+        auto answer = std::ranges::find_if(fields, [](const auto& p) { return (p.flags & xm::unreal::kReturnParm) != 0; });
+        if (answer == fields.end())
+            answer = std::ranges::find_if(fields, [](const auto& p) { return (p.flags & xm::unreal::kOutParm) && p.type == "BoolProperty"; });
+        if (answer != fields.end())
+            *returned = params[static_cast<std::size_t>(answer->offset)] != 0;
+    }
     return true;
 }
 
-// Whether the line acts on the object now: its "when" function returns true, or it has none.
+// Whether the line acts on the object now: its "when" function returns true (false after "when not"), or it has none.
 bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
 {
     bool yes = false;
-    return line.condition.empty() || (callOn(ue, object, line.label, line.condition, {}, &yes) && yes);
+    return line.condition.empty() || (callOn(ue, object, line.label, line.condition, line.conditionArgs, &yes) && yes != line.conditionNot);
+}
+
+// Whether an object already done still counts as done. After "when not" always: the call itself turns the answer (a
+// flag set), so the object stays done, to undo when off.
+bool stillWanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
+{
+    return line.conditionNot || wanted(ue, object, line);
 }
 
 // An object to leave alone now: one whose outer is an AI controller without its character (being torn down, in a
@@ -123,6 +141,8 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         group.pending.clear();
         group.scanAt = 0;
         group.missedAt = {}; // a ">" object missed in the world gone is looked for in this one
+        group.known.clear();
+        group.walkFound.clear();
         group.settled = now + kSettle;
     }
     if (now < group.settled) {
@@ -131,6 +151,15 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
     }
     const bool on = std::atomic_ref(group.on).load();
     if (on) {
+        // Once the last ones are done: pending stays bounded, and a walk (which waits for it to empty) can start. Not
+        // while a walk is due: refilled before it starts, it would never start, and new objects never be found.
+        if (!group.known.empty() && group.pending.empty() && now - group.knownAt > kRecheck &&
+            (group.scanAt || now - group.scanned <= kRescan)) {
+            group.knownAt = now;
+            for (const std::uintptr_t object : group.known)
+                if (ue.itemOf(object) && ue.classOf(object) == group.objectClass) // not another object at its address
+                    group.pending.push_front(object);
+        }
         if (group.scanAt == 0 && group.pending.empty() && now - group.scanned > kRescan) {
             group.scanned = now;
             group.walked = {};
@@ -138,7 +167,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
             // back.
             std::erase_if(group.applied, [&](std::uintptr_t object) { return !ue.itemOf(object); });
             for (auto it = group.applied.begin(); it != group.applied.end();)
-                it = wanted(ue, *it, group.lines.front()) ? std::next(it) : group.applied.erase(it);
+                it = stillWanted(ue, *it, group.lines.front()) ? std::next(it) : group.applied.erase(it);
             const std::string& objectClass = group.lines.front().objectClass;
             if (objectClass.find('>') != std::string::npos) {
                 // One object, no walk: the one it names now (another after a load), called again as the walk's are.
@@ -166,16 +195,22 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 if ((i & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
                     break;
                 if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == group.objectClass)
-                    if (const std::string name = ue.nameOf(object); name != "None" && !name.starts_with("Default__"))
+                    if (const std::string name = ue.nameOf(object); name != "None" && !name.starts_with("Default__")) {
                         group.pending.push_back(object);
+                        group.walkFound.push_back(object);
+                    }
             }
             group.walked += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
             group.scanAt = i < ue.objectCount() ? i + 1 : 0;
+            if (!group.scanAt) {
+                group.known = std::exchange(group.walkFound, {});
+                group.knownAt = now; // just queued by the walk: not again right after it
+            }
             if (!group.scanAt && !group.timed) {
                 group.timed = true;
                 g_host->log(g_host, std::format("{}: the object table walked in {} ms, in slices", group.label, group.walked.count()).c_str());
             }
-            if (group.scanAt) {
+            if (group.scanAt && group.known.empty()) {
                 group.busy = true;
                 return; // the calls at the next request
             }
@@ -200,12 +235,13 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         // Off: undone on what is still there, a few at a time; what appeared meanwhile is forgotten.
         group.pending.clear();
         group.scanAt = 0;
+        group.walkFound.clear(); // a walk cut short: the next one starts afresh
         group.told = false;
         const auto deadline = std::chrono::steady_clock::now() + kBudget;
         while (!group.applied.empty() && std::chrono::steady_clock::now() < deadline) {
             const std::uintptr_t object = *group.applied.begin();
             group.applied.erase(group.applied.begin());
-            if (!ue.itemOf(object) || unsettled(ue, object) || !wanted(ue, object, group.lines.front()))
+            if (!ue.itemOf(object) || unsettled(ue, object) || !stillWanted(ue, object, group.lines.front()))
                 continue;
             for (const xm::ManifestEach& line : group.lines)
                 if (line.restores)

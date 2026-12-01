@@ -36,6 +36,26 @@ std::optional<ManifestCall> callLine(const std::string& rest)
     return call;
 }
 
+} // namespace
+
+// A version's numbers, "1.2.0": three at most, each digits only; none if the text is not one.
+std::optional<std::vector<int>> versionNumbers(std::string_view text)
+{
+    std::vector<int> numbers;
+    for (std::size_t start = 0; start <= text.size();) {
+        const std::size_t dot = std::min(text.find('.', start), text.size());
+        int number = -1;
+        const auto [end, failure] = std::from_chars(text.data() + start, text.data() + dot, number);
+        if (failure != std::errc{} || end != text.data() + dot || number < 0 || numbers.size() == 3)
+            return std::nullopt;
+        numbers.push_back(number);
+        start = dot + 1;
+    }
+    return numbers;
+}
+
+namespace {
+
 bool takeQuoted(std::string_view& remaining, std::string& out)
 {
     while (remaining.starts_with(' ') || remaining.starts_with('\t'))
@@ -243,12 +263,36 @@ bool complete(const ManifestInventory& i)
     return common && model;
 }
 
+// A support made for a newer menu: said first (`error` set), rather than stopping at a line this menu does not know.
+bool needsNewerMenu(std::string_view text, std::string& error)
+{
+#ifdef PAUSEWAND_MENU_VERSION
+    std::istringstream lines{std::string(text)};
+    for (std::string line; std::getline(lines, line);) {
+        std::istringstream words(line);
+        std::string key, wanted;
+        if (words >> key >> wanted && key == "requires") {
+            const auto need = versionNumbers(wanted), have = versionNumbers(PAUSEWAND_MENU_VERSION);
+            if (need && have && *need > *have) {
+                error = std::format("this game's support needs Pausewand {} or later (this one is {})", wanted, PAUSEWAND_MENU_VERSION);
+                return true;
+            }
+        }
+    }
+#else
+    (void)text, (void)error;
+#endif
+    return false;
+}
+
 } // namespace
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     if (text.starts_with("\xEF\xBB\xBF")) // a UTF-8 byte order mark (Notepad, PowerShell 5): not the first key
         text.remove_prefix(3);
+    if (needsNewerMenu(text, error))
+        return std::nullopt;
     Manifest manifest;
     std::istringstream lines{std::string(text)};
     int number = 0;
@@ -485,9 +529,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             ManifestSet set;
             const bool quoted = takeQuoted(remaining, set.label);
             std::istringstream parts{std::string(remaining)};
-            std::string extra;
-            if (!((quoted || parts >> set.label) && parts >> set.objectClass >> set.field >> set.value) || parts >> extra) {
-                error = std::format("line {}: set <label> <class> <field> <true, false or a number>", number);
+            const bool parsed = (quoted || parts >> set.label) && parts >> set.objectClass >> set.field >> set.value;
+            std::string option, extra;
+            if (parsed && parts >> option)
+                set.watch = option == "watch";
+            if (!parsed || (!option.empty() && !set.watch) || parts >> extra) {
+                error = std::format("line {}: set <label> <class> <field> <true, false or a number> [watch]", number);
                 return std::nullopt;
             }
             manifest.sets.push_back(std::move(set));
@@ -508,11 +555,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             ManifestEach each{command->label, command->objectClass, command->function, {}, {}, false, {}};
             if (const auto when = std::ranges::find(command->args, std::string("when")); when != command->args.end()) {
-                if (when + 2 != command->args.end()) {
-                    error = std::format("line {}: each ... when <one function of the object>", number);
+                auto word = when + 1;
+                each.conditionNot = word != command->args.end() && *word == "not";
+                word += each.conditionNot;
+                if (word == command->args.end() || std::find(word, command->args.end(), "/") != command->args.end()) {
+                    error = std::format("line {}: each ... when [not] <function of the object> [arguments]", number);
                     return std::nullopt;
                 }
-                each.condition = *(when + 1);
+                each.condition = *word;
+                each.conditionArgs.assign(word + 1, command->args.end());
                 command->args.erase(when, command->args.end());
             }
             const auto slash = std::ranges::find(command->args, std::string("/"));
@@ -566,6 +617,22 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 marker.isSetArgs.assign(fields.begin() + 4, fields.end());
             }
             manifest.marker = std::move(marker);
+        } else if (key == "gameversion") {
+            std::istringstream parts(rest);
+            std::string objectClass, field, extra;
+            if (!(parts >> objectClass >> field) || parts >> extra) {
+                error = std::format("line {}: gameversion <class>[:<object name>] <text or string field>", number);
+                return std::nullopt;
+            }
+            manifest.gameVersion = std::pair{objectClass, field};
+        } else if (key == "version" || key == "requires") {
+            std::istringstream parts(rest);
+            std::string word, extra;
+            if (!(parts >> word) || parts >> extra || !versionNumbers(word)) {
+                error = std::format("line {}: {} <major.minor.patch>", number, key);
+                return std::nullopt;
+            }
+            (key == "version" ? manifest.supportVersion : manifest.requiredMenu) = word;
         } else if (key == "artwork") {
             std::istringstream parts(rest);
             std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
@@ -792,8 +859,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const auto& [label, line] : manifest.descriptions)
         text += std::format("describe {} \"{}\"\n", labelWord(label), line);
     for (const ManifestSet& set : manifest.sets)
-        text += std::format("set {} {} {} {}\n", labelWord(set.label), set.objectClass,
-                            set.field, set.value);
+        text += std::format("set {} {} {} {}{}\n", labelWord(set.label), set.objectClass,
+                            set.field, set.value, set.watch ? " watch" : "");
     for (const ManifestEach& each : manifest.eaches) {
         text += std::format("each {} {} {}", labelWord(each.label), each.objectClass, each.function);
         for (const std::string& arg : each.onArgs)
@@ -803,7 +870,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         for (const std::string& arg : each.offArgs)
             text += " " + arg;
         if (!each.condition.empty())
-            text += " when " + each.condition;
+            text += (each.conditionNot ? " when not " : " when ") + each.condition;
+        for (const std::string& arg : each.conditionArgs)
+            text += " " + arg;
         text += "\n";
     }
     if (manifest.marker)
@@ -815,6 +884,12 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " " + arg;
         text += "\n";
     }
+    if (!manifest.supportVersion.empty())
+        text += "version " + manifest.supportVersion + "\n";
+    if (!manifest.requiredMenu.empty())
+        text += "requires " + manifest.requiredMenu + "\n";
+    if (manifest.gameVersion)
+        text += std::format("gameversion {} {}\n", manifest.gameVersion->first, manifest.gameVersion->second);
     if (manifest.artwork)
         text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
     if (manifest.enemies) {

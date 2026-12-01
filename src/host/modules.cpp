@@ -361,6 +361,7 @@ PwHost hostApi(Menu& menu)
         .drawRect = canvasRect,
         .drawText = canvasText,
         .tone = playTone,
+        .supportVersion = [](const char* text) { setSupportVersion(text ? text : ""); },
     };
 }
 

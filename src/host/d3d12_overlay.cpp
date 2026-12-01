@@ -174,6 +174,7 @@ struct Renderer {
     std::string game; // the game window's title, read once
     std::mutex versionLock;
     std::string gameVersion; // a module's, else the executable's when short and readable (see setGameVersion)
+    std::string supportVersion; // the game's manifest's, from its module (see setSupportVersion)
     int modules = 0;
 
     // D3D11: the menu draws in its own context state, swapped in and out around it, so the game's bindings
@@ -575,6 +576,7 @@ void playQueuedLetters(Menu& menu)
 // The game window's title in UTF-8, shown in the menu's header; "game" when it has none.
 std::string executableVersion(); // below
 std::string gameVersion();
+std::string supportVersion();
 
 std::string windowTitle(HWND window)
 {
@@ -708,6 +710,12 @@ std::string gameVersion()
     return g.gameVersion;
 }
 
+std::string supportVersion()
+{
+    const std::lock_guard lock(g.versionLock);
+    return g.supportVersion;
+}
+
 // The menu and banner as ImGui draw data, after the backend's NewFrame.
 // A theme handed by a module, put in place between two frames: its fonts join ImGui's atlas, its picture becomes a
 // texture.
@@ -759,7 +767,7 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
     if (frame.menu->isOpen())
         drawMenu(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area,
                  {g.game, g.modules, frame.activity, frame.notice, std::function<unsigned long long(void*)>(g.device11 ? picture11 : picture12), &g.theme,
-                  g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion()},
+                  g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion(), supportVersion()},
                  &g.spots);
     else if (frame.menu->showPinned())
         drawPinned(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area);
@@ -1897,6 +1905,12 @@ void setGameVersion(std::string text)
 {
     const std::lock_guard lock(g.versionLock);
     g.gameVersion = std::move(text);
+}
+
+void setSupportVersion(std::string text)
+{
+    const std::lock_guard lock(g.versionLock);
+    g.supportVersion = std::move(text);
 }
 
 void setUnavailable(std::string label, std::string reason)

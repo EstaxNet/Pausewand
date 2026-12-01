@@ -747,6 +747,7 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
     buffer.assign(size + 16, 0);
 
     std::size_t next = 0;
+    std::vector<std::pair<int, std::u16string>> texts; // FString parameters: their offset, their characters
     for (const auto& p : parameters) {
         if (!(p.flags & xm::unreal::kParm) || p.flags & xm::unreal::kReturnParm || next >= args.size())
             continue;
@@ -765,6 +766,14 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
                     return std::format("error: parameter {} takes at most {} bytes", p.name, p.size);
                 for (std::size_t i = 0; i < hex.size() / 2; ++i)
                     at[i] = static_cast<std::uint8_t>(whole<unsigned>(std::string_view(hex).substr(2 * i, 2), 16));
+            } else if (arg.starts_with("text:") && p.type == "StrProperty") {
+                std::u16string text;
+                for (const char c : std::string_view(arg).substr(5)) {
+                    if (static_cast<unsigned char>(c) > 0x7F)
+                        return std::format("error: parameter {}: text: takes ASCII only", p.name);
+                    text += static_cast<char16_t>(c);
+                }
+                texts.emplace_back(p.offset, text + u'\0');
             } else if (p.type == "FloatProperty") {
                 const float value = whole<float>(arg);
                 std::memcpy(at, &value, 4);
@@ -785,11 +794,32 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
                 const std::int64_t value = whole<std::int64_t>(arg, 0);
                 std::memcpy(at, &value, static_cast<std::size_t>(std::clamp(p.size, 1, 8)));
             } else {
-                return std::format("error: parameter {} is a {}: give hex:<bytes>, copy:<address>, or - to leave it zero", p.name, p.type);
+                return std::format("error: parameter {} is a {}: give hex:<bytes>, copy:<address>, {}or - to leave it zero", p.name, p.type,
+                                   p.type == "StrProperty" ? "text:<ASCII>, " : "");
             }
         } catch (const std::exception&) {
             return std::format("error: {} is not a value for parameter {} ({})", arg, p.name, p.type);
         }
+    }
+    // The characters after the block, which the call reads without owning: an FString is {data, count, capacity}.
+    // shortcut: a function assigning to its string parameter would free this memory through the game's allocator;
+    // allocate with the game's FMemory if a manifest ever needs such a function.
+    const std::size_t end = buffer.size();
+    std::size_t needed = 0;
+    for (const auto& [offset, text] : texts)
+        needed += text.size() * sizeof(char16_t);
+    buffer.resize(end + needed + 2);
+    std::size_t at = (end + 1) & ~std::size_t{1};
+    for (const auto& [offset, text] : texts) {
+        std::memcpy(buffer.data() + at, text.data(), text.size() * sizeof(char16_t));
+        const std::int32_t count = static_cast<std::int32_t>(text.size());
+        const struct {
+            std::uint64_t data;
+            std::int32_t count, capacity;
+        } header{reinterpret_cast<std::uintptr_t>(buffer.data() + at), count, count};
+        static_assert(sizeof(header) == 16);
+        std::memcpy(buffer.data() + offset, &header, sizeof(header));
+        at += text.size() * sizeof(char16_t);
     }
     return {};
 }

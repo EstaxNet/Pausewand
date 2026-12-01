@@ -13,6 +13,18 @@ What the first published version will hold.
 
 ### Menu
 
+- Call arguments: `text:<ASCII>` passes a string (an FString parameter).
+- Call lines with the same label make one button, which calls them in order.
+- Overlay page: the game's list of enemies is not asked for a character without the object the hostiles line names
+  (a main menu's stand-in): it took 4 s each look there and held the game's menu clicks. A slow look logs its parts.
+- Go to the map marker: a second go from the marker keeps the way back.
+- set lines: `watch`, new objects looked for again a second after each walk of the object table (a menu's
+  widgets), not 15 s.
+- Versions apart: the menu's, the game's and the game's support. Manifest lines `version` (the support's, shown at
+  the bottom right of the menu), `requires` (the menu's oldest version it works with: an older menu says so) and
+  `gameversion` (the version the game shows, a text of its main menu, in place of the project's). SDK 1.3:
+  supportVersion.
+- each lines: `when not`, and arguments for the `when` function; a flag the game clears is set again.
 - A cache in the player's store (`cache/`): what modules read from the game once and can read again. Emptied when the
   game's executable changes, or with the Pausewand page's Clear the cache button. The item catalog's titles and
   descriptions are kept there: on a game tested, the catalog is ready in 2 s instead of 32, its descriptions at once.

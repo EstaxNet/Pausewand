@@ -132,8 +132,13 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
         return out;
     }
     std::vector<std::string> args;
-    for (const std::string& word : g_hostiles->args)
+    for (const std::string& word : g_hostiles->args) {
         args.push_back(g_calls.argument(ue, word, pawn));
+        // An object of the character's it lacks (a main menu's stand-in pawn has no AI stub): it has no enemies, and
+        // the game's search without it took 4 s each time, holding the Overlay page and the game's menu clicks.
+        if (word.starts_with('{') && args.back() == "-")
+            return out;
+    }
     std::vector<std::uint8_t> params;
     const auto read = [](std::uintptr_t address, void* to, std::size_t size) { return g_host->read(address, to, size); };
     if (const std::string failed = calls::fillParams(ue, read, function, args, params); !failed.empty() ||

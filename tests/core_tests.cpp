@@ -1425,6 +1425,13 @@ static void eachLines()
           one->eaches[0].offArgs == std::vector<std::string>{"0.5"});
     CHECK(!parseManifest("each Invisibility GuardAIAgent\n", error) && error.starts_with("line 1: each"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when\n", error) && error.starts_with("line 1: each"));
+    // "when not" with arguments: a flag the game clears, set again (and the line written back the same).
+    const auto flag = parseManifest("each \"Travel anywhere\" Quests_C SetFlag text:map_open true when not HasFlag text:map_open\n", error);
+    CHECK(flag && flag->eaches[0].onArgs == (std::vector<std::string>{"text:map_open", "true"}) && flag->eaches[0].conditionNot &&
+          flag->eaches[0].condition == "HasFlag" && flag->eaches[0].conditionArgs == std::vector<std::string>{"text:map_open"});
+    CHECK(toText(*flag).contains("each \"Travel anywhere\" Quests_C SetFlag text:map_open true when not HasFlag text:map_open\n"));
+    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when not\n", error) && error.starts_with("line 1: each"));
+    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled when HasPawn / true\n", error) && error.starts_with("line 1: each"));
 }
 
 // The detect lines: what the Overlay page marks, with its conditions and options. Each one round-trips (read again
@@ -1698,6 +1705,18 @@ static void markerLine()
     CHECK(parseManifest(toText(*manifest), error)->marker->offset == 0x568);
     CHECK(!parseManifest("marker MapMarkerSystem\n", error) && error.starts_with("line 1: marker"));
     CHECK(!parseManifest("marker MapMarkerSystem 568\n", error));
+    // The version the game shows, from a text of its main menu.
+    const auto version = parseManifest("gameversion TextBlock:VersionLabel Text\n", error);
+    CHECK(version && version->gameVersion == (std::pair<std::string, std::string>{"TextBlock:VersionLabel", "Text"}));
+    CHECK(toText(*version).contains("gameversion TextBlock:VersionLabel Text\n"));
+    CHECK(!parseManifest("gameversion TextBlock:VersionLabel\n", error) && error.starts_with("line 1: gameversion"));
+    // This game's support version, and the menu it needs: one newer than this menu is refused, said first.
+    const auto support = parseManifest("version 1.2.0\nrequires 0.1\n", error);
+    CHECK(support && support->supportVersion == "1.2.0" && support->requiredMenu == "0.1");
+    CHECK(toText(*support).contains("version 1.2.0\nrequires 0.1\n"));
+    CHECK(!parseManifest("version 1.x\n", error) && error.starts_with("line 1: version"));
+    CHECK(!parseManifest("requires 99.0.0\nunknownkey x\n", error) && error.starts_with("this game's support needs Pausewand 99.0.0"));
+    CHECK(xm::versionNumbers("1.2.0") == (std::vector<int>{1, 2, 0}) && !xm::versionNumbers("1.2.3.4") && !xm::versionNumbers("1..2"));
     const auto checked = parseManifest("marker MapMarkerSystem 0x568 MapLibrary IsMarkerSet {object:MapMarkerSystem}\n", error);
     CHECK(checked && checked->marker->isSetClass == "MapLibrary" && checked->marker->isSetFunction == "IsMarkerSet" &&
           checked->marker->isSetArgs == std::vector<std::string>{"{object:MapMarkerSystem}"});
@@ -1734,6 +1753,11 @@ static void setLines()
     CHECK(parseManifest(text, error)->sets.size() == 2);
     CHECK(!parseManifest("set Slow GameSettings TimeScale\n", error) && error.starts_with("line 1: set"));
     CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 extra\n", error));
+    // "watch": objects the game makes often (a menu's widgets) looked for every second.
+    const auto watched = parseManifest("set \"Travel anywhere\" MapScreen TravelEnabled true watch\n", error);
+    CHECK(watched && watched->sets[0].watch && watched->sets[0].value == "true" && !manifest->sets[0].watch);
+    CHECK(toText(*watched).contains("set \"Travel anywhere\" MapScreen TravelEnabled true watch\n"));
+    CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 watch extra\n", error));
 }
 
 static void blockLines()

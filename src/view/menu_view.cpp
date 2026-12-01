@@ -862,8 +862,12 @@ void footer(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
     x += body.width(tr("Menu:")) + 8.0f * s + strong.width(tr("active")) + 40.0f * s;
     // The versions at the far right.
     std::string versions = chrome.menuVersion.empty() ? std::string() : "Pausewand " + chrome.menuVersion;
-    if (!chrome.gameVersion.empty())
-        versions += (versions.empty() ? "" : "   \xC2\xB7   ") + trf("Game {}", chrome.gameVersion);
+    const auto addVersion = [&](const char* format, const std::string& version) {
+        if (!version.empty())
+            versions += (versions.empty() ? "" : "   \xC2\xB7   ") + trf(format, version);
+    };
+    addVersion("Game {}", chrome.gameVersion);
+    addVersion("Support {}", chrome.supportVersion);
     const Pen small{draw, fonts.regular, 13.0f * s};
     small.right(box.x1, box.y0, box.height(), th().muted, versions);
     // The key that opens the menu is said in the header: not again here.

@@ -29,6 +29,8 @@ add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/men
 target_include_directories(xm_core PUBLIC src)
 
 # Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).
+# The menu's version, for a manifest's "requires" line.
+target_compile_definitions(xm_core PRIVATE PAUSEWAND_MENU_VERSION="${PROJECT_VERSION}")
 add_library(xm_store STATIC src/store/store.cpp src/store/layers.cpp)
 target_include_directories(xm_store PUBLIC src)
 target_link_libraries(xm_store PUBLIC cabinet)

@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 2
+#define PW_SDK_VERSION_MINOR 3
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
@@ -205,6 +205,10 @@ typedef struct PwHost {
     /* since 1.2 (PW_HAS(host, tone) first): a short sound made by the menu (no file), `frequency` in Hz (200 to 4000),
      * `milliseconds` (10 to 2000), `volume` 0 to 1; up to 8 may play at once, more are not played. Any thread. */
     void (*tone)(float frequency, int milliseconds, float volume);
+    /* since 1.3 (PW_HAS(host, supportVersion) first): the version of what makes the menu work with this game (its
+     * manifest, theme and pack: "1.2.0"), apart from the menu's own and the game's, at the bottom right of the menu.
+     * Any thread. */
+    void (*supportVersion)(const char* text);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

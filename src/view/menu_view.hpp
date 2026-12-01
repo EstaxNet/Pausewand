@@ -40,8 +40,8 @@ struct Chrome {
     ImTextureData* themeLogo = nullptr;
     // Where the mouse pointer is, or negative: the row under it offers a shortcut as the focused one does.
     float pointerX = -1.0f, pointerY = -1.0f;
-    // The menu's version and the game's, at the bottom right; either may be empty.
-    std::string menuVersion, gameVersion;
+    // The menu's version, the game's and the game's support (its manifest), at the bottom right; any may be empty.
+    std::string menuVersion, gameVersion, supportVersion;
 };
 
 // A font file loaded into ImGui's atlas, with Windows' own fonts merged behind it for what it lacks: Segoe UI (Latin,

@@ -102,7 +102,8 @@ what to look for again. The rest of this page lists every line.
 - A **class** in a command is the first live object of that class, or its default object when none lives (for static
   functions of a function library). Or a path from the character, as for an owner.
 - **Arguments** are words in parameter order: numbers, `true` or `false`, `-` for zero, objects as `class:Name`,
-  structures as `hex:<bytes>`; `{pawn}` is the character, `{Field/Field}` an object reached through the character's
+  structures as `hex:<bytes>`, strings as `text:<ASCII>` (`text:quest_done`: for a function that only reads its
+  string; one that assigns to it would free memory the game does not own); `{pawn}` is the character, `{Field/Field}` an object reached through the character's
   fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{=Function.Field}`
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
   Parameters not given are zero.
@@ -173,7 +174,8 @@ unavailable "<label>" "<reason>" <class> <function or field>
 
 `show` displays what a function without arguments returns, or a field (the level, the experience);
 `<function>.<field>` displays a field of what the function gives back (`GetPlan.HoursLeft`). `call` makes a
-button; `then <function>` after its arguments calls a function of the object the first one returned. `unavailable`
+button; `then <function>` after its arguments calls a function of the object the first one returned. Call lines
+with the same label make one button, which calls them in order (the first that fails stops the others). `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
 
@@ -189,13 +191,18 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 ## Calling a function on many objects
 
 ```
-each <label> <class> <function> [arguments] [/ arguments] [when <function>]
+each <label> <class> <function> [arguments] [/ arguments] [when [not] <function> [arguments]]
 ```
 
 While the switch is on, the function is called once on every object of that class (that class exactly), and on the
 ones that appear later. After `/`, the arguments of a call made when the switch goes off. After `when`, a function of
-the object, without arguments, that returns true for the objects to act on; an object for which it turns false is
-left, and acted on again when it turns true.
+the object, with its arguments, that returns true for the objects to act on (false after `when not`); an object for
+which that changes is left, and acted on again when it changes back (looked at every 2 s). So a flag the game clears
+is set again:
+
+```
+each "Travel from anywhere" Quests_C SetFlag text:map_open true when not HasFlag text:map_open
+```
 
 A class with `>`, as a call line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
 call is made on it while the switch is on (on the new one after a load), the call after `/` when it goes off.
@@ -259,6 +266,13 @@ on definitions, such as whether an item is used up:
 
 ```
 set "Unlimited item use" ItemDataAsset ConsumedOnUse false
+```
+
+New objects of the class are looked for every 15 s (definitions load rarely); with `watch` after the value, a
+second after the last look ends (a look spans a few), for objects the game makes again and again, such as a menu's widgets at each opening:
+
+```
+set "Travel from anywhere" MapScreen TravelEnabled true watch
 ```
 
 ## Changing a constant a blueprint passes
@@ -561,6 +575,35 @@ Where the game keeps the marker the player sets on its map, when no function giv
 class, and the offset of an FVector in it. The World page then gets "Go to the map marker": the character is placed far
 above the marker, then moved straight down until it meets the ground there (a map click gives no altitude). The call
 after the offset, when there is one, returns true while a marker is set: a game may keep the place of one taken away.
+
+## Versions
+
+Three versions, each its own: the menu's (Pausewand, its changelog), the game's, and the game's support, which is
+this manifest with its theme and pack. The support's grows with each fix after a game update, while the menu's may
+stay the same for months.
+
+```
+version <major.minor.patch>
+requires <the menu's oldest version>
+gameversion <class>[:<object name>] <text or string field>
+```
+
+`version` is the support's: a patch for a fix (a field or a class the game moved), a minor for an addition (an option,
+a page), a major when it needs a newer menu. It names the section of the game's changelog and shows at the bottom
+right of the menu, beside the menu's and the game's.
+
+`requires` is the oldest menu the support works with: an older one refuses the manifest and says which menu it needs,
+rather than stopping at a line it does not know. Add it when a line is used that an older menu lacks.
+
+The menu shows the game's version: its project's (`ProjectVersion`), unless the game left it as made ("1.0.0.0") and
+shows its own elsewhere. `gameversion` names where: the field of the object of that class (and that name, after `:`),
+a text or a string; the menu keeps its last word with a digit (a text without one is passed over). It is looked for
+every 3 s for two minutes after the game starts (a main menu's text is made a moment later):
+
+```
+version 1.0.0
+gameversion TextBlock:VersionLabel Text
+```
 
 ## Artwork
 

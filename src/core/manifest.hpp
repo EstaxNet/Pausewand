@@ -217,6 +217,8 @@ struct ManifestEach {
     std::vector<std::string> onArgs, offArgs;
     bool restores = false; // the line has "/": something to call when the switch goes off
     std::string condition; // after "when"; empty: every object
+    std::vector<std::string> conditionArgs; // its arguments
+    bool conditionNot = false; // "when not": the objects for which it returns false
 };
 
 // A switch under which the game's calls of a function about the player never reach it: the calls whose parameter holds
@@ -343,6 +345,7 @@ struct ManifestSet {
     std::string objectClass;
     std::string field;
     std::string value;
+    bool watch = false; // "watch": new objects looked for every second (a menu's widgets, made at each opening), not 15 s
 };
 
 // The line under a switch or a button of the player module, by the text the player reads in English ("Infinite Health"
@@ -373,6 +376,13 @@ struct Manifest {
     std::optional<ManifestHostiles> hostiles;
     std::optional<ManifestArtwork> artwork;
     std::optional<ManifestMarker> marker;
+    // Where the game shows its version, when its project's version is left as made ("1.0.0.0"): a text or string field
+    // of an object, "Class:ObjectName" and the field ("gameversion TextBlock:VersionLabel Text"); its last word with a digit.
+    std::optional<std::pair<std::string, std::string>> gameVersion;
+    // This game's support (the manifest, its theme and pack), apart from the menu's version and the game's: "version
+    // 1.2.0", in the game's changelog and at the bottom right of the menu. And the menu's oldest version it works with
+    // ("requires 0.2.0"): an older menu refuses it, saying so, rather than stopping at a line it does not know.
+    std::string supportVersion, requiredMenu;
     std::optional<ManifestInventory> inventory;
     std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
     std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
@@ -407,6 +417,8 @@ struct Manifest {
 
 // nullopt and `error` set ("line 4: ...") if a line is malformed.
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
+// A version's numbers ("1.2.0": 1, 2, 0), three at most; none if the text is not one.
+std::optional<std::vector<int>> versionNumbers(std::string_view text);
 // The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.
 std::string toText(const Manifest& manifest, const std::vector<std::string>& header = {});
 // One "value" or "effect" line, without its end of line.

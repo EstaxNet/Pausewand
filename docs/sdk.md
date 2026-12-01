@@ -1,4 +1,4 @@
-# Writing a module (SDK 1.2)
+# Writing a module (SDK 1.3)
 
 A module adds pages to a game's Pausewand menu. It is a Windows x64 DLL that includes one file, `sdk/pausewand.h`,
 and exports one function. This guide builds a first module step by step, explains the few rules a module lives by,
@@ -137,7 +137,7 @@ page, until it is rebuilt. Globals, or objects you never free, are the simple wa
 
 `host->version` is the runtime's `PW_SDK_VERSION`, major version in the high 16 bits. Refuse to start if the major
 version differs. Every 1.x keeps the fields of `PwHost` as they are and only adds new ones at the end. A function
-added after 1.0 is marked "since 1.1" or "since 1.2" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
+added after 1.0 is marked "since 1.1", "since 1.2" or "since 1.3" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
 module also starts on an older runtime, without that function.
 
 ```cpp
@@ -235,6 +235,7 @@ no longer show.
 | `theme(text, folder)` | The menu's look for this game: see [Themes](themes.md). |
 | `artwork(texture)` | Since 1.1 (`PW_HAS`): a game texture at the top of the right panel, given to `keep` first. A theme's own `artwork` image comes first. |
 | `gameVersion(text)` | Since 1.1 (`PW_HAS`): the game's version as the game shows it ("1.2.0"), at the bottom right of the menu beside the menu's own. Without it, the executable's version, when it is short and readable. |
+| `supportVersion(text)` | Since 1.3 (`PW_HAS`): the version of what makes the menu work with this game (its manifest, theme and pack: "1.2.0"), apart from the menu's and the game's, at the bottom right of the menu. |
 
 ### Keeping files and reading input
 
