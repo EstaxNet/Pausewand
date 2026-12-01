@@ -97,8 +97,8 @@ typedef struct PwHost {
     /* a line saying what the last row added to `page` does, shown under its label and in its detail. In an item grid's
      * fill: the last tile's description, shown beside the grid when it is focused and on hover. */
     void (*describe)(PwPage* page, const char* text);
-    /* the page's icon (player, inventory, add, world, settings, status, search; radar since 1.2) and a line under its title;
-     * either may be null or empty. */
+    /* the page's icon (player, inventory, add, world, settings, status, search; radar and summon since 1.2) and a line
+     * under its title; either may be null or empty. */
     void (*decorate)(PwPage* page, const char* icon, const char* subtitle);
     /* item grid: a page rebuilt when it opens and about once a second while open, whose `fill` adds tiles.
      * The player searches it by typing, filters it by group, checks tiles and picks a quantity; Enter calls `run`

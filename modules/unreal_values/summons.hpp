@@ -1,0 +1,39 @@
+#pragma once
+
+// The Summon page, for a manifest with a summoner line and summon lines: creatures made in front of the player through
+// the game's own function, and taken away again.
+
+#include "core/manifest.hpp"
+#include "unreal/holder.hpp"
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct PwHost;
+
+namespace summons {
+
+// `object` and `argument` are the module's own: the object a command's class names, and a command's word as a call
+// takes it ({pawn}, {object:Class}).
+struct Calls {
+    std::function<std::uintptr_t(const xm::unreal::Reader&, const std::string& objectClass, std::uintptr_t pawn)> object;
+    std::function<std::string(const xm::unreal::Reader&, const std::string& word, std::uintptr_t pawn)> argument;
+    // Kills a creature through the game's own death; false when it cannot (no enemies line): Remove destroys it then.
+    std::function<bool(const xm::unreal::Reader&, std::uintptr_t character)> kill;
+};
+using Kill = decltype(Calls::kill);
+
+// The summontable line, and the offsets from a texture down to its Direct3D one (the inventory's icon line): the tiles'
+// pictures and names. No table or no offsets: no pictures (and no names without a table).
+struct Pictures {
+    std::optional<xm::Manifest::SummonTable> table;
+    std::vector<std::int32_t> iconPath;
+};
+
+// Adds the page under the menu's root and summons through `holder`, which outlives the module.
+void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCall& summoner, const std::vector<xm::ManifestSummon>& lines,
+           Calls calls, Pictures pictures);
+
+} // namespace summons

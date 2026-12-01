@@ -298,6 +298,31 @@ struct ManifestRecipes {
     std::string ingredients;
 };
 
+// The Summon page: creatures made in front of the player through the game's own function (the summoner line), from
+// definitions given by their class path, filed under a group; a quoted title, else the asset's name ("CreatureDef_Wolf"
+// shows "Wolf"). The summoner's arguments are words, as a call's, and {definition} (the definition's class, as a soft
+// class reference), {default:Field} (that field of the definition's default object, copied as it is), {place} (a point
+// in front of the player, a vector) and {yaw} (the player's facing, degrees). An object returned that has an Activate
+// function gets it called (an asynchronous action).
+//     summoner SpawnAction Spawn {pawn} {definition} {default:AIDefinition} {place} {yaw}
+//     summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf"
+// A summontable line names a DataTable of the game whose rows give a creature its picture (a soft reference to a
+// texture) and its name in the game's language (an FText): a summon line takes them from the row it names after "row"
+// (the inventory's icon offsets lead from the texture to the Direct3D one); the name only when the line has no title
+// (a variant keeps its own, with its base's picture).
+//     summontable /Game/Codex/DT_Codex.DT_Codex Image Name
+//     summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf" row Wolf
+struct ManifestSummon {
+    std::string group;
+    std::string path;
+    std::string title; // empty: from the path
+    std::string row;   // the summontable's row giving its picture and name; empty: none
+
+    // The title shown: its own, else the asset's name without a type prefix (one ending in "Def", or in capitals) and
+    // the class suffix, underscores as spaces ("/Game/A/CreatureDef_Wolf.CreatureDef_Wolf_C": "Wolf").
+    std::string shownTitle() const;
+};
+
 struct ManifestSet {
     std::string label;
     std::string objectClass;
@@ -341,6 +366,14 @@ struct Manifest {
     std::vector<ManifestStop> stops;
     std::vector<ManifestDetect> detects;
     std::optional<ManifestRecipes> recipes;
+    std::optional<ManifestCall> summoner;
+    std::vector<ManifestSummon> summons;
+    struct SummonTable {
+        std::string path;    // the DataTable's object path
+        std::string picture; // its rows' soft texture field
+        std::string name;    // its rows' text field
+    };
+    std::optional<SummonTable> summonTable;
     std::map<std::string, std::string> descriptions; // describe lines: a row's text -> its line
     // order lines: the Player page's rows by their English text, in the order they are shown (within the values shown,
     // the buttons, then the switches; rows not named come after the named ones).

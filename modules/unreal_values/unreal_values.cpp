@@ -9,6 +9,7 @@
 #include "sets.hpp"
 #include "literals.hpp"
 #include "stops.hpp"
+#include "summons.hpp"
 #include "rows.hpp"
 #include "overlay.hpp"
 #include "enemies.hpp"
@@ -898,20 +899,14 @@ void tellGameVersion(const PwHost* host)
             if (!settings || ue.nameOf(settings) != "Default__GeneralProjectSettings")
                 continue;
             const std::int32_t at = ue.offsetOf(ue.classOf(settings), "ProjectVersion");
-            struct {
-                std::uint64_t data;
-                std::int32_t count, capacity;
-            } text{};
-            if (at < 0 || !g_host->read(settings + static_cast<std::uintptr_t>(at), &text, sizeof(text)) || !text.data ||
-                text.count <= 1 || text.count > 64)
-                return;
-            std::wstring wide(static_cast<std::size_t>(text.count - 1), L'\0');
-            if (!g_host->read(text.data, wide.data(), wide.size() * sizeof(wchar_t)))
-                return;
-            char utf8[256] = {};
-            if (WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), utf8, sizeof(utf8) - 1, nullptr, nullptr) > 0) {
-                g_host->gameVersion(utf8);
-                say(std::string("game version ") + utf8);
+            std::uint8_t text[16] = {}; // an FString
+            constexpr std::int32_t kLongest = 63;
+            const std::string version = at >= 0 && g_host->read(settings + static_cast<std::uintptr_t>(at), text, sizeof(text))
+                                            ? objects::stringOf(*g_host, text, kLongest)
+                                            : std::string{};
+            if (!version.empty()) {
+                g_host->gameVersion(version.c_str());
+                say("game version " + version);
             }
             return;
         }
@@ -993,9 +988,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     PwPage* page = addPlayerPage(gathering, *manifest);
     if (manifest->enemies)
         enemies::start(gathering, *g_holder, *manifest->enemies, manifest->hostiles,
-                       {[](const xm::unreal::Reader& ue, const std::string& objectClass, std::uintptr_t pawn) { return commandObject(ue, objectClass, pawn); },
-                        [](const xm::unreal::Reader& ue, const std::string& word, std::uintptr_t pawn) { return argumentOf(ue, word, pawn); }},
-                       page);
+                       {commandObject, argumentOf}, page);
     if (manifest->processEventSlot >= 0) {
         eaches::start(gathering, *g_holder, manifest->eaches, page);
         sets::start(gathering, *g_holder, manifest->sets, page);
@@ -1020,5 +1013,12 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         tellGameVersion(host);
 
     addInventory(host, *manifest);
+    // After the inventory pages: the Summon page last.
+    if (!manifest->summons.empty() && manifest->processEventSlot < 0)
+        say("summon lines ignored: the manifest gives no processevent slot");
+    if (manifest->processEventSlot >= 0 && manifest->summoner && !manifest->summons.empty())
+        summons::start(host, *g_holder, *manifest->summoner, manifest->summons,
+                       {commandObject, argumentOf, manifest->enemies ? summons::Kill(enemies::kill) : summons::Kill{}},
+                       {manifest->summonTable, manifest->inventory ? manifest->inventory->iconPath : std::vector<std::int32_t>{}});
     return true;
 }

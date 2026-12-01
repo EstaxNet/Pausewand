@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct PwHost;
 
@@ -48,6 +49,35 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
 // The object a path of object fields ("AgentComponent/Agent", or its names one by one) leads to; 0 if a step is missing.
 std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
 std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::span<const std::string> path);
+
+// A class's default object (Default__<class>), kept per class and thread while it lives; 0 if none.
+std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t structure);
+
+// A soft reference to an asset by its path ("/Game/UI/T_Loading.T_Loading", a class's "/Game/A/B.B_C"), as a
+// TSoftObjectPtr or TSoftClassPtr parameter holds it: a weak pointer left empty, then the path the engine's
+// KismetSystemLibrary.MakeSoftObjectPath (or MakeSoftClassPath) makes. Empty if it cannot. The holder's thread.
+std::vector<std::uint8_t> softReference(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass);
+// The asset loaded through the engine (LoadAsset_Blocking, LoadClassAsset_Blocking: the game waits for it); 0 if not.
+std::uintptr_t loadAsset(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass);
+// The same from a soft reference at `soft` (ours, or a field in the game's memory, as a DataTable row's).
+std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const PwHost& host, const void* soft, bool isClass);
+
+// The text of an FString (its 16 bytes at `fstring`, in our memory: its data pointer into the game's, its count with
+// the final zero, its capacity) in UTF-8; "" when empty, unreadable, or longer than `most` characters.
+std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most);
+
+// What an FText at `address` (in the game's memory) shows, in the game's language: KismetTextLibrary.Conv_TextToString
+// reads it (a translated text keeps its string behind the engine's text tables). "" if it cannot. The holder's thread.
+// shortcut: the FString returned is the game's allocation and is never freed (one per text read).
+std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address);
+
+// The Direct3D texture under a texture object, through `offsets` (UTexture::Resource, its RHI texture, its native
+// object: not reflected, they depend on the engine version, a manifest gives them); 0 if a step is missing (not made yet).
+std::uintptr_t nativeOf(const PwHost& host, std::uintptr_t texture, std::span<const std::int32_t> offsets);
+
+// Keeps an object from garbage collection for the rest of the session (the RootSet internal flag). False if it has no
+// entry in the object table.
+bool keep(const xm::unreal::Reader& ue, std::uintptr_t object);
 
 // An actor's place: its RootComponent's RelativeLocation, doubles (UE5) or floats (UE4).
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);

@@ -24,6 +24,10 @@ struct Calls {
 void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEnemies& line, std::optional<xm::ManifestHostiles> hostiles,
            Calls calls, PwPage* page);
 
+// Kills a character through the game's own death: its health (the enemies line's attribute set it owns) set to 0.
+// False without an enemies line, or when the character has no such set. The holder's thread.
+bool kill(const xm::unreal::Reader& ue, std::uintptr_t character);
+
 // Whether a character is one the game lists as the player's enemies now (the hostiles line's function, called once
 // here): a test for the characters of this moment. Always false without a hostiles line. The holder's thread.
 std::function<bool(std::uintptr_t character)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn);

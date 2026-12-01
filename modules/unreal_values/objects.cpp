@@ -1,9 +1,13 @@
 #include "objects.hpp"
 
+#include "unreal/calls.hpp"
+
 #include <pausewand.h>
 #include <windows.h>
 
 #include <algorithm>
+#include <cstring>
+#include <format>
 #include <string>
 #include <unordered_map>
 
@@ -115,6 +119,148 @@ std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uin
         object = next;
     }
     return object;
+}
+
+std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t structure)
+{
+    struct Found {
+        std::uintptr_t object = 0;
+        std::int32_t index = -1;
+    };
+    thread_local std::unordered_map<std::uintptr_t, Found> known;
+    Found& found = known[structure];
+    if (found.object && alive(ue, host, found.object, found.index) && ue.classOf(found.object) == structure)
+        return found.object;
+    found = {};
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
+        if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == structure && ue.nameOf(object).starts_with("Default__")) {
+            found = {object, indexOf(host, object)};
+            break;
+        }
+    return found.object;
+}
+
+namespace {
+
+// The engine's KismetSystemLibrary: its default object and a function of it; 0 if absent.
+std::pair<std::uintptr_t, std::uintptr_t> library(const xm::unreal::Reader& ue, const PwHost& host, std::string_view function)
+{
+    const std::uintptr_t structure = classNamed(ue, host, "KismetSystemLibrary");
+    const std::uintptr_t object = structure ? defaultOf(ue, host, structure) : 0;
+    return {object, object ? ue.findFunction(structure, function) : 0};
+}
+
+// The return value of a call made with `params`, or empty.
+std::vector<std::uint8_t> returned(const xm::unreal::Reader& ue, std::uintptr_t function, const std::vector<std::uint8_t>& params)
+{
+    for (const auto& p : ue.fields(function))
+        if (p.flags & xm::unreal::kReturnParm && p.offset >= 0 && static_cast<std::size_t>(p.offset + p.size) <= params.size())
+            return {params.begin() + p.offset, params.begin() + p.offset + p.size};
+    return {};
+}
+
+// A library function called with one argument, its bytes copied from `argument`: what it returns, or empty if the call
+// failed.
+std::vector<std::uint8_t> callWith(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
+                                   const void* argument)
+{
+    const auto read = [&host](std::uintptr_t address, void* out, std::size_t size) { return host.read(address, out, size); };
+    std::vector<std::uint8_t> params;
+    if (!calls::fillParams(ue, read, function, {std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(argument))}, params).empty() ||
+        !calls::call(object, function, params.data()).empty())
+        return {};
+    return returned(ue, function, params);
+}
+
+} // namespace
+
+std::vector<std::uint8_t> softReference(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass)
+{
+    const auto [object, make] = library(ue, host, isClass ? "MakeSoftClassPath" : "MakeSoftObjectPath");
+    const auto [unused, load] = library(ue, host, isClass ? "LoadClassAsset_Blocking" : "LoadAsset_Blocking");
+    if (!make || !load)
+        return {};
+    // An FString of our own: the call only reads it.
+    const std::wstring wide(path.begin(), path.end());
+    struct {
+        const wchar_t* data;
+        std::int32_t count, capacity;
+    } text{wide.c_str(), static_cast<std::int32_t>(wide.size() + 1), static_cast<std::int32_t>(wide.size() + 1)};
+    const std::vector<std::uint8_t> made = callWith(ue, host, object, make, &text);
+    // The size of a soft reference: the load function's parameter.
+    std::int32_t size = 0;
+    for (const auto& p : ue.fields(load))
+        if (p.flags & xm::unreal::kParm && !(p.flags & xm::unreal::kReturnParm))
+            size = p.size;
+    if (made.empty() || size < static_cast<std::int32_t>(made.size()))
+        return {};
+    std::vector<std::uint8_t> soft(static_cast<std::size_t>(size), 0);
+    std::memcpy(soft.data() + soft.size() - made.size(), made.data(), made.size());
+    return soft;
+}
+
+std::uintptr_t loadAsset(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass)
+{
+    const std::vector<std::uint8_t> soft = softReference(ue, host, path, isClass);
+    return soft.empty() ? 0 : loadSoft(ue, host, soft.data(), isClass);
+}
+
+std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const PwHost& host, const void* soft, bool isClass)
+{
+    const auto [object, load] = library(ue, host, isClass ? "LoadClassAsset_Blocking" : "LoadAsset_Blocking");
+    const std::vector<std::uint8_t> asset = load ? callWith(ue, host, object, load, soft) : std::vector<std::uint8_t>{};
+    std::uintptr_t loaded = 0;
+    if (asset.size() == 8)
+        std::memcpy(&loaded, asset.data(), 8);
+    return loaded;
+}
+
+std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address)
+{
+    const std::uintptr_t structure = classNamed(ue, host, "KismetTextLibrary");
+    const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
+    const std::uintptr_t toString = library ? ue.findFunction(structure, "Conv_TextToString") : 0;
+    const std::vector<std::uint8_t> returned = toString ? callWith(ue, host, library, toString, reinterpret_cast<const void*>(address))
+                                                        : std::vector<std::uint8_t>{};
+    constexpr std::int32_t kLongest = 4095;
+    return returned.size() >= 16 ? stringOf(host, returned.data(), kLongest) : std::string{};
+}
+
+std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most)
+{
+    struct {
+        std::uintptr_t data;
+        std::int32_t count, capacity;
+    } text{};
+    std::memcpy(&text, fstring, sizeof(text));
+    if (!text.data || text.count <= 1 || text.count - 1 > most)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(text.count - 1), L'\0'); // without its final zero
+    if (!host.read(text.data, wide.data(), wide.size() * sizeof(wchar_t)))
+        return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    std::string utf8(static_cast<std::size_t>(std::max(size, 0)), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), utf8.data(), size, nullptr, nullptr);
+    return utf8;
+}
+
+std::uintptr_t nativeOf(const PwHost& host, std::uintptr_t texture, std::span<const std::int32_t> offsets)
+{
+    std::uintptr_t native = texture;
+    for (const std::int32_t offset : offsets)
+        if (!native || !host.read(native + static_cast<std::uintptr_t>(offset), &native, 8))
+            native = 0;
+    return native;
+}
+
+bool keep(const xm::unreal::Reader& ue, std::uintptr_t object)
+{
+    const std::uintptr_t item = ue.itemOf(object);
+    // EInternalObjectFlags::RootSet, in one step: the collector's threads change the same flags meanwhile (in-process,
+    // the address is ours to write).
+    if (item)
+        InterlockedOr(reinterpret_cast<volatile LONG*>(item + 8), 1 << 30);
+    return item != 0;
 }
 
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor)

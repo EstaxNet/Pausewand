@@ -267,7 +267,8 @@ detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... [v
 
 The Overlay page (a page of its own, menu closed, SDK 1.2) marks the live objects of the class within its range that
 pass every condition, one switch per label: a circle where the camera sees them, with their distance; an arrow at the
-screen's edge for the closest one out of view. The class may be a component's: its actor gives the place.
+screen's edge for the closest one out of view. The class may be a component's: its actor gives the place. Several
+classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of merchant under one switch).
 
 - `state`: a byte reached by a path of fields from the object, and the values it must have (an interaction available,
   not used up; a rarity).
@@ -283,9 +284,10 @@ screen's edge for the closest one out of view. The class may be a component's: i
 - `bar`: a value and its maximum (attributes of the Gameplay Ability System, or numbers) drawn as a bar over the
   point; a point whose value is 0 (dead) is left out.
 - `hostile`: only the characters the game lists as the player's enemies (the `hostiles` line), the object's actor
-  tested. Without a `hostiles` line and an `enemies` line, such a line marks nothing.
+  tested. Without a `hostiles` line and an `enemies` line, such a line marks nothing. With such a line, the page has a
+  Threat alert switch: an enemy within 20 m sets off two low beeps and a red warning at the top of the screen.
 - `icon`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
-  `leaf`, `bag` (another name is refused); a ring without. The map's marker is a pin.
+  `leaf`, `bag`, `scales` (a merchant; another name is refused); a ring without. The map's marker is a pin.
 
 Paths go through objects with `/` and into structures with `.` (`Config.Item`).
 
@@ -318,6 +320,48 @@ circled when its `title` path leads to a missing definition. The recipes are ask
 
 ```
 recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients
+```
+
+## Summoning creatures
+
+```
+summoner <class> <function> <arguments>
+summon <group> </class/path.Class_C> ["title"] [row <name>]
+summontable </table/path.Table> <picture field> <name field>
+```
+
+Summon lines without a summoner line are refused. The Summon page, after the inventory pages, is a grid of the summon lines' creatures, filed by group. Enter makes the
+chosen quantity (at most 10) side by side, 4 m in front of the player; Remove takes that many of the ones summoned away
+again, the last first: through the game's own death when the manifest has an `enemies` line (their health set to 0),
+else destroyed, which leaves the game's AI pointing at them (a game crashed so). The summoner is the game's own function
+that makes a character from a definition (an asynchronous action, say), called as a call line's: on the first live
+object of the class, or its default object. Its arguments are words as a call's, and four more: `{definition}` (the
+definition's class, loaded through the engine, as a soft class reference), `{default:Field}` (that field of the
+definition's default object, copied as it is: the AI it names), `{place}` (the point in front of the player) and `{yaw}`
+(the player's facing, in degrees). When the function returns an object with an `Activate` function, that is called too.
+A summon line without a title shows the asset's name, without a type prefix (one ending in `Def`, or in capitals) and
+the `_C`: `CreatureDef_Wolf_Alpha` shows "Wolf Alpha".
+
+```
+summoner SpawnAction Spawn {pawn} {definition} {default:AIDefinition} {place} {yaw}
+summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf"
+```
+
+The creatures counted as summoned are the characters that appear within 15 m of the place asked, in the 15 s after: one
+arriving there by itself at that moment is counted too. Several tiles are summoned one after the other, each once the
+last one's creatures have appeared (15 s at most): loading a definition while the game still loads the last ones crashed
+a game, and what appears near the place asked is then that tile's.
+
+Pictures and names: a `summontable` line names a DataTable of the game whose rows give a creature a picture (a soft
+reference to a texture) and a name in the game's language (an FText), such as a bestiary the game shows in its journal.
+A summon line takes them from the row it names after `row`; the name replaces its title only when the line has none, so
+a variant keeps its own title with its base's picture. The pictures need the inventory's `icon` line (its offsets lead
+from a texture to the Direct3D one) and load in the background, two a second; a creature without a row keeps its letter.
+Groups are shown through the menu's translations when it has them (Beasts, Monsters, Undead, Astral, Humans, Bosses).
+
+```
+summontable /Game/Codex/DT_Codex.DT_Codex Image Name
+summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C row Wolf
 ```
 
 ## The map's marker on the Overlay page

@@ -177,6 +177,16 @@ void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 
 } // namespace
 
+bool kill(const xm::unreal::Reader& ue, std::uintptr_t character)
+{
+    const std::uintptr_t set = g_line.setClass.empty() ? 0 : ue.ownedBy(character, g_line.setClass);
+    const std::int32_t healthAt = set ? ue.offsetOf(ue.classOf(set), g_line.health) : -1;
+    if (healthAt < 0)
+        return false;
+    writeAttribute(set + static_cast<std::uintptr_t>(healthAt), 0.0f);
+    return true;
+}
+
 std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     if (!g_host || !g_hostiles)

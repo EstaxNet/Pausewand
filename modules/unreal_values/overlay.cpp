@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <ranges>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -44,6 +45,7 @@ bool g_marker = true;  // "Map marker"
 bool g_radar = false;  // "Radar"
 bool g_summary = false; // "Session summary"
 bool g_herbalist = false; // "Herbalist"
+bool g_threat = false; // "Threat alert"
 constexpr std::array<const char*, 4> kRanges{"30 m", "50 m", "80 m", "120 m"};
 constexpr std::array<float, 4> kRangeCm{3000, 5000, 8000, 12000};
 constexpr std::array<const char*, 6> kMinimums{"Any", "25", "50", "100", "250", "500"};
@@ -59,6 +61,8 @@ int minimumValue()
     return kMinimumValues[static_cast<std::size_t>(std::clamp(std::atomic_ref(g_minimum).load(), 0, static_cast<int>(kMinimumValues.size()) - 1))];
 }
 constexpr float kBeepRangeCm = 3000;
+constexpr float kThreatCm = 2000;          // an enemy closer sets off the threat alert
+constexpr std::uint32_t kThreatColor = 0xFF4040FF;
 constexpr double kLiftCm = 50;          // a marker a little above the place (an actor's root is at its feet)
 constexpr float kEdgePx = 40;           // nearer the screen's edge than this, a point counts as out of view
 constexpr float kArrowInsetPx = 60;     // the arrows' ellipse, inside the screen's edge
@@ -125,6 +129,7 @@ std::mutex g_lock;
 Shared g_shared;
 std::atomic<int> g_axis = 1; // the local player's AspectRatioAxisConstraint: 0 vertical field kept, 1 horizontal, 2 major axis
 std::atomic<float> g_nearest = -1; // centimetres to the closest point of a "beep" line, -1 if none
+std::atomic<float> g_enemyNear = -1; // centimetres to the closest point of a "hostile" line, -1 if none
 std::atomic<bool> g_looking = false; // a look queued or running: the next waits
 // When the points were last looked for: the holder runs only with a character there, so at the main menu or during a
 // load they would be the last world's; older than this, they are not drawn.
@@ -217,6 +222,15 @@ std::string titleOf(std::uintptr_t definition)
     return found == g_titles.end() ? std::string{} : found->second;
 }
 
+// Whether `object` is of one of the classes a detect line names, separated by '|' (the kinds of merchants).
+bool isAny(const xm::unreal::Reader& ue, std::uintptr_t object, std::string_view classes)
+{
+    for (const auto part : std::views::split(classes, '|'))
+        if (ue.isA(object, std::string(std::string_view(part))))
+            return true;
+    return false;
+}
+
 // The next slice of the object table: its objects of the detect lines' classes join the candidates, those of the
 // slice that were and no longer are (freed, replaced) leave.
 void walk(const xm::unreal::Reader& ue, std::vector<Candidate>& candidates)
@@ -245,7 +259,7 @@ void walk(const xm::unreal::Reader& ue, std::vector<Candidate>& candidates)
             knownIndex = classIndex;
             lines.clear(); // in place: the candidates of the class gone point here, and are freed
             for (std::size_t l = 0; l < g_lines.size(); ++l)
-                if (ue.isA(object, g_lines[l].objectClass))
+                if (isAny(ue, object, g_lines[l].objectClass))
                     lines.push_back(l);
         }
         if (!lines.empty())
@@ -384,11 +398,13 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const float range = rangeCm();
     const int minimum = minimumValue();
     std::vector<Point> points;
-    float nearest = -1;
+    float nearest = -1, enemy = -1;
     for (const Candidate& candidate : candidates)
         if (auto point = pointOf(ue, candidate, *here, range, minimum, hostile)) {
             if (g_lines[point->line].beep && (nearest < 0 || point->distance < nearest))
                 nearest = point->distance;
+            if (g_lines[point->line].hostile && (enemy < 0 || point->distance < enemy))
+                enemy = point->distance;
             points.push_back(std::move(*point));
         }
     static std::optional<std::array<double, 3>> lastHere;
@@ -399,6 +415,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const double stride = lastHere && followed ? std::hypot((*here)[0] - (*lastHere)[0], (*here)[1] - (*lastHere)[1]) : 0;
     lastHere = here;
     g_nearest = nearest;
+    g_enemyNear = enemy;
     const std::size_t found = points.size();
     {
         const std::lock_guard lock(g_lock);
@@ -624,6 +641,11 @@ void draw(PwCanvas* canvas, void*)
         drawRadar(canvas, points, here, view[4] * kDegrees, rangeCm(), height, scale);
     if (std::atomic_ref(g_summary).load(std::memory_order_relaxed))
         drawSummary(canvas, done, walkedCm, radar ? height * kLeftTop + 2.0f * kRadarPx * scale + 16.0f * scale : height * kLeftTop, scale);
+    // The threat alert, at the top middle: the closest enemy within 20 m.
+    if (const float enemy = g_enemyNear.load(); std::atomic_ref(g_threat).load(std::memory_order_relaxed) && enemy >= 0 && enemy <= kThreatCm) {
+        const std::string text = std::format("{}  {:.0f} m", xm::tr("Enemy near"), enemy / 100.0f);
+        g_host->drawText(canvas, width / 2.0f, height * 0.12f, text.c_str(), kThreatColor, 24.0f * scale, 1);
+    }
     const double pitch = view[3] * kDegrees, yaw = view[4] * kDegrees;
     const double cp = std::cos(pitch), sp = std::sin(pitch), cw = std::cos(yaw), sw = std::sin(yaw);
     const double forward[3] = {cp * cw, cp * sw, sp}, right[3] = {-sw, cw, 0}, up[3] = {-sp * cw, -sp * sw, cp};
@@ -694,6 +716,33 @@ void beepLoop()
     }
 }
 
+// The threat alert's sound: two low beeps when an enemy comes within 20 m, again only after none was that near for 5 s
+// (a fight does not keep beeping); quiet with the menu open.
+void threatLoop()
+{
+    unsigned long long clearSince = 0; // when no enemy was near any more; 0 while one is
+    bool armed = true;
+    for (;; Sleep(250)) {
+        const float enemy = stale() ? -1.0f : g_enemyNear.load();
+        const bool enemyNear = enemy >= 0 && enemy <= kThreatCm;
+        const bool on = std::atomic_ref(g_on).load() && std::atomic_ref(g_threat).load() && !g_host->menuOpen();
+        if (!enemyNear) {
+            if (!clearSince)
+                clearSince = GetTickCount64();
+            if (GetTickCount64() - clearSince > 5000)
+                armed = true;
+            continue;
+        }
+        clearSince = 0;
+        if (!on || !armed)
+            continue;
+        armed = false;
+        g_host->tone(260.0f, 120, 0.5f);
+        Sleep(180);
+        g_host->tone(220.0f, 160, 0.5f);
+    }
+}
+
 // The Overlay page: its switches and choices, each described, and one switch per detect line.
 void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
 {
@@ -717,6 +766,10 @@ void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
     if (g_sources.missing) {
         host->toggle(page, "Herbalist", &g_herbalist);
         host->describe(page, "The plants and items your known recipes lack are circled in gold.");
+    }
+    if (std::ranges::any_of(lines, &xm::ManifestDetect::hostile)) {
+        host->toggle(page, "Threat alert", &g_threat);
+        host->describe(page, "An enemy within 20 m: two low beeps and a red warning at the top of the screen.");
     }
     host->toggle(page, "Radar", &g_radar);
     host->describe(page, "A small map at the screen's left: what is around you, the view's direction up.");
@@ -757,6 +810,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         }
     }).detach();
     std::thread(beepLoop).detach();
+    std::thread(threatLoop).detach();
 }
 
 } // namespace overlay

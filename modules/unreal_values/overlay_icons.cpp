@@ -7,8 +7,8 @@
 namespace icons {
 
 // A marker's icon, `r` its radius, on a dark disc that keeps it readable over any ground: a chest, a gem (a treasure),
-// a sword, crossed swords (an enemy), a leaf, a bag, a pin (the map's marker); a ring for any other name. A new name
-// also goes in the detect line's list of icons (src/core/manifest.cpp), which refuses any other.
+// a sword, crossed swords (an enemy), a leaf, a bag, scales (a merchant), a pin (the map's marker); a ring for any other
+// name. A new name also goes in the detect line's list of icons (src/core/manifest.cpp), which refuses any other.
 void draw(const PwHost& host, PwCanvas* canvas, const std::string& name, float x, float y, float r, std::uint32_t color,
           std::uint32_t shade, float scale)
 {
@@ -46,6 +46,15 @@ void draw(const PwHost& host, PwCanvas* canvas, const std::string& name, float x
     } else if (name == "bag") {
         host.drawRect(canvas, x - 0.55f * r, y - 0.2f * r, x + 0.55f * r, y + 0.65f * r, color, 3.0f * scale, t);
         host.drawCircle(canvas, x, y - 0.35f * r, 0.28f * r, color, t);
+    } else if (name == "scales") {
+        line(0.0f, -0.65f, 0.0f, 0.6f);      // post
+        line(-0.35f, 0.6f, 0.35f, 0.6f);     // base
+        line(-0.65f, -0.4f, 0.65f, -0.4f);   // beam
+        for (const float side : {-1.0f, 1.0f}) { // a pan under each end
+            line(side * 0.65f, -0.4f, side * 0.85f, 0.1f);
+            line(side * 0.65f, -0.4f, side * 0.45f, 0.1f);
+            line(side * 0.85f, 0.1f, side * 0.45f, 0.1f);
+        }
     } else if (name == "pin") {
         host.drawCircle(canvas, x, y - 0.25f * r, 0.4f * r, color, t);
         line(-0.28f, 0.0f, 0.0f, 0.75f);

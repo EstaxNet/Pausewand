@@ -241,6 +241,14 @@ void icon(ImDrawList& draw, const std::string& name, float cx, float cy, float s
         line(0, 0, 0.62f, -0.62f);
         draw.AddCircleFilled(p(0, 0), t * 0.9f, color);
         draw.AddCircleFilled(p(0.42f, 0.18f), t * 1.3f, color);
+    } else if (name == "summon") { // the Summon page: a summoning circle, a five-pointed star drawn in one stroke inside
+        draw.AddCircle(p(0, 0), r * 0.9f, color, 0, t);
+        ImVec2 star[5];
+        for (int i = 0; i < 5; ++i) { // every second point of five around the circle, from the top
+            const float a = -1.5708f + static_cast<float>(i * 2 % 5) * 1.2566f;
+            star[i] = p(std::cos(a) * 0.9f, std::sin(a) * 0.9f);
+        }
+        draw.AddPolyline(star, 5, color, ImDrawFlags_Closed, t);
     } else if (name == "search") {
         draw.AddCircle(p(-0.15f, -0.15f), r * 0.55f, color, 0, t);
         line(0.25f, 0.25f, 0.8f, 0.8f);
@@ -1294,7 +1302,7 @@ void tileSide(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
         title.at(x + side + 16.0f * s, y + 6.0f * s, th().text, fitted(title, tile->title, main.x1 - pad - (x + side + 16.0f * s)));
         draw.PopClipRect();
         float px = x + side + 16.0f * s;
-        for (const std::string& text : {tile->group, tile->note, tile->badge}) {
+        for (const std::string& text : {std::string(tr(tile->group.c_str())), tile->note, tile->badge}) { // the group translated, as in the list
             if (text.empty())
                 continue;
             px += pill(draw, pillPen, px, y + 44.0f * s, text, IM_COL32(0, 0, 0, 0), th().borderStrong, th().text) + 8.0f * s;

@@ -1492,6 +1492,54 @@ static void recipesLine()
     CHECK(!parseManifest("recipes CraftingSystem GetKnownRecipes RecipeTable\n", error) && error.starts_with("line 1: recipes"));
 }
 
+// Several classes in one detect line, and the merchants' icon.
+static void detectClasses()
+{
+    std::string error;
+    const auto vendors = parseManifest("detect Merchants ShopPin|SmithPin icon scales\n", error);
+    CHECK(vendors && vendors->detects[0].objectClass == "ShopPin|SmithPin" && vendors->detects[0].icon == "scales");
+    const auto again = parseManifest(toText(*vendors), error);
+    CHECK(again && again->detects[0].objectClass == "ShopPin|SmithPin");
+    CHECK(!parseManifest("detect Merchants ShopPin||SmithPin\n", error) && error.starts_with("line 1: detect"));
+    CHECK(!parseManifest("detect Merchants ShopPin|\n", error) && error.starts_with("line 1: detect"));
+}
+
+// The Summon page's lines: the summoner's call, definitions with and without a title, read back as written.
+static void summonLines()
+{
+    std::string error;
+    const auto parsed = parseManifest("summoner SpawnAction Spawn {pawn} {definition} {default:AI} {place} {yaw}\n"
+                                      "summon Beasts /Game/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C\n"
+                                      "summon \"Night things\" /Game/Ghoul/Def_Ghoul.Def_Ghoul_C \"Old ghoul\"\n",
+                                      error);
+    CHECK(parsed && parsed->summoner && parsed->summoner->args.size() == 5 && parsed->summons.size() == 2);
+    CHECK(parsed && parsed->summons[0].group == "Beasts" && parsed->summons[0].title.empty());
+    CHECK(parsed && parsed->summons[1].group == "Night things" && parsed->summons[1].title == "Old ghoul");
+    const auto again = parseManifest(toText(*parsed), error);
+    CHECK(again && again->summoner && again->summons.size() == 2 && again->summons[1].title == "Old ghoul" &&
+          again->summoner->args[2] == "{default:AI}");
+    CHECK(parsed && parsed->summons[0].shownTitle() == "Wolf" && parsed->summons[1].shownTitle() == "Old ghoul");
+    CHECK((ManifestSummon{"", "/Game/A/BP_Stone_Golem.BP_Stone_Golem_C", ""}.shownTitle() == "Stone Golem"));
+    CHECK((ManifestSummon{"", "/Game/A/Ghoul_Elder.Ghoul_Elder_C", ""}.shownTitle() == "Ghoul Elder")); // no type prefix
+    CHECK(!parseManifest("summon Beasts Wolf\n", error) && error.starts_with("line 1: summon"));          // not a path
+    CHECK(!parseManifest("summon Beasts /Game/Wolf.Wolf_C\n", error) && error.starts_with("summon lines")); // no summoner line
+    CHECK(!parseManifest("summon Beasts /Game/Wolf.Wolf_C \"Wolf\" extra\n", error) && error.starts_with("line 1: summon")); // words after the title
+    const auto tabbed = parseManifest("summoner A B\nsummon Beasts /Game/Wolf.Wolf_C\t\"Grey wolf\"\n", error);
+    CHECK(tabbed && tabbed->summons[0].title == "Grey wolf");
+    // A table giving pictures and names, and the rows the lines take them from, with or without a title.
+    const auto table = parseManifest("summoner A B\nsummontable /Game/Codex/DT_Codex.DT_Codex Image Name\n"
+                                     "summon Beasts /Game/Wolf.Wolf_C \"Wolf\" row Monster_Wolf\nsummon Beasts /Game/Bear.Bear_C row Bear\n",
+                                     error);
+    CHECK(table && table->summonTable && table->summonTable->picture == "Image" && table->summonTable->name == "Name");
+    CHECK(table && table->summons[0].row == "Monster_Wolf" && table->summons[0].title == "Wolf" && table->summons[1].row == "Bear");
+    const auto tableAgain = table ? parseManifest(toText(*table), error) : std::nullopt;
+    CHECK(tableAgain && tableAgain->summonTable && tableAgain->summonTable->path == "/Game/Codex/DT_Codex.DT_Codex" &&
+          tableAgain->summons[0].row == "Monster_Wolf" && tableAgain->summons[1].row == "Bear");
+    CHECK(!parseManifest("summoner A B\nsummon Beasts /Game/Wolf.Wolf_C row\n", error) && error.starts_with("line 2: summon")); // no row name
+    CHECK(!parseManifest("summontable /Game/T.T Image\n", error) && error.starts_with("line 1: summontable"));                 // a field missing
+    CHECK(!parseManifest("summoner A B\nsummon Beasts /Game/Bear.Bear_C row Bear\n", error) && error.starts_with("summon lines with a row")); // no table
+}
+
 // The texts cache's file: tabs, line breaks and backslashes survive it, in texts and keys; another format, or a line
 // without a tab, is not read.
 static void textCache()
@@ -1718,6 +1766,8 @@ int main()
     stopLines();
     detectLines();
     recipesLine();
+    detectClasses();
+    summonLines();
     textCache();
     locations();
     enemyHealthRule();

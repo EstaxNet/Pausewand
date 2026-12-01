@@ -114,7 +114,8 @@ public:
     void info(std::string label, std::function<std::string()> get);
     // A line saying what the last row added does. Ignored on an empty page.
     void describe(std::string text);
-    // The page's icon, by name (player, inventory, add, world, settings, status, search), and a line under its title.
+    // The page's icon, by name (player, inventory, add, world, settings, status, search, radar, summon), and a line
+    // under its title.
     void decorate(std::string icon, std::string subtitle);
 
     // Item grid: a page rebuilt each time it opens, whose fill adds tiles; `verb` names what `run` does ("Add").

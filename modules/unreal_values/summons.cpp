@@ -1,0 +1,580 @@
+// The Summon page: creatures made in front of the player through the game's own function (the summoner line), as the
+// game makes its own: their definition loaded through the engine, then the call, then Activate on what it returns (an
+// asynchronous action). The creature appears a moment later; the module takes the new characters that appear near
+// where it asked as its own, to count them on the tiles and take them away (Remove).
+
+#include "summons.hpp"
+
+#include "core/i18n.hpp"
+#include "objects.hpp"
+#include "unreal/calls.hpp"
+
+#include <pausewand.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <format>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+
+namespace summons {
+namespace {
+
+const PwHost* g_host = nullptr;
+xm::unreal::Holder* g_holder = nullptr;
+xm::ManifestCall g_summoner;
+std::vector<xm::ManifestSummon> g_lines;
+Calls g_calls;
+Pictures g_pictures;
+
+constexpr int kMostAtOnce = 10;          // per tile and Enter
+constexpr double kAheadCm = 400;         // in front of the player
+constexpr double kApartCm = 150;         // side by side when several
+constexpr int kPerRow = 5;               // creatures side by side, then another row behind
+constexpr unsigned long long kClaimMs = 15000; // a character appearing this long after the call may be the one asked for
+constexpr double kClaimCm = 1500;        // this near the place asked
+constexpr double kDegrees = 3.14159265358979323846 / 180.0;
+// The pictures: loads per pass (the game waits a moment for each), passes a load has to show its Direct3D texture,
+// loads of one picture (the game frees many before they are filled), the wait for a texture to be filled, and the
+// tries at loading the table.
+constexpr int kLoadsPerPass = 2;
+constexpr int kTriesPerLoad = 40;
+constexpr int kReloads = 100;
+constexpr unsigned long long kFilledMs = 3000;
+constexpr int kTableTries = 10;
+
+// The holder's thread only.
+struct Kept {
+    std::uintptr_t object = 0;
+    std::int32_t index = -1;
+};
+struct Pending {
+    std::size_t line = 0;
+    std::array<double, 3> place{};
+    unsigned long long since = 0;
+};
+std::unordered_map<std::uintptr_t, std::int32_t> g_known; // the characters at the last look, by address: their index
+std::vector<Pending> g_pending;                           // creatures asked for, not seen yet
+std::deque<std::pair<std::size_t, int>> g_waiting;        // tiles asked for (line, count), summoned one after the other
+std::vector<std::vector<Kept>> g_made;                    // per line: the creatures summoned, alive or dead
+
+// Each line's picture and name from the summontable, the holder's thread only: the texture loaded, the Direct3D one
+// found under it, when it was found (handed to the menu 3 s later, once filled), tries left.
+struct Look {
+    // Its row's picture field, copied: the table is freed by the game's collector.
+    // shortcut: a shallow copy, its SubPathString (empty for a texture) still points into the table; deep-copy it if a
+    // game's pictures have one.
+    std::vector<std::uint8_t> soft;
+    std::uintptr_t texture = 0;
+    std::string name; // the texture's, to tell it from another object made at its address once freed
+    std::uintptr_t native = 0;
+    unsigned long long seen = 0;
+    int tries = kTriesPerLoad; // passes left for this load to show its Direct3D texture
+    int reloads = kReloads;    // loads left
+};
+std::vector<Look> g_looks;
+std::atomic<bool> g_looking = false; // pictures still being loaded
+
+// For the tiles (render thread), from the holder's thread.
+std::mutex g_tileLock;
+std::vector<int> g_counts;
+std::vector<std::string> g_names;           // per line: its name in the game's language, "" for its title
+std::vector<std::uintptr_t> g_pictureOf;   // per line: its Direct3D texture, 0 for its letter
+std::atomic<int> g_tracked = 0; // pending and summoned: while there are none, nothing is looked at
+std::atomic<bool> g_queued = false;
+
+// Whether an object is a character (a Pawn): its class's chain compared by address, each class's answer kept (by name,
+// every object of the game took seconds).
+bool isCharacter(const xm::unreal::Reader& ue, std::uintptr_t object)
+{
+    // With the class's InternalIndex: a class unloaded and another made at its address is weighed again.
+    static std::unordered_map<std::uintptr_t, std::pair<std::int32_t, bool>> byClass; // the holder's thread
+    const std::uintptr_t structure = ue.classOf(object);
+    const std::int32_t classIndex = objects::indexOf(*g_host, structure);
+    if (const auto known = byClass.find(structure); known != byClass.end() && known->second.first == classIndex)
+        return known->second.second;
+    const std::uintptr_t pawn = objects::classNamed(ue, *g_host, "Pawn");
+    bool character = false;
+    int depth = 0;
+    for (std::uintptr_t c = structure; pawn && c && !character && depth < xm::unreal::kMaxClassDepth; c = ue.superOf(c), ++depth)
+        character = c == pawn;
+    byClass[structure] = {classIndex, character};
+    return character;
+}
+
+// The characters (pawns) now; those that were not there at the last look are given back.
+std::vector<std::uintptr_t> lookAtCharacters(const xm::unreal::Reader& ue)
+{
+    std::unordered_map<std::uintptr_t, std::int32_t> now;
+    std::vector<std::uintptr_t> fresh;
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+        const std::uintptr_t object = ue.object(i);
+        if (!object || !isCharacter(ue, object) || ue.nameOf(object).starts_with("Default__"))
+            continue;
+        const std::int32_t index = objects::indexOf(*g_host, object);
+        now.emplace(object, index);
+        if (const auto known = g_known.find(object); known == g_known.end() || known->second != index)
+            fresh.push_back(object);
+    }
+    g_known.swap(now);
+    return fresh;
+}
+
+// The new characters near a place asked for become the summoned ones; the dead and gone are let go; the counts follow.
+// shortcut: another character appearing there in those seconds (an enemy arriving) is taken too; a summoner
+// giving back the made character would be exact, when a game's has one.
+void claim(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    // Another character (a save loaded): the places asked were the last world's, its characters are not the ones asked.
+    // Its InternalIndex too: a save loaded may make the new character at the old one's address.
+    static std::uintptr_t lastPawn = 0;
+    static std::int32_t lastIndex = -1;
+    const std::int32_t index = objects::indexOf(*g_host, pawn);
+    if ((std::exchange(lastPawn, pawn) != pawn) | (std::exchange(lastIndex, index) != index)) {
+        g_pending.clear();
+        g_waiting.clear();
+    }
+    // The object table walked only while creatures are awaited: the summoned ones need no walk to be kept counted.
+    for (const std::uintptr_t fresh : g_pending.empty() ? std::vector<std::uintptr_t>{} : lookAtCharacters(ue)) {
+        if (fresh == pawn)
+            continue;
+        const auto at = objects::placeOf(ue, *g_host, fresh);
+        const auto distance = [&](const Pending& p) { return std::hypot(p.place[0] - (*at)[0], p.place[1] - (*at)[1], p.place[2] - (*at)[2]); };
+        const auto asked = at && !g_pending.empty() ? std::ranges::min_element(g_pending, {}, distance) : g_pending.end();
+        if (asked != g_pending.end() && distance(*asked) < kClaimCm) {
+            g_host->log(g_host, std::format("summon: {} appeared", g_lines[asked->line].shownTitle()).c_str());
+            g_made[asked->line].push_back({fresh, objects::indexOf(*g_host, fresh)});
+            g_pending.erase(asked);
+        } else if (!g_pending.empty()) {
+            g_known.erase(fresh); // not placed yet (made, then moved), or not one asked: weighed again at the next look
+        }
+    }
+    const unsigned long long now = GetTickCount64();
+    std::erase_if(g_pending, [now](const Pending& p) {
+        const bool late = now - p.since > kClaimMs;
+        if (late) // the call went through, but nothing appeared near the place asked
+            g_host->log(g_host, std::format("summon: a {} asked for did not appear within {} s", g_lines[p.line].shownTitle(), kClaimMs / 1000).c_str());
+        return late;
+    });
+    int tracked = static_cast<int>(g_pending.size() + g_waiting.size());
+    std::vector<int> counts(g_made.size());
+    for (std::size_t line = 0; line < g_made.size(); ++line) {
+        std::erase_if(g_made[line], [&ue](const Kept& kept) { return !objects::alive(ue, *g_host, kept.object, kept.index); });
+        counts[line] = static_cast<int>(g_made[line].size());
+        tracked += counts[line];
+    }
+    const std::lock_guard guard(g_tileLock);
+    g_counts = std::move(counts);
+    g_tracked = tracked;
+}
+
+std::string hex(const void* data, std::size_t size)
+{
+    std::string text;
+    for (std::size_t i = 0; i < size; ++i)
+        text += std::format("{:02X}", static_cast<const std::uint8_t*>(data)[i]);
+    return text;
+}
+
+bool readGame(std::uintptr_t address, void* out, std::size_t size)
+{
+    return g_host->read(address, out, size);
+}
+
+// A function without arguments called on an object: its parameters all zero, in a block of their own size. "" on
+// success, else what failed.
+std::string callBare(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t function)
+{
+    std::vector<std::uint8_t> none;
+    if (std::string failed = calls::fillParams(ue, readGame, function, {}, none); !failed.empty())
+        return failed;
+    return calls::call(object, function, none.data());
+}
+
+// The place of the `k`th of `count` creatures: rows of kPerRow side by side, one behind the other, in front of `here`
+// facing `yaw` (degrees).
+std::array<double, 3> spotOf(const std::array<double, 3>& here, double yaw, int k, int count)
+{
+    const int row = k / kPerRow, columns = std::min(kPerRow, count - row * kPerRow);
+    const double side = (k % kPerRow - (columns - 1) / 2.0) * kApartCm, ahead = kAheadCm + row * kApartCm;
+    const double c = std::cos(yaw * kDegrees), s = std::sin(yaw * kDegrees);
+    return {here[0] + c * ahead - s * side, here[1] + s * ahead + c * side, here[2]};
+}
+
+// Where the player stands and faces (the controller's yaw, degrees); none without a character in the world.
+std::optional<std::pair<std::array<double, 3>, double>> standing(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    const auto here = objects::placeOf(ue, *g_host, pawn);
+    const std::uintptr_t controller = ue.playerController();
+    const auto rotation = controller ? objects::fieldOf(ue, ue.classOf(controller), "ControlRotation") : std::nullopt;
+    if (!here || !rotation)
+        return std::nullopt;
+    const std::uintptr_t at = controller + static_cast<std::uintptr_t>(rotation->offset);
+    double yaw = 0; // pitch, yaw, roll: doubles on Unreal 5, floats on Unreal 4
+    float yawFloat = 0;
+    if (rotation->size == 24 ? !g_host->read(at + 8, &yaw, 8) : !g_host->read(at + 4, &yawFloat, 4))
+        return std::nullopt;
+    return std::pair{*here, rotation->size == 24 ? yaw : yawFloat};
+}
+
+// A definition loaded: its class, its default object, and a soft reference to it.
+struct Definition {
+    std::uintptr_t structure = 0;
+    std::uintptr_t defaults = 0;
+    std::vector<std::uint8_t> soft;
+};
+
+// A summoner's word as the call takes it, for a parameter of `size` bytes and the creature to make at `place`:
+// {definition}, {default:Field}, {place}, {yaw}, else the module's own words. `failed` says why when it cannot be given.
+std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::string& word, std::int32_t size,
+                        const Definition& definition, const std::array<double, 3>& place, double yaw, std::string& failed)
+{
+    if (word == "{definition}") {
+        // The call copies the parameter's size from it: a smaller one (a class pointer) would get the empty weak pointer.
+        if (size != static_cast<std::int32_t>(definition.soft.size()))
+            failed = word + ": the parameter is no soft class reference";
+        return std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(definition.soft.data()));
+    }
+    if (word.starts_with("{default:") && word.ends_with('}')) {
+        const auto field = objects::fieldOf(ue, definition.structure, word.substr(9, word.size() - 10));
+        const std::uintptr_t at = field ? definition.defaults + static_cast<std::uintptr_t>(field->offset) : 0;
+        // An empty one (a definition naming no AI): the game's function would read through it and crash.
+        std::vector<std::uint8_t> value(static_cast<std::size_t>(field ? std::max(field->size, 0) : 0));
+        if (!field || size != field->size || !g_host->read(at, value.data(), value.size()) ||
+            std::ranges::all_of(value, [](std::uint8_t b) { return b == 0; }))
+            failed = word + ": no such field, not the parameter's size, or empty";
+        return std::format("copy:{:X}", at);
+    }
+    if (word == "{place}") {
+        const std::array<float, 3> floats{static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2])};
+        return "hex:" + (size >= 24 ? hex(place.data(), 24) : hex(floats.data(), 12));
+    }
+    if (word == "{yaw}")
+        return std::format("{}", yaw);
+    return g_calls.argument(ue, word, pawn);
+}
+
+// `count` creatures of a line, in rows in front of the player. "" on success, else what failed.
+std::string summon(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::size_t line, int count)
+{
+    const xm::ManifestSummon& summon = g_lines[line];
+    const std::uintptr_t object = g_calls.object(ue, g_summoner.objectClass, pawn);
+    const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), g_summoner.function) : 0;
+    if (!function)
+        return g_summoner.objectClass + "." + g_summoner.function + " not found";
+    Definition loaded;
+    loaded.structure = objects::loadAsset(ue, *g_host, summon.path, true); // the game waits for it
+    loaded.defaults = loaded.structure ? objects::defaultOf(ue, *g_host, loaded.structure) : 0;
+    loaded.soft = objects::softReference(ue, *g_host, summon.path, true);
+    if (!loaded.defaults || loaded.soft.empty())
+        return summon.path + " not loaded";
+    const auto where = standing(ue, pawn);
+    if (!where)
+        return "no place in front of the player";
+    const auto [here, yaw] = *where;
+    std::vector<xm::unreal::Field> parameters;
+    for (const auto& p : ue.fields(function))
+        if (p.flags & xm::unreal::kParm && !(p.flags & xm::unreal::kReturnParm))
+            parameters.push_back(p);
+    // Those there before were looked at by next(), just before.
+    for (int k = 0; k < count; ++k) {
+        const std::array<double, 3> place = spotOf(here, yaw, k, count);
+        std::vector<std::string> args;
+        for (std::size_t i = 0; i < g_summoner.args.size(); ++i) {
+            std::string failed;
+            args.push_back(argumentFor(ue, pawn, g_summoner.args[i], i < parameters.size() ? parameters[i].size : 0, loaded, place, yaw, failed));
+            if (!failed.empty())
+                return failed;
+        }
+        // A failure after some were made: those appear and are counted, so the tile is not said to fail; logged only.
+        const auto stop = [&](const std::string& failed) {
+            if (k == 0)
+                return failed;
+            g_host->log(g_host, std::format("summon {}: {} of {} made, then {}", summon.path, k, count, failed).c_str());
+            return std::string{};
+        };
+        std::vector<std::uint8_t> params;
+        if (std::string failed = calls::fillParams(ue, readGame, function, args, params); !failed.empty())
+            return stop(failed);
+        if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+            return stop(g_summoner.function + ": " + failed);
+        // An asynchronous action comes back: it does its work once activated.
+        std::uintptr_t made = 0;
+        for (const auto& p : ue.fields(function))
+            if (p.flags & xm::unreal::kReturnParm && p.type == "ObjectProperty" && p.offset >= 0 && static_cast<std::size_t>(p.offset) + 8 <= params.size())
+                std::memcpy(&made, params.data() + p.offset, 8);
+        if (const std::uintptr_t activate = made ? calls::findFunction(ue, ue.classOf(made), "Activate") : 0)
+            if (std::string failed = callBare(ue, made, activate); !failed.empty())
+                return stop("Activate: " + failed);
+        g_pending.push_back({line, place, GetTickCount64()});
+    }
+    return {};
+}
+
+// A row's name as rowsOf keys it: case ignored, as FNames compare.
+std::string rowKey(std::string name)
+{
+    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name;
+}
+
+// The rows of the summontable, by name (rowKey): its RowMap (not reflected: a TMap<FName, uint8*> right after RowStruct).
+// shortcut: a RowMap with removed rows (holes in its sparse array) would give stale rows; cooked tables have none.
+std::unordered_map<std::string, std::uintptr_t> rowsOf(const xm::unreal::Reader& ue, std::uintptr_t table)
+{
+    std::unordered_map<std::string, std::uintptr_t> rows;
+    const std::int32_t rowStruct = ue.offsetOf(ue.classOf(table), "RowStruct");
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    if (rowStruct < 0 || !g_host->read(table + static_cast<std::uintptr_t>(rowStruct) + 8, &data, 8) ||
+        !g_host->read(table + static_cast<std::uintptr_t>(rowStruct) + 16, &count, 4))
+        return rows;
+    for (std::int32_t r = 0; r < std::clamp(count, 0, 100000); ++r) {
+        std::uint32_t name[2]{}; // FName: its index, then its number (n > 0 is the suffix "_n-1": "Wolf_1")
+        std::uintptr_t row = 0;
+        if (g_host->read(data + 24 * static_cast<std::uintptr_t>(r), name, 8) && g_host->read(data + 24 * static_cast<std::uintptr_t>(r) + 8, &row, 8) && row)
+            rows.emplace(rowKey(ue.name(name[0]) + (name[1] ? "_" + std::to_string(name[1] - 1) : "")), row);
+    }
+    return rows;
+}
+
+// The summontable read once: each line's name (when it has no title of its own) and its picture's soft reference, copied
+// (the table is freed by the game's collector). False if the table cannot be loaded yet.
+bool readTable(const xm::unreal::Reader& ue)
+{
+    const auto& table = *g_pictures.table;
+    const std::uintptr_t loaded = objects::loadAsset(ue, *g_host, table.path, false);
+    if (!loaded) { // tried again at the next passes, kTableTries at most (a wrong path would block the game each second)
+        static int failures = 0;
+        if (++failures >= kTableTries) {
+            g_host->log(g_host, ("summon: cannot load " + table.path + ": no pictures or names").c_str());
+            g_looking = false;
+        }
+        return false;
+    }
+    g_looks.resize(g_lines.size());
+    const auto rows = rowsOf(ue, loaded);
+    const std::uintptr_t rowStruct = objects::follow(ue, *g_host, loaded, std::string_view("RowStruct"));
+    // Only the types the engine's calls take: another field would be read as one and crash the game.
+    auto name = rowStruct ? objects::fieldOf(ue, rowStruct, table.name) : std::nullopt;
+    auto picture = rowStruct ? objects::fieldOf(ue, rowStruct, table.picture) : std::nullopt;
+    if (name && name->type != "TextProperty") {
+        g_host->log(g_host, std::format("summon: {} is a {}, not a text: no names", table.name, name->type).c_str());
+        name.reset();
+    }
+    if (picture && picture->type != "SoftObjectProperty") {
+        g_host->log(g_host, std::format("summon: {} is a {}, not a soft object reference: no pictures", table.picture, picture->type).c_str());
+        picture.reset();
+    }
+    std::vector<std::string> names(g_lines.size());
+    for (std::size_t line = 0; line < g_lines.size(); ++line) {
+        const auto row = rows.find(rowKey(g_lines[line].row));
+        if (g_lines[line].row.empty() || row == rows.end())
+            continue;
+        if (picture && !g_pictures.iconPath.empty()) {
+            g_looks[line].soft.resize(static_cast<std::size_t>(std::max(picture->size, 0)));
+            g_host->read(row->second + static_cast<std::uintptr_t>(picture->offset), g_looks[line].soft.data(), g_looks[line].soft.size());
+        }
+        if (name && g_lines[line].title.empty()) // a line with a title of its own keeps it (a variant, its base's picture)
+            names[line] = objects::textOf(ue, *g_host, row->second + static_cast<std::uintptr_t>(name->offset));
+    }
+    g_host->log(g_host, std::format("summon: {} rows in {}, {} lines found in them", rows.size(), table.path,
+                                    std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(rowKey(line.row)); })).c_str());
+    const std::lock_guard guard(g_tileLock);
+    g_names = std::move(names);
+    return true;
+}
+
+// One line's picture a step further: loaded (when `mayLoad`: the game waits a moment), kept from garbage collection,
+// loaded again if freed, then its Direct3D texture handed to the menu once filled. True while it is still on its way.
+bool advance(const xm::unreal::Reader& ue, std::size_t line, bool mayLoad)
+{
+    Look& look = g_looks[line];
+    if (!look.texture) {
+        if (!mayLoad)
+            return true; // at a next pass
+        look.texture = objects::loadSoft(ue, *g_host, look.soft.data(), false);
+        if (!look.texture) {
+            look.tries = 0; // no picture for this one
+            return false;
+        }
+        look.name = ue.nameOf(look.texture);
+        objects::keep(ue, look.texture);
+    }
+    // Freed meanwhile despite the RootSet flag (Unreal 5 games do, the inventory saw it too): loaded again.
+    if (!ue.itemOf(look.texture) || ue.nameOf(look.texture) != look.name) {
+        look.texture = look.native = 0;
+        look.tries = --look.reloads > 0 ? kTriesPerLoad : 0;
+        return look.tries > 0;
+    }
+    const std::uintptr_t native = objects::nativeOf(*g_host, look.texture, g_pictures.iconPath);
+    const unsigned long long now = GetTickCount64();
+    if (!native)
+        return --look.tries > 0; // the render thread has not made it yet
+    if (native != look.native) {
+        look.native = native; // found: filled a little later
+        look.seen = now;
+        return true;
+    }
+    if (now - look.seen < kFilledMs)
+        return true;
+    g_host->keep(reinterpret_cast<void*>(native));
+    look.tries = 0;
+    const std::lock_guard guard(g_tileLock);
+    g_pictureOf.resize(g_lines.size());
+    g_pictureOf[line] = native;
+    return false;
+}
+
+// The tiles' names and pictures, a few per pass: the table read once, then kLoadsPerPass textures loaded per pass, each
+// followed down to its Direct3D texture, which the render thread makes a little after the load and fills after that.
+void lookUp(const xm::unreal::Reader& ue)
+{
+    if (g_looks.empty() && !readTable(ue))
+        return;
+    int loads = 0;
+    bool waiting = false;
+    for (std::size_t line = 0; line < g_looks.size(); ++line) {
+        const Look& look = g_looks[line];
+        if (look.soft.empty() || look.tries <= 0)
+            continue;
+        const bool loading = !look.texture;
+        if (advance(ue, line, loads < kLoadsPerPass))
+            waiting = true;
+        if (loading && loads < kLoadsPerPass)
+            ++loads;
+    }
+    if (!waiting) {
+        const std::lock_guard guard(g_tileLock);
+        g_host->log(g_host, std::format("summon: {} pictures shown, of {} lines with a row", std::ranges::count_if(g_pictureOf, [](std::uintptr_t native) { return native != 0; }),
+                                        std::ranges::count_if(g_looks, [](const Look& look) { return !look.soft.empty(); })).c_str());
+    }
+    g_looking = waiting;
+}
+
+void fill(PwPage* page, void*)
+{
+    std::vector<int> counts;
+    std::vector<std::string> names;
+    std::vector<std::uintptr_t> pictures;
+    {
+        const std::lock_guard guard(g_tileLock);
+        counts = g_counts;
+        names = g_names;
+        pictures = g_pictureOf;
+    }
+    int alive = 0;
+    for (std::size_t i = 0; i < g_lines.size(); ++i) {
+        const int made = i < counts.size() ? counts[i] : 0;
+        alive += made;
+        const std::string title = i < names.size() && !names[i].empty() ? names[i] : g_lines[i].shownTitle();
+        g_host->tile(page, title.c_str(), g_lines[i].group.c_str(), made ? std::format("x {}", made).c_str() : "", "", false);
+        if (i < pictures.size() && pictures[i])
+            g_host->image(page, reinterpret_cast<void*>(pictures[i]));
+    }
+    g_host->decorate(page, "summon", xm::trf("Creatures summoned: {}", alive).c_str());
+}
+
+// The next tile waiting, once the creatures of the last one have appeared: one tile at a time, so that what appears
+// near the place asked is that tile's, and no definition is loaded while the game still loads the last ones (which
+// waits for every load under way: three bosses asked for 3 s apart crashed the game once).
+void next(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    claim(ue, pawn);
+    // Not into a character just arrived (the ticker's tiles too): a call into a part still being set up may crash.
+    if (!g_pending.empty() || g_waiting.empty() || !objects::settled(*g_host, pawn))
+        return;
+    const auto [line, count] = g_waiting.front();
+    g_waiting.pop_front();
+    lookAtCharacters(ue); // those there before: not taken as summoned
+    if (std::string failed = summon(ue, pawn, line, count); !failed.empty()) {
+        g_host->log(g_host, ("summon " + g_lines[line].path + ": " + failed).c_str());
+        g_host->notify(xm::trf("{} cannot be summoned", g_lines[line].shownTitle()).c_str());
+    }
+    claim(ue, pawn);
+}
+
+void run(void*, const size_t* tiles, size_t count, int quantity)
+{
+    std::vector<std::size_t> lines(tiles, tiles + count);
+    const int each = std::clamp(quantity, 1, kMostAtOnce);
+    g_holder->run([lines, each](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        if (!objects::settled(*g_host, pawn)) {
+            g_host->notify(xm::tr("The character has just arrived: try again in a few seconds"));
+            return;
+        }
+        claim(ue, pawn); // a new character's reset done before queuing, not on the tiles just queued
+        for (const std::size_t line : lines)
+            g_waiting.emplace_back(line, each);
+        next(ue, pawn);
+    });
+}
+
+// Takes `quantity` creatures of each tile away, the last summoned first: killed through the game's own death, which
+// leaves the game's AI nothing pointing at them. Destroyed (K2_DestroyActor) only without a way to kill: a character
+// destroyed in a fight crashed a game a few seconds later, its AI still targeting it.
+void remove(void*, const size_t* tiles, size_t count, int quantity)
+{
+    std::vector<std::size_t> lines(tiles, tiles + count);
+    const std::size_t most = static_cast<std::size_t>(std::max(quantity, 1));
+    g_holder->run([lines, most](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        claim(ue, pawn); // the freed let go first: they would use up the quantity asked
+        for (const std::size_t line : lines) {
+            std::vector<Kept>& made = g_made[line];
+            const std::size_t taken = std::min(most, made.size());
+            g_host->log(g_host, std::format("summon: removing {} {}", taken, g_lines[line].shownTitle()).c_str());
+            std::vector<Kept> left; // neither killed nor destroyed: still counted, Remove may try again
+            for (std::size_t k = made.size() - taken; k < made.size(); ++k) {
+                const Kept& kept = made[k];
+                if (!objects::alive(ue, *g_host, kept.object, kept.index) || (g_calls.kill && g_calls.kill(ue, kept.object)))
+                    continue;
+                const std::uintptr_t destroy = calls::findFunction(ue, ue.classOf(kept.object), "K2_DestroyActor");
+                if (!destroy || !callBare(ue, kept.object, destroy).empty())
+                    left.push_back(kept);
+            }
+            made.resize(made.size() - taken);
+            made.insert(made.end(), left.begin(), left.end());
+        }
+        claim(ue, pawn);
+    });
+}
+
+} // namespace
+
+void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCall& summoner, const std::vector<xm::ManifestSummon>& lines,
+           Calls calls, Pictures pictures)
+{
+    g_pictures = std::move(pictures);
+    g_looking = g_pictures.table.has_value();
+    g_host = host;
+    g_holder = &holder;
+    g_summoner = summoner;
+    g_lines = lines;
+    g_calls = std::move(calls);
+    g_made.resize(lines.size());
+    PwPage* page = host->grid(host->root, "Summon", "Summon", fill, run, nullptr);
+    host->alternate(page, "Remove", remove, nullptr);
+    host->decorate(page, "summon", "");
+    // Once a second while creatures are asked for or summoned (the new ones taken, the counts kept) or pictures load.
+    std::thread([] {
+        for (;; Sleep(1000))
+            if ((g_tracked > 0 || g_looking) && !g_queued.exchange(true))
+                g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+                    // Not while creatures are awaited: a load waits for the game's own under way (see next()).
+                    if (g_looking && g_pending.empty() && objects::settled(*g_host, pawn))
+                        lookUp(ue);
+                    next(ue, pawn);
+                    g_queued = false;
+                });
+    }).detach();
+}
+
+} // namespace summons

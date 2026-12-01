@@ -86,6 +86,13 @@ What the first published version will hold.
   character appears (a save loaded): a call into a part still being set up could crash the game. Show values read "..."
   until then.
 - Tones no longer set the calling thread's COM apartment (a game thread could then fail to make it single-threaded).
+- The Summon page's pictures and names: a `summontable` line (a DataTable of the game, a bestiary) and `row` on the
+  summon lines; groups shown in the menu's language.
+- The SDK's `summon` page icon: a summoning circle, a five-pointed star inside.
+- The Summon page (`summoner` and `summon` lines): creatures made in front of the player through the game's own
+  function, by group and quantity, and taken away again.
+- The Overlay page's threat alert: an enemy within 20 m, two low beeps and a red warning at the top of the screen.
+- `detect` lines may name several classes separated by `|`; a `scales` icon for merchants.
 - The Overlay page's radar (around the player, the view's direction up) and session summary (what was emptied,
   gathered or defeated while the overlay was on, the distance walked).
 - Each Overlay category has its own icon (`icon` on detect lines: chest, gem, sword, crossed swords, leaf, bag), the

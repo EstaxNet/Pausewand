@@ -26,7 +26,7 @@ std::string labelWord(const std::string& label)
 // The next word in quotes ("Free camera"), taken from the front of `remaining`; false if there is none.
 bool takeQuoted(std::string_view& remaining, std::string& out)
 {
-    while (remaining.starts_with(' '))
+    while (remaining.starts_with(' ') || remaining.starts_with('\t'))
         remaining.remove_prefix(1);
     if (!remaining.starts_with('"'))
         return false;
@@ -36,6 +36,17 @@ bool takeQuoted(std::string_view& remaining, std::string& out)
     out = std::string(remaining.substr(1, close - 1));
     remaining.remove_prefix(close + 1);
     return !out.empty();
+}
+
+// What a summon line has after its path: an optional title in quotes, then optionally "row <name>", nothing else.
+bool summonOptions(std::string_view remaining, ManifestSummon& summon)
+{
+    takeQuoted(remaining, summon.title);
+    std::istringstream parts{std::string(remaining)};
+    std::string word, extra;
+    if (!(parts >> word))
+        return remaining.find('"') == std::string_view::npos; // an empty or unclosed quote is no title
+    return word == "row" && parts >> summon.row && !(parts >> extra);
 }
 
 // Hex offsets written "0x110", from words[first] on: false if one is not, or is out of reach.
@@ -326,7 +337,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             ManifestDetect detect;
             const bool quoted = takeQuoted(remaining, detect.label);
             std::istringstream parts{std::string(remaining)};
-            bool good = (quoted || parts >> detect.label) && parts >> detect.objectClass;
+            bool good = (quoted || parts >> detect.label) && parts >> detect.objectClass && !detect.objectClass.starts_with('|') &&
+                        !detect.objectClass.ends_with('|') && !detect.objectClass.contains("||"); // no empty class name
             const auto byte = [](int value) { return 0 <= value && value <= 255; }; // a state or rarity is a byte's value
             for (std::string word; good && parts >> word;) {
                 std::string range;
@@ -358,7 +370,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 } else if (word == "bar" && parts >> detect.barPath >> detect.barMaxPath) {
                 } else if (word == "icon" && parts >> detect.icon) {
                     // the overlay's drawings: another name (a typo) would silently show a ring
-                    good = std::ranges::contains(std::array<std::string_view, 6>{"chest", "gem", "sword", "swords", "leaf", "bag"}, detect.icon);
+                    good = std::ranges::contains(std::array<std::string_view, 7>{"chest", "gem", "sword", "swords", "leaf", "bag", "scales"}, detect.icon);
                 } else {
                     good = false;
                 }
@@ -378,6 +390,38 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.recipes = std::move(recipes);
+        } else if (key == "summoner") {
+            std::istringstream parts(rest);
+            ManifestCall summoner;
+            if (!(parts >> summoner.objectClass >> summoner.function)) {
+                error = std::format("line {}: summoner <class> <function> <arguments>", number);
+                return std::nullopt;
+            }
+            for (std::string word; parts >> word;)
+                summoner.args.push_back(word);
+            manifest.summoner = std::move(summoner);
+        } else if (key == "summontable") {
+            std::istringstream parts(rest);
+            Manifest::SummonTable table;
+            std::string extra;
+            if (!(parts >> table.path >> table.picture >> table.name) || !table.path.starts_with('/') || parts >> extra) {
+                error = std::format("line {}: summontable </table/path.Table> <picture field> <name field>", number);
+                return std::nullopt;
+            }
+            manifest.summonTable = std::move(table);
+        } else if (key == "summon") {
+            std::string_view remaining = rest;
+            ManifestSummon summon;
+            const bool quoted = takeQuoted(remaining, summon.group);
+            std::istringstream parts{std::string(remaining)};
+            std::string after;
+            const bool good = (quoted || parts >> summon.group) && parts >> summon.path && summon.path.starts_with('/');
+            std::getline(parts, after);
+            if (!good || !summonOptions(after, summon)) {
+                error = std::format("line {}: summon <group> </class/path.Class_C> [\"title\"] [row <name>]", number);
+                return std::nullopt;
+            }
+            manifest.summons.push_back(std::move(summon));
         } else if (key == "stop") {
             std::string_view remaining = rest;
             ManifestStop stop;
@@ -532,12 +576,36 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return std::nullopt;
         }
     }
+    if (!manifest.summons.empty() && !manifest.summoner) {
+        error = "summon lines need a summoner line";
+        return std::nullopt;
+    }
+    if (!manifest.summonTable && std::ranges::any_of(manifest.summons, [](const ManifestSummon& s) { return !s.row.empty(); })) {
+        error = "summon lines with a row need a summontable line";
+        return std::nullopt;
+    }
     if (manifest.inventory && !complete(*manifest.inventory)) {
         error = "inventory needs inventory, catalog, give and remove lines, then either inventory's array field, itemdefinition, "
                 "itemcount and create (items as objects), items and handle (items as handles), or rows and slots (items as rows)";
         return std::nullopt;
     }
     return manifest;
+}
+
+std::string ManifestSummon::shownTitle() const
+{
+    if (!title.empty())
+        return title;
+    std::string name = path.substr(path.find_last_of("/.") + 1);
+    if (name.ends_with("_C"))
+        name.resize(name.size() - 2);
+    if (const std::size_t first = name.find('_'); first != std::string::npos && first + 1 < name.size()) {
+        const std::string prefix = name.substr(0, first);
+        if (prefix.ends_with("Def") || std::ranges::all_of(prefix, [](char c) { return c >= 'A' && c <= 'Z'; }))
+            name.erase(0, first + 1);
+    }
+    std::ranges::replace(name, '_', ' ');
+    return name;
 }
 
 std::string toLine(const ManifestValue& value)
@@ -654,6 +722,17 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     if (manifest.recipes)
         text += std::format("recipes {} {} {} {}\n", manifest.recipes->objectClass, manifest.recipes->function, manifest.recipes->table,
                             manifest.recipes->ingredients);
+    if (manifest.summoner) {
+        text += std::format("summoner {} {}", manifest.summoner->objectClass, manifest.summoner->function);
+        for (const std::string& arg : manifest.summoner->args)
+            text += " " + arg;
+        text += "\n";
+    }
+    for (const ManifestSummon& summon : manifest.summons)
+        text += std::format("summon {} {}{}{}\n", labelWord(summon.group), summon.path, summon.title.empty() ? "" : " \"" + summon.title + "\"",
+                            summon.row.empty() ? "" : " row " + summon.row);
+    if (manifest.summonTable)
+        text += std::format("summontable {} {} {}\n", manifest.summonTable->path, manifest.summonTable->picture, manifest.summonTable->name);
     for (const ManifestStop& stop : manifest.stops)
         text += std::format("stop \"{}\" {} 0x{:X}\n", stop.label, stop.objectClass, stop.offset);
     for (const ManifestLiteral& literal : manifest.literals)
