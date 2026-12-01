@@ -393,6 +393,9 @@ struct Manifest {
     std::vector<ManifestLiteral> literals;
     std::vector<ManifestStop> stops;
     std::vector<ManifestDetect> detects;
+    // "overlayhide cursor": the Overlay page's marks are not drawn while the game shows its mouse cursor (its map, its
+    // menus). Not for a game that always shows one (a tactics game).
+    bool overlayHidesWithCursor = false;
     std::optional<ManifestRecipes> recipes;
     std::optional<ManifestCall> summoner;
     // unsummon <path from the creature> <function> [arguments]: called once a summoned creature is dead or gone, on an

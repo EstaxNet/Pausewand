@@ -98,7 +98,7 @@ std::optional<std::string> setThemeKey(Theme& theme, const std::string& key, con
 {
     static const std::pair<const char*, std::uint32_t Theme::*> colors[] = {
         {"panel", &Theme::panel}, {"frame", &Theme::frame}, {"card", &Theme::card}, {"card.focus", &Theme::cardFocus},
-        {"well", &Theme::well}, {"chip", &Theme::chip}, {"tile", &Theme::tile}, {"tile.checked", &Theme::tileChecked},
+        {"well", &Theme::well}, {"chip", &Theme::chip}, {"tile", &Theme::tile}, {"tile.checked", &Theme::tileChecked}, {"tile.picture", &Theme::tilePicture},
         {"border", &Theme::border}, {"border.strong", &Theme::borderStrong}, {"focus", &Theme::focus},
         {"checked.border", &Theme::checkedBorder}, {"text", &Theme::text}, {"title", &Theme::title}, {"muted", &Theme::muted},
         {"faint", &Theme::faint}, {"accent", &Theme::accent}, {"on.accent", &Theme::onAccent}, {"on", &Theme::on},

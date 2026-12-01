@@ -394,6 +394,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 }
                 (key == "order" ? manifest.order : manifest.world).push_back(std::move(label));
             }
+        } else if (key == "overlayhide") {
+            if (rest != "cursor") {
+                error = std::format("line {}: overlayhide cursor", number);
+                return std::nullopt;
+            }
+            manifest.overlayHidesWithCursor = true;
         } else if (key == "detect") {
             std::string_view remaining = rest;
             ManifestDetect detect;
@@ -888,6 +894,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += "version " + manifest.supportVersion + "\n";
     if (!manifest.requiredMenu.empty())
         text += "requires " + manifest.requiredMenu + "\n";
+    if (manifest.overlayHidesWithCursor)
+        text += "overlayhide cursor\n";
     if (manifest.gameVersion)
         text += std::format("gameversion {} {}\n", manifest.gameVersion->first, manifest.gameVersion->second);
     if (manifest.artwork)

@@ -1705,6 +1705,10 @@ static void markerLine()
     CHECK(parseManifest(toText(*manifest), error)->marker->offset == 0x568);
     CHECK(!parseManifest("marker MapMarkerSystem\n", error) && error.starts_with("line 1: marker"));
     CHECK(!parseManifest("marker MapMarkerSystem 568\n", error));
+    // The Overlay page's marks hidden while the game shows its mouse cursor.
+    const auto hidden = parseManifest("overlayhide cursor\n", error);
+    CHECK(hidden && hidden->overlayHidesWithCursor && toText(*hidden).contains("overlayhide cursor\n"));
+    CHECK(!parseManifest("overlayhide menus\n", error) && error.starts_with("line 1: overlayhide"));
     // The version the game shows, from a text of its main menu.
     const auto version = parseManifest("gameversion TextBlock:VersionLabel Text\n", error);
     CHECK(version && version->gameVersion == (std::pair<std::string, std::string>{"TextBlock:VersionLabel", "Text"}));

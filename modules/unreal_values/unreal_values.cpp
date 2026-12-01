@@ -1128,7 +1128,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         // marks no one, rather than every character passing the line's conditions.
                         .hostile = manifest->hostiles ? overlay::Hostile(enemies::hostileTest) : overlay::Hostile{},
                         .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
-                        .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{}});
+                        .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{},
+                        .hideWithCursor = manifest->overlayHidesWithCursor});
     }
     // This game's support version (its manifest's), at the bottom right beside the menu's and the game's.
     if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))

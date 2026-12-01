@@ -36,6 +36,8 @@ struct Sources {
     Marker marker;
     // The item definitions the player's recipes lack: the "Herbalist" switch. Game calls: every 30 s at most.
     Missing missing;
+    // The marks hidden while the game shows its mouse cursor (its map, its menus): a manifest's "overlayhide cursor".
+    bool hideWithCursor = false;
 };
 
 // Adds the page and starts looking, through `holder` (which outlives the module). Nothing without detect lines, or

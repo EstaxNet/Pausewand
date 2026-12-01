@@ -48,7 +48,7 @@ Colors are `#RRGGBB` or `#RRGGBBAA` (the last two digits are the opacity: `E6` l
 | Surfaces | `panel` `frame` | The menu's background, and its outer border |
 | | `card` `card.focus` | Rows and boxes, and the one that has focus |
 | | `well` `chip` | Inset backgrounds (a switch's track, a value's box), and small controls (slider tracks, icon squares, choice boxes) |
-| | `tile` `tile.checked` | Item grid tiles, and the checked ones |
+| | `tile` `tile.checked` `tile.picture` | Item grid tiles, the checked ones, and the backing of a picture from the game (transparent by default: the `well`; a light one for a game whose pictures are ink drawings) |
 | Lines | `border` `border.strong` `focus` `checked.border` | Borders; `focus` outlines what has focus, in the theme's `motif` |
 | Text | `title` `text` `muted` `faint` | From the most to the least prominent: titles, labels, details, hints and greyed-out rows |
 | Accent | `accent` `on.accent` `glow` | Highlights, and text set on the accent |

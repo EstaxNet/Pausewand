@@ -576,6 +576,15 @@ class, and the offset of an FVector in it. The World page then gets "Go to the m
 above the marker, then moved straight down until it meets the ground there (a map click gives no altitude). The call
 after the offset, when there is one, returns true while a marker is set: a game may keep the place of one taken away.
 
+## Overlay hidden in the game's menus
+
+```
+overlayhide cursor
+```
+
+The Overlay page's marks are not drawn while the game shows its mouse cursor: its map, its inventory, its menus,
+where they would cover the game's own. For a game whose cursor shows while playing (a tactics game), leave it out.
+
 ## Versions
 
 Three versions, each its own: the menu's (Pausewand, its changelog), the game's, and the game's support, which is

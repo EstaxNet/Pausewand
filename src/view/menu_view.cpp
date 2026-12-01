@@ -913,9 +913,10 @@ void picture(ImDrawList& draw, const Pen& pen, const Box& box, const Tile& tile,
 {
     static constexpr ImU32 colors[] = {IM_COL32(255, 138, 122, 255), IM_COL32(106, 168, 255, 255), IM_COL32(196, 155, 255, 255),
                                        IM_COL32(226, 161, 59, 255),  IM_COL32(143, 209, 143, 255), IM_COL32(201, 162, 122, 255)};
-    draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, th().well, radius);
+    const unsigned long long id = tile.image && g_picture && *g_picture ? (*g_picture)(tile.image) : 0;
+    draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, id && (th().tilePicture >> 24) ? th().tilePicture : th().well, radius);
     // The game's own picture, square, as large as the box allows.
-    if (const unsigned long long id = tile.image && g_picture && *g_picture ? (*g_picture)(tile.image) : 0) {
+    if (id) {
         const float side = std::min(box.width(), box.height()) - 8.0f;
         const float x = (box.x0 + box.x1 - side) / 2.0f, y = (box.y0 + box.y1 - side) / 2.0f;
         draw.AddImage(ImTextureRef(static_cast<ImTextureID>(id)), {x, y}, {x + side, y + side});

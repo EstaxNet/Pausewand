@@ -18,6 +18,8 @@ struct Theme {
 
     // Surfaces.
     std::uint32_t panel, frame, card, cardFocus, well, chip, tile, tileChecked;
+    // Behind a tile's picture from the game (ink drawings made for a light page); transparent: the well.
+    std::uint32_t tilePicture = 0;
     // Lines.
     std::uint32_t border, borderStrong, focus, checkedBorder;
     // Text.

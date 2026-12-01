@@ -85,6 +85,10 @@ struct Point {
 };
 
 Sources g_sources;
+// Where the game's "show the mouse cursor" bit is (its player controller's bShowMouseCursor) and its mask, found by
+// each look; 0 while unknown. Read at each frame to hide the marks over the game's map and menus.
+std::atomic<std::uintptr_t> g_cursorAt = 0;
+std::atomic<std::uint8_t> g_cursorMask = 0;
 std::unordered_set<std::uintptr_t> g_missing; // the holder's thread only
 constexpr unsigned long long kRecipesMs = 30000; // the recipes asked again after this
 constexpr unsigned long long kRecipesRetryMs = 5000; // or after this when they could not be asked yet
@@ -404,8 +408,51 @@ std::vector<std::size_t> usedUp(const xm::unreal::Reader& ue, const std::vector<
 }
 
 // What the detect lines name around the player, now.
+// The character's controller's bShowMouseCursor: its byte and its bit. A bool of a bit field has no mask in what the
+// reader gives, but the engine declares these bools in order from the lowest bit, and reflection lists them in that
+// order: the field's rank among the bools at its offset is its bit.
+void findCursor(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    const std::int32_t controllerAt = pawn ? ue.offsetOf(ue.classOf(pawn), "Controller") : -1;
+    std::uintptr_t controller = 0;
+    if (controllerAt < 0 || !g_host->read(pawn + static_cast<std::uintptr_t>(controllerAt), &controller, 8) || !controller) {
+        g_cursorAt = 0;
+        return;
+    }
+    static std::uintptr_t knownClass = 0;
+    static std::int32_t offset = -1;
+    static std::uint8_t mask = 0;
+    if (const std::uintptr_t structure = ue.classOf(controller); structure != knownClass) {
+        knownClass = structure;
+        offset = -1;
+        for (std::uintptr_t c = structure; c && offset < 0; c = ue.superOf(c)) {
+            const auto fields = ue.fields(c);
+            const auto cursor = std::ranges::find(fields, std::string("bShowMouseCursor"), &xm::unreal::Field::name);
+            if (cursor == fields.end())
+                continue;
+            int rank = 0;
+            for (auto f = fields.begin(); f != cursor; ++f)
+                rank += f->type == "BoolProperty" && f->offset == cursor->offset;
+            offset = rank < 8 ? cursor->offset : -1;
+            mask = static_cast<std::uint8_t>(1u << rank);
+        }
+    }
+    g_cursorMask = mask;
+    g_cursorAt = offset >= 0 ? controller + static_cast<std::uintptr_t>(offset) : 0;
+}
+
+// Whether the game shows its mouse cursor now, for a manifest that hides the marks then.
+bool cursorShown()
+{
+    const std::uintptr_t at = g_cursorAt;
+    std::uint8_t byte = 0;
+    return g_sources.hideWithCursor && at && g_host->read(at, &byte, 1) && (byte & g_cursorMask);
+}
+
 void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
+    if (g_sources.hideWithCursor)
+        findCursor(ue, pawn);
     const unsigned long long started = GetTickCount64();
     static std::vector<Candidate> candidates;
     walk(ue, candidates);
@@ -694,7 +741,7 @@ void drawMarker(PwCanvas* canvas, const Point& point, float sx, float sy, std::u
 // Drawn at each frame the menu is closed: each point where the camera sees it, or an arrow at the edge.
 void draw(PwCanvas* canvas, void*)
 {
-    if (!std::atomic_ref(g_on).load(std::memory_order_relaxed) || stale())
+    if (!std::atomic_ref(g_on).load(std::memory_order_relaxed) || stale() || cursorShown())
         return;
     float width = 0, height = 0, scale = 1;
     g_host->canvasInfo(canvas, &width, &height, &scale);

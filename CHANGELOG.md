@@ -13,6 +13,8 @@ What the first published version will hold.
 
 ### Menu
 
+- Themes: `tile.picture`, a backing for a tile's picture from the game (ink drawings made for a light page).
+- Overlay page: `overlayhide cursor`, the marks not drawn while the game shows its mouse cursor (its map, its menus).
 - Call arguments: `text:<ASCII>` passes a string (an FString parameter).
 - Call lines with the same label make one button, which calls them in order.
 - Overlay page: the game's list of enemies is not asked for a character without the object the hostiles line names
