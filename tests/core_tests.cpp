@@ -763,6 +763,15 @@ static void languagesAndTranslations()
     setLanguage("xx");
     CHECK(std::string_view(language()) == "en");
 
+    // A text made with later() follows a change of language: translated when shown, its values too when they can be.
+    const std::string keeps = later("Keeps {} at its maximum.", "Health");
+    const std::string count = later("Saved positions: {}", 3);
+    CHECK(shown(keeps) == "Keeps Health at its maximum." && shown(count) == "Saved positions: 3");
+    setLanguage("fr");
+    CHECK(shown(keeps) == "Garde « Santé » au maximum." && shown(count) == "Positions enregistrées : 3");
+    CHECK(shown("Add items") == "Ajouter des objets" && shown(later("{}: what the character controlled keeps", "Some Game")).starts_with("Some Game"));
+    setLanguage("en");
+
     // A module reads the host's language.
     setLanguageSource([] { return "ja"; });
     CHECK(std::string_view(tr("Remove")) == "削除");

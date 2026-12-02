@@ -681,7 +681,7 @@ void fill(PwPage* page, void*)
         if (i < pictures.size() && pictures[i])
             g_host->image(page, reinterpret_cast<void*>(pictures[i]));
     }
-    g_host->decorate(page, "summon", xm::trf("Creatures summoned: {}", alive).c_str());
+    g_host->decorate(page, "summon", xm::later("Creatures summoned: {}", alive).c_str());
 }
 
 // A tile that could not be summoned: why in the log, and a banner.

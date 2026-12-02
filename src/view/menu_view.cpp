@@ -596,7 +596,7 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
     const float textX = ix + 54.0f * s, textRoom = line.x1 - 40.0f * s - used - textX;
     draw.PushClipRect({textX, line.y0}, {line.x1 - 40.0f * s - used, line.y1}, true);
     const std::string* off = menu.unavailable(row.label);
-    const std::string note = off ? tr(off->c_str()) : tr(row.description.c_str());
+    const std::string note = off ? tr(off->c_str()) : xm::shown(row.description);
     if (note.empty()) {
         label.left(textX, y, cardHeight, th().text, fitted(label, tr(row.label.c_str()), textRoom));
     } else {
@@ -627,7 +627,7 @@ void pageHeader(ImDrawList& draw, const Fonts& fonts, const Box& head, float hea
         }
         title.at(tx, ty, th().title, fitted(title, tr(shown->title().c_str()), room));
         if (!shown->subtitle().empty())
-            sub.at(tx, ty + title.size + 2.0f * s, th().muted, fitted(sub, tr(shown->subtitle().c_str()), room));
+            sub.at(tx, ty + title.size + 2.0f * s, th().muted, fitted(sub, xm::shown(shown->subtitle()).c_str(), room));
     }
 }
 
@@ -740,7 +740,7 @@ float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& 
     if (off)
         y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().warnText, tr(off->c_str())) + 12.0f * s;
     else if (!row.description.empty())
-        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().text, tr(row.description.c_str())) + 12.0f * s;
+        y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().text, xm::shown(row.description).c_str()) + 12.0f * s;
     if (menu.editing())
         y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().warnText,
                             tr("Type the text. Enter keeps it, Esc gives up, Backspace erases.")) + 12.0f * s;
@@ -1115,16 +1115,16 @@ void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& pag
         // Nothing to show yet: the spinner in the middle, and what it waits for.
         const float cy = area.y0 + area.height() * 0.38f;
         spinner(draw, (area.x0 + area.x1) / 2.0f, cy, 26.0f * s, th().text, 4.0f * s);
-        Pen{draw, fonts.regular, 17.0f * s}.center(area.x0, area.x1, cy + 44.0f * s, 30.0f * s, th().muted, tr(page.loadingText().c_str()));
+        Pen{draw, fonts.regular, 17.0f * s}.center(area.x0, area.x1, cy + 44.0f * s, 30.0f * s, th().muted, xm::shown(page.loadingText()).c_str());
         return;
     }
     if (!page.loadingText().empty()) {
         // Tiles shown, more coming (pictures): small, in the header.
-        small.right(right, box.y0 + pad, 28.0f * s, th().muted, tr(page.loadingText().c_str()));
-        spinner(draw, right - small.width(tr(page.loadingText().c_str())) - 16.0f * s, box.y0 + pad + 14.0f * s, 8.0f * s, th().text, 2.0f * s);
+        small.right(right, box.y0 + pad, 28.0f * s, th().muted, xm::shown(page.loadingText()).c_str());
+        spinner(draw, right - small.width(xm::shown(page.loadingText()).c_str()) - 16.0f * s, box.y0 + pad + 14.0f * s, 8.0f * s, th().text, 2.0f * s);
     }
     if (page.visible().empty()) {
-        const std::string note = !page.subtitle().empty() && page.tiles().empty() ? std::string(tr(page.subtitle().c_str())) : tr("Nothing matches");
+        const std::string note = !page.subtitle().empty() && page.tiles().empty() ? xm::shown(page.subtitle()) : tr("Nothing matches");
         small.center(area.x0, area.x1, area.y0 + 40.0f * s, 30.0f * s, th().muted, note);
         return;
     }

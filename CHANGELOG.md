@@ -13,6 +13,8 @@ What the first published version will hold.
 
 ### Menu
 
+- A change of language reaches every text at once: descriptions and page subtitles with a value in them (a switch's
+  name, a count, the game's name) are translated when shown, no longer only when the menu was made.
 - Themes: `tile.picture`, a backing for a tile's picture from the game (ink drawings made for a light page).
 - Overlay page: `overlayhide cursor`, the marks not drawn while the game shows its mouse cursor (its map, its menus).
 - Call arguments: `text:<ASCII>` passes a string (an FString parameter).

@@ -359,7 +359,7 @@ void fillPosition(PwPage* page, void* user)
     const std::lock_guard lock(g_positionsLock);
     const Position* position = positionOf(row);
     if (!position) {
-        g_host->decorate(page, "world", xm::tr("This position was forgotten."));
+        g_host->decorate(page, "world", "This position was forgotten.");
         return;
     }
     g_host->decorate(page, "world", position->map.c_str());
@@ -372,7 +372,7 @@ void fillPositions(PwPage* page, void*)
 {
     const std::lock_guard lock(g_positionsLock);
     g_positionRows.clear();
-    g_host->decorate(page, "world", xm::trf("Saved positions: {}", g_positions.size()).c_str());
+    g_host->decorate(page, "world", xm::later("Saved positions: {}", g_positions.size()).c_str());
     for (auto position = g_positions.rbegin(); position != g_positions.rend(); ++position) {
         PositionRow& row = g_positionRows.emplace_back(PositionRow{position->id, {}});
         std::snprintf(row.name, sizeof(row.name), "%s", position->name.c_str());

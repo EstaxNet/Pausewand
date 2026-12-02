@@ -499,4 +499,24 @@ const char* tr(const char* english)
     return text ? text : found->second->text[0] ? found->second->text[0] : english;
 }
 
+std::string shown(const std::string& text)
+{
+    std::size_t at = text.find(kLaterSeparator);
+    if (at == std::string::npos)
+        return tr(text.c_str());
+    const std::string pattern = tr(text.substr(0, at).c_str());
+    std::string out;
+    std::size_t from = 0;
+    // Each {} of the translated template takes the next value, itself translated; a missing value leaves {} empty.
+    for (std::size_t place; (place = pattern.find("{}", from)) != std::string::npos; from = place + 2) {
+        out += pattern.substr(from, place - from);
+        if (at != std::string::npos) {
+            const std::size_t end = text.find(kLaterSeparator, at + 1);
+            out += tr(text.substr(at + 1, end == std::string::npos ? std::string::npos : end - at - 1).c_str());
+            at = end;
+        }
+    }
+    return out + pattern.substr(from);
+}
+
 } // namespace xm

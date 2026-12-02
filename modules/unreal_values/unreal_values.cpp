@@ -707,7 +707,7 @@ bool ready(PwPage* page, const char* icon, const std::string& subtitle)
 void picturesLoading(PwPage* page)
 {
     if (const auto [loaded, total] = g_inventory->iconProgress(); loaded < total)
-        g_host->loading(page, xm::trf("Loading pictures {}/{}", loaded, total).c_str());
+        g_host->loading(page, xm::later("Loading pictures {}/{}", loaded, total).c_str());
 }
 
 // An item's text in the grid: its details, then the game's description, a blank line between.
@@ -719,7 +719,7 @@ std::string described(const std::string& details, const std::string& description
 void fillCarried(PwPage* page, void*)
 {
     g_carried = g_inventory->carried();
-    if (!ready(page, "inventory", xm::trf("Items carried: {}", g_carried.size())))
+    if (!ready(page, "inventory", xm::later("Items carried: {}", g_carried.size())))
         return;
     g_inventory->refresh();
     if (!g_inventory->carriedRead()) {
@@ -770,7 +770,7 @@ void removeCarried(void*, const size_t* tiles, size_t count, int quantity)
 void fillCatalog(PwPage* page, void*)
 {
     g_catalog = g_inventory->catalog();
-    if (!ready(page, "add", xm::trf("Items in the catalog: {}", g_catalog.size())))
+    if (!ready(page, "add", xm::later("Items in the catalog: {}", g_catalog.size())))
         return;
     std::unordered_map<std::string, int> owned, titles;
     for (const auto& item : g_inventory->carried())
@@ -854,7 +854,7 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
     const auto switches = g_holder->replace(values, effects, manifest.processEventSlot);
 
     PwPage* page = host->page(host->root, "Player");
-    host->decorate(page, "player", xm::trf("{}: what the character controlled keeps", manifest.game).c_str());
+    host->decorate(page, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
     // From the top: what the character has (show lines), what can be done once (call lines, gold), then the switches.
     // The character's values and the game functions the manifest names: on this page too.
     if (manifest.processEventSlot >= 0 && (!manifest.shows.empty() || !manifest.calls.empty() || !manifest.conditions.empty())) {
@@ -908,9 +908,9 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
         if (descriptions::g_byLabel.contains(text))
             host->describe(page, descriptions::of(text, ""));
         else
-            host->describe(page, (whole ? std::string(xm::tr("The game keeps this while it is on."))
-                                  : value ? xm::trf("Keeps {} at its maximum.", xm::tr(label.c_str()))
-                                          : xm::trf("Removes {} as soon as it comes back.", xm::tr(label.c_str())))
+            host->describe(page, (whole ? std::string("The game keeps this while it is on.")
+                                  : value ? xm::later("Keeps {} at its maximum.", label)
+                                          : xm::later("Removes {} as soon as it comes back.", label))
                                      .c_str());
     }
     followSwitches();

@@ -40,4 +40,20 @@ std::string trf(const char* english, const Args&... args)
     return std::vformat(tr(english), std::make_format_args(args...));
 }
 
+// A text with values kept to be translated when shown, not when made, so that it follows a change of language: the
+// English template, then each value, after a 0x1F separator. A value is translated too when it has a translation
+// (a switch's label), shown as it is otherwise (a number, a game's name).
+inline constexpr char kLaterSeparator = '\x1f';
+
+template <class... Args>
+std::string later(const char* english, const Args&... args)
+{
+    std::string text = english;
+    ((text += kLaterSeparator, text += std::format("{}", args)), ...);
+    return text;
+}
+
+// The text to draw in the current language: a later() text translated and formatted, any other translated by tr().
+std::string shown(const std::string& text);
+
 } // namespace xm
