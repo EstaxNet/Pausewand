@@ -9,7 +9,9 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
-What the first published version will hold.
+## [0.1.0] - 2026-12-02
+
+The first published version.
 
 ### Menu
 
