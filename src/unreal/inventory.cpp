@@ -945,15 +945,10 @@ void Inventory::loadIcons(Reader& ue)
             if (!job.texture)
                 continue; // no picture for this item
             job.name = ue.nameOf(job.texture);
-            std::int32_t flags = 0;
-            if (const std::uintptr_t at = ue.flagsOf(job.texture); at && access_.read(at, &flags, 4)) {
-                // EInternalObjectFlags::RootSet: never garbage collected. In one step: the collector's threads change
-                // the same flags meanwhile (in-process, the address is ours to write).
-                InterlockedOr(reinterpret_cast<volatile LONG*>(at), 1 << 30);
+            if (calls::keep(ue, job.texture))
                 ++iconsKept_;
-            } else {
+            else
                 ++iconsUnkept_;
-            }
         }
         if (const std::uintptr_t native = followIcon(job.texture)) {
             job.native = native;

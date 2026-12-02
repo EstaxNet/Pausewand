@@ -121,6 +121,7 @@ private:
         T value{};
         return read_(address, &value, sizeof(value)) ? value : T{};
     }
+    std::uintptr_t itemAt(std::size_t index) const; // an index's item in the object table; 0 without its chunk
     void findFieldLayout(std::uintptr_t structure) const;
     void ensureLayout(std::uintptr_t structure) const;
 

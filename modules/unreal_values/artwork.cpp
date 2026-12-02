@@ -5,6 +5,7 @@
 #include "artwork.hpp"
 
 #include "objects.hpp"
+#include "unreal/calls.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -52,7 +53,7 @@ void look(const xm::unreal::Reader& ue)
             g_done = true;
             return;
         }
-        objects::keep(ue, s.texture);
+        calls::keep(ue, s.texture);
     }
     if (const std::uintptr_t native = objects::nativeOf(*g_host, s.texture, g_line.offsets)) {
         g_host->keep(reinterpret_cast<void*>(native));

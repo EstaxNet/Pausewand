@@ -21,6 +21,7 @@ constexpr ArrayLayout kLayouts[] = {
     {0x0C, 0x08, -8, -4, 8, 4},     // a studio's engine: the chunk counts first; flags, then the object
 };
 constexpr std::size_t kChunkSize = 65536;
+constexpr std::int32_t kMaxChunks = 4096; // a plausible table's bound: 268 million objects
 // FNamePool::Blocks
 constexpr std::size_t kBlocks = 0x10;
 
@@ -87,7 +88,7 @@ ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr
         for (const ArrayLayout& layout : kLayouts) {
             const auto field = [&](std::ptrdiff_t offset) { return at<std::int32_t>(bytes, k + offset); };
             const std::int32_t count = field(layout.elements), maxChunks = field(layout.maxChunks), numChunks = field(layout.chunks);
-            if (count < 2 || count > field(layout.maxElements) || maxChunks > 4096 || numChunks > maxChunks
+            if (count < 2 || count > field(layout.maxElements) || maxChunks > kMaxChunks || numChunks > maxChunks
                 || numChunks != static_cast<std::int32_t>((count + kChunkSize - 1) / kChunkSize))
                 continue;
             if (!chunk && (!read(chunks, &chunk, 8) || !plausiblePointer(chunk)))
@@ -139,10 +140,16 @@ std::size_t Reader::objectCount() const
     return static_cast<std::size_t>(std::max(get<std::int32_t>(objects_.count), 0));
 }
 
-std::uintptr_t Reader::object(std::size_t index) const
+std::uintptr_t Reader::itemAt(std::size_t index) const
 {
     const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_.chunks) + index / kChunkSize * 8);
-    return chunk ? get<std::uint64_t>(chunk + index % kChunkSize * objects_.stride + objects_.object) : 0;
+    return chunk ? chunk + index % kChunkSize * objects_.stride : 0;
+}
+
+std::uintptr_t Reader::object(std::size_t index) const
+{
+    const std::uintptr_t item = itemAt(index);
+    return item ? get<std::uint64_t>(item + objects_.object) : 0;
 }
 
 std::uintptr_t Reader::itemOf(std::uintptr_t object) const
@@ -150,8 +157,7 @@ std::uintptr_t Reader::itemOf(std::uintptr_t object) const
     const auto index = object ? get<std::int32_t>(object + kInternalIndex) : -1;
     if (index < 0 || static_cast<std::size_t>(index) >= objectCount())
         return 0;
-    const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_.chunks) + static_cast<std::size_t>(index) / kChunkSize * 8);
-    const std::uintptr_t item = chunk ? chunk + static_cast<std::size_t>(index) % kChunkSize * objects_.stride : 0;
+    const std::uintptr_t item = itemAt(static_cast<std::size_t>(index));
     return item && get<std::uint64_t>(item + objects_.object) == object ? item : 0;
 }
 
@@ -197,8 +203,9 @@ void Reader::findFieldLayout(std::uintptr_t structure) const
     for (std::size_t child = 0x30; child < 0x80; child += 8) {
         const auto first = get<std::uint64_t>(structure + child);
         for (const std::size_t nameOffset : {0x20, 0x28, 0x30}) {
-            // Next right before the name, or before the owner (a studio's engine swaps them).
-            for (const std::size_t next : {nameOffset - 8, nameOffset - 0x10}) {
+            // FField::Next right before the name, or before the owner (a studio's engine swaps them).
+            const std::size_t beforeName = nameOffset - 8, beforeOwner = nameOffset - 0x10;
+            for (const std::size_t next : {beforeName, beforeOwner}) {
                 // The whole chain must hold, not only the first field: a word read at the wrong offset can pass for
                 // one field by chance, and the layout is kept for the session.
                 bool holds = isField(first, nameOffset);
@@ -209,7 +216,7 @@ void Reader::findFieldLayout(std::uintptr_t structure) const
                 }
                 // Before the owner only if two fields at least are linked that way: at that place a standard engine
                 // keeps the owner, which a one-field chain cannot tell apart.
-                if (holds && (next == nameOffset - 8 || count >= 2)) {
+                if (holds && (next == beforeName || count >= 2)) {
                     childProperties_ = child;
                     fieldName_ = nameOffset;
                     fieldNext_ = next;

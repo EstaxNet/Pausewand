@@ -608,7 +608,7 @@ bool advance(const xm::unreal::Reader& ue, std::size_t line, bool mayLoad)
             return false;
         }
         look.name = ue.nameOf(look.texture);
-        objects::keep(ue, look.texture);
+        calls::keep(ue, look.texture);
     }
     // Freed meanwhile despite the RootSet flag (Unreal 5 games do, the inventory saw it too): loaded again.
     if (!ue.itemOf(look.texture) || ue.nameOf(look.texture) != look.name) {

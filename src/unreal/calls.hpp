@@ -3,6 +3,7 @@
 // Calls of game functions through Unreal's UObject::ProcessEvent, on the game thread.
 // ProcessEvent is detoured once: on the game thread (the process's main thread), each pass runs the call
 // queued by the pipe, then the game's own. Creator tool: the detour stays until the game exits.
+// Also what is done in-process to the game's objects outside a call: keeping one from garbage collection.
 
 #include "core/unreal.hpp"
 #include "unreal/location.hpp"
@@ -99,5 +100,9 @@ struct Event {
 };
 void captureEvents(std::vector<std::uintptr_t> functions);
 std::vector<Event> takeEvents();
+
+// Keeps an object from garbage collection for the rest of the session (the RootSet internal flag). False if it has no
+// entry in the object table.
+bool keep(const xm::unreal::Reader& ue, std::uintptr_t object);
 
 } // namespace calls

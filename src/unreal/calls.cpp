@@ -824,4 +824,14 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
     return {};
 }
 
+bool keep(const xm::unreal::Reader& ue, std::uintptr_t object)
+{
+    const std::uintptr_t flags = ue.flagsOf(object);
+    // EInternalObjectFlags::RootSet, in one step: the collector's threads change the same flags meanwhile (in-process,
+    // the address is ours to write).
+    if (flags)
+        InterlockedOr(reinterpret_cast<volatile LONG*>(flags), 1 << 30);
+    return flags != 0;
+}
+
 } // namespace calls

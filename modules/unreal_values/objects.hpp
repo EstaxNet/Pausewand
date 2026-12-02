@@ -76,10 +76,6 @@ std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintpt
 // object: not reflected, they depend on the engine version, a manifest gives them); 0 if a step is missing (not made yet).
 std::uintptr_t nativeOf(const PwHost& host, std::uintptr_t texture, std::span<const std::int32_t> offsets);
 
-// Keeps an object from garbage collection for the rest of the session (the RootSet internal flag). False if it has no
-// entry in the object table.
-bool keep(const xm::unreal::Reader& ue, std::uintptr_t object);
-
 // Whether the array of names (TArray<FName>) at `at` holds `name` ("Wolf_1": an FName's number as its suffix).
 bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name);
 
