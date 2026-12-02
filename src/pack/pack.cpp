@@ -209,6 +209,7 @@ std::optional<Files> open(std::span<const std::uint8_t> pack, std::span<const st
         for (std::string& part : parts) {
             if (plain.size() - at < 4 || plain.size() - at - 4 < get32(plain.data() + at)) {
                 error = "malformed content";
+                files.emplace_back(std::move(parts[0]), std::move(parts[1])); // the part read so far, wiped too
                 wipe(files);
                 return std::nullopt;
             }
@@ -223,8 +224,10 @@ std::optional<Files> open(std::span<const std::uint8_t> pack, std::span<const st
 
 void wipe(Files& files)
 {
-    for (auto& [name, data] : files)
+    for (auto& [name, data] : files) {
+        SecureZeroMemory(name.data(), name.size());
         SecureZeroMemory(data.data(), data.size());
+    }
 }
 
 const std::string* find(const Files& files, std::string_view name)

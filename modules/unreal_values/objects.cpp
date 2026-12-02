@@ -280,12 +280,12 @@ std::uintptr_t nativeOf(const PwHost& host, std::uintptr_t texture, std::span<co
 
 bool keep(const xm::unreal::Reader& ue, std::uintptr_t object)
 {
-    const std::uintptr_t item = ue.itemOf(object);
+    const std::uintptr_t flags = ue.flagsOf(object);
     // EInternalObjectFlags::RootSet, in one step: the collector's threads change the same flags meanwhile (in-process,
     // the address is ours to write).
-    if (item)
-        InterlockedOr(reinterpret_cast<volatile LONG*>(item + 8), 1 << 30);
-    return item != 0;
+    if (flags)
+        InterlockedOr(reinterpret_cast<volatile LONG*>(flags), 1 << 30);
+    return flags != 0;
 }
 
 bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name)

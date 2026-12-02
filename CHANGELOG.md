@@ -9,6 +9,13 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+### Menu
+
+- Engines with the object table laid out otherwise: an object kept from garbage collection (a picture the menu shows)
+  is marked where that table keeps its flags. 0.1.0 wrote over the object's address in the table instead.
+- A sealed pack's file names are overwritten too once read, and so is what a malformed pack held. What the menu takes
+  from the manifest (names, offsets) stays in memory while it runs.
+
 ## [0.1.0] - 2026-12-02
 
 The first published version.

@@ -207,7 +207,9 @@ void Reader::findFieldLayout(std::uintptr_t structure) const
                     field = get<std::uint64_t>(field + next);
                     holds = !field || isField(field, nameOffset);
                 }
-                if (holds) {
+                // Before the owner only if two fields at least are linked that way: at that place a standard engine
+                // keeps the owner, which a one-field chain cannot tell apart.
+                if (holds && (next == nameOffset - 8 || count >= 2)) {
                     childProperties_ = child;
                     fieldName_ = nameOffset;
                     fieldNext_ = next;
@@ -269,7 +271,8 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
     std::vector<Field> out;
     if (!fieldName_ || !structure)
         return out;
-    // FField: ClassPrivate at 8, Next right before NamePrivate; FProperty::Offset_Internal 0x24 after the name.
+    // FField: ClassPrivate at 8, Next at fieldNext_ (before NamePrivate, or before the owner); FProperty::Offset_Internal
+    // 0x24 after the name.
     auto field = get<std::uint64_t>(structure + childProperties_);
     for (int guard = 0; field && guard < 4096; ++guard) {
         // After the name (8): FlagsPrivate (4, padded to 8), then FProperty: ArrayDim (+0x10), ElementSize (+0x14),
