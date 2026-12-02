@@ -10,10 +10,16 @@ namespace {
 constexpr std::size_t kClass = 0x10;
 constexpr std::size_t kName = 0x18;
 constexpr std::size_t kOuter = 0x20;
-// FUObjectArray::ObjObjects
-constexpr std::size_t kChunks = 0x10;
-constexpr std::size_t kNumElements = 0x24;
-constexpr std::size_t kNumChunks = 0x2C;
+// FUObjectArray::ObjObjects, its fields relative to the chunk table's: max elements, elements, max chunks, chunks; and
+// in an item, the object and its flags.
+struct ArrayLayout {
+    std::ptrdiff_t maxElements, elements, maxChunks, chunks;
+    std::size_t object, flags;
+};
+constexpr ArrayLayout kLayouts[] = {
+    {0x10, 0x14, 0x18, 0x1C, 0, 8}, // Unreal's: the chunk table, preallocated objects, then the counts
+    {0x0C, 0x08, -8, -4, 8, 4},     // a studio's engine: the chunk counts first; flags, then the object
+};
 constexpr std::size_t kChunkSize = 65536;
 // FNamePool::Blocks
 constexpr std::size_t kBlocks = 0x10;
@@ -70,40 +76,38 @@ std::uintptr_t findNamePool(const Read& read, std::uintptr_t begin, std::uintptr
     return best;
 }
 
-std::uintptr_t findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end)
+ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end)
 {
     const auto bytes = readRange(read, begin, end);
-    for (std::size_t k = 0; k + 0x30 <= bytes.size(); k += 8) {
-        const auto chunks = at<std::uint64_t>(bytes, k + kChunks);
-        const auto maxElements = at<std::int32_t>(bytes, k + 0x20);
-        const auto count = at<std::int32_t>(bytes, k + kNumElements);
-        const auto maxChunks = at<std::int32_t>(bytes, k + 0x28);
-        const auto numChunks = at<std::int32_t>(bytes, k + kNumChunks);
-        if (!plausiblePointer(chunks) || count < 2 || count > maxElements || maxChunks > 4096
-            || numChunks > maxChunks || numChunks != static_cast<std::int32_t>((count + kChunkSize - 1) / kChunkSize))
-            continue;
+    for (std::size_t k = 8; k + 0x20 <= bytes.size(); k += 8) {
+        const auto chunks = at<std::uint64_t>(bytes, k);
         std::uint64_t chunk = 0;
-        if (!read(chunks, &chunk, 8) || !plausiblePointer(chunk))
+        if (!plausiblePointer(chunks))
             continue;
-        for (const std::size_t stride : {16, 24}) {
-            std::uint64_t first = 0, second = 0;
-            std::int32_t index0 = -1, index1 = -1;
-            if (read(chunk, &first, 8) && read(chunk + stride, &second, 8) && plausiblePointer(first)
-                && plausiblePointer(second) && read(first + kInternalIndex, &index0, 4)
-                && read(second + kInternalIndex, &index1, 4) && index0 == 0 && index1 == 1)
-                return begin + k;
+        for (const ArrayLayout& layout : kLayouts) {
+            const auto field = [&](std::ptrdiff_t offset) { return at<std::int32_t>(bytes, k + offset); };
+            const std::int32_t count = field(layout.elements), maxChunks = field(layout.maxChunks), numChunks = field(layout.chunks);
+            if (count < 2 || count > field(layout.maxElements) || maxChunks > 4096 || numChunks > maxChunks
+                || numChunks != static_cast<std::int32_t>((count + kChunkSize - 1) / kChunkSize))
+                continue;
+            if (!chunk && (!read(chunks, &chunk, 8) || !plausiblePointer(chunk)))
+                break;
+            for (const std::size_t stride : {16, 24}) {
+                std::uint64_t first = 0, second = 0;
+                std::int32_t index0 = -1, index1 = -1;
+                if (read(chunk + layout.object, &first, 8) && read(chunk + stride + layout.object, &second, 8)
+                    && plausiblePointer(first) && plausiblePointer(second) && read(first + kInternalIndex, &index0, 4)
+                    && read(second + kInternalIndex, &index1, 4) && index0 == 0 && index1 == 1)
+                    return {begin + k, begin + k + layout.elements, stride, layout.object, layout.flags};
+            }
         }
     }
-    return 0;
+    return {};
 }
 
-Reader::Reader(Read read, std::uintptr_t namePool, std::uintptr_t objectArray)
-    : read_(std::move(read)), names_(namePool), objects_(objectArray)
+Reader::Reader(Read read, std::uintptr_t namePool, const ObjectArray& objects)
+    : read_(std::move(read)), names_(namePool), objects_(objects)
 {
-    const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_ + kChunks));
-    for (const std::size_t stride : {16, 24})
-        if (get<std::int32_t>(get<std::uint64_t>(chunk + stride) + kInternalIndex) == 1)
-            itemStride_ = stride;
 }
 
 std::string Reader::name(std::uint32_t index) const
@@ -132,13 +136,13 @@ std::string Reader::name(std::uint32_t index) const
 
 std::size_t Reader::objectCount() const
 {
-    return static_cast<std::size_t>(std::max(get<std::int32_t>(objects_ + kNumElements), 0));
+    return static_cast<std::size_t>(std::max(get<std::int32_t>(objects_.count), 0));
 }
 
 std::uintptr_t Reader::object(std::size_t index) const
 {
-    const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_ + kChunks) + index / kChunkSize * 8);
-    return chunk ? get<std::uint64_t>(chunk + index % kChunkSize * itemStride_) : 0;
+    const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_.chunks) + index / kChunkSize * 8);
+    return chunk ? get<std::uint64_t>(chunk + index % kChunkSize * objects_.stride + objects_.object) : 0;
 }
 
 std::uintptr_t Reader::itemOf(std::uintptr_t object) const
@@ -146,9 +150,15 @@ std::uintptr_t Reader::itemOf(std::uintptr_t object) const
     const auto index = object ? get<std::int32_t>(object + kInternalIndex) : -1;
     if (index < 0 || static_cast<std::size_t>(index) >= objectCount())
         return 0;
-    const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_ + kChunks) + static_cast<std::size_t>(index) / kChunkSize * 8);
-    const std::uintptr_t item = chunk ? chunk + static_cast<std::size_t>(index) % kChunkSize * itemStride_ : 0;
-    return item && get<std::uint64_t>(item) == object ? item : 0;
+    const auto chunk = get<std::uint64_t>(get<std::uint64_t>(objects_.chunks) + static_cast<std::size_t>(index) / kChunkSize * 8);
+    const std::uintptr_t item = chunk ? chunk + static_cast<std::size_t>(index) % kChunkSize * objects_.stride : 0;
+    return item && get<std::uint64_t>(item + objects_.object) == object ? item : 0;
+}
+
+std::uintptr_t Reader::flagsOf(std::uintptr_t object) const
+{
+    const std::uintptr_t item = itemOf(object);
+    return item ? item + objects_.flags : 0;
 }
 
 std::uintptr_t Reader::classOf(std::uintptr_t object) const
@@ -187,18 +197,22 @@ void Reader::findFieldLayout(std::uintptr_t structure) const
     for (std::size_t child = 0x30; child < 0x80; child += 8) {
         const auto first = get<std::uint64_t>(structure + child);
         for (const std::size_t nameOffset : {0x20, 0x28, 0x30}) {
-            // The whole chain must hold (each field's Next right before its name), not only the first field: a word
-            // read at the wrong offset can pass for one field by chance, and the layout is kept for the session.
-            bool holds = isField(first, nameOffset);
-            int count = 0;
-            for (std::uintptr_t field = first; holds && field && count < 512; ++count) {
-                field = get<std::uint64_t>(field + nameOffset - 8);
-                holds = !field || isField(field, nameOffset);
-            }
-            if (holds) {
-                childProperties_ = child;
-                fieldName_ = nameOffset;
-                return;
+            // Next right before the name, or before the owner (a studio's engine swaps them).
+            for (const std::size_t next : {nameOffset - 8, nameOffset - 0x10}) {
+                // The whole chain must hold, not only the first field: a word read at the wrong offset can pass for
+                // one field by chance, and the layout is kept for the session.
+                bool holds = isField(first, nameOffset);
+                int count = 0;
+                for (std::uintptr_t field = first; holds && field && count < 512; ++count) {
+                    field = get<std::uint64_t>(field + next);
+                    holds = !field || isField(field, nameOffset);
+                }
+                if (holds) {
+                    childProperties_ = child;
+                    fieldName_ = nameOffset;
+                    fieldNext_ = next;
+                    return;
+                }
             }
         }
     }
@@ -268,7 +282,7 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
         if (out.back().type == "StructProperty")
             if (const auto inner = get<std::uint64_t>(field + fieldName_ + 0x50); inner && nameOf(classOf(inner)).ends_with("Struct"))
                 out.back().structure = inner;
-        field = get<std::uint64_t>(field + fieldName_ - 8);
+        field = get<std::uint64_t>(field + fieldNext_);
     }
     return out;
 }
@@ -443,7 +457,8 @@ std::optional<Reader> attach(const Read& read, std::uintptr_t imageBase)
     if (!read(imageBase + 0x3C, &lfanew, 4) || !read(imageBase + lfanew + 6, &sections, 2)
         || !read(imageBase + lfanew + 20, &optionalSize, 2))
         return std::nullopt;
-    std::uintptr_t names = 0, objects = 0;
+    std::uintptr_t names = 0;
+    ObjectArray objects;
     for (std::uint16_t i = 0; i < sections; ++i) {
         char header[40] = {};
         if (!read(imageBase + lfanew + 24 + optionalSize + i * 40u, header, sizeof(header)))
@@ -458,9 +473,9 @@ std::optional<Reader> attach(const Read& read, std::uintptr_t imageBase)
             continue;
         const std::uintptr_t begin = imageBase + rva;
         names = names ? names : findNamePool(read, begin, begin + size);
-        objects = objects ? objects : findObjectArray(read, begin, begin + size);
+        objects = objects.chunks ? objects : findObjectArray(read, begin, begin + size);
     }
-    if (!names || !objects)
+    if (!names || !objects.chunks)
         return std::nullopt;
     return Reader(read, names, objects);
 }

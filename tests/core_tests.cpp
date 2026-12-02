@@ -684,6 +684,11 @@ static void sealedPacks()
     const auto opened = pack::open(sealed, keys->secret, keys->publicKey, error);
     CHECK(opened && *opened == files && pack::find(*opened, "theme") && *pack::find(*opened, "theme") == "accent #F8B36F\n");
     CHECK(std::search(sealed.begin(), sealed.end(), std::begin("My Game"), std::end("My Game") - 1) == sealed.end());
+    auto wiped = *opened;
+    pack::wipe(wiped);
+    CHECK(wiped.size() == files.size() && wiped[0].second.size() == files[0].second.size() && std::ranges::all_of(wiped, [](const auto& file) {
+        return std::ranges::all_of(file.second, [](char c) { return c == 0; });
+    }));
 
     // One byte changed anywhere: refused, by the signature.
     for (const std::size_t at : {std::size_t{5}, std::size_t{12}, sealed.size() / 2, sealed.size() - 1}) {
@@ -989,9 +994,10 @@ static void unrealReflection()
     put64(heroStats + 0x20, hero);
 
     CHECK(unreal::findNamePool(read, 0x200000, 0x200400) == 0x200040);
-    CHECK(unreal::findObjectArray(read, 0x200000, 0x200400) == array);
+    const unreal::ObjectArray found = unreal::findObjectArray(read, 0x200000, 0x200400);
+    CHECK(found.chunks == array + 0x10 && found.count == array + 0x24 && found.stride == 24 && found.object == 0 && found.flags == 8);
 
-    const unreal::Reader reader(read, 0x200040, array);
+    const unreal::Reader reader(read, 0x200040, found);
     CHECK(reader.name(nStamina) == "Stamina");
     CHECK(reader.objectCount() == 10);
     CHECK(reader.object(4) == instance);
@@ -1018,6 +1024,40 @@ static void unrealReflection()
     const auto attached = unreal::attach(read, 0xF0000);
     CHECK(attached && attached->objectCount() == 10 && attached->playerPawn() == hero);
     CHECK(!unreal::attach(read, 0xE0000));
+
+    // A studio's engine orders the table otherwise: chunk counts, chunk table, elements, max
+    // elements; each item its flags, then the object. The same objects, in a copy laid out that way at 0x700000.
+    put32(0x700100, 10);           // max chunks
+    put32(0x700104, 1);            // chunks
+    put64(0x700108, 0x700200);     // chunk table
+    put32(0x700110, 10);           // elements
+    put32(0x700114, 1000);         // max elements
+    put64(0x700200, 0x710000);     // chunk 0
+    for (std::uint32_t i = 0; i < 10; ++i) {
+        put32(0x710000 + i * 24 + 4, i == 0 ? 1u << 30 : 0); // flags; RootSet on the first
+        put64(0x710000 + i * 24 + 8, 0x400000 + i * 0x100);
+    }
+    const unreal::ObjectArray studio = unreal::findObjectArray(read, 0x700000, 0x700400);
+    CHECK(studio.chunks == 0x700108 && studio.count == 0x700110 && studio.object == 8 && studio.flags == 4);
+    const unreal::Reader studioReader(read, 0x200040, studio);
+    std::uint32_t rootFlags = 0;
+    CHECK(studioReader.objectCount() == 10 && studioReader.object(4) == instance && studioReader.itemOf(hero) == 0x710000 + 8 * 24);
+    CHECK(read(studioReader.flagsOf(classClass), &rootFlags, 4) && rootFlags == 1u << 30 && studioReader.flagsOf(0x123450) == 0);
+    // Its fields: Next at 0x10, before the owner (a tagged pointer, odd), not right before the name.
+    const std::uintptr_t swapped = 0x720000;
+    put64(swapped + 0x50, 0x720100);
+    put64(0x720100 + 0x08, 0x500100);
+    put64(0x720100 + 0x10, 0x720200);
+    put64(0x720100 + 0x18, swapped | 1);
+    put32(0x720100 + 0x20, nHealth);
+    put32(0x720100 + 0x44, 0x40);
+    put64(0x720200 + 0x08, 0x500100);
+    put64(0x720200 + 0x18, swapped | 1);
+    put32(0x720200 + 0x20, nStamina);
+    put32(0x720200 + 0x44, 0x80);
+    const auto swappedFields = studioReader.fields(swapped);
+    CHECK(swappedFields.size() == 2 && swappedFields[0].name == "Health" && swappedFields[1].name == "Stamina"
+          && swappedFields[1].offset == 0x80);
 
     // A blueprint class is a class too: its own class is BlueprintGeneratedClass, not Class.
     const auto nGenerated = addName("BlueprintGeneratedClass"), nHeroC = addName("Hero_C");

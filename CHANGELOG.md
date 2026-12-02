@@ -13,6 +13,9 @@ What the first published version will hold.
 
 ### Menu
 
+- Unreal engines built by a studio with the object table and property fields laid out otherwise
+  are read: each layout is recognized when the game starts.
+- A sealed manifest's text is overwritten once read, so it does not stay readable in freed memory.
 - A change of language reaches every text at once: descriptions and page subtitles with a value in them (a switch's
   name, a count, the game's name) are translated when shown, no longer only when the menu was made.
 - Themes: `tile.picture`, a backing for a tile's picture from the game (ink drawings made for a light page).

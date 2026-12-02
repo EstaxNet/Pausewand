@@ -46,9 +46,17 @@ constexpr std::uintptr_t kAttributeCurrentValue = 12;
 // FNamePool: a lock, the current block and cursor, then the block pointers; block 0 starts with "None".
 // Searched in [begin, end), typically the executable's .data section. 0 if not found.
 std::uintptr_t findNamePool(const Read& read, std::uintptr_t begin, std::uintptr_t end);
-// FUObjectArray: three ints and a bool, then the chunk table, its sizes and chunk count.
+// FUObjectArray's object table: where its chunk table and element count are, and where each item (FUObjectItem) keeps
+// the object and its internal flags. Engines built by a studio may order these fields otherwise.
+struct ObjectArray {
+    std::uintptr_t chunks = 0; // the field holding the chunk table's address; 0: not found
+    std::uintptr_t count = 0;  // the field holding the number of elements
+    std::size_t stride = 24;   // bytes per item
+    std::size_t object = 0;    // the object's place in an item
+    std::size_t flags = 8;     // the internal flags' place in an item (EInternalObjectFlags, RootSet is 1 << 30)
+};
 // Recognized by consistent counts and by its first two objects holding indexes 0 and 1.
-std::uintptr_t findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end);
+ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end);
 
 // In blueprint bytecode, the bool constant (0x27 true, 0x28 false) passed as a call's argument that `following` other
 // arguments follow, the call's arguments starting at `start` (right after the called function's pointer): its index in
@@ -58,15 +66,17 @@ std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script,
 
 class Reader {
 public:
-    Reader(Read read, std::uintptr_t namePool, std::uintptr_t objectArray);
+    Reader(Read read, std::uintptr_t namePool, const ObjectArray& objects);
 
     std::string name(std::uint32_t index) const; // "" if unreadable
     // An FName in full: its text, then "_n-1" for a number n > 0 ("Arrow_2" is "Arrow" numbered 3).
     std::string name(std::uint32_t index, std::uint32_t number) const;
     std::size_t objectCount() const;
     std::uintptr_t object(std::size_t index) const; // 0 if empty or unreadable
-    // The object's entry in the object table (FUObjectItem: the object, then its internal flags at +8), or 0.
+    // The object's entry in the object table (FUObjectItem), or 0: an object not in the table is not alive.
     std::uintptr_t itemOf(std::uintptr_t object) const;
+    // Where the object's internal flags are in its entry, or 0.
+    std::uintptr_t flagsOf(std::uintptr_t object) const;
     std::uintptr_t classOf(std::uintptr_t object) const;
     std::uintptr_t outerOf(std::uintptr_t object) const;
     std::string nameOf(std::uintptr_t object) const;
@@ -116,11 +126,11 @@ private:
 
     Read read_;
     std::uintptr_t names_;
-    std::uintptr_t objects_;
-    std::size_t itemStride_ = 24;
+    ObjectArray objects_;
     // UStruct::ChildProperties and FField::NamePrivate, found by trial (see findFieldLayout).
     mutable std::size_t childProperties_ = 0;
     mutable std::size_t fieldName_ = 0;
+    mutable std::size_t fieldNext_ = 0; // FField::Next
     mutable bool triedActor_ = false;
     mutable std::int32_t pawnOffset_ = -1; // the Pawn field of the player controller's class, -1 until found
 };

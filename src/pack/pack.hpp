@@ -40,6 +40,9 @@ Bytes seal(const Files& files, std::span<const std::uint8_t, 32> secret, std::sp
 std::optional<Files> open(std::span<const std::uint8_t> pack, std::span<const std::uint8_t, 32> secret,
                           std::span<const std::uint8_t> publicKey, std::string& error);
 
+// Overwrites the files' contents with zeros, once read: their memory, freed, would keep them until reused.
+void wipe(Files& files);
+
 // The content of the file `name` in `files`, or nullptr.
 const std::string* find(const Files& files, std::string_view name);
 

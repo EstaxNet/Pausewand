@@ -194,6 +194,11 @@ std::optional<Files> open(std::span<const std::uint8_t> pack, std::span<const st
     std::memcpy(nonce.data(), pack.data() + 8, kNonce);
     std::memcpy(tag.data(), pack.data() + 8 + kNonce, kTag);
     Bytes plain(size);
+    // The plain content is wiped on every way out: freed memory keeps what it held.
+    const struct Wipe {
+        Bytes& bytes;
+        ~Wipe() { SecureZeroMemory(bytes.data(), bytes.size()); }
+    } wipePlain{plain};
     if (!gcm(false, secret, nonce.data(), tag.data(), pack.data() + kHeader, plain.data(), size)) {
         error = "cannot decrypt: sealed with another key";
         return std::nullopt;
@@ -204,6 +209,7 @@ std::optional<Files> open(std::span<const std::uint8_t> pack, std::span<const st
         for (std::string& part : parts) {
             if (plain.size() - at < 4 || plain.size() - at - 4 < get32(plain.data() + at)) {
                 error = "malformed content";
+                wipe(files);
                 return std::nullopt;
             }
             const std::size_t length = get32(plain.data() + at);
@@ -213,6 +219,12 @@ std::optional<Files> open(std::span<const std::uint8_t> pack, std::span<const st
         files.emplace_back(std::move(parts[0]), std::move(parts[1]));
     }
     return files;
+}
+
+void wipe(Files& files)
+{
+    for (auto& [name, data] : files)
+        SecureZeroMemory(data.data(), data.size());
 }
 
 const std::string* find(const Files& files, std::string_view name)

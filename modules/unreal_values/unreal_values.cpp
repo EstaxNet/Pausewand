@@ -148,14 +148,17 @@ std::optional<xm::Manifest> findManifest(std::string& theme)
             continue;
         std::string error;
         const auto content = stored(name);
-        const auto files = content ? openPack(*content, error) : std::nullopt;
+        auto files = content ? openPack(*content, error) : std::nullopt;
         const std::string* text = files ? xm::pack::find(*files, "manifest") : nullptr;
         auto manifest = text ? xm::parseManifest(*text, error) : std::nullopt;
-        if (!manifest) {
+        const bool ours = manifest && forGame(*manifest, game);
+        if (const std::string* sealedTheme = ours ? xm::pack::find(*files, "theme") : nullptr)
+            theme = *sealedTheme;
+        if (files)
+            xm::pack::wipe(*files); // the manifest's text, once parsed
+        if (!manifest)
             say(std::format("{}: {}", name, files && !text ? "no manifest in the pack" : error));
-        } else if (forGame(*manifest, game)) {
-            if (const std::string* sealedTheme = xm::pack::find(*files, "theme"))
-                theme = *sealedTheme;
+        else if (ours) {
             say(name + ": sealed manifest opened");
             return manifest;
         }
