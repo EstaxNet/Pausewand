@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Menu
 
+- Each lines: several classes under one label are each walked (only the first one's was).
 - Inventory: `ids <id with {row}>` (`ids AC_{row}`) makes each row's id from its name, for a game that adds by
   such ids.
 - Call lines: a `{rows:<table path>:<field>}` argument calls the function once per row of a DataTable, given that

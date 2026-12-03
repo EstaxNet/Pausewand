@@ -14,6 +14,7 @@
 #include <pausewand.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -37,6 +38,7 @@ constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before any
 const PwHost* g_host = nullptr;
 Object g_object;
 
+// The lines of one label, under its switch; they may name several classes (two kinds of bell), all found by one walk.
 struct Group {
     std::string label;
     std::vector<xm::ManifestEach> lines;
@@ -45,7 +47,19 @@ struct Group {
     std::unordered_set<std::uintptr_t> applied;
     std::deque<std::uintptr_t> pending;
     std::chrono::steady_clock::time_point scanned;
-    std::uintptr_t objectClass = 0; // the class, found once: the scan compares addresses, not names
+    std::vector<std::uintptr_t> lineClasses; // each line's class, found once (0: not yet): the walk compares addresses
+    bool one = false;                        // its lines name one object (">"), not a class to walk
+
+    // Whether line i acts on an object of that class.
+    bool acts(std::size_t i, std::uintptr_t objectClass) const { return one || (i < lineClasses.size() && lineClasses[i] == objectClass); }
+    // The first line acting on objects of that class (its `when` decides for them), or none.
+    const xm::ManifestEach* lineFor(std::uintptr_t objectClass) const
+    {
+        for (std::size_t i = 0; i < lines.size(); ++i)
+            if (acts(i, objectClass))
+                return &lines[i];
+        return nullptr;
+    }
     std::chrono::steady_clock::time_point missedAt; // ">": its object not found then (each look walks the table)
     bool told = false;              // the count logged since it was switched on
     bool timed = false;             // a scan's duration logged once
@@ -157,7 +171,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
             (group.scanAt || now - group.scanned <= kRescan)) {
             group.knownAt = now;
             for (const std::uintptr_t object : group.known)
-                if (ue.itemOf(object) && ue.classOf(object) == group.objectClass) // not another object at its address
+                if (ue.itemOf(object) && group.lineFor(ue.classOf(object))) // not another object at its address
                     group.pending.push_front(object);
         }
         if (group.scanAt == 0 && group.pending.empty() && now - group.scanned > kRescan) {
@@ -167,9 +181,12 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
             // back.
             std::erase_if(group.applied, [&](std::uintptr_t object) { return !ue.itemOf(object); });
             for (auto it = group.applied.begin(); it != group.applied.end();)
-                it = stillWanted(ue, *it, group.lines.front()) ? std::next(it) : group.applied.erase(it);
-            const std::string& objectClass = group.lines.front().objectClass;
-            if (objectClass.find('>') != std::string::npos) {
+                if (const auto* line = group.lineFor(ue.classOf(*it)); line && stillWanted(ue, *it, *line))
+                    it = std::next(it);
+                else
+                    it = group.applied.erase(it);
+            if (group.one) {
+                const std::string& objectClass = group.lines.front().objectClass;
                 // One object, no walk: the one it names now (another after a load), called again as the walk's are.
                 if (now - group.missedAt > std::chrono::seconds(10)) {
                     if (const std::uintptr_t object = g_object(ue, objectClass, pawn))
@@ -178,9 +195,11 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                         group.missedAt = now;
                 }
             } else {
-                if (!group.objectClass)
-                    group.objectClass = ue.findClass(objectClass);
-                group.scanAt = group.objectClass ? 1 : 0; // index + 1: 0 means no walk
+                group.lineClasses.resize(group.lines.size());
+                for (std::size_t l = 0; l < group.lines.size(); ++l)
+                    if (!group.lineClasses[l])
+                        group.lineClasses[l] = ue.findClass(group.lines[l].objectClass);
+                group.scanAt = std::ranges::any_of(group.lineClasses, [](std::uintptr_t c) { return c != 0; }) ? 1 : 0; // index + 1: 0, no walk
             }
         }
         // That class exactly: the player's own object may be of a class deriving from it. The object table is walked
@@ -194,7 +213,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
             for (const std::size_t count = ue.objectCount(); i < count; ++i) {
                 if ((i & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
                     break;
-                if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == group.objectClass)
+                if (const std::uintptr_t object = ue.object(i); object && group.lineFor(ue.classOf(object)))
                     if (const std::string name = ue.nameOf(object); name != "None" && !name.starts_with("Default__")) {
                         group.pending.push_back(object);
                         group.walkFound.push_back(object);
@@ -221,10 +240,13 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         while (!group.pending.empty() && std::chrono::steady_clock::now() < deadline) {
             const std::uintptr_t object = group.pending.front();
             group.pending.pop_front();
-            if (!ue.itemOf(object) || unsettled(ue, object) || !wanted(ue, object, group.lines.front()))
+            const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
+            const auto* first = group.lineFor(objectClass);
+            if (!first || unsettled(ue, object) || !wanted(ue, object, *first))
                 continue; // gone meanwhile, or not to act on now (looked at again at the next scan)
-            for (const xm::ManifestEach& line : group.lines)
-                callOn(ue, object, line.label, line.function, line.onArgs);
+            for (std::size_t l = 0; l < group.lines.size(); ++l)
+                if (group.acts(l, objectClass))
+                    callOn(ue, object, group.lines[l].label, group.lines[l].function, group.lines[l].onArgs);
             group.applied.insert(object);
         }
         if (group.pending.empty() && !group.told && !group.applied.empty()) {
@@ -241,11 +263,13 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         while (!group.applied.empty() && std::chrono::steady_clock::now() < deadline) {
             const std::uintptr_t object = *group.applied.begin();
             group.applied.erase(group.applied.begin());
-            if (!ue.itemOf(object) || unsettled(ue, object) || !stillWanted(ue, object, group.lines.front()))
+            const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
+            const auto* first = group.lineFor(objectClass);
+            if (!first || unsettled(ue, object) || !stillWanted(ue, object, *first))
                 continue;
-            for (const xm::ManifestEach& line : group.lines)
-                if (line.restores)
-                    callOn(ue, object, line.label, line.function, line.offArgs);
+            for (std::size_t l = 0; l < group.lines.size(); ++l)
+                if (group.acts(l, objectClass) && group.lines[l].restores)
+                    callOn(ue, object, group.lines[l].label, group.lines[l].function, group.lines[l].offArgs);
         }
     }
     group.busy = !group.applied.empty() || !group.pending.empty();
@@ -266,8 +290,8 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             group = std::prev(g_groups.end());
             host->toggle(page, line.label.c_str(), &group->on);
             // One object (">"): no default, only the manifest's own description.
-            const bool one = line.objectClass.find('>') != std::string::npos;
-            host->describe(page, descriptions::of(line.label, one ? "" : "Every character the game has, the ones that appear later too."));
+            group->one = line.objectClass.find('>') != std::string::npos;
+            host->describe(page, descriptions::of(line.label, group->one ? "" : "Every character the game has, the ones that appear later too."));
         }
         group->lines.push_back(line);
     }

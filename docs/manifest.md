@@ -245,7 +245,7 @@ each <label> <class> <function> [arguments] [/ arguments] [when [not] <function>
 ```
 
 While the switch is on, the function is called once on every object of that class (that class exactly), and on the
-ones that appear later. After `/`, the arguments of a call made when the switch goes off. After `when`, a function of
+ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one walk; the first line of a class gives the `when` for its objects. After `/`, the arguments of a call made when the switch goes off. After `when`, a function of
 the object, with its arguments, that returns true for the objects to act on (false after `when not`); an object for
 which that changes is left, and acted on again when it changes back (looked at every 2 s). So a flag the game clears
 is set again:
