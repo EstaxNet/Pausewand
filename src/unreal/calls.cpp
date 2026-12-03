@@ -9,6 +9,7 @@
 #include <array>
 #include <utility>
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <charconv>
 #include <cstring>
@@ -53,6 +54,15 @@ struct Block {
 Block g_blocks[kMaxBlocks];
 std::atomic<int> g_blockCount{0};
 std::mutex g_blocking;
+
+// addAfter's one function: its parameters' offsets and the delta, set before the function that makes them seen. The
+// rest is written by the thread making the calls (the game's), read by any.
+std::int32_t g_addIn = 0, g_addOut = 0;
+const float* g_addDelta = nullptr;
+std::atomic<std::uintptr_t> g_addFunction{0};
+std::atomic<std::uint64_t> g_addCalls{0};
+std::atomic<float> g_addLast{0}, g_addLastIn{0};
+std::atomic<bool> g_adding{true};
 
 std::atomic<bool> g_tracing{false};
 std::mutex g_traceLock;
@@ -196,8 +206,18 @@ void __fastcall detour(void* object, void* function, void* params)
         trace(function, params);
     if (g_capturing.load(std::memory_order_relaxed))
         capture(object, function, params);
-    if (!dropped(function, params))
-        g_original(object, function, params);
+    if (dropped(function, params))
+        return;
+    g_original(object, function, params);
+    if (params && reinterpret_cast<std::uintptr_t>(function) == g_addFunction.load(std::memory_order_acquire)) {
+        const float in = *reinterpret_cast<const float*>(static_cast<std::uint8_t*>(params) + g_addIn);
+        float& out = *reinterpret_cast<float*>(static_cast<std::uint8_t*>(params) + g_addOut);
+        g_addCalls.fetch_add(1, std::memory_order_relaxed);
+        g_addLastIn.store(in, std::memory_order_relaxed);
+        if (g_adding.load(std::memory_order_relaxed))
+            out += std::atomic_ref(*const_cast<float*>(g_addDelta)).load(std::memory_order_relaxed);
+        g_addLast.store(out, std::memory_order_relaxed);
+    }
 }
 
 // The game thread of Unreal on Windows is the process's main thread: the oldest one.
@@ -551,6 +571,20 @@ const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Loc
     g_blocks[n].value = value;
     g_blockCount.store(n + 1, std::memory_order_release);
     return &g_blocks[n].dropped;
+}
+
+std::uint64_t addedCalls() { return g_addCalls.load(std::memory_order_relaxed); }
+float addedLast() { return g_addLast.load(std::memory_order_relaxed); }
+float addedLastIn() { return g_addLastIn.load(std::memory_order_relaxed); }
+void setAdding(bool on) { g_adding.store(on, std::memory_order_relaxed); }
+
+void addAfter(std::uintptr_t function, std::int32_t in, std::int32_t out, const float* delta)
+{
+    g_addFunction.store(0, std::memory_order_release); // the detour stops using the old ones before they change
+    g_addIn = in;
+    g_addOut = out;
+    g_addDelta = delta;
+    g_addFunction.store(function, std::memory_order_release);
 }
 
 namespace {

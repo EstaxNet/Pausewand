@@ -1,6 +1,8 @@
-// The manifest's set lines. While a switch is on, a field of every object of a class (or deriving from it) holds the
-// line's value, the objects loaded since too; when it goes off, each object gets back the value it had. Objects freed
-// meanwhile are left alone: their memory may hold something else by then.
+// The manifest's set lines, and the menu's own. While a switch is on, a field of every object of a class (or deriving
+// from it) holds the line's value, the objects loaded since too; when it goes off, each object gets back the value it
+// had. Objects freed meanwhile are left alone: their memory may hold something else by then. Only memory is read and
+// written, no game function called: the walks run on a thread of their own, with their own reader, rather than in
+// slices on the holder's thread, which other requests keep busy (a walk of 1.9 s took 43 s in slices there).
 
 #include "sets.hpp"
 
@@ -21,23 +23,39 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 namespace sets {
 namespace {
 
 const PwHost* g_host = nullptr;
 
-constexpr auto kBudget = std::chrono::milliseconds(25); // walk per request, as the each lines do
 constexpr unsigned long long kEveryMs = 15000;     // a new walk while on: definitions load rarely
 constexpr unsigned long long kWatchEveryMs = 1000; // the same for a "watch" line: a menu's widgets, made at each opening
-constexpr unsigned long long kDroppedMs = 10000;   // a request waiting longer was dropped (a load): no longer blocks
 
 // Where the field is in one class, and the bytes to write; size 0 when the class has no such field, or it cannot be set.
+// Only the mask's bits are the field's: a bool of a bit field shares its byte with others.
 struct Target {
     std::int32_t offset = -1;
     std::size_t size = 0;
     std::uint64_t value = 0;
+    std::uint64_t mask = ~0ull;
 };
+
+// The field's bits of what is there now, and the bytes with them replaced.
+std::uint64_t bitsOf(const Target& target, std::uint64_t now) { return now & target.mask; }
+std::uint64_t with(const Target& target, std::uint64_t now, std::uint64_t bits) { return (now & ~target.mask) | (bits & target.mask); }
+
+// Writes the field's bits, the others in its bytes kept.
+void put(std::uintptr_t object, const Target& target, std::uint64_t bits)
+{
+    std::uint64_t now = 0;
+    const std::uintptr_t at = object + static_cast<std::uintptr_t>(target.offset);
+    if (g_host->read(at, &now, target.size) && bitsOf(target, now) != bitsOf(target, bits)) {
+        now = with(target, now, bits);
+        g_host->write(at, &now, target.size);
+    }
+}
 
 // An object set, with the value it had and its index in the object table: an object freed and another made at the same
 // address has another index, and must not get the first one's value back.
@@ -50,11 +68,9 @@ struct Line {
     xm::ManifestSet set;
     std::string objectClass, objectName; // "Class:ObjectName": only the object of that name
     std::unordered_map<std::uintptr_t, Target> targets;     // per class
-    std::unordered_map<std::uintptr_t, bool> ofClass;       // per class: the line's class, or deriving from it
     std::unordered_map<std::uintptr_t, Original> originals; // per object
     bool told = false;
-    std::size_t cursor = 0, setInWalk = 0; // where the walk under way goes on (0: none), the objects it set
-    bool walked = false; // its walk done while another line's goes on: not started again before the group's is over
+    std::size_t setInWalk = 0; // the objects the walk under way set
 };
 
 // The object as it was set: still alive, at the same index.
@@ -67,19 +83,41 @@ struct Group {
     std::string label;
     bool on = false;        // the switch, written by the menu
     std::deque<Line> lines;
-    std::atomic<unsigned long long> queuedAt = 0, lastRun = 0;
-    std::atomic<bool> applied = false; // some object holds the value: there is something to give back
-    bool watch = false;                // a line looks for new objects every second
+    unsigned long long lastRun = 0;
+    bool applied = false; // some object holds the value: there is something to give back
+    bool watch = false;   // a line looks for new objects every second
+    // Per class: which lines it is, or derives from, the line's class. Each class named once, its parents too: a name
+    // read as text for each class and line slowed the first walk to 26 s.
+    std::unordered_map<std::uintptr_t, std::vector<bool>> kinds;
 };
+
+const std::vector<bool>& kindOf(Group& group, const xm::unreal::Reader& ue, std::uintptr_t structure, int depth = 0)
+{
+    if (const auto known = group.kinds.find(structure); known != group.kinds.end())
+        return known->second;
+    const std::uintptr_t parent = depth < 64 ? ue.superOf(structure) : 0;
+    std::vector<bool> kind = parent ? kindOf(group, ue, parent, depth + 1) : std::vector<bool>(group.lines.size());
+    const std::string name = ue.nameOf(structure);
+    for (std::size_t l = 0; l < group.lines.size(); ++l)
+        kind[l] = kind[l] || name == group.lines[l].objectClass;
+    return group.kinds[structure] = std::move(kind);
+}
 std::deque<Group> g_groups;
 
 // The value's bytes for that field type; size 0 if the text does not fit it.
 Target encode(const xm::unreal::Field& field, const std::string& text)
 {
     Target target{field.offset, 0, 0};
-    if (field.type == "BoolProperty" && (text == "true" || text == "false")) {
+    if (field.type == "BoolProperty" && field.boolMask && (text == "true" || text == "false")) {
+        target.offset += field.boolByte;
         target.size = 1;
-        target.value = text == "true";
+        target.mask = field.boolMask;
+        target.value = text == "true" ? field.boolMask : 0;
+    } else if ((field.type == "ByteProperty" || field.type == "EnumProperty") && (field.size == 1 || field.size == 4)) {
+        std::int64_t number = 0; // an enum's value, by its number
+        if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{} && number >= 0 &&
+            number < (field.size == 1 ? 256 : 0x80000000ll))
+            std::memcpy(&target.value, &number, target.size = static_cast<std::size_t>(field.size));
     } else if (field.type == "IntProperty") {
         std::int32_t number = 0;
         if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
@@ -94,8 +132,8 @@ Target encode(const xm::unreal::Field& field, const std::string& text)
     return target;
 }
 
-// The field in this class or a parent, or inside a structure field of it ("Config.RunScale"). A bool
-// sharing its byte with another bool (a bit field) is refused: writing the byte would change its neighbors.
+// The field in this class or a parent, or inside a structure field of it ("Config.RunScale"). A bool of a bit field
+// changes its own bit only; one whose bit could not be read is refused.
 Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structure)
 {
     if (const auto known = line.targets.find(structure); known != line.targets.end())
@@ -107,14 +145,10 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
         const std::size_t dot = line.set.field.find('.', start);
         const std::string name = line.set.field.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
         std::optional<xm::unreal::Field> found;
-        bool shared = false;
         for (std::uintptr_t c = structure; c && !found; c = ue.superOf(c)) {
             const auto fields = ue.fields(c);
-            if (const auto field = std::ranges::find(fields, name, &xm::unreal::Field::name); field != fields.end()) {
+            if (const auto field = std::ranges::find(fields, name, &xm::unreal::Field::name); field != fields.end())
                 found = *field;
-                shared = field->type == "BoolProperty" &&
-                         std::ranges::count_if(fields, [&](const auto& f) { return f.offset == field->offset; }) > 1;
-            }
         }
         if (!found)
             break;
@@ -124,12 +158,12 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
             start = dot + 1;
             continue;
         }
-        target = shared ? Target{} : encode(*found, line.set.value);
+        target = encode(*found, line.set.value);
         target.offset += base;
         if (!target.size && !line.told) {
             line.told = true;
             g_host->log(g_host, std::format("{}: {} cannot be set to {} ({}{})", line.set.label, line.set.field, line.set.value,
-                                            found->type, shared ? ", a bit field" : "").c_str());
+                                            found->type, found->type == "BoolProperty" && !found->boolMask ? ", its bit unread" : "").c_str());
         }
         break;
     }
@@ -139,93 +173,63 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
 // The value written on the object if the game put its own back: the line's objects known.
 void hold(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
 {
-    const Target target = targetOf(line, ue, ue.classOf(object));
-    std::uint64_t now = 0;
-    if (target.size && g_host->read(object + static_cast<std::uintptr_t>(target.offset), &now, target.size) && now != target.value)
-        g_host->write(object + static_cast<std::uintptr_t>(target.offset), &target.value, target.size);
+    if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size)
+        put(object, target, target.value);
 }
 
-// One request's work: the walk of the object table in slices of kBudget for all the lines together (a whole one took
-// 700 ms during a load, and the holder's thread also keeps the values held); true while a walk is under way, to be
-// asked again at once.
-bool work(Group& group, const xm::unreal::Reader& ue)
+// One walk of the object table for all the lines; the objects already set looked at first.
+void work(Group& group, const xm::unreal::Reader& ue)
 {
-    bool more = false;
-    std::optional<std::chrono::steady_clock::time_point> deadline; // from the first line that walks
-
-    const bool on = std::atomic_ref(group.on).load();
-    if (!on)
+    if (!std::atomic_ref(group.on).load()) {
         group.applied = false;
-    for (Line& line : group.lines) {
-        if (!on) {
+        for (Line& line : group.lines) {
             for (const auto& [object, original] : line.originals)
                 if (same(ue, object, original))
                     if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size)
-                        g_host->write(object + static_cast<std::uintptr_t>(target.offset), &original.value, target.size);
+                        put(object, target, original.value);
             line.originals.clear();
-            line.cursor = line.setInWalk = 0;
-            line.walked = false;
-            continue;
         }
-        group.applied = true;
+        return;
+    }
+    group.applied = true;
+    const auto started = std::chrono::steady_clock::now();
+    for (Line& line : group.lines) {
         // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
         // put its own back.
         std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, entry.first, entry.second); });
         for (const auto& [object, original] : line.originals)
             hold(line, ue, object);
-        if (line.walked)
+    }
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+        const std::uintptr_t object = ue.object(i);
+        const std::uintptr_t structure = object ? ue.classOf(object) : 0;
+        if (!structure)
             continue;
-        if (!deadline)
-            deadline = std::chrono::steady_clock::now() + kBudget;
-        std::size_t i = line.cursor;
-        for (const std::size_t count = ue.objectCount(); i < count; ++i) {
-            if ((i & 1023) == 0 && std::chrono::steady_clock::now() >= *deadline)
-                break;
-            const std::uintptr_t object = ue.object(i);
-            if (!object)
-                continue;
-            // The class test once per class: a walk of the object table stays a read per object (the holder's thread
-            // also keeps the values held).
-            const std::uintptr_t structure = ue.classOf(object);
-            auto kind = line.ofClass.find(structure);
-            if (kind == line.ofClass.end())
-                kind = line.ofClass.emplace(structure, ue.isA(object, line.objectClass)).first;
-            if (!kind->second || (!line.objectName.empty() && ue.nameOf(object) != line.objectName))
+        const std::vector<bool>& kind = kindOf(group, ue, structure);
+        for (std::size_t l = 0; l < group.lines.size(); ++l) {
+            Line& line = group.lines[l];
+            if (!kind[l] || line.originals.contains(object) || (!line.objectName.empty() && ue.nameOf(object) != line.objectName))
                 continue;
             const Target target = targetOf(line, ue, structure);
             std::uint64_t now = 0;
             if (!target.size || !g_host->read(object + static_cast<std::uintptr_t>(target.offset), &now, target.size))
                 continue;
-            if (!line.originals.contains(object)) {
-                line.originals[object] = {now, objects::indexOf(*g_host, object)};
-                ++line.setInWalk;
-            }
-            if (now != target.value)
-                g_host->write(object + static_cast<std::uintptr_t>(target.offset), &target.value, target.size);
+            line.originals[object] = {bitsOf(target, now), objects::indexOf(*g_host, object)};
+            ++line.setInWalk;
+            put(object, target, target.value);
         }
-        if (i < ue.objectCount()) {
-            line.cursor = i;
-            more = true;
-            continue;
-        }
-        line.cursor = 0;
-        line.walked = true;
-        if (const std::size_t set = std::exchange(line.setInWalk, 0))
-            g_host->log(g_host, std::format("{}: {} {} set to {} ({} in all)", line.set.label, set, line.set.field, line.set.value,
-                                            line.originals.size()).c_str());
     }
-    if (!more) // every line's walk over: the next request starts a new one
-        for (Line& line : group.lines)
-            line.walked = false;
-    return more;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    for (Line& line : group.lines)
+        if (const std::size_t set = std::exchange(line.setInWalk, 0))
+            g_host->log(g_host, std::format("{}: {} {} set to {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
+                                            line.set.value, line.originals.size(), ms).c_str());
 }
 
 } // namespace
 
-void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestSet>& lines, PwPage* page)
+void add(const PwHost* host, const std::vector<xm::ManifestSet>& lines, PwPage* page)
 {
-    if (lines.empty())
-        return;
     g_host = host;
     for (const xm::ManifestSet& line : lines) {
         auto group = std::ranges::find(g_groups, line.label, &Group::label);
@@ -243,24 +247,34 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         if (colon != std::string::npos)
             added.objectName = line.objectClass.substr(colon + 1);
     }
+}
+
+void start(xm::unreal::Holder& holder)
+{
+    if (g_groups.empty())
+        return;
+    // The holder's reader, copied once a character is there (the holder runs requests only then).
+    static std::optional<xm::unreal::Reader> reader;
+    static std::atomic<bool> ready = false;
+    holder.run([](const xm::unreal::Reader& ue, std::uintptr_t) {
+        reader = ue;
+        ready = true;
+    });
     // At once when a switch goes on, then every kEveryMs or kWatchEveryMs (objects loaded since get the value too), and
-    // once after it goes off. A request waiting more than kDroppedMs (dropped during a load) no longer blocks the next.
-    std::thread([&holder] {
-        for (;; Sleep(100)) // a walk goes on a slice every 100 ms; the times below say when a new one starts
+    // once after it goes off.
+    std::thread([] {
+        for (;; Sleep(100)) {
+            if (!ready)
+                continue;
             for (Group& group : g_groups) {
                 const bool on = std::atomic_ref(group.on).load();
-                const bool undo = !on && group.applied;
-                const unsigned long long now = GetTickCount64(), asked = group.queuedAt;
-                const unsigned long long every = group.watch ? kWatchEveryMs : kEveryMs;
-                if ((!on && !undo) || (asked && now - asked < kDroppedMs) || (on && group.applied && !asked && now - group.lastRun < every))
+                const unsigned long long now = GetTickCount64();
+                if ((!on && !group.applied) || (on && group.applied && now - group.lastRun < (group.watch ? kWatchEveryMs : kEveryMs)))
                     continue;
-                group.queuedAt = now;
-                holder.run([&group](const xm::unreal::Reader& ue, std::uintptr_t) {
-                    if (!work(group, ue)) // a walk under way: asked again at the next tick
-                        group.lastRun = GetTickCount64();
-                    group.queuedAt = 0;
-                });
+                work(group, *reader);
+                group.lastRun = GetTickCount64();
             }
+        }
     }).detach();
 }
 

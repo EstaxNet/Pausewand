@@ -370,6 +370,15 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
             if (const auto inner = get<std::uint64_t>(field + fieldName_ + (out.back().type == "EnumProperty" ? 0x58 : 0x50));
                 inner && nameOf(classOf(inner)).ends_with("Enum"))
                 out.back().enumeration = inner;
+        // FBoolProperty after FProperty (+0x50): FieldSize, ByteOffset, ByteMask, FieldMask; kept when they read as such.
+        if (out.back().type == "BoolProperty") {
+            const auto size = get<std::uint8_t>(field + fieldName_ + 0x50), byte = get<std::uint8_t>(field + fieldName_ + 0x51);
+            const auto mask = get<std::uint8_t>(field + fieldName_ + 0x52);
+            if ((size == 1 || size == 2 || size == 4 || size == 8) && byte < size && mask) {
+                out.back().boolByte = byte;
+                out.back().boolMask = mask;
+            }
+        }
         // FArrayProperty::Inner, the elements' property: after its ArrayFlags in UE5 (+0x58), where a structure
         // property keeps its structure in UE4 (+0x50); kept where its type reads as a property.
         if (out.back().type == "ArrayProperty")

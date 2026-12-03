@@ -27,6 +27,9 @@ struct Field {
     std::uintptr_t enumeration = 0; // EnumProperty, or a ByteProperty of an enum: its UEnum (enumNames), 0 if none
     std::string elementType;        // ArrayProperty: its elements' property type ("NameProperty"), empty if unknown
     std::int32_t elementSize = 0;   // ArrayProperty: an element's size
+    // BoolProperty: its byte from offset and its bits there (0xFF a whole bool, one bit in a bit field); mask 0 if unread
+    std::int32_t boolByte = 0;
+    std::uint8_t boolMask = 0;
 };
 
 // FProperty::PropertyFlags of function parameters.

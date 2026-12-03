@@ -7,6 +7,7 @@
 #include "descriptions.hpp"
 #include "eaches.hpp"
 #include "sets.hpp"
+#include "fov.hpp"
 #include "literals.hpp"
 #include "stops.hpp"
 #include "summons.hpp"
@@ -1047,6 +1048,24 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
     });
 }
 
+// The picture, on the menu's own page (Pausewand), in every Unreal game. Unreal's own fields, the same everywhere:
+// cameras no longer keep their aspect ratio (the black bars), and the vertical view is kept, so a wider screen sees
+// more to the sides; watched, as cutscenes make their cameras anew. Then the field of view.
+void addPictureRows(const PwHost* host)
+{
+    PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, made before the modules start
+    const std::string bars = "Remove black bars";
+    sets::add(host,
+              {{bars, "CameraComponent", "bConstrainAspectRatio", "false", true},
+               {bars, "CameraComponent", "bOverrideAspectRatioAxisConstraint", "true", true}, // UE5
+               {bars, "CameraComponent", "AspectRatioAxisConstraint", "0", true},             // AspectRatio_MaintainYFOV
+               {bars, "PlayerCameraManager", "bDefaultConstrainAspectRatio", "false", true},
+               {bars, "LocalPlayer", "AspectRatioAxisConstraint", "0", true}},
+              own);
+    host->describe(own, descriptions::of(bars, "For a wide screen: the picture fills it, in game and in cutscenes; the view widens instead of being cut."));
+    fov::start(host, *g_holder, own);
+}
+
 // The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
 // manifest names (show and call lines). Switches the character lacks are greyed out, and given back once found.
 PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
@@ -1334,7 +1353,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        {commandObject, argumentOf}, page);
     if (manifest->processEventSlot >= 0) {
         eaches::start(gathering, *g_holder, manifest->eaches, commandObject, page);
-        sets::start(gathering, *g_holder, manifest->sets, page);
+        sets::add(gathering, manifest->sets, page);
         literals::start(gathering, *g_holder, manifest->literals, page);
         stops::start(gathering, *g_holder, manifest->stops, page);
         blocks::start(gathering, *g_holder, manifest->blocks, page);
@@ -1344,6 +1363,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         artwork::start(host, *g_holder, *manifest->artwork);
     if (manifest->processEventSlot >= 0) {
         addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker, manifest->moveKeysFromInputSettings);
+        addPictureRows(host);
+        sets::start(*g_holder); // the manifest's set lines and the picture's
         if (manifest->pinSpeed)
             g_holder->pinSpeed();
         overlay::start(host, *g_holder, manifest->detects, // its page after the World page

@@ -52,6 +52,8 @@ typedef struct PwHost {
     /* Home page of the menu. */
     PwPage* root;
 
+    /* The same title under the same parent gives the same page: the menu's own, "Pausewand", takes a module's rows
+     * after its language and pinned options (before 0.3.0, a second page of that title). */
     PwPage* (*page)(PwPage* parent, const char* title);
     /* Values stay in the module's memory, which must keep them alive. */
     void (*toggle)(PwPage* page, const char* label, bool* value);

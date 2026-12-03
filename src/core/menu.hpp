@@ -103,7 +103,10 @@ public:
 
     explicit Page(std::string title, Fill fill = {});
 
+    // The sub-page of that title, made the first time: modules naming the same page share it (the menu's own).
     Page& page(std::string title);
+    // The row of that title, put last (the menu's own page, made before the modules' pages, after them).
+    void moveLast(const std::string& title);
     // Page rebuilt each time it opens, for long lists.
     Page& dynamic(std::string title, Fill fill);
     void toggle(std::string label, bool* value);

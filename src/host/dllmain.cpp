@@ -89,8 +89,9 @@ void addShortcutsPage(xm::Page& own, xm::Menu& menu)
     page.decorate("settings", "");
 }
 
-// The menu's own page, after the modules': its language, and what helps when something goes wrong.
-void addOwnPage(xm::Menu& menu, const std::filesystem::path& dir)
+// The menu's own page, its first rows made before the modules start: its language and the pinned options. Modules may
+// add theirs to it after these (the picture: black bars, field of view).
+void addOwnSettings(xm::Menu& menu)
 {
     xm::Page& own = menu.page("Pausewand");
     own.decorate("settings", "The menu itself");
@@ -101,6 +102,14 @@ void addOwnPage(xm::Menu& menu, const std::filesystem::path& dir)
     own.describe("The menu's language. Automatic follows Windows.");
     own.toggle("Pinned options in game", &menu.showPinned());
     own.describe("The options pinned with P, at the top left while playing.");
+}
+
+// The rest of the menu's own page, after the modules' rows, and the page put after theirs: what helps when something
+// goes wrong.
+void addOwnTools(xm::Menu& menu, const std::filesystem::path& dir)
+{
+    xm::Page& own = menu.page("Pausewand");
+    menu.root().moveLast("Pausewand");
     addShortcutsPage(own, menu);
     own.action("Clear the cache", [] {
         xm::clearCache();
@@ -167,10 +176,11 @@ DWORD WINAPI start(LPVOID module)
     auto* menu = new xm::Menu("Pausewand");
     // DLLs load from files only: the modules are copied out of the store into a cache of their own.
     const std::filesystem::path cache = appData / L"cache" / std::filesystem::path(exe).stem();
+    addOwnSettings(*menu);
     const int started = xm::loadModules(*menu, cache);
     if (started == 0)
         xm::log("no module started from Pausewand.pak");
-    addOwnPage(*menu, dir);
+    addOwnTools(*menu, dir);
     if (!saved.empty())
         xm::log("settings: {} values put back from {}", menu->applySettings(saved), settings);
     playDebugScript(*menu, dir);

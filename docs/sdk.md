@@ -170,7 +170,7 @@ is open), for lists known only in game.
 
 | Function | What it adds |
 |---|---|
-| `page(parent, title)` | A page, opened from `parent` (`host->root` for the home page). |
+| `page(parent, title)` | A page, opened from `parent` (`host->root` for the home page). The same title gives the same page: `page(host->root, "Pausewand")` adds rows to the menu's own page, after its language and pinned options. |
 | `toggle(page, label, &value)` | A switch, bound to a `bool`. |
 | `slider(page, label, &value, min, max, step)` | A slider, bound to a `float`. |
 | `choice(page, label, &index, options, count)` | A choice among options, bound to an index. |

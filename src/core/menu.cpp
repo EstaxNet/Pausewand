@@ -15,7 +15,16 @@ Page::Page(std::string title, Fill fill) : title_(std::move(title)), fill_(std::
 
 Page& Page::page(std::string title)
 {
+    for (Row& row : rows_)
+        if (auto* link = std::get_if<Link>(&row.kind); link && row.label == title && link->page && !link->page->fill_)
+            return *link->page;
     return dynamic(std::move(title), {});
+}
+
+void Page::moveLast(const std::string& title)
+{
+    if (const auto row = std::ranges::find(rows_, title, &Row::label); row != rows_.end())
+        std::rotate(row, std::next(row), rows_.end());
 }
 
 Page& Page::dynamic(std::string title, Fill fill)

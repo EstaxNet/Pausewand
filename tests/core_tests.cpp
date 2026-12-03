@@ -104,6 +104,21 @@ static void subMenusAndBack()
     CHECK(!menu.isOpen());
 }
 
+// A module naming the menu's own page adds to it, and the menu puts that page back last.
+static void sharedPageMovedLast()
+{
+    Menu menu("Root");
+    bool a = false, b = false;
+    menu.page("Pausewand").toggle("Language", &a);
+    menu.page("Player");
+    menu.page("Pausewand").toggle("Remove black bars", &b);
+    menu.root().moveLast("Pausewand");
+    const auto rows = menu.root().rows();
+    CHECK(rows.size() == 2);
+    CHECK(rows.back().label == "Pausewand");
+    CHECK(std::get<Link>(rows.back().kind).page->rows().size() == 2);
+}
+
 static void sliderClamped()
 {
     Menu menu("Root");
@@ -2095,6 +2110,7 @@ static void sdkFieldsAdded()
 int main()
 {
     sdkFieldsAdded();
+    sharedPageMovedLast();
     byteOrderMark();
     wholeValueLabels();
     enemiesLine();

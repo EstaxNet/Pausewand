@@ -92,6 +92,18 @@ std::string answer(const xm::unreal::Reader& ue, std::uintptr_t function, const 
 const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Location at, const bool* active,
                                         const std::atomic<std::uintptr_t>* value);
 
+// After each call of `function` through the detour, `*delta` (read then, written by anyone) is added to the float at
+// `out` of its parameters: an out parameter the call just wrote (a camera modifier's NewFOV), next to an input one at
+// `in` (its FOV), kept to be compared. While adding (setAdding), on from the start. One function only: the latest given
+// replaces it. `delta` must live as long as the game.
+void addAfter(std::uintptr_t function, std::int32_t in, std::int32_t out, const float* delta);
+void setAdding(bool on);
+// The calls of addAfter's function seen so far (none in a game whose code never makes it), the float it last gave back,
+// and its last input.
+std::uint64_t addedCalls();
+float addedLast();
+float addedLastIn();
+
 // For creator tools: while tracing, every call through the detour is counted per function, and
 // separately when one of `watched` (the player's character, controller, AI stub...) is in its parameters: in one of the
 // first kTraceWords pointer-sized words (bit i of `direct`), or in one of the first kTraceWords words of what one of

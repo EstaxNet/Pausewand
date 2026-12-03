@@ -310,16 +310,17 @@ class may name one object of it, after a colon (`MovementProfile:PlayerRunProfil
 a definition shared with other characters is left alone; one line per object.
 
 While the switch is on, the field of every live object of that class (or deriving from it) holds the value, the
-objects loaded later too; when it goes off, each object gets back the value it had. The field is a bool, an int, a
-float, or an object or class reference: `none` takes it away (an effect a configuration names, for instance). A bool that shares its byte with other bools (a bit field) is refused, and the log says so. It suits flags kept
-on definitions, such as whether an item is used up:
+objects loaded later too; when it goes off, each object gets back the value it had. The field is a bool (one of a bit
+field changes its own bit only), an int, a float, a byte or an enum (by its number), or an object or class reference:
+`none` takes it away (an effect a configuration names, for instance). It suits flags kept on definitions, such as
+whether an item is used up:
 
 ```
 set "Unlimited item use" ItemDataAsset ConsumedOnUse false
 ```
 
-New objects of the class are looked for every 15 s (definitions load rarely); with `watch` after the value, a
-second after the last look ends (a look spans a few), for objects the game makes again and again, such as a menu's widgets at each opening:
+New objects of the class are looked for every 15 s (definitions load rarely); with `watch` after the value, every
+second, for objects the game makes again and again, such as a menu's widgets at each opening:
 
 ```
 set "Travel from anywhere" MapScreen TravelEnabled true watch

@@ -9,6 +9,19 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+### Menu
+
+- Pausewand page, every Unreal game: "Remove black bars" for wide screens. Cameras no longer keep their aspect ratio, in
+  game and in cutscenes (the cameras cutscenes are made from too), and the vertical view is kept, so a wider screen
+  sees more to the sides instead of a cut picture.
+- Pausewand page, every Unreal game: "Field of view", -10° to +30° added to the game's own view, its zooms kept. Through
+  a camera modifier of the engine's own; greyed out in a game whose camera ignores modifiers or starts each frame from
+  the view of the one before (the degrees would pile up there).
+- Set lines: a bool of a bit field changes its own bit (it was refused), and byte and enum fields take a number.
+- SDK: `page` gives the page of that title if its parent has one, so modules can add rows to the menu's own page.
+- Set lines walk the object table on a thread of their own, in one go for all the lines of a switch: on in about a
+  second, where five lines took three minutes.
+
 ## [0.2.0] - 2026-12-03
 
 A game's own texts in its translations file, items by sections and ids, call lines over a table's rows or an array,
