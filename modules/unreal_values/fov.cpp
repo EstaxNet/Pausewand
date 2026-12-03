@@ -3,9 +3,10 @@
 // BlueprintModifyCamera, through ProcessEvent. One of the engine's own base modifiers is added to the camera manager
 // (again after each load, which makes a new one), and the ProcessEvent detour adds the chosen degrees to the FOV that
 // event gives back (calls::addAfter). The game's code is untouched and its own changes of view (aiming, sprinting) are
-// kept, the degrees added on top. Cutscenes go through the same camera manager, and get them too. A game whose camera
-// system of its own never asks the modifiers, sets the view after them, or starts each frame from the view of the one
-// before (the degrees piled up to 165) gets the choice greyed out, the degrees no longer added.
+// kept, the degrees added on top. Cutscenes go through the same camera manager, and get them too. A game whose view
+// moves each frame part of the way from the one of the frame before (two seen, a third of the way) would pile the
+// degrees up (165 seen): there only that part is added, measured once (probe). A game whose camera system of its own
+// never asks the modifiers, or whose view does not settle so, gets the choice greyed out.
 
 #include "fov.hpp"
 
@@ -71,14 +72,16 @@ bool hook(const xm::unreal::Reader& ue)
     const std::uintptr_t modifierClass = ue.findClass("CameraModifier");
     const std::uintptr_t function = modifierClass ? calls::findFunction(ue, modifierClass, "BlueprintModifyCamera") : 0;
     const auto fields = function ? ue.fields(function) : decltype(ue.fields(function)){};
+    const auto seconds = std::ranges::find(fields, std::string("DeltaTime"), &xm::unreal::Field::name);
     const auto oldFov = std::ranges::find(fields, std::string("FOV"), &xm::unreal::Field::name);
     const auto newFov = std::ranges::find(fields, std::string("NewFOV"), &xm::unreal::Field::name);
-    if (oldFov == fields.end() || oldFov->type != "FloatProperty" || newFov == fields.end() || newFov->type != "FloatProperty") {
+    const auto isFloat = [&](auto field) { return field != fields.end() && field->type == "FloatProperty"; };
+    if (!isFloat(seconds) || !isFloat(oldFov) || !isFloat(newFov)) {
         if (!std::exchange(g_told, true))
-            say("no CameraModifier.BlueprintModifyCamera with a FOV and a NewFOV in this game");
+            say("no CameraModifier.BlueprintModifyCamera with a DeltaTime, a FOV and a NewFOV in this game");
         return false;
     }
-    calls::addAfter(function, oldFov->offset, newFov->offset, &g_degrees);
+    calls::addAfter(function, seconds->offset, oldFov->offset, newFov->offset, &g_degrees);
     g_modifierClass = modifierClass;
     return true;
 }
@@ -146,33 +149,81 @@ void check(const xm::unreal::Reader& ue)
     }
 }
 
-// The view the game gives the modifiers, averaged over a few frames.
-float viewGiven()
+// What the detour last saw, averaged over a few frames: the view the game gives the modifiers, the one given back, and
+// the frame time.
+struct Seen {
+    float in = 0, out = 0, seconds = 0;
+};
+Seen seen()
 {
-    float sum = 0;
-    for (int i = 0; i < 10; ++i, Sleep(30))
-        sum += calls::addedLastIn();
-    return sum / 10;
+    Seen sum;
+    for (int i = 0; i < 10; ++i, Sleep(30)) {
+        sum.in += calls::addedLastIn();
+        sum.out += calls::addedLast();
+        sum.seconds += calls::addedLastSeconds();
+    }
+    return {sum.in / 10, sum.out / 10, sum.seconds / 10};
 }
 
-// Once, a while after the first modifier was given: the degrees taken away for a moment. A game whose view of a frame
-// starts from the one before (the degrees in) follows them away; a game that computes it anew gives the same.
+// Once per camera manager, a while after its modifier was given: the degrees taken away for a moment. A game that
+// computes its view anew gives the same view; one whose view moves each frame part of the way from the one of the frame
+// before (an interpolation) follows them away, and would pile them up: there, only that part of them is added each
+// frame (rate × frame time), so that the view settles at the game's plus the degrees, which is checked; greyed out if
+// it does not.
+float g_rate = 0; // the follow rate found, kept for the camera managers of later loads (fov thread)
+
 void probe()
 {
-    const float degrees = std::atomic_ref(g_degrees).load(), with = viewGiven();
+    const float degrees = std::atomic_ref(g_degrees).load();
+    // A rate found before (a load since): checked as it is, without the degrees piling up meanwhile.
+    if (g_rate > 0) {
+        calls::setAdding(false);
+        Sleep(400);
+        const Seen without = seen();
+        calls::setAdding(true);
+        Sleep(600);
+        if (const Seen followed = seen(); std::abs(followed.out - (without.in + degrees)) < std::max(1.0f, std::abs(degrees) / 5)) {
+            say(std::format("the rate found before still holds: {:.1f} degrees, {:.1f} with them", without.in, followed.out));
+            return;
+        }
+        g_rate = 0;
+    }
+    calls::setFollow(0);
+    const Seen with = seen();
     calls::setAdding(false);
     Sleep(400);
-    const float without = viewGiven();
-    if ((with - without) * degrees < degrees * degrees / 2) {
+    const Seen without = seen();
+    if ((with.in - without.in) * degrees < degrees * degrees / 2) {
         calls::setAdding(true);
-        say(std::format("the game's view stays {:.1f} degrees without them: added", without));
+        say(std::format("the game's view stays {:.1f} degrees without them: added", without.in));
         return;
     }
+    // Settled with the degrees: in = (1 - part) x (in + degrees) + part x game's, so part = degrees / (in - game's + degrees).
+    const float part = degrees / (with.in - without.in + degrees);
+    float rate = with.seconds > 0 ? part / with.seconds : 0;
+    calls::setFollow(rate);
+    calls::setAdding(true);
+    Sleep(600);
+    Seen followed = seen();
+    // The model is close, not exact (the frame time varies): the rate corrected once by how far the view settled.
+    if (const float reached = (followed.out - without.in) / degrees; rate > 0 && reached > 0.5f && reached < 2) {
+        rate /= reached;
+        calls::setFollow(rate);
+        Sleep(600);
+        followed = seen();
+    }
+    if (rate > 0 && std::abs(followed.out - (without.in + degrees)) < std::max(1.0f, std::abs(degrees) / 5)) {
+        g_rate = rate;
+        say(std::format("the game's view moves {:.2f} of the way each frame ({:.1f} ms) from the one before: {:.1f} degrees, "
+                        "{:.1f} with them",
+                        part, with.seconds * 1000, without.in, followed.out));
+        return;
+    }
+    calls::setAdding(false);
     g_misses = kMisses; // no other check
     g_host->unavailable("Field of view", "Not available in this game");
-    say(std::format("the game's view went from {:.1f} to {:.1f} degrees without them: it starts from the frame before, they would "
-                    "pile up; greyed out",
-                    with, without));
+    say(std::format("the game's view does not settle: {:.1f} degrees, {:.1f} with them where {:.1f} was wanted; greyed out",
+                    without.in, followed.out, without.in + degrees));
 }
 
 } // namespace

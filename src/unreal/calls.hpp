@@ -94,15 +94,19 @@ const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Loc
 
 // After each call of `function` through the detour, `*delta` (read then, written by anyone) is added to the float at
 // `out` of its parameters: an out parameter the call just wrote (a camera modifier's NewFOV), next to an input one at
-// `in` (its FOV), kept to be compared. While adding (setAdding), on from the start. One function only: the latest given
-// replaces it. `delta` must live as long as the game.
-void addAfter(std::uintptr_t function, std::int32_t in, std::int32_t out, const float* delta);
+// `in` (its FOV) and the frame's time at `seconds`, kept to be measured. While adding (setAdding), on from the start.
+// With a rate (setFollow), only the part rate × frame time of it (at most all): for a game whose value of a frame
+// moves that part of the way from the one of the frame before (an interpolation), so that it settles at its own value
+// plus the delta. One function only: the latest given replaces it. `delta` must live as long as the game.
+void addAfter(std::uintptr_t function, std::int32_t seconds, std::int32_t in, std::int32_t out, const float* delta);
 void setAdding(bool on);
+void setFollow(float rate); // per second; 0: all of the delta at each call
 // The calls of addAfter's function seen so far (none in a game whose code never makes it), the float it last gave back,
-// and its last input.
+// its last input and frame time.
 std::uint64_t addedCalls();
 float addedLast();
 float addedLastIn();
+float addedLastSeconds();
 
 // For creator tools: while tracing, every call through the detour is counted per function, and
 // separately when one of `watched` (the player's character, controller, AI stub...) is in its parameters: in one of the

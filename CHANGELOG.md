@@ -15,8 +15,10 @@ date; until then, everything is under "Unreleased".
   game and in cutscenes (the cameras cutscenes are made from too), and the vertical view is kept, so a wider screen
   sees more to the sides instead of a cut picture.
 - Pausewand page, every Unreal game: "Field of view", -10° to +30° added to the game's own view, its zooms kept. Through
-  a camera modifier of the engine's own; greyed out in a game whose camera ignores modifiers or starts each frame from
-  the view of the one before (the degrees would pile up there).
+  a camera modifier of the engine's own. In a game whose view moves each frame part of the way from the one of the
+  frame before (an interpolation), only that part of the degrees is added, measured once, so that the view settles at
+  the game's plus the degrees instead of piling them up. Greyed out in a game whose camera ignores modifiers, or whose
+  view does not settle so.
 - Set lines: a bool of a bit field changes its own bit (it was refused), and byte and enum fields take a number.
 - SDK: `page` gives the page of that title if its parent has one, so modules can add rows to the menu's own page.
 - Set lines walk the object table on a thread of their own, in one go for all the lines of a switch: on in about a
