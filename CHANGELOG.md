@@ -9,6 +9,11 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-03
+
+A game's own texts in its translations file, items by sections and ids, call lines over a table's rows or an array,
+summons from a codex, and engines laid out otherwise read.
+
 ### Menu
 
 - Each lines: several classes under one label are each walked (only the first one's was).
