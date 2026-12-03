@@ -84,6 +84,8 @@ private:
     void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
     void removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick);
+    void grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsigned tick);
+    bool takeBackGrant(const Reader& ue, Item& item);
 
     Access access_;
     mutable std::mutex lock_;

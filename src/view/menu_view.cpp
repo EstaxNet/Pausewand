@@ -469,20 +469,13 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
     tag.at(x, mid + 6.0f * s, th().muted, tagline);
     x += std::max(brand.width("PAUSEWAND"), tag.width(tagline)) + 28.0f * s;
 
-    const auto chip = [&](const std::string& text, bool dot) {
-        const float h = 38.0f * s, w = body.width(text) + (dot ? 46.0f : 32.0f) * s;
-        card(draw, {x, mid - h / 2.0f, x + w, mid + h / 2.0f}, std::min(h / 2.0f, th().radiusChip * s * 2.0f), th().chip, th().border, 1.0f);
-        float tx = x + 16.0f * s;
-        if (dot) {
-            draw.AddCircleFilled({tx + 4.5f * s, mid}, 4.5f * s, th().on);
-            tx += 16.0f * s;
-        }
-        body.left(tx, mid - h / 2.0f, h, th().text, text);
-        x += w + 10.0f * s;
-    };
-    if (!chrome.game.empty())
-        chip(chrome.game, true);
-    chip(trf("Modules: {}", chrome.modules), false);
+    // The modules loaded; the game's name is in the status bar.
+    const std::string modules = trf("Modules: {}", chrome.modules);
+    const float chipHeight = 38.0f * s, chipWidth = body.width(modules) + 32.0f * s;
+    card(draw, {x, mid - chipHeight / 2.0f, x + chipWidth, mid + chipHeight / 2.0f}, std::min(chipHeight / 2.0f, th().radiusChip * s * 2.0f),
+         th().chip, th().border, 1.0f);
+    body.left(x + 16.0f * s, mid - chipHeight / 2.0f, chipHeight, th().text, modules);
+    x += chipWidth + 10.0f * s;
 
     // Closing: the key, as a reminder.
     const float h = 42.0f * s;
@@ -1174,6 +1167,9 @@ float tileCommands(ImDrawList& draw, const Pen& button, const Pen& small, const 
             c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         if (unavailable)
             return upper;
+        // A unique item carried already says so; any other locked tile is the game's keeping.
+        if (nothing && page.focused() && page.focused()->badge == tr("OWNED"))
+            return page.focused()->badge;
         if (nothing)
             return std::string(page.focused() ? tr("KEPT BY THE GAME") : tr("NOTHING SELECTED"));
         if (!page.checks().empty() && !two)

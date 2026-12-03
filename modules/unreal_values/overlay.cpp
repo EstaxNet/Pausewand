@@ -160,10 +160,20 @@ bool readGame(std::uintptr_t address, void* to, std::size_t size)
 
 using objects::fieldOf;
 
-// Whether `object` is still the one at `index` in the object table: freed, another may have been made at its address.
+// Whether `object` is still the one at `index` in the object table (freed, another may have been made at its address),
+// and not destroyed: a destroyed actor stays in the table until the collector runs, marked as garbage (UE5's
+// RF_MirroredGarbage, an object flag no earlier engine uses), or unreachable in its table entry (every engine).
+// shortcut: UE4's pending kill (bit 29, another meaning from UE 5.4) is not read; there a destroyed actor stays until
+// the collector runs.
 bool alive(const xm::unreal::Reader& ue, std::uintptr_t object, std::int32_t index)
 {
-    return objects::indexOf(*g_host, object) == index && ue.object(static_cast<std::size_t>(index)) == object;
+    constexpr std::uint32_t kMirroredGarbage = 0x40000000;
+    constexpr std::uint32_t kUnreachable = 1u << 28; // EInternalObjectFlags
+    std::uint32_t flags = 0, internal = 0;
+    const std::uintptr_t entry = ue.flagsOf(object);
+    return objects::indexOf(*g_host, object) == index && ue.object(static_cast<std::size_t>(index)) == object &&
+           g_host->read(object + 8, &flags, 4) && !(flags & kMirroredGarbage) &&
+           !(entry && g_host->read(entry, &internal, 4) && (internal & kUnreachable));
 }
 
 // Whether the points are too old to show (the last world's, or the holder's thread stuck).

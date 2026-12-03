@@ -17,6 +17,16 @@
 namespace xm::unreal {
 
 // One switch: a value written, or an effect removed. Where it lives is found again after each load.
+// A grant's call on its owner (an ability system component): the parameter block filled by name (the effect's class,
+// level 1, every stack of a copy), where its return value and its Handle parameter are. Function 0 if the owner lacks it.
+namespace {
+struct GrantCall {
+    std::uintptr_t function = 0;
+    std::vector<std::uint8_t> params;
+    std::int32_t returnAt = -1, returnSize = 0, handleAt = -1;
+};
+} // namespace
+
 struct Holder::Item {
     std::optional<ManifestValue> value;
     std::optional<ManifestEffect> effect;
@@ -26,6 +36,14 @@ struct Holder::Item {
     std::uintptr_t address = 0;  // value: the field (float, int32 or FGameplayAttributeData)
     std::uintptr_t max = 0;      // value: the field to copy, if the manifest names one instead of a number
     std::uintptr_t function = 0; // effect: the owner's RemoveActiveGameplayEffectBySourceEffect
+    // grant: the owner's BP_ApplyGameplayEffectToSelf (returns the copy's handle), GetGameplayEffectCount (returns the
+    // count) and RemoveActiveGameplayEffect (takes a handle).
+    GrantCall apply, count, removeOne;
+    // What the menu applied: on which owner, and the call that removes that copy only (its handle filled in), made
+    // apart from the current owner's lookups: a form changed or a load does not lose it. Failed removals are counted.
+    std::uintptr_t grantedOn = 0, grantedRemove = 0;
+    std::vector<std::uint8_t> grantedParams;
+    int takeBackFailures = 0;
     // value in a map ("Stats[6]"): where the map keeps its elements, and their address when found. The game may build
     // the map again (a save loaded after the character exists): the elements then move, and are looked for again.
     std::uintptr_t mapField = 0, mapData = 0;
@@ -46,6 +64,41 @@ constexpr DWORD kPassMs = 50;          // a pass: held values written 20 times a
 constexpr DWORD kNoCharacterMs = 2000; // no character yet (menus, loading screen): looked for again after this
 constexpr unsigned kEffectPasses = 5;  // effects removed four times a second: each call waits for the game thread
 constexpr unsigned kRetryPasses = 40;  // an effect whose class is not loaded yet: looked for every 2 s
+constexpr int kTakeBackTries = 10;     // a grant's copy not taken back after this many failed calls: tried more slowly
+constexpr int kTakeBackSlowly = 8;     // then one pass in this many (every 2 s), until it is taken back or its owner gone
+constexpr int kGrantParamsMax = 1 << 16; // a grant call's parameter block, at most: larger is a misread function
+
+GrantCall grantCall(const Reader& ue, std::uintptr_t owner, std::uintptr_t effectClass, const char* name)
+{
+    GrantCall out;
+    out.function = owner && effectClass ? ue.findFunction(ue.classOf(owner), name) : 0;
+    if (!out.function)
+        return out;
+    const auto parameters = ue.fields(out.function);
+    std::size_t size = 16;
+    for (const auto& p : parameters)
+        if (p.offset >= 0 && p.size >= 0 && p.offset + p.size <= kGrantParamsMax)
+            size = std::max(size, static_cast<std::size_t>(p.offset + p.size));
+    out.params.assign(size, 0);
+    for (const auto& p : parameters) {
+        if (p.offset < 0 || p.size <= 0 || static_cast<std::size_t>(p.offset + p.size) > out.params.size())
+            continue;
+        if ((p.name == "GameplayEffectClass" || p.name == "SourceGameplayEffect") && p.size == 8)
+            std::memcpy(out.params.data() + p.offset, &effectClass, 8);
+        else if (p.name == "Level" && p.size == 4) {
+            const float level = 1.0f;
+            std::memcpy(out.params.data() + p.offset, &level, 4);
+        } else if (p.name == "StacksToRemove" && p.size == 4)
+            std::memset(out.params.data() + p.offset, 0xFF, 4); // -1: every stack of that copy
+        else if (p.name == "Handle")
+            out.handleAt = p.offset;
+        else if (p.flags & kReturnParm) {
+            out.returnAt = p.offset;
+            out.returnSize = p.size;
+        }
+    }
+    return out;
+}
 
 void report(const Access& access, std::string& last, std::string text)
 {
@@ -167,6 +220,15 @@ void Holder::resolveEffect(const Reader& ue, std::uintptr_t pawn, Item& item)
             else if (p.name == "StacksToRemove")
                 std::memset(item.params.data() + p.offset, 0xFF, 4); // -1: all of them
         }
+    }
+    if (effect.grant) {
+        item.apply = grantCall(ue, item.owner, effectClass, "BP_ApplyGameplayEffectToSelf");
+        item.count = grantCall(ue, item.owner, effectClass, "GetGameplayEffectCount");
+        item.removeOne = grantCall(ue, item.owner, effectClass, "RemoveActiveGameplayEffect");
+        // Ready with what applies it and takes that copy back; the removal of every copy (params) is not used by a grant.
+        const bool ready = item.apply.function && item.apply.returnAt >= 0 && item.removeOne.function && item.removeOne.handleAt >= 0 &&
+                           static_cast<std::size_t>(item.removeOne.handleAt + item.apply.returnSize) <= item.removeOne.params.size();
+        item.params.assign(ready ? 1 : 0, 0); // what ready() and the passes look at
     }
     report(access_, item.lastReport, !item.params.empty()
                ? std::format("{} found: {} on {}", effect.label, effect.effectClass, effect.owner)
@@ -299,7 +361,13 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
 // thread); one whose class was not loaded yet is looked for again every kRetryPasses passes.
 void Holder::removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick)
 {
+    for (const auto& item : retired_) // a replaced manifest's grants: their copies taken back
+        takeBackGrant(ue, *item);
     for (const auto& item : items_) {
+        if (item->effect && item->effect->grant) {
+            grantEffect(ue, pawn, *item, tick);
+            continue;
+        }
         if (!item->effect || !item->isOn())
             continue;
         if (item->params.empty()) {
@@ -317,6 +385,79 @@ void Holder::removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick)
         if (const std::string failed = calls::call(item->owner, item->function, params.data()); !failed.empty())
             access_.log(std::format("{}: {}", item->effect->label, failed));
     }
+}
+
+// The menu's own copy of a grant taken back: once the switch is off, or before another owner gets one (a form changed,
+// a load). Forgotten once removed or once that owner is gone, never before: after kTakeBackTries failed calls, tried
+// again more slowly (logged once). False while it is still to be taken back.
+bool Holder::takeBackGrant(const Reader& ue, Item& item)
+{
+    if (!item.grantedOn)
+        return true;
+    if (!ue.itemOf(item.grantedOn)) {
+        item.grantedOn = 0;
+        return true;
+    }
+    if (item.takeBackFailures >= kTakeBackTries && ++item.takeBackFailures % kTakeBackSlowly != 0)
+        return false;
+    if (!hook(ue))
+        return false;
+    std::vector<std::uint8_t> params = item.grantedParams;
+    if (const std::string failed = calls::call(item.grantedOn, item.grantedRemove, params.data()); !failed.empty()) {
+        if (item.takeBackFailures < kTakeBackTries) {
+            access_.log(std::format("{}: {}", item.effect->label, failed));
+            if (++item.takeBackFailures == kTakeBackTries)
+                access_.log(item.effect->label + ": not taken back yet, tried again every 2 s");
+        }
+        return false;
+    }
+    item.grantedOn = 0;
+    item.takeBackFailures = 0;
+    return true;
+}
+
+// A grant line: its effect applied while the switch is on, when the owner has none (checked every 2 s: the game removes
+// effects at death, a load makes another owner); removed from the owner it was applied on once the switch is off.
+void Holder::grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsigned tick)
+{
+    if (!item.isOn()) {
+        takeBackGrant(ue, item);
+        return;
+    }
+    if (item.grantedOn && item.grantedOn != item.owner && !takeBackGrant(ue, item))
+        return; // the old owner's copy first, even while the new owner is not found yet
+    if (item.params.empty()) {
+        if (tick % kRetryPasses == 0)
+            resolve(ue, pawn, item);
+        return;
+    }
+    // Looked at every 2 s: the game may have one already (its own: left alone, and not counted as the menu's), or may
+    // have taken the menu's away (a death). Without a count, applied once per owner.
+    const bool counted = item.count.function && item.count.returnAt >= 0;
+    if (tick % kRetryPasses != 0 || (item.grantedOn == item.owner && !counted))
+        return;
+    if (!hook(ue))
+        return;
+    if (counted) {
+        std::vector<std::uint8_t> params = item.count.params;
+        std::int32_t held = 0;
+        if (!calls::call(item.owner, item.count.function, params.data()).empty())
+            return; // not known: nothing applied on a guess
+        std::memcpy(&held, params.data() + item.count.returnAt, 4);
+        if (held > 0)
+            return;
+        item.grantedOn = 0; // the game took the menu's away
+    }
+    std::vector<std::uint8_t> params = item.apply.params;
+    if (const std::string failed = calls::call(item.owner, item.apply.function, params.data()); !failed.empty()) {
+        access_.log(std::format("{}: {}", item.effect->label, failed));
+        return;
+    }
+    item.grantedOn = item.owner;
+    item.grantedRemove = item.removeOne.function;
+    item.grantedParams = item.removeOne.params; // with the handle of the copy just applied
+    std::memcpy(item.grantedParams.data() + item.removeOne.handleAt, params.data() + item.apply.returnAt,
+                static_cast<std::size_t>(item.apply.returnSize));
 }
 
 // A new character: every item looked for on it, and what it lacks reported when that changed. An effect whose class is
@@ -384,7 +525,8 @@ void Holder::loop()
         // is looked for again at each new character, so that it is given back. A speed other than 1 keeps watching loads.
         // Not idle after a replace either: its items are looked for first.
         if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && jobs.empty() &&
-            std::ranges::none_of(items_, [](const auto& item) { return item->isOn(); }))
+            std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->grantedOn; }) &&
+            std::ranges::none_of(retired_, [](const auto& item) { return item->grantedOn != 0; }))
             continue;
         if (!ue) {
             ue = attach(access_.read, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));

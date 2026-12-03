@@ -35,6 +35,8 @@ struct CatalogItem {
     std::uintptr_t iconSource = 0; // the manifest's icon field, in the definition or its class defaults; 0 without
     std::string details;           // the manifest's detail lines read from the definition: "Weight: 2,2", one per line
     std::uintptr_t defaults = 0;   // rows model: the item class's default object (its base values); 0 otherwise
+    std::size_t section = 0;       // names model: 0 for the main catalog, else the manifest's sections[section - 1]
+    bool unique = false;           // carried once at most: added one at a time, not when carried already
 };
 
 struct CarriedItem {
@@ -43,6 +45,8 @@ struct CarriedItem {
     std::string title;
     int count = 0;
     bool locked = false; // excluded by the manifest, or a quest item for the game: never removed
+    std::size_t section = 0; // names model: 0 for the main catalog's items, else the section's (as CatalogItem::section)
+    std::uintptr_t tagAddress = 0; // a section's item: the id the game holds it by (a variant's), for its removal
 };
 
 class Inventory {
@@ -57,6 +61,12 @@ public:
     // Snapshots, from any thread. The catalog is built once, with the first game loaded.
     std::vector<CatalogItem> catalog() const;
     std::vector<CarriedItem> carried() const;
+    // Whether the game can take this item back: its catalog (main one or section) has a remove line.
+    bool removable(const CarriedItem& item) const
+    {
+        return !(item.section && item.section <= manifest_.sections.size() ? manifest_.sections[item.section - 1].remove : manifest_.remove)
+                    .function.empty();
+    }
     std::string status() const; // what is going on, "" when ready
     bool carriedRead() const { return carriedRead_; } // the items carried have been read once
     // Pictures loaded so far, and how many there are to load (0 before the catalog, or without pictures).
@@ -126,10 +136,20 @@ private:
     // Rows model: the catalog from every DataTable of the row structure.
     void buildRows(Reader& ue);
     void buildNames(Reader& ue);                                  // the names model's catalog
-    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> findIds(Reader& ue, const std::vector<CatalogItem>& items); // row -> id
+    // One catalog of the names model (the main one, or a section), its rows' titles and descriptions added to the lists.
+    std::optional<std::vector<CatalogItem>> namesOf(Reader& ue, const ManifestInventory& source, std::size_t section,
+                                     std::vector<std::pair<std::uintptr_t, std::string>>& titles,
+                                     std::deque<std::pair<std::uintptr_t, std::uintptr_t>>& descriptions);
+    std::vector<std::pair<Field, std::vector<std::int64_t>>> uniqueValues(Reader& ue, std::uintptr_t rowStruct,
+                                                                          const ManifestInventory& source);
+    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> findIds(Reader& ue, const std::vector<CatalogItem>& items,
+                                                                                      const ManifestInventory& source, std::size_t section); // row -> id
     void readNames(Reader& ue, std::uintptr_t inventory);         // the names model's readCarried
+    // A carried id's catalog row (its address, its title), or null, by catalog (0 the main one, else a section's number).
+    using RowOf = std::function<const std::pair<std::uintptr_t, std::string>*(std::size_t section, std::string id)>;
+    void askSections(Reader& ue, std::uintptr_t inventory, const RowOf& rowOf); // readNames: the sections' items
     std::uintptr_t findRowTables(Reader& ue, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& tables,
-                                 std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults);
+                                 std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults, const std::string& rowStructure);
     std::string rowTag(Reader& ue, std::uintptr_t row, const Field& id);
     std::string rowTitle(Reader& ue, std::uintptr_t row, const std::optional<Field>& titleInRow, std::uintptr_t itemClass,
                          const std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults,
@@ -156,10 +176,19 @@ private:
     std::unordered_map<std::uintptr_t, bool> excludedDefinitions_;               // rows model: kept, never removed
     std::int32_t carriedIdOffset_ = -1;                                          // names model: the carried item's id
     std::unordered_map<std::uintptr_t, std::string> rowTags_; // names model: row -> its id, the texts' cache key (worker)
+    std::vector<CarriedItem> sectionCarried_; // the sections' items, as last asked of the game
+    std::deque<std::array<std::uint32_t, 2>> sectionIds_; // their ids as the game holds them ({tag} copies from here)
+    std::chrono::steady_clock::time_point sectionsRead_{};
+    bool sectionsStale_ = true; // an add or a removal since: asked again at once
+    bool mainEmpty_ = false;    // names model: the main catalog read no item (a title screen's): read again later
+    int mainTries_ = 0;         // reads in a row that found it empty: given up after kMainTries (each reads the sections)
+    std::unordered_map<std::string, std::string> aliases_; // names model with ids: "section|id" -> the id it is known as
     std::deque<std::array<std::uint32_t, 2>> idNames_; // names model with ids: each id's FName, where {tag} copies it from
     // Names model whose texts are localization keys (a structure with Namespace and Key strings, as a game's rows keep
     // their names): those offsets, and the engine's FindTextInLocalizationTable; -1 for plain FTexts (worker only).
     std::int32_t keyedNamespace_ = -1, keyedKey_ = -1, findTextOut_ = -1;
+    // names model: each row's catalog text mode (its keyedNamespace_ and keyedKey_), for its description read later
+    std::unordered_map<std::uintptr_t, std::pair<std::int32_t, std::int32_t>> keyedOf_;
     std::uintptr_t findText_ = 0;
     std::unordered_map<std::uintptr_t, bool> lockedDefinitions_; // handle model: the game's answer, per definition (worker only)
     std::atomic<std::chrono::steady_clock::time_point> wanted_{}; // when the menu last asked for the items carried

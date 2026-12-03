@@ -733,14 +733,19 @@ void fillCarried(PwPage* page, void*)
     // Filed under their catalog category, found by title: the carried list does not say. Their details by definition.
     std::unordered_map<std::string, std::string> categories;
     std::unordered_map<std::uintptr_t, std::string> details;
+    std::unordered_set<std::uintptr_t> unique;
     for (const auto& item : g_inventory->catalog()) {
         categories.emplace(item.title, item.category);
         details.emplace(item.definition, item.details);
+        if (item.unique)
+            unique.insert(item.definition);
     }
     for (const auto& item : g_carried) {
         const auto found = categories.find(item.title);
+        // A unique item the game cannot take back: nothing to do with it, it is owned.
+        const bool owned = !item.locked && unique.contains(item.definition) && !g_inventory->removable(item);
         g_host->tile(page, item.title.c_str(), found == categories.end() ? xm::tr("Other items") : found->second.c_str(),
-                     std::format("x {}", item.count).c_str(), item.locked ? xm::tr("KEPT") : "", item.locked);
+                     std::format("x {}", item.count).c_str(), item.locked ? xm::tr("KEPT") : owned ? xm::tr("OWNED") : "", item.locked || owned);
         g_host->image(page, reinterpret_cast<void*>(g_inventory->icon(item.definition)));
         const auto detail = details.find(item.definition);
         g_host->describe(page, described(detail == details.end() ? "" : detail->second, g_inventory->description(item.definition)).c_str());
@@ -757,7 +762,9 @@ void addCarried(void*, const size_t* tiles, size_t count, int quantity)
         auto found = std::ranges::find(catalog, item.definition, &xm::unreal::CatalogItem::definition);
         if (found == catalog.end())
             found = std::ranges::find(catalog, item.title, &xm::unreal::CatalogItem::title);
-        if (found != catalog.end())
+        if (found != catalog.end() && found->unique)
+            g_host->notify(xm::trf("{} is unique: it is owned already", item.title).c_str());
+        else if (found != catalog.end())
             g_inventory->add(*found, quantity);
         else
             g_host->notify(xm::trf("{} is not in the catalog: it cannot be added", item.title).c_str());
@@ -776,15 +783,21 @@ void fillCatalog(PwPage* page, void*)
     if (!ready(page, "add", xm::later("Items in the catalog: {}", g_catalog.size())))
         return;
     std::unordered_map<std::string, int> owned, titles;
-    for (const auto& item : g_inventory->carried())
+    std::unordered_set<std::uintptr_t> carried; // by definition: two items may share a title
+    for (const auto& item : g_inventory->carried()) {
         owned[item.title] += item.count;
+        carried.insert(item.definition);
+    }
     for (const auto& item : g_catalog)
         ++titles[item.title];
     for (const auto& item : g_catalog) {
         // Several items can share a title ("Scimitar"): the end of their tag tells them apart.
         const std::string label = titles[item.title] > 1 ? std::format("{} ({})", item.title, item.tag.substr(item.tag.rfind('.') + 1)) : item.title;
         const auto found = owned.find(item.title);
-        g_host->tile(page, label.c_str(), item.category.c_str(), found == owned.end() ? "" : std::format("x {}", found->second).c_str(), "", false);
+        // A unique item carried already: shown, not added again.
+        const bool had = item.unique && carried.contains(item.definition);
+        g_host->tile(page, label.c_str(), item.category.c_str(), found == owned.end() ? "" : std::format("x {}", found->second).c_str(),
+                     had ? xm::tr("OWNED") : "", had);
         g_host->image(page, reinterpret_cast<void*>(g_inventory->icon(item.definition)));
         g_host->describe(page, described(item.details, g_inventory->description(item.definition)).c_str());
     }
@@ -794,7 +807,7 @@ void fillCatalog(PwPage* page, void*)
 void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
 {
     for (size_t i = 0; i < count; ++i)
-        g_inventory->add(g_catalog[tiles[i]], quantity);
+        g_inventory->add(g_catalog[tiles[i]], g_catalog[tiles[i]].unique ? 1 : quantity); // a unique item: one
 }
 
 // The World page, in every game whose functions can be called: the game's speed (Unreal's own), positions, and photo

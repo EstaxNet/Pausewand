@@ -99,6 +99,7 @@ struct ManifestEffect {
     std::string owner;
     std::string effectClass;
     bool whole = false; // the label was quoted: it is the switch's whole text, as for a value
+    bool grant = false; // a grant line: the effect is applied while the switch is on (an immunity), removed when off
 
     // The text of the switch that removes it: the quoted label, else "Infinite <label>"; shared with values of that text.
     std::string switchText() const { return whole ? label : "Infinite " + label; }
@@ -176,6 +177,8 @@ struct ManifestInventory {
     std::string categoryField;    // optional, names model: the row's FText filing the item (catalog's fifth word)
     std::vector<ManifestDetail> details; // optional: numbers shown with it (definitions only)
     std::vector<std::string> excluded;
+    // Names model: rows whose enum field holds one of these values (by name) are items one carries once at most.
+    std::vector<std::pair<std::string, std::vector<std::string>>> unique;
     ManifestCall give, remove;
     ManifestCall gold; // optional: function empty if not given
     // Object model.
@@ -199,6 +202,12 @@ struct ManifestInventory {
     // engine's names matching idsPattern that the owner's idsValid function (a name, a bool) accepts; each goes to the
     // row whose idsRowIcon field holds the picture the owner's idsIcon function gives for it.
     std::string idsPattern, idsValid, idsIcon, idsRowIcon;
+    bool idsBoolsSet = false; // the ids line's fifth word, true: the functions' bool parameters set ("is a normal weapon")
+    // Names model: more catalogs added the same way, each opened by a section line and given its own catalog, ids, icon
+    // (the field only: the main icon line's offsets serve), give and remove lines; their carried line names the owner's
+    // function returning the ids carried (an array of names), each carried once.
+    std::vector<ManifestInventory> sections;
+    std::string carriedFunction; // a section's carried line
     // Optional: the field of an item's definition (or of its class defaults, rows model) holding its picture, an object
     // or soft object property to a Texture2D; then the offsets followed from that texture to the Direct3D texture:
     // UTexture::Resource, the resource's RHI texture, its native object. Not reflected: they depend on the engine version.

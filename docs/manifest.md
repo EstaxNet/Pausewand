@@ -127,6 +127,7 @@ what to look for again. The rest of this page lists every line.
 ```
 value <label> <owner> <field> <kind> <hold>
 effect <label> <owner> <gameplay effect class>
+grant <label> <owner> <gameplay effect class>
 ```
 
 Lines that make the same switch text share one switch: "Infinite Health" can hold the health of the human form and of
@@ -138,6 +139,11 @@ base and current values both held). `hold` is a field of the owner to copy (`Max
 
 An **effect** is a gameplay effect removed from the owner, an `AbilitySystemComponent`, as soon as it is applied,
 through the game's own function: cooldowns, a movement cost, a debuff.
+
+A **grant** is the other way round: a gameplay effect of the game's own (an immunity) applied to the owner while the
+switch is on, again when the game took it away (a death, a load: looked at every 2 s, through the owner's
+`GetGameplayEffectCount`; an owner without it gets it once, again only on a new owner), and removed when it goes off.
+Only the menu's own copy is removed: one the game gave is left alone.
 
 ```
 enemies <class> <health path> [tagged <path> <name>] [kill <function> <arguments>]
@@ -588,7 +594,16 @@ remove <function> [arguments]
 inventory <owner>
 catalog <row structure> - <title field> [description field] [category field]
 carried <item class> <id field> <quantity field>
-ids <regex> <valid function> <icon function> <row icon field>     (optional)
+ids <regex> <valid function or -> <icon function> <row icon field> [true]     (optional)
+unique <enum field> <value>...                                               (optional)
+give <function> [arguments]
+remove <function> [arguments]
+section                                                                      (optional, repeated)
+catalog <row structure> - <title field> [description field] [category field]
+ids ...
+icon <row icon field>
+carried <function>
+unique ...
 give <function> [arguments]
 remove <function> [arguments]
 ```
@@ -599,6 +614,18 @@ names, "Book", "Letter"). Texts kept as localization keys (a structure with `Nam
 engine. A game whose rows are named otherwise (in another language) adds by ids of its own: the `ids` line finds them
 among the engine's names matching the regex that the owner's valid function (a name, a bool) accepts, and gives each to
 the row whose icon field holds the picture the owner's icon function returns for it; a row without one is left out.
+Several ids with one picture are one item: the shortest is added, the others are known as it when carried, and rows
+given the same id are shown once. With `-` instead of a valid function, every matching name is weighed by its picture
+(the game's default picture, given to many names, is left aside): a broad pattern asks the game many times. `true` at
+the end sets the functions' bool parameters ("a normal weapon").
+
+`unique` makes the rows whose enum field holds one of those values (by name: `unique ItemType Book Letter`) items one
+carries once at most: added one at a time, shown as owned and not added again once carried.
+
+A `section` line opens another catalog added the same way (a game's weapons), whose lines follow: its own `catalog`,
+`ids`, `icon` (the field only: the main `icon` line's offsets serve), `unique`, `give` and `remove`; `carried` names
+the owner's function returning the ids carried (an array of names), each carried once, and every section item is
+unique. Without a `remove` line, its items are shown as owned and cannot be taken back.
 
 `give`, `remove`, `consume` and `items` are functions of the inventory owner; `create`, `handle`, `locked` and `gold`
 of the first live object of their class. Their arguments may use `{count}` (the quantity chosen), `{tag}` (the

@@ -108,25 +108,68 @@ std::string offsetsText(const std::vector<std::int32_t>& offsets)
 bool inventoryKey(const std::string& key)
 {
     static constexpr const char* kKeys[] = {"inventory", "itemdefinition", "itemcount", "catalog", "exclude", "items", "create", "handle",
-                                            "locked", "gold", "give", "remove", "consume", "rows", "slots", "icon", "carried", "ids"};
+                                            "locked", "gold", "give", "remove", "consume", "rows", "slots", "icon", "carried", "ids", "section", "unique"};
     return std::ranges::find(kKeys, key) != std::end(kKeys);
 }
 
+// The words an inventory line takes, at least, and whether exactly that many. A call names its function, after a class
+// for the ones not called on the owner; a section's carried and icon lines name one thing.
+std::pair<std::size_t, bool> inventoryWords(const std::string& key, bool ofSection, bool isCall, bool hasClass)
+{
+    if (key == "items")
+        return {4, true};
+    if (key == "ids")
+        return {4, false}; // a fifth may follow: true
+    if (key == "catalog")
+        return {3, false};
+    if (key == "carried")
+        return {ofSection ? 1 : 3, true};
+    if (key == "unique")
+        return {2, false};
+    if (key == "icon")
+        return {ofSection ? 1 : 2, false};
+    if (key == "exclude")
+        return {1, true};
+    if (key == "inventory" || key == "slots")
+        return {1, false};
+    if (isCall)
+        return {hasClass ? 2 : 1, false};
+    return {2, true};
+}
+
 // An inventory line ("inventory", "catalog", "create"...) into `inventory`; false and `error` set if it is malformed.
-bool parseInventoryLine(const std::string& key, const std::string& rest, int number, ManifestInventory& inventory, std::string& error)
+bool parseInventoryLine(const std::string& key, const std::string& rest, int number, ManifestInventory& whole, std::string& error)
 {
     std::istringstream parts(rest);
     std::vector<std::string> w;
     for (std::string word; parts >> word;)
         w.push_back(word);
+    if (key == "section") {
+        if (!w.empty() || !whole.names()) {
+            error = std::format("line {}: section takes no words, after a names model's carried line", number);
+            return false;
+        }
+        whole.sections.emplace_back();
+        return true;
+    }
+    if (key == "unique" && !whole.names()) {
+        error = std::format("line {}: unique is for items by name (after a carried line)", number);
+        return false;
+    }
+    // After a section line, its own lines; the others stay the inventory's.
+    const bool ofSection = !whole.sections.empty() &&
+                           (key == "catalog" || key == "ids" || key == "icon" || key == "give" || key == "remove" || key == "carried" ||
+                            key == "unique");
+    ManifestInventory& inventory = ofSection ? whole.sections.back() : whole;
     // Words each line takes: a call names its function, after a class for the ones not called on the owner.
     const bool hasClass = key == "create" || key == "handle" || key == "locked" || key == "gold";
     const bool isCall = hasClass || key == "give" || key == "remove" || key == "consume";
-    const std::size_t needed = key == "items" ? 4 : key == "ids" ? 4 : key == "catalog" || key == "carried" ? 3 : key == "exclude" || key == "inventory" || key == "slots" || (isCall && !hasClass) ? 1 : 2;
-    const bool exact = !isCall && key != "inventory" && key != "slots" && key != "icon" && key != "catalog";
-    if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5)) {
+    const auto [needed, exact] = inventoryWords(key, ofSection, isCall, hasClass);
+    if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5) ||
+        (key == "ids" && (w.size() > 5 || (w.size() == 5 && w[4] != "true")))) {
         error = key == "inventory" ? std::format("line {}: inventory takes 1 or 2 words", number)
                 : key == "catalog"   ? std::format("line {}: catalog takes 3 to 5 words", number)
+                : key == "ids"       ? std::format("line {}: ids <pattern> <valid function or -> <icon function> <row icon field> [true]", number)
                                   : std::format("line {}: {} takes {}{} words", number, key, exact ? "" : "at least ", needed);
         return false;
     }
@@ -147,13 +190,16 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
         inventory.rowDefinition = w[0], inventory.rowCount = w[1];
     } else if (key == "slots") {
         inventory.slots = w;
+    } else if (key == "carried" && ofSection) {
+        inventory.carriedFunction = w[0];
     } else if (key == "carried") {
         inventory.carriedClass = w[0], inventory.carriedId = w[1], inventory.carriedCount = w[2];
     } else if (key == "ids") {
         inventory.idsPattern = w[0], inventory.idsValid = w[1], inventory.idsIcon = w[2], inventory.idsRowIcon = w[3];
+        inventory.idsBoolsSet = w.size() == 5;
     } else if (key == "icon") {
         inventory.iconField = w[0];
-        if (!parseOffsets(w, 1, inventory.iconPath)) {
+        if (!ofSection && !parseOffsets(w, 1, inventory.iconPath)) {
             error = std::format("line {}: icon <field> <hex offsets 0x...>", number);
             return false;
         }
@@ -166,6 +212,8 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
         inventory.descriptionField = w.size() > 3 ? w[3] : "", inventory.categoryField = w.size() > 4 ? w[4] : "";
     else if (key == "exclude")
         inventory.excluded.push_back(w[0]);
+    else if (key == "unique")
+        inventory.unique.emplace_back(w[0], std::vector<std::string>(w.begin() + 1, w.end()));
     else if (hasClass)
         (key == "create" ? inventory.create : key == "handle" ? inventory.handle : key == "locked" ? inventory.locked : inventory.gold) =
             {w[0], w[1], {w.begin() + 2, w.end()}};
@@ -265,7 +313,7 @@ bool complete(const ManifestInventory& i)
                        : i.rows()    ? !i.rowDefinition.empty()
                        : i.handles() ? !i.handle.function.empty()
                                      : !i.array.empty() && !i.definitionClass.empty() && !i.countClass.empty() && !i.create.function.empty();
-    return common && model;
+    return common && model; // the sections' own lines are checked apart, to say which one lacks them
 }
 
 // A support made for a newer menu: said first (`error` set), rather than stopping at a line this menu does not know.
@@ -595,13 +643,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!command)
                 return std::nullopt;
             (key == "show" ? manifest.shows : manifest.calls).push_back(std::move(*command));
-        } else if (key == "effect") {
+        } else if (key == "effect" || key == "grant") {
             std::string_view remaining = rest; // the label: one word, or a quoted phrase that is the switch's text
             ManifestEffect effect;
+            effect.grant = key == "grant";
             effect.whole = takeQuoted(remaining, effect.label);
             std::istringstream parts{std::string(remaining)};
             if (!(effect.whole || parts >> effect.label) || !(parts >> effect.owner >> effect.effectClass)) {
-                error = std::format("line {}: effect <label> <owner> <gameplay effect class>", number);
+                error = std::format("line {}: {} <label> <owner> <gameplay effect class>", number, key);
                 return std::nullopt;
             }
             manifest.effects.push_back(std::move(effect));
@@ -715,6 +764,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         error = "summon lines with a row need a summontable line";
         return std::nullopt;
     }
+    if (manifest.inventory) // a section lacking its own lines, said as such
+        for (std::size_t s = 0; s < manifest.inventory->sections.size(); ++s)
+            if (const ManifestInventory& section = manifest.inventory->sections[s]; section.catalogClass.empty() || section.give.function.empty()) {
+                error = std::format("section {} needs its own catalog and give lines", s + 1);
+                return std::nullopt;
+            }
     if (manifest.inventory && !complete(*manifest.inventory)) {
         error = "inventory needs inventory, catalog, give and remove lines, then either inventory's array field, itemdefinition, "
                 "itemcount and create (items as objects), items and handle (items as handles), rows and slots (items as rows), "
@@ -754,7 +809,8 @@ std::string toLine(const ManifestValue& value)
 
 std::string toLine(const ManifestEffect& effect)
 {
-    return std::format("effect {} {} {}", effect.whole ? std::format("\"{}\"", effect.label) : effect.label, effect.owner, effect.effectClass);
+    return std::format("{} {} {} {}", effect.grant ? "grant" : "effect", effect.whole ? std::format("\"{}\"", effect.label) : effect.label,
+                       effect.owner, effect.effectClass);
 }
 
 namespace {
@@ -772,10 +828,28 @@ std::string inventoryLines(const ManifestInventory& i)
             line += " " + arg;
         return line + "\n";
     };
+    // The lines a catalog of the names model and its sections share.
+    const auto catalogLine = [](const ManifestInventory& c) {
+        return std::format("catalog {} {} {}{}{}\n", c.catalogClass, c.tagField, c.titleField,
+                           c.descriptionField.empty() && !c.categoryField.empty() ? " -" : c.descriptionField.empty() ? "" : " " + c.descriptionField,
+                           c.categoryField.empty() ? "" : " " + c.categoryField);
+    };
+    const auto idsLine = [](const ManifestInventory& c) {
+        return c.idsPattern.empty() ? std::string{}
+                                    : std::format("ids {} {} {} {}{}\n", c.idsPattern, c.idsValid, c.idsIcon, c.idsRowIcon, c.idsBoolsSet ? " true" : "");
+    };
+    const auto uniqueLines = [](const ManifestInventory& c) {
+        std::string lines;
+        for (const auto& [field, values] : c.unique) {
+            lines += "unique " + field;
+            for (const std::string& value : values)
+                lines += " " + value;
+            lines += "\n";
+        }
+        return lines;
+    };
     if (i.names()) {
-        text += std::format("inventory {}\ncarried {} {} {}\n", i.owner, i.carriedClass, i.carriedId, i.carriedCount);
-        if (!i.idsPattern.empty())
-            text += std::format("ids {} {} {} {}\n", i.idsPattern, i.idsValid, i.idsIcon, i.idsRowIcon);
+        text += std::format("inventory {}\ncarried {} {} {}\n", i.owner, i.carriedClass, i.carriedId, i.carriedCount) + idsLine(i);
     } else if (i.rows()) {
         text += std::format("inventory {}\nrows {} {}\nslots", i.owner, i.rowDefinition, i.rowCount);
         for (const std::string& slot : i.slots)
@@ -787,11 +861,10 @@ std::string inventoryLines(const ManifestInventory& i)
     else
         text += std::format("inventory {} {}\nitemdefinition {} {}\nitemcount {} {}\n", i.owner, i.array,
                             i.definitionClass, i.definitionField, i.countClass, i.countField);
-    text += std::format("catalog {} {} {}{}{}\n", i.catalogClass, i.tagField, i.titleField,
-                        i.descriptionField.empty() && !i.categoryField.empty() ? " -" : i.descriptionField.empty() ? "" : " " + i.descriptionField,
-                        i.categoryField.empty() ? "" : " " + i.categoryField);
+    text += catalogLine(i);
     for (const std::string& prefix : i.excluded)
         text += "exclude " + prefix + "\n";
+    text += uniqueLines(i);
     for (const ManifestDetail& detail : i.details) {
         text += "detail " + labelWord(detail.label);
         for (const std::string& field : detail.fields)
@@ -803,6 +876,14 @@ std::string inventoryLines(const ManifestInventory& i)
     }
     text += call("create", i.create) + call("handle", i.handle) + call("give", i.give) + call("remove", i.remove) +
             call("consume", i.consume) + call("locked", i.locked) + call("gold", i.gold);
+    for (const ManifestInventory& s : i.sections) {
+        text += "section\n" + catalogLine(s) + idsLine(s);
+        if (!s.iconField.empty())
+            text += "icon " + s.iconField + "\n";
+        if (!s.carriedFunction.empty())
+            text += "carried " + s.carriedFunction + "\n";
+        text += uniqueLines(s) + call("give", s.give) + call("remove", s.remove);
+    }
     return text;
 }
 

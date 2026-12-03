@@ -1271,6 +1271,33 @@ static void manifestParsing()
     const auto withIds = parseManifest(toText(*byName) + "ids [A-Z]_[0-9]+ IsValidItemID GetPropIcon ItemIcon\n", error);
     CHECK(withIds && withIds->inventory->idsPattern == "[A-Z]_[0-9]+" && withIds->inventory->idsRowIcon == "ItemIcon");
     CHECK(parseManifest(toText(*withIds), error) && toText(*parseManifest(toText(*withIds), error)) == toText(*withIds));
+    // Sections: more catalogs, each with its own catalog, ids, icon and give lines; the main ones stay as they were.
+    const auto withSection = parseManifest(toText(*withIds) + "section\ncatalog WeaponRow - WeaponName EquipDescription WeaponType\n"
+                                                              "ids [A-Za-z]+ - GetWeaponIcon Icon true\nicon Icon\n"
+                                                              "carried GetAllWeapons\ngive AddWeapon {tag} true true false false\n"
+                                                              "remove RemoveWeapon {tag} true\n", error);
+    CHECK(withSection && withSection->inventory->sections.size() == 1 && withSection->inventory->catalogClass == "ItemRow");
+    if (!withSection || withSection->inventory->sections.empty())
+        return;
+    const ManifestInventory& section = withSection->inventory->sections[0];
+    CHECK(section.catalogClass == "WeaponRow" && section.idsValid == "-" && section.idsBoolsSet && section.iconField == "Icon");
+    CHECK(section.give.function == "AddWeapon" && section.give.args.size() == 5 && withSection->inventory->give.function == "AddProps");
+    CHECK(section.carriedFunction == "GetAllWeapons" && section.remove.function == "RemoveWeapon" &&
+          withSection->inventory->carriedClass == "InventoryInfo" && withSection->inventory->remove.function == "RemoveProps");
+    CHECK(toText(*parseManifest(toText(*withSection), error)) == toText(*withSection));
+    // Unique items: by an enum field of the row and the names of its values.
+    const auto withUnique = parseManifest(toText(*byName) + "unique ItemType Book Letter\n", error);
+    CHECK(withUnique && withUnique->inventory->unique.size() == 1 && withUnique->inventory->unique[0].second.size() == 2);
+    CHECK(toText(*parseManifest(toText(*withUnique), error)) == toText(*withUnique));
+    CHECK(!parseManifest(toText(*byName) + "unique ItemType\n", error)); // a field without values
+    CHECK(!parseManifest(toText(*handles) + "unique ItemType Book\n", error)); // only items by name read it
+    // After a section line, a unique line is the section's.
+    const auto sectionUnique = parseManifest(toText(*withSection) + "unique WeaponType Legendary\n", error);
+    CHECK(sectionUnique && sectionUnique->inventory->unique.empty() && sectionUnique->inventory->sections.back().unique.size() == 1);
+    CHECK(sectionUnique && toText(*parseManifest(toText(*sectionUnique), error)) == toText(*sectionUnique));
+    // A section without its give line: said as the section's.
+    CHECK(!parseManifest(toText(*byName) + "section\ncatalog WeaponRow - WeaponName\n", error) && error.starts_with("section 1"));
+    CHECK(!parseManifest(toText(*byName) + "ids [A-Z]+ - GetIcon Icon false\n", error));        // only true may follow
     // Enemies listed only (no super damage, no killing), and the game asked of each character whether it is an enemy.
     const auto asked = parseManifest("enemies BasicAttributeSet Health only kill Kill 0\n"
                                      "hostiles - FactionUtils GetFactionRelation {pawn} {character} = 2\n", error);
@@ -1476,6 +1503,11 @@ static void wholeValueLabels()
           cooldownEffect.effectClass == "GE_SkillCooldown_C" && cooldownEffect.switchText() == "No skill cooldown");
     CHECK(!effects->effects[1].whole && effects->effects[1].switchText() == "Infinite Movement");
     CHECK(toLine(cooldownEffect) == "effect \"No skill cooldown\" AbilitySystemComponent GE_SkillCooldown_C");
+    CHECK(!cooldownEffect.grant);
+    // A grant line: the effect applied while its switch is on.
+    const auto granted = parseManifest("grant \"No fall damage\" AbilitySystemComponent GE_FallingImmunity_C\n", error);
+    CHECK(granted && granted->effects.size() == 1 && granted->effects[0].grant && granted->effects[0].switchText() == "No fall damage");
+    CHECK(granted && toLine(granted->effects[0]) == "grant \"No fall damage\" AbilitySystemComponent GE_FallingImmunity_C");
 }
 
 // Super damage kills on the first hit (the game sees 0 and runs its death).

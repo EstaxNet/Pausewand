@@ -11,6 +11,15 @@ date; until then, everything is under "Unreleased".
 
 ### Menu
 
+- `grant` lines: a switch applying one of the game's gameplay effects while on (an immunity), removing it when off.
+- The header no longer shows the game's name beside the modules: the status bar has it.
+- Inventory, names model: `section` lines add more catalogs (a game's weapons), each with its own catalog, ids, icon,
+  carried, give and remove lines; an `ids` line may weigh names by the pictures the game gives them (`-`), a picture
+  given to many names being the game's default, and set the functions' bool parameters (`true`).
+- Unique items (`unique` lines, by an enum field of the row; a section's items): added one at a time, shown as owned
+  and not added again once carried.
+- Item texts drop the game's rich text tags ("<Highlight>word</>").
+- Overlay: a destroyed object (an item picked up, a chest opened) leaves at once, not when the engine frees it.
 - Fly's description names E and Q, the keys used to rise and sink in a game without jump or crouch.
 - Inventory, names model: `ids` finds a game's own item ids among the engine's names (those its function accepts) and
   matches them to the catalog rows by their picture; a catalog's category may be an enum field; a row's description is
