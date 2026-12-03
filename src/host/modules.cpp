@@ -362,6 +362,11 @@ PwHost hostApi(Menu& menu)
         .drawText = canvasText,
         .tone = playTone,
         .supportVersion = [](const char* text) { setSupportVersion(text ? text : ""); },
+        .addTranslations = [](const char* text) {
+            std::string problems;
+            const std::size_t added = xm::addTranslations(text ? text : "", &problems);
+            log("translations: {} texts added{}{}", added, problems.empty() ? "" : ", refused: ", problems);
+        },
     };
 }
 

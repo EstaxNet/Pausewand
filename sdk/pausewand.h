@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 3
+#define PW_SDK_VERSION_MINOR 4
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
@@ -209,6 +209,12 @@ typedef struct PwHost {
      * manifest, theme and pack: "1.2.0"), apart from the menu's own and the game's, at the bottom right of the menu.
      * Any thread. */
     void (*supportVersion)(const char* text);
+    /* since 1.4 (PW_HAS(host, addTranslations) first): a game's own texts in the player's languages, as its
+     * translations file holds them: each English text alone on a line, then its translations indented, a language
+     * code first ("  fr Révéler le bestiaire"), "\n" for a line break, "#" for a comment. `translate` and every
+     * text the menu shows then use them; the menu's own translation of a text comes first. Any thread, before the
+     * texts show. */
+    void (*addTranslations)(const char* text);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

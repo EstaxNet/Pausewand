@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Menu
 
+- A game's own texts are translated by its translations file (`translations` line, sealed in its pack), no longer by
+  the menu: the menu keeps its own words and those several games share.
 - Summon page: when the summoner's last step is called on the creature it made, that creature is the one counted and
   removed, not another the game brings along with it (a dog tamer's dog).
 - Summon page: pictures load twenty a second instead of two, with a loader showing how far.
@@ -55,6 +57,10 @@ date; until then, everything is under "Unreleased".
   is marked where that table keeps its flags. 0.1.0 wrote over the object's address in the table instead.
 - A sealed pack's file names are overwritten too once read, and so is what a malformed pack held. What the menu takes
   from the manifest (names, offsets) stays in memory while it runs.
+
+### SDK 1.4
+
+- `addTranslations`: a game's own texts in the player's languages, as its translations file holds them.
 
 ## [0.1.0] - 2026-12-02
 

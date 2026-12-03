@@ -799,6 +799,40 @@ static void languagesAndTranslations()
     CHECK(std::string_view(tr("Remove")) == "削除");
     setLanguageSource(nullptr);
     CHECK(std::string_view(tr("Remove")) == "Remove");
+
+    // A game's own texts, from its translations file: added after the menu's, whose own translation comes first.
+    std::string problems;
+    const std::size_t added = addTranslations("# a game's words\n"
+                                              "Reveal the codex\n"
+                                              "  fr Révéler le codex\n"
+                                              "  de Kodex aufdecken\n"
+                                              "\n"
+                                              "Bolts: {}\n"
+                                              "  fr Carreaux : {}\n"
+                                              "  it Dardi\n"            // its {} place lost: refused
+                                              "Two lines\n"
+                                              "  fr Deux\\nlignes\n"
+                                              "Remove\n"
+                                              "  fr Ôter\n"            // the menu's own word: its translation stays
+                                              "  xx Nothing\n",       // no such language: refused
+                                              &problems);
+    // Counted: the texts shown translated ("Remove" is the menu's own).
+    CHECK(added == 3 && problems.find("line 8") != std::string::npos && problems.find("line 13") != std::string::npos);
+    CHECK(problems.find('\n') == std::string::npos); // one log line
+    setLanguage("fr");
+    CHECK(std::string_view(tr("Reveal the codex")) == "Révéler le codex" && trf("Bolts: {}", 12) == "Carreaux : 12");
+    CHECK(std::string_view(tr("Two lines")) == "Deux\nlignes" && std::string_view(tr("Remove")) == "Retirer");
+    setLanguage("it");
+    CHECK(std::string_view(tr("Bolts: {}")) == "Bolts: {}" && std::string_view(tr("Reveal the codex")) == "Reveal the codex");
+    setLanguage("en");
+    // A byte order mark (Notepad) is not part of the first text; a brace outside a {} pair is refused (trf would throw).
+    problems.clear();
+    CHECK(addTranslations("\xEF\xBB\xBF" "First text\n  fr Premier texte\nBolts left: {}\n  fr Carreaux {} (max {)\n"
+                          "Odd {0}\n  fr Bizarre {0}\n", &problems) == 1);
+    CHECK(problems.find("line 4") != std::string::npos && problems.find("Odd {0}") != std::string::npos);
+    setLanguage("fr");
+    CHECK(std::string_view(tr("First text")) == "Premier texte" && trf("Bolts left: {}", 3) == "Bolts left: 3");
+    setLanguage("en");
 }
 
 static void rowDescriptionsAndPageLook()

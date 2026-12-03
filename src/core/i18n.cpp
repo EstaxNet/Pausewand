@@ -1,8 +1,11 @@
 #include "core/i18n.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <format>
+#include <map>
+#include <shared_mutex>
 #include <unordered_map>
 
 namespace xm {
@@ -90,48 +93,24 @@ const Entry kTable[] = {
     {"Automatic", {nullptr, "Automatique", "Automatisch", "Automático", "Automatica", "Automatyczny", "Автоматически", "自動", "자동", "自动"}},
     {"The menu's language. Automatic follows Windows.", {nullptr, "La langue du menu. Automatique suit Windows.", "Die Sprache des Menüs. Automatisch folgt Windows.", "El idioma del menú. Automático sigue a Windows.", "La lingua del menu. Automatica segue Windows.", "Język menu. Automatyczny podąża za Windows.", "Язык меню. «Автоматически» следует языку Windows.", "メニューの言語。自動はWindowsに従います。", "메뉴 언어입니다. 자동은 Windows를 따릅니다.", "菜单语言。“自动”跟随 Windows。"}},
     {"Dawn light", {nullptr, "Lumière d'aube", "Morgenlicht", "Luz del alba", "Luce dell'alba", "Światło świtu", "Свет зари", "夜明けの光", "새벽빛", "破晓之光"}},
-    {"Blood eclipse", {nullptr, "Éclipse de sang", "Blutfinsternis", "Eclipse de sangre", "Eclissi di sangue", "Krwawe zaćmienie", "Кровавое затмение", "血の蝕", "핏빛 일식", "血色日蚀"}},
-    {"Ash and steel", {nullptr, "Cendre et acier", "Asche und Stahl", "Ceniza y acero", "Cenere e acciaio", "Popiół i stal", "Пепел и сталь", "灰と鋼", "재와 강철", "灰烬与钢铁"}},
     // ---- Player module
     {"Player", {nullptr, "Joueur", "Spieler", "Jugador", "Giocatore", "Gracz", "Игрок", "プレイヤー", "플레이어", "玩家"}},
     {"{}: what the character controlled keeps", {nullptr, "{} : ce que garde le personnage contrôlé", "{}: was die gesteuerte Figur behält", "{}: lo que conserva el personaje controlado", "{}: ciò che mantiene il personaggio controllato", "{}: co zachowuje sterowana postać", "{}: что сохраняет управляемый персонаж", "{}: 操作中のキャラクターが保持するもの", "{}: 조종 중인 캐릭터가 유지하는 것", "{}：所控角色保持的状态"}},
     {"Infinite Health", {nullptr, "Santé infinie", "Unendliche Gesundheit", "Salud infinita", "Salute infinita", "Nieskończone zdrowie", "Бесконечное здоровье", "体力無限", "무한 체력", "无限生命"}},
     {"Infinite Stamina", {nullptr, "Endurance infinie", "Unendliche Ausdauer", "Aguante infinito", "Stamina infinita", "Nieskończona wytrzymałość", "Бесконечная выносливость", "スタミナ無限", "무한 스태미나", "无限耐力"}},
-    {"Infinite Shield", {nullptr, "Bouclier infini", "Unendlicher Schild", "Escudo infinito", "Scudo infinito", "Nieskończona tarcza", "Бесконечный щит", "シールド無限", "무한 실드", "无限护盾"}},
-    {"Infinite Shachi", {nullptr, "Shachi infini", "Unendliches Shachi", "Shachi infinito", "Shachi infinito", "Nieskończone Shachi", "Бесконечный Shachi", "殺気無限", "무한 살기", "无限煞气"}},
-    {"Infinite Ultimate", {nullptr, "Ultime infinie", "Unendliches Ultimate", "Definitiva infinita", "Suprema infinita", "Nieskończona umiejętność ostateczna", "Бесконечный суперприём", "必殺技無限", "무한 궁극기", "无限终极技"}},
-    {"Infinite SpiritShadow", {"Infinite Spirit Shadow", "Ombre spirituelle infinie", "Unendlicher Geisterschatten", "Sombra espiritual infinita", "Ombra spirituale infinita", "Nieskończony duchowy cień", "Бесконечная духовная тень", "霊影無限", "무한 영혼 그림자", "无限灵影"}},
-    {"Infinite Awakening", {nullptr, "Éveil infini", "Unendliches Erwachen", "Despertar infinito", "Risveglio infinito", "Nieskończone przebudzenie", "Бесконечное пробуждение", "覚醒無限", "무한 각성", "无限觉醒"}},
     {"Infinite Movement", {nullptr, "Mouvement infini", "Unendliche Bewegung", "Movimiento infinito", "Movimento infinito", "Nieskończony ruch", "Бесконечное перемещение", "移動無制限", "무한 이동", "无限移动"}},
     {"Infinite CarryWeight", {"Unlimited carry weight", "Charge illimitée", "Unbegrenzte Traglast", "Carga ilimitada", "Carico illimitato", "Nieograniczony udźwig", "Неограниченный переносимый вес", "所持重量無制限", "무제한 소지 무게", "无限负重"}},
     {"Infinite {}", {nullptr, "{} infini", "Unendlich: {}", "{} infinito", "{} infinito", "Nieskończone: {}", "Бесконечно: {}", "{}無限", "무한 {}", "无限{}"}},
     {"Keeps {} at its maximum.", {nullptr, "Garde « {} » au maximum.", "Hält „{}“ auf dem Maximum.", "Mantiene «{}» al máximo.", "Mantiene «{}» al massimo.", "Utrzymuje „{}” na maksimum.", "Держит «{}» на максимуме.", "「{}」を最大に保ちます。", "'{}'을(를) 최대로 유지합니다.", "使“{}”保持最大值。"}},
     {"Removes {} as soon as it comes back.", {nullptr, "Retire « {} » dès que l'effet revient.", "Entfernt „{}“, sobald es zurückkehrt.", "Quita «{}» en cuanto vuelve.", "Rimuove «{}» appena ritorna.", "Usuwa „{}”, gdy tylko wróci.", "Снимает «{}», как только эффект возвращается.", "「{}」が戻るたびに解除します。", "'{}'이(가) 돌아오면 바로 제거합니다.", "“{}”一出现就将其移除。"}},
     {"The game keeps this while it is on.", {nullptr, "Le jeu garde ceci tant que c'est activé.", "Das Spiel behält dies, solange es aktiv ist.", "El juego lo mantiene mientras esté activado.", "Il gioco lo mantiene finché è attivo.", "Gra utrzymuje to, dopóki jest włączone.", "Игра сохраняет это, пока опция включена.", "オンの間、ゲームがこれを維持します。", "켜져 있는 동안 게임이 이를 유지합니다.", "开启期间游戏会保持此状态。"}},
-    {"No skill cooldown", {nullptr, "Pas de recharge des compétences", "Keine Abklingzeit für Fertigkeiten", "Sin enfriamiento de habilidades", "Nessuna ricarica delle abilità", "Brak odnowienia umiejętności", "Без перезарядки навыков", "スキルのクールダウンなし", "스킬 재사용 대기시간 없음", "技能无冷却"}},
-    {"Unlimited carry weight", {nullptr, "Poids transportable illimité", "Unbegrenzte Traglast", "Peso de carga ilimitado", "Peso trasportabile illimitato", "Nieograniczony udźwig", "Неограниченный переносимый вес", "所持重量無制限", "소지 무게 무제한", "无限负重"}},
-    {"Unlimited focus range", {nullptr, "Portée de focalisation illimitée", "Unbegrenzte Fokusreichweite", "Alcance de concentración ilimitado", "Raggio di concentrazione illimitato", "Nieograniczony zasięg skupienia", "Неограниченная дальность фокуса", "フォーカス範囲無制限", "집중 범위 무제한", "专注范围无限"}},
-    {"Unlimited scent range", {nullptr, "Portée olfactive illimitée", "Unbegrenzte Witterungsreichweite", "Alcance de olfato ilimitado", "Raggio dell'olfatto illimitato", "Nieograniczony zasięg węchu", "Неограниченная дальность нюха", "嗅覚範囲無制限", "후각 범위 무제한", "嗅觉范围无限"}},
-    {"Unlimited shadowstep range", {nullptr, "Portée du Shadow Step illimitée", "Unbegrenzte Schattenschritt-Reichweite", "Alcance de paso sombrío ilimitado", "Raggio del passo d'ombra illimitato", "Nieograniczony zasięg kroku cienia", "Неограниченная дальность теневого шага", "シャドウステップ範囲無制限", "그림자 걸음 범위 무제한", "暗影步范围无限"}},
-    {"Unlimited torch", {nullptr, "Torche illimitée", "Unbegrenzte Fackel", "Antorcha ilimitada", "Torcia illimitata", "Nieograniczona pochodnia", "Бесконечный факел", "松明無制限", "횃불 무제한", "火把无限"}},
-    {"Action slots always charged", {nullptr, "Emplacements d'action toujours chargés", "Aktionsplätze immer aufgeladen", "Espacios de acción siempre cargados", "Slot azione sempre carichi", "Miejsca akcji zawsze naładowane", "Ячейки действий всегда заряжены", "アクションスロット常時チャージ", "행동 슬롯 항상 충전", "行动槽始终充能"}},
     {"Super damage", {nullptr, "Super dégâts", "Superschaden", "Superdaño", "Super danno", "Superobrażenia", "Суперурон", "スーパーダメージ", "슈퍼 데미지", "超级伤害"}},
     {"Other characters die from the first hit.", {nullptr, "Les autres personnages meurent au premier coup.", "Andere Figuren sterben beim ersten Treffer.", "Los demÃ¡s personajes mueren con el primer golpe.", "Gli altri personaggi muoiono al primo colpo.", "Inne postacie ginÄ… od pierwszego ciosu.", "Ð”Ñ€ÑƒÐ³Ð¸Ðµ Ð¿ÐµÑ€ÑÐ¾Ð½Ð°Ð¶Ð¸ ÑƒÐ¼Ð¸Ñ€Ð°ÑŽÑ‚ Ñ Ð¿ÐµÑ€Ð²Ð¾Ð³Ð¾ ÑƒÐ´Ð°Ñ€Ð°.", "ä»–ã®ã‚­ãƒ£ãƒ©ã‚¯ã‚¿ãƒ¼ã¯ä¸€æ’ƒã§å€’ã‚Œã¾ã™ã€‚", "ë‹¤ë¥¸ ìºë¦­í„°ëŠ” ì²« íƒ€ê²©ì— ì“°ëŸ¬ì§‘ë‹ˆë‹¤.", "å…¶ä»–è§’è‰²ä¸€å‡»å³æ­»ã€‚"}},
     {"Base damage", {nullptr, "Dégâts de base", "Grundschaden", "Daño base", "Danno base", "Obrażenia bazowe", "Базовый урон", "基本ダメージ", "기본 피해", "基础伤害"}},
-    {"Base armor", {nullptr, "Armure de base", "Grundrüstung", "Armadura base", "Armatura base", "Pancerz bazowy", "Базовая броня", "基本防御", "기본 방어구", "基础护甲"}},
-    {"Armor against blades", {nullptr, "Armure contre les lames", "Rüstung gegen Klingen", "Armadura contra filos", "Armatura contro le lame", "Pancerz przeciw ostrzom", "Броня от клинков", "斬撃防御", "베기 방어", "防斩"}},
-    {"Armor against piercing", {nullptr, "Armure contre le perçant", "Rüstung gegen Stiche", "Armadura contra perforación", "Armatura contro i colpi perforanti", "Pancerz przeciw kłuciu", "Броня от колющих", "刺突防御", "관통 방어", "防刺"}},
-    {"Armor against blunt", {nullptr, "Armure contre le contondant", "Rüstung gegen Wucht", "Armadura contra contundentes", "Armatura contro i colpi contundenti", "Pancerz przeciw obuchom", "Броня от дробящих", "打撃防御", "타격 방어", "防钝击"}},
     {"Weight", {nullptr, "Poids", "Gewicht", "Peso", "Peso", "Waga", "Вес", "重量", "무게", "重量"}},
     {"Base price", {nullptr, "Prix de base", "Grundpreis", "Precio base", "Prezzo base", "Cena bazowa", "Базовая цена", "基本価格", "기본 가격", "基础价格"}},
     {"Health", {nullptr, "Santé", "Gesundheit", "Salud", "Salute", "Zdrowie", "Здоровье", "体力", "체력", "生命"}},
     {"Stamina", {nullptr, "Endurance", "Ausdauer", "Aguante", "Stamina", "Wytrzymałość", "Выносливость", "スタミナ", "스태미나", "耐力"}},
-    {"Shield", {nullptr, "Bouclier", "Schild", "Escudo", "Scudo", "Tarcza", "Щит", "シールド", "실드", "护盾"}},
-    {"Shachi", {nullptr, "Shachi", "Shachi", "Shachi", "Shachi", "Shachi", "Shachi", "殺気", "살기", "煞气"}},
-    {"Ultimate", {nullptr, "Ultime", "Ultimate", "Definitiva", "Suprema", "Umiejętność ostateczna", "Суперприём", "必殺技", "궁극기", "终极技"}},
-    {"SpiritShadow", {"Spirit Shadow", "Ombre spirituelle", "Geisterschatten", "Sombra espiritual", "Ombra spirituale", "Duchowy cień", "Духовная тень", "霊影", "영혼 그림자", "灵影"}},
-    {"Awakening", {nullptr, "Éveil", "Erwachen", "Despertar", "Risveglio", "Przebudzenie", "Пробуждение", "覚醒", "각성", "觉醒"}},
-    {"Coins", {nullptr, "Pièces", "Münzen", "Monedas", "Monete", "Monety", "Монеты", "コイン", "코인", "铜钱"}},
     {"Movement", {nullptr, "Déplacement", "Bewegung", "Movimiento", "Movimento", "Ruch", "Перемещение", "移動", "이동", "移动"}},
     {"CarryWeight", {"Carry weight", "Surcharge", "Traglast", "Peso cargado", "Peso trasportato", "Udźwig", "Переносимый вес", "所持重量", "소지 무게", "负重"}},
     {"Through the game's own function: its interface and saves follow.", {nullptr, "Par la fonction du jeu lui-même : son interface et ses sauvegardes suivent.", "Über die spieleigene Funktion: Oberfläche und Spielstände ziehen mit.", "Con la propia función del juego: su interfaz y sus partidas guardadas lo reflejan.", "Tramite la funzione del gioco stesso: interfaccia e salvataggi si aggiornano.", "Przez funkcję samej gry: jej interfejs i zapisy to uwzględniają.", "Через функцию самой игры: её интерфейс и сохранения это учитывают.", "ゲーム自身の機能を使うため、画面とセーブに反映されます。", "게임 자체 기능을 사용하므로 화면과 저장에 반영됩니다.", "通过游戏自身的功能完成：界面和存档都会同步。"}},
@@ -198,65 +177,29 @@ const Entry kTable[] = {
                                               "Cámara libre desactivada: el vuelo está activo", "Telecamera libera disattivata: il volo è attivo",
                                               "Wolna kamera wyłączona: latanie jest włączone", "Свободная камера выключена: включён полёт",
                                               "フリーカメラをオフにしました：飛行がオンです", "자유 카메라 꺼짐: 비행이 켜져 있습니다", "自由视角已关闭：飞行已开启"}},
-    {"Melee weapons and bows deal five times their base damage.", {nullptr, "Les armes de mêlée et les arcs infligent cinq fois leurs dégâts de base.", "Nahkampfwaffen und Bögen verursachen das Fünffache ihres Grundschadens.", "Las armas cuerpo a cuerpo y los arcos infligen cinco veces su daño base.", "Le armi da mischia e gli archi infliggono cinque volte i loro danni base.", "Broń biała i łuki zadają pięciokrotność obrażeń bazowych.", "Оружие ближнего боя и луки наносят пятикратный базовый урон.", "近接武器と弓が基本ダメージの5倍を与えます。", "근접 무기와 활이 기본 피해의 5배를 줍니다.", "近战武器和弓造成五倍基础伤害。"}},
     {"Damage ×5", {nullptr, "Dégâts ×5", "Schaden ×5", "Daño ×5", "Danni ×5", "Obrażenia ×5", "Урон ×5", "ダメージ×5", "피해 ×5", "伤害×5"}},
-    {"Sword, claws, unarmed, magic and vampire powers deal five times their base damage.", {nullptr, "L'épée, les griffes, les mains nues, la magie et les pouvoirs de vampire infligent cinq fois leurs dégâts de base.", "Schwert, Klauen, Fäuste, Magie und Vampirkräfte verursachen das Fünffache ihres Grundschadens.", "La espada, las garras, los puños, la magia y los poderes de vampiro infligen cinco veces su daño base.", "Spada, artigli, mani nude, magia e poteri da vampiro infliggono cinque volte i loro danni base.", "Miecz, pazury, walka wręcz, magia i moce wampira zadają pięciokrotność podstawowych obrażeń.", "Меч, когти, кулаки, магия и вампирские силы наносят пятикратный базовый урон.", "剣・爪・素手・魔法・吸血鬼の力が基本ダメージの5倍を与える。", "검, 발톱, 맨손, 마법, 흡혈귀 능력이 기본 피해의 5배를 줍니다.", "剑、爪、徒手、魔法和吸血鬼能力造成五倍基础伤害。"}},
     {"Invincible", {nullptr, "Invincible", "Unverwundbar", "Invencible", "Invincibile", "Niezniszczalność", "Неуязвимость", "無敵", "무적", "无敌"}},
-    {"Physical and magic damage are fully absorbed.", {nullptr, "Les dégâts physiques et magiques sont entièrement absorbés.", "Körperlicher und magischer Schaden wird vollständig abgefangen.", "El daño físico y mágico se absorbe por completo.", "I danni fisici e magici vengono assorbiti del tutto.", "Obrażenia fizyczne i magiczne są w pełni pochłaniane.", "Физический и магический урон полностью поглощается.", "物理と魔法のダメージを完全に吸収する。", "물리 피해와 마법 피해를 완전히 흡수합니다.", "物理和魔法伤害被完全吸收。"}},
     {"No fall damage", {nullptr, "Pas de dégâts de chute", "Kein Fallschaden", "Sin daño por caída", "Nessun danno da caduta", "Brak obrażeń od upadku", "Без урона от падения", "落下ダメージなし", "낙하 피해 없음", "无坠落伤害"}},
     {"Falls from any height do no harm.", {nullptr, "Les chutes, de n'importe quelle hauteur, ne blessent plus.", "Stürze aus jeder Höhe richten keinen Schaden an.", "Las caídas desde cualquier altura no hacen daño.", "Le cadute da qualsiasi altezza non fanno danni.", "Upadki z dowolnej wysokości nie ranią.", "Падения с любой высоты не причиняют вреда.", "どの高さから落ちても傷つかない。", "어떤 높이에서 떨어져도 다치지 않습니다.", "从任何高度坠落都不会受伤。"}},
     {"Fast run", {nullptr, "Course rapide", "Schnelles Laufen", "Carrera rápida", "Corsa veloce", "Szybki bieg", "Быстрый бег", "高速移動", "빠른 달리기", "快速奔跑"}},
     {"Walking, running and sprinting twice as fast.", {nullptr, "Marche, course et sprint deux fois plus rapides.", "Gehen, Laufen und Sprinten doppelt so schnell.", "Caminar, correr y esprintar el doble de rápido.", "Camminata, corsa e scatto due volte più veloci.", "Chód, bieg i sprint dwa razy szybsze.", "Ходьба, бег и рывок вдвое быстрее.", "歩き・走り・ダッシュが2倍速くなる。", "걷기, 달리기, 질주가 두 배 빨라집니다.", "行走、奔跑和冲刺速度翻倍。"}},
-    {"Every kind of damage you deal, physical and elemental, is five times as strong.", {nullptr, "Tous les dégâts que vous infligez, physiques et élémentaires, sont cinq fois plus forts.", "Jeder Schaden, den du verursachst, physisch und elementar, ist fünfmal so stark.", "Todo el daño que infliges, físico y elemental, es cinco veces mayor.", "Ogni danno che infliggi, fisico ed elementale, è cinque volte più forte.", "Wszystkie zadawane obrażenia, fizyczne i żywiołowe, są pięć razy silniejsze.", "Любой наносимый урон, физический и стихийный, в пять раз сильнее.", "与えるダメージは物理も属性もすべて5倍になる。", "가하는 모든 피해(물리, 원소)가 다섯 배로 강해집니다.", "造成的所有伤害（物理与元素）提升至五倍。"}},
-    {"No kind of damage, physical or elemental, takes away health or shield.", {nullptr, "Aucun dégât, physique ou élémentaire, n'enlève de santé ni de bouclier.", "Kein Schaden, ob physisch oder elementar, kostet Gesundheit oder Schild.", "Ningún daño, físico o elemental, resta salud ni escudo.", "Nessun danno, fisico o elementale, toglie salute o scudo.", "Żadne obrażenia, fizyczne ani żywiołowe, nie odbierają zdrowia ani tarczy.", "Никакой урон, физический или стихийный, не отнимает здоровье и щит.", "物理も属性も、どんなダメージでも体力とシールドが減らない。", "물리든 원소든 어떤 피해도 체력과 실드를 깎지 않습니다.", "任何物理或元素伤害都不会减少生命与护盾。"}},
-    {"Weightless items", {nullptr, "Objets sans poids", "Gewichtslose Gegenstände", "Objetos sin peso", "Oggetti senza peso", "Przedmioty bez wagi", "Невесомые предметы", "アイテムの重量なし", "무게 없는 아이템", "物品无重量"}},
-    {"Every item weighs nothing.", {nullptr, "Aucun objet ne pèse plus rien.", "Kein Gegenstand wiegt mehr etwas.", "Ningún objeto pesa nada.", "Nessun oggetto pesa più nulla.", "Żaden przedmiot nic nie waży.", "Ни один предмет ничего не весит.", "すべてのアイテムの重さが0になる。", "모든 아이템의 무게가 0이 됩니다.", "所有物品都没有重量。"}},
     {"Free crafting", {nullptr, "Fabrication gratuite", "Kostenloses Herstellen", "Fabricación gratuita", "Creazione gratuita", "Darmowe wytwarzanie", "Бесплатное создание", "無料クラフト", "무료 제작", "免费制作"}},
-    {"Crafting needs no ingredients.", {nullptr, "La fabrication ne demande aucun ingrédient.", "Herstellen braucht keine Zutaten.", "Fabricar no requiere ingredientes.", "La creazione non richiede ingredienti.", "Wytwarzanie nie wymaga składników.", "Для создания не нужны ингредиенты.", "クラフトに素材が要らない。", "제작에 재료가 필요 없습니다.", "制作无需材料。"}},
-    {"Reset skills", {nullptr, "Réinitialiser les compétences", "Fertigkeiten zurücksetzen", "Restablecer habilidades", "Azzera le abilità", "Zresetuj umiejętności", "Сбросить навыки", "スキルをリセット", "스킬 초기화", "重置技能"}},
-    {"Every skill point comes back, to spend again.", {nullptr, "Tous les points de compétence reviennent, à dépenser de nouveau.", "Alle Fertigkeitspunkte kommen zurück und können neu vergeben werden.", "Todos los puntos de habilidad vuelven para gastarlos de nuevo.", "Tutti i punti abilità tornano, da spendere di nuovo.", "Wszystkie punkty umiejętności wracają do ponownego wydania.", "Все очки навыков возвращаются, их можно потратить снова.", "すべてのスキルポイントが戻り、振り直せる。", "모든 스킬 포인트가 돌아와 다시 쓸 수 있습니다.", "所有技能点返还，可重新分配。"}},
     {"Travel from anywhere", {nullptr, "Voyager depuis n'importe où", "Von überall reisen", "Viajar desde cualquier lugar", "Viaggia da ovunque", "Podróżuj z dowolnego miejsca", "Путешествовать откуда угодно", "どこからでも移動", "어디서나 이동", "随处传送"}},
-    {"Every teleporter becomes a destination of the teleport stones.", {nullptr, "Chaque téléporteur devient une destination des pierres de téléportation.", "Jeder Teleporter wird zu einem Ziel der Teleportsteine.", "Cada teletransportador se vuelve un destino de las piedras de teletransporte.", "Ogni teletrasporto diventa una destinazione delle pietre di teletrasporto.", "Każdy teleport staje się celem kamieni teleportacji.", "Каждый телепорт становится пунктом назначения камней телепортации.", "すべてのテレポーターがテレポート石の行き先になります。", "모든 텔레포터가 순간이동 돌의 목적지가 됩니다.", "每个传送点都成为传送石的目的地。"}},
-    {"The map lets you travel to a known teleporter wherever you are, as at a teleport stone.", {nullptr, "La carte permet de voyager vers un téléporteur connu où que l'on soit, comme devant une pierre de téléportation.", "Die Karte lässt dich von überall zu einem bekannten Teleporter reisen, wie an einem Teleportstein.", "El mapa te deja viajar a un teletransportador conocido estés donde estés, como en una piedra de teletransporte.", "La mappa ti fa viaggiare verso un teletrasporto noto ovunque tu sia, come a una pietra di teletrasporto.", "Mapa pozwala podróżować do znanego teleportu z dowolnego miejsca, jak przy kamieniu teleportacji.", "Карта позволяет перемещаться к известному телепорту откуда угодно, как у камня телепортации.", "どこにいても、テレポート石と同じように地図から既知のテレポーターへ移動できます。", "어디에 있든 순간이동 돌에서처럼 지도에서 알려진 텔레포터로 이동할 수 있습니다.", "无论身在何处，都能像在传送石旁一样通过地图前往已知的传送点。"}},
-    {"The map offers fast travel to a known shrine wherever you are, as at a shrine.", {nullptr, "La carte propose le voyage rapide vers un sanctuaire connu où que l'on soit, comme devant un sanctuaire.", "Die Karte bietet von überall die Schnellreise zu einem bekannten Schrein an, wie an einem Schrein.", "El mapa ofrece el viaje rápido a un santuario conocido estés donde estés, como en un santuario.", "La mappa offre il viaggio rapido verso un santuario noto ovunque tu sia, come a un santuario.", "Mapa oferuje szybką podróż do znanej kapliczki z dowolnego miejsca, jak przy kapliczce.", "Карта предлагает быстрое перемещение к известному святилищу откуда угодно, как у святилища.", "どこにいても、祠にいるときと同じように地図から既知の祠へファストトラベルできます。", "어디에 있든 성소에서처럼 지도에서 알려진 성소로 빠른 이동을 할 수 있습니다.", "无论身在何处，都能像在神龛旁一样通过地图快速前往已知的神龛。"}},
     {"Reveal the map", {nullptr, "Révéler la carte", "Karte aufdecken", "Revelar el mapa", "Rivela la mappa", "Odkryj mapę", "Открыть карту", "マップを表示", "지도 공개", "显示地图"}},
     {"Every place of the map is shown.", {nullptr, "Tous les lieux de la carte sont affichés.", "Alle Orte der Karte werden angezeigt.", "Se muestran todos los lugares del mapa.", "Tutti i luoghi della mappa vengono mostrati.", "Wszystkie miejsca na mapie są widoczne.", "Все места на карте становятся видны.", "マップ上のすべての場所が表示される。", "지도의 모든 장소가 표시됩니다.", "地图上的所有地点都会显示。"}},
     {"Unlock fast travel", {nullptr, "Débloquer les voyages rapides", "Schnellreise freischalten", "Desbloquear el viaje rápido", "Sblocca il viaggio rapido", "Odblokuj szybką podróż", "Открыть быстрое перемещение", "ファストトラベルを解放", "빠른 이동 해제", "解锁快速旅行"}},
-    {"Every fast travel point can be used.", {nullptr, "Tous les points de voyage rapide sont utilisables.", "Alle Schnellreisepunkte sind nutzbar.", "Todos los puntos de viaje rápido se pueden usar.", "Tutti i punti di viaggio rapido sono utilizzabili.", "Wszystkie punkty szybkiej podróży są dostępne.", "Все точки быстрого перемещения доступны.", "すべてのファストトラベル地点が使える。", "모든 빠른 이동 지점을 쓸 수 있습니다.", "所有快速旅行点均可使用。"}},
     {"Kill nearby enemies", {nullptr, "Tuer les ennemis proches", "Gegner in der Nähe töten", "Matar a los enemigos cercanos", "Uccidi i nemici vicini", "Zabij pobliskich wrogów", "Убить ближайших врагов", "近くの敵を倒す", "근처 적 처치", "杀死附近的敌人"}},
     {"Every enemy within 40 m dies, through the game's own death.", {nullptr, "Tous les ennemis à moins de 40 m meurent, par la mort du jeu lui-même.", "Jeder Gegner im Umkreis von 40 m stirbt, durch den Tod des Spiels selbst.", "Todos los enemigos a menos de 40 m mueren, con la muerte del propio juego.", "Tutti i nemici entro 40 m muoiono, con la morte del gioco stesso.", "Każdy wróg w promieniu 40 m ginie, przez śmierć samej gry.", "Все враги в радиусе 40 м умирают — по правилам самой игры.", "40m以内のすべての敵が、ゲーム自身の死亡処理で倒れる。", "40m 안의 모든 적이 게임 자체의 사망 처리로 죽습니다.", "40米内的所有敌人死亡，按游戏自身的死亡处理。"}},
     {"Characters killed nearby: {}", {nullptr, "Personnages tués à proximité : {}", "In der Nähe getötete Figuren: {}", "Personajes muertos cerca: {}", "Personaggi uccisi nelle vicinanze: {}", "Zabite pobliskie postacie: {}", "Убито персонажей рядом: {}", "近くで倒したキャラクター：{}", "근처에서 처치한 캐릭터: {}", "附近被杀死的角色：{}"}},
     {"Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).", {nullptr, "Entrée, puis Entrée encore, ajoute ce montant ; un autre montant tapé est mémorisé (négatif, il retire de l'or).", "Eingabe, dann erneut Eingabe fügt diesen Betrag hinzu; ein anderer eingegebener Betrag wird gemerkt (ein negativer nimmt Gold weg).", "Intro y otra vez Intro añade esta cantidad; otra cantidad escrita se recuerda (una negativa quita oro).", "Invio, poi di nuovo Invio, aggiunge questo importo; un altro importo digitato viene ricordato (uno negativo toglie oro).", "Enter, a potem znowu Enter, dodaje tę kwotę; inna wpisana kwota zostaje zapamiętana (ujemna zabiera złoto).", "Enter, затем снова Enter добавляет эту сумму; введённая другая сумма запоминается (отрицательная забирает золото).", "Enterを2回押すとこの金額を追加。別の金額を入力すると記憶される（マイナスで減らす）。", "Enter를 두 번 누르면 이 금액을 추가합니다. 다른 금액을 입력하면 기억됩니다(음수는 골드를 뺍니다).", "按两次回车添加此数额；输入的其他数额会被记住（负数会扣除金币）。"}},
-    {"Freeze segments", {nullptr, "Figer les segments", "Segmente einfrieren", "Congelar los segmentos", "Blocca i segmenti", "Zamroź segmenty", "Заморозить сегменты", "時間区分を固定", "시간 구간 고정", "冻结时段"}},
-    {"Activities, quests and skills no longer use up the segments of the day or the night.", {nullptr, "Les activités, quêtes et compétences ne consomment plus les segments du jour ou de la nuit.", "Aktivitäten, Quests und Fertigkeiten verbrauchen keine Segmente des Tages oder der Nacht mehr.", "Las actividades, misiones y habilidades ya no consumen los segmentos del día o de la noche.", "Attività, missioni e abilità non consumano più i segmenti del giorno o della notte.", "Czynności, zadania i umiejętności nie zużywają już segmentów dnia ani nocy.", "Занятия, задания и навыки больше не расходуют сегменты дня или ночи.", "活動・クエスト・スキルが昼や夜の時間区分を消費しなくなる。", "활동, 퀘스트, 스킬이 낮이나 밤의 시간 구간을 더 이상 소모하지 않습니다.", "活动、任务和技能不再消耗白天或夜晚的时段。"}},
-    {"Next cycle", {nullptr, "Passer au cycle suivant", "Nächster Zyklus", "Siguiente ciclo", "Ciclo successivo", "Następny cykl", "Следующий цикл", "次の周期へ", "다음 주기로", "进入下一周期"}},
-    {"Day if it is night, night if it is day, from its beginning.", {nullptr, "Le jour s'il fait nuit, la nuit s'il fait jour, depuis son début.", "Tag, wenn es Nacht ist, Nacht, wenn es Tag ist, von Beginn an.", "El día si es de noche, la noche si es de día, desde su comienzo.", "Il giorno se è notte, la notte se è giorno, dal suo inizio.", "Dzień, jeśli jest noc, noc, jeśli jest dzień, od jego początku.", "День, если сейчас ночь, ночь, если день, с самого начала.", "夜なら昼に、昼なら夜に、その始まりから。", "밤이면 낮으로, 낮이면 밤으로, 그 시작부터.", "夜晚则进入白天，白天则进入夜晚，从其开始时起。"}},
     {"Overlay", {nullptr, "Superposition", "Overlay", "Superposición", "Sovrimpressione", "Nakładka", "Наложение", "オーバーレイ", "오버레이", "叠加层"}},
     {"Marks around you, menu closed", {nullptr, "Repères autour de vous, menu fermé", "Markierungen um dich, Menü geschlossen", "Marcas a tu alrededor, menú cerrado", "Segni intorno a te, menu chiuso", "Znaczniki wokół ciebie, menu zamknięte", "Метки вокруг вас, меню закрыто", "周囲の目印（メニューを閉じた状態）", "주변 표시, 메뉴 닫힘", "周围的标记，菜单关闭时"}},
     {"Show the overlay", {nullptr, "Afficher la superposition", "Overlay anzeigen", "Mostrar la superposición", "Mostra la sovrimpressione", "Pokaż nakładkę", "Показывать наложение", "オーバーレイを表示", "오버레이 표시", "显示叠加层"}},
     {"Markers over what is switched on below, while the menu is closed.", {nullptr, "Des repères sur ce qui est activé ci-dessous, menu fermé.", "Markierungen über dem, was unten eingeschaltet ist, bei geschlossenem Menü.", "Marcadores sobre lo que se activa abajo, con el menú cerrado.", "Indicatori su ciò che è attivato qui sotto, a menu chiuso.", "Znaczniki nad tym, co włączono poniżej, przy zamkniętym menu.", "Метки над тем, что включено ниже, пока меню закрыто.", "下でオンにしたものに、メニューを閉じている間目印を付ける。", "메뉴가 닫혀 있을 때 아래에서 켠 항목 위에 표시합니다.", "菜单关闭时，在下方开启的项目上显示标记。"}},
     {"Marked when it is near.", {nullptr, "Signalé quand il est proche.", "Markiert, wenn es nah ist.", "Marcado cuando está cerca.", "Segnalato quando è vicino.", "Oznaczane, gdy jest blisko.", "Отмечается, когда рядом.", "近くにあると目印が付く。", "가까이 있으면 표시됩니다.", "靠近时会被标记。"}},
-    {"Chests, baskets, bodies and holes with something in them.", {nullptr, "Coffres, paniers, corps et trous qui contiennent encore quelque chose.", "Truhen, Körbe, Leichen und Löcher, in denen noch etwas ist.", "Cofres, cestas, cuerpos y agujeros que aún contienen algo.", "Forzieri, cesti, corpi e buche che contengono ancora qualcosa.", "Skrzynie, kosze, ciała i dziury, w których coś jeszcze jest.", "Сундуки, корзины, тела и ямы, в которых ещё что-то есть.", "まだ中身のある宝箱・かご・死体・穴。", "아직 무언가 들어 있는 상자, 바구니, 시체, 구덩이.", "仍有物品的宝箱、篮子、尸体和洞穴。"}},
-    {"Plants", {nullptr, "Plantes", "Pflanzen", "Plantas", "Piante", "Rośliny", "Растения", "植物", "식물", "植物"}},
-    {"Plants and herbs ready to be gathered.", {nullptr, "Plantes et herbes prêtes à être cueillies.", "Pflanzen und Kräuter, bereit zum Sammeln.", "Plantas y hierbas listas para recolectar.", "Piante ed erbe pronte da raccogliere.", "Rośliny i zioła gotowe do zebrania.", "Растения и травы, готовые к сбору.", "採取できる植物と薬草。", "채집할 수 있는 식물과 약초.", "可以采集的植物和草药。"}},
     {"Item", {nullptr, "Objet", "Gegenstand", "Objeto", "Oggetto", "Przedmiot", "Предмет", "アイテム", "아이템", "物品"}},
-    {"Book", {nullptr, "Livre", "Buch", "Libro", "Libro", "Księga", "Книга", "書物", "서적", "书籍"}},
-    {"Book page", {nullptr, "Page de livre", "Buchseite", "Página de libro", "Pagina di libro", "Strona księgi", "Страница книги", "書物のページ", "서적 페이지", "书页"}},
-    {"Letter", {nullptr, "Lettre", "Brief", "Carta", "Lettera", "List", "Письмо", "手紙", "편지", "信件"}},
-    {"Blade", {nullptr, "Lame", "Klinge", "Hoja", "Lama", "Ostrze", "Клинок", "刀", "도", "刀"}},
-    {"Double blade", {nullptr, "Lames doubles", "Doppelklingen", "Hojas dobles", "Lame doppie", "Podwójne ostrza", "Парные клинки", "双刀", "쌍도", "双刀"}},
-    {"Great blade", {nullptr, "Grande lame", "Großklinge", "Gran hoja", "Grande lama", "Wielkie ostrze", "Большой клинок", "大刀", "대도", "大刀"}},
-    {"Combat skills", {nullptr, "Techniques de combat", "Kampftechniken", "Técnicas de combate", "Tecniche di combattimento", "Techniki walki", "Боевые приёмы", "戦技", "전투 기술", "战技"}},
     {"Damage", {nullptr, "Dégâts", "Schaden", "Daño", "Danni", "Obrażenia", "Урон", "ダメージ", "피해", "伤害"}},
-    {"Magic tricks", {nullptr, "Tours de magie", "Zaubertricks", "Trucos de magia", "Trucchi magici", "Sztuczki", "Фокусы", "奇術", "마술", "奇术"}},
-    {"Stunt", {nullptr, "Acrobatie", "Kunststück", "Acrobacia", "Acrobazia", "Akrobacja", "Трюк", "曲技", "곡예", "杂技"}},
-    {"Invocation", {nullptr, "Invocation", "Beschwörung", "Invocación", "Invocazione", "Przywołanie", "Призыв", "召喚", "소환", "召唤"}},
-    {"Memory flowers", {nullptr, "Fleurs de mémoire", "Erinnerungsblumen", "Flores de la memoria", "Fiori della memoria", "Kwiaty wspomnień", "Цветы памяти", "記憶の花", "기억의 꽃", "记忆之花"}},
-    {"Memory flowers not picked yet.", {nullptr, "Fleurs de mémoire pas encore cueillies.", "Noch nicht gepflückte Erinnerungsblumen.", "Flores de la memoria aún sin recoger.", "Fiori della memoria non ancora raccolti.", "Jeszcze niezebrane kwiaty wspomnień.", "Ещё не собранные цветы памяти.", "まだ摘んでいない記憶の花。", "아직 줍지 않은 기억의 꽃.", "尚未采摘的记忆之花。"}},
-    {"Bells", {nullptr, "Cloches", "Glocken", "Campanas", "Campane", "Dzwony", "Колокола", "鐘", "종", "钟"}},
-    {"Bells not rung yet: places to rest, save and travel.", {nullptr, "Cloches pas encore sonnées : lieux de repos, de sauvegarde et de voyage.", "Noch nicht geläutete Glocken: Orte zum Rasten, Speichern und Reisen.", "Campanas aún sin tocar: lugares para descansar, guardar y viajar.", "Campane non ancora suonate: luoghi per riposare, salvare e viaggiare.", "Jeszcze niezadzwonione dzwony: miejsca odpoczynku, zapisu i podróży.", "Ещё не звонившие колокола: места отдыха, сохранения и перемещения.", "まだ鳴らしていない鐘：休息、セーブ、移動の場所。", "아직 울리지 않은 종: 휴식, 저장, 이동 장소.", "尚未敲响的钟：休息、存档与传送之处。"}},
-    {"Memory flower", {nullptr, "Fleur de mémoire", "Erinnerungsblume", "Flor de la memoria", "Fiore della memoria", "Kwiat wspomnień", "Цветок памяти", "記憶の花", "기억의 꽃", "记忆之花"}},
-    {"Memory flower petal", {nullptr, "Pétale de fleur de mémoire", "Blütenblatt der Erinnerungsblume", "Pétalo de la flor de la memoria", "Petalo del fiore della memoria", "Płatek kwiatu wspomnień", "Лепесток цветка памяти", "記憶の花の花びら", "기억의 꽃잎", "记忆之花花瓣"}},
+    {"Fast travel", {nullptr, "Voyage rapide", "Schnellreise", "Viaje rápido", "Viaggio rapido", "Szybka podróż", "Быстрое перемещение", "ファストトラベル", "빠른 이동", "快速旅行"}},
     {"Items", {nullptr, "Objets", "Gegenstände", "Objetos", "Oggetti", "Przedmioty", "Предметы", "アイテム", "아이템", "物品"}},
     {"Items lying around, to pick up.", {nullptr, "Objets posés, à ramasser.", "Herumliegende Gegenstände zum Aufheben.", "Objetos sueltos para recoger.", "Oggetti in giro da raccogliere.", "Leżące przedmioty do podniesienia.", "Лежащие предметы, которые можно подобрать.", "拾えるように置かれたアイテム。", "주울 수 있는 아이템.", "散落可拾取的物品。"}},
     {"Arrows at the screen's edge", {nullptr, "Flèches au bord de l'écran", "Pfeile am Bildschirmrand", "Flechas en el borde de la pantalla", "Frecce al bordo dello schermo", "Strzałki na krawędzi ekranu", "Стрелки у края экрана", "画面端の矢印", "화면 가장자리 화살표", "屏幕边缘箭头"}},
@@ -268,10 +211,7 @@ const Entry kTable[] = {
     {"Minimum value", {nullptr, "Valeur minimale", "Mindestwert", "Valor mínimo", "Valore minimo", "Minimalna wartość", "Минимальная ценность", "最低価値", "최소 가치", "最低价值"}},
     {"Items worth less are not marked.", {nullptr, "Les objets qui valent moins ne sont pas signalés.", "Weniger wertvolle Gegenstände werden nicht markiert.", "Los objetos de menor valor no se marcan.", "Gli oggetti di valore inferiore non vengono segnalati.", "Tańsze przedmioty nie są oznaczane.", "Менее ценные предметы не отмечаются.", "それより価値の低いアイテムには目印を付けない。", "더 낮은 가치의 아이템은 표시하지 않습니다.", "价值更低的物品不会被标记。"}},
     {"Any", {nullptr, "Tous", "Alle", "Cualquiera", "Qualsiasi", "Dowolna", "Любая", "すべて", "전체", "任意"}},
-    {"Hidden caches", {nullptr, "Cachettes", "Verstecke", "Escondites", "Nascondigli", "Skrytki", "Тайники", "隠し場所", "은닉처", "隐藏藏匿处"}},
-    {"Caches the game hides in the world, not opened yet.", {nullptr, "Les cachettes que le jeu dissimule dans le monde, pas encore ouvertes.", "Verstecke, die das Spiel in der Welt verbirgt, noch nicht geöffnet.", "Escondites que el juego oculta en el mundo, aún sin abrir.", "Nascondigli che il gioco cela nel mondo, non ancora aperti.", "Skrytki ukryte przez grę w świecie, jeszcze nieotwarte.", "Тайники, спрятанные игрой в мире, ещё не открытые.", "ゲームが世界に隠した、まだ開けていない隠し場所。", "게임이 세계에 숨겨 둔, 아직 열지 않은 은닉처.", "游戏隐藏在世界中、尚未打开的藏匿处。"}},
     {"Rare equipment", {nullptr, "Équipement rare", "Seltene Ausrüstung", "Equipo raro", "Equipaggiamento raro", "Rzadki ekwipunek", "Редкое снаряжение", "レア装備", "희귀 장비", "稀有装备"}},
-    {"Unique and mythic weapons and clothing lying around.", {nullptr, "Armes et vêtements uniques et mythiques posés au sol.", "Einzigartige und mythische Waffen und Kleidung, die herumliegen.", "Armas y ropa únicas y míticas en el suelo.", "Armi e abiti unici e mitici abbandonati in giro.", "Unikalna i mityczna broń oraz odzież leżąca na ziemi.", "Уникальное и мифическое оружие и одежда, лежащие на земле.", "落ちているユニーク・神話級の武器と衣服。", "바닥에 놓인 고유·신화 등급 무기와 의복.", "散落在地上的独特与神话武器和服装。"}},
     {"Chests and containers", {nullptr, "Coffres et contenants", "Truhen und Behälter", "Cofres y contenedores", "Forzieri e contenitori", "Skrzynie i pojemniki", "Сундуки и контейнеры", "宝箱と入れ物", "상자와 용기", "宝箱与容器"}},
     {"Theft", {nullptr, "Vol", "Diebstahl", "Robo", "Furto", "Kradzież", "Кража", "窃盗", "절도", "偷窃"}},
     {"Locked", {nullptr, "Verrouillé", "Verschlossen", "Cerrado", "Chiuso a chiave", "Zamknięte", "Заперто", "施錠", "잠김", "已上锁"}},
@@ -280,8 +220,6 @@ const Entry kTable[] = {
     {"Map marker", {nullptr, "Repère de la carte", "Kartenmarkierung", "Marcador del mapa", "Segnalino della mappa", "Znacznik na mapie", "Отметка на карте", "マップのマーカー", "지도 표시", "地图标记"}},
     {"The marker set on the game's map: its distance, and an arrow toward it when out of view.", {nullptr, "Le repère posé sur la carte du jeu : sa distance, et une flèche vers lui quand il est hors champ.", "Die Markierung auf der Karte des Spiels: ihre Entfernung und ein Pfeil zu ihr, wenn sie außer Sicht ist.", "El marcador puesto en el mapa del juego: su distancia y una flecha hacia él cuando está fuera de vista.", "Il segnalino posto sulla mappa del gioco: la sua distanza e una freccia verso di esso quando è fuori vista.", "Znacznik ustawiony na mapie gry: jego odległość i strzałka w jego stronę, gdy jest poza polem widzenia.", "Отметка на карте игры: расстояние до неё и стрелка к ней, когда она вне поля зрения.", "ゲームのマップに置いたマーカー：距離と、視界外のときはその方向の矢印。", "게임 지도에 둔 표시: 거리, 그리고 시야 밖일 때 그쪽을 가리키는 화살표.", "游戏地图上设置的标记：其距离，以及不在视野内时指向它的箭头。"}},
     {"Day", {nullptr, "Jour", "Tag", "Día", "Giorno", "Dzień", "День", "日", "일", "天"}},
-    {"Segments before the next phase", {nullptr, "Segments avant la prochaine phase", "Segmente bis zur nächsten Phase", "Segmentos antes de la próxima fase", "Segmenti prima della prossima fase", "Segmenty do następnej fazy", "Сегментов до следующей фазы", "次のフェーズまでの区分", "다음 단계까지 구간", "距下一阶段的时段"}},
-    {"Last day", {nullptr, "Dernier jour", "Letzter Tag", "Último día", "Ultimo giorno", "Ostatni dzień", "Последний день", "最終日", "마지막 날", "最后一天"}},
     {"Radar", {nullptr, "Radar", "Radar", "Radar", "Radar", "Radar", "Радар", "レーダー", "레이더", "雷达"}},
     {"A small map at the screen's left: what is around you, the view's direction up.", {nullptr, "Une petite carte à gauche de l'écran : ce qui vous entoure, la direction du regard vers le haut.", "Eine kleine Karte am linken Bildschirmrand: was dich umgibt, die Blickrichtung nach oben.", "Un pequeño mapa a la izquierda de la pantalla: lo que te rodea, con la dirección de la vista hacia arriba.", "Una piccola mappa a sinistra dello schermo: ciò che ti circonda, con la direzione dello sguardo in alto.", "Mała mapa po lewej stronie ekranu: to, co cię otacza, kierunek patrzenia u góry.", "Маленькая карта слева на экране: что вокруг вас, направление взгляда вверху.", "画面左の小さな地図：周囲の様子、視線の方向が上。", "화면 왼쪽의 작은 지도: 주변의 것들, 시선 방향이 위쪽.", "屏幕左侧的小地图：周围的事物，视线方向朝上。"}},
     {"Session summary", {nullptr, "Bilan de session", "Sitzungsbilanz", "Resumen de la sesión", "Riepilogo della sessione", "Podsumowanie sesji", "Итоги сессии", "セッションのまとめ", "세션 요약", "本次会话总结"}},
@@ -295,7 +233,6 @@ const Entry kTable[] = {
     {"Cache cleared: read again from the game at the next launch", {nullptr, "Cache vidé : relu depuis le jeu au prochain lancement", "Cache geleert: beim nächsten Start neu aus dem Spiel gelesen", "Caché vaciada: se vuelve a leer del juego en el próximo inicio", "Cache svuotata: riletta dal gioco al prossimo avvio", "Pamięć podręczna wyczyszczona: odczytana ponownie z gry przy następnym uruchomieniu", "Кэш очищен: будет заново прочитан из игры при следующем запуске", "キャッシュを消去しました：次回起動時にゲームから再読み込みします", "캐시를 비웠습니다: 다음 실행 때 게임에서 다시 읽습니다", "缓存已清除：下次启动时将从游戏重新读取"}},
     {"What modules read from the game once and keep (the item catalog). Emptied by itself when the game is updated.", {nullptr, "Ce que les modules lisent une fois dans le jeu et gardent (le catalogue des objets). Vidé tout seul quand le jeu est mis à jour.", "Was Module einmal aus dem Spiel lesen und behalten (der Gegenstandskatalog). Wird bei einem Spielupdate von selbst geleert.", "Lo que los módulos leen una vez del juego y conservan (el catálogo de objetos). Se vacía solo cuando el juego se actualiza.", "Ciò che i moduli leggono una volta dal gioco e conservano (il catalogo degli oggetti). Si svuota da sola quando il gioco viene aggiornato.", "To, co moduły odczytują raz z gry i zachowują (katalog przedmiotów). Czyszczona samoczynnie po aktualizacji gry.", "То, что модули однажды читают из игры и сохраняют (каталог предметов). Очищается сам при обновлении игры.", "モジュールがゲームから一度読み込んで保持するもの（アイテムカタログ）。ゲームの更新時に自動で消去されます。", "모듈이 게임에서 한 번 읽어 보관하는 것(아이템 목록). 게임이 업데이트되면 저절로 비워집니다.", "模块从游戏中读取一次并保留的内容（物品目录）。游戏更新时会自动清除。"}},
     {"Merchants", {nullptr, "Marchands", "Händler", "Mercaderes", "Mercanti", "Kupcy", "Торговцы", "商人", "상인", "商人"}},
-    {"Shops, smiths, healers and taverns.", {nullptr, "Boutiques, forgerons, guérisseurs et tavernes.", "Läden, Schmiede, Heiler und Tavernen.", "Tiendas, herreros, curanderos y tabernas.", "Negozi, fabbri, guaritori e taverne.", "Sklepy, kowale, uzdrowiciele i karczmy.", "Лавки, кузнецы, лекари и таверны.", "店、鍛冶屋、治療師、酒場。", "상점, 대장장이, 치료사, 선술집.", "商店、铁匠、医师和酒馆。"}},
     {"Threat alert", {nullptr, "Alerte de menace", "Bedrohungsalarm", "Alerta de amenaza", "Allarme minaccia", "Alarm zagrożenia", "Сигнал угрозы", "脅威アラート", "위협 경보", "威胁警报"}},
     {"An enemy within 20 m: two low beeps and a red warning at the top of the screen.", {nullptr, "Un ennemi à moins de 20 m : deux bips graves et un avertissement rouge en haut de l'écran.", "Ein Feind näher als 20 m: zwei tiefe Pieptöne und eine rote Warnung oben am Bildschirm.", "Un enemigo a menos de 20 m: dos pitidos graves y un aviso rojo en la parte superior de la pantalla.", "Un nemico entro 20 m: due bip gravi e un avviso rosso in cima allo schermo.", "Wróg bliżej niż 20 m: dwa niskie sygnały i czerwone ostrzeżenie u góry ekranu.", "Враг ближе 20 м: два низких сигнала и красное предупреждение вверху экрана.", "20 m以内に敵：低いビープ音2回と画面上部の赤い警告。", "20m 이내의 적: 낮은 경고음 두 번과 화면 위쪽의 빨간 경고.", "20 米内有敌人：两声低沉的提示音，屏幕顶部显示红色警告。"}},
     {"Enemy near", {nullptr, "Ennemi proche", "Feind in der Nähe", "Enemigo cerca", "Nemico vicino", "Wróg w pobliżu", "Враг рядом", "敵が接近", "적 접근", "敌人靠近"}},
@@ -306,26 +243,10 @@ const Entry kTable[] = {
     {"Beasts", {nullptr, "Bêtes", "Bestien", "Bestias", "Bestie", "Bestie", "Звери", "獣", "짐승", "野兽"}},
     {"Monsters", {nullptr, "Monstres", "Monster", "Monstruos", "Mostri", "Potwory", "Монстры", "モンスター", "괴물", "怪物"}},
     {"Undead", {nullptr, "Morts-vivants", "Untote", "No muertos", "Non morti", "Nieumarli", "Нежить", "アンデッド", "언데드", "亡灵"}},
-    {"Astral", {nullptr, "Astraux", "Astrale", "Astrales", "Astrali", "Astralne", "Астральные", "アストラル", "아스트랄", "星界"}},
     {"Humans", {nullptr, "Humains", "Menschen", "Humanos", "Umani", "Ludzie", "Люди", "人間", "인간", "人类"}},
     {"Bosses", {nullptr, "Boss", "Bosse", "Jefes", "Boss", "Bossowie", "Боссы", "ボス", "보스", "首领"}},
-    {"No hunger", {nullptr, "Pas de faim", "Kein Hunger", "Sin hambre", "Niente fame", "Bez głodu", "Без голода", "空腹なし", "배고픔 없음", "不会饥饿"}},
-    {"No thirst", {nullptr, "Pas de soif", "Kein Durst", "Sin sed", "Niente sete", "Bez pragnienia", "Без жажды", "渇きなし", "갈증 없음", "不会口渴"}},
-    {"No fatigue", {nullptr, "Pas de fatigue", "Keine Müdigkeit", "Sin cansancio", "Niente stanchezza", "Bez zmęczenia", "Без усталости", "疲労なし", "피로 없음", "不会疲劳"}},
-    {"The character is never hungry.", {nullptr, "Le personnage n'a jamais faim.", "Die Figur hat nie Hunger.", "El personaje nunca tiene hambre.", "Il personaggio non ha mai fame.", "Postać nigdy nie jest głodna.", "Персонаж никогда не голоден.", "キャラクターは空腹になりません。", "캐릭터가 배고파지지 않습니다.", "角色永远不会饥饿。"}},
-    {"The character is never thirsty.", {nullptr, "Le personnage n'a jamais soif.", "Die Figur hat nie Durst.", "El personaje nunca tiene sed.", "Il personaggio non ha mai sete.", "Postać nigdy nie jest spragniona.", "Персонаж никогда не испытывает жажды.", "キャラクターは喉が渇きません。", "캐릭터가 목마르지 않습니다.", "角色永远不会口渴。"}},
-    {"The character never needs to sleep.", {nullptr, "Le personnage n'a jamais besoin de dormir.", "Die Figur muss nie schlafen.", "El personaje nunca necesita dormir.", "Il personaggio non ha mai bisogno di dormire.", "Postać nigdy nie musi spać.", "Персонажу никогда не нужно спать.", "キャラクターは眠る必要がありません。", "캐릭터가 잠잘 필요가 없습니다.", "角色永远不需要睡觉。"}},
     {"Quest items", {nullptr, "Objets de quête", "Questgegenstände", "Objetos de misión", "Oggetti delle missioni", "Przedmioty z zadań", "Предметы заданий", "クエストアイテム", "퀘스트 아이템", "任务物品"}},
-    {"Items a quest asks for, lying around.", {nullptr, "Les objets demandés par une quête, posés dans le monde.", "Gegenstände, die eine Quest verlangt, die herumliegen.", "Objetos que pide una misión, tirados por ahí.", "Oggetti richiesti da una missione, sparsi in giro.", "Przedmioty potrzebne do zadania, leżące w świecie.", "Предметы для заданий, лежащие в мире.", "クエストで必要なアイテム（落ちているもの）。", "퀘스트에 필요한, 땅에 놓인 아이템.", "任务所需、散落各处的物品。"}},
     {"Chests not opened yet; locked ones want a key.", {nullptr, "Les coffres pas encore ouverts ; les verrouillés demandent une clé.", "Noch nicht geöffnete Truhen; verschlossene brauchen einen Schlüssel.", "Cofres aún sin abrir; los cerrados piden una llave.", "Forzieri non ancora aperti; quelli chiusi richiedono una chiave.", "Jeszcze nieotwarte skrzynie; zamknięte wymagają klucza.", "Ещё не открытые сундуки; запертым нужен ключ.", "まだ開けていない宝箱。施錠されたものは鍵が必要です。", "아직 열지 않은 상자. 잠긴 상자는 열쇠가 필요합니다.", "尚未打开的箱子；上锁的需要钥匙。"}},
-    {"The characters who fight you, with their health.", {nullptr, "Les personnages qui vous combattent, avec leur santé.", "Die Figuren, die gegen dich kämpfen, mit ihrer Gesundheit.", "Los personajes que luchan contra ti, con su salud.", "I personaggi che ti combattono, con la loro salute.", "Postacie, które z tobą walczą, z ich zdrowiem.", "Персонажи, которые сражаются с вами, с их здоровьем.", "あなたと戦うキャラクターとその体力。", "당신과 싸우는 캐릭터와 그 체력.", "与你战斗的角色及其生命值。"}},
-    {"Morning", {nullptr, "Matin", "Morgen", "Mañana", "Mattina", "Rano", "Утро", "朝", "아침", "早晨"}},
-    {"Noon", {nullptr, "Midi", "Mittag", "Mediodía", "Mezzogiorno", "Południe", "Полдень", "正午", "정오", "正午"}},
-    {"Evening", {nullptr, "Soir", "Abend", "Tarde", "Sera", "Wieczór", "Вечер", "夕方", "저녁", "傍晚"}},
-    {"Night", {nullptr, "Nuit", "Nacht", "Noche", "Notte", "Noc", "Ночь", "夜", "밤", "夜晚"}},
-    {"Freeze time", {nullptr, "Figer l'heure", "Zeit anhalten", "Congelar la hora", "Ferma l'ora", "Zatrzymaj czas", "Остановить время", "時刻を止める", "시간 정지", "冻结时间"}},
-    {"The hour of the day stays as it is.", {nullptr, "L'heure de la journée reste telle qu'elle est.", "Die Tageszeit bleibt, wie sie ist.", "La hora del día se queda como está.", "L'ora del giorno resta com'è.", "Pora dnia pozostaje bez zmian.", "Время суток остаётся неизменным.", "時刻がそのまま止まります。", "하루의 시간이 그대로 유지됩니다.", "一天中的时间保持不变。"}},
-    {"Sets the time of day.", {nullptr, "Règle l'heure de la journée.", "Stellt die Tageszeit ein.", "Ajusta la hora del día.", "Imposta l'ora del giorno.", "Ustawia porę dnia.", "Устанавливает время суток.", "時刻を設定します。", "하루의 시간을 설정합니다.", "设置一天中的时间。"}},
     {"Gold to add", {nullptr, "Or à ajouter", "Gold hinzufügen", "Oro que añadir", "Oro da aggiungere", "Złoto do dodania", "Добавить золото", "追加するゴールド", "추가할 골드", "要添加的金币"}},
     {"Go to the map marker", {nullptr, "Aller au repère de la carte", "Zur Kartenmarkierung", "Ir al marcador del mapa", "Vai al segnalino della mappa", "Idź do znacznika na mapie", "К отметке на карте", "マップのマーカーへ移動", "지도 표시로 이동", "前往地图标记"}},
     {"To the marker set on the game's map, on the ground there.", {nullptr, "Jusqu'au repère posé sur la carte du jeu, au sol à cet endroit.", "Zur Markierung auf der Karte des Spiels, dort auf dem Boden.", "Hasta el marcador puesto en el mapa del juego, sobre el suelo de allí.", "Fino al segnalino posto sulla mappa del gioco, a terra in quel punto.", "Do znacznika ustawionego na mapie gry, na ziemi w tym miejscu.", "К отметке на карте игры, на землю в этом месте.", "ゲームのマップに置いたマーカーの地点の地面へ。", "게임 지도에 둔 표시 위치의 땅 위로.", "前往游戏地图上设置的标记处的地面。"}},
@@ -335,10 +256,8 @@ const Entry kTable[] = {
     {"Unlimited item use", {nullptr, "Utilisation illimitée d'objets", "Unbegrenzte Gegenstandsnutzung", "Uso ilimitado de objetos",
                             "Uso illimitato degli oggetti", "Nieograniczone używanie przedmiotów", "Неограниченное использование предметов",
                             "アイテム使用無制限", "무제한 아이템 사용", "物品无限使用"}},
-    {"People and monsters no longer see or hear you; wolves still do.", {nullptr, "Les gens et les monstres ne vous voient et ne vous entendent plus ; les loups, si.", "Menschen und Monster sehen und hören Sie nicht mehr; Wölfe schon.", "La gente y los monstruos ya no le ven ni le oyen; los lobos, sí.", "Persone e mostri non ti vedono né ti sentono più; i lupi sì.", "Ludzie i potwory już cię nie widzą ani nie słyszą; wilki tak.", "Люди и монстры больше не видят и не слышат вас; волки — да.", "人や魔物にはもう見えず聞こえません。狼には気づかれます。", "사람과 괴물은 더 이상 당신을 보거나 듣지 못합니다. 늑대는 예외입니다.", "人和怪物不再看见或听见你；狼仍然会。"}},
     {"Invisibility", {nullptr, "Invisibilité", "Unsichtbarkeit", "Invisibilidad", "Invisibilità", "Niewidzialność", "Невидимость", "透明化", "투명화", "隐身"}},
     {"Every character the game has, the ones that appear later too.", {nullptr, "Tous les personnages du jeu, y compris ceux qui apparaissent ensuite.", "Alle Figuren des Spiels, auch die später erscheinenden.", "Todos los personajes del juego, también los que aparezcan después.", "Tutti i personaggi del gioco, anche quelli che compaiono dopo.", "Wszystkie postacie w grze, także te, które pojawią się później.", "Все персонажи игры, в том числе появившиеся позже.", "ゲーム内のすべてのキャラクター（後から現れるものも含む）。", "게임의 모든 캐릭터, 나중에 나타나는 캐릭터도 포함합니다.", "游戏中的所有角色，包括之后出现的角色。"}},
-    {"No character sees or hears you: no one attacks you, no one witnesses a theft.", {nullptr, "Aucun personnage ne te voit ni ne t'entend : personne ne t'attaque, personne n'est témoin d'un vol.", "Keine Figur sieht oder hört dich: Niemand greift dich an, niemand bezeugt einen Diebstahl.", "Ningún personaje te ve ni te oye: nadie te ataca, nadie presencia un robo.", "Nessun personaggio ti vede né ti sente: nessuno ti attacca, nessuno assiste a un furto.", "Żadna postać cię nie widzi ani nie słyszy: nikt cię nie atakuje, nikt nie widzi kradzieży.", "Никто из персонажей не видит и не слышит вас: никто не нападает, никто не замечает кражу.", "どのキャラクターにも見られず聞かれません：攻撃されず、盗みも目撃されません。", "어떤 캐릭터도 당신을 보거나 듣지 못합니다: 아무도 공격하지 않고, 아무도 도둑질을 목격하지 않습니다.", "没有角色能看见或听见你：没人攻击你，也没人目击偷窃。"}},
     {"Shortcut: {}, menu closed", {nullptr, "Raccourci : {}, menu fermé", "Tastenkürzel: {}, bei geschlossenem Menü", "Atajo: {}, con el menú cerrado", "Scorciatoia: {}, a menu chiuso", "Skrót: {}, przy zamkniętym menu", "Горячая клавиша: {}, при закрытом меню", "ショートカット: {}（メニューを閉じた状態）", "단축키: {}, 메뉴가 닫혀 있을 때", "快捷键：{}（菜单关闭时）"}},
     {"Press the shortcut key, with Ctrl, Shift or Alt if wanted. Esc cancels, Delete removes it.", {nullptr, "Appuyez sur la touche du raccourci, avec Ctrl, Maj ou Alt si vous voulez. Échap annule, Suppr l'efface.", "Drücken Sie die Taste für das Kürzel, auf Wunsch mit Strg, Umschalt oder Alt. Esc bricht ab, Entf löscht es.", "Pulse la tecla del atajo, con Ctrl, Mayús o Alt si quiere. Esc cancela, Supr lo borra.", "Premi il tasto della scorciatoia, con Ctrl, Maiusc o Alt se vuoi. Esc annulla, Canc la rimuove.", "Naciśnij klawisz skrótu, z Ctrl, Shift lub Alt, jeśli chcesz. Esc anuluje, Delete usuwa.", "Нажмите клавишу, при желании с Ctrl, Shift или Alt. Esc — отмена, Delete — удалить.", "ショートカットのキーを押してください（Ctrl、Shift、Altとの組み合わせも可）。Escで取り消し、Deleteで削除。", "단축키로 쓸 키를 누르세요. Ctrl, Shift, Alt와 함께 눌러도 됩니다. Esc는 취소, Delete는 삭제입니다.", "请按下快捷键，可配合 Ctrl、Shift 或 Alt。Esc 取消，Delete 删除。"}},
     {"Pin", {nullptr, "Épingler", "Anheften", "Fijar", "Fissa", "Przypnij", "Закрепить", "ピン留め", "고정", "固定"}},
@@ -401,16 +320,10 @@ const Entry kTable[] = {
     {"Level", {nullptr, "Niveau", "Stufe", "Nivel", "Livello", "Poziom", "Уровень", "レベル", "레벨", "等级"}},
     {"Experience", {nullptr, "Expérience", "Erfahrung", "Experiencia", "Esperienza", "Doświadczenie", "Опыт", "経験値", "경험치", "经验"}},
     {"Gain a level", {nullptr, "Gagner un niveau", "Eine Stufe aufsteigen", "Subir un nivel", "Sali di livello", "Zdobądź poziom", "Получить уровень", "レベルを上げる", "레벨 올리기", "提升一级"}},
-    {"Gain a stat point", {nullptr, "Gagner un point de caractéristique", "Einen Attributpunkt erhalten", "Obtener un punto de atributo", "Ottieni un punto attributo", "Zdobądź punkt atrybutu", "Получить очко характеристик", "能力値ポイントを得る", "능력치 포인트 획득", "获得属性点"}},
-    {"Through the game's own function: one more point for strength, dexterity and the others.", {nullptr, "Par la fonction du jeu lui-même : un point de plus pour la force, la dextérité et les autres.", "Über die eigene Funktion des Spiels: ein Punkt mehr für Stärke, Geschick und die anderen.", "Con la propia función del juego: un punto más para fuerza, destreza y los demás.", "Con la funzione del gioco stesso: un punto in più per forza, destrezza e le altre.", "Własną funkcją gry: jeden punkt więcej na siłę, zręczność i pozostałe.", "Собственной функцией игры: ещё одно очко для силы, ловкости и остальных.", "ゲーム自身の関数で：筋力や器用さなどに使えるポイントが1つ増えます。", "게임 자체 함수로: 힘, 민첩 등에 쓸 포인트가 하나 늘어납니다.", "通过游戏自身的函数：力量、敏捷等多一个点数。"}},
-    {"Through the game's own function: one more point to learn a skill.", {nullptr, "Par la fonction du jeu lui-même : un point de plus pour apprendre une compétence.", "Über die eigene Funktion des Spiels: ein Punkt mehr, um eine Fertigkeit zu lernen.", "Con la propia función del juego: un punto más para aprender una habilidad.", "Con la funzione del gioco stesso: un punto in più per imparare un'abilità.", "Własną funkcją gry: jeden punkt więcej na naukę umiejętności.", "Собственной функцией игры: ещё одно очко для изучения навыка.", "ゲーム自身の関数で：スキル習得用のポイントが1つ増えます。", "게임 자체 함수로: 스킬을 배울 포인트가 하나 늘어납니다.", "通过游戏自身的函数：多一个学习技能的点数。"}},
     {"Gain a skill point", {nullptr, "Gagner un point de compétence", "Einen Fertigkeitspunkt erhalten", "Ganar un punto de habilidad", "Ottieni un punto abilità", "Zdobądź punkt umiejętności", "Получить очко навыка", "スキルポイントを得る", "스킬 포인트 얻기", "获得一个技能点"}},
     {"Could not do it: {}", {nullptr, "Impossible : {}", "Nicht möglich: {}", "No se pudo: {}", "Impossibile: {}", "Nie udało się: {}", "Не удалось: {}", "できませんでした: {}", "할 수 없음: {}", "无法完成：{}"}},
     {"Value", {nullptr, "Valeur", "Wert", "Valor", "Valore", "Wartość", "Значение", "値", "값", "数值"}},
     {"Read from the game.", {nullptr, "Lue dans le jeu.", "Aus dem Spiel gelesen.", "Leído del juego.", "Letto dal gioco.", "Odczytane z gry.", "Читается из игры.", "ゲームから読み取ります。", "게임에서 읽어 옵니다.", "从游戏中读取。"}},
-    {"Next level at", {nullptr, "Niveau suivant à", "Nächste Stufe bei", "Siguiente nivel en", "Livello successivo a", "Następny poziom przy", "Следующий уровень при", "次のレベルまで", "다음 레벨 기준", "下一级所需"}},
-    {"Gain 1,000 experience", {nullptr, "Gagner 1 000 points d'expérience", "1.000 Erfahrung erhalten", "Ganar 1.000 de experiencia", "Ottieni 1.000 di esperienza", "Zdobądź 1000 doświadczenia", "Получить 1000 опыта", "経験値を1,000得る", "경험치 1,000 얻기", "获得 1,000 经验"}},
-    {"Gain experience", {nullptr, "Gagner de l'expérience", "Erfahrung erhalten", "Ganar experiencia", "Ottieni esperienza", "Zdobądź doświadczenie", "Получить опыт", "経験値を得る", "경험치 얻기", "获得经验"}},
     {"This game was updated since its menu was made: what no longer works is greyed out",
      {nullptr, "Ce jeu a été mis à jour depuis la création de son menu : ce qui ne marche plus est grisé",
       "Dieses Spiel wurde seit der Erstellung seines Menüs aktualisiert: Was nicht mehr funktioniert, ist ausgegraut",
@@ -433,21 +346,14 @@ const Entry kTable[] = {
     {"Consumables", {nullptr, "Consommables", "Verbrauchsgüter", "Consumibles", "Consumabili", "Przedmioty użytkowe", "Расходники", "消耗品", "소모품", "消耗品"}},
     {"Consumable", {nullptr, "Consommables", "Verbrauchsgüter", "Consumibles", "Consumabili", "Przedmioty użytkowe", "Расходники", "消耗品", "소모품", "消耗品"}},
     {"Crafting ingredients", {nullptr, "Ingrédients d'artisanat", "Handwerkszutaten", "Ingredientes de fabricación", "Ingredienti di creazione", "Składniki rzemieślnicze", "Материалы для крафта", "クラフト素材", "제작 재료", "制作材料"}},
-    {"Currency", {nullptr, "Monnaie", "Währung", "Moneda", "Valuta", "Waluta", "Валюта", "通貨", "화폐", "货币"}},
     {"Clothing", {nullptr, "Vêtements", "Kleidung", "Ropa", "Abbigliamento", "Odzież", "Одежда", "衣類", "의류", "服装"}},
-    {"Food", {nullptr, "Nourriture", "Nahrung", "Comida", "Cibo", "Jedzenie", "Еда", "食料", "음식", "食物"}},
     {"Potion", {nullptr, "Potions", "Tränke", "Pociones", "Pozioni", "Mikstury", "Зелья", "ポーション", "물약", "药水"}},
     {"Scroll", {nullptr, "Parchemins", "Schriftrollen", "Pergaminos", "Pergamene", "Zwoje", "Свитки", "巻物", "두루마리", "卷轴"}},
     {"Document", {nullptr, "Documents", "Dokumente", "Documentos", "Documenti", "Dokumenty", "Документы", "文書", "문서", "文件"}},
     {"Key", {nullptr, "Clés", "Schlüssel", "Llaves", "Chiavi", "Klucze", "Ключи", "鍵", "열쇠", "钥匙"}},
-    {"Junk", {nullptr, "Bric-à-brac", "Krempel", "Chatarra", "Cianfrusaglie", "Rupiecie", "Хлам", "がらくた", "잡동사니", "杂物"}},
     {"Readable", {nullptr, "Lectures", "Lesbares", "Lecturas", "Letture", "Do czytania", "Чтение", "読み物", "읽을거리", "读物"}},
-    {"Recipe", {nullptr, "Recettes", "Rezepte", "Recetas", "Ricette", "Przepisy", "Рецепты", "レシピ", "제조법", "配方"}},
-    {"Ingredient", {nullptr, "Ingrédients", "Zutaten", "Ingredientes", "Ingredienti", "Składniki", "Ингредиенты", "素材", "재료", "材料"}},
     {"Catalyst", {nullptr, "Catalyseurs", "Katalysatoren", "Catalizadores", "Catalizzatori", "Katalizatory", "Катализаторы", "触媒", "촉매", "催化物"}},
-    {"Silver", {nullptr, "Argent", "Silber", "Plata", "Argento", "Srebro", "Серебро", "銀", "은", "白银"}},
     {"Cloth", {nullptr, "Tissus", "Stoffe", "Telas", "Tessuti", "Tkaniny", "Ткани", "布", "천", "布料"}},
-    {"Container", {nullptr, "Contenants", "Behälter", "Contenedores", "Contenitori", "Pojemniki", "Контейнеры", "容器", "용기", "容器"}},
     {"Light source", {nullptr, "Sources de lumière", "Lichtquellen", "Fuentes de luz", "Fonti di luce", "Źródła światła", "Источники света", "光源", "광원", "光源"}},
     {"Sellable", {nullptr, "Revendables", "Verkaufbares", "Vendibles", "Vendibili", "Na sprzedaż", "На продажу", "売却品", "판매용", "可出售"}},
 };
@@ -484,19 +390,40 @@ std::size_t current()
     return g_language;
 }
 
+// The games' texts (addTranslations): by English text, each language's (empty: none). Never changed once added, so the
+// pointers tr() gives stay good; a node map keeps them in place.
+// A game's texts: by English text, each language's translation (empty: none).
+using Translations = std::map<std::string, std::array<std::string, std::size(kLanguages)>, std::less<>>;
+Translations g_added;
+std::shared_mutex g_addedLock;
+std::atomic<bool> g_anyAdded = false; // none yet: tr() takes no lock (a game without its own texts)
+
+// Whether every brace of a text is in a "{}" pair, the only form trf() fills: another ("{0}", a lone "}") would throw.
+bool bracesPaired(std::string_view text)
+{
+    for (std::size_t i = 0; i < text.size(); ++i)
+        if (text[i] == '{' && (i + 1 >= text.size() || text[++i] != '}'))
+            return false;
+        else if (text[i] == '}' && (i == 0 || text[i - 1] != '{'))
+            return false;
+    return true;
+}
+
+std::size_t placesOf(std::string_view text)
+{
+    std::size_t count = 0;
+    for (std::size_t at = text.find("{}"); at != std::string_view::npos; at = text.find("{}", at + 2))
+        ++count;
+    return count;
+}
+
 } // namespace
 
 std::string checkTranslations()
 {
-    const auto places = [](std::string_view text) {
-        std::size_t count = 0;
-        for (std::size_t at = text.find("{}"); at != std::string_view::npos; at = text.find("{}", at + 2))
-            ++count;
-        return count;
-    };
     for (const Entry& entry : kTable)
         for (std::size_t i = 0; i < entry.text.size(); ++i)
-            if (entry.text[i] && places(entry.text[i]) != places(entry.key))
+            if (entry.text[i] && placesOf(entry.text[i]) != placesOf(entry.key))
                 return std::format("{} in {}: {}", entry.key, kLanguages[i].code, entry.text[i]);
     return {};
 }
@@ -526,10 +453,107 @@ const char* tr(const char* english)
     if (!english)
         return "";
     const auto found = table().find(english);
-    if (found == table().end())
-        return english;
+    if (found == table().end()) {
+        if (!g_anyAdded.load(std::memory_order_acquire))
+            return english;
+        const std::shared_lock guard(g_addedLock);
+        const auto added = g_added.find(std::string_view(english));
+        if (added == g_added.end() || added->second[current()].empty())
+            return english;
+        return added->second[current()].c_str();
+    }
     const char* text = found->second->text[current()];
     return text ? text : found->second->text[0] ? found->second->text[0] : english;
+}
+
+namespace {
+
+// A line of a translations file without what ends it (a carriage return, spaces, tabs).
+std::string_view trimmed(std::string_view line)
+{
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+        line.remove_suffix(1);
+    return line;
+}
+
+// A text of a translations file, its "\n" made a line break.
+std::string unescaped(std::string_view line)
+{
+    std::string out;
+    for (std::size_t i = 0; i < line.size(); ++i)
+        if (line[i] == '\\' && i + 1 < line.size() && line[i + 1] == 'n')
+            out += '\n', ++i;
+        else
+            out += line[i];
+    return out;
+}
+
+// A translations file read; what was refused in `problems`.
+Translations parseTranslations(std::string_view text, std::string* problems)
+{
+    Translations read;
+    std::string english;
+    std::size_t number = 0;
+    const auto refuse = [&](const std::string& why) {
+        if (problems)
+            *problems += std::format("{}line {}: {}", problems->empty() ? "" : "; ", number, why);
+    };
+    if (text.starts_with("\xEF\xBB\xBF")) // a byte order mark (Notepad, PowerShell 5): not part of the first text
+        text.remove_prefix(3);
+    for (std::size_t at = 0; at <= text.size();) {
+        const std::size_t end = std::min(text.find('\n', at), text.size());
+        const std::string_view line = trimmed(text.substr(at, end - at));
+        at = end + 1;
+        ++number;
+        const std::size_t indent = line.find_first_not_of(" \t");
+        if (indent == std::string_view::npos || line[indent] == '#')
+            continue;
+        if (indent == 0) { // an English text
+            english = unescaped(line);
+            if (!bracesPaired(english)) {
+                refuse(english + ": a brace outside a {} pair");
+                english.clear();
+            }
+            continue;
+        }
+        const std::string_view rest = line.substr(indent);
+        const std::size_t space = rest.find(' ');
+        const std::string_view code = rest.substr(0, space);
+        const auto language = std::ranges::find(kLanguages, code, &Language::code);
+        if (english.empty() || space == std::string_view::npos || language == std::end(kLanguages)) {
+            refuse(english.empty() ? "a translation before any English text" : "expected a language code and its text");
+            continue;
+        }
+        std::string translated = unescaped(rest.substr(space + 1));
+        if (!bracesPaired(translated)) {
+            refuse(std::format("{} in {}: a brace outside a {{}} pair", english, code));
+            continue;
+        }
+        if (placesOf(translated) != placesOf(english)) {
+            refuse(std::format("{} in {}: its {{}} places differ", english, code));
+            continue;
+        }
+        read[english][static_cast<std::size_t>(language - std::begin(kLanguages))] = std::move(translated);
+    }
+    return read;
+}
+
+} // namespace
+
+std::size_t addTranslations(std::string_view text, std::string* problems)
+{
+    Translations read = parseTranslations(text, problems);
+    // Counted: the texts the player can see translated, which the menu does not translate itself.
+    std::size_t added = 0;
+    {
+        const std::unique_lock guard(g_addedLock);
+        for (auto& [key, texts] : read) {
+            const bool shows = !table().contains(key) && std::ranges::any_of(texts, [](const std::string& t) { return !t.empty(); });
+            added += g_added.emplace(key, std::move(texts)).second && shows; // a text added twice keeps its first translations
+        }
+        g_anyAdded.store(!g_added.empty(), std::memory_order_release);
+    }
+    return added;
 }
 
 std::string shown(const std::string& text)

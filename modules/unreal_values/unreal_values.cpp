@@ -127,14 +127,21 @@ std::optional<xm::pack::Files> openPack(const std::string& content, std::string&
 }
 
 // Whether a manifest is the running game's: its exe line names the executable, in any case (`game` is in lower case).
+// A file of the game's support: the one sealed with the manifest, else the file the manifest names in modules/; none if
+// not found.
+std::optional<std::string> packFile(const std::string& sealed, const std::string& name)
+{
+    return !sealed.empty() ? std::optional(sealed) : stored("modules/" + name);
+}
+
 bool forGame(const xm::Manifest& manifest, const std::wstring& game)
 {
     return lower(std::filesystem::path(manifest.exe).wstring()) == game;
 }
 
 // The manifest of the running game, among the sealed packs (*.pwpack) then the plain manifests (*.manifest) of the
-// modules/ folder of Pausewand.pak; `theme` receives the theme a pack holds.
-std::optional<xm::Manifest> findManifest(std::string& theme)
+// modules/ folder of Pausewand.pak; `theme` and `translations` receive the theme and the translations a pack holds.
+std::optional<xm::Manifest> findManifest(std::string& theme, std::string& translations)
 {
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -154,6 +161,8 @@ std::optional<xm::Manifest> findManifest(std::string& theme)
         const bool ours = manifest && forGame(*manifest, game);
         if (const std::string* sealedTheme = ours ? xm::pack::find(*files, "theme") : nullptr)
             theme = *sealedTheme;
+        if (const std::string* sealedTexts = ours ? xm::pack::find(*files, "translations") : nullptr)
+            translations = *sealedTexts;
         if (files)
             xm::pack::wipe(*files); // the manifest's text, once parsed
         if (!manifest)
@@ -1087,8 +1096,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         return false;
     g_host = host;
     xm::setLanguageSource(host->language);
-    std::string sealedTheme;
-    const auto manifest = findManifest(sealedTheme);
+    std::string sealedTheme, sealedTranslations;
+    const auto manifest = findManifest(sealedTheme, sealedTranslations);
     if (!manifest) {
         say("no manifest for this game in Pausewand.pak (modules/)");
         return false;
@@ -1097,11 +1106,27 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     // The game's look: the theme sealed with the manifest, else the theme file the manifest names, in modules/ too.
     // Fonts are relative to modules/.
     if (!sealedTheme.empty() || !manifest->theme.empty()) {
-        const std::string text = !sealedTheme.empty() ? sealedTheme : stored("modules/" + manifest->theme).value_or("");
+        const std::string text = packFile(sealedTheme, manifest->theme).value_or("");
         if (text.empty())
             say("theme " + manifest->theme + " not found in modules/");
         else if (!host->theme(text.c_str(), "modules"))
             say("theme " + manifest->theme + " refused (see the line above)");
+    }
+    // The game's own texts (its places, its items' kinds), sealed with the manifest or the file it names: to the menu,
+    // which shows them, and to this module's copy of the translations, for what it says itself.
+    if (!sealedTranslations.empty() || !manifest->translations.empty()) {
+        const std::optional<std::string> file = packFile(sealedTranslations, manifest->translations);
+        if (!file)
+            say("translations " + manifest->translations + " not found in modules/");
+        else if (file->empty())
+            say("translations " + manifest->translations + " is empty");
+        else {
+            xm::addTranslations(*file); // this module's own messages, whatever the menu's version
+            if (PW_HAS(host, addTranslations))
+                host->addTranslations(file->c_str());
+            else
+                say("translations shown in English by this menu, older than SDK 1.4");
+        }
     }
     if (manifest->engine != "unreal5" && manifest->engine != "unreal4") { // the same reader works on 4.27 (seen in an RPG)
         say("manifest engine " + manifest->engine + " not handled by this module");

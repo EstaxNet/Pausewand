@@ -369,6 +369,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.engine = rest;
         } else if (key == "theme") {
             manifest.theme = rest;
+        } else if (key == "translations") {
+            manifest.translations = rest;
         } else if (key == "build") {
             manifest.build = rest;
         } else if (key == "movekeys") {
@@ -902,6 +904,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     text += std::format("game {}\nexe {}\nengine {}\n", manifest.game, manifest.exe, manifest.engine);
     if (!manifest.theme.empty())
         text += std::format("theme {}\n", manifest.theme);
+    if (!manifest.translations.empty())
+        text += std::format("translations {}\n", manifest.translations);
     if (!manifest.build.empty())
         text += std::format("build {}\n", manifest.build);
     if (manifest.processEventSlot >= 0)

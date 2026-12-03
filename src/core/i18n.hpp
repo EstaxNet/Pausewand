@@ -34,6 +34,12 @@ std::string checkTranslations();
 // `english` in the current language; itself when it has no translation.
 const char* tr(const char* english);
 
+// A game's own texts (its places, its items' kinds), from its translations file: each English text alone on a line,
+// then its translations indented, a language code first ("  fr Révéler le bestiaire"); "\n" for a line break, "#"
+// starts a comment. Added to the menu's: the menu's own translation of a text comes first. A translation whose {}
+// places differ from its English text's is left out. The number of texts added, and in `problems` what was refused.
+std::size_t addTranslations(std::string_view text, std::string* problems = nullptr);
+
 template <class... Args>
 std::string trf(const char* english, const Args&... args)
 {

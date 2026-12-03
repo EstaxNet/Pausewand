@@ -120,7 +120,29 @@ what to look for again. The rest of this page lists every line.
 | `processevent <slot>` | `UObject::ProcessEvent`'s index in the object virtual table. It varies with the engine version and build (68 to 79 seen); every line that calls a game function needs it. |
 | `build <id>` | The executable's build the manifest was made on: when the game changed since, the player is told. |
 | `theme <file>` | A [theme](themes.md) file in `modules/`. |
+| `translations <file>` | The game's own texts in the player's languages (its places, its items' kinds, its switches' names): a file in `modules/`, sealed in the pack with the manifest. See below. |
 | `movekeys inputsettings` | The free camera and flying read the player's movement, jump, crouch and sprint keys from the input settings' mappings (Unreal 4's input) when the game has no Enhanced Input mappings; a letter is the key that types it. Without this line, such a game's keys are taken by position (WASD, ZQSD on AZERTY). |
+
+### The game's translations
+
+The menu translates its own words (Add items, Enemies, Chests and containers). What only one game says (its
+currency, its weapons' kinds, a switch named after its powers) goes in the game's translations file: each English
+text alone on a line, as the manifest or the game's data says it, then its translations indented, a language code
+first (`en fr de es it pl ru ja ko zh`); `\n` for a line break, `#` starts a comment. The menu's own translation of a
+text comes first; a translation whose `{}` places differ from its English text's, or with a brace outside a `{}` pair,
+is left out (the log says so).
+
+```
+# MyGame.lang
+Reveal the codex
+  fr Révéler le codex
+  de Kodex aufdecken
+Bolts: {}
+  fr Carreaux : {}
+```
+
+A menu older than SDK 1.4 does not know the `translations` line and refuses the manifest: a `requires` line with the
+menu version that reads it tells the player to update instead.
 
 ## Values and effects
 
@@ -440,7 +462,8 @@ reference to a texture) and a name in the game's language (an FText), such as a 
 A summon line takes them from the row it names after `row`; the name replaces its title only when the line has none, so
 a variant keeps its own title with its base's picture. The pictures need the inventory's `icon` line (its offsets lead
 from a texture to the Direct3D one) and load in the background, twenty a second; a creature without a row keeps its letter.
-Groups are shown through the menu's translations when it has them (Beasts, Monsters, Undead, Astral, Humans, Bosses).
+Groups are shown through the menu's translations when it has them (Beasts, Monsters, Undead, Humans, Bosses), or the
+game's translations file.
 
 ```
 summontable /Game/Codex/DT_Codex.DT_Codex Image Name

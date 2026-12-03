@@ -413,6 +413,7 @@ struct Manifest {
     std::string supportVersion, requiredMenu;
     std::optional<ManifestInventory> inventory;
     std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
+    std::string translations; // the game's own texts in the player's languages: a file next to the manifest, "" for none
     std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
     std::vector<ManifestCommand> shows; // the Character page's values, then its buttons
     std::vector<ManifestCommand> calls;
