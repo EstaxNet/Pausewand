@@ -189,6 +189,32 @@ bool Holder::hook(const Reader& ue)
     return hooked_;
 }
 
+// A game that sets the world's time itself: the world's bounds (AWorldSettings::SetTimeDilation clamps to them) set to
+// the speed, so that whatever the game asks, the world runs at it; back to what they were at 1. The world settings of
+// the controller's level: a new one after each load, when the speed is applied again.
+void Holder::pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed)
+{
+    const std::uintptr_t level = ue.outerOf(controller);
+    const std::int32_t settingsAt = level ? ue.offsetOf(ue.classOf(level), "WorldSettings") : -1;
+    std::uintptr_t settings = 0;
+    if (settingsAt >= 0)
+        access_.read(level + static_cast<std::uintptr_t>(settingsAt), &settings, 8);
+    const std::int32_t minAt = settings ? ue.offsetOf(ue.classOf(settings), "MinGlobalTimeDilation") : -1;
+    const std::int32_t maxAt = settings ? ue.offsetOf(ue.classOf(settings), "MaxGlobalTimeDilation") : -1;
+    if (minAt < 0 || maxAt < 0) {
+        access_.log("game speed: no world settings to pin");
+        return;
+    }
+    float bounds[2] = {};
+    access_.read(settings + static_cast<std::uintptr_t>(minAt), &bounds[0], 4);
+    access_.read(settings + static_cast<std::uintptr_t>(maxAt), &bounds[1], 4);
+    if (bounds[0] != bounds[1]) // not pinned yet: the game's own, to give back
+        worldBounds_ = {bounds[0], bounds[1]};
+    const float low = speed == 1.0f ? worldBounds_[0] : speed, high = speed == 1.0f ? worldBounds_[1] : speed;
+    access_.write(settings + static_cast<std::uintptr_t>(minAt), &low, 4);
+    access_.write(settings + static_cast<std::uintptr_t>(maxAt), &high, 4);
+}
+
 void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
 {
     if (!dilate_) {
@@ -208,6 +234,8 @@ void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
         else if (p.name == "TimeDilation")
             std::memcpy(params.data() + p.offset, &speed, 4);
     }
+    if (pinSpeed_)
+        pinWorldTime(ue, controller, speed);
     const std::string failed = !dilate_ || !statics_ ? "SetGlobalTimeDilation not found"
                                : processEventSlot_ < 0 ? "no ProcessEvent slot"
                                : !hook(ue)             ? "ProcessEvent cannot be detoured"

@@ -209,6 +209,23 @@ static void shortcuts()
     float speed = 1;
     build(menu, god, heals, speed);
     const auto rows = [&] { return menu.current().rows(); };
+    {
+        // Straight to a row by name, wherever the menu is, opening it if closed; an unknown name stops there.
+        Menu named("Root");
+        bool namedGod = false;
+        int namedHeals = 0;
+        float namedSpeed = 1;
+        build(named, namedGod, namedHeals, namedSpeed);
+        CHECK(!named.play("{Player>Speed}r") && named.isOpen() && namedSpeed == 2 && named.current().title() == "Player");
+        CHECK(!named.play("{Player>Heal}s") && namedHeals == 1 && named.play("{Player>Nothing}") == '{');
+        CHECK(!named.play("x{Player>Infinite Health}s") && namedGod && !named.play("{Player>Speed}l") && namedSpeed == 1);
+        // A value set directly: a switch on or off, a choice by its option's name; anything else refused.
+        int mode = 0;
+        named.page("World").choice("Game speed", &mode, {"x0.5", "x1", "x2"});
+        CHECK(!named.play("{World>Game speed=x2}") && mode == 2 && !named.play("{World>Game speed=x0.5}") && mode == 0);
+        CHECK(!named.play("{Player>Infinite Health=off}") && !namedGod && named.play("{World>Game speed=x9}") == '{');
+        CHECK(named.play("{Player>Heal=on}") == '{' && namedHeals == 1);
+    }
     menu.toggleOpen();
     CHECK(!menu.play("sk") && menu.binding());
     CHECK(menu.press(kCtrl | 'H').empty() && !menu.binding() && rows()[0].shortcut == (kCtrl | 'H'));
@@ -930,6 +947,15 @@ static void unrealReflection()
                nController = addName("Controller"), nPlayerController = addName("PlayerController"), nPawn = addName("Pawn"),
                nHero = addName("Hero");
     (void)nStats0;
+    // A wide name (bit 0 of its header): UTF-16, here "剑1" then U+1D11E (a surrogate pair), read as UTF-8.
+    const auto nWide = static_cast<std::uint32_t>((cursor - 0x100000) / 2);
+    {
+        const char16_t wide[] = {0x5251, u'1', 0xD834, 0xDD1E};
+        const auto header = static_cast<std::uint16_t>(std::size(wide) << 6 | 1);
+        put(cursor, &header, 2);
+        put(cursor + 2, wide, sizeof(wide));
+        cursor += 2 + sizeof(wide);
+    }
 
     // .data at 0x200000: a structure that also starts with the first name block (one block), one that starts with it
     // and goes on with pointers that are not blocks, then the FNamePool at +0x40 (lock, current block, cursor, blocks:
@@ -964,6 +990,8 @@ static void unrealReflection()
     };
     const std::uintptr_t classClass = object(0, 0x400000, nClass);
     const std::uintptr_t objectClass = object(1, classClass, nObject);
+    put32(objectClass + 0x58, 0x28); // UObjectBase's size and alignment, right after ChildProperties
+    put32(objectClass + 0x5C, 8);
     const std::uintptr_t actorClass = object(2, classClass, nActor);
     const std::uintptr_t statsClass = object(3, classClass, nStats);
     const std::uintptr_t instance = object(4, statsClass, nStats, 1);
@@ -999,6 +1027,18 @@ static void unrealReflection()
 
     const unreal::Reader reader(read, 0x200040, found);
     CHECK(reader.name(nStamina) == "Stamina");
+    {
+        // Every name, in order, with its index; stopped when asked.
+        std::vector<std::pair<std::uint32_t, std::string>> all;
+        reader.forEachName([&](std::uint32_t index, const std::string& text) { all.emplace_back(index, text); return true; });
+        CHECK(all.size() == 16 && all[0].second == "None" && all[0].first == 0 && all[1].second == "Class"); // the wide one last
+        CHECK(all.back().first == nWide);
+        CHECK(std::ranges::find(all, std::pair{nStamina, std::string("Stamina")}) != all.end());
+        int seen = 0;
+        reader.forEachName([&](std::uint32_t, const std::string&) { return ++seen < 3; });
+        CHECK(seen == 3);
+    }
+    CHECK((reader.name(nWide) == std::string{'\xE5', '\x89', '\x91', '1', '\xF0', '\x9D', '\x84', '\x9E'}));
     CHECK(reader.objectCount() == 10);
     CHECK(reader.object(4) == instance);
     CHECK(reader.nameOf(instance) == "Stats_0");
@@ -1037,27 +1077,46 @@ static void unrealReflection()
         put32(0x710000 + i * 24 + 4, i == 0 ? 1u << 30 : 0); // flags; RootSet on the first
         put64(0x710000 + i * 24 + 8, 0x400000 + i * 0x100);
     }
+    // Its own class Object, as that engine lays it out: its size and alignment 0x50 further.
+    put64(0x710000 + 24 + 8, 0x730000);
+    put32(0x730000 + 0x0C, 1);
+    put64(0x730000 + 0x10, classClass);
+    put32(0x730000 + 0x18, nObject);
+    put32(0x730000 + 0xA8, 0x28);
+    put32(0x730000 + 0xAC, 0x10008); // the alignment on 16 bits, another field above
     const unreal::ObjectArray studio = unreal::findObjectArray(read, 0x700000, 0x700400);
     CHECK(studio.chunks == 0x700108 && studio.count == 0x700110 && studio.object == 8 && studio.flags == 4);
     const unreal::Reader studioReader(read, 0x200040, studio);
     std::uint32_t rootFlags = 0;
     CHECK(studioReader.objectCount() == 10 && studioReader.object(4) == instance && studioReader.itemOf(hero) == 0x710000 + 8 * 24);
     CHECK(read(studioReader.flagsOf(classClass), &rootFlags, 4) && rootFlags == 1u << 30 && studioReader.flagsOf(0x123450) == 0);
-    // Its fields: Next at 0x10, before the owner (a tagged pointer, odd), not right before the name.
+    // Its fields: Next at 0x10, before the owner (a tagged pointer, odd), not right before the name; their class's name
+    // after its construct function and flags (0x30).
     const std::uintptr_t swapped = 0x720000;
+    put64(0x500300, 0x1234560);
+    put32(0x500300 + 0x30, nStructProperty);
     put64(swapped + 0x50, 0x720100);
-    put64(0x720100 + 0x08, 0x500100);
+    put64(0x720100 + 0x08, 0x500300);
     put64(0x720100 + 0x10, 0x720200);
     put64(0x720100 + 0x18, swapped | 1);
     put32(0x720100 + 0x20, nHealth);
     put32(0x720100 + 0x44, 0x40);
-    put64(0x720200 + 0x08, 0x500100);
+    put64(0x720200 + 0x08, 0x500300);
     put64(0x720200 + 0x18, swapped | 1);
     put32(0x720200 + 0x20, nStamina);
     put32(0x720200 + 0x44, 0x80);
+    // And what follows ChildProperties 0x50 further: PropertiesSize, then MinAlignment, then the script.
+    put32(swapped + 0xA8, 0x100);
+    put32(swapped + 0xAC, 8);
+    put64(swapped + 0xB0, 0x720300);
+    put32(swapped + 0xB8, 3);
+    const std::uint8_t bytecode[] = {0x0B, 0x0B, 0x53};
+    put(0x720300, bytecode, sizeof(bytecode));
     const auto swappedFields = studioReader.fields(swapped);
     CHECK(swappedFields.size() == 2 && swappedFields[0].name == "Health" && swappedFields[1].name == "Stamina"
-          && swappedFields[1].offset == 0x80);
+          && swappedFields[1].offset == 0x80 && swappedFields[0].type == "StructProperty");
+    const std::vector<std::uint8_t> expectedScript(std::begin(bytecode), std::end(bytecode));
+    CHECK(studioReader.structSize(swapped) == 0x100 && studioReader.script(swapped) == expectedScript);
 
     // A blueprint class is a class too: its own class is BlueprintGeneratedClass, not Class.
     const auto nGenerated = addName("BlueprintGeneratedClass"), nHeroC = addName("Hero_C");
@@ -1085,6 +1144,28 @@ static void unrealReflection()
           && parameters[0].flags == unreal::kParm);
 
     // A ScriptStruct found by name, its size read after ChildProperties.
+    {
+        // An enum's names, without its prefix: Unreal's array of (name, value) pairs, and a studio engine's two arrays
+        // (names, values) behind pointers tagged with bit 0, then their count.
+        const auto nBook = addName("EKind::Book"), nLetter = addName("EKind::Letter");
+        put64(0x740000 + 0x40, 0x741000);
+        put32(0x740000 + 0x48, 2);
+        put64(0x741000, nBook);
+        put64(0x741008, 3);
+        put64(0x741010, nLetter);
+        put64(0x741018, 4);
+        const auto pairs = reader.enumNames(0x740000);
+        CHECK((pairs.size() == 2 && pairs[0] == std::pair<std::int64_t, std::string>{3, "Book"} && pairs[1].second == "Letter"));
+        put64(0x742000 + 0x40, 0x743000 | 1);
+        put64(0x742000 + 0x48, 0x743100 | 1);
+        put32(0x742000 + 0x50, 2);
+        put64(0x743000, nLetter);
+        put64(0x743008, nBook);
+        put64(0x743100, 0);
+        put64(0x743108, 1);
+        const auto split = reader.enumNames(0x742000);
+        CHECK((split.size() == 2 && split[0] == std::pair<std::int64_t, std::string>{0, "Letter"} && split[1].first == 1));
+    }
     const auto nScriptStruct = addName("ScriptStruct"), nEffect = addName("ActiveGameplayEffect");
     const std::uintptr_t scriptStructClass = object(14, classClass, nScriptStruct);
     const std::uintptr_t effectStruct = object(15, scriptStructClass, nEffect);
@@ -1179,6 +1260,32 @@ static void manifestParsing()
     const auto handlesAgain = parseManifest(toText(*handles), error);
     CHECK(handlesAgain && toText(*handlesAgain) == toText(*handles));
     CHECK(!parseManifest("items ListItems 16 x 8\n", error) && error.starts_with("line 1:"));
+    // The names model: items by their catalog row's name, carried as objects the inventory owns.
+    const auto byName = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId CurrentAmount\n"
+                                      "catalog ItemRow - ItemName ItemDescription Subhead\n"
+                                      "give AddProps {count} {tag} false\nremove RemoveProps {count} {tag} true\n", error);
+    CHECK(byName && byName->inventory->names() && !byName->inventory->rows() && byName->inventory->carriedCount == "CurrentAmount");
+    CHECK(byName->inventory->tagField == "-" && byName->inventory->categoryField == "Subhead");
+    const auto byNameAgain = parseManifest(toText(*byName), error);
+    CHECK(byNameAgain && byNameAgain->inventory->names() && toText(*byNameAgain) == toText(*byName));
+    const auto withIds = parseManifest(toText(*byName) + "ids [A-Z]_[0-9]+ IsValidItemID GetPropIcon ItemIcon\n", error);
+    CHECK(withIds && withIds->inventory->idsPattern == "[A-Z]_[0-9]+" && withIds->inventory->idsRowIcon == "ItemIcon");
+    CHECK(parseManifest(toText(*withIds), error) && toText(*parseManifest(toText(*withIds), error)) == toText(*withIds));
+    // Enemies listed only (no super damage, no killing), and the game asked of each character whether it is an enemy.
+    const auto asked = parseManifest("enemies BasicAttributeSet Health only kill Kill 0\n"
+                                     "hostiles - FactionUtils GetFactionRelation {pawn} {character} = 2\n", error);
+    CHECK(asked && asked->enemies->listOnly && asked->enemies->killFunction == "Kill" && asked->enemies->killArgs.size() == 1);
+    CHECK(asked->hostiles->equals == "2" && asked->hostiles->args.size() == 2 && asked->hostiles->args[1] == "{character}");
+    const auto askedAgain = parseManifest(toText(*asked), error);
+    CHECK(askedAgain && askedAgain->enemies->listOnly && askedAgain->hostiles->equals == "2" && toText(*askedAgain) == toText(*asked));
+    const auto listed = parseManifest("hostiles Agent AISubsystem GetEnemies {Agent} 4000\n", error);
+    CHECK(listed && listed->hostiles->equals.empty() && listed->hostiles->args.size() == 2);
+    // A game driving the world's time itself: its speed pinned.
+    const auto timed = parseManifest("speed pin\n", error);
+    CHECK(timed && timed->pinSpeed && !parseManifest("game G\n", error)->pinSpeed);
+    const auto timedAgain = parseManifest(toText(*timed), error);
+    CHECK(timedAgain && timedAgain->pinSpeed && toText(*timedAgain) == toText(*timed));
+    CHECK(!parseManifest("speed fast\n", error) && error.starts_with("line 1:"));
 
     // The rows model (an Unreal 4 RPG): copies of DataTable rows, kept in several array fields of the owner.
     const auto rows = parseManifest("inventory BP_Backpack_C\ncatalog S_ItemRow ID Name\nrows Class Quantity\n"
@@ -1189,7 +1296,7 @@ static void manifestParsing()
     CHECK(rows->inventory->rowDefinition == "Class" && rows->inventory->rowCount == "Quantity");
     const auto rowsAgain = parseManifest(toText(*rows), error);
     CHECK(rowsAgain && toText(*rowsAgain) == toText(*rows) && rows->inventory->descriptionField.empty());
-    CHECK(!parseManifest("catalog S_ItemRow ID Name Description Extra\n", error) && error.starts_with("line 1: catalog"));
+    CHECK(!parseManifest("catalog S_ItemRow ID Name Description Extra More\n", error) && error.starts_with("line 1: catalog"));
     CHECK(!parseManifest("rows Class\n", error) && error.starts_with("line 1:"));
     // The picture: a field, then hex offsets to the Direct3D texture.
     const auto icon = parseManifest("inventory BP_Backpack_C\ncatalog S_ItemRow ID Name\nrows Class Quantity\nslots P1\n"

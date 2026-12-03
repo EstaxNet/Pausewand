@@ -8,6 +8,7 @@
 #include "core/manifest.hpp"
 #include "core/unreal.hpp"
 
+#include <array>
 #include <cstddef>
 #include <chrono>
 #include <cstdint>
@@ -64,6 +65,12 @@ public:
         const std::lock_guard guard(lock_);
         speed_ = std::move(factor);
     }
+    // A game that sets the world's time itself: the speed pinned (see Manifest::pinSpeed).
+    void pinSpeed()
+    {
+        const std::lock_guard guard(lock_);
+        pinSpeed_ = true;
+    }
 
 private:
     struct Item;
@@ -74,6 +81,7 @@ private:
     void resolveEffect(const Reader& ue, std::uintptr_t pawn, Item& item);
     bool hook(const Reader& ue); // ProcessEvent detoured once, for the speed, the effects' removal and the jobs
     void setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
+    void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
     void removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick);
 
@@ -93,6 +101,8 @@ private:
     // The owner of `path` from the character, through owners_ while findItems runs.
     std::uintptr_t ownerOf(const Reader& ue, std::uintptr_t pawn, const std::string& path, std::uintptr_t* parent);
     std::function<float()> speed_;
+    bool pinSpeed_ = false;
+    std::array<float, 2> worldBounds_{0.0001f, 20.0f}; // the world's own time bounds, given back at speed 1
     std::mutex jobsLock_; // apart from lock_, which a pass holds for seconds
     std::vector<Job> jobs_;
     // The holder's thread only.

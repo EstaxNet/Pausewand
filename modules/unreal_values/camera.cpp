@@ -565,10 +565,13 @@ private:
         const auto held = [&](const std::vector<Key>& keys) {
             return std::ranges::any_of(keys, [&](const Key& k) { return k.scan ? at(k.scan) : (GetAsyncKeyState(k.vk) & 0x8000) != 0; });
         };
+        // A game without jump or crouch (an action game's Space dodges): E up and Q down, by position, as without bindings.
+        const bool up = bindings_.up.empty() ? at(0x12) : held(bindings_.up);
+        const bool down = bindings_.down.empty() ? at(0x10) : held(bindings_.down);
         if (bindings_.found())
             return {(held(bindings_.forward) ? 1.0 : 0.0) - (held(bindings_.back) ? 1.0 : 0.0),
                     (held(bindings_.right) ? 1.0 : 0.0) - (held(bindings_.left) ? 1.0 : 0.0),
-                    (held(bindings_.up) ? 1.0 : 0.0) - (held(bindings_.down) ? 1.0 : 0.0),
+                    (up ? 1.0 : 0.0) - (down ? 1.0 : 0.0),
                     bindings_.fast.empty() ? (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 : held(bindings_.fast)};
         return {(at(0x11) ? 1.0 : 0.0) - (at(0x1F) ? 1.0 : 0.0), (at(0x20) ? 1.0 : 0.0) - (at(0x1E) ? 1.0 : 0.0),
                 (at(0x12) ? 1.0 : 0.0) - (at(0x10) ? 1.0 : 0.0), (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0};

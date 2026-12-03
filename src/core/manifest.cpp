@@ -108,7 +108,7 @@ std::string offsetsText(const std::vector<std::int32_t>& offsets)
 bool inventoryKey(const std::string& key)
 {
     static constexpr const char* kKeys[] = {"inventory", "itemdefinition", "itemcount", "catalog", "exclude", "items", "create", "handle",
-                                            "locked", "gold", "give", "remove", "consume", "rows", "slots", "icon"};
+                                            "locked", "gold", "give", "remove", "consume", "rows", "slots", "icon", "carried", "ids"};
     return std::ranges::find(kKeys, key) != std::end(kKeys);
 }
 
@@ -122,11 +122,11 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
     // Words each line takes: a call names its function, after a class for the ones not called on the owner.
     const bool hasClass = key == "create" || key == "handle" || key == "locked" || key == "gold";
     const bool isCall = hasClass || key == "give" || key == "remove" || key == "consume";
-    const std::size_t needed = key == "items" ? 4 : key == "catalog" ? 3 : key == "exclude" || key == "inventory" || key == "slots" || (isCall && !hasClass) ? 1 : 2;
+    const std::size_t needed = key == "items" ? 4 : key == "ids" ? 4 : key == "catalog" || key == "carried" ? 3 : key == "exclude" || key == "inventory" || key == "slots" || (isCall && !hasClass) ? 1 : 2;
     const bool exact = !isCall && key != "inventory" && key != "slots" && key != "icon" && key != "catalog";
-    if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 4)) {
+    if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5)) {
         error = key == "inventory" ? std::format("line {}: inventory takes 1 or 2 words", number)
-                : key == "catalog"   ? std::format("line {}: catalog takes 3 or 4 words", number)
+                : key == "catalog"   ? std::format("line {}: catalog takes 3 to 5 words", number)
                                   : std::format("line {}: {} takes {}{} words", number, key, exact ? "" : "at least ", needed);
         return false;
     }
@@ -147,6 +147,10 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
         inventory.rowDefinition = w[0], inventory.rowCount = w[1];
     } else if (key == "slots") {
         inventory.slots = w;
+    } else if (key == "carried") {
+        inventory.carriedClass = w[0], inventory.carriedId = w[1], inventory.carriedCount = w[2];
+    } else if (key == "ids") {
+        inventory.idsPattern = w[0], inventory.idsValid = w[1], inventory.idsIcon = w[2], inventory.idsRowIcon = w[3];
     } else if (key == "icon") {
         inventory.iconField = w[0];
         if (!parseOffsets(w, 1, inventory.iconPath)) {
@@ -159,7 +163,7 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
         inventory.countClass = w[0], inventory.countField = w[1];
     else if (key == "catalog")
         inventory.catalogClass = w[0], inventory.tagField = w[1], inventory.titleField = w[2],
-        inventory.descriptionField = w.size() > 3 ? w[3] : "";
+        inventory.descriptionField = w.size() > 3 ? w[3] : "", inventory.categoryField = w.size() > 4 ? w[4] : "";
     else if (key == "exclude")
         inventory.excluded.push_back(w[0]);
     else if (hasClass)
@@ -257,7 +261,8 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
 bool complete(const ManifestInventory& i)
 {
     const bool common = !i.owner.empty() && !i.catalogClass.empty() && !i.give.function.empty() && !i.remove.function.empty();
-    const bool model = i.rows()      ? !i.rowDefinition.empty()
+    const bool model = i.names()     ? true
+                       : i.rows()    ? !i.rowDefinition.empty()
                        : i.handles() ? !i.handle.function.empty()
                                      : !i.array.empty() && !i.definitionClass.empty() && !i.countClass.empty() && !i.create.function.empty();
     return common && model;
@@ -335,6 +340,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!condition)
                 return std::nullopt;
             manifest.conditions.push_back(std::move(*condition));
+        } else if (key == "speed") {
+            if (rest != "pin") {
+                error = std::format("line {}: speed pin", number);
+                return std::nullopt;
+            }
+            manifest.pinSpeed = true;
         } else if (key == "block") {
             std::string_view remaining = rest;
             ManifestBlock block;
@@ -656,6 +667,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             for (std::string word; good && parts >> word;) {
                 if (word == "tagged" && enemies.tag.empty())
                     good = parts >> enemies.tagPath >> enemies.tag && !enemies.tag.empty();
+                else if (word == "only" && enemies.killFunction.empty())
+                    enemies.listOnly = true;
                 else if (word == "kill" && parts >> enemies.killFunction)
                     for (std::string arg; parts >> arg;)
                         enemies.killArgs.push_back(arg);
@@ -663,7 +676,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     good = false;
             }
             if (!good) {
-                error = std::format("line {}: enemies <class> <health path> [tagged <path> <name>] [kill <function> <arguments>]", number);
+                error = std::format("line {}: enemies <class> <health path> [tagged <path> <name>] [only] [kill <function> <arguments>]", number);
                 return std::nullopt;
             }
             manifest.enemies = std::move(enemies);
@@ -676,6 +689,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             for (std::string arg; parts >> arg;)
                 hostiles.args.push_back(arg);
+            if (hostiles.args.size() >= 2 && hostiles.args[hostiles.args.size() - 2] == "=") {
+                hostiles.equals = hostiles.args.back();
+                hostiles.args.resize(hostiles.args.size() - 2);
+            }
             manifest.hostiles = std::move(hostiles);
         } else if (key == "value") {
             auto value = parseValue(rest, number, error);
@@ -700,7 +717,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     }
     if (manifest.inventory && !complete(*manifest.inventory)) {
         error = "inventory needs inventory, catalog, give and remove lines, then either inventory's array field, itemdefinition, "
-                "itemcount and create (items as objects), items and handle (items as handles), or rows and slots (items as rows)";
+                "itemcount and create (items as objects), items and handle (items as handles), rows and slots (items as rows), "
+                "or carried (items by their row's name)";
         return std::nullopt;
     }
     return manifest;
@@ -754,7 +772,11 @@ std::string inventoryLines(const ManifestInventory& i)
             line += " " + arg;
         return line + "\n";
     };
-    if (i.rows()) {
+    if (i.names()) {
+        text += std::format("inventory {}\ncarried {} {} {}\n", i.owner, i.carriedClass, i.carriedId, i.carriedCount);
+        if (!i.idsPattern.empty())
+            text += std::format("ids {} {} {} {}\n", i.idsPattern, i.idsValid, i.idsIcon, i.idsRowIcon);
+    } else if (i.rows()) {
         text += std::format("inventory {}\nrows {} {}\nslots", i.owner, i.rowDefinition, i.rowCount);
         for (const std::string& slot : i.slots)
             text += " " + slot;
@@ -765,8 +787,9 @@ std::string inventoryLines(const ManifestInventory& i)
     else
         text += std::format("inventory {} {}\nitemdefinition {} {}\nitemcount {} {}\n", i.owner, i.array,
                             i.definitionClass, i.definitionField, i.countClass, i.countField);
-    text += std::format("catalog {} {} {}{}\n", i.catalogClass, i.tagField, i.titleField,
-                        i.descriptionField.empty() ? "" : " " + i.descriptionField);
+    text += std::format("catalog {} {} {}{}{}\n", i.catalogClass, i.tagField, i.titleField,
+                        i.descriptionField.empty() && !i.categoryField.empty() ? " -" : i.descriptionField.empty() ? "" : " " + i.descriptionField,
+                        i.categoryField.empty() ? "" : " " + i.categoryField);
     for (const std::string& prefix : i.excluded)
         text += "exclude " + prefix + "\n";
     for (const ManifestDetail& detail : i.details) {
@@ -813,6 +836,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += (i ? "." : " ") + block.fromPlayer[i];
         text += "\n";
     }
+    if (manifest.pinSpeed)
+        text += "speed pin\n";
     for (const ManifestDetect& detect : manifest.detects) {
         text += std::format("detect \"{}\" {}", detect.label, detect.objectClass);
         for (const ManifestDetect::Condition& condition : detect.conditions)
@@ -905,6 +930,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("enemies {} {}", e.setClass, e.health);
         if (!e.tag.empty())
             text += std::format(" tagged {} {}", e.tagPath, e.tag);
+        if (e.listOnly)
+            text += " only";
         if (!e.killFunction.empty())
             text += " kill " + e.killFunction;
         for (const std::string& arg : e.killArgs)
@@ -915,6 +942,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("hostiles {} {} {}", manifest.hostiles->fromCharacter, manifest.hostiles->objectClass, manifest.hostiles->function);
         for (const std::string& arg : manifest.hostiles->args)
             text += " " + arg;
+        if (!manifest.hostiles->equals.empty())
+            text += " = " + manifest.hostiles->equals;
         text += "\n";
     }
     if (manifest.inventory)

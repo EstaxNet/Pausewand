@@ -125,14 +125,65 @@ std::string Reader::name(std::uint32_t index) const
         std::string text(length, '\0');
         return read_(entry + 2, text.data(), length) ? text : std::string{};
     }
-    // shortcut: wide names keep only their low byte, enough for the ASCII names of code; decode UTF-16 if a game needs it.
+    // A wide name (UTF-16: a game's own names in Chinese, its item ids), in UTF-8.
     std::u16string wide(length, u'\0');
     if (!read_(entry + 2, wide.data(), length * 2))
         return {};
     std::string text;
-    for (const char16_t c : wide)
-        text += c < 0x80 ? static_cast<char>(c) : '?';
+    for (std::size_t i = 0; i < wide.size(); ++i) {
+        char32_t c = wide[i];
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < wide.size() && wide[i + 1] >= 0xDC00 && wide[i + 1] < 0xE000)
+            c = 0x10000 + ((c - 0xD800) << 10) + (wide[++i] - 0xDC00); // a surrogate pair
+        else if (c >= 0xD800 && c < 0xE000)
+            c = 0xFFFD; // a lone surrogate
+        if (c < 0x80) {
+            text += static_cast<char>(c);
+        } else if (c < 0x800) {
+            text += static_cast<char>(0xC0 | (c >> 6));
+            text += static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            text += static_cast<char>(0xE0 | (c >> 12));
+            text += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            text += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            text += static_cast<char>(0xF0 | (c >> 18));
+            text += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            text += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            text += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
     return text;
+}
+
+void Reader::forEachName(const std::function<bool(std::uint32_t, const std::string&)>& each) const
+{
+    // FNamePool: the current block and the cursor (bytes used in it), then the blocks. A block's entries follow each
+    // other, each a 2-byte header (length << 6, bit 0 wide) and its characters, kept at even offsets.
+    constexpr std::size_t kBlockBytes = 0x20000;
+    const auto current = get<std::uint32_t>(names_ + kBlocks - 8);
+    const auto cursor = get<std::uint32_t>(names_ + kBlocks - 4);
+    std::vector<std::uint8_t> bytes(kBlockBytes);
+    for (std::uint32_t b = 0; b <= current && b < 8192; ++b) {
+        const auto block = get<std::uint64_t>(names_ + kBlocks + b * 8);
+        std::size_t used = b == current ? std::min<std::size_t>(cursor, kBlockBytes) : kBlockBytes;
+        // In 64 KB pieces: what can be read of the block (its end may not be committed yet).
+        std::size_t read = 0;
+        for (constexpr std::size_t kPiece = 0x10000; block && read < used; read += kPiece)
+            if (!read_(block + read, bytes.data() + read, std::min(kPiece, used - read)))
+                break;
+        used = std::min(used, read);
+        for (std::size_t at = 0; at + 2 <= used;) {
+            std::uint16_t header = 0;
+            std::memcpy(&header, bytes.data() + at, 2);
+            const std::size_t length = header >> 6, size = length * ((header & 1) ? 2 : 1);
+            if (length == 0 || at + 2 + size > used)
+                break; // the rest of a block not filled
+            const auto index = static_cast<std::uint32_t>(b << 16 | at / 2);
+            if (!each(index, name(index)))
+                return;
+            at += (2 + size + 1) & ~std::size_t{1};
+        }
+    }
 }
 
 std::size_t Reader::objectCount() const
@@ -192,10 +243,11 @@ std::string Reader::nameOf(std::uintptr_t object) const
 
 void Reader::findFieldLayout(std::uintptr_t structure) const
 {
-    // A field is a property: its class (FField::ClassPrivate at 8) named "...Property", its name readable.
-    const auto isField = [this](std::uintptr_t field, std::size_t nameOffset) {
+    // A field is a property: its class (FField::ClassPrivate at 8) named "...Property", its name readable. The class's
+    // name is FFieldClass's first member, or after its construct function and flags (a studio's engine: 0x30).
+    const auto isField = [this](std::uintptr_t field, std::size_t nameOffset, std::size_t typeName) {
         const auto fieldClass = plausiblePointer(field) ? get<std::uint64_t>(field + 8) : 0;
-        const std::string type = fieldClass ? name(get<std::uint32_t>(fieldClass)) : std::string{};
+        const std::string type = fieldClass ? name(get<std::uint32_t>(fieldClass + typeName)) : std::string{};
         const std::string fieldName = type.ends_with("Property") ? name(get<std::uint32_t>(field + nameOffset)) : std::string{};
         // No space: a looser test let a wrong layout pass at a menu (buttons' texts and fields then not found).
         return !fieldName.empty() && std::ranges::all_of(fieldName, [](char c) { return c > 0x20 && c < 0x7F; });
@@ -205,24 +257,44 @@ void Reader::findFieldLayout(std::uintptr_t structure) const
         for (const std::size_t nameOffset : {0x20, 0x28, 0x30}) {
             // FField::Next right before the name, or before the owner (a studio's engine swaps them).
             const std::size_t beforeName = nameOffset - 8, beforeOwner = nameOffset - 0x10;
-            for (const std::size_t next : {beforeName, beforeOwner}) {
-                // The whole chain must hold, not only the first field: a word read at the wrong offset can pass for
-                // one field by chance, and the layout is kept for the session.
-                bool holds = isField(first, nameOffset);
-                int count = 0;
-                for (std::uintptr_t field = first; holds && field && count < 512; ++count) {
-                    field = get<std::uint64_t>(field + next);
-                    holds = !field || isField(field, nameOffset);
+            for (const std::size_t next : {beforeName, beforeOwner})
+                for (const std::size_t typeName : {std::size_t{0}, std::size_t{0x30}}) {
+                    // The whole chain must hold, not only the first field: a word read at the wrong offset can pass
+                    // for one field by chance, and the layout is kept for the session.
+                    bool holds = isField(first, nameOffset, typeName);
+                    int count = 0;
+                    for (std::uintptr_t field = first; holds && field && count < 512; ++count) {
+                        field = get<std::uint64_t>(field + next);
+                        holds = !field || isField(field, nameOffset, typeName);
+                    }
+                    // Before the owner only if two fields at least are linked that way: at that place a standard
+                    // engine keeps the owner, which a one-field chain cannot tell apart.
+                    if (holds && (next == beforeName || count >= 2)) {
+                        childProperties_ = child;
+                        fieldName_ = nameOffset;
+                        fieldNext_ = next;
+                        fieldTypeName_ = typeName;
+                        findSizeOffset();
+                        return;
+                    }
                 }
-                // Before the owner only if two fields at least are linked that way: at that place a standard engine
-                // keeps the owner, which a one-field chain cannot tell apart.
-                if (holds && (next == beforeName || count >= 2)) {
-                    childProperties_ = child;
-                    fieldName_ = nameOffset;
-                    fieldNext_ = next;
-                    return;
-                }
-            }
+        }
+    }
+}
+
+void Reader::findSizeOffset() const
+{
+    // UStruct::PropertiesSize right after ChildProperties, or 0x50 further (a studio's engine grew UStruct): where the
+    // class Object, UObjectBase alone, says its 0x28 bytes aligned on 8. Unreal's place when neither does. The alignment
+    // is read on 16 bits: that engine keeps another field in the upper half.
+    constexpr std::int32_t kObjectSize = 0x28;
+    constexpr std::uint16_t kObjectAlignment = 8;
+    const std::uintptr_t object = findClass("Object");
+    for (const std::size_t after : {std::size_t{8}, std::size_t{0x58}}) {
+        if (object && get<std::int32_t>(object + childProperties_ + after) == kObjectSize
+            && get<std::uint16_t>(object + childProperties_ + after + 4) == kObjectAlignment) {
+            propertiesSize_ = after;
+            return;
         }
     }
 }
@@ -284,7 +356,7 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
     for (int guard = 0; field && guard < 4096; ++guard) {
         // After the name (8): FlagsPrivate (4, padded to 8), then FProperty: ArrayDim (+0x10), ElementSize (+0x14),
         // PropertyFlags (+0x18), RepIndex and replication condition, Offset_Internal (+0x24).
-        out.push_back({get<std::int32_t>(field + fieldName_ + 0x24), name(get<std::uint32_t>(get<std::uint64_t>(field + 8))),
+        out.push_back({get<std::int32_t>(field + fieldName_ + 0x24), name(get<std::uint32_t>(get<std::uint64_t>(field + 8) + fieldTypeName_)),
                        name(get<std::uint32_t>(field + fieldName_)), get<std::int32_t>(field + fieldName_ + 0x14),
                        get<std::uint64_t>(field + fieldName_ + 0x18)});
         // FStructProperty::Struct, after FProperty's RepNotifyFunc (+0x28) and its four link pointers; kept only if it
@@ -292,6 +364,12 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
         if (out.back().type == "StructProperty")
             if (const auto inner = get<std::uint64_t>(field + fieldName_ + 0x50); inner && nameOf(classOf(inner)).ends_with("Struct"))
                 out.back().structure = inner;
+        // FEnumProperty::Enum after its underlying property; FByteProperty::Enum where a structure property keeps its
+        // structure (0 for a plain byte). Kept only if it is an enum indeed.
+        if (out.back().type == "EnumProperty" || out.back().type == "ByteProperty")
+            if (const auto inner = get<std::uint64_t>(field + fieldName_ + (out.back().type == "EnumProperty" ? 0x58 : 0x50));
+                inner && nameOf(classOf(inner)).ends_with("Enum"))
+                out.back().enumeration = inner;
         field = get<std::uint64_t>(field + fieldNext_);
     }
     return out;
@@ -311,13 +389,37 @@ std::int32_t Reader::structSize(std::uintptr_t structure) const
 {
     ensureLayout(structure);
     // UStruct: ChildProperties, then PropertiesSize.
-    return fieldName_ && structure ? get<std::int32_t>(structure + childProperties_ + 8) : 0;
+    return fieldName_ && structure ? get<std::int32_t>(structure + childProperties_ + propertiesSize_) : 0;
+}
+
+std::vector<std::pair<std::int64_t, std::string>> Reader::enumNames(std::uintptr_t enumeration) const
+{
+    // UEnum after UField (0x30) and CppType (an FString): its names. Unreal keeps an array of (FName, int64) pairs; a
+    // studio's engine two arrays, the names and the values, behind pointers tagged with bit 0, then their count.
+    std::vector<std::pair<std::int64_t, std::string>> out;
+    if (!enumeration)
+        return out;
+    constexpr std::uintptr_t kNames = 0x40;
+    const auto first = get<std::uint64_t>(enumeration + kNames), second = get<std::uint64_t>(enumeration + kNames + 8);
+    const bool split = (first & 1) && (second & 1);
+    const auto count = split ? get<std::int32_t>(enumeration + kNames + 16) : static_cast<std::int32_t>(second & 0xFFFFFFFF);
+    for (std::int32_t i = 0; i < std::clamp(count, 0, 1024); ++i) {
+        const std::uintptr_t nameAt = split ? (first & ~std::uint64_t{1}) + 8 * static_cast<std::uintptr_t>(i)
+                                            : first + 16 * static_cast<std::uintptr_t>(i);
+        const auto value = split ? get<std::int64_t>((second & ~std::uint64_t{1}) + 8 * static_cast<std::uintptr_t>(i))
+                                 : get<std::int64_t>(nameAt + 8);
+        std::string text = name(get<std::uint32_t>(nameAt), get<std::uint32_t>(nameAt + 4));
+        if (const std::size_t colons = text.rfind("::"); colons != std::string::npos)
+            text = text.substr(colons + 2);
+        out.emplace_back(value, std::move(text));
+    }
+    return out;
 }
 
 std::uintptr_t Reader::scriptAddress(std::uintptr_t function) const
 {
     ensureLayout(function);
-    return fieldName_ && function ? get<std::uintptr_t>(function + childProperties_ + 0x10) : 0;
+    return fieldName_ && function ? get<std::uintptr_t>(function + childProperties_ + propertiesSize_ + 8) : 0;
 }
 
 namespace {
@@ -366,8 +468,8 @@ std::vector<std::uint8_t> Reader::script(std::uintptr_t function) const
     ensureLayout(function);
     if (!fieldName_ || !function)
         return {};
-    const auto data = get<std::uintptr_t>(function + childProperties_ + 0x10);
-    const auto count = get<std::int32_t>(function + childProperties_ + 0x18);
+    const auto data = get<std::uintptr_t>(function + childProperties_ + propertiesSize_ + 8);
+    const auto count = get<std::int32_t>(function + childProperties_ + propertiesSize_ + 0x10);
     std::vector<std::uint8_t> bytes(count > 0 && count < (1 << 20) && data ? static_cast<std::size_t>(count) : 0);
     if (!bytes.empty() && !read_(data, bytes.data(), bytes.size()))
         bytes.clear();

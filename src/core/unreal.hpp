@@ -24,6 +24,7 @@ struct Field {
     std::int32_t size = 0;    // FProperty::ElementSize
     std::uint64_t flags = 0;  // FProperty::PropertyFlags (parameters: kParm, kOutParm, kReturnParm)
     std::uintptr_t structure = 0; // StructProperty: the structure it holds (its fields: fields(structure)), 0 if unknown
+    std::uintptr_t enumeration = 0; // EnumProperty, or a ByteProperty of an enum: its UEnum (enumNames), 0 if none
 };
 
 // FProperty::PropertyFlags of function parameters.
@@ -69,6 +70,9 @@ public:
     Reader(Read read, std::uintptr_t namePool, const ObjectArray& objects);
 
     std::string name(std::uint32_t index) const; // "" if unreadable
+    // Every name of the engine's table, in the order it made them: its index and text (UTF-8). Stops when `each`
+    // returns false. The blocks are read whole, one at a time: a creator tool's search, not a per-frame call.
+    void forEachName(const std::function<bool(std::uint32_t index, const std::string& text)>& each) const;
     // An FName in full: its text, then "_n-1" for a number n > 0 ("Arrow_2" is "Arrow" numbered 3).
     std::string name(std::uint32_t index, std::uint32_t number) const;
     std::size_t objectCount() const;
@@ -92,6 +96,8 @@ public:
     // A structure (ScriptStruct) by name, or 0; and the size of a structure or class (UStruct::PropertiesSize).
     std::uintptr_t findStruct(std::string_view structName) const;
     std::int32_t structSize(std::uintptr_t structure) const;
+    // An enum's values and names, without the enum's prefix ("EItemTypes::Book": "Book"); empty if unreadable.
+    std::vector<std::pair<std::int64_t, std::string>> enumNames(std::uintptr_t enumeration) const;
     // A blueprint function's bytecode (UStruct::Script, after PropertiesSize and MinAlignment); empty for a native one.
     std::vector<std::uint8_t> script(std::uintptr_t function) const;
     // Where that bytecode lies (UStruct::Script's data), to change it in place; 0 if none.
@@ -123,6 +129,7 @@ private:
     }
     std::uintptr_t itemAt(std::size_t index) const; // an index's item in the object table; 0 without its chunk
     void findFieldLayout(std::uintptr_t structure) const;
+    void findSizeOffset() const;
     void ensureLayout(std::uintptr_t structure) const;
 
     Read read_;
@@ -132,6 +139,8 @@ private:
     mutable std::size_t childProperties_ = 0;
     mutable std::size_t fieldName_ = 0;
     mutable std::size_t fieldNext_ = 0; // FField::Next
+    mutable std::size_t fieldTypeName_ = 0; // FFieldClass::Name
+    mutable std::size_t propertiesSize_ = 8; // UStruct::PropertiesSize after ChildProperties; the script 8 further
     mutable bool triedActor_ = false;
     mutable std::int32_t pawnOffset_ = -1; // the Pawn field of the player controller's class, -1 until found
 };

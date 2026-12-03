@@ -11,6 +11,31 @@ date; until then, everything is under "Unreleased".
 
 ### Menu
 
+- Fly's description names E and Q, the keys used to rise and sink in a game without jump or crouch.
+- Inventory, names model: `ids` finds a game's own item ids among the engine's names (those its function accepts) and
+  matches them to the catalog rows by their picture; a catalog's category may be an enum field; a row's description is
+  kept under its item's id.
+- Game functions called many times in a row run in one pass of the game thread (`callEach`): 278,000 checks took
+  13 s instead of more than 20 minutes.
+- Names of the game kept in UTF-16 (a game's Chinese row names) are read whole, as UTF-8, instead of their low bytes.
+- Inventory: a names model (`carried <class> <id field> <quantity field>`, the catalog's id field `-`: an item's id is
+  its row's name; its category the catalog line's fifth word), for a backpack of item objects; a catalog whose texts are
+  localization keys (Namespace and Key) is read through the engine. A text the game lacks is no longer passed on (the
+  engine read it at 0 and the game closed).
+- Manifest: `enemies … only` lists the characters and their health (Overlay page, summons removed) without the Super
+  damage switch and the Kill nearby enemies button; `hostiles … = <value>` asks the game's function of each character
+  (`{character}`), an enemy being one for whom it answers that value.
+- Flying in a game without a jump or crouch action (an action game's Space dodges): E rises and Q goes down, by their
+  place on the keyboard.
+- Manifest: `speed pin`, for a game that sets the world's time itself: the menu's game speed (and freezing the world)
+  pins the world's time bounds to it.
+- Menu scripts (creator tools): `{Page>Row}` goes to a row by its English name, `{Page>Row=value}` sets a choice or a
+  switch.
+- Translations of the switches and texts of a studio's attribute names: shield, Shachi, ultimate, Spirit Shadow,
+  awakening, coins; and of damage ×5 and invincible described by damage type.
+- Engines built by a studio with the property classes and the structures laid out otherwise are read too: a property
+  class's name after its construct function, and a structure's size and script 0x50 further (found by the class
+  Object's size). A function's native code is looked for that far.
 - Engines with the object table laid out otherwise: an object kept from garbage collection (a picture the menu shows)
   is marked where that table keeps its flags. 0.1.0 wrote over the object's address in the table instead.
 - A sealed pack's file names are overwritten too once read, and so is what a malformed pack held. What the menu takes

@@ -246,9 +246,13 @@ public:
     // change while open (items carried, a level). Not while a text is typed or a shortcut given.
     void refill();
     // For tests: u up, d down, l left, r right, s select, b back, x open or close; in grids c check, n and p next
-    // and previous group, + and - quantity, e erase, a second command, /text/ typed.
+    // and previous group, + and - quantity, e erase, a second command, /text/ typed; {Page>Row} the menu opened at
+    // that row from the root, wherever it was (each name a row's English label, the pages on the way opened; '{'
+    // returned if a name is not found); {Page>Row=value} also sets a choice to that option, a switch to on or off.
     // Returns the first unknown letter, or '\0' if the whole script was played.
     char play(std::string_view script);
+    // {Page>Row}: see play. False if a name is not found (the menu then stays where the path led).
+    bool go(std::string_view path);
 
     // What the player set, kept between sessions: one "Page/Row<TAB>value" line per switch ("on"/"off"), slider (its
     // number) and choice (the option's words), plus "Page/#quantity" for grids. Pages rebuilt on opening hold no

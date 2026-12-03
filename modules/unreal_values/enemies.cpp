@@ -18,7 +18,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <cstring>
 #include <format>
 #include <optional>
 #include <string>
@@ -157,6 +159,52 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
     return out;
 }
 
+// Whether the game counts a character as the player's enemy, by the hostiles line's function asked of it ("= value"):
+// its answer kept 10 s, a "no" 2 s only (each call waits for the game thread, and the Overlay page asks every second; a
+// character just made has no faction yet).
+bool askedHostile(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintptr_t character)
+{
+    static std::unordered_map<std::uintptr_t, std::pair<bool, std::chrono::steady_clock::time_point>> known;
+    const auto now = std::chrono::steady_clock::now();
+    if (const auto it = known.find(character);
+        it != known.end() && now - it->second.second < std::chrono::seconds(it->second.first ? 10 : 2))
+        return it->second.first;
+    if (known.size() > 4096)
+        known.clear();
+    bool hostile = false;
+    const std::uintptr_t object = g_calls.object(ue, g_hostiles->objectClass, pawn);
+    const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), g_hostiles->function) : 0;
+    const std::uintptr_t asked =
+        g_hostiles->fromCharacter == "-" ? character : objects::follow(ue, *g_host, character, std::string_view(g_hostiles->fromCharacter));
+    if (function && asked) {
+        std::vector<std::string> args;
+        for (const std::string& word : g_hostiles->args)
+            args.push_back(word == "{character}" ? std::format("{:X}", asked) : g_calls.argument(ue, word, pawn));
+        std::vector<std::uint8_t> params;
+        const auto read = [](std::uintptr_t address, void* to, std::size_t size) { return g_host->read(address, to, size); };
+        std::string failed = calls::fillParams(ue, read, function, args, params);
+        if (failed.empty())
+            failed = calls::call(object, function, params.data());
+        if (!failed.empty() && !known.contains(character))
+            g_host->log(g_host, std::format("hostiles: {} not asked: {}", ue.nameOf(character), failed).c_str());
+        if (failed.empty())
+            for (const auto& field : ue.fields(function))
+                if ((field.flags & xm::unreal::kReturnParm) && field.offset >= 0 && field.size > 0 && field.size <= 8 &&
+                    static_cast<std::size_t>(field.offset + field.size) <= params.size()) {
+                    std::int64_t value = 0;
+                    std::memcpy(&value, params.data() + field.offset, static_cast<std::size_t>(field.size));
+                    std::int64_t wanted = 0;
+                    std::from_chars(g_hostiles->equals.data(), g_hostiles->equals.data() + g_hostiles->equals.size(), wanted);
+                    hostile = value == wanted;
+                }
+    }
+    if (!known.contains(character)) // once per character: what the game answered, to check a hostiles line
+        g_host->log(g_host, std::format("hostiles: {} {} ({})", ue.nameOf(character), hostile ? "enemy" : "not an enemy",
+                                        !function ? "no function" : !asked ? "no object" : "asked").c_str());
+    known[character] = {hostile, now};
+    return hostile;
+}
+
 // `hits`: the hits seen since the last look kill (super damage); without, the sets are only listed (Kill nearby: what a
 // character lost since a look long ago is not the player's doing).
 // The characters' sets, again every 2 s: a slice of the object table walked per call, the whole of it if `whole`.
@@ -267,8 +315,10 @@ void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     g_state.setsRead = {}; // the characters of now, the walk made whole
     look(ue, pawn, true, false);
     const auto here = objects::placeOf(ue, *g_host, pawn);
-    const auto hostile = g_hostiles ? hostileObjects(ue, pawn) : std::unordered_set<std::uintptr_t>{};
+    const auto hostile = g_hostiles && g_hostiles->equals.empty() ? hostileObjects(ue, pawn) : std::unordered_set<std::uintptr_t>{};
     const auto isEnemy = [&](std::uintptr_t set) {
+        if (g_hostiles && !g_hostiles->equals.empty())
+            return askedHostile(ue, pawn, ue.outerOf(set));
         if (g_hostiles)
             return hostile.contains(objects::follow(ue, *g_host, ue.outerOf(set), std::string_view(g_hostiles->fromCharacter)));
         const std::uintptr_t names = g_line.tag.empty() ? 0 : objects::fieldAddress(ue, *g_host, set, g_line.tagPath);
@@ -343,6 +393,8 @@ std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, st
 {
     if (!g_host || !g_hostiles)
         return [](std::uintptr_t) { return false; };
+    if (!g_hostiles->equals.empty())
+        return [&ue, pawn](std::uintptr_t character) { return askedHostile(ue, pawn, character); };
     return [&ue, hostile = hostileObjects(ue, pawn)](std::uintptr_t character) {
         return hostile.contains(objects::follow(ue, *g_host, character, std::string_view(g_hostiles->fromCharacter)));
     };
@@ -355,13 +407,15 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
     g_line = line;
     g_hostiles = std::move(hostiles);
     g_calls = std::move(calls);
-    host->toggle(page, "Super damage", &g_superDamage);
-    host->describe(page, descriptions::of("Super damage", "Other characters die from the first hit."));
-    // Within 40 m, on demand: every enemy still alive there (the game's own list of the player's enemies, or the line's
-    // tag) dies through the game. Without either, no one: townsfolk and quest characters stay alive.
     static xm::unreal::Holder* s_holder = &holder;
-    host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
-    host->describe(page, descriptions::of("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
+    if (!line.listOnly) {
+        host->toggle(page, "Super damage", &g_superDamage);
+        host->describe(page, descriptions::of("Super damage", "Other characters die from the first hit."));
+        // Within 40 m, on demand: every enemy still alive there (the game's own list of the player's enemies, or the
+        // line's tag) dies through the game. Without either, no one: townsfolk and quest characters stay alive.
+        host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
+        host->describe(page, descriptions::of("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
+    }
     // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now. One
     // waiting more than 2 s (dropped during a load) no longer blocks the next.
     std::thread([&holder] {

@@ -830,7 +830,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
     host->describe(world, "The game's own interface, given back as it was when switched off.");
     host->toggle(world, "Fly", &g_fly);
     g_switchesByLabel["Fly"] = &g_fly;
-    host->describe(world, "The character flies with the game's own keys: moving along the view, jump up, crouch down, sprint faster.");
+    host->describe(world, "The character flies with the game's own keys: moving along the view, jump (or E) up, crouch (or Q) down, sprint faster.");
     camera::start({&g_freeCamera, &g_hideInterface, &g_fly}, processEventSlot,
                   {[] { return g_host->menuOpen(); }, [](bool hold) { g_host->holdInput(hold); },
                    [](long& dx, long& dy) { g_host->pointerMotion(&dx, &dy); }, host->window(), say,
@@ -1125,6 +1125,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         artwork::start(host, *g_holder, *manifest->artwork);
     if (manifest->processEventSlot >= 0) {
         addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker, manifest->moveKeysFromInputSettings);
+        if (manifest->pinSpeed)
+            g_holder->pinSpeed();
         overlay::start(host, *g_holder, manifest->detects, // its page after the World page
                        {.catalog = [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; },
                         // The game's list, read by the enemies module (an enemies line); without that line the test

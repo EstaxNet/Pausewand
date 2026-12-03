@@ -164,6 +164,17 @@ a hit the game takes as mortal; `{pawn}` names the player.
 enemies NpcStats_C Stats[1] tagged EnemyTags Player kill TakeHit - 100000 {pawn}
 ```
 
+`only`, before `kill`, keeps the line to listing the characters and their health (the Overlay page's bars and enemies,
+summons removed): no Super damage switch, no Kill nearby enemies button, for a game whose scripted fights stay stuck
+when the menu forces a death. A game that answers, character by character, whether one is the player's enemy is asked
+so: the hostiles line's function is called for each character (`{character}` in its arguments, the object its path
+leads to, `-` for the character itself), and an enemy is one for whom it returns the value after `=`.
+
+```
+enemies HeroAttributeSet Health only kill Die 0
+hostiles - FactionLibrary GetRelation {pawn} {character} = 2
+```
+
 ## Commands
 
 ```
@@ -427,6 +438,17 @@ summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C row Wolf
 When the manifest has a `marker` line, the Overlay page also has a Map marker switch: the marker's distance, and an
 arrow toward it when it is out of view. On the radar it is a larger dot, held at the edge when it is beyond the range.
 
+## A game that drives its own time
+
+```
+speed pin
+```
+
+Some games set the world's time themselves, for their slow motions, and so undo the World page's game speed at once.
+With this line, the menu pins it: the world's own bounds (`MinGlobalTimeDilation` and `MaxGlobalTimeDilation` of its
+`WorldSettings`) are set to the speed asked, so that the engine keeps the world at it whatever the game asks; they are
+given back at ×1. The game's own slow motions do not play meanwhile.
+
 ## Stopping a C++ function
 
 ```
@@ -559,6 +581,24 @@ slots <array field>...
 give <function> [arguments]
 remove <function> [arguments]
 ```
+
+**Names**, item objects a backpack owns, each with the name of its catalog row:
+
+```
+inventory <owner>
+catalog <row structure> - <title field> [description field] [category field]
+carried <item class> <id field> <quantity field>
+ids <regex> <valid function> <icon function> <row icon field>     (optional)
+give <function> [arguments]
+remove <function> [arguments]
+```
+
+The owner may be a world subsystem, the first live object of its class when the character does not lead to it. An
+item's id is its row's name (`-`); its category the fifth word, a text field or an enum field of the row (its values'
+names, "Book", "Letter"). Texts kept as localization keys (a structure with `Namespace` and `Key`) are read through the
+engine. A game whose rows are named otherwise (in another language) adds by ids of its own: the `ids` line finds them
+among the engine's names matching the regex that the owner's valid function (a name, a bool) accepts, and gives each to
+the row whose icon field holds the picture the owner's icon function returns for it; a row without one is left out.
 
 `give`, `remove`, `consume` and `items` are functions of the inventory owner; `create`, `handle`, `locked` and `gold`
 of the first live object of their class. Their arguments may use `{count}` (the quantity chosen), `{tag}` (the

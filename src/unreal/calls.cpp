@@ -29,6 +29,8 @@ struct Pending {
     void* params;
     std::atomic<bool> done{false};
     DWORD exception = 0;
+    void* const* each = nullptr; // callEach: parameter blocks, one call per block, all in this one pass
+    std::size_t count = 0;
 };
 
 ProcessEvent g_original = nullptr; // the trampoline: the game's first instructions, then a jump back
@@ -167,7 +169,10 @@ bool dropped(void* function, void* params)
 DWORD runGuarded(Pending* pending)
 {
     __try {
-        g_original(pending->object, pending->function, pending->params);
+        if (!pending->each)
+            g_original(pending->object, pending->function, pending->params);
+        for (std::size_t i = 0; pending->each && i < pending->count; ++i)
+            g_original(pending->object, pending->function, pending->each[i]);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return GetExceptionCode();
     }
@@ -506,10 +511,17 @@ std::string install(std::uintptr_t object, int slot)
 
 std::string call(std::uintptr_t object, std::uintptr_t function, void* params)
 {
+    return callEach(object, function, std::span<void* const>(&params, 1));
+}
+
+std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<void* const> params)
+{
     if (!g_original)
         return "error: ProcessEvent not detoured";
     const std::lock_guard lock(g_callLock);
-    Pending pending{reinterpret_cast<void*>(object), reinterpret_cast<void*>(function), params};
+    Pending pending{reinterpret_cast<void*>(object), reinterpret_cast<void*>(function), params.empty() ? nullptr : params[0]};
+    if (params.size() > 1)
+        pending.each = params.data(), pending.count = params.size();
     g_pending = &pending;
     for (int waited = 0; waited < 3000 && !pending.done; waited += 5)
         Sleep(5);
@@ -541,8 +553,9 @@ const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Loc
 
 namespace {
 
-// UFunction's native pointer: the first pointer into executable memory after UStruct's fields (+0xD8 in UE 5.4-5.5).
-constexpr std::uintptr_t kFuncFrom = 0x90, kFuncTo = 0x100;
+// UFunction's native pointer: the first pointer into executable memory after UStruct's fields (+0xD8 in UE 5.4-5.5,
+// 0x50 further where a studio's engine grew UStruct).
+constexpr std::uintptr_t kFuncFrom = 0x90, kFuncTo = 0x150;
 
 using Native = void (*)(void* context, void* stack, void* result);
 struct Answering {

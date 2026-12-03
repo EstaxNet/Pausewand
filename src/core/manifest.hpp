@@ -117,16 +117,23 @@ struct ManifestEnemies {
     std::string tagPath, tag;           // empty: none
     std::string killFunction;           // empty: health set to 0
     std::vector<std::string> killArgs;
+    // only: the characters and their health read (the Overlay page's bars and enemies, summons removed), without the
+    // Super damage switch and the Kill nearby enemies button (a game whose fights a death the menu forces leaves stuck).
+    bool listOnly = false;
 };
 
 // Who the player's enemies are, by the game's own reckoning, for "Kill nearby enemies": a function returning (or giving
 // out) an array of objects, and the path from a character to the object of it that array holds (its AI, say).
 //     hostiles AgentComponent/Agent AISubsystem GetEnemiesInRange {AgentComponent/Agent} 4000
+//     hostiles - FactionUtils GetFactionRelation {pawn} {character} = 2
+// With "= <value>" at the end, the function is asked about each character instead ({character} in its arguments, the
+// object the path leads to from it, '-' for the character itself): an enemy is one for whom it returns that value.
 struct ManifestHostiles {
-    std::string fromCharacter; // fields from a character, '/' between them
+    std::string fromCharacter; // fields from a character, '/' between them; "-": the character
     std::string objectClass;   // as a command's
     std::string function;
     std::vector<std::string> args;
+    std::string equals;        // "": the function lists the enemies; else asked of each, an enemy when it returns this
 };
 
 // A game picture for the right panel: a texture by its asset path ("/Game/UI/T_Loading.T_Loading"), loaded through the
@@ -166,6 +173,7 @@ struct ManifestInventory {
     std::string owner;
     std::string catalogClass, tagField, titleField;
     std::string descriptionField; // optional: the definition's FText shown with the item (definitions only, not rows)
+    std::string categoryField;    // optional, names model: the row's FText filing the item (catalog's fifth word)
     std::vector<ManifestDetail> details; // optional: numbers shown with it (definitions only)
     std::vector<std::string> excluded;
     ManifestCall give, remove;
@@ -184,6 +192,13 @@ struct ManifestInventory {
     // Rows model: catalogClass is the row structure.
     std::string rowDefinition, rowCount;
     std::vector<std::string> slots;
+    // Names model: catalogClass is the row structure, an item's id its row's name (catalog's id field "-"); the items
+    // carried are objects of carriedClass owned by the inventory, with the id and quantity fields named.
+    std::string carriedClass, carriedId, carriedCount;
+    // Optional: a game whose item ids are not its rows' names (the rows named in another language). The ids are the
+    // engine's names matching idsPattern that the owner's idsValid function (a name, a bool) accepts; each goes to the
+    // row whose idsRowIcon field holds the picture the owner's idsIcon function gives for it.
+    std::string idsPattern, idsValid, idsIcon, idsRowIcon;
     // Optional: the field of an item's definition (or of its class defaults, rows model) holding its picture, an object
     // or soft object property to a Texture2D; then the offsets followed from that texture to the Direct3D texture:
     // UTexture::Resource, the resource's RHI texture, its native object. Not reflected: they depend on the engine version.
@@ -192,6 +207,7 @@ struct ManifestInventory {
 
     bool handles() const { return !itemsFunction.empty(); }
     bool rows() const { return !slots.empty(); }
+    bool names() const { return !carriedClass.empty(); }
 };
 
 // A game function the menu shows the result of ("show": a level) or calls from a button ("call": gain a level), on the
@@ -416,6 +432,10 @@ struct Manifest {
     std::vector<std::string> world;
     std::vector<ManifestBlock> blocks;
     std::vector<ManifestCondition> conditions;
+    // speed pin: the game sets the world's time itself (its slow motions) and so undoes the menu's game speed at once;
+    // the menu then pins it, the world's own bounds (WorldSettings' Min and MaxGlobalTimeDilation) set to its speed.
+    // The game's slow motions do not play while the speed is not 1.
+    bool pinSpeed = false;
 };
 
 // nullopt and `error` set ("line 4: ...") if a line is malformed.

@@ -9,6 +9,7 @@
 #include "core/manifest.hpp"
 #include "unreal/holder.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -99,6 +100,7 @@ private:
     void loadIcons(Reader& ue);                                         // a few pictures per pass
     void loadDescriptions(Reader& ue);                                  // a few descriptions per pass
     std::string textAt(Reader& ue, std::uintptr_t address);             // an FText's string, through the engine
+    std::string keyedTextAt(Reader& ue, std::uintptr_t address);        // a localization key's text (see keyedKey_)
     std::string cachedText(Reader& ue, const std::string& key, std::uintptr_t address); // textAt, through the cache
     void saveCache() const;
     std::string detailsOf(const Reader& ue, std::uintptr_t definition); // the manifest's detail lines, read
@@ -123,13 +125,16 @@ private:
     void readRows(Reader& ue, std::uintptr_t inventory);    // the rows model's readCarried
     // Rows model: the catalog from every DataTable of the row structure.
     void buildRows(Reader& ue);
+    void buildNames(Reader& ue);                                  // the names model's catalog
+    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> findIds(Reader& ue, const std::vector<CatalogItem>& items); // row -> id
+    void readNames(Reader& ue, std::uintptr_t inventory);         // the names model's readCarried
     std::uintptr_t findRowTables(Reader& ue, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& tables,
                                  std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults);
     std::string rowTag(Reader& ue, std::uintptr_t row, const Field& id);
     std::string rowTitle(Reader& ue, std::uintptr_t row, const std::optional<Field>& titleInRow, std::uintptr_t itemClass,
                          const std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults,
                          const std::function<std::string(std::uintptr_t)>& titleOf);
-    bool quantities() const { return manifest_.handles() || manifest_.rows(); } // removes a quantity, not an item
+    bool quantities() const { return manifest_.handles() || manifest_.rows() || manifest_.names(); } // removes a quantity
     void setStatus(std::string text);
 
     Access access_;
@@ -149,6 +154,13 @@ private:
     std::unordered_map<std::string, std::uintptr_t> instances_;    // instance(): class name -> object (worker only)
     std::int32_t rowSize_ = 0, rowDefinitionOffset_ = -1, rowCountOffset_ = -1; // rows model (worker only)
     std::unordered_map<std::uintptr_t, bool> excludedDefinitions_;               // rows model: kept, never removed
+    std::int32_t carriedIdOffset_ = -1;                                          // names model: the carried item's id
+    std::unordered_map<std::uintptr_t, std::string> rowTags_; // names model: row -> its id, the texts' cache key (worker)
+    std::deque<std::array<std::uint32_t, 2>> idNames_; // names model with ids: each id's FName, where {tag} copies it from
+    // Names model whose texts are localization keys (a structure with Namespace and Key strings, as a game's rows keep
+    // their names): those offsets, and the engine's FindTextInLocalizationTable; -1 for plain FTexts (worker only).
+    std::int32_t keyedNamespace_ = -1, keyedKey_ = -1, findTextOut_ = -1;
+    std::uintptr_t findText_ = 0;
     std::unordered_map<std::uintptr_t, bool> lockedDefinitions_; // handle model: the game's answer, per definition (worker only)
     std::atomic<std::chrono::steady_clock::time_point> wanted_{}; // when the menu last asked for the items carried
     std::chrono::steady_clock::time_point lastPrepare_{};          // prepare(), worker only

@@ -350,6 +350,13 @@ char Menu::play(std::string_view script)
         case 'P': handle(Nav::Pin); break;
         case 'F': handle(Nav::Favorite); break;
         case 'S': handle(Nav::Sort); break;
+        case '{': { // "{Page>Row}": straight to a row
+            const std::size_t end = script.find('}', i + 1);
+            if (end == std::string_view::npos || !go(script.substr(i + 1, end - i - 1)))
+                return letter;
+            i = end;
+            break;
+        }
         case '/': { // "/text/": typed text
             const std::size_t end = script.find('/', i + 1);
             if (end == std::string_view::npos)
@@ -362,6 +369,49 @@ char Menu::play(std::string_view script)
         }
     }
     return '\0';
+}
+
+bool Menu::go(std::string_view path)
+{
+    if (!open_)
+        toggleOpen();
+    binding_ = editing_ = false;
+    while (path_.size() > 1)
+        handle(Nav::Back);
+    // "Row=value" at the end: a choice set to that option, a switch to on or off, without stepping through them.
+    std::string_view value;
+    if (const std::size_t equal = path.rfind('='); equal != std::string_view::npos && path.find('>', equal) == std::string_view::npos) {
+        value = path.substr(equal + 1);
+        path = path.substr(0, equal);
+    }
+    for (std::size_t at = 0; at <= path.size();) {
+        const std::size_t end = std::min(path.find('>', at), path.size());
+        const std::string_view name = path.substr(at, end - at);
+        Page& page = *path_.back();
+        const auto row = std::ranges::find(page.rows_, name, &Row::label);
+        if (row == page.rows_.end())
+            return false;
+        page.selected_ = static_cast<std::size_t>(row - page.rows_.begin());
+        if (end == path.size() && !value.empty()) {
+            if (Choice* choice = std::get_if<Choice>(&row->kind)) {
+                const auto option = std::ranges::find(choice->options, value);
+                if (option == choice->options.end())
+                    return false;
+                *choice->index = static_cast<int>(option - choice->options.begin());
+            } else if (Toggle* toggle = std::get_if<Toggle>(&row->kind); toggle && (value == "on" || value == "off")) {
+                *toggle->value = value == "on";
+            } else {
+                return false;
+            }
+        }
+        if (end < path.size()) { // a page on the way: opened as Enter opens it
+            if (!std::holds_alternative<Link>(row->kind))
+                return false;
+            handle(Nav::Select);
+        }
+        at = end + 1;
+    }
+    return true;
 }
 
 void Menu::type(std::string_view text)
