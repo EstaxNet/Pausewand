@@ -25,6 +25,10 @@ struct Calls {
     // Whether a creature is dead though still there (a body left lying): no longer counted. None: not known (its health
     // not readable yet). Empty: none is.
     std::function<std::optional<bool>(const xm::unreal::Reader&, std::uintptr_t character)> dead;
+    // Whether kill calls the game's own death function (the enemies line's "once ... kill"): called again every
+    // kDyingRetryMs only while the creature is there, kDyingMs in all (a game's death took 10 to 21 s, each call starting
+    // it again). Else it is hit again each second while it lives (a game took one hit of three in a frame).
+    bool killsOnce = false;
 };
 using Kill = decltype(Calls::kill);
 using Dead = decltype(Calls::dead);

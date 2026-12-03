@@ -31,6 +31,17 @@ std::uintptr_t findFunction(const xm::unreal::Reader& ue, std::uintptr_t structu
 std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t function,
                        const std::vector<std::string>& args, std::vector<std::uint8_t>& buffer);
 
+// A text kept as a localization key: a structure whose FStrings Namespace and Key say where the engine's text tables
+// keep it. Their offsets in it (namespace, key), or none for another structure.
+std::optional<std::pair<std::int32_t, std::int32_t>> keyedTextParts(const xm::unreal::Reader& ue, std::uintptr_t structure);
+
+// The text the engine's tables keep under that namespace and key: `find`, KismetTextLibrary.FindTextInLocalizationTable,
+// called on its default object `library`; its parameter block, the text found at `outAt` (in this process, for
+// Conv_TextToString). None when a key is not in ASCII, not found, or found without text data (read at 0 by the engine).
+std::optional<std::vector<std::uint8_t>> findKeyedText(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
+                                                       std::uintptr_t find, std::int32_t outAt, const std::string& space,
+                                                       const std::string& key);
+
 // An array a call gave back in its parameter block at `offset` (a TArray: its data pointer, then its count); none if
 // it does not fit in the block.
 struct Array {

@@ -746,6 +746,37 @@ T whole(std::string_view text, int base = 10)
 
 } // namespace
 
+std::optional<std::pair<std::int32_t, std::int32_t>> keyedTextParts(const xm::unreal::Reader& ue, std::uintptr_t structure)
+{
+    std::int32_t space = -1, key = -1;
+    for (const auto& part : structure ? ue.fields(structure) : std::vector<xm::unreal::Field>{})
+        if (part.type == "StrProperty" && (part.name == "Namespace" || part.name == "Key"))
+            (part.name == "Key" ? key : space) = part.offset;
+    return space >= 0 && key >= 0 ? std::optional(std::pair{space, key}) : std::nullopt;
+}
+
+std::optional<std::vector<std::uint8_t>> findKeyedText(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
+                                                       std::uintptr_t find, std::int32_t outAt, const std::string& space,
+                                                       const std::string& key)
+{
+    // shortcut: keys passed as ASCII text arguments; a key in another script is not read (none seen in a game yet).
+    const auto ascii = [](const std::string& s) { return std::ranges::all_of(s, [](char c) { return c > 0x20 && c < 0x7F; }); };
+    if (!library || !find || outAt < 0 || key.empty() || !ascii(space) || !ascii(key))
+        return std::nullopt;
+    std::vector<std::uint8_t> params;
+    if (!fillParams(ue, read, find, {"text:" + space, "text:" + key}, params).empty() || !call(library, find, params.data()).empty())
+        return std::nullopt;
+    // Only a text found: a key the game lacks leaves OutText without text data, which Conv_TextToString reads at 0.
+    bool found = false;
+    for (const auto& p : ue.fields(find))
+        if ((p.flags & xm::unreal::kReturnParm) && p.offset >= 0 && static_cast<std::size_t>(p.offset) < params.size())
+            found = params[static_cast<std::size_t>(p.offset)] != 0;
+    std::uintptr_t textData = 0;
+    if (static_cast<std::size_t>(outAt) + 8 <= params.size())
+        std::memcpy(&textData, params.data() + outAt, 8);
+    return found && textData ? std::optional(std::move(params)) : std::nullopt;
+}
+
 std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t function,
                        const std::vector<std::string>& args, std::vector<std::uint8_t>& buffer)
 {

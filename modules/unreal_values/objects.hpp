@@ -21,7 +21,8 @@ namespace objects {
 // has another. -1 if unreadable.
 std::int32_t indexOf(const PwHost& host, std::uintptr_t object);
 
-// Whether `object`, kept with its `index`, is still the same object: in the object table, at the same index.
+// Whether `object`, kept with its `index`, is still the same live object: in the object table, at the same index, and
+// not destroyed (an actor destroyed stays in the table, marked, until the engine's collector runs).
 bool alive(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::int32_t index);
 
 // Whether `pawn` has been the character for 10 s. A character just made (a save loaded) has parts still being set up
@@ -71,6 +72,11 @@ std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most)
 // reads it (a translated text keeps its string behind the engine's text tables). "" if it cannot. The holder's thread.
 // shortcut: the FString returned is the game's allocation and is never freed (one per text read).
 std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address);
+
+// What a text kept as a localization key shows (a structure whose FStrings at `space` and `key` are its namespace and
+// key, at `address` in the game's memory): KismetTextLibrary.FindTextInLocalizationTable finds it, textOf reads it.
+// "" for a key the game lacks, or one not in ASCII. The holder's thread.
+std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address, std::int32_t space, std::int32_t key);
 
 // The Direct3D texture under a texture object, through `offsets` (UTexture::Resource, its RHI texture, its native
 // object: not reflected, they depend on the engine version, a manifest gives them); 0 if a step is missing (not made yet).

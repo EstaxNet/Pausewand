@@ -1302,6 +1302,13 @@ static void manifestParsing()
     const auto asked = parseManifest("enemies BasicAttributeSet Health only kill Kill 0\n"
                                      "hostiles - FactionUtils GetFactionRelation {pawn} {character} = 2\n", error);
     CHECK(asked && asked->enemies->listOnly && asked->enemies->killFunction == "Kill" && asked->enemies->killArgs.size() == 1);
+    CHECK(asked && !asked->enemies->killOnce);
+    // once: the kill function is the game's own death, called once.
+    const auto once = parseManifest("enemies BasicAttributeSet Health only once kill Kill 0\n", error);
+    CHECK(once && once->enemies->killOnce && once->enemies->listOnly && once->enemies->killArgs.size() == 1);
+    CHECK(once && toText(*parseManifest(toText(*once), error)) == toText(*once));
+    CHECK(!parseManifest("enemies BasicAttributeSet Health only once\n", error)); // once says how kill is called: it needs one
+    CHECK(!parseManifest("enemies BasicAttributeSet Health once kill Kill 0\n", error)); // and only: no Super damage hitting again
     CHECK(asked->hostiles->equals == "2" && asked->hostiles->args.size() == 2 && asked->hostiles->args[1] == "{character}");
     const auto askedAgain = parseManifest(toText(*asked), error);
     CHECK(askedAgain && askedAgain->enemies->listOnly && askedAgain->hostiles->equals == "2" && toText(*askedAgain) == toText(*asked));

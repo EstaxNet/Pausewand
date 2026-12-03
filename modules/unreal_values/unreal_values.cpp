@@ -1167,7 +1167,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (manifest->processEventSlot >= 0 && manifest->summoner && !manifest->summons.empty())
         summons::start(host, *g_holder, *manifest->summoner, manifest->unsummon, manifest->summons,
                        {commandObject, argumentOf, manifest->enemies ? summons::Kill(enemies::kill) : summons::Kill{},
-                        manifest->enemies ? summons::Dead(enemies::dead) : summons::Dead{}},
+                        manifest->enemies ? summons::Dead(enemies::dead) : summons::Dead{},
+                        manifest->enemies && manifest->enemies->killOnce && !manifest->enemies->killFunction.empty()},
                        {manifest->summonTable, manifest->inventory ? manifest->inventory->iconPath : std::vector<std::int32_t>{}});
     return true;
 }

@@ -718,14 +718,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     good = parts >> enemies.tagPath >> enemies.tag && !enemies.tag.empty();
                 else if (word == "only" && enemies.killFunction.empty())
                     enemies.listOnly = true;
+                else if (word == "once" && enemies.killFunction.empty())
+                    enemies.killOnce = true;
                 else if (word == "kill" && parts >> enemies.killFunction)
                     for (std::string arg; parts >> arg;)
                         enemies.killArgs.push_back(arg);
                 else
                     good = false;
             }
+            // once says how kill is called, for summons removed; it needs only, whose line has no Super damage (that hits
+            // a dying enemy again each 300 ms, which would start the game's death over).
+            good = good && !(enemies.killOnce && (enemies.killFunction.empty() || !enemies.listOnly));
             if (!good) {
-                error = std::format("line {}: enemies <class> <health path> [tagged <path> <name>] [only] [kill <function> <arguments>]", number);
+                error = std::format("line {}: enemies <class> <health path> [tagged <path> <name>] [only] [once] [kill <function> <arguments>]", number);
                 return std::nullopt;
             }
             manifest.enemies = std::move(enemies);
@@ -1013,6 +1018,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += std::format(" tagged {} {}", e.tagPath, e.tag);
         if (e.listOnly)
             text += " only";
+        if (e.killOnce)
+            text += " once";
         if (!e.killFunction.empty())
             text += " kill " + e.killFunction;
         for (const std::string& arg : e.killArgs)

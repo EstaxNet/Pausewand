@@ -96,6 +96,16 @@ std::optional<Field> fieldNamed(const Reader& ue, std::uintptr_t structure, cons
     return std::nullopt;
 }
 
+// A class's default object (a function library's, to call its static functions on), found by its name; 0 if none.
+std::uintptr_t defaultObject(const Reader& ue, const std::string& className)
+{
+    const std::string name = "Default__" + className;
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
+        if (const std::uintptr_t object = ue.object(i); object && ue.nameOf(object) == name)
+            return object;
+    return 0;
+}
+
 // First live instance of a class, or its default object when there is none (a function library), or 0. A template
 // (a Blueprint's component archetype, "..._GEN_VARIABLE", whose Outer is a class) is not a live instance either: it
 // comes first in the table, and a call on it changes nothing in the game (seen with an RPG's gold).
@@ -300,12 +310,7 @@ static std::uintptr_t objectIn(const std::vector<std::uint8_t>& bytes)
 // behind the engine's text tables, so KismetTextLibrary.Conv_TextToString reads it, one call per item.
 void Inventory::buildCatalog(Reader& ue)
 {
-    const std::uintptr_t textLibrary = [&] {
-            for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-                if (const std::uintptr_t object = ue.object(i); object && ue.nameOf(object) == "Default__KismetTextLibrary")
-                    return object;
-            return std::uintptr_t{0};
-        }();
+    const std::uintptr_t textLibrary = defaultObject(ue, "KismetTextLibrary");
     const std::uintptr_t toString = textLibrary ? ue.findFunction(ue.classOf(textLibrary), "Conv_TextToString") : 0;
     textLibrary_ = textLibrary;
     toString_ = toString;
@@ -430,36 +435,21 @@ std::string Inventory::detailsOf(const Reader& ue, std::uintptr_t definition)
     return text;
 }
 
-// The text an FText at `address` shows: a translated FText holds its string behind the engine's text tables, so
-// KismetTextLibrary.Conv_TextToString reads it. shortcut: the FString returned is the game's allocation and is never
-// freed (one per text, once per session).
+// The text a localization key at `address` names (its namespace and key at the catalog's keyed offsets), as the engine's
+// tables give it (calls::findKeyedText), read by textAt.
 std::string Inventory::keyedTextAt(Reader& ue, std::uintptr_t address)
 {
     std::uint8_t namespaceBytes[16] = {}, keyBytes[16] = {};
     access_.read(address + static_cast<std::uintptr_t>(keyedNamespace_), namespaceBytes, 16);
     access_.read(address + static_cast<std::uintptr_t>(keyedKey_), keyBytes, 16);
-    const std::string space = readString(access_, namespaceBytes), key = readString(access_, keyBytes);
-    // shortcut: keys passed as ASCII text arguments; a key in another script is not read (none seen in a game yet).
-    const auto ascii = [](const std::string& s) { return std::ranges::all_of(s, [](char c) { return c > 0x20 && c < 0x7F; }); };
-    if (!findText_ || findTextOut_ < 0 || key.empty() || !ascii(space) || !ascii(key))
-        return {};
-    std::vector<std::uint8_t> params;
-    if (!calls::fillParams(ue, access_.read, findText_, {"text:" + space, "text:" + key}, params).empty() ||
-        !calls::call(textLibrary_, findText_, params.data()).empty())
-        return {};
-    // Only a text found: a key the game lacks leaves OutText empty (no text data), which Conv_TextToString reads at 0.
-    bool found = false;
-    for (const Field& p : ue.fields(findText_))
-        if ((p.flags & kReturnParm) && p.offset >= 0 && static_cast<std::size_t>(p.offset) < params.size())
-            found = params[static_cast<std::size_t>(p.offset)] != 0;
-    std::uintptr_t textData = 0;
-    if (static_cast<std::size_t>(findTextOut_) + 8 <= params.size())
-        std::memcpy(&textData, params.data() + findTextOut_, 8);
-    if (!found || !textData)
-        return {};
-    return textAt(ue, reinterpret_cast<std::uintptr_t>(params.data() + findTextOut_)); // the found text, in this process
+    const auto params = calls::findKeyedText(ue, access_.read, textLibrary_, findText_, findTextOut_, readString(access_, namespaceBytes),
+                                             readString(access_, keyBytes));
+    return params ? textAt(ue, reinterpret_cast<std::uintptr_t>(params->data() + findTextOut_)) : std::string{}; // in this process
 }
 
+// The text an FText at `address` shows: a translated FText holds its string behind the engine's text tables, so
+// KismetTextLibrary.Conv_TextToString reads it. shortcut: the FString returned is the game's allocation and is never
+// freed (one per text, once per session).
 std::string Inventory::textAt(Reader& ue, std::uintptr_t address)
 {
     // An FText without its text data (never set) is not passed on: the engine reads it at 0, in the game thread.
@@ -807,12 +797,9 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
     const auto grouped = rowStruct && !source.categoryField.empty() ? fieldNamed(ue, rowStruct, source.categoryField) : std::nullopt;
     const auto picture = rowStruct && !source.iconField.empty() ? fieldNamed(ue, rowStruct, source.iconField) : std::nullopt;
     // A title kept as a localization key (Namespace and Key strings): every text of the rows is, read through the engine.
-    keyedNamespace_ = keyedKey_ = -1;
-    if (title && title->type == "StructProperty" && title->structure)
-        for (const Field& part : ue.fields(title->structure))
-            if (part.type == "StrProperty" && (part.name == "Namespace" || part.name == "Key"))
-                (part.name == "Key" ? keyedKey_ : keyedNamespace_) = part.offset;
-    if (keyedKey_ >= 0 && keyedNamespace_ >= 0 && textLibrary_) {
+    const auto keyed = title && title->type == "StructProperty" ? calls::keyedTextParts(ue, title->structure) : std::nullopt;
+    std::tie(keyedNamespace_, keyedKey_) = keyed.value_or(std::pair{-1, -1});
+    if (keyed && textLibrary_) {
         findText_ = ue.findFunction(ue.classOf(textLibrary_), "FindTextInLocalizationTable");
         for (const Field& p : findText_ ? ue.fields(findText_) : std::vector<Field>{})
             if (p.name == "OutText")
@@ -947,12 +934,6 @@ std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Invent
                                 rowIcon ? "-" : source.idsRowIcon));
         return out;
     }
-    // A soft object path's package and asset names (FSoftObjectPtr: a weak pointer, a tag, then the path).
-    const auto pictureOf = [&](const std::uint8_t* soft) {
-        std::uint32_t names[4] = {};
-        std::memcpy(names, soft + 0x10, 16);
-        return names[0] ? ue.name(names[0], names[1]) + "." + ue.name(names[2], names[3]) : std::string{};
-    };
     std::regex pattern;
     try {
         pattern = std::regex(source.idsPattern);
@@ -960,12 +941,114 @@ std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Invent
         access_.log("inventory: the ids pattern is not a regular expression");
         return out;
     }
-    std::vector<std::pair<std::uint64_t, std::string>> names;
-    ue.forEachName([&](std::uint32_t index, const std::string& text) {
-        if (std::ranges::all_of(text, [](char c) { return c > 0x20 && c < 0x7F; }) && std::regex_match(text, pattern))
-            names.emplace_back(index, text);
-        return true;
-    });
+    // The ids found last time (the text cache keeps them, with how many rows the catalog had and they matched): asked
+    // first, a few hundred names instead of every one the pattern takes. The whole search again when the catalog's rows
+    // changed in number (a game update adding items) or the ids match fewer. Kept by everything the search depends on.
+    const std::string remembered = std::format("ids:{}|{}|{}|{}|{}", section, source.catalogClass, source.idsPattern, source.idsValid,
+                                               source.idsIcon);
+    const auto [before, rowsBefore] = rememberedIds(remembered, items.size());
+    const IdsSearch how{std::move(pattern), valid, icon, *rowIcon};
+    std::vector<std::string> keep; // the ids of the rows matched, saved for next time
+    const auto remember = [&] {
+        rememberIds(remembered, items.size(), out.size(), keep);
+        return out;
+    };
+    if (!before.empty()) {
+        out = searchIds(ue, items, source, section, &before, how, keep);
+        if (out.size() >= rowsBefore)
+            return remember();
+        access_.log(std::format("inventory: the {} ids found last time match {} rows of {}: every name asked again", before.size(),
+                                out.size(), rowsBefore));
+        keep.clear();
+    }
+    out = searchIds(ue, items, source, section, nullptr, how, keep);
+    return remember();
+}
+
+// The ids saved under `key` ("<rows in the catalog> <rows matched> <ids>..."), and how many rows they matched; none if
+// the catalog had another number of rows then (a game update adding items).
+std::pair<std::unordered_set<std::string>, std::size_t> Inventory::rememberedIds(const std::string& key, std::size_t rows) const
+{
+    std::unordered_set<std::string> ids;
+    std::size_t rowsThen = 0, matched = 0;
+    if (const auto hit = cached_.find(key); hit != cached_.end()) {
+        std::istringstream words(hit->second);
+        if (words >> rowsThen >> matched && rowsThen == rows)
+            for (std::string word; words >> word;)
+                ids.insert(word);
+    }
+    return {std::move(ids), matched};
+}
+
+// The ids saved under `key` for the next session (with the text cache), as rememberedIds reads them.
+void Inventory::rememberIds(const std::string& key, std::size_t rows, std::size_t matched, const std::vector<std::string>& ids)
+{
+    std::string saved = std::format("{} {}", rows, matched);
+    for (const std::string& id : ids)
+        saved += " " + id;
+    used_[key] = std::move(saved);
+}
+
+// The engine's names for these texts (an FName's index, then its number), asked of KismetStringLibrary's
+// Conv_StringToName in one pass of the game thread; none if it cannot be (its default object looked for once).
+std::vector<std::pair<std::uint64_t, std::string>> Inventory::namesOf(Reader& ue, const std::unordered_set<std::string>& texts)
+{
+    std::vector<std::pair<std::uint64_t, std::string>> out;
+    if (!stringLibrary_)
+        stringLibrary_ = defaultObject(ue, "KismetStringLibrary");
+    const std::uintptr_t toName = stringLibrary_ ? ue.findFunction(ue.classOf(stringLibrary_), "Conv_StringToName") : 0;
+    std::int32_t returnAt = -1;
+    for (const Field& p : toName ? ue.fields(toName) : std::vector<Field>{})
+        if (p.flags & kReturnParm)
+            returnAt = p.offset;
+    if (returnAt < 0)
+        return out;
+    // shortcut: names passed as ASCII text arguments, as the ids pattern takes; another script would not be asked.
+    std::vector<std::string> asked(texts.begin(), texts.end());
+    std::vector<std::vector<std::uint8_t>> params(asked.size());
+    std::vector<void*> blocks;
+    for (std::size_t i = 0; i < asked.size(); ++i) {
+        if (!calls::fillParams(ue, access_.read, toName, {"text:" + asked[i]}, params[i]).empty() ||
+            static_cast<std::size_t>(returnAt) + 8 > params[i].size())
+            return out;
+        blocks.push_back(params[i].data());
+    }
+    if (!calls::callEach(stringLibrary_, toName, blocks).empty())
+        return out;
+    for (std::size_t i = 0; i < asked.size(); ++i) {
+        std::uint64_t name = 0;
+        std::memcpy(&name, params[i].data() + returnAt, 8);
+        if (static_cast<std::uint32_t>(name))
+            out.emplace_back(name, asked[i]);
+    }
+    return out;
+}
+
+// One search of findIds: the engine's names that the pattern takes (all of them, or only those in `only`), each asked of
+// the valid function (or weighed by its picture), then matched to the rows by picture; `keep` gets the ids of the rows
+// matched (variants included, a numbered id by its base name), for the next search.
+std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Inventory::searchIds(
+    Reader& ue, const std::vector<CatalogItem>& items, const ManifestInventory& source, std::size_t section,
+    const std::unordered_set<std::string>* only, const IdsSearch& how, std::vector<std::string>& keep)
+{
+    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> out;
+    const std::uintptr_t inventory = owner(ue);
+    const bool byPicture = source.idsValid == "-";
+    // A soft object path's package and asset names (FSoftObjectPtr: a weak pointer, a tag, then the path).
+    const auto pictureOf = [&](const std::uint8_t* soft) {
+        std::uint32_t names[4] = {};
+        std::memcpy(names, soft + 0x10, 16);
+        return names[0] ? ue.name(names[0], names[1]) + "." + ue.name(names[2], names[3]) : std::string{};
+    };
+    // The names given: asked of the engine (KismetStringLibrary.Conv_StringToName, in one pass of the game thread)
+    // rather than found among its 278,000 (a walk of seconds). Every name the pattern takes: the engine's table walked.
+    std::vector<std::pair<std::uint64_t, std::string>> names = only ? namesOf(ue, *only) : decltype(names){};
+    if (!only)
+        ue.forEachName([&](std::uint32_t index, const std::string& text) {
+            if (std::ranges::all_of(text, [](char c) { return c > 0x20 && c < 0x7F; }) && std::regex_match(text, how.pattern))
+                names.emplace_back(index, text);
+            return true;
+        });
     // Each function takes the name first; the answer is its return value. Its bool parameters set, when the ids line says.
     const auto layout = [&](std::uintptr_t function) {
         std::int32_t nameAt = -1, answerAt = -1, size = 16;
@@ -1009,7 +1092,7 @@ std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Invent
         ids = names; // weighed by their pictures below. shortcut: every name the pattern takes is one call (278,000
                      // names: 10 s of batches, the game thread held a moment for each); a narrower pattern costs less
     else
-        ask(valid, names, [&](std::size_t i, const std::uint8_t* yes) {
+        ask(how.valid, names, [&](std::size_t i, const std::uint8_t* yes) {
             if (*yes)
                 ids.push_back(names[i]);
         });
@@ -1021,7 +1104,7 @@ std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Invent
             for (std::uint64_t number = 1; number < 100; ++number)
                 numbered.emplace_back(name | number << 32, std::format("{}_{}", text, number - 1));
     if (!byPicture)
-        ask(valid, numbered, [&](std::size_t i, const std::uint8_t* yes) {
+        ask(how.valid, numbered, [&](std::size_t i, const std::uint8_t* yes) {
         if (*yes)
             ids.push_back(numbered[i]);
     });
@@ -1029,7 +1112,7 @@ std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Invent
     // others are known as it when carried.
     std::unordered_map<std::string, std::pair<std::uint64_t, std::string>> idOfPicture;
     std::unordered_map<std::string, std::vector<std::string>> idsOfPicture;
-    ask(icon, ids, [&](std::size_t i, const std::uint8_t* soft) {
+    ask(how.icon, ids, [&](std::size_t i, const std::uint8_t* soft) {
         if (const std::string picture = pictureOf(soft); !picture.empty()) {
             if (const auto [at, made] = idOfPicture.emplace(picture, ids[i]); !made && ids[i].second.size() < at->second.second.size())
                 at->second = ids[i];
@@ -1049,12 +1132,24 @@ std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Invent
         for (const std::string& alias : idsOfPicture[picture])
             if (alias != id.second)
                 aliases_[sectionKey(section, alias)] = id.second;
+    std::unordered_set<std::string> matched; // pictures given to a row
     for (const CatalogItem& item : items) {
         std::uint8_t soft[40] = {};
-        access_.read(item.definition + static_cast<std::uintptr_t>(rowIcon->offset), soft, sizeof(soft));
-        if (const auto id = idOfPicture.find(pictureOf(soft)); id != idOfPicture.end())
-            out.emplace(item.definition, id->second);
+        access_.read(item.definition + static_cast<std::uintptr_t>(how.rowIcon.offset), soft, sizeof(soft));
+        if (const std::string picture = pictureOf(soft); idOfPicture.contains(picture)) {
+            out.emplace(item.definition, idOfPicture[picture]);
+            matched.insert(picture);
+        }
     }
+    // Kept by the name the engine's table spells: a numbered id ("Weapon_Material_19") by its base, numbered again.
+    std::unordered_map<std::string, std::string> baseOf;
+    for (const auto& [name, text] : ids)
+        baseOf.emplace(text, ue.name(static_cast<std::uint32_t>(name)));
+    for (const std::string& picture : matched)
+        for (const std::string& id : idsOfPicture[picture])
+            keep.push_back(baseOf.contains(id) ? baseOf[id] : id);
+    std::ranges::sort(keep);
+    keep.erase(std::ranges::unique(keep).begin(), keep.end());
     access_.log(std::format("inventory: {} ids of {} names, {} rows matched by picture", byPicture ? idOfPicture.size() : ids.size(),
                             names.size(), out.size()));
     return out;
@@ -1424,10 +1519,8 @@ void Inventory::loadIcons(Reader& ue)
                     iconQueue_.push_back({item.definition, item.iconSource});
         iconsToLoad_ = iconQueue_.size();
         access_.log(std::format("inventory: {} pictures to load", iconQueue_.size()));
-        if (iconSoft_)
-            for (std::size_t i = 0, count = ue.objectCount(); i < count && !systemLibrary_; ++i)
-                if (const std::uintptr_t object = ue.object(i); object && ue.nameOf(object) == "Default__KismetSystemLibrary")
-                    systemLibrary_ = object;
+        if (iconSoft_ && !systemLibrary_)
+            systemLibrary_ = defaultObject(ue, "KismetSystemLibrary");
     }
     for (int n = 0; n < 2 && !iconQueue_.empty(); ++n) {
         IconJob job = iconQueue_.front();

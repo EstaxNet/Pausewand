@@ -160,20 +160,15 @@ bool readGame(std::uintptr_t address, void* to, std::size_t size)
 
 using objects::fieldOf;
 
-// Whether `object` is still the one at `index` in the object table (freed, another may have been made at its address),
-// and not destroyed: a destroyed actor stays in the table until the collector runs, marked as garbage (UE5's
-// RF_MirroredGarbage, an object flag no earlier engine uses), or unreachable in its table entry (every engine).
-// shortcut: UE4's pending kill (bit 29, another meaning from UE 5.4) is not read; there a destroyed actor stays until
-// the collector runs.
-bool alive(const xm::unreal::Reader& ue, std::uintptr_t object, std::int32_t index)
+// Whether a point is still to be shown: alive (objects::alive), and not marked unreachable in its table entry, which
+// on UE4 is the first sign of an actor destroyed (its pending kill is not read). Only for what is drawn: the bit's
+// meaning varies between engine versions, so nothing else acts on it.
+bool shown(const xm::unreal::Reader& ue, std::uintptr_t object, std::int32_t index)
 {
-    constexpr std::uint32_t kMirroredGarbage = 0x40000000;
     constexpr std::uint32_t kUnreachable = 1u << 28; // EInternalObjectFlags
-    std::uint32_t flags = 0, internal = 0;
+    std::uint32_t internal = 0;
     const std::uintptr_t entry = ue.flagsOf(object);
-    return objects::indexOf(*g_host, object) == index && ue.object(static_cast<std::size_t>(index)) == object &&
-           g_host->read(object + 8, &flags, 4) && !(flags & kMirroredGarbage) &&
-           !(entry && g_host->read(entry, &internal, 4) && (internal & kUnreachable));
+    return objects::alive(ue, *g_host, object, index) && !(entry && g_host->read(entry, &internal, 4) && (internal & kUnreachable));
 }
 
 // Whether the points are too old to show (the last world's, or the holder's thread stuck).
@@ -302,7 +297,7 @@ std::optional<Point> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
                              int minimum, const std::function<bool(std::uintptr_t)>& hostile)
 {
     const std::uintptr_t object = candidate.object;
-    if (!alive(ue, object, candidate.index))
+    if (!shown(ue, object, candidate.index))
         return std::nullopt; // freed since its slice was walked
     // A component: the actor it belongs to gives the place.
     std::uintptr_t actor = object;
@@ -407,7 +402,7 @@ std::vector<std::size_t> usedUp(const xm::unreal::Reader& ue, const std::vector<
         now.push_back({point.object, point.index, point.line});
     std::vector<std::size_t> done;
     for (const auto& [object, objectIndex, l] : before) {
-        if (std::ranges::contains(now, Seen{object, objectIndex, l}) || !std::atomic_ref(g_shown[l]).load() || !alive(ue, object, objectIndex))
+        if (std::ranges::contains(now, Seen{object, objectIndex, l}) || !std::atomic_ref(g_shown[l]).load() || !shown(ue, object, objectIndex))
             continue; // still there, switched off, or freed (another object may be at its address)
         const xm::ManifestDetect& line = g_lines[l];
         if (!passes(ue, object, line) || (!line.barPath.empty() && numberAt(ue, object, line.barPath) <= 0))

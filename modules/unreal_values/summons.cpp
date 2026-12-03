@@ -74,16 +74,23 @@ constexpr double kApartCm = 150;         // side by side when several
 constexpr int kPerRow = 5;               // creatures side by side, then another row behind
 constexpr unsigned long long kClaimMs = 15000; // a character appearing this long after the call may be the one asked for
 constexpr double kClaimCm = 1500;        // this near the place asked
-constexpr unsigned long long kKillingMs = 5000; // a creature Remove kills is hit again once a second this long, until dead
+constexpr unsigned long long kKillingMs = 5000; // a creature Remove kills is hit again this long, until dead
+constexpr unsigned long long kHitMs = 1000;     // the pace of those hits
+// One the game's death function killed: called again after kDyingRetryMs if still there (a call made while it was still
+// arriving is ignored; a death took 10 to 21 s, so one under way is never started over), given kDyingMs in all.
+constexpr unsigned long long kDyingRetryMs = 25000;
+constexpr unsigned long long kDyingMs = 75000;
 constexpr double kDegrees = 3.14159265358979323846 / 180.0;
 // The pictures: loads per pass (the game waits a moment for each), passes a load has to show its Direct3D texture,
 // loads of one picture (the game frees many before they are filled), the wait for a texture to be filled, and the
 // tries at loading the table.
 constexpr int kLoadsPerPass = 2;
-constexpr int kTriesPerLoad = 40;
+constexpr int kTriesPerLoad = 400; // 40 s, at one pass every 100 ms while pictures load
 constexpr int kReloads = 100;
 constexpr unsigned long long kFilledMs = 3000;
-constexpr int kTableTries = 10;
+constexpr int kTableTries = 10;                     // tries at loading the table, kTableTryMs apart
+constexpr unsigned long long kTableTryMs = 1000;    // a load blocks the game a moment: not at each pass
+constexpr unsigned long long kCountsMs = 1000;      // the creatures' steps and counts, while no summoner's steps wait
 
 // The holder's thread only.
 struct Kept {
@@ -154,6 +161,7 @@ std::mutex g_tileLock;
 std::vector<int> g_counts;
 std::vector<std::string> g_names;           // per line: its name in the game's language, "" for its title
 std::vector<std::uintptr_t> g_pictureOf;   // per line: its Direct3D texture, 0 for its letter
+std::size_t g_picturesToLoad = 0;          // the lines with a picture to load (a row with one, in the table)
 std::atomic<int> g_tracked = 0; // pending and summoned: while there are none, nothing is looked at
 // Steps of a summoner waiting (g_later): ticks every 100 ms meanwhile, a step needing only a few frames of the game
 // after the last (a summoner of one step never has any: its pace is unchanged).
@@ -471,8 +479,9 @@ std::string summonOne(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::si
     if (const std::uintptr_t activate = g_steps.size() == 1 && made ? calls::findFunction(ue, ue.classOf(made), "Activate") : 0)
         if (std::string failed = callBare(ue, made, activate); !failed.empty())
             return "Activate: " + failed;
-    // The last step called the creature itself: kept as summoned now. Else the character appearing near the place.
-    if (step.target.starts_with("{made}/") && isCharacter(ue, object)) {
+    // The last step called the creature itself (what the step before made, or a field of it): kept as summoned now, not
+    // one of the others that come with it (a dog tamer's dog). Else the character appearing near the place.
+    if ((step.target == "{made}" || step.target.starts_with("{made}/")) && isCharacter(ue, object)) {
         adopt(ue, line, object);
     } else if (g_madeReachesCreature) {
         // No snapshot of the characters there was taken (see next()): one appearing nearby cannot be told apart.
@@ -547,27 +556,43 @@ std::unordered_map<std::string, std::uintptr_t> rowsOf(const xm::unreal::Reader&
     return rows;
 }
 
+// The summontable loaded through the engine: one try per kTableTryMs (the passes run every 100 ms while pictures load,
+// and a load blocks the game a moment), kTableTries at most (a wrong path would block it each time). 0 until then.
+std::uintptr_t loadTable(const xm::unreal::Reader& ue)
+{
+    static unsigned long long lastTry = 0;
+    static int failures = 0;
+    const unsigned long long now = GetTickCount64();
+    if (now - lastTry < kTableTryMs)
+        return 0;
+    lastTry = now;
+    const std::uintptr_t loaded = objects::loadAsset(ue, *g_host, g_pictures.table->path, false);
+    if (!loaded && ++failures >= kTableTries) {
+        g_host->log(g_host, ("summon: cannot load " + g_pictures.table->path + ": no pictures or names").c_str());
+        g_looking = false;
+    }
+    return loaded;
+}
+
 // The summontable read once: each line's name (when it has no title of its own) and its picture's soft reference, copied
 // (the table is freed by the game's collector). False if the table cannot be loaded yet.
 bool readTable(const xm::unreal::Reader& ue)
 {
     const auto& table = *g_pictures.table;
-    const std::uintptr_t loaded = objects::loadAsset(ue, *g_host, table.path, false);
-    if (!loaded) { // tried again at the next passes, kTableTries at most (a wrong path would block the game each second)
-        static int failures = 0;
-        if (++failures >= kTableTries) {
-            g_host->log(g_host, ("summon: cannot load " + table.path + ": no pictures or names").c_str());
-            g_looking = false;
-        }
+    const std::uintptr_t loaded = loadTable(ue);
+    if (!loaded)
         return false;
-    }
     g_looks.resize(g_lines.size());
     const auto rows = rowsOf(ue, loaded);
     const std::uintptr_t rowStruct = objects::follow(ue, *g_host, loaded, std::string_view("RowStruct"));
     // Only the types the engine's calls take: another field would be read as one and crash the game.
     auto name = rowStruct ? objects::fieldOf(ue, rowStruct, table.name) : std::nullopt;
     auto picture = rowStruct ? objects::fieldOf(ue, rowStruct, table.picture) : std::nullopt;
-    if (name && name->type != "TextProperty") {
+    // A name kept as a localization key (a structure with Namespace and Key strings) is read through the engine.
+    const auto keyedParts = name && name->type == "StructProperty" ? calls::keyedTextParts(ue, name->structure) : std::nullopt;
+    const bool keyed = keyedParts.has_value();
+    const auto [keySpace, keyAt] = keyedParts.value_or(std::pair{-1, -1});
+    if (name && name->type != "TextProperty" && !keyed) {
         g_host->log(g_host, std::format("summon: {} is a {}, not a text: no names", table.name, name->type).c_str());
         name.reset();
     }
@@ -584,13 +609,16 @@ bool readTable(const xm::unreal::Reader& ue)
             g_looks[line].soft.resize(static_cast<std::size_t>(std::max(picture->size, 0)));
             g_host->read(row->second + static_cast<std::uintptr_t>(picture->offset), g_looks[line].soft.data(), g_looks[line].soft.size());
         }
-        if (name && g_lines[line].title.empty()) // a line with a title of its own keeps it (a variant, its base's picture)
-            names[line] = objects::textOf(ue, *g_host, row->second + static_cast<std::uintptr_t>(name->offset));
+        if (name && g_lines[line].title.empty()) { // a line with a title of its own keeps it (a variant, its base's picture)
+            const std::uintptr_t at = row->second + static_cast<std::uintptr_t>(name->offset);
+            names[line] = keyed ? objects::keyedTextOf(ue, *g_host, at, keySpace, keyAt) : objects::textOf(ue, *g_host, at);
+        }
     }
     g_host->log(g_host, std::format("summon: {} rows in {}, {} lines found in them", rows.size(), table.path,
                                     std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(rowKey(line.row)); })).c_str());
     const std::lock_guard guard(g_tileLock);
     g_names = std::move(names);
+    g_picturesToLoad = static_cast<std::size_t>(std::ranges::count_if(g_looks, [](const Look& look) { return !look.soft.empty(); }));
     return true;
 }
 
@@ -666,11 +694,13 @@ void fill(PwPage* page, void*)
     std::vector<int> counts;
     std::vector<std::string> names;
     std::vector<std::uintptr_t> pictures;
+    std::size_t toLoad = 0;
     {
         const std::lock_guard guard(g_tileLock);
         counts = g_counts;
         names = g_names;
         pictures = g_pictureOf;
+        toLoad = g_picturesToLoad;
     }
     int alive = 0;
     for (std::size_t i = 0; i < g_lines.size(); ++i) {
@@ -682,6 +712,11 @@ void fill(PwPage* page, void*)
             g_host->image(page, reinterpret_cast<void*>(pictures[i]));
     }
     g_host->decorate(page, "summon", xm::later("Creatures summoned: {}", alive).c_str());
+    // While the pictures load, a spinner says how far, of the lines with a picture to load.
+    if (g_looking) {
+        const auto loaded = std::ranges::count_if(pictures, [](std::uintptr_t native) { return native != 0; });
+        g_host->loading(page, xm::later("Loading pictures {}/{}", loaded, toLoad).c_str());
+    }
 }
 
 // A tile that could not be summoned: why in the log, and a banner.
@@ -694,23 +729,36 @@ void sayFailed(std::size_t line, const std::string& why)
 // The next tile waiting, once the creatures of the last one have appeared: one tile at a time, so that what appears
 // near the place asked is that tile's, and no definition is loaded while the game still loads the last ones (which
 // waits for every load under way: three bosses asked for 3 s apart crashed the game once).
-void next(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+// The creatures Remove killed, watched until gone or dead (logged), hit again meanwhile at their pace (each second, or
+// every kDyingRetryMs for a game's own death), given up after kKillingMs or kDyingMs.
+void watchDying(const xm::unreal::Reader& ue, unsigned long long now)
 {
-    forgetOnLoad(pawn); // first: a load meanwhile drops the steps waiting, made in the world gone
-    const unsigned long long now = GetTickCount64();
     std::erase_if(g_dying, [&](Dying& dying) {
-        if (!objects::alive(ue, *g_host, dying.kept.object, dying.kept.index) || g_calls.dead(ue, dying.kept.object) == true)
+        const bool gone = !objects::alive(ue, *g_host, dying.kept.object, dying.kept.index);
+        if (gone || g_calls.dead(ue, dying.kept.object) == true) {
+            g_host->log(g_host, std::format("summon: a creature removed is {} after {} s", gone ? "gone" : "dead",
+                                            (now - dying.since) / 1000).c_str());
             return true;
-        if (now - dying.since > kKillingMs) {
+        }
+        if (now - dying.since > (g_calls.killsOnce ? kDyingMs : kKillingMs)) {
             g_host->log(g_host, "summon: a creature removed is still alive");
             return true;
         }
-        if (now - dying.hitAt >= 1000) { // once a second, whatever the ticks' pace
+        if (now - dying.hitAt >= (g_calls.killsOnce ? kDyingRetryMs : kHitMs)) { // whatever the ticks' pace
+            if (g_calls.killsOnce)
+                g_host->log(g_host, "summon: a creature removed is still there: killed again");
             dying.hitAt = now;
             g_calls.kill(ue, dying.kept.object);
         }
         return false;
     });
+}
+
+void next(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    forgetOnLoad(pawn); // first: a load meanwhile drops the steps waiting, made in the world gone
+    const unsigned long long now = GetTickCount64();
+    watchDying(ue, now);
     for (Later& later : std::exchange(g_later, {})) {
         if (g_steps[later.step].usesMade() && !ue.itemOf(later.made)) // what the step before made is gone (destroyed by the game), or none
             sayFailed(later.line, std::format("step {}: what the step before made is gone", later.step + 1));
@@ -751,6 +799,36 @@ void run(void*, const size_t* tiles, size_t count, int quantity)
 // Takes `quantity` creatures of each tile away, the last summoned first: killed through the game's own death, which
 // leaves the game's AI nothing pointing at them. Destroyed (K2_DestroyActor) only without a way to kill: a character
 // destroyed in a fight crashed a game a few seconds later, its AI still targeting it.
+// One creature Remove takes: already gone (unsummoned), killed through the game (counted until dead, then dropped:
+// kept), or else destroyed. True when it is no longer to be counted as is; false keeps it counted (dying, or neither
+// killed nor destroyed: Remove may try again).
+bool removeOne(const xm::unreal::Reader& ue, std::size_t line, Kept& kept, std::uintptr_t pawn)
+{
+    if (!objects::alive(ue, *g_host, kept.object, kept.index)) { // its name not read: freed, the address may hold another
+        g_host->log(g_host, std::format("summon: a {} already gone", g_lines[line].shownTitle()).c_str());
+        unsummon(ue, kept, pawn);
+        return true;
+    }
+    const std::string what = ue.nameOf(kept.object);
+    if (g_calls.kill && g_calls.kill(ue, kept.object)) {
+        g_host->log(g_host, std::format("summon: {} killed through the game", what).c_str());
+        if (!g_calls.dead) {
+            unsummon(ue, kept, pawn);
+            return true;
+        }
+        // Counted until dead (the count drops it then, and unsummons it), watched meanwhile (watchDying).
+        kept.lived = true; // killed alive: dropped once dead even if never counted alive before
+        g_dying.push_back({kept, GetTickCount64(), GetTickCount64()});
+        return false;
+    }
+    const std::uintptr_t destroy = calls::findFunction(ue, ue.classOf(kept.object), "K2_DestroyActor");
+    const bool destroyed = destroy && callBare(ue, kept.object, destroy).empty();
+    g_host->log(g_host, std::format("summon: {} {}", what, destroyed ? "destroyed (not killed)" : "neither killed nor destroyed").c_str());
+    if (destroyed)
+        unsummon(ue, kept, pawn);
+    return destroyed;
+}
+
 void remove(void*, const size_t* tiles, size_t count, int quantity)
 {
     std::vector<std::size_t> lines(tiles, tiles + count);
@@ -766,28 +844,9 @@ void remove(void*, const size_t* tiles, size_t count, int quantity)
             const std::size_t taken = std::min(most, made.size() - beingKilled);
             g_host->log(g_host, std::format("summon: removing {} {}", taken, g_lines[line].shownTitle()).c_str());
             std::vector<Kept> left; // neither killed nor destroyed: still counted, Remove may try again
-            for (std::size_t k = made.size() - taken; k < made.size(); ++k) {
-                const Kept& kept = made[k];
-                if (!objects::alive(ue, *g_host, kept.object, kept.index)) {
-                    unsummon(ue, kept, pawn);
-                    continue;
-                }
-                if (g_calls.kill && g_calls.kill(ue, kept.object)) {
-                    if (g_calls.dead) { // counted until dead (the count drops it then, and unsummons it), hit again meanwhile
-                        left.push_back(kept);
-                        left.back().lived = true; // killed alive: dropped once dead even if never counted alive before
-                        g_dying.push_back({kept, GetTickCount64(), GetTickCount64()});
-                    } else {
-                        unsummon(ue, kept, pawn);
-                    }
-                    continue;
-                }
-                const std::uintptr_t destroy = calls::findFunction(ue, ue.classOf(kept.object), "K2_DestroyActor");
-                if (!destroy || !callBare(ue, kept.object, destroy).empty())
-                    left.push_back(kept);
-                else
-                    unsummon(ue, kept, pawn);
-            }
+            for (std::size_t k = made.size() - taken; k < made.size(); ++k)
+                if (!removeOne(ue, line, made[k], pawn))
+                    left.push_back(made[k]);
             made.resize(made.size() - taken);
             made.insert(made.end(), left.begin(), left.end());
         }
@@ -814,16 +873,21 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCal
     PwPage* page = host->grid(host->root, "Summon", "Summon", fill, run, nullptr);
     host->alternate(page, "Remove", remove, nullptr);
     host->decorate(page, "summon", "");
-    // Once a second while creatures are asked for or summoned (the new ones taken, the counts kept) or pictures load;
-    // every 100 ms while a summoner's steps wait.
+    // Once a second while creatures are asked for or summoned (the new ones taken, the counts kept); every 100 ms while a
+    // summoner's steps wait or pictures load (kLoadsPerPass each pass: 20 a second, as the inventory loads its own).
     std::thread([] {
-        for (;; Sleep(g_stepping ? 100 : 1000))
+        for (;; Sleep(g_stepping || g_looking ? 100 : 1000))
             if ((g_tracked > 0 || g_looking) && !g_queued.exchange(true))
                 g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                     // Not while creatures are awaited: a load waits for the game's own under way (see next()).
                     if (g_looking && g_pending.empty() && g_later.empty() && objects::settled(*g_host, pawn))
                         lookUp(ue);
-                    next(ue, pawn);
+                    // The creatures' steps and counts once a second, every pass only while a summoner's steps wait.
+                    static unsigned long long lastNext = 0;
+                    if (const unsigned long long now = GetTickCount64(); g_stepping || now - lastNext >= kCountsMs) {
+                        lastNext = now;
+                        next(ue, pawn);
+                    }
                     g_stepping = !g_later.empty();
                     g_queued = false;
                 });

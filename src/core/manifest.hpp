@@ -121,6 +121,9 @@ struct ManifestEnemies {
     // only: the characters and their health read (the Overlay page's bars and enemies, summons removed), without the
     // Super damage switch and the Kill nearby enemies button (a game whose fights a death the menu forces leaves stuck).
     bool listOnly = false;
+    // once (before kill): the kill function is the game's own death, taking seconds (each call starts it again): called
+    // again every 25 s only, not each second as a mortal hit is (a game took one hit of three in a frame).
+    bool killOnce = false;
 };
 
 // Who the player's enemies are, by the game's own reckoning, for "Kill nearby enemies": a function returning (or giving

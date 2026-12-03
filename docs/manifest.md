@@ -176,8 +176,14 @@ when the menu forces a death. A game that answers, character by character, wheth
 so: the hostiles line's function is called for each character (`{character}` in its arguments, the object its path
 leads to, `-` for the character itself), and an enemy is one for whom it returns the value after `=`.
 
+`once`, before `kill`, says the kill function is the game's own death rather than a hit, which takes seconds and
+starts over at each call (a game's took 10 to 21 s): a summon removed is called again only every 25 s while it is
+still there (a call made while it was still arriving was ignored), 75 s in all. Without it, a summon removed is hit
+again each second while it lives, 5 s at most (a game took one hit of three in a frame). `once` needs `kill`, and
+`only` (Super damage would hit a dying enemy again each 300 ms).
+
 ```
-enemies HeroAttributeSet Health only kill Die 0
+enemies HeroAttributeSet Health only once kill Die 0
 hostiles - FactionLibrary GetRelation {pawn} {character} = 2
 ```
 
@@ -422,8 +428,10 @@ step on a field of `{made}` still empty (a character the game loads first) waits
 summoner GameplayStatics BeginDeferredActorSpawnFromClass {pawn} {class} {transform} 1 - then GameplayStatics FinishSpawningActor {made} {transform} then {made} SpawnCharacter then {made}/SpawnedActor K2_SetActorLocation {place} false - true
 ```
 
-The creatures counted as summoned are the characters that appear within 15 m of the place asked, in the 15 s after: one
-arriving there by itself at that moment is counted too. Several tiles are summoned one after the other, each once the
+When the last step is called on a character (`{made}`, or a field of it), that character is the creature summoned;
+others the game brings with it (a dog tamer's dog) are not counted. Otherwise, the creatures counted as summoned are the
+characters that appear within 15 m of the place asked, in the 15 s after: one arriving there by itself at that moment is
+counted too. Several tiles are summoned one after the other, each once the
 last one's creatures have appeared (15 s at most): loading a definition while the game still loads the last ones crashed
 a game, and what appears near the place asked is then that tile's.
 
@@ -431,7 +439,7 @@ Pictures and names: a `summontable` line names a DataTable of the game whose row
 reference to a texture) and a name in the game's language (an FText), such as a bestiary the game shows in its journal.
 A summon line takes them from the row it names after `row`; the name replaces its title only when the line has none, so
 a variant keeps its own title with its base's picture. The pictures need the inventory's `icon` line (its offsets lead
-from a texture to the Direct3D one) and load in the background, two a second; a creature without a row keeps its letter.
+from a texture to the Direct3D one) and load in the background, twenty a second; a creature without a row keeps its letter.
 Groups are shown through the menu's translations when it has them (Beasts, Monsters, Undead, Astral, Humans, Bosses).
 
 ```

@@ -25,7 +25,13 @@ std::int32_t indexOf(const PwHost& host, std::uintptr_t object)
 
 bool alive(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::int32_t index)
 {
-    return ue.itemOf(object) && indexOf(host, object) == index;
+    // A destroyed object stays in the table until the collector runs, marked as garbage: UE5's RF_MirroredGarbage, an
+    // object flag no earlier engine uses (seen set on a picked-up item in a UE5 game). shortcut: the table entry's
+    // internal flags (UE4's pending kill, unreachable) are not read, their bits' meanings vary between engine versions;
+    // there a destroyed object counts as alive until the collector runs.
+    constexpr std::uint32_t kMirroredGarbage = 0x40000000;
+    std::uint32_t flags = 0;
+    return ue.itemOf(object) && indexOf(host, object) == index && host.read(object + 8, &flags, 4) && !(flags & kMirroredGarbage);
 }
 
 bool settled(const PwHost& host, std::uintptr_t pawn)
@@ -249,6 +255,26 @@ std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintpt
                                                         : std::vector<std::uint8_t>{};
     constexpr std::int32_t kLongest = 4095;
     return returned.size() >= 16 ? stringOf(host, returned.data(), kLongest) : std::string{};
+}
+
+std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address, std::int32_t space, std::int32_t key)
+{
+    constexpr std::int32_t kLongestKey = 255;
+    std::uint8_t spaceBytes[16]{}, keyBytes[16]{};
+    if (space < 0 || key < 0 || !host.read(address + static_cast<std::uintptr_t>(space), spaceBytes, 16) ||
+        !host.read(address + static_cast<std::uintptr_t>(key), keyBytes, 16))
+        return {};
+    const std::uintptr_t structure = classNamed(ue, host, "KismetTextLibrary");
+    const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
+    const std::uintptr_t find = library ? ue.findFunction(structure, "FindTextInLocalizationTable") : 0;
+    std::int32_t out = -1;
+    for (const auto& p : find ? ue.fields(find) : std::vector<xm::unreal::Field>{})
+        if (p.name == "OutText")
+            out = p.offset;
+    const auto read = [&host](std::uintptr_t at, void* to, std::size_t size) { return host.read(at, to, size); };
+    const auto params = calls::findKeyedText(ue, read, library, find, out, stringOf(host, spaceBytes, kLongestKey),
+                                             stringOf(host, keyBytes, kLongestKey));
+    return params ? textOf(ue, host, reinterpret_cast<std::uintptr_t>(params->data() + out)) : std::string{}; // in this process
 }
 
 std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most)

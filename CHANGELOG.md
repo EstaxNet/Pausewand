@@ -11,6 +11,12 @@ date; until then, everything is under "Unreleased".
 
 ### Menu
 
+- Summon page: when the summoner's last step is called on the creature it made, that creature is the one counted and
+  removed, not another the game brings along with it (a dog tamer's dog).
+- Summon page: pictures load twenty a second instead of two, with a loader showing how far.
+- `once` on the enemies line: its kill function, the game's own death, is called again only every 25 s while a
+  summon removed is still there (75 s in all), instead of each second (which started the game's death over).
+- Summon page: a `summontable` name kept as a localization key (Namespace and Key) is read through the engine.
 - `grant` lines: a switch applying one of the game's gameplay effects while on (an immunity), removing it when off.
 - The header no longer shows the game's name beside the modules: the status bar has it.
 - Inventory, names model: `section` lines add more catalogs (a game's weapons), each with its own catalog, ids, icon,
