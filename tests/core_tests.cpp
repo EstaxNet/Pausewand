@@ -1319,6 +1319,12 @@ static void manifestParsing()
     CHECK(section.carriedFunction == "GetAllWeapons" && section.remove.function == "RemoveWeapon" &&
           withSection->inventory->carriedClass == "InventoryInfo" && withSection->inventory->remove.function == "RemoveProps");
     CHECK(toText(*parseManifest(toText(*withSection), error)) == toText(*withSection));
+    // Ids made of the rows' names: one word holding {row}; one without it is still the long form.
+    const auto ofRows = parseManifest(toText(*withSection) + "section\ncatalog RingRow - RingName\nids AC_{row}\ngive PushRing {tag}\n", error);
+    CHECK(ofRows && ofRows->inventory->sections.size() == 2 && ofRows->inventory->sections[1].idsPattern == "AC_{row}" &&
+          ofRows->inventory->sections[1].idsValid.empty());
+    CHECK(ofRows && toText(*parseManifest(toText(*ofRows), error)) == toText(*ofRows));
+    CHECK(!parseManifest(toText(*byName) + "ids AC_[A-Z]+\n", error));
     // Unique items: by an enum field of the row and the names of its values.
     const auto withUnique = parseManifest(toText(*byName) + "unique ItemType Book Letter\n", error);
     CHECK(withUnique && withUnique->inventory->unique.size() == 1 && withUnique->inventory->unique[0].second.size() == 2);

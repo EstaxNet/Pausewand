@@ -165,11 +165,14 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
     const bool hasClass = key == "create" || key == "handle" || key == "locked" || key == "gold";
     const bool isCall = hasClass || key == "give" || key == "remove" || key == "consume";
     const auto [needed, exact] = inventoryWords(key, ofSection, isCall, hasClass);
-    if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5) ||
+    const bool idsOfRows = key == "ids" && w.size() == 1 && w[0].contains("{row}"); // "ids AC_{row}": each row's name made the id
+    if (idsOfRows)
+        inventory.idsPattern = w[0];
+    else if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5) ||
         (key == "ids" && (w.size() > 5 || (w.size() == 5 && w[4] != "true")))) {
         error = key == "inventory" ? std::format("line {}: inventory takes 1 or 2 words", number)
                 : key == "catalog"   ? std::format("line {}: catalog takes 3 to 5 words", number)
-                : key == "ids"       ? std::format("line {}: ids <pattern> <valid function or -> <icon function> <row icon field> [true]", number)
+                : key == "ids"       ? std::format("line {}: ids <pattern> <valid function or -> <icon function> <row icon field> [true], or ids <id with {{row}}>", number)
                                   : std::format("line {}: {} takes {}{} words", number, key, exact ? "" : "at least ", needed);
         return false;
     }
@@ -194,7 +197,7 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
         inventory.carriedFunction = w[0];
     } else if (key == "carried") {
         inventory.carriedClass = w[0], inventory.carriedId = w[1], inventory.carriedCount = w[2];
-    } else if (key == "ids") {
+    } else if (key == "ids" && !idsOfRows) {
         inventory.idsPattern = w[0], inventory.idsValid = w[1], inventory.idsIcon = w[2], inventory.idsRowIcon = w[3];
         inventory.idsBoolsSet = w.size() == 5;
     } else if (key == "icon") {
@@ -843,6 +846,7 @@ std::string inventoryLines(const ManifestInventory& i)
     };
     const auto idsLine = [](const ManifestInventory& c) {
         return c.idsPattern.empty() ? std::string{}
+               : c.idsValid.empty() ? std::format("ids {}\n", c.idsPattern)
                                     : std::format("ids {} {} {} {}{}\n", c.idsPattern, c.idsValid, c.idsIcon, c.idsRowIcon, c.idsBoolsSet ? " true" : "");
     };
     const auto uniqueLines = [](const ManifestInventory& c) {

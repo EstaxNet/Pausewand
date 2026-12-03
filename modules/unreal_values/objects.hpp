@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct PwHost;
@@ -81,6 +82,17 @@ std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::u
 // The Direct3D texture under a texture object, through `offsets` (UTexture::Resource, its RHI texture, its native
 // object: not reflected, they depend on the engine version, a manifest gives them); 0 if a step is missing (not made yet).
 std::uintptr_t nativeOf(const PwHost& host, std::uintptr_t texture, std::span<const std::int32_t> offsets);
+
+// A DataTable's row: its name (an FName's text, "Wolf_1" for a numbered one), where that FName is, and the row.
+struct TableRow {
+    std::string name;
+    std::uintptr_t nameAt = 0;
+    std::uintptr_t row = 0;
+};
+
+// A DataTable's rows, in the table's order. Its RowMap is not reflected: a TMap<FName, uint8*> right after RowStruct. shortcut: a RowMap with removed rows
+// (holes in its sparse array) would give stale rows; cooked tables have none.
+std::vector<TableRow> tableRows(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table);
 
 // Whether the array of names (TArray<FName>) at `at` holds `name` ("Wolf_1": an FName's number as its suffix).
 bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name);

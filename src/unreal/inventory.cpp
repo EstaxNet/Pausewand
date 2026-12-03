@@ -880,7 +880,32 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
         }
         setStatus(trf("Reading the catalog: {}", items.size()));
     }
-    if (!source.idsPattern.empty()) {
+    constexpr std::string_view kRowName = "{row}"; // in an ids line of one word: where the row's name goes
+    if (const std::size_t row = source.idsPattern.find(kRowName); row != std::string::npos && source.idsValid.empty()) {
+        // Ids made of the rows' names ("AC_{row}": the game adds AC_Loot for the row Loot): those the engine knows, found
+        // in its names (asking Conv_StringToName would make any text a name, a row without an id of its own included);
+        // the walk stops once every one is found.
+        const auto idOf = [&](const CatalogItem& item) { return std::string(source.idsPattern).replace(row, kRowName.size(), item.tag); };
+        std::unordered_set<std::string> texts;
+        for (const CatalogItem& item : items)
+            texts.insert(idOf(item));
+        std::unordered_map<std::string, std::uint64_t> named;
+        ue.forEachName([&](std::uint32_t index, const std::string& text) {
+            if (texts.contains(text))
+                named.emplace(text, index);
+            return named.size() < texts.size();
+        });
+        std::erase_if(items, [&](CatalogItem& item) {
+            const auto id = named.find(idOf(item));
+            if (id == named.end())
+                return true;
+            item.tag = id->first;
+            idNames_.push_back({static_cast<std::uint32_t>(id->second), static_cast<std::uint32_t>(id->second >> 32)});
+            item.tagAddress = reinterpret_cast<std::uintptr_t>(idNames_.back().data()); // {tag}: this id, copied from here
+            return false;
+        });
+        access_.log(std::format("inventory: {} ids made of row names ({})", items.size(), source.idsPattern));
+    } else if (!source.idsPattern.empty()) {
         // Items added by the game's own ids, not by row names: each row keeps the id whose picture is its own; a row
         // without one cannot be added, and is left out.
         const auto ids = findIds(ue, items, source, section);

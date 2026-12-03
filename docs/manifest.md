@@ -106,7 +106,10 @@ what to look for again. The rest of this page lists every line.
   string; one that assigns to it would free memory the game does not own); `{pawn}` is the character, `{Field/Field}` an object reached through the character's
   fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{=Function.Field}`
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
-  Parameters not given are zero.
+  `{rows:<table path>:<field>}` calls the function once per row of that DataTable, given that field of the row (each
+  creature of a codex, say; the parameter of the field's type; `{rows:<table path>}` gives the row's name), the other arguments the same each time; `unless
+  <Function>` at the end skips the rows that function of the object says true for (`IsEnemyDiscovered`: a creature
+  already met is not registered again). Parameters not given are zero.
 - Blueprint names with spaces are written with underscores (`Put_Item_In_Backpack`). A field of a structure made in the
   editor carries a generated suffix (`Quantity_76_AD4B...`): name it by its start.
 
@@ -646,7 +649,8 @@ engine. A game whose rows are named otherwise (in another language) adds by ids 
 among the engine's names matching the regex that the owner's valid function (a name, a bool) accepts, and gives each to
 the row whose icon field holds the picture the owner's icon function returns for it; a row without one is left out.
 Several ids with one picture are one item: the shortest is added, the others are known as it when carried, and rows
-given the same id are shown once. With `-` instead of a valid function, every matching name is weighed by its picture
+given the same id are shown once. A game whose ids are its rows' names with a prefix or suffix says so in one word:
+`ids AC_{row}` adds the row `Loot` as `AC_Loot`. With `-` instead of a valid function, every matching name is weighed by its picture
 (the game's default picture, given to many names, is left aside): a broad pattern asks the game many times. `true` at
 the end sets the functions' bool parameters ("a normal weapon").
 

@@ -295,6 +295,25 @@ std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most)
     return utf8;
 }
 
+std::vector<TableRow> tableRows(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table)
+{
+    std::vector<TableRow> rows;
+    const std::int32_t rowStruct = ue.offsetOf(ue.classOf(table), "RowStruct");
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    if (rowStruct < 0 || !host.read(table + static_cast<std::uintptr_t>(rowStruct) + 8, &data, 8) ||
+        !host.read(table + static_cast<std::uintptr_t>(rowStruct) + 16, &count, 4))
+        return rows;
+    for (std::int32_t r = 0; r < std::clamp(count, 0, 100000); ++r) {
+        std::uint32_t name[2]{}; // FName: its index, then its number (n > 0 is the suffix "_n-1": "Wolf_1")
+        std::uintptr_t row = 0;
+        const std::uintptr_t at = data + 24 * static_cast<std::uintptr_t>(r);
+        if (host.read(at, name, 8) && host.read(at + 8, &row, 8) && row)
+            rows.push_back({ue.name(name[0], name[1]), at, row});
+    }
+    return rows;
+}
+
 std::uintptr_t nativeOf(const PwHost& host, std::uintptr_t texture, std::span<const std::int32_t> offsets)
 {
     std::uintptr_t native = texture;

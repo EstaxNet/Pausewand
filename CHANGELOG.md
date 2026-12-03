@@ -11,6 +11,10 @@ date; until then, everything is under "Unreleased".
 
 ### Menu
 
+- Inventory: `ids <id with {row}>` (`ids AC_{row}`) makes each row's id from its name, for a game that adds by
+  such ids.
+- Call lines: a `{rows:<table path>:<field>}` argument calls the function once per row of a DataTable, given that
+  field of the row (`{rows:<table path>}`: its name); `unless <Function>` skips the rows that function says true for.
 - A game's own texts are translated by its translations file (`translations` line, sealed in its pack), no longer by
   the menu: the menu keeps its own words and those several games share.
 - Summon page: when the summoner's last step is called on the creature it made, that creature is the one counted and

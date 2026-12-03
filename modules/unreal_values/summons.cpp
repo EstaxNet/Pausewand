@@ -536,23 +536,12 @@ std::string rowKey(std::string name)
     return name;
 }
 
-// The rows of the summontable, by name (rowKey): its RowMap (not reflected: a TMap<FName, uint8*> right after RowStruct).
-// shortcut: a RowMap with removed rows (holes in its sparse array) would give stale rows; cooked tables have none.
+// The rows of the summontable, by name (rowKey).
 std::unordered_map<std::string, std::uintptr_t> rowsOf(const xm::unreal::Reader& ue, std::uintptr_t table)
 {
     std::unordered_map<std::string, std::uintptr_t> rows;
-    const std::int32_t rowStruct = ue.offsetOf(ue.classOf(table), "RowStruct");
-    std::uintptr_t data = 0;
-    std::int32_t count = 0;
-    if (rowStruct < 0 || !g_host->read(table + static_cast<std::uintptr_t>(rowStruct) + 8, &data, 8) ||
-        !g_host->read(table + static_cast<std::uintptr_t>(rowStruct) + 16, &count, 4))
-        return rows;
-    for (std::int32_t r = 0; r < std::clamp(count, 0, 100000); ++r) {
-        std::uint32_t name[2]{}; // FName: its index, then its number (n > 0 is the suffix "_n-1": "Wolf_1")
-        std::uintptr_t row = 0;
-        if (g_host->read(data + 24 * static_cast<std::uintptr_t>(r), name, 8) && g_host->read(data + 24 * static_cast<std::uintptr_t>(r) + 8, &row, 8) && row)
-            rows.emplace(rowKey(ue.name(name[0], name[1])), row);
-    }
+    for (const auto& r : objects::tableRows(ue, *g_host, table))
+        rows.emplace(rowKey(r.name), r.row);
     return rows;
 }
 

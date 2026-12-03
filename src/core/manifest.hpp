@@ -204,6 +204,7 @@ struct ManifestInventory {
     // Optional: a game whose item ids are not its rows' names (the rows named in another language). The ids are the
     // engine's names matching idsPattern that the owner's idsValid function (a name, a bool) accepts; each goes to the
     // row whose idsRowIcon field holds the picture the owner's idsIcon function gives for it.
+    // Or idsPattern alone, holding "{row}" ("AC_{row}"): each row's id is its name put in place of {row}.
     std::string idsPattern, idsValid, idsIcon, idsRowIcon;
     bool idsBoolsSet = false; // the ids line's fifth word, true: the functions' bool parameters set ("is a normal weapon")
     // Names model: more catalogs added the same way, each opened by a section line and given its own catalog, ids, icon
