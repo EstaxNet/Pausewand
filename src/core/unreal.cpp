@@ -370,6 +370,19 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
             if (const auto inner = get<std::uint64_t>(field + fieldName_ + (out.back().type == "EnumProperty" ? 0x58 : 0x50));
                 inner && nameOf(classOf(inner)).ends_with("Enum"))
                 out.back().enumeration = inner;
+        // FArrayProperty::Inner, the elements' property: after its ArrayFlags in UE5 (+0x58), where a structure
+        // property keeps its structure in UE4 (+0x50); kept where its type reads as a property.
+        if (out.back().type == "ArrayProperty")
+            for (const std::size_t at : {0x58, 0x50}) {
+                const auto inner = get<std::uint64_t>(field + fieldName_ + at);
+                const auto innerClass = inner ? get<std::uint64_t>(inner + 8) : 0;
+                std::string type = innerClass ? name(get<std::uint32_t>(innerClass + fieldTypeName_)) : std::string{};
+                if (type.ends_with("Property")) {
+                    out.back().elementType = std::move(type);
+                    out.back().elementSize = get<std::int32_t>(inner + fieldName_ + 0x14);
+                    break;
+                }
+            }
         field = get<std::uint64_t>(field + fieldNext_);
     }
     return out;

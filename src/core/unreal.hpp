@@ -25,6 +25,8 @@ struct Field {
     std::uint64_t flags = 0;  // FProperty::PropertyFlags (parameters: kParm, kOutParm, kReturnParm)
     std::uintptr_t structure = 0; // StructProperty: the structure it holds (its fields: fields(structure)), 0 if unknown
     std::uintptr_t enumeration = 0; // EnumProperty, or a ByteProperty of an enum: its UEnum (enumNames), 0 if none
+    std::string elementType;        // ArrayProperty: its elements' property type ("NameProperty"), empty if unknown
+    std::int32_t elementSize = 0;   // ArrayProperty: an element's size
 };
 
 // FProperty::PropertyFlags of function parameters.

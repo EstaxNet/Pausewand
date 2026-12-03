@@ -107,8 +107,10 @@ what to look for again. The rest of this page lists every line.
   fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{=Function.Field}`
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
   `{rows:<table path>:<field>}` calls the function once per row of that DataTable, given that field of the row (each
-  creature of a codex, say; the parameter of the field's type; `{rows:<table path>}` gives the row's name), the other arguments the same each time; `unless
-  <Function>` at the end skips the rows that function of the object says true for (`IsEnemyDiscovered`: a creature
+  creature of a codex, say); `{rows:<table path>}` gives the row's name; `{each:<Function>}` calls it once per element
+  of the array that function of the object returns (the ids of the weapons carried). The parameter must be of the
+  values' type (the field's, the array's elements'), checked; the other arguments are the same each time. `unless
+  <Function>` at the end skips the values that function of the object says true for (`IsEnemyDiscovered`: a creature
   already met is not registered again). Parameters not given are zero.
 - Blueprint names with spaces are written with underscores (`Put_Item_In_Backpack`). A field of a structure made in the
   editor carries a generated suffix (`Quantity_76_AD4B...`): name it by its start.

@@ -414,6 +414,7 @@ std::string resultOf(const xm::unreal::Reader& ue, std::uintptr_t object, const 
 }
 
 constexpr std::string_view kRows = "{rows:"; // a call argument: once per row of a table
+constexpr std::string_view kEach = "{each:"; // a call argument: once per element of an array a function returns
 
 // `function` of `object` called once per argument list, all in one pass of the game thread (one call each would wait
 // for the game thread each: seconds for a table); the parameter blocks, or the error (an exception stops the rest).
@@ -432,16 +433,32 @@ std::variant<std::vector<std::vector<std::uint8_t>>, std::string> callForEach(co
     return params;
 }
 
+// Parameter n of function f (the return value not counted), if it has one.
+std::optional<xm::unreal::Field> parameterOf(const xm::unreal::Reader& ue, std::uintptr_t f, std::size_t n)
+{
+    for (const auto& p : ue.fields(f))
+        if (p.flags & xm::unreal::kParm && !(p.flags & xm::unreal::kReturnParm) && n-- == 0)
+            return p;
+    return std::nullopt;
+}
+
+// The return value of function f, if it returns one of that type.
+std::optional<xm::unreal::Field> returnOf(const xm::unreal::Reader& ue, std::uintptr_t f, std::string_view type)
+{
+    for (const auto& p : ue.fields(f))
+        if (p.flags & xm::unreal::kReturnParm)
+            return p.type == type ? std::optional(p) : std::nullopt;
+    return std::nullopt;
+}
+
 // What `function` of `object` (one argument, a bool returned) answers for each value, asked all at once; or why not.
 std::variant<std::vector<bool>, std::string> answersOf(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t function,
                                                        const std::vector<std::string>& values)
 {
-    std::int32_t answerAt = -1;
-    for (const auto& p : ue.fields(function))
-        if (p.flags & xm::unreal::kReturnParm && p.type == "BoolProperty")
-            answerAt = p.offset;
-    if (answerAt < 0)
+    const auto answer = returnOf(ue, function, "BoolProperty");
+    if (!answer || answer->offset < 0)
         return std::string("does not return a bool");
+    const auto answerAt = static_cast<std::size_t>(answer->offset);
     std::vector<std::vector<std::string>> asked;
     for (const std::string& value : values)
         asked.push_back({value});
@@ -450,24 +467,77 @@ std::variant<std::vector<bool>, std::string> answersOf(const xm::unreal::Reader&
         return std::move(*failed);
     std::vector<bool> answers;
     for (const auto& block : std::get<0>(blocks))
-        answers.push_back(static_cast<std::size_t>(answerAt) < block.size() && block[static_cast<std::size_t>(answerAt)] != 0);
+        answers.push_back(answerAt < block.size() && block[answerAt] != 0);
     return answers;
 }
 
-// A call line with a "{rows:<table path>:<field>}" argument (at `at`): its function called on `object` for each row of
-// that DataTable, the argument the row's field (copied as it is: the parameter must be of the field's type); without
-// ":<field>", the row's name (a name parameter). After it,
-// "unless <Function>" skips the rows that function of the object says true for, given the same field (a creature
-// already in the codex: not registered again). "" when every call went through, else the first failure.
-std::string runForRows(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::uintptr_t object, std::uintptr_t function,
-                       std::size_t at, std::uintptr_t pawn)
+// The values a "{rows:<table path>[:<field>]}" argument gives: that field of each row of the DataTable (copied as it
+// is), or the row's name; with the field's type. Or why none.
+struct GivenValues {
+    std::vector<std::string> values; // "copy:<address>" each
+    xm::unreal::Field type;          // what each value is: a parameter given one must be of this type
+    std::string from;                // what they come from, for the messages
+};
+
+std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue, const std::string& spec)
 {
-    const std::string& word = command.args[at];
-    if (!word.ends_with('}') || word.size() == kRows.size() + 1)
-        return word + ": expected {rows:<table path>[:<field>]}";
-    const std::string spec = word.substr(kRows.size(), word.size() - kRows.size() - 1);
     const std::size_t colon = spec.rfind(':');
     const std::string path = spec.substr(0, colon), fieldName = colon == std::string::npos ? std::string{} : spec.substr(colon + 1);
+    const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
+    const std::uintptr_t rowStruct = table ? objects::follow(ue, *g_host, table, std::string_view("RowStruct")) : 0;
+    // The row's name stands as a field at no offset of the row: its FName, where the table keeps it.
+    const auto field = !rowStruct            ? std::nullopt
+                       : fieldName.empty() ? std::optional(xm::unreal::Field{.offset = -1, .type = "NameProperty", .name = "the row's name", .size = 8})
+                                           : objects::fieldOf(ue, rowStruct, fieldName);
+    if (!field)
+        return std::format("{}: {}", path, table ? "no field " + fieldName : "not loaded");
+    const auto rows = objects::tableRows(ue, *g_host, table);
+    if (rows.empty())
+        return path + ": no rows read";
+    GivenValues given{.type = *field, .from = path};
+    for (const auto& [name, nameAt, row] : rows)
+        given.values.push_back(std::format("copy:{:X}", field->offset < 0 ? nameAt : row + static_cast<std::uintptr_t>(field->offset)));
+    return given;
+}
+
+// The values an "{each:<Function>}" argument gives: the elements of the array that function of `object` returns
+// (called without arguments), of the array's element type. Or why none.
+std::variant<GivenValues, std::string> valuesOfEach(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& name)
+{
+    const std::uintptr_t function = calls::findFunction(ue, ue.classOf(object), name);
+    if (!function)
+        return name + " not found";
+    const auto returned = returnOf(ue, function, "ArrayProperty");
+    if (!returned)
+        return name + ": does not return an array";
+    if (returned->elementType.empty() || returned->elementSize <= 0)
+        return name + ": its array's element type is not read";
+    std::vector<std::uint8_t> params;
+    if (std::string failed = calls::fillParams(ue, readGame, function, {}, params); !failed.empty())
+        return failed;
+    if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+        return name + ": " + failed;
+    // shortcut: the array the game made for the answer is not freed (the game's allocator is not reached from here): a
+    // few bytes per press of a button; to free once a line calls it often, or for large arrays.
+    const auto array = calls::arrayIn(params, returned->offset);
+    GivenValues given{.type = {.type = returned->elementType, .name = name + "'s elements", .size = returned->elementSize}, .from = name};
+    for (std::int32_t i = 0; array && array->data && i < std::clamp(array->count, 0, 100000); ++i)
+        given.values.push_back(std::format("copy:{:X}", array->data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(returned->elementSize)));
+    return given;
+}
+
+// A call line with a "{rows:<table path>[:<field>]}" or "{each:<Function>}" argument (at `at`): its function called on
+// `object` once per value that argument gives (a table's rows, the elements of an array), all in one pass of the game
+// thread. After it, "unless <Function>" skips the values that function of the object says true for (a creature already
+// in the codex: not registered again). "" when the calls went through, else the failure.
+std::string runPerValue(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::uintptr_t object, std::uintptr_t function,
+                        std::size_t at, std::uintptr_t pawn)
+{
+    const std::string& word = command.args[at];
+    const std::string_view prefix = word.starts_with(kRows) ? kRows : kEach;
+    if (!word.ends_with('}') || word.size() == prefix.size() + 1)
+        return word + ": expected {rows:<table path>[:<field>]} or {each:<Function>}";
+    const std::string spec = word.substr(prefix.size(), word.size() - prefix.size() - 1);
     std::vector<std::string> args;
     std::string unless;
     for (std::size_t i = 0; i < command.args.size(); ++i) {
@@ -476,39 +546,28 @@ std::string runForRows(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
             unless = command.args[i + 1];
             break;
         }
-        if (i != at && (arg.starts_with(kRows) || arg.starts_with("{=") || arg == "then" || arg == "unless"))
-            return arg + ": not with {rows:} (one {rows:} argument, then at most \"unless <Function>\")";
+        if (i != at && (arg.starts_with(kRows) || arg.starts_with(kEach) || arg.starts_with("{=") || arg == "then" || arg == "unless"))
+            return arg + ": not with " + word + " (one such argument, then at most \"unless <Function>\")";
         args.push_back(i == at ? std::string{} : argumentOf(ue, arg, pawn));
     }
-    const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
-    const std::uintptr_t rowStruct = table ? objects::follow(ue, *g_host, table, std::string_view("RowStruct")) : 0;
-    // The row's name stands as a field at no offset of the row: its FName, where the table keeps it.
-    const auto field = !rowStruct            ? std::nullopt
-                       : fieldName.empty() ? std::optional(xm::unreal::Field{.offset = -1, .type = "NameProperty", .name = "its name", .size = 8})
-                                           : objects::fieldOf(ue, rowStruct, fieldName);
-    if (!field)
-        return std::format("{}: {}", path, table ? "no field " + fieldName : "not loaded");
-    // Whether parameter n of function f is of the field's own type: the copy would be read wrongly otherwise.
-    const auto fits = [&](std::uintptr_t f, std::size_t n) {
-        for (const auto& p : ue.fields(f))
-            if (p.flags & xm::unreal::kParm && !(p.flags & xm::unreal::kReturnParm) && n-- == 0)
-                return p.type == field->type && p.size == field->size;
-        return false;
-    };
-    const std::string given = fieldName.empty() ? "the row's name" : fieldName;
-    if (!fits(function, at))
-        return std::format("{}.{}: its parameter {} is not a {} like {}", command.objectClass, command.function, at + 1, field->type, given);
+    const auto parameter = parameterOf(ue, function, at);
+    if (!parameter)
+        return std::format("{}.{}: no parameter {}", command.objectClass, command.function, at + 1);
+    // A parameter given a value of another type would read it wrongly: unless's is checked against the call's parameter
+    // (each value is checked against it below), before anything is called.
+    const auto sameType = [](const std::optional<xm::unreal::Field>& p, const xm::unreal::Field& as) { return p && p->type == as.type && p->size == as.size; };
     const std::uintptr_t skip = unless.empty() ? 0 : calls::findFunction(ue, ue.classOf(object), unless);
-    if (!unless.empty() && (!skip || !fits(skip, 0)))
-        return std::format("{}.{}: {}", command.objectClass, unless, skip ? "its parameter is not a " + field->type : "not found");
-    const auto rows = objects::tableRows(ue, *g_host, table);
-    if (rows.empty())
-        return path + ": no rows read";
-    std::vector<std::string> values;
-    for (const auto& [name, nameAt, row] : rows)
-        values.push_back(std::format("copy:{:X}", field->offset < 0 ? nameAt : row + static_cast<std::uintptr_t>(field->offset)));
+    if (!unless.empty() && (!skip || !sameType(parameterOf(ue, skip, 0), *parameter)))
+        return std::format("{}.{}: {}", command.objectClass, unless, skip ? "its parameter is not a " + parameter->type : "not found");
+    auto found = prefix == kRows ? valuesOfRows(ue, spec) : valuesOfEach(ue, object, spec);
+    if (auto* failed = std::get_if<std::string>(&found))
+        return std::move(*failed);
+    const GivenValues& given = std::get<0>(found);
+    if (!sameType(parameter, given.type))
+        return std::format("{}.{}: its parameter {} is not a {} like {}", command.objectClass, command.function, at + 1, given.type.type, given.type.name);
+    const auto& values = given.values;
     // If `unless` cannot answer, nothing is called (a creature already met would be registered again).
-    std::vector<bool> skipped(rows.size(), false);
+    std::vector<bool> skipped(values.size(), false);
     if (skip) {
         auto answers = answersOf(ue, object, skip, values);
         if (const auto* failed = std::get_if<std::string>(&answers))
@@ -516,15 +575,15 @@ std::string runForRows(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         skipped = std::get<0>(std::move(answers));
     }
     std::vector<std::vector<std::string>> argLists;
-    for (std::size_t i = 0; i < rows.size(); ++i)
+    for (std::size_t i = 0; i < values.size(); ++i)
         if (!skipped[i]) {
             args[at] = values[i];
             argLists.push_back(args);
         }
-    const std::size_t left = rows.size() - argLists.size();
+    const std::size_t left = values.size() - argLists.size();
     if (auto done = callForEach(ue, object, function, argLists); const auto* failed = std::get_if<std::string>(&done))
-        return std::format("{} ({} rows to call, {} skipped; an exception stops the rest)", *failed, argLists.size(), left);
-    say(std::format("{}: {} rows of {} ({} skipped)", command.label, argLists.size(), path, left));
+        return std::format("{} ({} to call, {} skipped; an exception stops the rest)", *failed, argLists.size(), left);
+    say(std::format("{}: {} of {} ({} skipped)", command.label, argLists.size(), given.from, left));
     return {};
 }
 
@@ -547,10 +606,10 @@ std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         return command.objectClass + "." + command.function + " not found";
     // "{rows:<table path>:<field>}": the function called once per row of that DataTable, given that field of the row
     // (a creature of a codex, say), its other arguments the same each time.
-    if (const auto rows = std::ranges::find_if(command.args, [](const std::string& a) { return a.starts_with(kRows); });
-        rows != command.args.end())
-        return result ? std::string("{rows:} calls a function per row: not for a show line")
-                      : runForRows(ue, command, object, function, static_cast<std::size_t>(rows - command.args.begin()), pawn);
+    if (const auto many = std::ranges::find_if(command.args, [](const std::string& a) { return a.starts_with(kRows) || a.starts_with(kEach); });
+        many != command.args.end())
+        return result ? *many + " calls a function per value: not for a show line"
+                      : runPerValue(ue, command, object, function, static_cast<std::size_t>(many - command.args.begin()), pawn);
     std::vector<std::string> args;
     std::string then;
     for (std::size_t i = 0; i < command.args.size(); ++i) {

@@ -516,10 +516,12 @@ std::string call(std::uintptr_t object, std::uintptr_t function, void* params)
 
 std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<void* const> params)
 {
+    if (params.empty()) // nothing to call (every row of a table skipped): a call without parameters would crash
+        return {};
     if (!g_original)
         return "error: ProcessEvent not detoured";
     const std::lock_guard lock(g_callLock);
-    Pending pending{reinterpret_cast<void*>(object), reinterpret_cast<void*>(function), params.empty() ? nullptr : params[0]};
+    Pending pending{reinterpret_cast<void*>(object), reinterpret_cast<void*>(function), params[0]};
     if (params.size() > 1)
         pending.each = params.data(), pending.count = params.size();
     g_pending = &pending;
