@@ -9,6 +9,10 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-04
+
+Wide screens: black bars removed and a field of view, in every Unreal game, on the Pausewand page.
+
 ### Menu
 
 - Pausewand page, every Unreal game: "Remove black bars" for wide screens. Cameras no longer keep their aspect ratio, in
