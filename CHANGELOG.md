@@ -9,12 +9,17 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+## [0.2.2] - 2026-12-04
+
+A field of view that holds still in games whose camera moves from the view of the frame before.
+
 ### Menu
 
 - Field of view: a manifest can name the field of a camera mode's own view (`fov <class> <field>`, or the hex offset
-  of a float kept out of reflection); the degrees go there instead of onto the view the camera gives. In a game whose camera moves from the view of the frame before, the
-  view no longer goes back and forth: it settles at the game's plus the degrees, and the game's own changes of mode
-  blend as before.
+  of a float kept out of reflection); the degrees go there instead of onto the view the camera gives. In a game whose
+  camera moves from the view of the frame before, the view no longer goes back and forth: it settles at the game's plus
+  the degrees, and the game's own changes of mode blend as before. A value the game writes there itself becomes the
+  field's own; an offset past its class's end, or not holding a view, is left alone and said in the log.
 
 ## [0.2.1] - 2026-12-04
 
