@@ -1,5 +1,8 @@
 #include "host/input_guard.hpp"
 
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
+
 #include <cstdio>
 
 using namespace xm;
@@ -63,11 +66,28 @@ static void shortDataUntouched()
     CHECK(!(input.data.keyboard.Flags & RI_KEY_BREAK));
 }
 
+// DirectInput buffered events while the menu is open: releases kept, in order; presses and mouse motion dropped.
+static void directInputReleasesOnly()
+{
+    DIDEVICEOBJECTDATA keys[] = {{DIK_W, 0x80}, {DIK_W, 0x00}, {DIK_A, 0x80}, {DIK_S, 0x00}};
+    CHECK(keepReleases(keys, 4, sizeof(DIDEVICEOBJECTDATA), true) == 2);
+    CHECK(keys[0].dwOfs == DIK_W && keys[0].dwData == 0 && keys[1].dwOfs == DIK_S);
+
+    DIDEVICEOBJECTDATA mouse[] = {{DIMOFS_X, 25}, {DIMOFS_BUTTON0, 0x80}, {DIMOFS_Y, 0}, {DIMOFS_BUTTON0, 0x00}};
+    CHECK(keepReleases(mouse, 4, sizeof(DIDEVICEOBJECTDATA), false) == 1);
+    CHECK(mouse[0].dwOfs == DIMOFS_BUTTON0 && mouse[0].dwData == 0);
+
+    // The older 16-byte events (DirectX 3 layout): same fields first.
+    DIDEVICEOBJECTDATA_DX3 old[] = {{DIK_E, 0x80}, {DIK_E, 0x00}};
+    CHECK(keepReleases(old, 2, sizeof(DIDEVICEOBJECTDATA_DX3), true) == 1 && old[0].dwData == 0);
+}
+
 int main()
 {
     pressBecomesRelease();
     mouseStillAndReleased();
     shortDataUntouched();
+    directInputReleasesOnly();
 
     std::printf(failures ? "%d failure(s)\n" : "input tests ok\n", failures);
     return failures != 0;

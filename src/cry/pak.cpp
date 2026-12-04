@@ -1,0 +1,202 @@
+#include "cry/pak.hpp"
+
+#define STBI_ONLY_PNG // only its zlib reader is used: a zip entry is raw deflate
+#define STBI_NO_STDIO
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+#define BCDEC_IMPLEMENTATION
+#include <bcdec.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <format>
+#include <fstream>
+
+namespace xm::cry {
+namespace {
+
+template <class T>
+T at(std::string_view bytes, std::size_t offset)
+{
+    T value{};
+    if (offset + sizeof(T) <= bytes.size())
+        std::memcpy(&value, bytes.data() + offset, sizeof(T));
+    return value;
+}
+
+std::string lower(std::string_view text)
+{
+    std::string out(text);
+    for (char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string readAt(const std::filesystem::path& file, std::uint64_t offset, std::size_t size)
+{
+    std::ifstream in(file, std::ios::binary);
+    std::string bytes(size, '\0');
+    if (!in.seekg(static_cast<std::streamoff>(offset)) || !in.read(bytes.data(), static_cast<std::streamsize>(size)))
+        return {};
+    return bytes;
+}
+
+} // namespace
+
+bool Pak::open(const std::filesystem::path& file, std::string& error)
+{
+    std::error_code failed;
+    const std::uint64_t length = std::filesystem::file_size(file, failed);
+    if (failed) {
+        error = file.string() + " not found";
+        return false;
+    }
+    // The end of central directory record, within the last 64 KB (its comment).
+    const std::size_t tailSize = static_cast<std::size_t>(std::min<std::uint64_t>(length, 65557));
+    const std::string tail = readAt(file, length - tailSize, tailSize);
+    std::size_t end = std::string::npos;
+    for (std::size_t i = tail.size() >= 22 ? tail.size() - 21 : 0; i-- > 0;)
+        if (at<std::uint32_t>(tail, i) == 0x06054b50) {
+            end = i;
+            break;
+        }
+    if (end == std::string::npos) {
+        error = file.filename().string() + ": not a zip archive";
+        return false;
+    }
+    const auto count = at<std::uint16_t>(tail, end + 10);
+    const auto directorySize = at<std::uint32_t>(tail, end + 12), directoryOffset = at<std::uint32_t>(tail, end + 16);
+    // shortcut: no zip64 (archives over 4 GB or 65535 files), add it when a game's pictures are in one.
+    if (count == 0xFFFF || directoryOffset == 0xFFFFFFFF) {
+        error = file.filename().string() + ": a zip64 archive, not read";
+        return false;
+    }
+    if (std::uint64_t{directoryOffset} + directorySize > length) {
+        error = file.filename().string() + ": its table of contents lies past its end";
+        return false;
+    }
+    const std::string directory = readAt(file, directoryOffset, directorySize);
+    std::size_t p = 0;
+    for (std::uint16_t i = 0; i < count && p + 46 <= directory.size(); ++i) {
+        if (at<std::uint32_t>(directory, p) != 0x02014b50)
+            break;
+        const auto flags = at<std::uint16_t>(directory, p + 8), method = at<std::uint16_t>(directory, p + 10);
+        const auto nameSize = at<std::uint16_t>(directory, p + 28), extraSize = at<std::uint16_t>(directory, p + 30),
+                   commentSize = at<std::uint16_t>(directory, p + 32);
+        if (!(flags & 1) && (method == 0 || method == 8)) // encrypted entries left out
+            entries_[lower(std::string_view(directory).substr(p + 46, nameSize))] = {at<std::uint32_t>(directory, p + 42),
+                                                                                     at<std::uint32_t>(directory, p + 20),
+                                                                                     at<std::uint32_t>(directory, p + 24), method};
+        p += 46 + nameSize + extraSize + commentSize;
+    }
+    file_ = file;
+    if (entries_.empty()) {
+        error = file.filename().string() + ": no file read in its table of contents";
+        return false;
+    }
+    return true;
+}
+
+std::optional<std::string> Pak::read(std::string_view name) const
+{
+    const auto found = entries_.find(lower(name));
+    if (found == entries_.end())
+        return std::nullopt;
+    const Entry& entry = found->second;
+    // A damaged or edited archive may give any size: none read beyond what a game file can be.
+    constexpr std::uint32_t kLargest = 256u << 20;
+    if (entry.size > kLargest || entry.packed > kLargest)
+        return std::nullopt;
+    const std::string header = readAt(file_, entry.offset, 30);
+    if (at<std::uint32_t>(header, 0) != 0x04034b50)
+        return std::nullopt;
+    const std::uint64_t data = std::uint64_t{entry.offset} + 30 + at<std::uint16_t>(header, 26) + at<std::uint16_t>(header, 28);
+    const std::string packed = readAt(file_, data, entry.packed);
+    if (packed.size() != entry.packed)
+        return std::nullopt;
+    if (entry.method == 0)
+        return packed;
+    std::string out(entry.size, '\0');
+    const int made = stbi_zlib_decode_noheader_buffer(out.data(), static_cast<int>(out.size()), packed.data(), static_cast<int>(packed.size()));
+    if (made != static_cast<int>(entry.size))
+        return std::nullopt;
+    return out;
+}
+
+std::vector<std::uint8_t> decodeDds(std::string_view dds, int& width, int& height, std::string& error)
+{
+    if (dds.size() < 128 || dds.substr(0, 4) != "DDS ") {
+        error = "not a DDS file";
+        return {};
+    }
+    height = static_cast<int>(at<std::uint32_t>(dds, 12));
+    width = static_cast<int>(at<std::uint32_t>(dds, 16));
+    const auto fourCc = at<std::uint32_t>(dds, 84);
+    const auto bits = at<std::uint32_t>(dds, 88), redMask = at<std::uint32_t>(dds, 92);
+    const auto code = [](const char* text) { return static_cast<std::uint32_t>(text[0] | text[1] << 8 | text[2] << 16 | text[3] << 24); };
+    std::size_t start = 128;
+    // The kinds read: 8-bit RGBA or BGRA, as they are; BC1, BC3, BC7 in 4 x 4 blocks.
+    enum Kind { Rgba, Bgra, Bc1, Bc3, Bc7, None } kind = None;
+    if (fourCc == code("DX10")) {
+        start = 148;
+        switch (at<std::uint32_t>(dds, 128)) {
+        case 28: case 29: kind = Rgba; break;   // R8G8B8A8_UNORM(_SRGB)
+        case 87: case 91: kind = Bgra; break;   // B8G8R8A8_UNORM(_SRGB)
+        case 71: case 72: kind = Bc1; break;
+        case 77: case 78: kind = Bc3; break;
+        case 98: case 99: kind = Bc7; break;
+        default: break;
+        }
+    } else if (fourCc == code("DXT1")) {
+        kind = Bc1;
+    } else if (fourCc == code("DXT5")) {
+        kind = Bc3;
+    } else if (fourCc == 0 && bits == 32) {
+        kind = redMask == 0xFF ? Rgba : Bgra;
+    }
+    if (kind == None) {
+        error = std::format("DDS format not read (four CC 0x{:08X})", fourCc);
+        return {};
+    }
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+        error = std::format("DDS of {}x{} pixels", width, height);
+        return {};
+    }
+    const auto w = static_cast<std::size_t>(width), h = static_cast<std::size_t>(height);
+    std::vector<std::uint8_t> rgba(w * h * 4);
+    if (kind == Rgba || kind == Bgra) {
+        if (dds.size() < start + rgba.size()) {
+            error = "DDS cut short";
+            return {};
+        }
+        std::memcpy(rgba.data(), dds.data() + start, rgba.size());
+        if (kind == Bgra)
+            for (std::size_t i = 0; i < rgba.size(); i += 4)
+                std::swap(rgba[i], rgba[i + 2]);
+        return rgba;
+    }
+    const std::size_t blockBytes = kind == Bc1 ? 8 : 16, across = (w + 3) / 4, down = (h + 3) / 4;
+    if (dds.size() < start + across * down * blockBytes) {
+        error = "DDS cut short";
+        return {};
+    }
+    std::uint8_t block[4 * 4 * 4];
+    for (std::size_t by = 0; by < down; ++by)
+        for (std::size_t bx = 0; bx < across; ++bx) {
+            const char* source = dds.data() + start + (by * across + bx) * blockBytes;
+            if (kind == Bc1)
+                bcdec_bc1(source, block, 16);
+            else if (kind == Bc3)
+                bcdec_bc3(source, block, 16);
+            else
+                bcdec_bc7(source, block, 16);
+            for (std::size_t y = 0; y < 4 && by * 4 + y < h; ++y) {
+                const std::size_t columns = std::min<std::size_t>(4, w - bx * 4);
+                std::memcpy(rgba.data() + ((by * 4 + y) * w + bx * 4) * 4, block + y * 16, columns * 4);
+            }
+        }
+    return rgba;
+}
+
+} // namespace xm::cry

@@ -9,6 +9,28 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
+
+### Menu
+
+- CryEngine kit (`src/cry/`) and its generic module `cry_values`: a manifest of Lua lines, run in the game's own script
+  system on its main thread (its `Update` replaced in the virtual table of `CScriptSystem`, found by RTTI; Lua 5.1's
+  functions found through its base library). The Player page (values shown, buttons, money, "Infinite" switches) and
+  the two inventory grids, with the game's item pictures read from its own paks (DDS in BC1, BC3, BC7). See
+  [CryEngine manifests](docs/cryengine.md).
+- SDK 1.5: `pixels`, a tile's picture from pixels the module made itself (a game file it decoded) rather than a game
+  texture; kept by key, made into a texture only when shown.
+- Input: a game whose code sits in a DLL beside a small executable has that DLL's imports hooked too (the module that
+  made the swapchain), and DirectInput 8 keyboards and mice give the game nothing while the menu is open (releases still
+  pass). Before, such a game kept moving its camera and opening its own screens under the menu.
+- Captures (the creator tools' screenshots) read scRGB frames (16-bit float, a game in HDR that does not use HDR10).
+
+### Known issues
+
+- A CryEngine RPG: the menu stays invisible for the session when first opened during a loading screen
+  (it works, and takes the keys, but is not seen). Opened once the game is in, it shows; a loading screen after that
+  was not tried. The menu's own picture is right; what fails is drawing it onto the game's frame. Under study.
+
 ## [0.2.2] - 2026-12-04
 
 A field of view that holds still in games whose camera moves from the view of the frame before.

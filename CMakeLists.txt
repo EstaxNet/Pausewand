@@ -49,7 +49,7 @@ add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src
 target_include_directories(Pausewand PRIVATE sdk)
 set_target_properties(Pausewand PROPERTIES SUFFIX ".asi")
 target_compile_definitions(Pausewand PRIVATE NOMINMAX PAUSEWAND_VERSION="${PROJECT_VERSION}")
-target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput ole32 windowscodecs version xaudio2)
+target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput dxguid ole32 windowscodecs version xaudio2)
 
 # Example module; built into modules\, then installed into the test Pausewand.pak (below).
 add_library(example_module SHARED examples/example_module/example_module.cpp)
@@ -80,6 +80,25 @@ target_include_directories(xm_unreal PUBLIC src)
 target_link_libraries(xm_unreal PUBLIC xm_core PRIVATE Zydis)
 target_compile_definitions(xm_unreal PRIVATE NOMINMAX)
 
+# CryEngine games: Lua chunks run in the game's own script system, on its main thread. Shared by the player module and
+# creator tools.
+# Their item pictures are DDS files (BC7) in zip archives: inflated by stb_image's zlib reader, decoded by bcdec (both MIT,
+# THIRD-PARTY-NOTICES.md). Single headers, used by xm_cry only: the runtime does not link them.
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+    SOURCE_SUBDIR none)
+FetchContent_Declare(bcdec
+    GIT_REPOSITORY https://github.com/iOrange/bcdec.git
+    GIT_TAG 80859ed3b7afb1c527a2a99d70c61457bea72d0c
+    SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(stb bcdec)
+add_library(xm_cry STATIC src/cry/script.cpp src/cry/manifest.cpp src/cry/pak.cpp)
+target_include_directories(xm_cry PUBLIC src)
+target_include_directories(xm_cry SYSTEM PRIVATE ${stb_SOURCE_DIR} ${bcdec_SOURCE_DIR})
+target_link_libraries(xm_cry PUBLIC xm_core PRIVATE Zydis psapi)
+target_compile_definitions(xm_cry PRIVATE NOMINMAX PAUSEWAND_MENU_VERSION="${PROJECT_VERSION}")
+
 # Sealed packs (a game's manifest and theme, encrypted and signed): sealed by the creators' tools, opened by player
 # modules. Windows CNG; no key in this repository.
 add_library(xm_pack STATIC src/pack/pack.cpp)
@@ -107,6 +126,17 @@ target_compile_definitions(unreal_values PRIVATE NOMINMAX)
 set_target_properties(unreal_values PROPERTIES OUTPUT_NAME unreal_values
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
 
+# Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
+add_library(cry_values SHARED modules/cry_values/cry_values.cpp)
+target_include_directories(cry_values PRIVATE sdk)
+target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
+if(PAUSEWAND_PACK_KEYS_DIR)
+    target_include_directories(cry_values PRIVATE "${PAUSEWAND_PACK_KEYS_DIR}")
+    target_compile_definitions(cry_values PRIVATE XM_PACK_KEYS)
+endif()
+target_compile_definitions(cry_values PRIVATE NOMINMAX)
+set_target_properties(cry_values PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
+
 # The Pausewand.pak next to the built ASI, with the example module only: what host_d3d12 --asi and host_d3d11 load.
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak
     COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak
@@ -118,12 +148,12 @@ add_custom_target(test_pak ALL DEPENDS ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.p
 enable_testing()
 
 add_executable(core_tests tests/core_tests.cpp)
-target_link_libraries(core_tests PRIVATE xm_core xm_pack xm_store)
+target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_pack xm_store)
 target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)
 
 add_executable(input_tests tests/input_tests.cpp src/host/iat.cpp src/host/input_guard.cpp src/host/log.cpp)
-target_link_libraries(input_tests PRIVATE xm_core)
+target_link_libraries(input_tests PRIVATE xm_core dxguid)
 add_test(NAME input COMMAND input_tests)
 
 # A game-like D3D11 swapchain for the ASI: host_d3d11 Pausewand.asi shot.bmp.

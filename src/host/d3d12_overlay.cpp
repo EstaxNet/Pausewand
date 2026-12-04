@@ -399,6 +399,8 @@ bool init(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue)
         log("failed: ImGui_ImplDX12_Init");
         return false;
     }
+    // Module pictures leave descriptors for ImGui's own textures and the game's pictures (picture12 keeps 8).
+    setTextureRoom([] { return g.freeSrv.size() > 16; });
     log("menu rendering ready (D3D12)");
     reportUnguardedInputs();
     return true;
@@ -881,13 +883,13 @@ std::optional<PixelLayout> pixelLayout(DXGI_FORMAT format)
     case DXGI_FORMAT_B8G8R8A8_UNORM:
     case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return PixelLayout::Bgra8;
     case DXGI_FORMAT_R10G10B10A2_UNORM: return PixelLayout::Rgb10a2;
-    // shortcut: no FP16 (scRGB) buffers yet, add them when a game uses one.
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return PixelLayout::Rgba16f; // scRGB (a CryEngine game in HDR)
     default: return std::nullopt;
     }
 }
 
 // The capture request filled from a mapped copy of a width x height buffer: one pixel out of the request's step, in 8-bit
-// BGRA (composite mode 2: HDR10, PQ-encoded; otherwise sRGB).
+// BGRA (composite mode 2: HDR10, PQ-encoded; 1: scRGB; otherwise sRGB).
 void fillCapture(CaptureRequest& request, const std::uint8_t* pixels, UINT width, UINT height, UINT pitch, PixelLayout layout, UINT mode)
 {
     const auto step = static_cast<UINT>(request.step);
@@ -895,7 +897,8 @@ void fillCapture(CaptureRequest& request, const std::uint8_t* pixels, UINT width
     request.height = height / step;
     request.bgra.resize(static_cast<std::size_t>(request.width) * request.height * 4);
     for (UINT y = 0; y < request.height; ++y)
-        toBgra8(pixels + static_cast<std::size_t>(y) * step * pitch, layout, mode == 2 ? PixelEncoding::Pq : PixelEncoding::Srgb,
+        toBgra8(pixels + static_cast<std::size_t>(y) * step * pitch, layout,
+                mode == 2 ? PixelEncoding::Pq : mode == 1 ? PixelEncoding::ScRgb : PixelEncoding::Srgb,
                 kPaperWhiteNits, request.width, step, request.bgra.data() + static_cast<std::size_t>(y) * request.width * 4);
 }
 
@@ -925,8 +928,8 @@ void captureIfAsked(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, DXGI_
     }
     const PixelLayout layout = *pixels;
     const UINT mode = compositeMode(colorSpace, desc.Format);
-    if (mode == 1) {
-        log("capture: scRGB not supported");
+    if (mode == 1 && layout != PixelLayout::Rgba16f) { // scRGB is read from floats only
+        log("capture: buffer format {} in scRGB not supported", static_cast<int>(desc.Format));
         return;
     }
 
@@ -1367,7 +1370,7 @@ void captureIfAsked11(IDXGISwapChain3* swapChain, DXGI_COLOR_SPACE_TYPE colorSpa
     target->GetDesc(&desc);
     const auto layout = pixelLayout(viewFormat(desc.Format));
     const UINT mode = compositeMode(colorSpace, viewFormat(desc.Format));
-    if (!layout || mode == 1 || desc.SampleDesc.Count > 1) {
+    if (!layout || (mode == 1 && *layout != PixelLayout::Rgba16f) || desc.SampleDesc.Count > 1) {
         log("capture: buffer format {} not supported", static_cast<int>(desc.Format));
         return;
     }
@@ -1655,7 +1658,10 @@ void wrap(IUnknown* device, HWND window, const void* caller, void** out)
         return;
     }
     if (!g_window) {
-        installInputGuard(window);
+        HMODULE creator = nullptr; // the game's own code: the executable, or the DLL holding the engine
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(caller), &creator);
+        installInputGuard(window, creator);
         SetEvent(g.wrapped);
     }
     g_window = window;

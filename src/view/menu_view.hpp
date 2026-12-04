@@ -65,6 +65,18 @@ void drawMenu(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Fram
 // else from `path` on disk. Null with the reason in `error` if it cannot be read. Kept as long as the game.
 ImTextureData* loadImage(const std::string& path, const std::optional<std::string>& bytes, std::string& error);
 
+// A picture a module made from its own pixels (SDK pixels()), kept per key: what a tile's image points to. The pixels
+// are copied the first time the key is given (null pixels: only an existing one); null if unknown or refused. Its
+// texture is made the first time it is drawn. Render thread.
+const void* modulePicture(const std::string& key, const void* rgba, int width, int height);
+// The texture of a tile's image when it is a module's picture (made the first time); null for a game texture, and
+// for a module picture whose texture cannot be made now (see isModulePicture).
+ImTextureData* modulePictureTexture(const void* image);
+bool isModulePicture(const void* image);
+// Whether the graphics backend has room for one more texture of a module's picture (D3D12: free descriptors); set by
+// the host, always true when not set.
+void setTextureRoom(bool (*room)());
+
 // The mouse pointer at (x, y), and the outline of the clickable thing under it; over a grid's tile that has a
 // description, its title and description in a box beside the pointer, between the two (the outline would otherwise
 // cross the box).

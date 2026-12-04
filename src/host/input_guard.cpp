@@ -3,8 +3,13 @@
 #include "host/log.hpp"
 
 #include <xinput.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 
 #include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
 
 namespace xm {
 namespace {
@@ -14,6 +19,7 @@ std::atomic<bool> g_pretendActive{false};
 std::atomic<long long> g_cursor{-1}; // client x in the high half, y in the low half; -1: none
 std::atomic<long> g_dx{0}, g_dy{0}, g_wheel{0};
 std::atomic<bool> g_rawMouse{false};
+std::atomic<bool> g_rawSeen{false}; // the game read its mouse through Raw Input at least once
 HWND g_window = nullptr;
 WNDPROC g_gameProc = nullptr;
 
@@ -78,6 +84,7 @@ UINT WINAPI getRawInputData(HRAWINPUT handle, UINT command, LPVOID data, PUINT s
         const auto& input = *static_cast<RAWINPUT*>(data);
         if (input.header.dwType == RIM_TYPEMOUSE && result >= sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE)) {
             g_rawMouse = true;
+            g_rawSeen = true;
             if (!(input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
                 g_dx += input.data.mouse.lLastX;
                 g_dy += input.data.mouse.lLastY;
@@ -101,6 +108,130 @@ DWORD WINAPI xinputGetState(DWORD index, XINPUT_STATE* state)
         state->dwPacketNumber ^= 0x40000000;
     }
     return result;
+}
+
+// ---- DirectInput 8 (a CryEngine game reads its keyboard and mouse so): the methods of dinput8's own device class,
+// replaced in its virtual table, so that devices the game made before the menu loaded are covered too.
+
+constexpr std::size_t kGetCapabilities = 3, kGetDeviceState = 9, kGetDeviceData = 10;
+using DiGetCapabilities = HRESULT(WINAPI*)(void*, DIDEVCAPS*);
+using DiGetDeviceState = HRESULT(WINAPI*)(void*, DWORD, void*);
+using DiGetDeviceData = HRESULT(WINAPI*)(void*, DWORD, DIDEVICEOBJECTDATA*, DWORD*, DWORD);
+
+// One per table: the ANSI and wide interfaces, keyboards and mice, may each have their own.
+struct DiTable {
+    void** table = nullptr;
+    DiGetCapabilities capabilities = nullptr;
+    DiGetDeviceState state = nullptr;
+    DiGetDeviceData data = nullptr;
+};
+DiTable g_di[4];
+
+// The hooked table of a device; for one whose table is not (a wrapper copying dinput8's entries after they were
+// hooked), the first one: its originals are dinput8's own functions all the same.
+const DiTable& tableOf(void* device)
+{
+    void** table = *static_cast<void***>(device);
+    for (const DiTable& entry : g_di)
+        if (entry.table == table)
+            return entry;
+    return g_di[0];
+}
+
+// DI8DEVTYPE_KEYBOARD, DI8DEVTYPE_MOUSE, or another kind (a joystick, left alone).
+BYTE deviceType(const DiTable& entry, void* device)
+{
+    DIDEVCAPS caps{};
+    caps.dwSize = sizeof(caps);
+    return SUCCEEDED(entry.capabilities(device, &caps)) ? static_cast<BYTE>(GET_DIDEVICE_TYPE(caps.dwDevType)) : 0;
+}
+
+HRESULT WINAPI diGetDeviceState(void* device, DWORD size, void* data)
+{
+    static std::atomic<bool> once;
+    seen(once, "DirectInput");
+    const DiTable& entry = tableOf(device);
+    const HRESULT result = entry.state(device, size, data);
+    // A keyboard's 256 keys, or a mouse's DIMOUSESTATE(2): nothing pressed, no motion (seen by the menu instead).
+    if (g_blocked && SUCCEEDED(result) && data) {
+        const BYTE type = size == 256 || size == sizeof(DIMOUSESTATE) || size == sizeof(DIMOUSESTATE2) ? deviceType(entry, device) : 0;
+        if (type == DI8DEVTYPE_MOUSE && (size == sizeof(DIMOUSESTATE) || size == sizeof(DIMOUSESTATE2))) {
+            // Its motion moves the menu's pointer, unless the game reads the mouse through Raw Input too (counted there).
+            if (!g_rawSeen) {
+                const auto* mouse = static_cast<const DIMOUSESTATE*>(data);
+                g_dx += mouse->lX;
+                g_dy += mouse->lY;
+                g_wheel += mouse->lZ;
+                g_rawMouse = true;
+            }
+            std::memset(data, 0, size);
+        } else if (type == DI8DEVTYPE_KEYBOARD && size == 256) {
+            std::memset(data, 0, size);
+        }
+    }
+    return result;
+}
+
+HRESULT WINAPI diGetDeviceData(void* device, DWORD objectSize, DIDEVICEOBJECTDATA* events, DWORD* count, DWORD flags)
+{
+    static std::atomic<bool> once;
+    seen(once, "DirectInput");
+    const DiTable& entry = tableOf(device);
+    const HRESULT result = entry.data(device, objectSize, events, count, flags);
+    if (g_blocked && SUCCEEDED(result) && events && count && *count) {
+        const BYTE type = deviceType(entry, device);
+        // A buffered mouse's motion moves the menu's pointer, as its state's does (Raw Input counted apart).
+        if (type == DI8DEVTYPE_MOUSE && !g_rawSeen) {
+            const auto* bytes = reinterpret_cast<const std::uint8_t*>(events);
+            for (DWORD i = 0; i < *count; ++i) {
+                const auto* event = reinterpret_cast<const DIDEVICEOBJECTDATA*>(bytes + std::size_t{i} * objectSize);
+                const auto value = static_cast<LONG>(event->dwData);
+                if (event->dwOfs == DIMOFS_X)
+                    g_dx += value;
+                else if (event->dwOfs == DIMOFS_Y)
+                    g_dy += value;
+                else if (event->dwOfs == DIMOFS_Z)
+                    g_wheel += value;
+            }
+            g_rawMouse = true;
+        }
+        if (type == DI8DEVTYPE_KEYBOARD || type == DI8DEVTYPE_MOUSE)
+            *count = static_cast<DWORD>(keepReleases(events, *count, objectSize, type == DI8DEVTYPE_KEYBOARD));
+    }
+    return result;
+}
+
+// Replaces GetDeviceState and GetDeviceData in the table of a device of that kind (keyboard or mouse), ANSI or wide,
+// unless that table is hooked already.
+void hookDirectInput(HMODULE dinput, REFIID version, REFGUID kind)
+{
+    using Create = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, void**, IUnknown*);
+    const auto create = reinterpret_cast<Create>(GetProcAddress(dinput, "DirectInput8Create"));
+    IDirectInput8W* input = nullptr; // the ANSI interface has the same layout up to CreateDevice
+    if (!create || FAILED(create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, version, reinterpret_cast<void**>(&input), nullptr)))
+        return;
+    IDirectInputDevice8W* device = nullptr;
+    if (SUCCEEDED(input->CreateDevice(kind, &device, nullptr))) {
+        void** table = *reinterpret_cast<void***>(device);
+        DiTable* entry = nullptr;
+        for (DiTable& slot : g_di)
+            if (slot.table == table || (!slot.table && !entry))
+                entry = &slot;
+        DWORD protection = 0;
+        if (entry && !entry->table
+            && VirtualProtect(table + kGetCapabilities, (kGetDeviceData - kGetCapabilities + 1) * sizeof(void*), PAGE_READWRITE, &protection)) {
+            entry->capabilities = reinterpret_cast<DiGetCapabilities>(table[kGetCapabilities]);
+            entry->state = reinterpret_cast<DiGetDeviceState>(table[kGetDeviceState]);
+            entry->data = reinterpret_cast<DiGetDeviceData>(table[kGetDeviceData]);
+            entry->table = table;
+            std::atomic_ref(table[kGetDeviceState]).store(reinterpret_cast<void*>(&diGetDeviceState));
+            std::atomic_ref(table[kGetDeviceData]).store(reinterpret_cast<void*>(&diGetDeviceData));
+            VirtualProtect(table + kGetCapabilities, (kGetDeviceData - kGetCapabilities + 1) * sizeof(void*), protection, &protection);
+            log("DirectInput {} hooked ({})", &kind == &GUID_SysMouse ? "mice" : "keyboards", &version == &IID_IDirectInput8W ? "wide" : "ANSI");
+        }
+        device->Release(); // the table lives in dinput8.dll, which the game keeps loaded
+    }
+    input->Release();
 }
 
 // The game checks every frame whether it is in front: while "active", the answer is yes.
@@ -204,6 +335,8 @@ void reportUnguardedInputs()
 
 void setInputBlocked(bool blocked)
 {
+    if (blocked && !g_blocked)
+        hookDirectInputIfLoaded();
     g_blocked = blocked;
 }
 
@@ -224,7 +357,27 @@ void setVirtualCursor(int x, int y)
     g_cursor = static_cast<long long>(x) << 32 | static_cast<unsigned>(y);
 }
 
-void installInputGuard(HWND window)
+// The input functions in a module's imports (the executable's for null): whether it reads keys, a mouse or a gamepad
+// through them, rather than only asks for the window in front or the cursor.
+static bool hookInputImports(void* module)
+{
+    bool reads = false;
+    reads |= hookImport("user32.dll", "GetAsyncKeyState", 0, &getAsyncKeyState, g_getAsyncKeyState, module);
+    reads |= hookImport("user32.dll", "GetRawInputData", 0, &getRawInputData, g_getRawInputData, module);
+    reads |= hookImport("user32.dll", "GetKeyState", 0, &getKeyState, g_getKeyState, module);
+    reads |= hookImport("user32.dll", "GetKeyboardState", 0, &getKeyboardState, g_getKeyboardState, module);
+    hookImport("user32.dll", "GetForegroundWindow", 0, &getForegroundWindow, g_getForegroundWindow, module);
+    hookImport("user32.dll", "GetCursorPos", 0, &getCursorPos, g_getCursorPos, module);
+    hookImport("user32.dll", "GetActiveWindow", 0, &getActiveWindow, g_getActiveWindow, module);
+    hookImport("user32.dll", "GetFocus", 0, &getFocus, g_getFocus, module);
+    // XInputGetState is ordinal 2 in xinput1_3 and 1_4; xinput9_1_0 is imported by name.
+    reads |= hookImport("xinput1_4.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState, module);
+    reads |= hookImport("xinput1_3.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState, module);
+    reads |= hookImport("xinput9_1_0.dll", "XInputGetState", 0, &xinputGetState, g_xinputGetState, module);
+    return reads;
+}
+
+void installInputGuard(HWND window, HMODULE gameModule)
 {
     g_window = window;
     // Read before it is replaced: a message can arrive as soon as it is.
@@ -232,18 +385,65 @@ void installInputGuard(HWND window)
     if (!g_gameProc || !SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&windowProc)))
         log("failed: game window procedure not replaced");
 
-    hookImport("user32.dll", "GetAsyncKeyState", 0, &getAsyncKeyState, g_getAsyncKeyState);
-    hookImport("user32.dll", "GetRawInputData", 0, &getRawInputData, g_getRawInputData);
-    hookImport("user32.dll", "GetKeyState", 0, &getKeyState, g_getKeyState);
-    hookImport("user32.dll", "GetKeyboardState", 0, &getKeyboardState, g_getKeyboardState);
-    hookImport("user32.dll", "GetForegroundWindow", 0, &getForegroundWindow, g_getForegroundWindow);
-    hookImport("user32.dll", "GetCursorPos", 0, &getCursorPos, g_getCursorPos);
-    hookImport("user32.dll", "GetActiveWindow", 0, &getActiveWindow, g_getActiveWindow);
-    hookImport("user32.dll", "GetFocus", 0, &getFocus, g_getFocus);
-    // XInputGetState is ordinal 2 in xinput1_3 and 1_4; xinput9_1_0 is imported by name.
-    hookImport("xinput1_4.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState);
-    hookImport("xinput1_3.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState);
-    hookImport("xinput9_1_0.dll", "XInputGetState", 0, &xinputGetState, g_xinputGetState);
+    // The executable's imports; when it reads no input itself it only starts the game, whose code is in a DLL (a
+    // CryEngine game: a small launcher, then the engine's DLL): that DLL's imports too. Only then: elsewhere the swapchain's
+    // maker is often not the game but a layer (Streamline's sl.dlss_g.dll, an overlay), whose imports must stay its own.
+    if (!hookInputImports(nullptr) && isGameCode(gameModule))
+        hookInputImports(gameModule);
+    hookDirectInputIfLoaded();
+}
+
+void hookDirectInputIfLoaded()
+{
+    // Only in a game that loaded DirectInput itself: the menu never brings it into another. Tried again each time the
+    // menu blocks input (a game that loads it after making its swapchain, devices not ready yet), until a table is
+    // hooked. One thread at a time: two hooking the same table would keep each other's replacement as the original.
+    static std::atomic<bool> done{false};
+    static std::mutex hooking;
+    if (done)
+        return;
+    const std::lock_guard lock(hooking);
+    if (done)
+        return;
+    if (const HMODULE dinput = GetModuleHandleW(L"dinput8.dll")) {
+        for (const GUID* version : {&IID_IDirectInput8W, &IID_IDirectInput8A})
+            for (const GUID* kind : {&GUID_SysKeyboard, &GUID_SysMouse})
+                hookDirectInput(dinput, *version, *kind);
+        done = g_di[0].table != nullptr;
+    }
+}
+
+bool isGameCode(HMODULE module)
+{
+    if (!module || module == GetModuleHandleW(nullptr))
+        return false;
+    wchar_t exe[MAX_PATH] = {}, path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    GetModuleFileNameW(module, path, MAX_PATH);
+    const std::wstring_view folder(exe, std::wstring_view(exe).find_last_of(L'\\') + 1);
+    const std::wstring_view name = std::wstring_view(path).substr(std::wstring_view(path).find_last_of(L'\\') + 1);
+    // In the game's folder (an overlay is not: Steam's, a capture tool's), and not a graphics layer: a proxy exports the
+    // graphics entry points (ReShade's dxgi.dll, Streamline's interposer), Streamline's plugins are named sl.*.
+    return _wcsnicmp(path, folder.data(), folder.size()) == 0 && _wcsnicmp(name.data(), L"sl.", 3) != 0 &&
+           !GetProcAddress(module, "CreateDXGIFactory1") && !GetProcAddress(module, "D3D12CreateDevice") &&
+           !GetProcAddress(module, "D3D11CreateDevice");
+}
+
+std::size_t keepReleases(void* events, std::size_t count, std::size_t size, bool keyboard)
+{
+    auto* bytes = static_cast<std::uint8_t*>(events);
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto* event = reinterpret_cast<const DIDEVICEOBJECTDATA*>(bytes + i * size);
+        // A key or button let go; for a mouse, buttons only (DIMOFS_BUTTON0 on): its axes are motion.
+        const bool release = !(event->dwData & 0x80) && (keyboard || event->dwOfs >= DIMOFS_BUTTON0);
+        if (release) {
+            if (kept != i)
+                std::memmove(bytes + kept * size, event, size);
+            ++kept;
+        }
+    }
+    return kept;
 }
 
 } // namespace xm

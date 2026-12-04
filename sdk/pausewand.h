@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 4
+#define PW_SDK_VERSION_MINOR 5
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
@@ -217,6 +217,11 @@ typedef struct PwHost {
      * text the menu shows then use them; the menu's own translation of a text comes first. Any thread, before the
      * texts show. */
     void (*addTranslations)(const char* text);
+    /* since 1.5 (PW_HAS(host, pixels) first): the picture of the last tile added, from pixels the module made itself (a
+     * game file it read and decoded) rather than a game texture: `width` x `height` RGBA, 8 bits per channel, rows packed,
+     * 1024 at most each way. The menu keeps one picture per `key` and copies the pixels the first time; later calls with
+     * that key may pass null pixels. Made into a texture only when shown. In a grid's fill (render thread). */
+    void (*pixels)(PwPage* page, const char* key, const void* rgba, int width, int height);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

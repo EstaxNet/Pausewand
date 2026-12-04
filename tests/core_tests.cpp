@@ -10,6 +10,9 @@
 #include "core/theme.hpp"
 #include "pack/pack.hpp"
 #include "core/unreal.hpp"
+#include "cry/manifest.hpp"
+#include "cry/pak.hpp"
+#include "cry/script.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
 #include "unreal/map_entry.hpp"
@@ -958,6 +961,13 @@ static void pixelConversion()
     // Every second pixel: the third source pixel lands in the second output pixel.
     toBgra8(reinterpret_cast<const std::uint8_t*>(hdr), PixelLayout::Rgb10a2, PixelEncoding::Pq, 203.0f, 2, 2, out);
     CHECK(out[4] > 60 && out[4] < 200);
+
+    // scRGB halves: 0 is black, 203/80 (paper white) is white; red stays red. Halves 0x4113 = 2.537, 0x3C00 = 1.0.
+    const std::uint16_t fp16[] = {0, 0, 0, 0x3C00, 0x4113, 0x4113, 0x4113, 0x3C00, 0x3C00, 0, 0, 0x3C00};
+    toBgra8(reinterpret_cast<const std::uint8_t*>(fp16), PixelLayout::Rgba16f, PixelEncoding::ScRgb, 203.0f, 3, 1, out);
+    CHECK(out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 255);
+    CHECK(out[4] >= 254 && out[5] >= 254 && out[6] >= 254);
+    CHECK(out[10] > 150 && out[8] == 0 && out[9] == 0);
 }
 
 // A fake Unreal 5.5 memory: name pool, object array, classes with fields, one instance.
@@ -2115,6 +2125,85 @@ static void sdkFieldsAdded()
     CHECK(PW_HAS(&host, info));
 }
 
+// A CryEngine manifest: Lua lines, a line continued by an indented one, quoted labels, the inventory's four lines.
+static void cryManifest()
+{
+    std::string error;
+    const auto manifest = cry::parseManifest("game Some Game\nexe Game.exe\nengine cryengine\nscript Engine.dll\n"
+                                             "define helpers = {}\n\tfunction helpers.one() return 1 end\n"
+                                             "hold Health player.health = 100\nhold \"Never hungry\" player.hunger = 100\n"
+                                             "describe \"Never hungry\" Keeps the character fed.\n"
+                                             "gold give_money({count})\ncarried return list()\ncatalog return all()\n"
+                                             "give add('{key}', {count})\nremove take('{key}', {count})\n",
+                                             error);
+    CHECK(manifest);
+    if (!manifest)
+        return;
+    CHECK(manifest->script == "Engine.dll" && manifest->define == "helpers = {}\n\tfunction helpers.one() return 1 end");
+    CHECK(manifest->holds.size() == 2 && manifest->holds[0].label == "Health" && !manifest->holds[0].whole);
+    CHECK(manifest->holds[1].label == "Never hungry" && manifest->holds[1].whole && manifest->holds[1].lua == "player.hunger = 100");
+    CHECK(manifest->descriptions.at("Never hungry") == "Keeps the character fed.");
+    CHECK(manifest->inventory());
+    CHECK(cry::fill(manifest->give, {{"key", "abc"}, {"count", "5"}}) == "add('abc', 5)");
+
+    // Half an inventory, an unknown key, a continuation with nothing before it, another engine: refused, said why.
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\ncarried return list()\n", error) && error.find("inventory") != std::string::npos);
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nvalue Health a b float\n", error) && error.find("line 3") != std::string::npos);
+    CHECK(!cry::parseManifest("\tstray\nexe G.exe\nengine cryengine\n", error) && error.find("line 1") != std::string::npos);
+    CHECK(!cry::parseManifest("exe G.exe\nengine unreal5\nvalue Health a b float\n", error) && error.find("not a CryEngine") != std::string::npos);
+
+    // A chunk's result comes back as text, its own lines inside a function.
+    CHECK(cry::wrap("return 1") == "local r = (function() return 1\nend)() if r == nil then return '' end return tostring(r)");
+}
+
+// A zip with one stored file, read by name in any case; DDS pictures, uncompressed and BC1.
+static void cryPakAndPictures()
+{
+    const std::string name = "Icons/Sword_icon.dds", data = "DDS-ish bytes";
+    std::string zip;
+    const auto put16 = [&](std::uint16_t v) { zip.append(reinterpret_cast<const char*>(&v), 2); };
+    const auto put32 = [&](std::uint32_t v) { zip.append(reinterpret_cast<const char*>(&v), 4); };
+    put32(0x04034b50); put16(10); put16(0); put16(0); put16(0); put16(0); put32(0);
+    put32(static_cast<std::uint32_t>(data.size())); put32(static_cast<std::uint32_t>(data.size()));
+    put16(static_cast<std::uint16_t>(name.size())); put16(0);
+    zip += name + data;
+    const auto directory = static_cast<std::uint32_t>(zip.size());
+    put32(0x02014b50); put16(20); put16(10); put16(0); put16(0); put16(0); put16(0); put32(0);
+    put32(static_cast<std::uint32_t>(data.size())); put32(static_cast<std::uint32_t>(data.size()));
+    put16(static_cast<std::uint16_t>(name.size())); put16(0); put16(0); put16(0); put16(0); put32(0); put32(0);
+    zip += name;
+    const auto directorySize = static_cast<std::uint32_t>(zip.size()) - directory;
+    put32(0x06054b50); put16(0); put16(0); put16(1); put16(1); put32(directorySize); put32(directory); put16(0);
+    const auto file = std::filesystem::temp_directory_path() / "pausewand_test.pak";
+    std::ofstream(file, std::ios::binary).write(zip.data(), static_cast<std::streamsize>(zip.size()));
+    cry::Pak pak;
+    std::string error;
+    CHECK(pak.open(file, error) && pak.size() == 1);
+    CHECK(pak.read("icons/sword_ICON.dds") == data);
+    CHECK(!pak.read("icons/axe_icon.dds"));
+    std::filesystem::remove(file);
+
+    // A DDS header: 2x1 BGRA, then 4x4 BC1 of a single red (color 0 = red in 5:6:5, all indices 0).
+    const auto dds = [](std::uint32_t width, std::uint32_t height, std::uint32_t fourCc, std::uint32_t bits, std::uint32_t red) {
+        std::string header(128, '\0');
+        std::memcpy(header.data(), "DDS ", 4);
+        std::memcpy(header.data() + 12, &height, 4);
+        std::memcpy(header.data() + 16, &width, 4);
+        std::memcpy(header.data() + 84, &fourCc, 4);
+        std::memcpy(header.data() + 88, &bits, 4);
+        std::memcpy(header.data() + 92, &red, 4);
+        return header;
+    };
+    int width = 0, height = 0;
+    const std::string bgra = dds(2, 1, 0, 32, 0xFF0000) + std::string("\x01\x02\x03\x04\x05\x06\x07\x08", 8);
+    const auto pixels = cry::decodeDds(bgra, width, height, error);
+    CHECK(width == 2 && height == 1 && pixels.size() == 8 && pixels[0] == 3 && pixels[2] == 1 && pixels[7] == 8);
+    const std::string bc1 = dds(4, 4, 0x31545844 /* DXT1 */, 0, 0) + std::string("\x00\xF8\x00\x00\x00\x00\x00\x00", 8);
+    const auto red = cry::decodeDds(bc1, width, height, error);
+    CHECK(red.size() == 64 && red[0] == 255 && red[1] == 0 && red[2] == 0 && red[63] == 255);
+    CHECK(cry::decodeDds("not a picture", width, height, error).empty() && !error.empty());
+}
+
 int main()
 {
     sdkFieldsAdded();
@@ -2180,6 +2269,8 @@ int main()
     unrealReflection();
     manifestParsing();
     playScript();
+    cryManifest();
+    cryPakAndPictures();
 
     std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
     return failures != 0;

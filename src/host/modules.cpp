@@ -7,6 +7,7 @@
 
 #include "core/i18n.hpp"
 #include "core/pattern.hpp"
+#include "view/menu_view.hpp"
 
 #include <pausewand.h>
 
@@ -182,6 +183,12 @@ void keepImage(void* texture)
 void setImage(PwPage* handle, void* texture)
 {
     page(handle).image(texture);
+}
+
+void setPixels(PwPage* handle, const char* key, const void* rgba, int width, int height)
+{
+    if (const void* picture = key ? modulePicture(key, rgba, width, height) : nullptr)
+        page(handle).image(const_cast<void*>(picture));
 }
 
 void addTile(PwPage* handle, const char* title, const char* group, const char* note, const char* badge, bool locked)
@@ -367,6 +374,7 @@ PwHost hostApi(Menu& menu)
             const std::size_t added = xm::addTranslations(text ? text : "", &problems);
             log("translations: {} texts added{}{}", added, problems.empty() ? "" : ", refused: ", problems);
         },
+        .pixels = setPixels,
     };
 }
 

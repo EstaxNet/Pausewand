@@ -17,7 +17,7 @@ flowchart TB
             files["Files<br/>src/host/files, src/store"]
             loader["Module loader<br/>src/host/modules"]
         end
-        modules["Modules<br/>unreal_values.dll, yours"]
+        modules["Modules<br/>unreal_values.dll, cry_values.dll, yours"]
         engine["The game and its engine"]
     end
     pak[("Pausewand.pak<br/>shipped")]
@@ -208,7 +208,26 @@ adds or removes items through the game's own functions, so that the game's inter
 
 **`modules/unreal_values/`** builds the menu of an Unreal game from its [manifest](manifest.md).
 
-## 7. Sealed packs
+## 7. The CryEngine kit
+
+A CryEngine game keeps its rules in Lua, so the way in is its own script system rather than reflection
+(`src/cry/`, [CryEngine manifests](cryengine.md)):
+
+- **Lua on the main thread** (`script`): the script system's class is found by its RTTI name, and its `Update`, called
+  once per frame on the main thread, is replaced in its virtual table. Queued chunks run there, after the game's own
+  update, through Lua 5.1's `lua_load` and `lua_pcall`, found from what the base library's `loadstring`, `pcall` and
+  `next` call.
+- **Manifest** (`manifest`): lines of Lua for switches, buttons, values shown, money and the inventory.
+- **Game files** (`pak`): the game's zip archives read directly, for item pictures in DDS (BC1, BC3, BC7), decoded to
+  pixels and handed to the menu through the SDK's `pixels`.
+
+**`modules/cry_values/`** builds the menu of a CryEngine game from its manifest: the same Player page and inventory
+grids as for Unreal.
+
+Such a game's code may sit in a DLL beside a small executable: the input guard hooks the imports of the module that made
+the swapchain too, and blocks DirectInput 8 keyboards and mice in dinput8's own device class.
+
+## 8. Sealed packs
 
 A manifest and theme can ship as a sealed pack (`.pwpack`, `src/pack/`): encrypted with AES-256-GCM and signed with
 ECDSA P-256 over SHA-256, with Windows CNG. The module that opens them holds the key, built in from a folder outside

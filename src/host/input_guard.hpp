@@ -2,11 +2,18 @@
 
 #include <windows.h>
 
+#include <cstddef>
+
 namespace xm {
 
 // Hides the keyboard, mouse and gamepad from the game while the menu is open.
-// Releases always pass through, so no key stays held down on the game side.
-void installInputGuard(HWND window);
+// Releases always pass through, so no key stays held down on the game side. `gameModule`: the module whose code made
+// the swapchain, when it is not the executable (a game whose code is in a DLL): its imports are hooked too.
+void installInputGuard(HWND window, HMODULE gameModule = nullptr);
+// Hooks DirectInput 8 keyboards and mice, once, if the game has loaded dinput8.dll.
+void hookDirectInputIfLoaded();
+// Whether a module is the game's own code: in the executable's folder, not the executable, not a graphics layer.
+bool isGameCode(HMODULE module);
 void setInputBlocked(bool blocked);
 // Logs the input paths the game has loaded that are not blocked.
 void reportUnguardedInputs();
@@ -26,5 +33,9 @@ PointerMotion takePointerMotion();
 
 // Turns presses into releases and clears movement. `bytes`: size read by GetRawInputData.
 void neutralize(RAWINPUT& input, UINT bytes);
+
+// DirectInput buffered events (DIDEVICEOBJECTDATA, `size` bytes each): only the releases kept, packed at the start;
+// for a mouse its motion is dropped too. Returns how many are left.
+std::size_t keepReleases(void* events, std::size_t count, std::size_t size, bool keyboard);
 
 } // namespace xm

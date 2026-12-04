@@ -1,10 +1,11 @@
-# Writing a module (SDK 1.3)
+# Writing a module (SDK 1.5)
 
 A module adds pages to a game's Pausewand menu. It is a Windows x64 DLL that includes one file, `sdk/pausewand.h`,
 and exports one function. This guide builds a first module step by step, explains the few rules a module lives by,
 then describes every function the menu offers. The header stays the exact reference: each field is commented there.
 
-For a game made with Unreal Engine, you may not need code at all: see [Unreal manifests](manifest.md).
+For a game made with Unreal Engine or CryEngine, you may not need code at all: see [Unreal manifests](manifest.md)
+and [CryEngine manifests](cryengine.md).
 
 ## What a module is
 
@@ -137,7 +138,7 @@ page, until it is rebuilt. Globals, or objects you never free, are the simple wa
 
 `host->version` is the runtime's `PW_SDK_VERSION`, major version in the high 16 bits. Refuse to start if the major
 version differs. Every 1.x keeps the fields of `PwHost` as they are and only adds new ones at the end. A function
-added after 1.0 is marked "since 1.1", "since 1.2" or "since 1.3" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
+added after 1.0 is marked "since 1.1" to "since 1.5" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
 module also starts on an older runtime, without that function.
 
 ```cpp
@@ -208,6 +209,9 @@ the order `fill` added them. In `fill`:
 - `tile(page, title, group, note, badge, locked)` adds a tile: `group` files it ("Potions"), `note` shows in a corner
   ("x 5"), `badge` too ("QUEST"); a locked tile is shown but never acted on;
 - `image(page, texture)` gives it the game's own picture (its Direct3D texture);
+- `pixels(page, key, rgba, width, height)` (since 1.5) gives it a picture the module made itself, from a game file it
+  decoded: 8-bit RGBA, 1024 pixels at most each way. The menu copies it the first time a key is given and keeps it;
+  later fills pass the key with null pixels. It becomes a texture only when shown;
 - `describe(page, text)` gives it a description, lines separated by `\n`: the game's text for the item, and anything
   worth knowing (its weight, its price);
 - `loading(page, text)` shows what is still loading, with a spinner, until a fill gives none.

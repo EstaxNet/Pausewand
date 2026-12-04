@@ -7,9 +7,9 @@
 
 namespace xm {
 
-bool patchImport(const char* dll, const char* name, unsigned short ordinal, void* replacement, void** original)
+bool patchImport(const char* dll, const char* name, unsigned short ordinal, void* replacement, void** original, void* module)
 {
-    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* base = static_cast<BYTE*>(module ? module : GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const auto& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!imports.VirtualAddress)
@@ -35,8 +35,14 @@ bool patchImport(const char* dll, const char* name, unsigned short ordinal, void
             patched = true;
         }
     }
-    if (patched)
+    if (patched && module) {
+        char path[MAX_PATH] = "?";
+        GetModuleFileNameA(static_cast<HMODULE>(module), path, MAX_PATH);
+        const char* file = std::strrchr(path, '\\');
+        log("{} hooked in the imports of {} ({})", name, file ? file + 1 : path, dll);
+    } else if (patched) {
         log("{} hooked in the game imports ({})", name, dll);
+    }
     return patched;
 }
 

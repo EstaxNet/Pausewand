@@ -41,6 +41,7 @@ manifest. [How it works](docs/architecture.md) follows a launch step by step.
 | Use Pausewand in a game | [Installing](docs/installing.md) |
 | Understand the words used here | [Concepts](docs/concepts.md) |
 | Support an Unreal game without code | [Unreal manifests](docs/manifest.md), a tutorial then the reference |
+| Support a CryEngine game without code | [CryEngine manifests](docs/cryengine.md): lines of Lua the game runs |
 | Write a module for any game | [Writing a module](docs/sdk.md), a first module in four steps |
 | Give a game its look | [Themes](docs/themes.md) |
 | Build Pausewand and run its tests | [Building](docs/building.md) |
@@ -70,6 +71,7 @@ The menu opens with **Insert**, or **LB + D-pad down** on a gamepad.
 | `src/view/` | The menu's drawing (Dear ImGui) |
 | `src/store/` | `Pausewand.pak` and the player's store |
 | `src/unreal/`, `modules/unreal_values/` | The Unreal kit and the generic Unreal module |
+| `src/cry/`, `modules/cry_values/` | The CryEngine kit (Lua in the game's script system, its paks) and the generic CryEngine module |
 | `src/pack/` | Sealed packs: a manifest and theme encrypted and signed |
 | `sdk/pausewand.h` | The C interface a module includes (SDK 1.2) |
 | `examples/` | Two example modules |

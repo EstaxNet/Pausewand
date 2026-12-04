@@ -1,0 +1,147 @@
+#include "cry/manifest.hpp"
+
+#include "core/manifest.hpp" // versionNumbers
+
+#include <format>
+#include <sstream>
+#include <utility>
+
+namespace xm::cry {
+namespace {
+
+// The keys whose line is one value: the rest of the line, kept as it is.
+constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
+    {"game", &Manifest::game},       {"exe", &Manifest::exe},         {"engine", &Manifest::engine},
+    {"script", &Manifest::script},   {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme},
+    {"translations", &Manifest::translations}, {"build", &Manifest::build}, {"define", &Manifest::define},
+    {"ready", &Manifest::ready},     {"gold", &Manifest::gold},       {"carried", &Manifest::carried},
+    {"catalog", &Manifest::catalog}, {"give", &Manifest::give},       {"remove", &Manifest::remove},
+};
+
+// The label first, quoted or one word, then the rest: the Lua.
+bool splitLabel(const std::string& rest, Line& line)
+{
+    std::size_t end = 0;
+    if (rest.starts_with('"')) {
+        end = rest.find('"', 1);
+        if (end == std::string::npos)
+            return false;
+        line.label = rest.substr(1, end - 1);
+        line.whole = true;
+        ++end;
+    } else {
+        end = rest.find_first_of(" \t");
+        line.label = rest.substr(0, end);
+    }
+    const std::size_t lua = end == std::string::npos ? std::string::npos : rest.find_first_not_of(" \t", end);
+    line.lua = lua == std::string::npos ? "" : rest.substr(lua);
+    return !line.label.empty() && !line.lua.empty();
+}
+
+} // namespace
+
+std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
+{
+    if (text.starts_with("\xEF\xBB\xBF"))
+        text.remove_prefix(3);
+    // Continuation lines joined to their line first, each with the number of its first line.
+    std::vector<std::pair<int, std::string>> lines;
+    std::istringstream in{std::string(text)};
+    int number = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++number;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const bool blank = line.find_first_not_of(" \t") == std::string::npos;
+        if (!blank && (line[0] == ' ' || line[0] == '\t')) {
+            if (lines.empty() || lines.back().second.starts_with('#')) {
+                error = std::format("line {}: a continuation line with no line before it", number);
+                return std::nullopt;
+            }
+            lines.back().second += "\n" + line;
+        } else if (!blank) {
+            lines.emplace_back(number, line);
+        }
+    }
+    Manifest manifest;
+    for (auto& [at, line] : lines) {
+        if (line.starts_with('#'))
+            continue;
+        const std::size_t keyEnd = line.find_first_of(" \t\n");
+        const std::string key = line.substr(0, keyEnd);
+        const std::size_t restAt = keyEnd == std::string::npos ? std::string::npos : line.find_first_not_of(" \t\n", keyEnd);
+        std::string rest = restAt == std::string::npos ? "" : line.substr(restAt);
+        while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t'))
+            rest.pop_back();
+        const auto bad = [&](std::string_view usage) {
+            error = std::format("line {}: {}", at, usage);
+            return std::nullopt;
+        };
+        std::string* single = nullptr;
+        for (const auto& [name, field] : kSingleKeys)
+            if (key == name)
+                single = &(manifest.*field);
+        if (single) {
+            if (rest.empty())
+                return bad(key + " needs a value");
+            *single = rest;
+        } else if (key == "requires") {
+            manifest.requiredMenu = rest;
+#ifdef PAUSEWAND_MENU_VERSION
+            const auto need = versionNumbers(rest), have = versionNumbers(PAUSEWAND_MENU_VERSION);
+            if (!need)
+                return bad("requires <menu version>");
+            if (have && *need > *have) {
+                error = std::format("this game's support needs Pausewand {} or later (this one is {})", rest, PAUSEWAND_MENU_VERSION);
+                return std::nullopt;
+            }
+#endif
+        } else if (key == "hold" || key == "call" || key == "show") {
+            Line entry;
+            if (!splitLabel(rest, entry))
+                return bad(key + " <label> <Lua>");
+            (key == "hold" ? manifest.holds : key == "call" ? manifest.calls : manifest.shows).push_back(std::move(entry));
+        } else if (key == "describe") {
+            Line entry;
+            if (!splitLabel(rest, entry))
+                return bad("describe <row text> <its line>");
+            manifest.descriptions[entry.label] = entry.lua;
+        } else if (key == "icons") {
+            std::istringstream words(rest);
+            Icons icons;
+            if (!(words >> icons.pak >> icons.prefix >> icons.suffix))
+                return bad("icons <pak> <prefix> <suffix>");
+            manifest.icons = icons;
+        } else if (!manifest.engine.empty() && manifest.engine != "cryengine") {
+            break; // another engine's manifest: said below, rather than its first line this parser does not know
+        } else {
+            return bad("unknown key " + key);
+        }
+    }
+    if (manifest.engine != "cryengine") {
+        error = "not a CryEngine manifest (engine " + manifest.engine + ")";
+        return std::nullopt;
+    }
+    if (manifest.exe.empty()) {
+        error = "no exe line";
+        return std::nullopt;
+    }
+    const int inventory = !manifest.carried.empty() + !manifest.catalog.empty() + !manifest.give.empty() + !manifest.remove.empty();
+    if (inventory != 0 && inventory != 4) {
+        error = "the inventory needs carried, catalog, give and remove lines";
+        return std::nullopt;
+    }
+    return manifest;
+}
+
+std::string fill(std::string lua, const std::map<std::string, std::string>& values)
+{
+    for (const auto& [name, value] : values) {
+        const std::string mark = "{" + name + "}";
+        for (std::size_t at = lua.find(mark); at != std::string::npos; at = lua.find(mark, at + value.size()))
+            lua.replace(at, mark.size(), value);
+    }
+    return lua;
+}
+
+} // namespace xm::cry
