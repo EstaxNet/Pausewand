@@ -13,19 +13,31 @@ A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
 
 ### Menu
 
+- Pausewand page: "Report a bug", in place of "Write a diagnostic report". The player may say what happened, sees what
+  goes with it, then either "Report on GitHub" (Pausewand's public bug page opened in the browser, in front of the game,
+  with the ticket written: the player's words, the game, the versions, the modules, the log's errors and the end of its
+  two last sessions, each line once with how many times it came ("(19x)"), as much as GitHub takes in an address, about
+  6000 characters; the player reads it and sends it) or "Copy the report" (the whole report on the clipboard, for Nexus,
+  Discord or a message). The report holds the log's last two sessions (the one running and the one before, where a crash
+  would be), the player's own folder written `%USERPROFILE%`, and is kept in `Pausewand` / `diagnostics`. Pausewand
+  itself sends nothing. A form for tickets opened on GitHub itself: `.github/ISSUE_TEMPLATE/bug_report.yml`.
 - CryEngine kit (`src/cry/`) and its generic module `cry_values`: a manifest of Lua lines, run in the game's own script
   system on its main thread (its `Update` replaced in the virtual table of `CScriptSystem`, found by RTTI; Lua 5.1's
   functions found through its base library). The Player page (values shown, buttons, money, "Infinite" switches) and
   the two inventory grids, with the game's item pictures read from its own paks (DDS in BC1, BC3, BC7). See
   [CryEngine manifests](docs/cryengine.md).
 - CryEngine games' Overlay page: marks over what the manifest's mark lines find around the player (range, a switch
-  per line, arrows at the screen's edge for what is out of view), from the game's own view (camera line). Not yet: the
-  radar, the session summary, the treasure detector, the threat alert.
+  per line, arrows at the screen's edge for what is out of view), from the game's own view (camera line); the radar,
+  the threat alert (points flagged `h`) and the treasure detector (points flagged `t`), drawn and heard as in Unreal
+  games: one shared code for both; the Minimum value choice when a mark line names `{minimum}`; the session summary
+  (a point gone while near, by the id a mark line may give, and the way walked); an `overlayhide` line, nothing drawn
+  over the game while it answers true (its photo mode, its pauses).
 - CryEngine games' Field of view, on the Pausewand page as in Unreal games, from the manifest's fov and setfov lines.
 - Diagnostics: Pausewand.ini's `[debug] d3d12=1` turns Direct3D 12's debug layer on and writes what it reports to the
   log (200 messages at most).
 - CryEngine games' World page: the game's speed (x0.25 to x4, given again after each load) and saved positions (save,
-  go back, rename, forget, back to the last point), from the manifest's speed, position and teleport lines.
+  go back, rename, forget, back to the last point), from the manifest's speed, position and teleport lines; `switch`
+  lines, switches given to the game when changed and again after each load (Hide the interface, say).
 - SDK 1.5: `pixels`, a tile's picture from pixels the module made itself (a game file it decoded) rather than a game
   texture; kept by key, made into a texture only when shown.
 - Input: a game whose code sits in a DLL beside a small executable has that DLL's imports hooked too (the module that
@@ -34,6 +46,16 @@ A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
 - Mouse cursor: while the menu is open, the game's own cursor is hidden (the menu draws its pointer), and given back
   when it closes. Before, a game showing its cursor (in its inventory, its map) had two on screen.
 - Captures (the creator tools' screenshots) read scRGB frames (16-bit float, a game in HDR that does not use HDR10).
+
+### Fixed
+
+- A game freezing for good the first time the menu draws text or a picture (opened with Insert, or a banner; reported on
+  GitHub, issue #1, not reproduced here). The likely cause, removed: the menu's texture uploads went through the game's
+  own command queue and were waited for inside Present; a game that has its queue wait for something it signals only
+  after Present (frame generation, frame pacing) never got there. The uploads now go through the menu's own queue, and
+  no wait for the GPU lasts more than 5 s: past that, frames of the menu are skipped, without waiting, until the GPU has
+  done its work; after 30 s of it, the menu turns itself off for the session and says so in Pausewand.log. The game goes
+  on either way.
 
 ### Known issues
 

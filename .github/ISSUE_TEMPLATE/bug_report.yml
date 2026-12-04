@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in the menu does not work, or the game misbehaves with it.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Thanks for reporting!**
+        Easiest way: in the game, open the menu (Insert), go to **Pausewand > Report a bug** and click **Report on GitHub**.
+        It writes the whole ticket for you, the log included. If the menu will not open, fill in this form instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, and what went wrong.
+      placeholder: "I opened the menu with Insert and the game froze."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: "1. Load a save  2. Press Insert"
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      placeholder: "The game, and its version if you know it"
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Pausewand version
+      description: Shown at the bottom right of the menu, or on the mod's page.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        Open the file `Pausewand.log` in the game's folder (next to `Pausewand.asi`), copy its end and paste it here.
+        Or, if the menu opens: Pausewand > Report a bug > Copy the report, then Ctrl+V here.
+      render: text

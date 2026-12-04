@@ -59,9 +59,11 @@ which can be deleted at any time.
 
 - `Pausewand.log`, next to `Pausewand.asi`, says what the menu found: the graphics API, the modules started, and why a
   module or a feature was not.
-- The menu's **Pausewand** section can write a diagnostic report: the game's executable size and date, Pausewand's
-  version, the modules installed, the settings kept and the end of the log. It is written to a `Pausewand\diagnostics`
-  folder next to `Pausewand.asi`, and nothing is sent anywhere.
+- The menu's **Pausewand > Report a bug** page writes a report: the versions, the game's executable size and date, the
+  modules installed, the settings kept and the log's last two sessions, the Windows user name left out. **Report on
+  GitHub** opens the bug page in your browser with the ticket already written, for you to check and send; **Copy the
+  report** puts it on the clipboard, to paste anywhere else. A copy is kept in a `Pausewand\diagnostics` folder next to
+  `Pausewand.asi`. The menu itself sends nothing.
 - A game update can move what a module relies on. A row the game no longer allows is greyed out with the reason, and
   the menu says when the game changed since its module was made.
 - Back up your saves before trying new features.

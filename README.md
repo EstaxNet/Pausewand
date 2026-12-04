@@ -56,7 +56,8 @@ manifest. [How it works](docs/architecture.md) follows a launch step by step.
 - One theme per game: colors, fonts, shapes, and two images of its own.
 - English, French, German, Spanish, Italian, Polish, Russian, Japanese, Korean and Chinese.
 - Settings kept per game in the player's own folder, apart from what is shipped, so that an update never erases them.
-- Rows a game version lacks are greyed out, with the reason; a diagnostic report can be written from the menu.
+- Rows a game version lacks are greyed out, with the reason; a bug can be reported from the menu, the
+  ticket written for the player with the log's end.
 
 The menu opens with **Insert**, or **LB + D-pad down** on a gamepad.
 

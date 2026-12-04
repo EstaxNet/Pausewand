@@ -104,6 +104,28 @@ void addOwnSettings(xm::Menu& menu)
     own.describe("The options pinned with P, at the top left while playing.");
 }
 
+// A bug told from the menu: the player may say what happened, sees what goes with it, and one button opens the ticket,
+// already written, on Pausewand's public bug page; another copies the report for anywhere else. Nothing is sent by
+// Pausewand: the player's browser shows the ticket, the player sends it.
+void addBugPage(xm::Page& own, xm::Menu& menu, const std::filesystem::path& dir)
+{
+    static std::string what; // what the player typed, kept while the game runs
+    constexpr std::size_t kWhatMax = 600; // the ticket travels in an address: a few sentences
+    own.dynamic("Report a bug", [&menu, dir](xm::Page& page) {
+        page.decorate("status", xm::tr("Something broke? Two clicks and we get everything we need."));
+        page.text("What happened", [] { return what; }, [](std::string text) { what = std::move(text); }, kWhatMax);
+        page.describe("Optional. A sentence: what you did, what went wrong. You can also write it on GitHub.");
+        const xm::GameShown game = xm::gameShown();
+        page.info("Game", [game] { return game.version.empty() ? game.title : game.title + " " + game.version; });
+        page.info("Included", [] { return std::string(xm::tr("Game and mod versions, the log")); });
+        page.describe("Your Windows user name is removed from it.");
+        page.action("Report on GitHub", [&menu, dir] { xm::reportBug(dir, menu, xm::gameShown(), what, true); });
+        page.describe("Opens your browser over the game. Free GitHub account needed. Not signed in? Sign in, then click this again.");
+        page.action("Copy the report", [&menu, dir] { xm::reportBug(dir, menu, xm::gameShown(), what, false); });
+        page.describe("For Discord, Nexus or anywhere else: paste it with Ctrl+V.");
+    });
+}
+
 // The rest of the menu's own page, after the modules' rows, and the page put after theirs: what helps when something
 // goes wrong.
 void addOwnTools(xm::Menu& menu, const std::filesystem::path& dir)
@@ -116,12 +138,7 @@ void addOwnTools(xm::Menu& menu, const std::filesystem::path& dir)
         xm::notify(xm::tr("Cache cleared: read again from the game at the next launch"));
     });
     own.describe("What modules read from the game once and keep (the item catalog). Emptied by itself when the game is updated.");
-    own.action("Write a diagnostic report", [dir, &menu] {
-        const std::filesystem::path file = xm::writeDiagnostic(dir, menu);
-        xm::notify(file.empty() ? std::string(xm::tr("The report could not be written"))
-                                : xm::trf("Report written in Pausewand\\diagnostics: {}", xm::utf8(file.filename())));
-    });
-    own.describe("A text file to join to a request for help: game version, modules, settings, the end of the log. Nothing is sent.");
+    addBugPage(own, menu, dir);
 }
 
 // For automated tests: Pausewand.ini's [debug] open=1 opens the menu from the first frame, then plays its script letters.

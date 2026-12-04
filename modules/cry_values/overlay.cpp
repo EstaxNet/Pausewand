@@ -2,6 +2,7 @@
 
 #include "overlay.hpp"
 
+#include "../unreal_values/overlay_alerts.hpp"
 #include "../unreal_values/overlay_icons.hpp"
 #include "core/i18n.hpp"
 
@@ -38,13 +39,27 @@ constexpr std::array<const char*, 4> kRanges{"30 m", "50 m", "80 m", "120 m"};
 constexpr std::array<int, 4> kRangeMetres{30, 50, 80, 120};
 constexpr int kRangeAtFirst = 1; // 50 m
 
+constexpr int kMinimumAtFirst = 1; // 25: a game's own manifest first marked from there
+
 bool g_on = false;
 int g_range = kRangeAtFirst;
+int g_minimum = kMinimumAtFirst;
 bool g_arrows = true;
+bool g_threat = false; // "Threat alert"
+bool g_radar = false;
+bool g_sound = false;  // "Treasure detector"
+bool g_summary = false; // "Session summary"
 std::unique_ptr<bool[]> g_shown; // one per mark line
 
 constexpr auto kPointsEvery = 500ms;  // the points read again
 constexpr auto kIdle = 200ms;         // the overlay off, or no save: looked at again
+constexpr long long kViewFreshMs = 1000; // a view older than this is not where the camera is (as draw judges it)
+constexpr long long kStaleMs = 2000;  // points read longer ago say nothing to the sounds (a loading screen)
+// The session's summary: two reads further apart than this (the overlay off, a loading screen), or a stride longer than
+// this between them (a teleport, a fast travel), and what changed meanwhile is not the session's.
+constexpr long long kFollowedMs = 2000;
+constexpr double kStrideMetres = 25;
+constexpr double kGoneMarginMetres = 10; // a point nearer the range's edge may only have been walked away from
 constexpr double kTitleMetres = 10;   // nearer, a point says what it is, not only how far
 constexpr double kShrinkMetres = 60;  // the markers' size falls to its least at this distance
 constexpr float kEdgePx = 40;         // a point this close to the edge counts as out of view
@@ -59,14 +74,21 @@ constexpr std::array<std::uint32_t, 6> kLineColors{0xFF4AA2C9, 0xFF6FD18F, 0xFFF
 struct Point {
     double x = 0, y = 0, z = 0;
     std::string title;
+    std::string id; // the game's own, when the line gives one: the same thing from one read to the next
     std::size_t line = 0;
-    bool stolen = false, locked = false, hostile = false;
+    bool stolen = false, locked = false, hostile = false, treasure = false;
 };
 
 std::mutex g_lock;
 std::vector<Point> g_points;            // as last read
 std::optional<xm::cry::View> g_view;    // as last read
 std::atomic<long long> g_viewAt{0};     // when (ms): an old view (a loading screen) draws nothing
+// Metres from the camera to the closest treasure and enemy at the last read, -1 for none; when they were read (ms).
+std::atomic<float> g_treasureMetres{-1}, g_enemyMetres{-1};
+std::atomic<long long> g_pointsAt{0};
+std::atomic<bool> g_gameHides{false}; // the overlayhide line said so at the last read: nothing drawn
+std::vector<int> g_done;  // per mark line: points gone while near (emptied, picked up, defeated), under g_lock
+double g_walked = 0;      // metres, under g_lock
 
 long long nowMs()
 {
@@ -84,6 +106,18 @@ void sayChanged(std::string& last, const std::string& text)
 bool on()
 {
     return std::atomic_ref(g_on).load(std::memory_order_relaxed);
+}
+
+// A distance of the last read, or none (-1) when that read is old: the overlay off, a loading screen.
+float fresh(const std::atomic<float>& metres)
+{
+    return nowMs() - g_pointsAt > kStaleMs ? -1.0f : metres.load();
+}
+
+int minimumValue()
+{
+    using alerts::kMinimumValues;
+    return kMinimumValues[static_cast<std::size_t>(std::clamp(std::atomic_ref(g_minimum).load(), 0, static_cast<int>(kMinimumValues.size()) - 1))];
 }
 
 double rangeMetres()
@@ -105,13 +139,54 @@ std::vector<Point> parsePoints(const std::string& text, std::size_t line)
         point.line = line;
         if (a != std::string::npos)
             point.title = row.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1);
-        const std::string flags = b == std::string::npos ? "" : row.substr(b + 1);
+        const auto c = b == std::string::npos ? std::string::npos : row.find('	', b + 1);
+        const std::string flags = b == std::string::npos ? "" : row.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1);
+        if (c != std::string::npos)
+            point.id = row.substr(c + 1);
         point.stolen = flags.find('s') != std::string::npos;
         point.locked = flags.find('l') != std::string::npos;
         point.hostile = flags.find('h') != std::string::npos;
+        point.treasure = flags.find('t') != std::string::npos;
         points.push_back(std::move(point));
     }
     return points;
+}
+
+// The session's summary, from two reads that follow each other: a point of a line read both times, near enough the first
+// time, that is gone the second (a chest emptied, an item picked up, an enemy defeated) is done; and the way walked.
+// Under g_lock.
+void followSession(const std::vector<Point>& points, const std::vector<bool>& read, const xm::cry::View& view,
+                   const std::string& asked)
+{
+    static std::vector<Point> before;
+    static std::vector<bool> readBefore;
+    static double here[3] = {};
+    static long long at = 0;
+    static std::string askedBefore; // the range and the minimum value: other ones leave out points that are still there
+    const long long now = nowMs();
+    const double stride = std::hypot(view.place[0] - here[0], view.place[1] - here[1]);
+    if (at && now - at <= kFollowedMs && stride <= kStrideMetres && asked == askedBefore) {
+        g_walked += stride;
+        g_done.resize(g_manifest->marks.size());
+        const double nearEnough = rangeMetres() - kGoneMarginMetres;
+        for (const Point& point : before) {
+            // Near enough both before and now: one only walked or ridden away from leaves the range, it is not done.
+            const auto from = [&point](const double* place) {
+                return std::hypot(point.x - place[0], point.y - place[1], point.z - place[2]);
+            };
+            if (point.id.empty() || !read[point.line] || !readBefore[point.line] || from(here) > nearEnough ||
+                from(view.place) > nearEnough)
+                continue;
+            const bool still = std::ranges::any_of(points, [&](const Point& p) { return p.line == point.line && p.id == point.id; });
+            if (!still)
+                ++g_done[point.line];
+        }
+    }
+    before = points;
+    askedBefore = asked;
+    readBefore = read;
+    std::copy(std::begin(view.place), std::end(view.place), here);
+    at = now;
 }
 
 // The points of the lines switched on, twice a second; the menu's overlay set while the page is on.
@@ -130,24 +205,49 @@ void readPoints()
             std::this_thread::sleep_for(kIdle);
             continue;
         }
+        if (!g_manifest->overlayHide.empty()) { // the game's photo mode, its pauses: nothing over them
+            static std::string hideError;
+            std::string hide;
+            const bool answered = g_calls.lua(g_manifest->overlayHide, hide);
+            sayChanged(hideError, answered ? "" : "overlayhide line: " + hide);
+            g_gameHides = answered && hide == "true";
+        }
         std::vector<Point> points;
+        std::vector<bool> read(g_manifest->marks.size()); // the lines that answered this time
         std::string out;
-        const std::string range = std::format("{}", rangeMetres());
+        const std::string range = std::format("{}", rangeMetres()), minimum = std::format("{}", minimumValue());
         for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
             if (!std::atomic_ref(g_shown[i]).load())
                 continue;
-            if (g_calls.lua(xm::cry::fill(g_manifest->marks[i].lua, {{"range", range}}), out)) {
+            if (g_calls.lua(xm::cry::fill(g_manifest->marks[i].lua, {{"range", range}, {"minimum", minimum}}), out)) {
                 sayChanged(lastError[i], "");
+                read[i] = true;
                 auto found = parsePoints(out, i);
                 points.insert(points.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
             } else {
                 sayChanged(lastError[i], "mark " + g_manifest->marks[i].label + ": " + out);
             }
         }
+        float treasure = -1, enemy = -1; // for the sounds and the threat alert
         {
             std::lock_guard lock(g_lock);
+            // Only from a view of now: an old one (its line failing through a load, a fast travel) would put the
+            // points of the new place around the old one, every old point gone.
+            if (g_view && nowMs() - g_viewAt <= kViewFreshMs) {
+                followSession(points, read, *g_view, range + " " + minimum);
+                for (const Point& point : points) {
+                    const float metres = static_cast<float>(std::hypot(point.x - g_view->place[0], point.y - g_view->place[1], point.z - g_view->place[2]));
+                    if (point.treasure && (treasure < 0 || metres < treasure))
+                        treasure = metres;
+                    if (point.hostile && (enemy < 0 || metres < enemy))
+                        enemy = metres;
+                }
+            }
             g_points = std::move(points);
         }
+        g_treasureMetres = treasure;
+        g_enemyMetres = enemy;
+        g_pointsAt = nowMs();
         std::this_thread::sleep_for(kPointsEvery);
     }
 }
@@ -275,7 +375,7 @@ Seen seenBy(const Eye& eye, const Point& point)
 // At each frame the menu is closed: each point where the camera sees it, or the closest of its line as an arrow.
 void draw(PwCanvas* canvas)
 {
-    if (!on() || cursorShown() || nowMs() - g_viewAt > 1000)
+    if (!on() || cursorShown() || g_gameHides.load() || nowMs() - g_viewAt > kViewFreshMs)
         return;
     std::vector<Point> points;
     xm::cry::View view{};
@@ -288,6 +388,28 @@ void draw(PwCanvas* canvas)
     }
     float width = 0, height = 0, scale = 1;
     g_host->canvasInfo(canvas, &width, &height, &scale);
+    if (std::atomic_ref(g_radar).load(std::memory_order_relaxed)) {
+        std::vector<alerts::RadarDot> dots;
+        dots.reserve(points.size());
+        // CryEngine's axes turn the other way than Unreal's, which the shared radar counts in (its right is ahead's left
+        // here): given mirrored, y and the heading both turned over, its right is the screen's right again.
+        for (const Point& point : points)
+            dots.push_back({point.x - view.place[0], view.place[1] - point.y, colorOf(point)});
+        alerts::drawRadar(*g_host, canvas, dots, -std::atan2(view.ahead[1], view.ahead[0]), rangeMetres(), height, scale);
+    }
+    if (std::atomic_ref(g_summary).load(std::memory_order_relaxed)) {
+        std::vector<alerts::SummaryLine> lines;
+        double walked = 0;
+        {
+            std::lock_guard lock(g_lock);
+            for (std::size_t l = 0; l < g_done.size(); ++l)
+                lines.push_back({g_manifest->marks[l].label, g_done[l], kLineColors[l % kLineColors.size()]});
+            walked = g_walked;
+        }
+        alerts::drawSummary(*g_host, canvas, lines, walked, alerts::underRadar(std::atomic_ref(g_radar).load(), height, scale), scale);
+    }
+    if (std::atomic_ref(g_threat).load(std::memory_order_relaxed))
+        alerts::drawThreat(*g_host, canvas, fresh(g_enemyMetres), width, height, scale);
     const Eye eye = eyeOf(view, width, height, scale);
     std::vector<Seen> seen;
     seen.reserve(points.size());
@@ -327,14 +449,35 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
     host->describe(page, "Markers over what is switched on below, while the menu is closed.");
     host->choice(page, "Range", &g_range, kRanges.data(), static_cast<int>(kRanges.size()));
     host->describe(page, "How far around you things are marked.");
+    if (std::ranges::any_of(manifest.marks, [](const xm::cry::Mark& mark) { return mark.lua.find("{minimum}") != std::string::npos; })) {
+        host->choice(page, "Minimum value", &g_minimum, alerts::kMinimums.data(), static_cast<int>(alerts::kMinimums.size()));
+        host->describe(page, "Items worth less are not marked.");
+    }
     g_shown = std::make_unique<bool[]>(manifest.marks.size());
     for (std::size_t i = 0; i < manifest.marks.size(); ++i) {
         g_shown[i] = true;
         host->toggle(page, manifest.marks[i].label.c_str(), &g_shown[i]);
         host->describe(page, "Marked when it is near.");
     }
+    const bool sounds = PW_HAS(host, tone);
+    if (sounds) {
+        host->toggle(page, "Threat alert", &g_threat);
+        host->describe(page, "An enemy within 20 m: two low beeps and a red warning at the top of the screen.");
+    }
+    host->toggle(page, "Radar", &g_radar);
+    host->describe(page, "A small map at the screen's left: what is around you, the view's direction up.");
+    host->toggle(page, "Session summary", &g_summary);
+    host->describe(page, "What you emptied, gathered and defeated while the overlay was on, and how far you walked.");
     host->toggle(page, "Arrows at the screen's edge", &g_arrows);
     host->describe(page, "What is out of view shows as an arrow, where to turn.");
+    if (sounds) {
+        host->toggle(page, "Treasure detector", &g_sound);
+        host->describe(page, "Beeps faster and higher as you near the closest treasure, within 30 m.");
+        // Quiet too while the game hides the overlay (its photo mode, its pauses).
+        alerts::startSounds(host, {[] { return on() && std::atomic_ref(g_sound).load() && !g_gameHides.load(); },
+                                   [] { return on() && std::atomic_ref(g_threat).load() && !g_gameHides.load(); },
+                                   [] { return fresh(g_treasureMetres); }, [] { return fresh(g_enemyMetres); }});
+    }
     std::thread(readPoints).detach();
     std::thread(readView).detach();
 }

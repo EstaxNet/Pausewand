@@ -25,7 +25,7 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_compile_options(imgui PRIVATE /W0)
 
-add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp)
+add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp)
 target_include_directories(xm_core PUBLIC src)
 
 # Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).
@@ -49,7 +49,7 @@ add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src
 target_include_directories(Pausewand PRIVATE sdk)
 set_target_properties(Pausewand PROPERTIES SUFFIX ".asi")
 target_compile_definitions(Pausewand PRIVATE NOMINMAX PAUSEWAND_VERSION="${PROJECT_VERSION}")
-target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput dxguid ole32 windowscodecs version xaudio2)
+target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput dxguid ole32 shell32 advapi32 windowscodecs version xaudio2)
 
 # Example module; built into modules\, then installed into the test Pausewand.pak (below).
 add_library(example_module SHARED examples/example_module/example_module.cpp)
@@ -107,7 +107,7 @@ target_link_libraries(xm_pack PUBLIC bcrypt)
 target_compile_definitions(xm_pack PRIVATE NOMINMAX)
 
 # Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
+add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
             modules/unreal_values/positions.cpp)
 target_include_directories(unreal_values PRIVATE sdk)
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
@@ -127,7 +127,7 @@ set_target_properties(unreal_values PROPERTIES OUTPUT_NAME unreal_values
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
-add_library(cry_values SHARED modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/unreal_values/overlay_icons.cpp)
+add_library(cry_values SHARED modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp)
 target_include_directories(cry_values PRIVATE sdk)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
 if(PAUSEWAND_PACK_KEYS_DIR)

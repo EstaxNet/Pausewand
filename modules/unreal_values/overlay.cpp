@@ -7,6 +7,7 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+#include "overlay_alerts.hpp"
 #include "overlay_icons.hpp"
 #include "core/i18n.hpp"
 
@@ -48,8 +49,6 @@ bool g_herbalist = false; // "Herbalist"
 bool g_threat = false; // "Threat alert"
 constexpr std::array<const char*, 4> kRanges{"30 m", "50 m", "80 m", "120 m"};
 constexpr std::array<float, 4> kRangeCm{3000, 5000, 8000, 12000};
-constexpr std::array<const char*, 6> kMinimums{"Any", "25", "50", "100", "250", "500"};
-constexpr std::array<int, 6> kMinimumValues{0, 25, 50, 100, 250, 500};
 constexpr std::array<std::uint32_t, 6> kColors{0xFF3FC8FF, 0xFF6BD96B, 0xFFFFB45A, 0xFFE070E0, 0xFF5A8CFF, 0xFFE0E0E0};
 // The page's choices as values; the menu may write any index, so it is kept within the lists.
 float rangeCm()
@@ -58,11 +57,9 @@ float rangeCm()
 }
 int minimumValue()
 {
+    using alerts::kMinimumValues;
     return kMinimumValues[static_cast<std::size_t>(std::clamp(std::atomic_ref(g_minimum).load(), 0, static_cast<int>(kMinimumValues.size()) - 1))];
 }
-constexpr float kBeepRangeCm = 3000;
-constexpr float kThreatCm = 2000;          // an enemy closer sets off the threat alert
-constexpr std::uint32_t kThreatColor = 0xFF4040FF;
 constexpr double kLiftCm = 50;          // a marker a little above the place (an actor's root is at its feet)
 constexpr float kEdgePx = 40;           // nearer the screen's edge than this, a point counts as out of view
 constexpr float kArrowInsetPx = 60;     // the arrows' ellipse, inside the screen's edge
@@ -94,9 +91,6 @@ constexpr unsigned long long kRecipesMs = 30000; // the recipes asked again afte
 constexpr unsigned long long kRecipesRetryMs = 5000; // or after this when they could not be asked yet
 constexpr std::uint32_t kMissingColor = 0xFF40D0FF; // gold
 constexpr double kStrideCm = 2500; // more in a second is a jump of the game's (fast travel, a teleport), not walked
-constexpr float kRadarPx = 80;     // the radar's radius, times the menu's scale
-constexpr float kLeftPx = 30;      // the radar and the summary, from the screen's left, times the menu's scale
-constexpr float kLeftTop = 0.25f;  // the radar's top (or the summary's, without it), a part of the screen's height
 constexpr std::uint32_t kMarkerColor = 0xFFFFFFFF;
 constexpr std::uint32_t kBarBack = 0xC0101010, kBarFill = 0xFF4040E0;
 // The rarities' colors (0xAABBGGRR), from junk to mythic.
@@ -627,51 +621,27 @@ std::optional<Eye> readEye(const View& camera)
     return eye;
 }
 
-// The radar, at the screen's left: the points around the player seen from above, the view's direction up, the page's
-// range at its edge; the map's marker white. Then, under it, the session's summary when switched on.
+// The radar, at the screen's left (shared with every engine's overlay): the points around the player seen from above,
+// the view's direction up, the page's range at its edge; the map's marker white, at the edge when farther.
 void drawRadar(PwCanvas* canvas, const std::vector<Point>& points, const std::array<double, 3>& here, double yaw, float range,
                float height, float scale)
 {
-    const float radius = kRadarPx * scale, cx = kLeftPx * scale + radius, cy = height * kLeftTop + radius;
-    g_host->drawCircle(canvas, cx, cy, radius, kShade, 0.0f);
-    g_host->drawCircle(canvas, cx, cy, radius, 0x80FFFFFF, 1.5f * scale);
-    g_host->drawCircle(canvas, cx, cy, radius * 0.5f, 0x40FFFFFF, 1.0f * scale);
-    const double cw = std::cos(yaw), sw = std::sin(yaw);
+    std::vector<alerts::RadarDot> dots;
+    dots.reserve(points.size());
     for (const Point& point : points) {
-        const double dx = point.x - here[0], dy = point.y - here[1];
-        const double ahead = dx * cw + dy * sw, aside = -dx * sw + dy * cw; // forward and right of the view
-        float px = cx + static_cast<float>(aside / range) * radius, py = cy - static_cast<float>(ahead / range) * radius;
         const bool isMarker = isMapMarker(point);
-        if (const float d = std::hypot(px - cx, py - cy), rim = radius - 3.0f * scale; d > rim) {
-            if (!isMarker)
-                continue;
-            px = cx + (px - cx) * rim / d; // the marker farther than the range: at the edge, toward it
-            py = cy + (py - cy) * rim / d;
-        }
         const std::uint32_t color = isMarker ? kMarkerColor : point.stolen ? kTheft : kColors[point.line % kColors.size()];
-        g_host->drawCircle(canvas, px, py, (isMarker ? 4.5f : 3.5f) * scale, color, 0.0f);
+        dots.push_back({point.x - here[0], point.y - here[1], color, isMarker});
     }
-    // The player: an arrow at the middle, pointing up.
-    const float s = 7.0f * scale;
-    g_host->drawLine(canvas, cx, cy - s, cx - s * 0.7f, cy + s * 0.7f, 0xFFFFFFFF, 2.0f * scale);
-    g_host->drawLine(canvas, cx, cy - s, cx + s * 0.7f, cy + s * 0.7f, 0xFFFFFFFF, 2.0f * scale);
+    alerts::drawRadar(*g_host, canvas, dots, yaw, range, height, scale);
 }
 
 void drawSummary(PwCanvas* canvas, const std::vector<int>& done, double walkedCm, float top, float scale)
 {
-    float y = top;
-    const float x = kLeftPx * scale;
-    g_host->drawText(canvas, x, y, xm::tr("Session"), 0xFFFFFFFF, 17.0f * scale, 0);
-    y += 24.0f * scale;
+    std::vector<alerts::SummaryLine> lines;
     for (std::size_t l = 0; l < done.size() && l < g_lines.size(); ++l)
-        if (done[l] > 0) {
-            const std::string text = std::format("{}: {}", xm::tr(g_lines[l].label.c_str()), done[l]);
-            g_host->drawText(canvas, x, y, text.c_str(), kColors[l % kColors.size()], 15.0f * scale, 0);
-            y += 20.0f * scale;
-        }
-    const std::string walked = walkedCm >= 100000 ? std::format("{}: {:.1f} km", xm::tr("Walked"), walkedCm / 100000.0)
-                                                  : std::format("{}: {:.0f} m", xm::tr("Walked"), walkedCm / 100.0);
-    g_host->drawText(canvas, x, y, walked.c_str(), 0xFFE0E0E0, 15.0f * scale, 0);
+        lines.push_back({g_lines[l].label, done[l], kColors[l % kColors.size()]});
+    alerts::drawSummary(*g_host, canvas, lines, walkedCm / 100.0, top, scale);
 }
 
 // A point's color on the screen: the map's marker, theft, a quest item, its rarity, else its line's.
@@ -773,12 +743,10 @@ void draw(PwCanvas* canvas, void*)
     if (radar)
         drawRadar(canvas, points, here, view[4] * kDegrees, rangeCm(), height, scale);
     if (std::atomic_ref(g_summary).load(std::memory_order_relaxed))
-        drawSummary(canvas, done, walkedCm, radar ? height * kLeftTop + 2.0f * kRadarPx * scale + 16.0f * scale : height * kLeftTop, scale);
+        drawSummary(canvas, done, walkedCm, alerts::underRadar(radar, height, scale), scale);
     // The threat alert, at the top middle: the closest enemy within 20 m.
-    if (const float enemy = g_enemyNear.load(); std::atomic_ref(g_threat).load(std::memory_order_relaxed) && enemy >= 0 && enemy <= kThreatCm) {
-        const std::string text = std::format("{}  {:.0f} m", xm::tr("Enemy near"), enemy / 100.0f);
-        g_host->drawText(canvas, width / 2.0f, height * 0.12f, text.c_str(), kThreatColor, 24.0f * scale, 1);
-    }
+    if (const float enemy = g_enemyNear.load(); std::atomic_ref(g_threat).load(std::memory_order_relaxed) && enemy >= 0)
+        alerts::drawThreat(*g_host, canvas, enemy / 100.0f, width, height, scale);
     const double pitch = view[3] * kDegrees, yaw = view[4] * kDegrees;
     const double cp = std::cos(pitch), sp = std::sin(pitch), cw = std::cos(yaw), sw = std::sin(yaw);
     const double forward[3] = {cp * cw, cp * sw, sp}, right[3] = {-sw, cw, 0}, up[3] = {-sp * cw, -sp * sw, cp};
@@ -833,49 +801,6 @@ void draw(PwCanvas* canvas, void*)
     }
 }
 
-// The detector: faster and higher as the closest treasure nears, within 30 m; quiet with the menu open.
-void beepLoop()
-{
-    for (;;) {
-        const float nearest = stale() ? -1.0f : g_nearest.load();
-        const bool on = std::atomic_ref(g_on).load() && std::atomic_ref(g_sound).load() && !g_host->menuOpen();
-        if (!on || nearest < 0 || nearest > kBeepRangeCm) {
-            Sleep(300);
-            continue;
-        }
-        const float closeness = 1.0f - nearest / kBeepRangeCm; // 0 far, 1 there
-        g_host->tone(600.0f + 900.0f * closeness, 70, 0.35f);
-        Sleep(static_cast<DWORD>(1400.0f - 1250.0f * closeness));
-    }
-}
-
-// The threat alert's sound: two low beeps when an enemy comes within 20 m, again only after none was that near for 5 s
-// (a fight does not keep beeping); quiet with the menu open.
-void threatLoop()
-{
-    unsigned long long clearSince = 0; // when no enemy was near any more; 0 while one is
-    bool armed = true;
-    for (;; Sleep(250)) {
-        const float enemy = stale() ? -1.0f : g_enemyNear.load();
-        const bool enemyNear = enemy >= 0 && enemy <= kThreatCm;
-        const bool on = std::atomic_ref(g_on).load() && std::atomic_ref(g_threat).load() && !g_host->menuOpen();
-        if (!enemyNear) {
-            if (!clearSince)
-                clearSince = GetTickCount64();
-            if (GetTickCount64() - clearSince > 5000)
-                armed = true;
-            continue;
-        }
-        clearSince = 0;
-        if (!on || !armed)
-            continue;
-        armed = false;
-        g_host->tone(260.0f, 120, 0.5f);
-        Sleep(180);
-        g_host->tone(220.0f, 160, 0.5f);
-    }
-}
-
 // The Overlay page: its switches and choices, each described, and one switch per detect line.
 void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
 {
@@ -885,7 +810,7 @@ void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
     host->describe(page, "Markers over what is switched on below, while the menu is closed.");
     host->choice(page, "Range", &g_range, kRanges.data(), static_cast<int>(kRanges.size()));
     host->describe(page, "How far around you things are marked.");
-    host->choice(page, "Minimum value", &g_minimum, kMinimums.data(), static_cast<int>(kMinimums.size()));
+    host->choice(page, "Minimum value", &g_minimum, alerts::kMinimums.data(), static_cast<int>(alerts::kMinimums.size()));
     host->describe(page, "Items worth less are not marked.");
     for (std::size_t i = 0; i < lines.size(); ++i) {
         g_shown[i] = true;
@@ -942,8 +867,11 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             });
         }
     }).detach();
-    std::thread(beepLoop).detach();
-    std::thread(threatLoop).detach();
+    // The sounds: what each needs, read here (a distance from an old look is none).
+    alerts::startSounds(host, {[] { return std::atomic_ref(g_on).load() && std::atomic_ref(g_sound).load(); },
+                               [] { return std::atomic_ref(g_on).load() && std::atomic_ref(g_threat).load(); },
+                               [] { return stale() || g_nearest.load() < 0 ? -1.0f : g_nearest.load() / 100.0f; },
+                               [] { return stale() || g_enemyNear.load() < 0 ? -1.0f : g_enemyNear.load() / 100.0f; }});
 }
 
 } // namespace overlay

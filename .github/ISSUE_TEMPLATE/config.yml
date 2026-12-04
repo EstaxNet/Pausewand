@@ -1,0 +1,3 @@
+# Tickets without a form stay allowed: the menu's "Report on GitHub" opens one already written (its title and text in
+# the page's address), which a form would replace with empty fields.
+blank_issues_enabled: true

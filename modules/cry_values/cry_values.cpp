@@ -308,6 +308,39 @@ void applySpeed(const xm::cry::Manifest& manifest)
     }
 }
 
+// The switch lines: each given to the game when it changes, and again after each load while on (by the worker). One
+// never switched on is not given its "off": the game's own state is left alone.
+std::unique_ptr<bool[]> g_switches; // one per switch line, the menu's
+std::vector<int> g_switchesSet;     // what each was last given: 0 off, 1 on, -1 never given (worker only)
+std::vector<bool> g_switchesAgain;  // given on, to give again (a load may have undone it) (worker only)
+
+void applySwitches(const xm::cry::Manifest& manifest)
+{
+    static std::vector<std::string> lastError(manifest.switches.size());
+    for (std::size_t i = 0; i < manifest.switches.size(); ++i) {
+        const int on = std::atomic_ref(g_switches[i]).load() ? 1 : 0;
+        // Off and never given: the game's own state left alone. Given already and not to give again: nothing to do.
+        if ((!on && g_switchesSet[i] < 0) || (on == g_switchesSet[i] && !g_switchesAgain[i]))
+            continue;
+        std::string out;
+        if (lua(xm::cry::fill(manifest.switches[i].lua, {{"on", on ? "true" : "false"}}), out)) {
+            g_switchesSet[i] = on;
+            g_switchesAgain[i] = false;
+            sayChanged(lastError[i], "");
+        } else {
+            sayChanged(lastError[i], manifest.switches[i].label + ": " + out);
+        }
+    }
+}
+
+// After a load (or what may be one: no answer), what the game forgets is given again.
+void giveAgain()
+{
+    g_speedSet = -1;
+    for (std::size_t i = 0; i < g_switchesSet.size(); ++i)
+        g_switchesAgain[i] = g_switchesSet[i] == 1;
+}
+
 struct Position {
     std::string map, name;
     double x = 0, y = 0, z = 0;
@@ -510,7 +543,7 @@ void fillPositions(PwPage* page, void*)
 void addWorldPage(const PwHost* host)
 {
     const xm::cry::Manifest& manifest = *g_manifest;
-    if (manifest.speed.empty() && manifest.position.empty())
+    if (manifest.speed.empty() && manifest.position.empty() && manifest.switches.empty())
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
@@ -526,6 +559,13 @@ void addWorldPage(const PwHost* host)
         host->action(world, "Back to the last point", backToLastPoint, nullptr);
         host->describe(world, "Where the character was before the last teleport.");
         host->dynamic(world, "Saved positions", fillPositions, nullptr);
+    }
+    g_switches = std::make_unique<bool[]>(manifest.switches.size());
+    g_switchesSet.assign(manifest.switches.size(), -1);
+    g_switchesAgain.assign(manifest.switches.size(), false);
+    for (std::size_t i = 0; i < manifest.switches.size(); ++i) {
+        host->toggle(world, manifest.switches[i].label.c_str(), &g_switches[i]);
+        host->describe(world, describedOr(manifest.switches[i].label, "Given to the game when switched, and again after each load."));
     }
 }
 
@@ -880,13 +920,13 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
 {
     std::string out;
     if (!manifest.ready.empty() && !lua(manifest.ready, out)) {
-        g_speedSet = -1; // a loading screen maybe, one save loaded from another without ready going false
+        giveAgain(); // a loading screen maybe, one save loaded from another without ready going false
         return std::nullopt;
     }
     const bool ready = manifest.ready.empty() || out == "true";
     if (ready != g_ready) {
         g_ready = ready;
-        g_speedSet = -1; // the game's speed given again after a load
+        giveAgain();
         say(ready ? "a save is loaded" : "no save loaded");
         if (!ready) { // the next save's items, not this one's
             std::lock_guard lock(g_itemsLock);
@@ -1008,6 +1048,7 @@ void work()
         checkPlaying(manifest);
         hold(manifest);
         applySpeed(manifest);
+        applySwitches(manifest);
         holdFieldOfView(manifest);
         if (runQueued())
             lastCarried = 0; // what an action changed, read at once

@@ -6,6 +6,7 @@
 #include "store/store.hpp"
 #include "core/pattern.hpp"
 #include "core/pixels.hpp"
+#include "core/report.hpp"
 #include "core/scan.hpp"
 #include "core/theme.hpp"
 #include "pack/pack.hpp"
@@ -2160,6 +2161,12 @@ static void cryManifest()
     CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nmark Chests chest return chests()\n", error) && error.find("camera") != std::string::npos);
     const auto playing = cry::parseManifest("exe G.exe\nengine cryengine\nready return ok()\nplaying return not paused()\n", error);
     CHECK(playing && playing->ready == "return ok()" && playing->playing == "return not paused()");
+    const auto switches = cry::parseManifest("exe G.exe\nengine cryengine\nswitch \"Hide the interface\" hud({on})\n", error);
+    CHECK(switches && switches->switches.size() == 1 && switches->switches[0].label == "Hide the interface" &&
+          switches->switches[0].lua == "hud({on})");
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nswitch\n", error));
+    const auto hiding = cry::parseManifest("exe G.exe\nengine cryengine\noverlayhide return paused()\n", error);
+    CHECK(hiding && hiding->overlayHide == "return paused()");
     const auto view = cry::parseView("1 2 3 0 1 0 0 0 1 0.76");
     CHECK(view && view->place[2] == 3 && view->ahead[1] == 1 && view->up[2] == 1 && view->fov == 0.76);
     CHECK(!cry::parseView("1 2 3 0 1 0 0 0 1") && !cry::parseView("1 2 3 0 1 0 0 0 1 0"));
@@ -2221,6 +2228,71 @@ static void cryPakAndPictures()
     const auto red = cry::decodeDds(bc1, width, height, error);
     CHECK(red.size() == 64 && red[0] == 255 && red[1] == 0 && red[2] == 0 && red[63] == 255);
     CHECK(cry::decodeDds("not a picture", width, height, error).empty() && !error.empty());
+}
+
+// The bug report: the player's folder out, the last sessions, the errors once each, the ticket's address.
+static void bugReport()
+{
+    using namespace xm::report;
+    CHECK(scrubbed(R"(C:\Users\Player\AppData\x and c:/users/player/y)", R"(C:\Users\Player)") == R"(%USERPROFILE%\AppData\x and %USERPROFILE%/y)");
+    CHECK(scrubbed("nothing here", R"(C:\Users\Player)") == "nothing here");
+    CHECK(scrubbed(R"(C:\Users\Max\a C:\Users\Maxine\b)", R"(C:\Users\Max)") == R"(%USERPROFILE%\a C:\Users\Maxine\b)");
+    // A ``` of the log's own does not end the ticket's code block.
+    CHECK(ticketBody({"t", "", "g", "", "", "lua error: ```x```\n"}).find("lua error: '''x'''\n```") != std::string::npos);
+    CHECK(withoutName(R"(D:\OneDrive - Player\x, player)", "Player") == R"(D:\OneDrive - %USERNAME%\x, %USERNAME%)");
+    CHECK(withoutName("an Al here", "Al") == "an Al here"); // too short to tell from a word
+    CHECK(withoutName("maximum, Max", "Max") == "maximum, %USERNAME%");            // inside a word: left alone
+    CHECK(withoutName("%USERPROFILE%\\x", "user") == "%USERPROFILE%\\x");          // inside a placeholder: left alone
+    CHECK(withoutName("the Game page", "Game") == "the %USERNAME% page");           // a whole word: taken out
+
+    // Cut on a character's start: "é" is two bytes, never split.
+    CHECK(cut("aé", 2) == "a" && cut("aé", 3) == "aé" && cut("abc", 2) == "ab" && cut("ab", 5) == "ab");
+    // Text before the first session's start is not called a session.
+    CHECK(logExcerpt("old line\n2026-12-04 10:00:00.001 [1] Pausewand loaded in A.exe\n", 5) ==
+          "Earlier:\nold line\nThis session:\n10:00:00 Pausewand loaded in A.exe\n");
+
+    const std::string log = "d t [1] Pausewand loaded in A.exe\nd t [1] old\n"
+                            "d t [2] Pausewand loaded in A.exe\nd t [2] middle\n"
+                            "d t [3] Pausewand loaded in A.exe\nd t [3] last\n";
+    CHECK(lastSessions(log, 2) == "d t [2] Pausewand loaded in A.exe\nd t [2] middle\nd t [3] Pausewand loaded in A.exe\nd t [3] last\n");
+    CHECK(lastSessions(log, 5) == log);
+    CHECK(lastSessions("no session line\n", 2) == "no session line\n");
+    // Only Pausewand's own first line starts a session, not a message quoting the words.
+    const std::string quoting = "d t [1] Pausewand loaded in A.exe\nd t [1] mod: Pausewand loaded before it\n";
+    CHECK(lastSessions(quoting, 1) == quoting);
+
+    const std::string errors = "d t [1] Torch not found (A 0x1F00)\nd t [1] all fine\nd t [1] Torch not found (A 0x2E00)\n"
+                               "d t [1] speed line: error 12\n";
+    const std::string summary = errorSummary(errors, 1000);
+    CHECK(summary == "speed line: error 12\n(2x) Torch not found (A 0x2E00)\n");
+    CHECK(errorSummary("d t [1] all fine\n", 1000).empty());
+    CHECK(errorKinds(errors) == 2 && errorKinds("d t [1] all fine\n") == 0);
+    CHECK(errorSummary(errors, 25) == "speed line: error 12\n+ 1 more in the whole report\n");
+
+    CHECK(urlEncoded("a b&é") == "a%20b%26%C3%A9");
+    const Ticket ticket{"Game: froze", "It froze.", "Game (game 1.0)", "a.dll\n", "", "This session:\n22:16:55 a\n"};
+    const std::string body = ticketBody(ticket);
+    CHECK(body.starts_with("### What happened\nIt froze.\n\n### Game\nGame (game 1.0)\n"));
+    CHECK(body.find("Modules: a.dll\nErrors in the log: none.\n") != std::string::npos);
+    CHECK(ticketBody({"t", "", "g", "a.dll\nb.dll\n", "speed line: error\n", ""}).find("Modules: a.dll, b.dll\nErrors in the log:\n```text\nspeed line: error\n```") != std::string::npos);
+    CHECK(body.find("### Log (its end)\n```text\nThis session:\n22:16:55 a\n```\n") != std::string::npos);
+    CHECK(body.ends_with("22:16:55 a\n```\n\n") && body.find("<!--") == std::string::npos);
+    CHECK(ticketBody({"t", "", "g", "", "", ""}).find("### Log") == std::string::npos);
+    CHECK(ticketBody({"t", "", "g", "", "", ""}).find("<!-- Write here what you did") != std::string::npos);
+    CHECK(ticketBody({"t", "", "g", "", "", "", "r.txt"}).ends_with("Whole report on the player's PC: `r.txt`, in the game's folder, `Pausewand\\diagnostics`.\n"));
+
+    // The log's end: each session's last lines, with only their time of day.
+    const std::string sessions = "2026-12-04 10:00:00.001 [1] Pausewand loaded in A.exe\n2026-12-04 10:00:01.002 [1] one\n"
+                                 "2026-12-04 10:00:02.003 [1] two\n2026-12-04 11:00:00.001 [2] Pausewand loaded in A.exe\n"
+                                 "2026-12-04 11:00:05.004 [2] three\n";
+    CHECK(logExcerpt(sessions, 2) == "The session before:\n...\n10:00:01 one\n10:00:02 two\nThis session:\n11:00:00 Pausewand loaded in A.exe\n11:00:05 three\n");
+    CHECK(logExcerpt("plain line\n", 5) == "This session:\nplain line\n");
+    // A line said again is one line with its count, at its last time; the latest events stay last.
+    const std::string repeated = "2026-12-04 10:00:00.001 [1] frames over 50 ms: 3\n2026-12-04 10:00:01.001 [1] torch not found\n"
+                                 "2026-12-04 10:00:05.001 [1] frames over 50 ms: 7\n2026-12-04 10:00:09.001 [1] menu opened\n";
+    CHECK(logExcerpt(repeated, 5) == "This session:\n10:00:01 torch not found\n10:00:05 (2x) frames over 50 ms: 7\n10:00:09 menu opened\n");
+    CHECK(logExcerpt(repeated, 1) == "This session:\n...\n10:00:09 menu opened\n");
+    CHECK(issueUrl(ticket) == std::string(kNewIssue) + "?title=Game%3A%20froze&body=" + urlEncoded(body));
 }
 
 int main()
@@ -2290,6 +2362,7 @@ int main()
     playScript();
     cryManifest();
     cryPakAndPictures();
+    bugReport();
 
     std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
     return failures != 0;

@@ -23,6 +23,8 @@
 //     speed <Lua>                       sets the game's speed to {speed} (0.25 to 4): the Game speed choice
 //     position <Lua>                    where the character stands: "x y z map", map a word
 //     teleport <Lua>                    moves the character to {x} {y} {z}: saved positions, the last point
+//     switch <label> <Lua>              a switch (a quoted label: its whole text); the Lua runs with {on} true or
+//                                       false when it changes, and again after each load while it is on
 //
 // The Pausewand page's Field of view (both or neither):
 //     fov <Lua>                         the view's degrees, as the game has them now
@@ -31,10 +33,13 @@
 // The Overlay page (marks need the camera line):
 //     camera <Lua>                      the view: "x y z  fx fy fz  ux uy uz  fov", its place, the direction it looks,
 //                                       its up, and its vertical field of view in radians
-//     mark <label> <icon> <Lua>         one switch: the points around the player within {range} metres, one per line,
-//                                       "x y z", then by tabs its title and its flags (s: theft, l: locked, h: an
-//                                       enemy, in red); icon:
-//                                       chest, gem, sword, swords, leaf, bag, scales, or another word for a ring
+//     overlayhide <Lua>                 true while nothing may be drawn over the game (its photo mode, its pauses)
+//     mark <label> <icon> <Lua>         one switch: the points around the player within {range} metres (and worth
+//                                       {minimum} or more, when named: the page's Minimum value), one per line,
+//                                       "x y z", then by tabs its title, its flags (s: theft, l: locked, h: an enemy,
+//                                       in red and for the threat alert, t: a treasure, for the detector) and the
+//                                       thing's own id (with it, the session summary counts a point gone while near);
+//                                       icon: chest, gem, sword, swords, leaf, bag, scales, or another word for a ring
 //
 // Inventory (all four, or none):
 //     carried <Lua>                     what the player carries: one item per line, fields split by tabs:
@@ -76,11 +81,11 @@ struct Manifest {
     std::string game, exe, engine, script;
     std::string supportVersion, requiredMenu, theme, translations, build;
     std::string define, ready, playing;
-    std::vector<Line> holds, calls, shows;
+    std::vector<Line> holds, calls, shows, switches;
     std::string gold;
     std::string speed, position, teleport;
     std::string fov, setFov;
-    std::string camera;
+    std::string camera, overlayHide;
     std::vector<Mark> marks;
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;

@@ -140,7 +140,9 @@ struct Renderer {
     std::vector<std::pair<void*, Clock::time_point>> toCopy; // and when it was handed
     std::unordered_map<void*, ComPtr<ID3D12Resource>> copies;
     std::vector<ID3D12Resource*> copySources; // a reference on each source, never released: the copy may still run
-    bool failed = false;
+    std::atomic<bool> failed = false; // the menu off for the session; set from a resize's thread too
+    ULONGLONG stalledSince = 0; // when the menu's GPU work stopped getting done; 0 while it does (see waitFor)
+    std::mutex waitLock;        // waitFor's state: Present's thread, and a resize the game may make from another
     bool loggedFirstFrame = false;
     bool debugLayer = false;          // Direct3D 12's debug layer on: its messages go to the log
     bool compositeTest = false;       // diagnostics: a red veil composited instead of the menu
@@ -148,7 +150,9 @@ struct Renderer {
     int debugMessagesLogged = 0;
 
     ComPtr<ID3D12Device> device;
-    // ImGui uploads its textures on this queue without holding a reference: we keep it alive.
+    // The menu's own queue, for ImGui's texture uploads (it waits for each on the CPU, holding no reference). Not the
+    // game's: the game may have its queue wait on a fence it signals only after Present (frame generation, frame
+    // pacing), and an upload waited for there, inside Present, would never end: the game frozen.
     ComPtr<ID3D12CommandQueue> uploadQueue;
     ComPtr<ID3D12DescriptorHeap> rtvHeap; // 0: menu texture, 1: game buffer
     ComPtr<ID3D12DescriptorHeap> srvHeap;
@@ -272,27 +276,78 @@ D3D12_RESOURCE_BARRIER transition(ID3D12Resource* resource, D3D12_RESOURCE_STATE
     return barrier;
 }
 
-void waitFor(UINT64 value)
+// Waits for the menu's GPU work up to `value`, never forever: the game must go on. Past kGpuWaitMs (the game's queue
+// held: a long load, or something it waits for after Present), false, and the menu is stalled: every wait is false at
+// once, so nothing is submitted, reused or freed, until the menu's latest work (g.fenceValue) is done. Only after
+// kGpuGiveUpMs of it is the menu turned off for the session.
+constexpr DWORD kGpuWaitMs = 5000;
+constexpr ULONGLONG kGpuGiveUpMs = 30000;
+
+constexpr UINT64 kLatest = ~UINT64{0}; // waitFor's value for the menu's latest work, read under its lock
+
+bool waitFor(UINT64 value)
 {
-    if (value && g.fence->GetCompletedValue() < value) {
-        g.fence->SetEventOnCompletion(value, g.fenceEvent);
-        WaitForSingleObject(g.fenceEvent, INFINITE);
+    const std::lock_guard lock(g.waitLock);
+    if (value == kLatest)
+        value = g.fenceValue;
+    const ULONGLONG now = GetTickCount64();
+    if (g.stalledSince) {
+        if (g.fence->GetCompletedValue() < g.fenceValue) {
+            if (now - g.stalledSince > kGpuGiveUpMs && !g.failed) {
+                log("the GPU has not done the menu's work for {} s: menu turned off, game continues", kGpuGiveUpMs / 1000);
+                g.failed = true;
+            }
+            return false;
+        }
+        log("the GPU did the menu's work after {} ms: {}", now - g.stalledSince,
+            g.failed ? "the menu stays off for this session" : "the menu draws again");
+        g.stalledSince = 0;
     }
+    if (!value || g.fence->GetCompletedValue() >= value)
+        return true;
+    // The fence itself says when it is done: a signal from an older registration may still be pending on the event.
+    const ULONGLONG deadline = now + kGpuWaitMs;
+    for (ULONGLONG at = now; at < deadline; at = GetTickCount64()) {
+        ResetEvent(g.fenceEvent);
+        g.fence->SetEventOnCompletion(value, g.fenceEvent);
+        if (g.fence->GetCompletedValue() >= value)
+            return true;
+        WaitForSingleObject(g.fenceEvent, static_cast<DWORD>(deadline - at));
+        if (g.fence->GetCompletedValue() >= value)
+            return true;
+    }
+    g.stalledSince = now;
+    log("the GPU did not do the menu's work within {} ms (the game's queue held): frames skipped meanwhile", kGpuWaitMs);
+    return false;
 }
 
-// Waits for the menu's last GPU work to finish, before freeing what it uses.
-void waitIdle()
+// Waits for the menu's last GPU work to finish, before freeing what it uses. False when it did not finish in time: the
+// GPU may still use all of it once the game's queue moves again, so nothing of it may be freed (the menu is off).
+bool waitIdle()
 {
-    if (g.fence)
-        waitFor(g.fenceValue);
+    return !g.fence || waitFor(kLatest);
+}
+
+// Before the game resizes its buffers: the menu's work on them done. The resize is the game's and goes on whatever: the
+// menu keeps no reference to its buffers, and its queue, held, holds the game's own work on them too.
+void waitBeforeResize()
+{
+    if (waitIdle())
+        return;
+    // The menu's last work on the old buffers is not done: it never touches the new ones, off for the session.
+    log("buffers resized while the menu's last GPU work is not done (the game's queue held): menu turned off, game continues");
+    const std::lock_guard lock(g.waitLock);
+    g.failed = true;
 }
 
 // The menu's command list, open on the next frame slot once the GPU is done with that slot's allocator; the slot, or
 // nullopt if a reset failed. submitList sends it and marks the slot busy until the GPU gets there.
 std::optional<UINT> beginList()
 {
-    const UINT slot = g.frame++ % kFramesInFlight;
-    waitFor(g.allocatorFence[slot]);
+    const UINT slot = g.frame % kFramesInFlight;
+    if (!waitFor(g.allocatorFence[slot])) // the slot stays the next one: its allocator may still be in use
+        return std::nullopt;
+    ++g.frame;
     if (!ok(g.allocators[slot]->Reset(), "allocator Reset") || !ok(g.list->Reset(g.allocators[slot].Get(), nullptr), "list Reset"))
         return std::nullopt;
     return slot;
@@ -303,6 +358,7 @@ bool submitList(ID3D12CommandQueue* queue, UINT slot)
     if (!ok(g.list->Close(), "Close"))
         return false;
     ID3D12CommandList* lists[] = {g.list.Get()};
+    const std::lock_guard lock(g.waitLock); // the value a resize on another thread waits for
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(g.fence.Get(), ++g.fenceValue);
     g.allocatorFence[slot] = g.fenceValue;
@@ -353,11 +409,14 @@ void initImGui()
     g.fonts.bold = loadFont("C:\\Windows\\Fonts\\segoeuib.ttf");
 }
 
-bool init(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue)
+bool init(IDXGISwapChain3* swapChain)
 {
     if (!ok(swapChain->GetDevice(IID_PPV_ARGS(&g.device)), "GetDevice"))
         return false;
-    g.uploadQueue = queue;
+    const D3D12_COMMAND_QUEUE_DESC uploads{D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
+    if (!ok(g.device->CreateCommandQueue(&uploads, IID_PPV_ARGS(&g.uploadQueue)), "upload queue"))
+        return false;
+    g.uploadQueue->SetName(L"Pausewand uploads");
 
     const D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     const D3D12_DESCRIPTOR_HEAP_DESC srvDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount,
@@ -387,7 +446,7 @@ bool init(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue)
     initImGui();
     ImGui_ImplDX12_InitInfo info{};
     info.Device = g.device.Get();
-    info.CommandQueue = queue;
+    info.CommandQueue = g.uploadQueue.Get();
     info.NumFramesInFlight = kFramesInFlight;
     info.RTVFormat = kOffscreenFormat;
     info.DSVFormat = DXGI_FORMAT_UNKNOWN;
@@ -416,7 +475,8 @@ bool ensureOffscreen(UINT width, UINT height)
 {
     if (g.offscreen && g.offscreenWidth == width && g.offscreenHeight == height)
         return true;
-    waitIdle();
+    if (!waitIdle())
+        return false;
     g.offscreen.Reset();
 
     D3D12_HEAP_PROPERTIES heap{};
@@ -448,7 +508,8 @@ bool ensurePipeline(DXGI_FORMAT format)
 {
     if (g.pso && g.psoFormat == format)
         return true;
-    waitIdle();
+    if (!waitIdle())
+        return false;
     g.pso.Reset();
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
@@ -822,7 +883,7 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
     if (!frame && !copiesWaiting)
         return false;
 
-    if (!g.device && !init(swapChain, queue)) {
+    if (!g.device && !init(swapChain)) {
         g.failed = true;
         log("menu disabled for this session");
         return false;
@@ -837,7 +898,8 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
 
     // Fence values must keep increasing: drain the old queue before switching.
     if (queue != g.lastQueue) {
-        waitIdle();
+        if (!waitIdle())
+            return false;
         g.lastQueue = queue;
     }
     if (!frame) {
@@ -941,7 +1003,7 @@ void captureIfAsked(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, DXGI_
     request.done = true; // even on failure: the requester sees an empty image
     g.captureDone.notify_all();
 
-    if (!g.device && !init(swapChain, queue)) {
+    if (!g.device && !init(swapChain)) {
         g.failed = true; // half made: never drawn with (as when drawFrame's own init fails)
         return;
     }
@@ -980,7 +1042,8 @@ void captureIfAsked(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, DXGI_
         return;
 
     if (queue != g.lastQueue) {
-        waitIdle();
+        if (!waitIdle())
+            return;
         g.lastQueue = queue;
     }
     const auto slot = beginList();
@@ -1000,7 +1063,10 @@ void captureIfAsked(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, DXGI_
     g.list->ResourceBarrier(1, &toPresent);
     if (!submitList(queue, *slot))
         return;
-    waitFor(g.fenceValue);
+    if (!waitFor(kLatest)) {
+        readback.Detach(); // the copy into it may still run: left alive on purpose
+        return;
+    }
 
     void* mapped = nullptr;
     if (!ok(readback->Map(0, nullptr, &mapped), "Map"))
@@ -1562,7 +1628,7 @@ public:
     // The menu keeps no buffer between frames: waiting for its work to finish is enough.
     HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags) override
     {
-        waitIdle();
+        waitBeforeResize();
         const HRESULT hr = inner_->ResizeBuffers(count, width, height, format, flags);
         logResize(hr, count, width, height, format);
         return hr;
@@ -1570,7 +1636,7 @@ public:
     HRESULT STDMETHODCALLTYPE ResizeBuffers1(UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
                                              const UINT* nodeMasks, IUnknown* const* queues) override
     {
-        waitIdle();
+        waitBeforeResize();
         const HRESULT hr = inner_->ResizeBuffers1(count, width, height, format, flags, nodeMasks, queues);
         logResize(hr, count, width, height, format);
         return hr;
@@ -2049,6 +2115,11 @@ bool installD3D12Overlay()
     hookFactoryExports<0>("dxgi.dll");
     hookFactoryExports<2>("sl.interposer.dll");
     return true;
+}
+
+GameShown gameShown()
+{
+    return {g.game, gameVersion(), supportVersion()};
 }
 
 } // namespace xm

@@ -18,6 +18,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"catalog", &Manifest::catalog}, {"give", &Manifest::give},       {"remove", &Manifest::remove},
     {"speed", &Manifest::speed},     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},   {"camera", &Manifest::camera},
+    {"overlayhide", &Manifest::overlayHide},
 };
 
 // The label first, quoted or one word, then the rest: the Lua.
@@ -98,11 +99,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
 #endif
-        } else if (key == "hold" || key == "call" || key == "show") {
+        } else if (key == "hold" || key == "call" || key == "show" || key == "switch") {
             Line entry;
             if (!splitLabel(rest, entry))
                 return bad(key + " <label> <Lua>");
-            (key == "hold" ? manifest.holds : key == "call" ? manifest.calls : manifest.shows).push_back(std::move(entry));
+            (key == "hold" ? manifest.holds : key == "call" ? manifest.calls : key == "show" ? manifest.shows : manifest.switches)
+                .push_back(std::move(entry));
         } else if (key == "mark") {
             Line entry;
             if (!splitLabel(rest, entry))
