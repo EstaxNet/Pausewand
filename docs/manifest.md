@@ -326,6 +326,38 @@ second, for objects the game makes again and again, such as a menu's widgets at 
 set "Travel from anywhere" MapScreen TravelEnabled true watch
 ```
 
+## The field of view of a camera mode
+
+```
+fov <class> <float field>
+```
+
+The Pausewand page's field of view adds its degrees to the view the camera manager gives, every frame. A camera that
+moves each frame towards its target from the view of the frame before takes those degrees in again, and its view goes
+back and forth. For such a game, name the float field where each camera mode keeps its own view: the degrees are added
+to it on every object of the class (the objects loaded later too), and nothing is added to the view given. Back to +0,
+each object gets its own value back. The field may be inside a structure, and the class may name one object after a
+colon, as a set line's (`CameraComponent:FollowCamera`: the cameras of that name only, such as the player's, not every
+camera of the game nor the template `FollowCamera_GEN_VARIABLE`; another character built with the same camera gets the
+degrees too). A value the game writes there itself (its own zoom, its settings) becomes the
+field's own: the degrees go on top of it.
+
+```
+fov CameraModeAsset Settings.FOVSettings.CameraFOV
+```
+
+A camera mode may copy its reflected view into a float of its own when it starts, and use only that: the field is then
+given by its hex offset in the object, a multiple of 4 (an offset changes with the game's updates; record the build).
+The class's default object is never changed, so that a mode made later starts from the game's value; new objects are
+looked for every second. An offset past the end of an object's class, or holding no value between 5 and 170 degrees (a
+game update moved the field), is left alone and said once in the log; so is a walk that finds no object at all.
+
+```
+fov ThirdPersonCameraMode 0x9D4
+```
+
+Needs Pausewand 0.2.2 (`requires 0.2.2`).
+
 ## Changing a constant a blueprint passes
 
 ```

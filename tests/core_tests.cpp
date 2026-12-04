@@ -1263,6 +1263,14 @@ static void manifestParsing()
     CHECK(effects->effects[0].owner == "AvatarActor/AbilitySystemComponent" && effects->effects[0].effectClass == "GE_StepCost_C");
     CHECK(!parseManifest("processevent x\n", error) && !parseManifest("effect Movement Owner\n", error));
 
+    // The field of view added to a camera mode's own field, written back the same.
+    const auto fovs = parseManifest("fov CameraModeAsset Settings.FOV\n", error);
+    CHECK(fovs && fovs->fovs.size() == 1 && fovs->fovs[0].objectClass == "CameraModeAsset" && fovs->fovs[0].field == "Settings.FOV");
+    CHECK(fovs && parseManifest(toText(*fovs), error) && parseManifest(toText(*fovs), error)->fovs.size() == 1);
+    CHECK(!parseManifest("fov CameraModeAsset\n", error) && !parseManifest("fov A B C\n", error));
+    CHECK(parseManifest("fov CameraMode 0x9D4\n", error) && !parseManifest("fov CameraMode 0x9D2\n", error) &&
+          !parseManifest("fov CameraMode 0x10\n", error) && !parseManifest("fov CameraMode 0xZZ\n", error));
+
     // Written then read back: the same manifest (what the discovery tool exports, the player module reads).
     Manifest written{"My Game", "MyGame-Win64-Shipping.exe", "unreal5", 76, {}, {}};
     written.values.push_back({"Health", "AvatarActor/VitalityAttributeSet", "WoundPoints", ValueKind::Gas, "", 0.0});

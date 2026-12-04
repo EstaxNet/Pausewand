@@ -12,6 +12,7 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+#include "sets.hpp"
 #include "unreal/calls.hpp"
 
 #include <pausewand.h>
@@ -53,6 +54,8 @@ std::atomic<int> g_misses = 0;
 constexpr unsigned long long kAwaitMs = 3000; // a camera manager asks its modifiers every frame
 constexpr unsigned long long kProbeMs = 1000; // a game starting from the frame before piles the degrees up meanwhile
 constexpr int kMisses = 3;                    // one may fall during a zoom's change, three in three seconds do not
+constexpr unsigned long long kEveryMs = 1000;      // the choice read, the camera manager looked at
+constexpr unsigned long long kFieldsEveryMs = 200; // the choice read for the set lines' walk, which writes a change at once
 
 template <class T>
 T readAt(std::uintptr_t address)
@@ -228,18 +231,21 @@ void probe()
 
 } // namespace
 
-void start(const PwHost* host, xm::unreal::Holder& holder, PwPage* page)
+void start(const PwHost* host, xm::unreal::Holder& holder, PwPage* page, const std::vector<xm::ManifestSet>& fields)
 {
     g_host = host;
     host->choice(page, "Field of view", &g_choice, kNames, static_cast<int>(std::size(kNames)));
     host->describe(page, descriptions::of("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
+    // A game naming its camera modes' own view (fov lines): the degrees go there, the set lines' walk keeping them.
+    const bool inFields = !fields.empty();
+    sets::addDegrees(host, fields, &g_degrees);
     // Each second while not +0: the degrees for the detour, and the camera manager looked at (a new one after a load).
-    std::thread([&holder] {
-        for (;; Sleep(1000)) {
+    std::thread([&holder, inFields] {
+        for (;; Sleep(inFields ? kFieldsEveryMs : kEveryMs)) {
             const int choice = std::atomic_ref(g_choice).load();
             const float degrees = choice >= 0 && choice < static_cast<int>(std::size(kDegrees)) ? kDegrees[choice] : 0;
             std::atomic_ref(g_degrees).store(degrees);
-            if (degrees == 0 || g_queued.exchange(true))
+            if (inFields || degrees == 0 || g_queued.exchange(true))
                 continue;
             holder.run([](const xm::unreal::Reader& ue, std::uintptr_t) {
                 fit(ue);

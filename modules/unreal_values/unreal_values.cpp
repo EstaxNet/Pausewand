@@ -1051,7 +1051,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
 // The picture, on the menu's own page (Pausewand), in every Unreal game. Unreal's own fields, the same everywhere:
 // cameras no longer keep their aspect ratio (the black bars), and the vertical view is kept, so a wider screen sees
 // more to the sides; watched, as cutscenes make their cameras anew. Then the field of view.
-void addPictureRows(const PwHost* host)
+void addPictureRows(const PwHost* host, const std::vector<xm::ManifestSet>& fovs)
 {
     PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, made before the modules start
     const std::string bars = "Remove black bars";
@@ -1063,7 +1063,7 @@ void addPictureRows(const PwHost* host)
                {bars, "LocalPlayer", "AspectRatioAxisConstraint", "0", true}},
               own);
     host->describe(own, descriptions::of(bars, "For a wide screen: the picture fills it, in game and in cutscenes; the view widens instead of being cut."));
-    fov::start(host, *g_holder, own);
+    fov::start(host, *g_holder, own, fovs);
 }
 
 // The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
@@ -1363,7 +1363,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         artwork::start(host, *g_holder, *manifest->artwork);
     if (manifest->processEventSlot >= 0) {
         addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker, manifest->moveKeysFromInputSettings);
-        addPictureRows(host);
+        addPictureRows(host, manifest->fovs);
         sets::start(*g_holder); // the manifest's set lines and the picture's
         if (manifest->pinSpeed)
             g_holder->pinSpeed();

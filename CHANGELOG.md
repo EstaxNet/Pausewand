@@ -9,6 +9,13 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+### Menu
+
+- Field of view: a manifest can name the field of a camera mode's own view (`fov <class> <field>`, or the hex offset
+  of a float kept out of reflection); the degrees go there instead of onto the view the camera gives. In a game whose camera moves from the view of the frame before, the
+  view no longer goes back and forth: it settles at the game's plus the degrees, and the game's own changes of mode
+  blend as before.
+
 ## [0.2.1] - 2026-12-04
 
 Wide screens: black bars removed and a field of view, in every Unreal game, on the Pausewand page.

@@ -420,6 +420,13 @@ struct Manifest {
     std::vector<ManifestCommand> calls;
     std::vector<ManifestEach> eaches;
     std::vector<ManifestSet> sets;
+    // fov <class> <float field>: the field of view's degrees are added to that field of every object of the class (a
+    // camera mode's own view, which the game moves towards), not to the view the camera manager gives. For a game whose
+    // camera moves from the view of the frame before, which would take the degrees added there in again. Label and
+    // value unused. The field may be a float the game keeps out of reflection, by its hex offset ("0x9D4"). The class's
+    // default object is left alone: objects made from it would copy the degrees.
+    //     fov CameraModeAsset Settings.FOVSettings.CameraFOV
+    std::vector<ManifestSet> fovs;
     std::vector<ManifestLiteral> literals;
     std::vector<ManifestStop> stops;
     std::vector<ManifestDetect> detects;

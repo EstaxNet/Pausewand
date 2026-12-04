@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cstring>
@@ -32,6 +33,7 @@ const PwHost* g_host = nullptr;
 
 constexpr unsigned long long kEveryMs = 15000;     // a new walk while on: definitions load rarely
 constexpr unsigned long long kWatchEveryMs = 1000; // the same for a "watch" line: a menu's widgets, made at each opening
+constexpr float kViewMin = 5, kViewMax = 170;      // degrees a camera's view may hold (a game's narrowest zoom, widest)
 
 // Where the field is in one class, and the bytes to write; size 0 when the class has no such field, or it cannot be set.
 // Only the mask's bits are the field's: a bool of a bit field shares its byte with others.
@@ -46,14 +48,19 @@ struct Target {
 std::uint64_t bitsOf(const Target& target, std::uint64_t now) { return now & target.mask; }
 std::uint64_t with(const Target& target, std::uint64_t now, std::uint64_t bits) { return (now & ~target.mask) | (bits & target.mask); }
 
+// The bytes where the field is in the object; nullopt if unreadable.
+std::optional<std::uint64_t> fieldOf(std::uintptr_t object, const Target& target)
+{
+    std::uint64_t now = 0;
+    return g_host->read(object + static_cast<std::uintptr_t>(target.offset), &now, target.size) ? std::optional(now) : std::nullopt;
+}
+
 // Writes the field's bits, the others in its bytes kept.
 void put(std::uintptr_t object, const Target& target, std::uint64_t bits)
 {
-    std::uint64_t now = 0;
-    const std::uintptr_t at = object + static_cast<std::uintptr_t>(target.offset);
-    if (g_host->read(at, &now, target.size) && bitsOf(target, now) != bitsOf(target, bits)) {
-        now = with(target, now, bits);
-        g_host->write(at, &now, target.size);
+    if (const auto now = fieldOf(object, target); now && bitsOf(target, *now) != bitsOf(target, bits)) {
+        const std::uint64_t replaced = with(target, *now, bits);
+        g_host->write(object + static_cast<std::uintptr_t>(target.offset), &replaced, target.size);
     }
 }
 
@@ -62,11 +69,14 @@ void put(std::uintptr_t object, const Target& target, std::uint64_t bits)
 struct Original {
     std::uint64_t value = 0;
     std::int32_t index = -1;
+    std::uint64_t written = 0; // a line that adds: what it last wrote
 };
 
 struct Line {
     xm::ManifestSet set;
     std::string objectClass, objectName; // "Class:ObjectName": only the object of that name
+    bool adds = false;                   // a float field given its own value plus the group's degrees
+    std::int32_t offset = -1;            // a line that adds: its field by its offset ("0x9D4"), out of reflection
     std::unordered_map<std::uintptr_t, Target> targets;     // per class
     std::unordered_map<std::uintptr_t, Original> originals; // per object
     bool told = false;
@@ -89,7 +99,24 @@ struct Group {
     // Per class: which lines it is, or derives from, the line's class. Each class named once, its parents too: a name
     // read as text for each class and line slowed the first walk to 26 s.
     std::unordered_map<std::uintptr_t, std::vector<bool>> kinds;
+    // Lines that add: the degrees, written by another module (on while not 0), and those last written.
+    float* degrees = nullptr;
+    float degreesWritten = 0;
+    bool toldEmpty = false;
 };
+
+float degreesOf(Group& group) { return group.degrees ? std::atomic_ref(*group.degrees).load() : 0; }
+bool isOn(Group& group) { return group.degrees ? degreesOf(group) != 0 : std::atomic_ref(group.on).load(); }
+
+// A float field's value and its bytes.
+float floatOf(std::uint64_t bits) { return std::bit_cast<float>(static_cast<std::uint32_t>(bits)); }
+std::uint64_t bitsOfFloat(float value) { return std::bit_cast<std::uint32_t>(value); }
+
+// What the object's field gets: the line's value, or the field's own plus the degrees.
+std::uint64_t valueOf(Group& group, const Line& line, const Target& target, std::uint64_t original)
+{
+    return line.adds ? bitsOfFloat(floatOf(original) + degreesOf(group)) : target.value;
+}
 
 const std::vector<bool>& kindOf(Group& group, const xm::unreal::Reader& ue, std::uintptr_t structure, int depth = 0)
 {
@@ -140,6 +167,16 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
         return known->second;
     Target target;
     const std::uintptr_t objectClass = structure;
+    // A float the game keeps out of reflection, by its offset in the object ("0x9D4"): for lines that add only.
+    // Refused past the object's end (a game update that changed the class).
+    if (line.offset >= 0) {
+        if (line.offset + 4 <= ue.structSize(objectClass))
+            return line.targets[objectClass] = Target{line.offset, 4, 0};
+        if (!std::exchange(line.told, true))
+            g_host->log(g_host, std::format("{}: {} is past the end of {} ({} bytes): left alone", line.set.label, line.set.field,
+                                            ue.nameOf(objectClass), ue.structSize(objectClass)).c_str());
+        return line.targets[objectClass] = Target{};
+    }
     std::int32_t base = 0; // where the structure walked into starts
     for (std::size_t start = 0; structure;) {
         const std::size_t dot = line.set.field.find('.', start);
@@ -159,6 +196,8 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
             continue;
         }
         target = encode(*found, line.set.value);
+        if (line.adds && found->type != "FloatProperty")
+            target.size = 0;
         target.offset += base;
         if (!target.size && !line.told) {
             line.told = true;
@@ -170,23 +209,57 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
     return line.targets[objectClass] = target;
 }
 
-// The value written on the object if the game put its own back: the line's objects known.
-void hold(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
+// A line that adds: whether its field may be written. One by offset must hold what a view could be: after a game update
+// moved it, it holds something else (a pointer, a flag). A reflected float is the field named, whatever it holds (0 in a
+// mode whose view is off).
+bool plausible(Line& line, std::uint64_t bits)
 {
-    if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size)
-        put(object, target, target.value);
+    const float view = floatOf(bits);
+    if (line.offset < 0 || (view >= kViewMin && view <= kViewMax))
+        return true;
+    if (!std::exchange(line.told, true))
+        g_host->log(g_host, std::format("{}: {} holds {}, not a view: left alone", line.set.label, line.set.field, view).c_str());
+    return false;
+}
+
+// A line that adds: what the game wrote in the field since our last write (its own change of view), or nullopt if
+// the field still holds ours.
+std::optional<std::uint64_t> gameWrote(std::uintptr_t object, const Target& target, const Original& original)
+{
+    const auto now = fieldOf(object, target);
+    return now && bitsOf(target, *now) != original.written ? std::optional(bitsOf(target, *now)) : std::nullopt;
+}
+
+// The value written on the object if the game put its own back (or the degrees changed): the line's objects known.
+// A line that adds: a value the game wrote itself since (its own change of view) becomes the field's own.
+void hold(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t object, Original& original)
+{
+    const Target target = targetOf(line, ue, ue.classOf(object));
+    if (!target.size)
+        return;
+    if (const auto own = line.adds ? gameWrote(object, target, original) : std::nullopt) {
+        if (!plausible(line, *own))
+            return;
+        original.value = *own;
+    }
+    original.written = valueOf(group, line, target, original.value);
+    put(object, target, original.written);
 }
 
 // One walk of the object table for all the lines; the objects already set looked at first.
 void work(Group& group, const xm::unreal::Reader& ue)
 {
-    if (!std::atomic_ref(group.on).load()) {
+    if (!isOn(group)) {
         group.applied = false;
         for (Line& line : group.lines) {
             for (const auto& [object, original] : line.originals)
                 if (same(ue, object, original))
-                    if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size)
+                    if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size) {
+                        // A line that adds: a value the game wrote since our last is its own, and stays.
+                        if (line.adds && (!fieldOf(object, target) || gameWrote(object, target, original)))
+                            continue;
                         put(object, target, original.value);
+                    }
             line.originals.clear();
         }
         return;
@@ -197,8 +270,8 @@ void work(Group& group, const xm::unreal::Reader& ue)
         // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
         // put its own back.
         std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, entry.first, entry.second); });
-        for (const auto& [object, original] : line.originals)
-            hold(line, ue, object);
+        for (auto& [object, original] : line.originals)
+            hold(group, line, ue, object, original);
     }
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
         const std::uintptr_t object = ue.object(i);
@@ -210,20 +283,42 @@ void work(Group& group, const xm::unreal::Reader& ue)
             Line& line = group.lines[l];
             if (!kind[l] || line.originals.contains(object) || (!line.objectName.empty() && ue.nameOf(object) != line.objectName))
                 continue;
-            const Target target = targetOf(line, ue, structure);
-            std::uint64_t now = 0;
-            if (!target.size || !g_host->read(object + static_cast<std::uintptr_t>(target.offset), &now, target.size))
+            // Degrees go to live objects, not to the class's default one: an object made from it would copy them, and
+            // get them twice.
+            if (line.adds && ue.nameOf(object).starts_with("Default__"))
                 continue;
-            line.originals[object] = {bitsOf(target, now), objects::indexOf(*g_host, object)};
+            const Target target = targetOf(line, ue, structure);
+            const auto now = target.size ? fieldOf(object, target) : std::nullopt;
+            if (!now || (line.adds && !plausible(line, bitsOf(target, *now))))
+                continue;
+            Original& original = line.originals[object] = {bitsOf(target, *now), objects::indexOf(*g_host, object)};
             ++line.setInWalk;
-            put(object, target, target.value);
+            original.written = valueOf(group, line, target, original.value);
+            put(object, target, original.written);
         }
     }
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    // Degrees given and nothing to give them to (a class an update renamed): said once, the choice would do nothing.
+    if (group.degrees && std::ranges::all_of(group.lines, [](const Line& line) { return line.originals.empty(); }) &&
+        !std::exchange(group.toldEmpty, true))
+        g_host->log(g_host, std::format("{}: no object found for its lines ({} ms): the degrees go nowhere", group.label, ms).c_str());
     for (Line& line : group.lines)
         if (const std::size_t set = std::exchange(line.setInWalk, 0))
-            g_host->log(g_host, std::format("{}: {} {} set to {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
-                                            line.set.value, line.originals.size(), ms).c_str());
+            g_host->log(g_host, std::format("{}: {} {} {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
+                                            line.adds ? std::format("given {:+} degrees", degreesOf(group)) : "set to " + line.set.value,
+                                            line.originals.size(), ms).c_str());
+}
+
+// The group's line for a manifest line, its class split from an object's name ("Class:ObjectName").
+Line& lineOf(Group& group, const xm::ManifestSet& line)
+{
+    Line& added = group.lines.emplace_back();
+    added.set = line;
+    const std::size_t colon = line.objectClass.find(':');
+    added.objectClass = line.objectClass.substr(0, colon);
+    if (colon != std::string::npos)
+        added.objectName = line.objectClass.substr(colon + 1);
+    return added;
 }
 
 } // namespace
@@ -240,12 +335,25 @@ void add(const PwHost* host, const std::vector<xm::ManifestSet>& lines, PwPage* 
             host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
         }
         group->watch |= line.watch;
-        Line& added = group->lines.emplace_back();
-        added.set = line;
-        const std::size_t colon = line.objectClass.find(':');
-        added.objectClass = line.objectClass.substr(0, colon);
-        if (colon != std::string::npos)
-            added.objectName = line.objectClass.substr(colon + 1);
+        lineOf(*group, line);
+    }
+}
+
+void addDegrees(const PwHost* host, const std::vector<xm::ManifestSet>& lines, float* degrees)
+{
+    if (lines.empty())
+        return;
+    g_host = host;
+    Group& group = g_groups.emplace_back();
+    group.label = lines.front().label;
+    group.degrees = degrees;
+    group.watch = true; // a camera mode is made when the game first takes it (sprinting, a fight)
+    for (const xm::ManifestSet& line : lines) {
+        Line& added = lineOf(group, line);
+        added.set.value = "0"; // a float field: the degrees are added to its own value
+        added.adds = true;
+        if (const std::string& field = line.field; field.starts_with("0x")) // checked by the manifest's reader
+            std::from_chars(field.data() + 2, field.data() + field.size(), added.offset, 16);
     }
 }
 
@@ -267,10 +375,13 @@ void start(xm::unreal::Holder& holder)
             if (!ready)
                 continue;
             for (Group& group : g_groups) {
-                const bool on = std::atomic_ref(group.on).load();
+                const bool on = isOn(group);
                 const unsigned long long now = GetTickCount64();
-                if ((!on && !group.applied) || (on && group.applied && now - group.lastRun < (group.watch ? kWatchEveryMs : kEveryMs)))
+                const bool changed = degreesOf(group) != group.degreesWritten; // other degrees: written at once
+                if ((!on && !group.applied) ||
+                    (on && group.applied && !changed && now - group.lastRun < (group.watch ? kWatchEveryMs : kEveryMs)))
                     continue;
+                group.degreesWritten = degreesOf(group);
                 work(group, *reader);
                 group.lastRun = GetTickCount64();
             }

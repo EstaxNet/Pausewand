@@ -608,6 +608,20 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.sets.push_back(std::move(set));
+        } else if (key == "fov") {
+            std::istringstream parts(rest);
+            ManifestSet fov{.label = "Field of view"};
+            std::string extra;
+            // A float by its offset: past UObject's own fields (vtable, flags, index, class, name, outer), and aligned.
+            constexpr std::int32_t kObjectHeader = 0x28, kFloatAlignment = 4;
+            std::vector<std::int32_t> offset;
+            if (!(parts >> fov.objectClass >> fov.field) || parts >> extra ||
+                (fov.field.starts_with("0x") &&
+                 (!parseOffsets({fov.field}, 0, offset) || offset[0] < kObjectHeader || offset[0] % kFloatAlignment))) {
+                error = std::format("line {}: fov <class> <float field, or its hex offset 0x...>", number);
+                return std::nullopt;
+            }
+            manifest.fovs.push_back(std::move(fov));
         } else if (key == "answer") {
             std::string_view remaining = rest;
             ManifestBlock answer;
@@ -986,6 +1000,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestSet& set : manifest.sets)
         text += std::format("set {} {} {} {}{}\n", labelWord(set.label), set.objectClass,
                             set.field, set.value, set.watch ? " watch" : "");
+    for (const ManifestSet& fov : manifest.fovs)
+        text += std::format("fov {} {}\n", fov.objectClass, fov.field);
     for (const ManifestEach& each : manifest.eaches) {
         text += std::format("each {} {} {}", labelWord(each.label), each.objectClass, each.function);
         for (const std::string& arg : each.onArgs)
