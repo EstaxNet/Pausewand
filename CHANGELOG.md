@@ -18,18 +18,35 @@ A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
   functions found through its base library). The Player page (values shown, buttons, money, "Infinite" switches) and
   the two inventory grids, with the game's item pictures read from its own paks (DDS in BC1, BC3, BC7). See
   [CryEngine manifests](docs/cryengine.md).
+- CryEngine games' Overlay page: marks over what the manifest's mark lines find around the player (range, a switch
+  per line, arrows at the screen's edge for what is out of view), from the game's own view (camera line). Not yet: the
+  radar, the session summary, the treasure detector, the threat alert.
+- CryEngine games' Field of view, on the Pausewand page as in Unreal games, from the manifest's fov and setfov lines.
+- Diagnostics: Pausewand.ini's `[debug] d3d12=1` turns Direct3D 12's debug layer on and writes what it reports to the
+  log (200 messages at most).
+- CryEngine games' World page: the game's speed (x0.25 to x4, given again after each load) and saved positions (save,
+  go back, rename, forget, back to the last point), from the manifest's speed, position and teleport lines.
 - SDK 1.5: `pixels`, a tile's picture from pixels the module made itself (a game file it decoded) rather than a game
   texture; kept by key, made into a texture only when shown.
 - Input: a game whose code sits in a DLL beside a small executable has that DLL's imports hooked too (the module that
   made the swapchain), and DirectInput 8 keyboards and mice give the game nothing while the menu is open (releases still
   pass). Before, such a game kept moving its camera and opening its own screens under the menu.
+- Mouse cursor: while the menu is open, the game's own cursor is hidden (the menu draws its pointer), and given back
+  when it closes. Before, a game showing its cursor (in its inventory, its map) had two on screen.
 - Captures (the creator tools' screenshots) read scRGB frames (16-bit float, a game in HDR that does not use HDR10).
 
 ### Known issues
 
-- A CryEngine RPG: the menu stays invisible for the session when first opened during a loading screen
-  (it works, and takes the keys, but is not seen). Opened once the game is in, it shows; a loading screen after that
-  was not tried. The menu's own picture is right; what fails is drawing it onto the game's frame. Under study.
+- A CryEngine RPG: the menu stays invisible for the session when Pausewand first draws before the game's loading is
+  over: its main menu, its loading screen, and some seconds after the world runs again (it works, and takes the keys,
+  but is not seen). First drawn 15 s after, it shows. The menu's own picture is right and the composite reaches the
+  frame shown, but reads that picture as empty; the debug layer reports nothing, and rebuilding the pipeline and the
+  picture, writing its view again and binding the heap again change nothing. The game has no frame generation. The
+  overlay now waits for the manifest's `playing` line (below); opening the menu or a banner during a loading still
+  triggers it. Pausewand.ini's `[debug] composite=1` shows the test.
+- Diagnostics: `[debug] composite=1`, red where the composite reads the menu's picture, a faint veil elsewhere.
+- CryEngine manifests: an optional `playing <Lua>` line, true once the save's loading is over; the overlay waits for it
+  (without it, `ready`).
 
 ## [0.2.2] - 2026-12-04
 

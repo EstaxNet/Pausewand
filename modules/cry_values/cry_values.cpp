@@ -4,6 +4,7 @@
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "cry/manifest.hpp"
+#include "overlay.hpp"
 #include "cry/pak.hpp"
 #include "cry/script.hpp"
 #include "pack/pack.hpp"
@@ -16,7 +17,9 @@
 
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -135,25 +138,47 @@ std::optional<std::string> packFile(const std::string& sealed, const std::string
     return !sealed.empty() ? std::optional(sealed) : stored("modules/" + name);
 }
 
-// ---- Lua, always from the worker thread: the render thread's callbacks only queue work for it.
+// ---- Lua, from the worker and the overlay's threads (run() queues it for the game's main thread), never from the render
+// thread: its callbacks only queue work for the worker.
 
 bool lua(const std::string& chunk, std::string& out)
 {
     return xm::cry::run(chunk, out);
 }
 
+// A line's error said when it changes, not at each pass; an empty text (the line worked) lets the next error be said.
+void sayChanged(std::string& last, const std::string& text)
+{
+    if (text != last && !text.empty())
+        say(text);
+    last = text;
+}
+
 // The manifest's define line, run when the game's Lua state lacks it (the first time, or a new state): on its own, so
 // that the other lines keep their own line numbers and are not parsed with it each time.
+std::atomic<bool> g_defined = false; // the define line is in the game's Lua state, as last checked
+
 void ensureDefined(const std::string& define)
 {
     std::string out;
+    if (define.empty()) {
+        g_defined = true;
+        return;
+    }
     // Only on an answer saying it is missing: a check that timed out (a loading screen) is no reason to define it all
     // again, which would throw away what its helpers keep (a catalog read once).
-    if (define.empty() || !lua("return __pausewand_defined == true", out) || out == "true")
+    if (!lua("return __pausewand_defined == true", out))
         return;
-    static std::string lastError; // said when it changes only: tried again at each pass
-    if (!lua(define + "\n__pausewand_defined = true", out) && out != lastError)
-        say("define line: " + (lastError = out));
+    if (out == "true") {
+        g_defined = true;
+        return;
+    }
+    g_defined = false; // a new state: the overlay's lines wait for its helpers
+    static std::string lastError; // tried again at each pass; kept on success, as before: a known error not said again
+    if (lua(define + "\n__pausewand_defined = true", out))
+        g_defined = true;
+    else
+        sayChanged(lastError, "define line: " + out);
 }
 
 std::mutex g_workLock;
@@ -166,16 +191,23 @@ void later(std::function<void()> work)
 }
 
 std::atomic<bool> g_ready = false; // a save is loaded (the ready line said so)
+std::atomic<bool> g_playing = false; // and its loading is over (the playing line said so, or ready without one)
 
-// A line run for an action, on the worker: a Lua error is said on screen.
-void runAction(const std::string& chunk, const std::string& what)
+// Work for a button, run on the worker. Without a save, nothing to act on: refused now rather than run on whatever save
+// loads next.
+void onWorker(std::function<void()> work)
 {
-    // Without a save, nothing to act on: refused now rather than run on whatever save loads next.
     if (!g_ready) {
         g_host->notify(xm::tr("Load a save first"));
         return;
     }
-    later([chunk, what] {
+    later(std::move(work));
+}
+
+// A line run for an action, on the worker: a Lua error is said on screen.
+void runAction(const std::string& chunk, const std::string& what)
+{
+    onWorker([chunk, what] {
         std::string out;
         ensureDefined(g_manifest->define); // a save loaded since may have a Lua state of its own
         if (!lua(chunk, out)) {
@@ -241,6 +273,324 @@ void addPlayerPage(const PwHost* host)
         host->toggle(page, text.c_str(), &g_holding[i]);
         host->describe(page, describedOr(text, hold.whole ? "The game keeps this while it is on."
                                                           : xm::later("Keeps {} at its maximum.", hold.label).c_str()));
+    }
+}
+
+// ---- World page: the game's speed, and positions saved and gone back to (the manifest's speed, position and teleport
+// lines). The same rows, texts and file as an Unreal game's.
+
+constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
+constexpr const char* kSpeedValues[] = {"0.25", "0.5", "1", "2", "4"};
+constexpr int kSpeedNormal = 2;    // x1
+int g_speed = kSpeedNormal;        // the menu keeps the player's choice
+std::atomic<int> g_speedSet = -1;  // the choice last given to the game; -1: give it again (a save loaded)
+bool g_speedGiven = false;         // a speed was given once: x1 is then given back too (worker only)
+
+// Given to the game when it changes, and again after each load: by the worker. x1 is not given while nothing else was:
+// the game's own time scale (a slowed scene) is left alone.
+void applySpeed(const xm::cry::Manifest& manifest)
+{
+    static std::string lastError;
+    const int speed = std::atomic_ref(g_speed).load();
+    if (manifest.speed.empty() || speed == g_speedSet || speed < 0 || speed >= static_cast<int>(std::size(kSpeedValues)))
+        return;
+    if (speed == kSpeedNormal && !g_speedGiven) {
+        g_speedSet = speed;
+        return;
+    }
+    std::string out;
+    if (lua(xm::cry::fill(manifest.speed, {{"speed", kSpeedValues[speed]}}), out)) {
+        g_speedSet = speed;
+        g_speedGiven = true;
+        sayChanged(lastError, "");
+    } else {
+        sayChanged(lastError, "speed line: " + out);
+    }
+}
+
+struct Position {
+    std::string map, name;
+    double x = 0, y = 0, z = 0;
+    std::uint32_t id = 0; // while the game runs: names change, ids do not
+};
+constexpr std::size_t kKeptPositions = 20;
+std::mutex g_positionsLock;
+std::vector<Position> g_positions;   // newest last
+std::optional<Position> g_lastPoint; // where the character was before the last teleport
+std::uint32_t g_nextPositionId = 1;
+std::string g_positionsFile;         // in the player's files: teleport/<exe>.txt, as for an Unreal game
+
+struct PositionRow {
+    std::uint32_t id;
+    char name[64];
+};
+std::deque<PositionRow> g_positionRows; // what the Saved positions page shows, at stable addresses for its pages
+
+// One line per position: map, name, then "x y z", split by tabs.
+void savePositions() // under g_positionsLock
+{
+    std::string text;
+    for (const Position& p : g_positions)
+        text += std::format("{}\t{}\t{:.3f} {:.3f} {:.3f}\n", p.map, p.name, p.x, p.y, p.z);
+    g_host->fileWrite(g_positionsFile.c_str(), text.data(), text.size());
+}
+
+void loadPositions()
+{
+    std::istringstream file(stored(g_positionsFile).value_or(""));
+    for (std::string line; std::getline(file, line);) {
+        const auto a = line.find('\t'), b = line.find('\t', a + 1);
+        if (a == std::string::npos || b == std::string::npos)
+            continue;
+        // A file edited by hand may hold anything: a line that does not read is left out.
+        if (const auto place = xm::cry::parsePlace(line.substr(b + 1) + " " + line.substr(0, a)))
+            g_positions.push_back({place->map, line.substr(a + 1, b - a - 1), place->x, place->y, place->z, g_nextPositionId++});
+    }
+}
+
+// Where the character stands, by the position line: on the worker.
+std::optional<xm::cry::Place> here()
+{
+    std::string out;
+    if (!lua(g_manifest->position, out))
+        say("position line: " + out);
+    return xm::cry::parsePlace(out);
+}
+
+void savePosition(void*)
+{
+    onWorker([] {
+        const auto place = here();
+        if (!place) {
+            g_host->notify(xm::tr("The position could not be read"));
+            return;
+        }
+        const std::lock_guard lock(g_positionsLock);
+        int number = 1;
+        for (const Position& position : g_positions)
+            if (position.name.starts_with("Position "))
+                number = std::max(number, std::atoi(position.name.c_str() + 9) + 1);
+        g_positions.push_back({place->map, std::format("Position {}", number), place->x, place->y, place->z, g_nextPositionId++});
+        if (g_positions.size() > kKeptPositions)
+            g_positions.erase(g_positions.begin());
+        savePositions();
+        say("teleport: " + g_positions.back().name + " saved in " + place->map);
+        g_host->notify(xm::trf("Position saved: {}", g_positions.back().name).c_str());
+    });
+}
+
+// Moves the character to `target`, keeping where it was as the last point.
+void teleport(Position target)
+{
+    onWorker([target] {
+        const auto from = here();
+        if (!from) { // the map unknown: maybe another one, whose coordinates mean nothing here
+            g_host->notify(xm::tr("The position could not be read"));
+            return;
+        }
+        if (from->map != target.map) {
+            g_host->notify(xm::trf("{} is on another map ({})", target.name, target.map).c_str());
+            return;
+        }
+        std::string out;
+        const std::string line = xm::cry::fill(g_manifest->teleport, {{"x", std::format("{:.3f}", target.x)},
+                                                                       {"y", std::format("{:.3f}", target.y)},
+                                                                       {"z", std::format("{:.3f}", target.z)}});
+        if (!lua(line, out)) {
+            say("teleport to " + target.name + ": " + out);
+            g_host->notify(xm::trf("Could not go to {}", target.name).c_str());
+            return;
+        }
+        const std::lock_guard lock(g_positionsLock);
+        g_lastPoint = Position{from->map, "Last point", from->x, from->y, from->z};
+        g_host->notify(xm::trf("Teleported: {}", xm::tr(target.name.c_str())).c_str());
+    });
+}
+
+void backToLastPoint(void*)
+{
+    std::optional<Position> last;
+    {
+        const std::lock_guard lock(g_positionsLock);
+        last = g_lastPoint;
+    }
+    if (last)
+        teleport(*last);
+    else
+        g_host->notify(xm::tr("No last point yet: it is kept at each teleport"));
+}
+
+Position* positionOf(const PositionRow& row) // under g_positionsLock
+{
+    const auto found = std::ranges::find(g_positions, row.id, &Position::id);
+    return found == g_positions.end() ? nullptr : &*found;
+}
+
+void goToPosition(void* user)
+{
+    std::optional<Position> found;
+    {
+        const std::lock_guard lock(g_positionsLock);
+        if (const Position* position = positionOf(*static_cast<PositionRow*>(user)))
+            found = *position;
+    }
+    if (found)
+        teleport(*found);
+}
+
+// The name typed on the position's page: kept, or the old one back if it was emptied.
+void renamePosition(void* user)
+{
+    auto& row = *static_cast<PositionRow*>(user);
+    const std::lock_guard lock(g_positionsLock);
+    Position* position = positionOf(row);
+    if (!position)
+        return;
+    std::string name = row.name;
+    while (!name.empty() && name.back() == ' ')
+        name.pop_back();
+    if (name.empty() || name.find('\t') != std::string::npos) {
+        std::snprintf(row.name, sizeof(row.name), "%s", position->name.c_str());
+        return;
+    }
+    position->name = name;
+    savePositions();
+}
+
+void forgetPosition(void* user)
+{
+    const std::lock_guard lock(g_positionsLock);
+    const auto& row = *static_cast<PositionRow*>(user);
+    std::erase_if(g_positions, [&](const Position& position) { return position.id == row.id; });
+    savePositions();
+    g_host->notify(xm::trf("Forgotten: {}", row.name).c_str());
+}
+
+void forgetPositions(void*)
+{
+    const std::lock_guard lock(g_positionsLock);
+    g_positions.clear();
+    savePositions();
+    g_host->notify(xm::tr("Saved positions forgotten"));
+}
+
+// One position's page: go there, its name, forget it.
+void fillPosition(PwPage* page, void* user)
+{
+    auto& row = *static_cast<PositionRow*>(user);
+    const std::lock_guard lock(g_positionsLock);
+    const Position* position = positionOf(row);
+    if (!position) {
+        g_host->decorate(page, "world", "This position was forgotten.");
+        return;
+    }
+    g_host->decorate(page, "world", position->map.c_str());
+    g_host->action(page, "Go there", goToPosition, &row);
+    g_host->text(page, "Name", row.name, sizeof(row.name), renamePosition, &row);
+    g_host->action(page, "Forget this position", forgetPosition, &row);
+}
+
+void fillPositions(PwPage* page, void*)
+{
+    const std::lock_guard lock(g_positionsLock);
+    g_positionRows.clear();
+    g_host->decorate(page, "world", xm::later("Saved positions: {}", g_positions.size()).c_str());
+    for (auto position = g_positions.rbegin(); position != g_positions.rend(); ++position) {
+        PositionRow& row = g_positionRows.emplace_back(PositionRow{position->id, {}});
+        std::snprintf(row.name, sizeof(row.name), "%s", position->name.c_str());
+        g_host->dynamic(page, position->name.c_str(), fillPosition, &row);
+        g_host->describe(page, position->map.c_str());
+    }
+    if (!g_positions.empty()) {
+        g_host->action(page, "Forget every saved position", forgetPositions, nullptr);
+        g_host->describe(page, "Of every map, in this game.");
+    }
+}
+
+void addWorldPage(const PwHost* host)
+{
+    const xm::cry::Manifest& manifest = *g_manifest;
+    if (manifest.speed.empty() && manifest.position.empty())
+        return;
+    PwPage* world = host->page(host->root, "World");
+    host->decorate(world, "world", "");
+    if (!manifest.speed.empty()) {
+        host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
+        host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
+    }
+    if (!manifest.position.empty()) {
+        g_positionsFile = "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt";
+        loadPositions();
+        host->action(world, "Save this position", savePosition, nullptr);
+        host->describe(world, "Where the character stands, kept for this game and its map.");
+        host->action(world, "Back to the last point", backToLastPoint, nullptr);
+        host->describe(world, "Where the character was before the last teleport.");
+        host->dynamic(world, "Saved positions", fillPositions, nullptr);
+    }
+}
+
+// ---- The Pausewand page's Field of view (the manifest's fov and setfov lines): degrees added to the game's own view.
+// A view the game changes itself (a zoom, its own setting) becomes the one the degrees are added to.
+
+constexpr const char* kFovNames[] = {"-10°", "-5°", "+0°", "+5°", "+10°", "+15°", "+20°", "+25°", "+30°"};
+constexpr double kFovDegrees[] = {-10, -5, 0, 5, 10, 15, 20, 25, 30};
+constexpr int kFovNone = 2;       // +0°
+int g_fovChoice = kFovNone;       // the menu keeps the player's choice
+constexpr double kFovSame = 0.01; // degrees: a view read back as written
+constexpr double kFovLeast = 0, kFovMost = 180; // degrees: a view outside (both excluded) is not one the game has made
+
+// The fov line's answer, a view in degrees; nullopt for anything else (nil while the camera is not made yet).
+std::optional<double> viewDegrees(const std::string& text)
+{
+    double degrees = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), degrees);
+    if (error != std::errc() || end != text.data() + text.size() || !std::isfinite(degrees) || degrees <= kFovLeast || degrees >= kFovMost)
+        return std::nullopt;
+    return degrees;
+}
+
+void addFieldOfView(const PwHost* host)
+{
+    if (g_manifest->fov.empty())
+        return;
+    PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, as in an Unreal game
+    host->choice(own, "Field of view", &g_fovChoice, kFovNames, static_cast<int>(std::size(kFovNames)));
+    host->describe(own, describedOr("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
+}
+
+// On the worker, at each pass. Nothing is written while the choice is +0° and nothing was added before.
+void holdFieldOfView(const xm::cry::Manifest& manifest)
+{
+    static std::optional<double> written; // what was last given to the game
+    static double base = 0;               // the game's own view
+    static std::string lastError;
+    const int choice = std::atomic_ref(g_fovChoice).load();
+    const double degrees = choice >= 0 && choice < static_cast<int>(std::size(kFovDegrees)) ? kFovDegrees[choice] : 0;
+    if (manifest.fov.empty() || (degrees == 0 && !written))
+        return;
+    std::string out;
+    if (!lua(manifest.fov, out)) {
+        sayChanged(lastError, "fov line: " + out);
+        return;
+    }
+    const auto now = viewDegrees(out);
+    if (!now) {
+        sayChanged(lastError, "fov line: not a view in degrees: " + out); // nothing added to a camera not made yet
+        return;
+    }
+    if (!written || std::abs(*now - *written) > kFovSame)
+        base = *now; // the game's own, changed since
+    const double wanted = base + degrees;
+    const auto kept = degrees == 0 ? std::nullopt : std::optional(wanted); // back at the game's own: let go
+    if (std::abs(*now - wanted) <= kFovSame) {
+        written = kept;
+        return;
+    }
+    if (lua(xm::cry::fill(manifest.setFov, {{"degrees", std::format("{:.4f}", wanted)}}), out)) {
+        written = kept;
+        sayChanged(lastError, "");
+    } else {
+        sayChanged(lastError, "setfov line: " + out);
     }
 }
 
@@ -386,6 +736,36 @@ void loadPicturesFrom(const std::vector<Item>& items)
     say(std::format("pictures: {} of {} read{}", names.size() - refused, names.size(), refused ? " (first missing: " + firstRefusal + ")" : ""));
 }
 
+// Items sharing a title (an armor's variants) told apart: "Title (2)", numbered in the order of their keys, the same in
+// both grids and from one session to the next. The grid keeps what is checked by title: without this, checking one
+// checked them all. Made with the catalog, on the worker.
+std::unordered_map<std::string, std::string> g_labels; // key -> label, for the items whose title is shared
+
+std::unordered_map<std::string, std::string> labelsOf(const std::vector<Item>& catalog)
+{
+    std::unordered_map<std::string, std::vector<const Item*>> byTitle;
+    for (const Item& item : catalog)
+        byTitle[item.title].push_back(&item);
+    std::unordered_map<std::string, std::string> labels;
+    for (auto& [title, items] : byTitle) {
+        if (items.size() < 2)
+            continue;
+        std::ranges::sort(items, {}, &Item::key);
+        for (std::size_t i = 0; i < items.size(); ++i)
+            labels[items[i]->key] = std::format("{} ({})", title, i + 1);
+    }
+    return labels;
+}
+
+// The items with their labels for titles: what a grid shows. Under g_itemsLock.
+std::vector<Item> labelled(std::vector<Item> items)
+{
+    for (Item& item : items)
+        if (const auto found = g_labels.find(item.key); found != g_labels.end())
+            item.title = found->second;
+    return items;
+}
+
 // The text beside a tile: weight and value, then the game's description.
 std::string described(const Item& item)
 {
@@ -407,7 +787,7 @@ void fillCarried(PwPage* page, void*)
             g_host->loading(page, g_ready ? "Reading the items carried" : "Load a save first");
             return;
         }
-        g_carriedShown = g_carried;
+        g_carriedShown = labelled(g_carried);
     }
     g_host->decorate(page, "inventory", xm::later("Items carried: {}", g_carriedShown.size()).c_str());
     for (const Item& item : g_carriedShown) {
@@ -429,7 +809,7 @@ void fillCatalog(PwPage* page, void*)
             return;
         }
         if (g_catalogShown.size() != g_catalog.size())
-            g_catalogShown = g_catalog;
+            g_catalogShown = labelled(g_catalog);
         for (const Item& item : g_carried)
             carried[item.key] += item.count;
     }
@@ -483,16 +863,30 @@ constexpr long long kCarriedEveryMs = 1000;  // the items carried, read again wh
 constexpr long long kCarriedWantedMs = 3000; // a grid filled within this long still wants them
 constexpr long long kCatalogRetryMs = 10000; // a catalog line the game refused (after an update), tried again
 
+// Whether the save's loading is over, by the playing line (ready alone without one). No answer: as it was.
+void checkPlaying(const xm::cry::Manifest& manifest)
+{
+    std::string out;
+    if (manifest.playing.empty())
+        g_playing = true;
+    else if (lua(manifest.playing, out))
+        g_playing = out == "true";
+}
+
 // Whether a save is loaded, by the ready line; nullopt when the game gave no answer (a long frame, a loading screen):
-// things stay as they were. A save leaving takes its items and the actions asked for it.
+// things stay as they were, but the speed is given again. A save leaving takes its items, the actions asked for it and
+// the playing state.
 std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
 {
     std::string out;
-    if (!manifest.ready.empty() && !lua(manifest.ready, out))
+    if (!manifest.ready.empty() && !lua(manifest.ready, out)) {
+        g_speedSet = -1; // a loading screen maybe, one save loaded from another without ready going false
         return std::nullopt;
+    }
     const bool ready = manifest.ready.empty() || out == "true";
     if (ready != g_ready) {
         g_ready = ready;
+        g_speedSet = -1; // the game's speed given again after a load
         say(ready ? "a save is loaded" : "no save loaded");
         if (!ready) { // the next save's items, not this one's
             std::lock_guard lock(g_itemsLock);
@@ -501,6 +895,7 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
         }
     }
     if (!ready) {
+        g_playing = false;
         static bool said = false;
         if (!said && !out.empty() && out != "false")
             say("ready line: " + out);
@@ -566,8 +961,10 @@ void readCatalog(const xm::cry::Manifest& manifest)
     }
     auto items = parseItems(out);
     say(std::format("catalog: {} items", items.size()));
+    auto labels = labelsOf(items);
     {
         std::lock_guard lock(g_itemsLock);
+        g_labels = std::move(labels);
         g_catalog = items;
         g_catalogRead = true;
     }
@@ -608,7 +1005,10 @@ void work()
         ensureDefined(manifest.define);
         if (checkReady(manifest) != true)
             continue;
+        checkPlaying(manifest);
         hold(manifest);
+        applySpeed(manifest);
+        holdFieldOfView(manifest);
         if (runQueued())
             lastCarried = 0; // what an action changed, read at once
         const long long now = nowMs();
@@ -680,6 +1080,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
     addPlayerPage(host);
+    addWorldPage(host);
+    addFieldOfView(host);
+    // The overlay waits for the loading's end: a first drawing before it leaves the menu invisible in one game.
+    cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say});
     if (g_manifest->inventory())
         addInventory(host);
     std::thread(work).detach();

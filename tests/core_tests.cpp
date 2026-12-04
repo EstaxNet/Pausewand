@@ -2148,6 +2148,25 @@ static void cryManifest()
 
     // Half an inventory, an unknown key, a continuation with nothing before it, another engine: refused, said why.
     CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\ncarried return list()\n", error) && error.find("inventory") != std::string::npos);
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nposition return where()\n", error) && error.find("teleport") != std::string::npos);
+    const auto world = cry::parseManifest("exe G.exe\nengine cryengine\nspeed set({speed})\nposition return where()\nteleport go({x}, {y}, {z})\n", error);
+    CHECK(world && world->speed == "set({speed})" && world->teleport == "go({x}, {y}, {z})");
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nfov return view()\n", error) && error.find("setfov") != std::string::npos);
+    // Mark lines: label, icon, Lua; they need the camera line. A view as the camera line gives it.
+    const auto marks = cry::parseManifest("exe G.exe\nengine cryengine\ncamera return view()\nmark Chests chest return chests({range})\n"
+                                          "mark \"Rare items\" gem return rare()\n", error);
+    CHECK(marks && marks->marks.size() == 2 && marks->marks[0].label == "Chests" && marks->marks[0].icon == "chest" &&
+          marks->marks[0].lua == "return chests({range})" && marks->marks[1].whole && marks->marks[1].icon == "gem");
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nmark Chests chest return chests()\n", error) && error.find("camera") != std::string::npos);
+    const auto playing = cry::parseManifest("exe G.exe\nengine cryengine\nready return ok()\nplaying return not paused()\n", error);
+    CHECK(playing && playing->ready == "return ok()" && playing->playing == "return not paused()");
+    const auto view = cry::parseView("1 2 3 0 1 0 0 0 1 0.76");
+    CHECK(view && view->place[2] == 3 && view->ahead[1] == 1 && view->up[2] == 1 && view->fov == 0.76);
+    CHECK(!cry::parseView("1 2 3 0 1 0 0 0 1") && !cry::parseView("1 2 3 0 1 0 0 0 1 0"));
+    // A position as the position line gives it; anything else is no place.
+    const auto place = cry::parsePlace("3010.26 785.94 57.41 kutnohorsko");
+    CHECK(place && place->x == 3010.26 && place->z == 57.41 && place->map == "kutnohorsko");
+    CHECK(!cry::parsePlace("3010.26 785.94 kutnohorsko") && !cry::parsePlace("1 2 3 map extra") && !cry::parsePlace(""));
     CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nvalue Health a b float\n", error) && error.find("line 3") != std::string::npos);
     CHECK(!cry::parseManifest("\tstray\nexe G.exe\nengine cryengine\n", error) && error.find("line 1") != std::string::npos);
     CHECK(!cry::parseManifest("exe G.exe\nengine unreal5\nvalue Health a b float\n", error) && error.find("not a CryEngine") != std::string::npos);

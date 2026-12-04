@@ -151,6 +151,11 @@ DWORD WINAPI start(LPVOID module)
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     xm::log("Pausewand loaded in {}", xm::utf8(std::filesystem::path(exe).filename()));
 
+    // Before the game makes its Direct3D 12 device: the debug layer applies to devices made after it is on.
+    if (GetPrivateProfileIntW(L"debug", L"d3d12", 0, (dir / L"Pausewand.ini").wstring().c_str()))
+        xm::enableD3D12DebugLayer();
+    if (GetPrivateProfileIntW(L"debug", L"composite", 0, (dir / L"Pausewand.ini").wstring().c_str()))
+        xm::enableCompositeTest();
     if (!xm::installD3D12Overlay())
         return 0;
     // The ASI is also loaded by processes that render nothing (crashpad_handler.exe, launch

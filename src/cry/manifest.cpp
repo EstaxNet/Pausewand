@@ -14,8 +14,10 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"game", &Manifest::game},       {"exe", &Manifest::exe},         {"engine", &Manifest::engine},
     {"script", &Manifest::script},   {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme},
     {"translations", &Manifest::translations}, {"build", &Manifest::build}, {"define", &Manifest::define},
-    {"ready", &Manifest::ready},     {"gold", &Manifest::gold},       {"carried", &Manifest::carried},
+    {"ready", &Manifest::ready},     {"playing", &Manifest::playing}, {"gold", &Manifest::gold},       {"carried", &Manifest::carried},
     {"catalog", &Manifest::catalog}, {"give", &Manifest::give},       {"remove", &Manifest::remove},
+    {"speed", &Manifest::speed},     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
+    {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},   {"camera", &Manifest::camera},
 };
 
 // The label first, quoted or one word, then the rest: the Lua.
@@ -101,6 +103,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!splitLabel(rest, entry))
                 return bad(key + " <label> <Lua>");
             (key == "hold" ? manifest.holds : key == "call" ? manifest.calls : manifest.shows).push_back(std::move(entry));
+        } else if (key == "mark") {
+            Line entry;
+            if (!splitLabel(rest, entry))
+                return bad("mark <label> <icon> <Lua>");
+            const std::size_t iconEnd = entry.lua.find_first_of(" \t\n");
+            const std::size_t luaAt = iconEnd == std::string::npos ? std::string::npos : entry.lua.find_first_not_of(" \t\n", iconEnd);
+            if (luaAt == std::string::npos)
+                return bad("mark <label> <icon> <Lua>");
+            manifest.marks.push_back({entry.label, entry.whole, entry.lua.substr(0, iconEnd), entry.lua.substr(luaAt)});
         } else if (key == "describe") {
             Line entry;
             if (!splitLabel(rest, entry))
@@ -126,12 +137,48 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         error = "no exe line";
         return std::nullopt;
     }
+    if (!manifest.marks.empty() && manifest.camera.empty()) {
+        error = "mark lines need a camera line";
+        return std::nullopt;
+    }
+    if (manifest.fov.empty() != manifest.setFov.empty()) {
+        error = "fov and setfov lines come together";
+        return std::nullopt;
+    }
+    if (manifest.position.empty() != manifest.teleport.empty()) {
+        error = "position and teleport lines come together";
+        return std::nullopt;
+    }
     const int inventory = !manifest.carried.empty() + !manifest.catalog.empty() + !manifest.give.empty() + !manifest.remove.empty();
     if (inventory != 0 && inventory != 4) {
         error = "the inventory needs carried, catalog, give and remove lines";
         return std::nullopt;
     }
     return manifest;
+}
+
+std::optional<Place> parsePlace(std::string_view text)
+{
+    std::istringstream words{std::string(text)};
+    Place place;
+    std::string rest;
+    if (!(words >> place.x >> place.y >> place.z >> place.map) || (words >> rest))
+        return std::nullopt;
+    return place;
+}
+
+std::optional<View> parseView(std::string_view text)
+{
+    std::istringstream words{std::string(text)};
+    View view{};
+    std::string rest;
+    for (double* value : {&view.place[0], &view.place[1], &view.place[2], &view.ahead[0], &view.ahead[1], &view.ahead[2],
+                          &view.up[0], &view.up[1], &view.up[2], &view.fov})
+        if (!(words >> *value))
+            return std::nullopt;
+    if (words >> rest || view.fov <= 0)
+        return std::nullopt;
+    return view;
 }
 
 std::string fill(std::string lua, const std::map<std::string, std::string>& values)

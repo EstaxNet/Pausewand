@@ -127,7 +127,7 @@ set_target_properties(unreal_values PROPERTIES OUTPUT_NAME unreal_values
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
-add_library(cry_values SHARED modules/cry_values/cry_values.cpp)
+add_library(cry_values SHARED modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/unreal_values/overlay_icons.cpp)
 target_include_directories(cry_values PRIVATE sdk)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
 if(PAUSEWAND_PACK_KEYS_DIR)

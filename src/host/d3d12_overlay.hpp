@@ -14,6 +14,13 @@ namespace xm {
 
 // Intercepts D3D12 swapchain creation. Call once, before the game creates its swapchain.
 bool installD3D12Overlay();
+// Diagnostics (Pausewand.ini [debug] d3d12=1): Direct3D 12's debug layer turned on, before the game makes its device;
+// what it reports (errors, warnings) then goes to the log, 200 messages at most. Slows the game down.
+void enableD3D12DebugLayer();
+// Diagnostics (Pausewand.ini [debug] composite=1): instead of the menu, red where the composite reads something in the
+// menu's own picture and a faint red veil elsewhere: tells whether the composite reaches the frame shown (the veil) and
+// whether it reads the menu's picture (the red).
+void enableCompositeTest();
 // The menu is only read and drawn after this call: modules fill it before.
 // `settings`: the name in Pausewand.pak of what the player sets ("settings/LanternKeeper.txt"), written when it changes.
 void showMenu(Menu& menu, int modules, std::string settings = {});

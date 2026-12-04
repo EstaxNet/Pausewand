@@ -39,6 +39,11 @@ GetForegroundWindowFn g_getForegroundWindow = nullptr;
 GetForegroundWindowFn g_getActiveWindow = nullptr;
 GetForegroundWindowFn g_getFocus = nullptr;
 GetCursorPosFn g_getCursorPos = nullptr;
+using SetCursorFn = HCURSOR(WINAPI*)(HCURSOR);
+SetCursorFn g_setCursor = nullptr;
+// The cursor the game last asked for: none shown while the menu is open (it draws its own pointer), given back after.
+std::atomic<HCURSOR> g_gameCursor{nullptr};
+std::atomic<bool> g_gameCursorKnown{false};
 
 // Logs once each input path the game actually uses.
 void seen(std::atomic<bool>& once, const char* what)
@@ -234,6 +239,17 @@ void hookDirectInput(HMODULE dinput, REFIID version, REFGUID kind)
     input->Release();
 }
 
+HCURSOR WINAPI setCursor(HCURSOR cursor)
+{
+    g_gameCursorKnown = true;
+    const HCURSOR previous = g_gameCursor.exchange(cursor);
+    if (g_blocked) {
+        g_setCursor(nullptr);
+        return previous;
+    }
+    return g_setCursor(cursor);
+}
+
 // The game checks every frame whether it is in front: while "active", the answer is yes.
 HWND WINAPI getForegroundWindow()
 {
@@ -274,6 +290,18 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     if (g_blocked && message == WM_MOUSEWHEEL && !g_rawMouse)
         g_wheel += GET_WHEEL_DELTA_WPARAM(wParam);
+    // The game's cursor hidden while the menu is open, over the window's inside; given back at the next one after.
+    if (message == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {
+        if (g_blocked) {
+            SetCursor(nullptr);
+            return TRUE;
+        }
+        if (g_gameCursorKnown) { // a game that sets its cursor itself: its own back, whatever its procedure does
+            const LRESULT result = CallWindowProcW(g_gameProc, window, message, wParam, lParam);
+            SetCursor(g_gameCursor);
+            return result;
+        }
+    }
     if (g_blocked) {
         switch (message) {
         case WM_KEYDOWN:
@@ -337,7 +365,10 @@ void setInputBlocked(bool blocked)
 {
     if (blocked && !g_blocked)
         hookDirectInputIfLoaded();
-    g_blocked = blocked;
+    const bool changed = blocked != g_blocked.exchange(blocked);
+    // The cursor shown again or hidden at once, by the window's own thread (a cursor belongs to its thread's input).
+    if (changed && g_window)
+        PostMessageW(g_window, WM_SETCURSOR, reinterpret_cast<WPARAM>(g_window), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
 }
 
 void setGameActive(bool active)
@@ -370,6 +401,7 @@ static bool hookInputImports(void* module)
     hookImport("user32.dll", "GetCursorPos", 0, &getCursorPos, g_getCursorPos, module);
     hookImport("user32.dll", "GetActiveWindow", 0, &getActiveWindow, g_getActiveWindow, module);
     hookImport("user32.dll", "GetFocus", 0, &getFocus, g_getFocus, module);
+    hookImport("user32.dll", "SetCursor", 0, &setCursor, g_setCursor, module);
     // XInputGetState is ordinal 2 in xinput1_3 and 1_4; xinput9_1_0 is imported by name.
     reads |= hookImport("xinput1_4.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState, module);
     reads |= hookImport("xinput1_3.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState, module);

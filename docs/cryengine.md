@@ -69,13 +69,19 @@ spaces is quoted.
 | `version`, `theme`, `translations`, `build`, `requires` | As in an [Unreal manifest](manifest.md#game). |
 | `define <Lua>` | Run before the lines below, once per Lua state: helpers they share, in a global table of their own (its `local`s are seen only by the functions it defines). |
 | `ready <Lua>` | Returns true once a save is loaded; the other lines wait for it. |
+| `playing <Lua>` | Optional. Returns true once the save's loading is over and the world runs (a game may make its player before its loading screen ends). The overlay waits for it; without it, `ready` is enough. |
 | `hold <label> <Lua>` | A switch, "Infinite *label*" (a quoted label: its whole text). Its Lua runs four times a second while it is on. |
 | `call <label> <Lua>` | A button. |
 | `show <label> <Lua>` | A value read once a second, shown on the Player page (and pinnable). |
 | `gold <Lua>` | Adds `{count}` money: the Player page's *Gold to add*. A negative count takes some away, when the Lua says how. |
 | `describe <row> <text>` | The explanation under that row. |
+| `speed <Lua>` | The World page's *Game speed*, x0.25 to x4: sets the game's speed to `{speed}`, given again after each load. |
+| `position <Lua>`, `teleport <Lua>` | The World page's saved positions: `position` returns where the character stands, `"x y z map"` (the map a word, so that a position of another map is not gone to); `teleport` moves it to `{x}`, `{y}`, `{z}`. Save this position, Back to the last point, Saved positions (go there, rename, forget), kept as an Unreal game's. Together. |
 | `carried <Lua>`, `catalog <Lua>` | What the player carries, and every item that can be added: one item per line, fields split by tabs: key, title, group, quantity, description, icon, weight, value. `\n` in a description is a line break. |
 | `give <Lua>`, `remove <Lua>` | Add or remove `{count}` of the item `{key}`. The four inventory lines come together. |
+| `fov <Lua>`, `setfov <Lua>` | The Pausewand page's *Field of view*, -10° to +30°: `fov` returns the view's degrees as the game has them, `setfov` sets them to `{degrees}`. A view the game changes itself (a zoom, its own setting) becomes the one the degrees are added to. Together. |
+| `camera <Lua>` | The view for the Overlay page: `"x y z  fx fy fz  ux uy uz  fov"`, its place, the direction it looks, its up and its vertical field of view in radians. Read again at each game update while the overlay is on, so that the marks follow the camera. |
+| `mark <label> <icon> <Lua>` | One switch of the Overlay page: the points within `{range}` metres, one per line, `"x y z"`, then by tabs a title and flags (`s` theft, `l` locked, `h` an enemy, drawn in red). Icons as an Unreal `detect` line's. Drawn while the menu is closed and the game hides its cursor: the closest of each line with its title, the others with their distance, an arrow at the screen's edge for the closest out of view. Needs the camera line. |
 | `icons <pak> <prefix> <suffix>` | Item pictures: the file *prefix* + icon + *suffix* of that zip archive, relative to the executable's folder. DDS in BC1, BC3, BC7 or 8-bit RGBA, read by the module (`src/cry/pak.cpp`) and given to the menu as pixels (SDK 1.5). |
 
 `{count}` and `{key}` are replaced before the Lua runs. Group names and labels are English: the menu translates the ones

@@ -95,6 +95,8 @@ float3 toPq(float3 nits)
 float4 ps(float4 position : SV_Position) : SV_Target
 {
     float4 c = menu.Load(int3(position.xy, 0));
+    if (mode == 3) // diagnostics: red where the menu's own picture has something, a faint veil elsewhere
+        return c.a > 0.0 ? float4(1.0, 0.0, 0.0, 1.0) : float4(0.1, 0.0, 0.0, 0.1);
     if (mode == 0 || c.a <= 0.0)
         return c;
     float3 nits = toLinear(c.rgb / c.a) * paperWhite;
@@ -140,6 +142,10 @@ struct Renderer {
     std::vector<ID3D12Resource*> copySources; // a reference on each source, never released: the copy may still run
     bool failed = false;
     bool loggedFirstFrame = false;
+    bool debugLayer = false;          // Direct3D 12's debug layer on: its messages go to the log
+    bool compositeTest = false;       // diagnostics: a red veil composited instead of the menu
+    ComPtr<ID3D12InfoQueue> debugMessages;
+    int debugMessagesLogged = 0;
 
     ComPtr<ID3D12Device> device;
     // ImGui uploads its textures on this queue without holding a reference: we keep it alive.
@@ -782,6 +788,28 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
     ImGui::Render();
 }
 
+// What the debug layer reported since the last frame, to the log (the game's messages too). Render thread.
+void logDebugMessages()
+{
+    constexpr int kMostLogged = 200;
+    if (!g.debugLayer || !g.device || g.debugMessagesLogged >= kMostLogged)
+        return;
+    if (!g.debugMessages && FAILED(g.device.As(&g.debugMessages)))
+        return;
+    const UINT64 count = g.debugMessages->GetNumStoredMessages();
+    for (UINT64 i = 0; i < count && g.debugMessagesLogged < kMostLogged; ++i) {
+        SIZE_T size = 0;
+        g.debugMessages->GetMessage(i, nullptr, &size);
+        std::vector<std::uint8_t> bytes(size);
+        auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
+        if (size && SUCCEEDED(g.debugMessages->GetMessage(i, message, &size)) && message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
+            log("D3D12 debug layer ({}): {}", static_cast<int>(message->Severity), message->pDescription);
+            ++g.debugMessagesLogged;
+        }
+    }
+    g.debugMessages->ClearStoredMessages();
+}
+
 // Returns true if GPU work was submitted.
 bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND window, DXGI_COLOR_SPACE_TYPE colorSpace)
 {
@@ -864,7 +892,7 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
     list->RSSetScissorRects(1, &scissor);
     list->SetGraphicsRootSignature(g.rootSignature.Get());
     list->SetPipelineState(g.pso.Get());
-    const UINT constants[2] = {mode, std::bit_cast<UINT>(kPaperWhiteNits)};
+    const UINT constants[2] = {g.compositeTest ? 3u : mode, std::bit_cast<UINT>(kPaperWhiteNits)};
     list->SetGraphicsRoot32BitConstants(0, 2, constants, 0);
     list->SetGraphicsRootDescriptorTable(1, srvGpu(kOffscreenSrv));
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1397,6 +1425,8 @@ bool drawGuarded(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND win
 {
     if (skipped(swapChain))
         return false;
+    if (queue)
+        logDebugMessages();
     DWORD code = 0;
     __try {
         // Input is hidden from the game only if the menu is really on screen.
@@ -1986,6 +2016,26 @@ bool captureFrame(const std::wstring& path, int step)
     if (SUCCEEDED(com))
         CoUninitialize();
     return written;
+}
+
+void enableCompositeTest()
+{
+    g.compositeTest = true;
+    log("composite test on: red where the composite reads the menu's picture, a faint veil elsewhere");
+}
+
+void enableD3D12DebugLayer()
+{
+    ComPtr<ID3D12Debug> debug;
+    if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
+        log("D3D12 debug layer not available (Windows' Graphics Tools not installed?)");
+        return;
+    }
+    debug->EnableDebugLayer();
+    g.debugLayer = true;
+    // Microsoft: a device made before the layer is turned on is removed. The ASI loads before the game's first frame in
+    // the games tried; a proxy that loads it later would make the game lose its device.
+    log("D3D12 debug layer on: the game is slower, its messages go to this log; a device made before now is removed");
 }
 
 bool installD3D12Overlay()
