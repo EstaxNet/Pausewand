@@ -1,0 +1,119 @@
+#pragma once
+
+// A player module's manifest, found in Pausewand.pak: the running game's, among the sealed packs (*.pwpack) then the
+// plain manifests (*.manifest) of modules/, with the theme and translations a pack holds besides. Shared by the player
+// modules of every engine; each passes its own parser. Header only: a module that opens packs includes its keys
+// (pack_keys.inc, XM_PACK_KEYS) before this file, so that they stay in its own code.
+
+#include "pack/pack.hpp"
+#include "stored.hpp"
+
+#include <pausewand.h>
+#include <windows.h>
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace xm::modules {
+
+// What a sealed pack holds, opened with the keys this module was built with; nullopt if it has none.
+inline std::optional<xm::pack::Files> openPack(const std::string& content, std::string& error)
+{
+#ifdef XM_PACK_KEYS
+    const xm::pack::Bytes bytes(content.begin(), content.end());
+    std::array<std::uint8_t, 32> secret{}; // kept as two halves; whole only here, on the stack
+    for (std::size_t i = 0; i < secret.size(); ++i)
+        secret[i] = xm::packkeys::kSecretA[i] ^ xm::packkeys::kSecretB[i];
+    auto files = xm::pack::open(bytes, secret, xm::packkeys::kPublic, error);
+    secret.fill(0);
+    return files;
+#else
+    (void)content;
+    error = "this build of the module opens no packs";
+    return std::nullopt;
+#endif
+}
+
+// A file of the game's support: the one sealed with the manifest, else the file the manifest names in modules/.
+inline std::optional<std::string> packFile(const PwHost* host, const std::string& sealed, const std::string& name)
+{
+    return !sealed.empty() ? std::optional(sealed) : stored(host, "modules/" + name);
+}
+
+// Whether a manifest's exe line names the running executable, its file name in any case.
+inline bool forGame(const std::string& exe)
+{
+    wchar_t running[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, running, MAX_PATH);
+    return _wcsicmp(std::filesystem::path(running).filename().c_str(), std::filesystem::path(exe).filename().c_str()) == 0;
+}
+
+inline bool endsWith(const std::string& name, std::string_view end)
+{
+    return name.size() > end.size() && _stricmp(name.c_str() + name.size() - end.size(), end.data()) == 0;
+}
+
+// The running game's manifest. `parse(text, error)` reads one (std::optional<Manifest>, with an `exe` field);
+// `claims(text)` says whether a manifest is this module's engine at all: another engine's is passed over in silence.
+template <class Parse>
+auto findManifest(const PwHost* host, Parse parse, const std::function<bool(std::string_view)>& claims, std::string& theme,
+                  std::string& translations) -> decltype(parse(std::string(), std::declval<std::string&>()))
+{
+    const auto say = [host](const std::string& text) { host->log(host, text.c_str()); };
+    const auto names = storedNames(host, "modules/");
+    for (const std::string& name : names) {
+        if (!endsWith(name, ".pwpack"))
+            continue;
+        std::string error;
+        const auto content = stored(host, name);
+        auto files = content ? openPack(*content, error) : std::nullopt;
+        const std::string* text = files ? xm::pack::find(*files, "manifest") : nullptr;
+        if (text && !claims(*text)) {
+            xm::pack::wipe(*files);
+            continue;
+        }
+        auto manifest = text ? parse(*text, error) : std::nullopt;
+        const bool ours = manifest && forGame(manifest->exe);
+        if (const std::string* sealed = ours ? xm::pack::find(*files, "theme") : nullptr)
+            theme = *sealed;
+        if (const std::string* sealed = ours ? xm::pack::find(*files, "translations") : nullptr)
+            translations = *sealed;
+        if (files)
+            xm::pack::wipe(*files); // the manifest's text, once parsed
+        if (!manifest)
+            say(std::format("{}: {}", name, files && !text ? "no manifest in the pack" : error));
+        else if (ours) {
+            say(name + ": sealed manifest opened");
+            return manifest;
+        }
+    }
+    for (const std::string& name : names) {
+        if (!endsWith(name, ".manifest"))
+            continue;
+        const std::string text = stored(host, name).value_or("");
+        if (!claims(text))
+            continue;
+        std::string error;
+        auto manifest = parse(text, error);
+        if (!manifest)
+            say(std::format("{}: {}", name, error));
+        else if (forGame(manifest->exe))
+            return manifest;
+    }
+    return std::nullopt;
+}
+
+// Every manifest is the module's own (an engine whose manifests have no other reader).
+inline bool anyManifest(std::string_view)
+{
+    return true;
+}
+
+} // namespace xm::modules

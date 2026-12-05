@@ -1,5 +1,6 @@
 // Teleport: positions of the character, kept per game with their map, through the engine's own functions.
 
+#include "../common/stored.hpp"
 #include "positions.hpp"
 
 #include "core/i18n.hpp"
@@ -32,18 +33,6 @@ void say(const std::string& text)
 {
     g_host->log(g_host, text.c_str());
 }
-
-// A file of Pausewand.pak, or nullopt.
-std::optional<std::string> stored(const std::string& name)
-{
-    const std::size_t size = g_host->fileRead(name.c_str(), nullptr, 0);
-    if (size == static_cast<std::size_t>(-1))
-        return std::nullopt;
-    std::string content(size, '\0');
-    g_host->fileRead(name.c_str(), content.data(), content.size());
-    return content;
-}
-
 
 struct Position {
     std::string map;                    // the world it was taken in ("L_Main")
@@ -83,7 +72,7 @@ void savePositions()
 
 void loadPositions()
 {
-    std::istringstream file(stored(g_positionsFile).value_or(""));
+    std::istringstream file(xm::modules::stored(g_host, g_positionsFile).value_or(""));
     for (std::string line; std::getline(file, line);) {
         const auto a = line.find('\t'), b = line.find('\t', a + 1);
         if (a == std::string::npos || b == std::string::npos)

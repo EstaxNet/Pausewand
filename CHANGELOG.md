@@ -9,6 +9,23 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+A third engine: REDengine 3, with a first game, an open-world RPG.
+
+### Added
+
+- REDengine 3 kit (`src/red3`): the game's own console commands (its scripts' exec functions) run on its thread, as one
+  typed in its debug console, without turning that console on. The engine's command executor is found from its own
+  text; the engine's Tick, by its RTTI, runs the queued commands between two frames. A command the engine did not run in
+  time is dropped, never run later.
+- Player module for REDengine 3 games (`red3_values`): Player and World pages from a manifest of console commands,
+  `call`, `worldcall`, `toggle`, `worldtoggle` (`{on}` given true or false), `gold`, `amount` and `describe` lines. A
+  switch of the game's own on/off commands is only given to the game when the player switches it.
+
+### Changed
+
+- The player modules of every engine find their manifest in `Pausewand.pak` the same way (one shared code); a support
+  for a newer menu is refused with the same words in every engine.
+
 ## [0.3.0] - 2026-12-05
 
 A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.

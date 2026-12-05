@@ -420,11 +420,8 @@ bool needsNewerMenu(std::string_view text, std::string& error)
         std::istringstream words(line);
         std::string key, wanted;
         if (words >> key >> wanted && key == "requires") {
-            const auto need = versionNumbers(wanted), have = versionNumbers(PAUSEWAND_MENU_VERSION);
-            if (need && have && *need > *have) {
-                error = std::format("this game's support needs Pausewand {} or later (this one is {})", wanted, PAUSEWAND_MENU_VERSION);
+            if (error = newerMenuNeeded(wanted); !error.empty())
                 return true;
-            }
         }
     }
 #else
@@ -434,6 +431,18 @@ bool needsNewerMenu(std::string_view text, std::string& error)
 }
 
 } // namespace
+
+std::string newerMenuNeeded(std::string_view wanted)
+{
+#ifdef PAUSEWAND_MENU_VERSION
+    const auto need = versionNumbers(wanted), have = versionNumbers(PAUSEWAND_MENU_VERSION);
+    if (need && have && *need > *have)
+        return std::format("this game's support needs Pausewand {} or later (this one is {})", wanted, PAUSEWAND_MENU_VERSION);
+#else
+    (void)wanted;
+#endif
+    return {};
+}
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {

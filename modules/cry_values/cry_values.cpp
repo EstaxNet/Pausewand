@@ -11,6 +11,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/manifest_search.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -44,100 +45,6 @@ const xm::cry::Manifest* g_manifest = nullptr; // lives as long as the game: row
 void say(const std::string& text)
 {
     g_host->log(g_host, text.c_str());
-}
-
-// ---- The manifest, in Pausewand.pak (as unreal_values finds its own)
-
-std::optional<std::string> stored(const std::string& name)
-{
-    const std::size_t size = g_host->fileRead(name.c_str(), nullptr, 0);
-    if (size == static_cast<std::size_t>(-1))
-        return std::nullopt;
-    std::string content(size, '\0');
-    g_host->fileRead(name.c_str(), content.data(), content.size());
-    return content;
-}
-
-std::vector<std::string> storedNames(const std::string& prefix)
-{
-    std::vector<std::string> names;
-    g_host->fileList(prefix.c_str(), [](const char* name, void* user) { static_cast<std::vector<std::string>*>(user)->push_back(name); },
-                     &names);
-    return names;
-}
-
-std::optional<xm::pack::Files> openPack(const std::string& content, std::string& error)
-{
-#ifdef XM_PACK_KEYS
-    const xm::pack::Bytes bytes(content.begin(), content.end());
-    std::array<std::uint8_t, 32> secret{}; // kept as two halves; whole only here, on the stack
-    for (std::size_t i = 0; i < secret.size(); ++i)
-        secret[i] = xm::packkeys::kSecretA[i] ^ xm::packkeys::kSecretB[i];
-    auto files = xm::pack::open(bytes, secret, xm::packkeys::kPublic, error);
-    secret.fill(0);
-    return files;
-#else
-    (void)content;
-    error = "this build of the module opens no packs";
-    return std::nullopt;
-#endif
-}
-
-bool forGame(const xm::cry::Manifest& manifest)
-{
-    wchar_t exe[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    return _wcsicmp(std::filesystem::path(exe).filename().c_str(), std::filesystem::path(manifest.exe).filename().c_str()) == 0;
-}
-
-bool endsWith(const std::string& name, std::string_view end)
-{
-    return name.size() > end.size() && _stricmp(name.c_str() + name.size() - end.size(), end.data()) == 0;
-}
-
-// The running game's manifest, among the sealed packs then the plain manifests of modules/; `theme` and `translations`
-// receive what a pack holds besides.
-std::optional<xm::cry::Manifest> findManifest(std::string& theme, std::string& translations)
-{
-    const auto names = storedNames("modules/");
-    for (const std::string& name : names) {
-        if (!endsWith(name, ".pwpack"))
-            continue;
-        std::string error;
-        const auto content = stored(name);
-        auto files = content ? openPack(*content, error) : std::nullopt;
-        const std::string* text = files ? xm::pack::find(*files, "manifest") : nullptr;
-        auto manifest = text ? xm::cry::parseManifest(*text, error) : std::nullopt;
-        const bool ours = manifest && forGame(*manifest);
-        if (const std::string* sealed = ours ? xm::pack::find(*files, "theme") : nullptr)
-            theme = *sealed;
-        if (const std::string* sealed = ours ? xm::pack::find(*files, "translations") : nullptr)
-            translations = *sealed;
-        if (files)
-            xm::pack::wipe(*files);
-        if (!manifest)
-            say(std::format("{}: {}", name, files && !text ? "no manifest in the pack" : error));
-        else if (ours) {
-            say(name + ": sealed manifest opened");
-            return manifest;
-        }
-    }
-    for (const std::string& name : names) {
-        if (!endsWith(name, ".manifest"))
-            continue;
-        std::string error;
-        auto manifest = xm::cry::parseManifest(stored(name).value_or(""), error);
-        if (!manifest)
-            say(std::format("{}: {}", name, error));
-        else if (forGame(*manifest))
-            return manifest;
-    }
-    return std::nullopt;
-}
-
-std::optional<std::string> packFile(const std::string& sealed, const std::string& name)
-{
-    return !sealed.empty() ? std::optional(sealed) : stored("modules/" + name);
 }
 
 // ---- Lua, from the worker and the overlay's threads (run() queues it for the game's main thread), never from the render
@@ -538,7 +445,7 @@ void savePositions() // under g_positionsLock
 
 void loadPositions()
 {
-    std::istringstream file(stored(g_positionsFile).value_or(""));
+    std::istringstream file(xm::modules::stored(g_host, g_positionsFile).value_or(""));
     for (std::string line; std::getline(file, line);) {
         const auto a = line.find('\t'), b = line.find('\t', a + 1);
         if (a == std::string::npos || b == std::string::npos)
@@ -1529,21 +1436,21 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     g_host = host;
     xm::setLanguageSource(host->language);
     std::string sealedTheme, sealedTranslations;
-    auto manifest = findManifest(sealedTheme, sealedTranslations);
+    auto manifest = xm::modules::findManifest(host, xm::cry::parseManifest, xm::modules::anyManifest, sealedTheme, sealedTranslations);
     if (!manifest) {
         say("no CryEngine manifest for this game in Pausewand.pak (modules/)");
         return false;
     }
     g_manifest = new xm::cry::Manifest(std::move(*manifest));
     if (!sealedTheme.empty() || !g_manifest->theme.empty()) {
-        const std::string text = packFile(sealedTheme, g_manifest->theme).value_or("");
+        const std::string text = xm::modules::packFile(host, sealedTheme, g_manifest->theme).value_or("");
         if (text.empty())
             say("theme " + g_manifest->theme + " not found in modules/");
         else if (!host->theme(text.c_str(), "modules"))
             say("theme " + g_manifest->theme + " refused (see the line above)");
     }
     if (!sealedTranslations.empty() || !g_manifest->translations.empty()) {
-        if (const auto file = packFile(sealedTranslations, g_manifest->translations); file && !file->empty()) {
+        if (const auto file = xm::modules::packFile(host, sealedTranslations, g_manifest->translations); file && !file->empty()) {
             xm::addTranslations(*file);
             if (PW_HAS(host, addTranslations))
                 host->addTranslations(file->c_str());

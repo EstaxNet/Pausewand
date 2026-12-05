@@ -491,6 +491,10 @@ struct Manifest {
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
 // A version's numbers ("1.2.0": 1, 2, 0), three at most; none if the text is not one.
 std::optional<std::vector<int>> versionNumbers(std::string_view text);
+
+// Why this menu cannot run a support that `requires` the menu version `wanted` ("this game's support needs Pausewand
+// 0.4.0 or later (this one is 0.3.0)"); empty when it can, or when `wanted` is not a version (the line's own check).
+std::string newerMenuNeeded(std::string_view wanted);
 // The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.
 std::string toText(const Manifest& manifest, const std::vector<std::string>& header = {});
 // One "value" or "effect" line, without its end of line.

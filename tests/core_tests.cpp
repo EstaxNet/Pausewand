@@ -15,6 +15,7 @@
 #include "cry/manifest.hpp"
 #include "cry/pak.hpp"
 #include "cry/script.hpp"
+#include "red3/manifest.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
 #include "unreal/map_entry.hpp"
@@ -2165,6 +2166,42 @@ static void sdkFieldsAdded()
     CHECK(PW_HAS(&host, info));
 }
 
+// A REDengine 3 manifest: console commands, quoted labels, an amount's default, the {on} and {count} values.
+static void red3Manifest()
+{
+    std::string error;
+    const auto manifest = xm::red3::parseManifest(
+        "# a comment\ngame Some Game\nexe Game.exe\nengine redengine3\nversion 1.0.0\n"
+        "call \"Restore vitality\" healme()\ndescribe \"Restore vitality\" Vitality back to its maximum.\n"
+        "gold addmoney({count})\namount \"Experience to add\" 1000 addexp({count})\n"
+        "toggle Invincible god()\nworldcall Fog changeweather('WT_Fog')\nworldtoggle \"Fast travel\" AllowFT({on})\n",
+        error);
+    CHECK(manifest);
+    if (!manifest)
+        return;
+    CHECK(manifest->game == "Some Game" && manifest->exe == "Game.exe" && manifest->supportVersion == "1.0.0");
+    CHECK(manifest->calls.size() == 1 && manifest->calls[0].label == "Restore vitality" && manifest->calls[0].command == "healme()");
+    CHECK(manifest->descriptions.at("Restore vitality") == "Vitality back to its maximum.");
+    CHECK(manifest->gold == "addmoney({count})");
+    CHECK(manifest->amounts.size() == 1 && manifest->amounts[0].label == "Experience to add" && manifest->amounts[0].amount == "1000" &&
+          manifest->amounts[0].command == "addexp({count})");
+    CHECK(manifest->toggles.size() == 1 && manifest->toggles[0].label == "Invincible" && manifest->toggles[0].command == "god()");
+    CHECK(manifest->worldCalls.size() == 1 && manifest->worldCalls[0].command == "changeweather('WT_Fog')");
+    CHECK(manifest->worldToggles.size() == 1 && manifest->worldToggles[0].label == "Fast travel");
+    CHECK(xm::red3::fill(manifest->worldToggles[0].command, {{"on", "true"}}) == "AllowFT(true)");
+    CHECK(xm::red3::fill("addmoney({count}) {count}", {{"count", "5"}}) == "addmoney(5) 5");
+
+    // Another engine, an unknown line, a label without its command, an amount without its default: refused, said why.
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine cryengine\n", error) && error.find("redengine3") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nhold x y\n", error) && error.find("unknown line hold") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\ncall Lonely\n", error) && error.find("line 4") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\namount \"XP\" addexp()\n", error) &&
+          error.find("amount") != std::string::npos);
+    // A support for a newer menu: refused, saying which menu it needs.
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nrequires 99.0.0\n", error) &&
+          error.find("needs Pausewand 99.0.0") != std::string::npos);
+}
+
 // A CryEngine manifest: Lua lines, a line continued by an indented one, quoted labels, the inventory's four lines.
 static void cryManifest()
 {
@@ -2387,6 +2424,7 @@ void weighing()
 int main()
 {
     sdkFieldsAdded();
+    red3Manifest();
     weighing();
     sharedPageMovedLast();
     byteOrderMark();

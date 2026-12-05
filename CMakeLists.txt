@@ -97,7 +97,7 @@ add_library(xm_cry STATIC src/cry/script.cpp src/cry/manifest.cpp src/cry/pak.cp
 target_include_directories(xm_cry PUBLIC src)
 target_include_directories(xm_cry SYSTEM PRIVATE ${stb_SOURCE_DIR} ${bcdec_SOURCE_DIR})
 target_link_libraries(xm_cry PUBLIC xm_core PRIVATE Zydis psapi)
-target_compile_definitions(xm_cry PRIVATE NOMINMAX PAUSEWAND_MENU_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(xm_cry PRIVATE NOMINMAX)
 
 # Sealed packs (a game's manifest and theme, encrypted and signed): sealed by the creators' tools, opened by player
 # modules. Windows CNG; no key in this repository.
@@ -106,36 +106,46 @@ target_include_directories(xm_pack PUBLIC src)
 target_link_libraries(xm_pack PUBLIC bcrypt)
 target_compile_definitions(xm_pack PRIVATE NOMINMAX)
 
-# Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
-            modules/unreal_values/positions.cpp)
-target_include_directories(unreal_values PRIVATE sdk)
-target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
-# The keys of the packs the module opens: a folder outside every repository, holding the pack_keys.inc written by the
-# creators' pwpack tool. Without it the module reads plain manifests only.
+# The keys of the packs the player modules open: a folder outside every repository, holding the pack_keys.inc written by
+# the creators' pwpack tool. Without it the modules read plain manifests only.
 set(PAUSEWAND_PACK_KEYS_DIR "" CACHE PATH "Folder of pack_keys.inc (pwpack keys), outside the repositories")
 if(PAUSEWAND_PACK_KEYS_DIR)
     if(NOT EXISTS "${PAUSEWAND_PACK_KEYS_DIR}/pack_keys.inc")
         message(FATAL_ERROR "PAUSEWAND_PACK_KEYS_DIR: no pack_keys.inc in ${PAUSEWAND_PACK_KEYS_DIR}")
     endif()
-    target_include_directories(unreal_values PRIVATE "${PAUSEWAND_PACK_KEYS_DIR}")
-    target_compile_definitions(unreal_values PRIVATE XM_PACK_KEYS)
-    message(STATUS "unreal_values opens packs sealed with the keys of ${PAUSEWAND_PACK_KEYS_DIR}")
+    message(STATUS "the player modules open packs sealed with the keys of ${PAUSEWAND_PACK_KEYS_DIR}")
 endif()
-target_compile_definitions(unreal_values PRIVATE NOMINMAX)
-set_target_properties(unreal_values PROPERTIES OUTPUT_NAME unreal_values
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
+
+# A player module: the SDK, the pack keys when given, built into modules/ beside the runtime.
+function(pausewand_player_module name)
+    add_library(${name} SHARED ${ARGN})
+    target_include_directories(${name} PRIVATE sdk)
+    if(PAUSEWAND_PACK_KEYS_DIR)
+        target_include_directories(${name} PRIVATE "${PAUSEWAND_PACK_KEYS_DIR}")
+        target_compile_definitions(${name} PRIVATE XM_PACK_KEYS)
+    endif()
+    target_compile_definitions(${name} PRIVATE NOMINMAX)
+    set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
+endfunction()
+
+# Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
+pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
+            modules/unreal_values/positions.cpp)
+target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
+
+# REDengine 3 kit: the game's console commands run on its thread, and its manifests (src/red3).
+add_library(xm_red3 STATIC src/red3/console.cpp src/red3/manifest.cpp)
+target_include_directories(xm_red3 PUBLIC src)
+target_link_libraries(xm_red3 PUBLIC xm_core)
+target_compile_definitions(xm_red3 PRIVATE NOMINMAX)
+
+# Player module for REDengine 3 games: the Player and World pages, from a manifest of console commands (src/red3).
+pausewand_player_module(red3_values modules/red3_values/red3_values.cpp)
+target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
-add_library(cry_values SHARED modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp)
-target_include_directories(cry_values PRIVATE sdk)
+pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
-if(PAUSEWAND_PACK_KEYS_DIR)
-    target_include_directories(cry_values PRIVATE "${PAUSEWAND_PACK_KEYS_DIR}")
-    target_compile_definitions(cry_values PRIVATE XM_PACK_KEYS)
-endif()
-target_compile_definitions(cry_values PRIVATE NOMINMAX)
-set_target_properties(cry_values PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/modules)
 
 # The Pausewand.pak next to the built ASI, with the example module only: what host_d3d12 --asi and host_d3d11 load.
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak
@@ -148,7 +158,7 @@ add_custom_target(test_pak ALL DEPENDS ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.p
 enable_testing()
 
 add_executable(core_tests tests/core_tests.cpp)
-target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_pack xm_store)
+target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_red3 xm_pack xm_store)
 target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)
 

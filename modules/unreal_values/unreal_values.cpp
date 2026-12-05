@@ -23,6 +23,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/manifest_search.hpp"
 #include "camera.hpp"
 #include "positions.hpp"
 #include "unreal/calls.hpp"
@@ -82,110 +83,6 @@ bool readGame(std::uintptr_t address, void* out, std::size_t size)
 xm::unreal::Access gameAccess()
 {
     return {readGame, [](std::uintptr_t address, const void* data, std::size_t size) { return g_host->write(address, data, size); }, say};
-}
-
-std::wstring lower(std::wstring text)
-{
-    for (wchar_t& c : text)
-        c = static_cast<wchar_t>(std::towlower(c));
-    return text;
-}
-
-// A file of Pausewand.pak, or nullopt.
-std::optional<std::string> stored(const std::string& name)
-{
-    const std::size_t size = g_host->fileRead(name.c_str(), nullptr, 0);
-    if (size == static_cast<std::size_t>(-1))
-        return std::nullopt;
-    std::string content(size, '\0');
-    g_host->fileRead(name.c_str(), content.data(), content.size());
-    return content;
-}
-
-std::vector<std::string> storedNames(const std::string& prefix)
-{
-    std::vector<std::string> names;
-    g_host->fileList(prefix.c_str(), [](const char* name, void* user) { static_cast<std::vector<std::string>*>(user)->push_back(name); },
-                     &names);
-    return names;
-}
-
-// What a sealed pack (.pwpack) holds, opened with the keys this module was built with; nullopt if it has none.
-std::optional<xm::pack::Files> openPack(const std::string& content, std::string& error)
-{
-#ifdef XM_PACK_KEYS
-    const xm::pack::Bytes bytes(content.begin(), content.end());
-    // The secret is kept as two halves; it appears whole only here, on the stack.
-    std::array<std::uint8_t, 32> secret{};
-    for (std::size_t i = 0; i < secret.size(); ++i)
-        secret[i] = xm::packkeys::kSecretA[i] ^ xm::packkeys::kSecretB[i];
-    auto files = xm::pack::open(bytes, secret, xm::packkeys::kPublic, error);
-    secret.fill(0);
-    return files;
-#else
-    (void)content;
-    error = "this build of the module opens no packs";
-    return std::nullopt;
-#endif
-}
-
-// Whether a manifest is the running game's: its exe line names the executable, in any case (`game` is in lower case).
-// A file of the game's support: the one sealed with the manifest, else the file the manifest names in modules/; none if
-// not found.
-std::optional<std::string> packFile(const std::string& sealed, const std::string& name)
-{
-    return !sealed.empty() ? std::optional(sealed) : stored("modules/" + name);
-}
-
-bool forGame(const xm::Manifest& manifest, const std::wstring& game)
-{
-    return lower(std::filesystem::path(manifest.exe).wstring()) == game;
-}
-
-// The manifest of the running game, among the sealed packs (*.pwpack) then the plain manifests (*.manifest) of the
-// modules/ folder of Pausewand.pak; `theme` and `translations` receive the theme and the translations a pack holds.
-std::optional<xm::Manifest> findManifest(std::string& theme, std::string& translations)
-{
-    wchar_t exe[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    const std::wstring game = lower(std::filesystem::path(exe).filename().wstring());
-    const auto ends = [](const std::string& name, std::string_view end) {
-        return name.size() > end.size() && _stricmp(name.c_str() + name.size() - end.size(), end.data()) == 0;
-    };
-    const auto names = storedNames("modules/");
-    for (const std::string& name : names) {
-        if (!ends(name, ".pwpack"))
-            continue;
-        std::string error;
-        const auto content = stored(name);
-        auto files = content ? openPack(*content, error) : std::nullopt;
-        const std::string* text = files ? xm::pack::find(*files, "manifest") : nullptr;
-        auto manifest = text ? xm::parseManifest(*text, error) : std::nullopt;
-        const bool ours = manifest && forGame(*manifest, game);
-        if (const std::string* sealedTheme = ours ? xm::pack::find(*files, "theme") : nullptr)
-            theme = *sealedTheme;
-        if (const std::string* sealedTexts = ours ? xm::pack::find(*files, "translations") : nullptr)
-            translations = *sealedTexts;
-        if (files)
-            xm::pack::wipe(*files); // the manifest's text, once parsed
-        if (!manifest)
-            say(std::format("{}: {}", name, files && !text ? "no manifest in the pack" : error));
-        else if (ours) {
-            say(name + ": sealed manifest opened");
-            return manifest;
-        }
-    }
-    for (const std::string& name : names) {
-        if (!ends(name, ".manifest"))
-            continue;
-        std::string error;
-        auto manifest = xm::parseManifest(stored(name).value_or(""), error);
-        if (!manifest)
-            say(std::format("{}: {}", name, error));
-        else if (forGame(*manifest, game))
-            return manifest;
-    }
-    return std::nullopt;
 }
 
 constexpr const char* kMissing = "Not available in this game version";
@@ -1422,10 +1319,10 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
         // The titles and descriptions read last time: the catalog is ready in a moment rather than half a minute.
         if (PW_HAS(g_host, fileWrite)) {
             static constexpr const char* kCache = "cache/inventory.txt";
-            const std::optional<std::string> saved = stored(kCache);
+            const std::optional<std::string> saved = xm::modules::stored(g_host, kCache);
             g_inventory->useCache(saved.value_or(""), [hadCache = saved.has_value()](const std::string& text) {
                 // Cleared by the player since (the Pausewand page): the texts taken from it are not written back.
-                if (!hadCache || stored(kCache))
+                if (!hadCache || xm::modules::stored(g_host, kCache))
                     g_host->fileWrite(kCache, text.data(), text.size());
             });
         }
@@ -1442,7 +1339,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     g_host = host;
     xm::setLanguageSource(host->language);
     std::string sealedTheme, sealedTranslations;
-    const auto manifest = findManifest(sealedTheme, sealedTranslations);
+    const auto manifest = xm::modules::findManifest(host, xm::parseManifest, xm::modules::anyManifest, sealedTheme, sealedTranslations);
     if (!manifest) {
         say("no manifest for this game in Pausewand.pak (modules/)");
         return false;
@@ -1451,7 +1348,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     // The game's look: the theme sealed with the manifest, else the theme file the manifest names, in modules/ too.
     // Fonts are relative to modules/.
     if (!sealedTheme.empty() || !manifest->theme.empty()) {
-        const std::string text = packFile(sealedTheme, manifest->theme).value_or("");
+        const std::string text = xm::modules::packFile(host, sealedTheme, manifest->theme).value_or("");
         if (text.empty())
             say("theme " + manifest->theme + " not found in modules/");
         else if (!host->theme(text.c_str(), "modules"))
@@ -1460,7 +1357,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     // The game's own texts (its places, its items' kinds), sealed with the manifest or the file it names: to the menu,
     // which shows them, and to this module's copy of the translations, for what it says itself.
     if (!sealedTranslations.empty() || !manifest->translations.empty()) {
-        const std::optional<std::string> file = packFile(sealedTranslations, manifest->translations);
+        const std::optional<std::string> file = xm::modules::packFile(host, sealedTranslations, manifest->translations);
         if (!file)
             say("translations " + manifest->translations + " not found in modules/");
         else if (file->empty())

@@ -102,15 +102,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             *single = rest;
         } else if (key == "requires") {
             manifest.requiredMenu = rest;
-#ifdef PAUSEWAND_MENU_VERSION
-            const auto need = versionNumbers(rest), have = versionNumbers(PAUSEWAND_MENU_VERSION);
-            if (!need)
+            if (!versionNumbers(rest))
                 return bad("requires <menu version>");
-            if (have && *need > *have) {
-                error = std::format("this game's support needs Pausewand {} or later (this one is {})", rest, PAUSEWAND_MENU_VERSION);
+            if (error = newerMenuNeeded(rest); !error.empty())
                 return std::nullopt;
-            }
-#endif
         } else if (labelled) {
             Line entry;
             if (!splitLabel(rest, entry))
