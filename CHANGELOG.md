@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+## [0.3.1] - 2026-12-05
+
 A third engine: REDengine 3, with a first game, an open-world RPG.
 
 ### Added
