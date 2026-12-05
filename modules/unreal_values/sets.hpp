@@ -16,6 +16,10 @@ namespace sets {
 void add(const PwHost* host, const std::vector<xm::ManifestSet>& lines, PwPage* page);
 // Fields given their own value plus `*degrees` (read at each walk; 0: their own back): no switch.
 void addDegrees(const PwHost* host, const std::vector<xm::ManifestSet>& lines, float* degrees);
+// Adds a choice row per label of the choice lines to `page`, each option but the first (the game's own) setting its
+// lines while chosen, then calling the refresh lines of its label; before start.
+void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines, const std::vector<xm::ManifestRefresh>& refreshes,
+                PwPage* page);
 // Keeps the fields of the switches on set, on a thread of its own with a copy of `holder`'s reader.
 void start(xm::unreal::Holder& holder);
 

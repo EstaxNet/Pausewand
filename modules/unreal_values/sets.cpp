@@ -1,13 +1,16 @@
 // The manifest's set lines, and the menu's own. While a switch is on, a field of every object of a class (or deriving
 // from it) holds the line's value, the objects loaded since too; when it goes off, each object gets back the value it
 // had. Objects freed meanwhile are left alone: their memory may hold something else by then. Only memory is read and
-// written, no game function called: the walks run on a thread of their own, with their own reader, rather than in
-// slices on the holder's thread, which other requests keep busy (a walk of 1.9 s took 43 s in slices there).
+// written, but for a choice row's refresh lines, called on the holder's thread: the walks run on a thread of their own,
+// with their own reader, rather than in slices on the holder's thread, which other requests keep busy (a walk of 1.9 s
+// took 43 s in slices there).
 
 #include "sets.hpp"
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+
+#include "unreal/calls.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -76,7 +79,9 @@ struct Line {
     xm::ManifestSet set;
     std::string objectClass, objectName; // "Class:ObjectName": only the object of that name
     bool adds = false;                   // a float field given its own value plus the group's degrees
-    std::int32_t offset = -1;            // a line that adds: its field by its offset ("0x9D4"), out of reflection
+    std::int32_t offset = -1;            // a field by its offset ("0x9D4"), out of reflection: a line that adds, or a choice's
+    std::size_t rawSize = 0;             // a choice's field by its offset: its size in bytes (1, 4 or 8)
+    std::vector<std::uint64_t> allowed;  // a choice's field by its offset: what it may hold to be written (the label's values)
     std::unordered_map<std::uintptr_t, Target> targets;     // per class
     std::unordered_map<std::uintptr_t, Original> originals; // per object
     bool told = false;
@@ -103,10 +108,21 @@ struct Group {
     float* degrees = nullptr;
     float degreesWritten = 0;
     bool toldEmpty = false;
+    // A choice's option one of whose fields by offset held none of its known values: not applied at all, its other fields
+    // given back (a segment's count without its length would make the clock wrong).
+    bool blocked = false;
+    // One option of a choice row: on while the row's index, as the thread read it this pass, is this option's.
+    int* choice = nullptr;
+    int option = 0;
 };
 
 float degreesOf(Group& group) { return group.degrees ? std::atomic_ref(*group.degrees).load() : 0; }
-bool isOn(Group& group) { return group.degrees ? degreesOf(group) != 0 : std::atomic_ref(group.on).load(); }
+bool isOn(Group& group)
+{
+    if (group.choice) // the row's index as this thread read it, its own copy
+        return *group.choice == group.option;
+    return group.degrees ? degreesOf(group) != 0 : std::atomic_ref(group.on).load();
+}
 
 // A float field's value and its bytes.
 float floatOf(std::uint64_t bits) { return std::bit_cast<float>(static_cast<std::uint32_t>(bits)); }
@@ -130,6 +146,55 @@ const std::vector<bool>& kindOf(Group& group, const xm::unreal::Reader& ue, std:
     return group.kinds[structure] = std::move(kind);
 }
 std::deque<Group> g_groups;
+
+// A choice row, and what its refresh lines call once the option the menu shows is set.
+struct ChoiceRow {
+    std::string label;
+    std::vector<std::string> options; // in the order the lines give them, the game's own first
+    int index = 0;                    // the menu's
+    int seen = 0;                     // the menu's, read once per pass of the thread: its groups and refresh agree
+    int refreshed = 0;                // the option the refresh lines were last called for
+    std::vector<const char*> names;
+    std::vector<xm::ManifestRefresh> refreshes;
+};
+std::deque<ChoiceRow> g_rows; // lives as long as the game: the menu keeps pointers into it
+
+// Calls the row's refresh lines on every live object of their class (default objects left out), on the holder's thread.
+void refresh(const ChoiceRow& row, const xm::unreal::Reader& ue, xm::unreal::Holder& holder)
+{
+    for (const xm::ManifestRefresh& line : row.refreshes) {
+        const std::uintptr_t wanted = objects::classNamed(ue, *g_host, line.objectClass);
+        std::vector<std::pair<std::uintptr_t, std::int32_t>> found; // each object and its index in the object table
+        for (std::size_t i = 0; wanted && i < ue.objectCount(); ++i)
+            if (const std::uintptr_t object = ue.object(i);
+                object && ue.classOf(object) == wanted && !ue.nameOf(object).starts_with("Default__"))
+                found.emplace_back(object, objects::indexOf(*g_host, object));
+        holder.run([line, wanted, found, label = row.label](const xm::unreal::Reader& ue, std::uintptr_t) {
+            const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
+            const std::uintptr_t function = found.empty() ? 0 : calls::findFunction(ue, wanted, line.function); // one class
+            for (const auto& [object, index] : found) {
+                if (!objects::alive(ue, *g_host, object, index)) // freed since (a load tore the HUD down)
+                    continue;
+                std::vector<std::uint8_t> params;
+                std::string failed = function ? calls::fillParams(ue, read, function, {}, params) : "no such function";
+                if (failed.empty())
+                    failed = calls::call(object, function, params.data());
+                if (!failed.empty())
+                    g_host->log(g_host, std::format("{}: {} on {}: {}", label, line.function, ue.nameOf(object), failed).c_str());
+            }
+            g_host->log(g_host, std::format("{}: {} called on {} {}", label, line.function, found.size(), line.objectClass).c_str());
+        });
+    }
+}
+
+// A choice's number (checked by the manifest's reader) in the bytes of its field's size.
+std::uint64_t bitsOfNumber(const std::string& text, std::size_t size)
+{
+    std::uint64_t bits = 0;
+    const std::int64_t number = std::stoll(text);
+    std::memcpy(&bits, &number, size);
+    return bits;
+}
 
 // The value's bytes for that field type; size 0 if the text does not fit it.
 Target encode(const xm::unreal::Field& field, const std::string& text)
@@ -170,8 +235,10 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
     // A float the game keeps out of reflection, by its offset in the object ("0x9D4"): for lines that add only.
     // Refused past the object's end (a game update that changed the class).
     if (line.offset >= 0) {
-        if (line.offset + 4 <= ue.structSize(objectClass))
-            return line.targets[objectClass] = Target{line.offset, 4, 0};
+        const std::size_t size = line.adds ? 4 : line.rawSize;
+        if (line.offset + static_cast<std::int32_t>(size) <= ue.structSize(objectClass)) {
+            return line.targets[objectClass] = Target{line.offset, size, line.adds ? 0 : bitsOfNumber(line.set.value, size)};
+        }
         if (!std::exchange(line.told, true))
             g_host->log(g_host, std::format("{}: {} is past the end of {} ({} bytes): left alone", line.set.label, line.set.field,
                                             ue.nameOf(objectClass), ue.structSize(objectClass)).c_str());
@@ -246,22 +313,28 @@ void hold(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t
     put(object, target, original.written);
 }
 
+// The objects' own values put back, for every line of the group.
+void giveBack(Group& group, const xm::unreal::Reader& ue)
+{
+    group.applied = false;
+    for (Line& line : group.lines) {
+        for (const auto& [object, original] : line.originals)
+            if (same(ue, object, original))
+                if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size) {
+                    // A line that adds: a value the game wrote since our last is its own, and stays.
+                    if (line.adds && (!fieldOf(object, target) || gameWrote(object, target, original)))
+                        continue;
+                    put(object, target, original.value);
+                }
+        line.originals.clear();
+    }
+}
+
 // One walk of the object table for all the lines; the objects already set looked at first.
 void work(Group& group, const xm::unreal::Reader& ue)
 {
-    if (!isOn(group)) {
-        group.applied = false;
-        for (Line& line : group.lines) {
-            for (const auto& [object, original] : line.originals)
-                if (same(ue, object, original))
-                    if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size) {
-                        // A line that adds: a value the game wrote since our last is its own, and stays.
-                        if (line.adds && (!fieldOf(object, target) || gameWrote(object, target, original)))
-                            continue;
-                        put(object, target, original.value);
-                    }
-            line.originals.clear();
-        }
+    if (!isOn(group) || group.blocked) {
+        giveBack(group, ue);
         return;
     }
     group.applied = true;
@@ -285,12 +358,21 @@ void work(Group& group, const xm::unreal::Reader& ue)
                 continue;
             // Degrees go to live objects, not to the class's default one: an object made from it would copy them, and
             // get them twice.
-            if (line.adds && ue.nameOf(object).starts_with("Default__"))
+            // Nor fields by their offset (a choice's): the default object holds none of what the game copies at start.
+            if ((line.adds || line.offset >= 0) && ue.nameOf(object).starts_with("Default__"))
                 continue;
             const Target target = targetOf(line, ue, structure);
             const auto now = target.size ? fieldOf(object, target) : std::nullopt;
             if (!now || (line.adds && !plausible(line, bitsOf(target, *now))))
                 continue;
+            // A field by its offset holds one of the values its label knows, or the game moved it: left alone.
+            if (!line.allowed.empty() && !std::ranges::contains(line.allowed, bitsOf(target, *now))) {
+                g_host->log(g_host, std::format("{}: {} of {} holds {:#x}, none of the values known: the option is left alone",
+                                                group.label, line.set.field, ue.nameOf(structure), bitsOf(target, *now)).c_str());
+                group.blocked = true;
+                giveBack(group, ue);
+                return;
+            }
             Original& original = line.originals[object] = {bitsOf(target, *now), objects::indexOf(*g_host, object)};
             ++line.setInWalk;
             original.written = valueOf(group, line, target, original.value);
@@ -357,6 +439,53 @@ void addDegrees(const PwHost* host, const std::vector<xm::ManifestSet>& lines, f
     }
 }
 
+void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines, const std::vector<xm::ManifestRefresh>& refreshes,
+                PwPage* page)
+{
+    g_host = host;
+    for (const xm::ManifestChoice& choice : lines) {
+        auto row = std::ranges::find(g_rows, choice.set.label, &ChoiceRow::label);
+        if (row == g_rows.end()) {
+            g_rows.emplace_back().label = choice.set.label;
+            row = std::prev(g_rows.end());
+        }
+        if (!std::ranges::contains(row->options, choice.option))
+            row->options.push_back(choice.option);
+    }
+    for (const xm::ManifestRefresh& line : refreshes)
+        if (auto row = std::ranges::find(g_rows, line.label, &ChoiceRow::label); row != g_rows.end())
+            row->refreshes.push_back(line);
+        else
+            host->log(host, std::format("refresh {}: no choice row of that label", line.label).c_str());
+    for (ChoiceRow& row : g_rows) {
+        for (const std::string& option : row.options)
+            row.names.push_back(option.c_str());
+        // Each option but the game's own: a group of set lines, on while the row shows it.
+        for (int option = 1; option < static_cast<int>(row.options.size()); ++option) {
+            Group& group = g_groups.emplace_back();
+            group.label = row.label + ": " + row.options[option];
+            group.choice = &row.seen;
+            group.option = option;
+            for (const xm::ManifestChoice& choice : lines) {
+                if (choice.set.label != row.label || choice.option != row.options[option])
+                    continue;
+                Line& added = lineOf(group, choice.set);
+                if (const auto raw = xm::rawField(choice.set.field)) { // checked by the manifest's reader
+                    added.offset = raw->offset;
+                    added.rawSize = raw->size;
+                    // What the field may hold: the values the label's lines give it, the game's own among them.
+                    for (const xm::ManifestChoice& other : lines)
+                        if (other.set.label == row.label && other.set.objectClass == choice.set.objectClass &&
+                            other.set.field == choice.set.field)
+                            added.allowed.push_back(bitsOfNumber(other.set.value, added.rawSize));
+                }
+            }
+        }
+        host->choice(page, row.label.c_str(), &row.index, row.names.data(), static_cast<int>(row.names.size()));
+        host->describe(page, descriptions::of(row.label, "The game's own value first; another one is set while chosen."));
+    }
+}
+
 void start(xm::unreal::Holder& holder)
 {
     if (g_groups.empty())
@@ -370,11 +499,23 @@ void start(xm::unreal::Holder& holder)
     });
     // At once when a switch goes on, then every kEveryMs or kWatchEveryMs (objects loaded since get the value too), and
     // once after it goes off.
-    std::thread([] {
+    std::thread([&holder] { // the holder lives until the game exits
         for (;; Sleep(100)) {
             if (!ready)
                 continue;
-            for (Group& group : g_groups) {
+            for (ChoiceRow& row : g_rows)
+                row.seen = std::atomic_ref(row.index).load();
+            // Groups going off first: one option of a choice gives the game its values back before another sets its own,
+            // which then keeps the game's as what to give back.
+            std::vector<Group*> order;
+            for (Group& group : g_groups)
+                if (!isOn(group))
+                    order.push_back(&group);
+            for (Group& group : g_groups)
+                if (isOn(group))
+                    order.push_back(&group);
+            for (Group* each : order) {
+                Group& group = *each;
                 const bool on = isOn(group);
                 const unsigned long long now = GetTickCount64();
                 const bool changed = degreesOf(group) != group.degreesWritten; // other degrees: written at once
@@ -385,6 +526,12 @@ void start(xm::unreal::Holder& holder)
                 work(group, *reader);
                 group.lastRun = GetTickCount64();
             }
+            // The option now set: what the game drew once from the value drawn again.
+            for (ChoiceRow& row : g_rows)
+                if (row.seen != row.refreshed) {
+                    row.refreshed = row.seen;
+                    refresh(row, *reader, holder);
+                }
         }
     }).detach();
 }

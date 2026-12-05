@@ -24,6 +24,19 @@ A third engine: REDengine 3, with a first game, an open-world RPG.
   lines): the game's own item definitions and their names in the player's language, read from its installed files at
   start (its bundles and its texts files), so that nothing of the game ships with the menu and an update is followed.
 
+- Unreal games' `choice` lines: a choice row of values, the first the game's own, each option setting fields of a class
+  (by name, or by offset and size for a copy the game keeps out of reflection, written only while it holds a value its
+  label knows; else the whole option is left alone and the log says so).
+- `refresh` lines: a function called on every live object of a class when a choice row changes option (a widget the
+  game drew once from the value).
+
+### Fixed
+
+- A switch stopping a C++ function of the game (`stop` lines) came back on by itself at launch, before the save was
+  loaded: a cutscene passing time then waited for the clock forever (issue #2). It now starts every session off.
+- Report a bug listed as errors the options looked for at the title screen, before the character exists, though all
+  of them were found once the save was loaded: a "not found" answered by a later "found" is no longer one.
+
 ### Changed
 
 - The player modules of every engine find their manifest in `Pausewand.pak` the same way (one shared code, a game path

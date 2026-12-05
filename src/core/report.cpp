@@ -57,20 +57,40 @@ struct Seen {
     std::size_t last = 0; // its line's place
 };
 
-// The log's errors, each kind once, the latest first.
+// What a "<what> not found" line looks for ("unreal_values.dll: Invincible"); "" for another line.
+std::string lookedFor(const std::string& text)
+{
+    const std::size_t at = text.find(" not found");
+    return at == std::string::npos ? std::string() : text.substr(0, at);
+}
+
+// The log's errors, each kind once, the latest first. A "<what> not found" that a later "<what> found" answers is no
+// error: an option looked for at the title screen, before the character it belongs to exists, is found once a save is.
 std::vector<Seen> errorsOf(const std::string& log)
 {
-    std::unordered_map<std::string, Seen> byShape;
+    std::vector<std::string> texts;
+    std::unordered_map<std::string, std::size_t> foundAt; // "<what>" -> the last line saying it was found
     std::istringstream lines(log);
-    std::size_t number = 0;
-    for (std::string line; std::getline(lines, line); ++number) {
+    for (std::string line; std::getline(lines, line);) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
         std::string text = said(line);
-        if (!isError(text))
+        // Every " found" not after "not": a label may hold the word itself.
+        for (std::size_t at = text.find(" found"); at != std::string::npos; at = text.find(" found", at + 1))
+            if (!text.substr(0, at).ends_with(" not"))
+                foundAt[text.substr(0, at)] = texts.size();
+        texts.push_back(std::move(text));
+    }
+    std::unordered_map<std::string, Seen> byShape;
+    for (std::size_t number = 0; number < texts.size(); ++number) {
+        if (!isError(texts[number]))
             continue;
-        Seen& seen = byShape[shape(text)];
-        seen.text = std::move(text);
+        // Each missing name on its own, before kinds gather them: one found later answers only itself.
+        const std::string what = lookedFor(texts[number]);
+        if (const auto answered = what.empty() ? foundAt.end() : foundAt.find(what); answered != foundAt.end() && answered->second > number)
+            continue;
+        Seen& seen = byShape[shape(texts[number])];
+        seen.text = texts[number];
         ++seen.count;
         seen.last = number;
     }

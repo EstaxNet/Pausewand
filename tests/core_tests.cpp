@@ -2066,6 +2066,37 @@ static void setLines()
     CHECK(text.contains("set \"Unlimited item use\" ItemDataAsset ConsumedOnUse false\n") && text.contains("set Slow GameSettings TimeScale 0.5\n"));
     CHECK(parseManifest(text, error)->sets.size() == 2);
     CHECK(!parseManifest("set Slow GameSettings TimeScale\n", error) && error.starts_with("line 1: set"));
+
+    // Choice lines: a label, an option (the first the game's own), a field by name or by offset and size.
+    const auto choices = parseManifest("choice \"Segments per phase\" 8 TimeSystemImpl 0x418:i32 8\n"
+                                       "choice \"Segments per phase\" 12 TimeSystemImpl 0x1E8:i64 3600000\n"
+                                       "choice Deadline \"Game's own\" QuestSettings DaysToPass 31\n", error);
+    CHECK(choices && choices->choices.size() == 3);
+    CHECK(choices && choices->choices[1].set.label == "Segments per phase" && choices->choices[1].option == "12" &&
+          choices->choices[1].set.objectClass == "TimeSystemImpl" && choices->choices[1].set.field == "0x1E8:i64" &&
+          choices->choices[1].set.value == "3600000");
+    CHECK(choices && choices->choices[2].set.label == "Deadline" && choices->choices[2].option == "Game's own");
+    CHECK(choices && parseManifest(toText(*choices), error)->choices.size() == 3);
+    // A field by offset and size: its offset and bytes; one inside UObject's fields, misaligned or of no size is none.
+    CHECK(rawField("0x1E8:i64") && rawField("0x1E8:i64")->offset == 0x1E8 && rawField("0x1E8:i64")->size == 8);
+    CHECK(rawField("0x41B:i8") && rawField("0x41B:i8")->size == 1);
+    CHECK(!rawField("0x10:i32") && !rawField("0x41A:i32") && !rawField("0x418") && !rawField("0x418:i16") && !rawField("DaysToPass"));
+    // Refresh lines: a label, a class, a function quoted when it has spaces.
+    const auto refreshes = parseManifest("refresh \"Segments per phase\" WBP_HudTimer_C \"Setup Segment Display\"\n", error);
+    CHECK(refreshes && refreshes->refreshes.size() == 1 && refreshes->refreshes[0].label == "Segments per phase" &&
+          refreshes->refreshes[0].objectClass == "WBP_HudTimer_C" && refreshes->refreshes[0].function == "Setup Segment Display");
+    CHECK(refreshes && parseManifest(toText(*refreshes), error)->refreshes[0].function == "Setup Segment Display");
+    CHECK(!parseManifest("refresh A WBP_HudTimer_C\n", error) && error.starts_with("line 1: refresh"));
+    CHECK(!parseManifest("refresh A C F extra\n", error) && error.starts_with("line 1: refresh"));
+    // Empty quotes are no word; a tab separates words as a space does.
+    CHECK(!parseManifest("choice A \"\" Cls Field 5\n", error) && error.starts_with("line 1: choice"));
+    const auto tabbed = parseManifest("refresh A\tCls F\n", error);
+    CHECK(tabbed && tabbed->refreshes[0].label == "A" && tabbed->refreshes[0].objectClass == "Cls");
+    // An offset without its size, a size unknown, an offset inside UObject's own fields, a misaligned one, no number.
+    for (const char* bad : {"choice A 1 C 0x418 8\n", "choice A 1 C 0x418:i16 8\n", "choice A 1 C 0x10:i32 8\n",
+                            "choice A 1 C 0x41A:i32 8\n", "choice A 1 C 0x418:i32 many\n", "choice A 1 C 0x418:i32 12abc\n",
+                            "choice A 1 C Field\n"})
+        CHECK(!parseManifest(bad, error) && error.starts_with("line 1: choice"));
     CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 extra\n", error));
     // "watch": objects the game makes often (a menu's widgets) looked for every second.
     const auto watched = parseManifest("set \"Travel anywhere\" MapScreen TravelEnabled true watch\n", error);
@@ -2434,6 +2465,13 @@ static void bugReport()
     CHECK(errorSummary("d t [1] all fine\n", 1000).empty());
     CHECK(errorKinds(errors) == 2 && errorKinds("d t [1] all fine\n") == 0);
     CHECK(errorSummary(errors, 25) == "speed line: error 12\n+ 1 more in the whole report\n");
+    // Looked for at the title screen, found once the save is loaded: no error. Found, then lost again: one.
+    CHECK(errorKinds("d t [1] m: Invincible not found (A x)\nd t [1] m: Invincible found on A\n") == 0);
+    CHECK(errorKinds("d t [1] m: Torch found on A\nd t [1] m: Torch not found (A x)\n") == 1);
+    // One name found later answers only itself, not another missing name of the same shape.
+    CHECK(errorKinds("d t [1] m: Item 12 not found\nd t [1] m: Item 15 not found\nd t [1] m: Item 15 found on A\n") == 1);
+    // A label holding the word "found".
+    CHECK(errorKinds("d t [1] m: Lost and found not found\nd t [1] m: Lost and found found on A\n") == 0);
 
     CHECK(urlEncoded("a b&é") == "a%20b%26%C3%A9");
     const Ticket ticket{"Game: froze", "It froze.", "Game (game 1.0)", "a.dll\n", "", "This session:\n22:16:55 a\n"};

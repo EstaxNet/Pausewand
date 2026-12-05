@@ -71,6 +71,20 @@ bool takeQuoted(std::string_view& remaining, std::string& out)
     return !out.empty();
 }
 
+// A quoted text, or the next word (up to a space or a tab), taken off the front of `remaining`; false when there is
+// none, or the quotes hold nothing.
+bool takeWord(std::string_view& remaining, std::string& out)
+{
+    while (!remaining.empty() && (remaining.front() == ' ' || remaining.front() == '\t'))
+        remaining.remove_prefix(1);
+    if (remaining.starts_with('"'))
+        return takeQuoted(remaining, out) && !out.empty();
+    const std::size_t end = std::min(remaining.find_first_of(" \t"), remaining.size());
+    out = std::string(remaining.substr(0, end));
+    remaining.remove_prefix(end);
+    return !out.empty();
+}
+
 // What a summon line has after its path: an optional title in quotes, then optionally "row <name>", nothing else.
 bool summonOptions(std::string_view remaining, ManifestSummon& summon)
 {
@@ -444,6 +458,21 @@ std::string newerMenuNeeded(std::string_view wanted)
     return {};
 }
 
+std::optional<RawField> rawField(std::string_view field)
+{
+    const std::size_t colon = field.find(':');
+    if (!field.starts_with("0x") || colon == std::string_view::npos)
+        return std::nullopt;
+    const std::string_view size = field.substr(colon + 1);
+    const std::size_t bytes = size == "i8" ? 1 : size == "i32" ? 4 : size == "i64" ? 8 : 0;
+    std::vector<std::int32_t> offset;
+    constexpr std::int32_t kObjectHeader = 0x28; // past UObject's own fields
+    if (!bytes || !parseOffsets({std::string(field.substr(0, colon))}, 0, offset) || offset[0] < kObjectHeader ||
+        offset[0] % static_cast<std::int32_t>(bytes))
+        return std::nullopt;
+    return RawField{offset[0], bytes};
+}
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     if (text.starts_with("\xEF\xBB\xBF")) // a UTF-8 byte order mark (Notepad, PowerShell 5): not the first key
@@ -716,6 +745,35 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.sets.push_back(std::move(set));
+        } else if (key == "refresh") {
+            // refresh <label> <class> <function>: label and function quoted when they have spaces
+            std::string_view remaining = rest;
+            ManifestRefresh refresh;
+            std::string extra;
+            if (!takeWord(remaining, refresh.label) || !takeWord(remaining, refresh.objectClass) ||
+                !takeWord(remaining, refresh.function) || takeWord(remaining, extra)) {
+                error = std::format("line {}: refresh <label> <class> <function>", number);
+                return std::nullopt;
+            }
+            manifest.refreshes.push_back(std::move(refresh));
+        } else if (key == "choice") {
+            // choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>
+            std::string_view remaining = rest;
+            ManifestChoice choice;
+            std::string extra;
+            const bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option) &&
+                                takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
+                                takeWord(remaining, choice.set.value) && !takeWord(remaining, extra);
+            // A field by offset: well formed, and given a whole number (the bytes written).
+            const std::string& value = choice.set.value;
+            std::int64_t given = 0;
+            const auto [end, failed] = std::from_chars(value.data(), value.data() + value.size(), given);
+            const bool numeric = failed == std::errc{} && end == value.data() + value.size();
+            if (!parsed || (choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric))) {
+                error = std::format("line {}: choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>", number);
+                return std::nullopt;
+            }
+            manifest.choices.push_back(std::move(choice));
         } else if (key == "fov") {
             std::istringstream parts(rest);
             ManifestSet fov{.label = "Field of view"};
@@ -1136,6 +1194,11 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestSet& set : manifest.sets)
         text += std::format("set {} {} {} {}{}\n", labelWord(set.label), set.objectClass,
                             set.field, set.value, set.watch ? " watch" : "");
+    for (const ManifestChoice& choice : manifest.choices)
+        text += std::format("choice {} {} {} {} {}\n", labelWord(choice.set.label), labelWord(choice.option), choice.set.objectClass,
+                            choice.set.field, choice.set.value);
+    for (const ManifestRefresh& refresh : manifest.refreshes)
+        text += std::format("refresh {} {} {}\n", labelWord(refresh.label), refresh.objectClass, labelWord(refresh.function));
     for (const ManifestWeights& weights : manifest.weights) {
         text += std::format("weights {} {} {}", labelWord(weights.label), weights.owner, weights.path);
         if (weights.tilt)

@@ -66,6 +66,11 @@ const PwHost* recorder(const PwHost* real)
                               h.slider(p, label.c_str(), value, min, max, step);
                           }});
     };
+    g_recorder.choice = [](PwPage*, const char* label, int* value, const char* const* names, int count) { // a choice line's
+        g_rows.push_back({kOnce, label, [label = std::string(label), value, names, count](const PwHost& h, PwPage* p) {
+                              h.choice(p, label.c_str(), value, names, count);
+                          }});
+    };
     g_recorder.describe = [](PwPage*, const char* text) {
         if (!g_rows.empty())
             g_rows.back().description = text;

@@ -114,10 +114,20 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         }
         group->lines.push_back(line);
     }
-    // Twice a second: a switch turned on or off is followed within half a second.
+    // Twice a second: a switch turned on or off is followed within half a second. Until a character is there (the holder
+    // runs requests only then), every switch is kept off. The menu gives the switches of the last session back once all
+    // modules have started, before the game draws its first frame, so before any character: a switch given back that
+    // way never stops the game, whose stopped function (its clock) would also stop what it does while loading a save (a
+    // cutscene passing time waits for it forever).
+    static std::atomic<bool> playing = false;
+    holder.run([](const xm::unreal::Reader&, std::uintptr_t) { playing = true; });
     std::thread([&holder] {
         for (;; Sleep(500))
             for (Group& group : g_groups) {
+                if (!playing) {
+                    std::atomic_ref(group.on).store(false);
+                    continue;
+                }
                 const bool on = std::atomic_ref(group.on).load();
                 if (group.queued || on == (group.stopped.size() == group.lines.size()))
                     continue;

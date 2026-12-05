@@ -1401,6 +1401,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (manifest->processEventSlot >= 0) {
         eaches::start(gathering, *g_holder, manifest->eaches, commandObject, page);
         sets::add(gathering, manifest->sets, page);
+        sets::addChoices(gathering, manifest->choices, manifest->refreshes, page);
         weights::start(gathering, *g_holder, manifest->weights, commandObject, page);
         literals::start(gathering, *g_holder, manifest->literals, page);
         stops::start(gathering, *g_holder, manifest->stops, page);

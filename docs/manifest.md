@@ -344,6 +344,40 @@ second, for objects the game makes again and again, such as a menu's widgets at 
 set "Travel from anywhere" MapScreen TravelEnabled true watch
 ```
 
+## A choice of values
+
+```
+choice <label> <option> <class> <field> <number>
+```
+
+The lines with the same label make one choice row, its options in the order the lines give them. The first option is
+the game's own: while it is chosen nothing is set, and every field gets back the value it had. Another option sets its
+lines as `set` lines do (every object of the class, those loaded later too), and its fields go back to the game's when
+the row leaves it. An option may set several fields: one the game reads, and the copies it made of it at start.
+
+A field the game keeps out of reflection is given by its offset and size, `0x1E8:i64` (`i8`, `i32` or `i64`): it is
+written only while it holds one of the numbers the label's lines give it (the game's own option lists its values), so
+that after a game update that moved it, it is left alone and the log says so. The class's default object is left
+alone: it holds none of what the game copies at start.
+
+```
+choice "Segments per phase" 8 TimeSettings SegmentsPer12H 8
+choice "Segments per phase" 8 TimeSystem 0x1E8:i64 5400000
+choice "Segments per phase" 12 TimeSettings SegmentsPer12H 12
+choice "Segments per phase" 12 TimeSystem 0x1E8:i64 3600000
+choice "Main quest deadline" "Game's own" QuestSettings DaysToPass 31
+choice "Main quest deadline" 60 QuestSettings DaysToPass 60
+```
+
+What the game drew once from a value (a HUD's bar of segments, a quest's days left) stays as drawn: a refresh line
+names a function, without arguments, that the menu calls on every live object of a class (that class exactly) each
+time the label's row changes option, once its fields are set.
+
+```
+refresh <label> <class> <function>
+refresh "Segments per phase" HudTimer "Setup Segment Display"
+```
+
 ## Weighing chances
 
 ```
@@ -577,6 +611,10 @@ off, its own bytes are written back. For what a game does natively, out of every
 activities move forward, say. The place is found by reading the native code of a function the class shows
 (`ue impl` in the creators' tools: a `call [rax+0x...]`). The menu's own buttons still get the function: a button
 that needs it works while the switch is on.
+
+The function is stopped for everything in the game, its scripted scenes too: a cutscene that moves the clock forward
+waits for it while the switch is on. So the switch starts every session off, whatever it was when the game closed:
+loading a save never runs into it.
 
 ```
 stop "Freeze the clock" ClockSystem 0x2A8

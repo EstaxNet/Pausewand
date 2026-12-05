@@ -384,6 +384,31 @@ struct ManifestSet {
     bool watch = false; // "watch": new objects looked for every second (a menu's widgets, made at each opening), not 15 s
 };
 
+// choice <label> <option> <class> <field> <value>: one option of a choice row, the set line its option gives while
+// chosen. The first option of a label is the game's own: nothing is set while it is chosen, and its lines say the values
+// the game has. The field may be a hex offset and a size ("0x418:i32", i8, i32 or i64), for a value the game keeps out
+// of reflection: written only while it holds one of the values the label's lines know.
+struct ManifestChoice {
+    std::string option;
+    ManifestSet set;
+};
+
+// A choice's field by its offset and size ("0x1E8:i64"): past UObject's own fields and aligned to its size; nullopt for
+// a field by name or one that is not so.
+struct RawField {
+    std::int32_t offset = 0;
+    std::size_t size = 0; // in bytes: 1, 4 or 8
+};
+std::optional<RawField> rawField(std::string_view field);
+
+// refresh <label> <class> <function>: after a choice row's option changes, the function (no arguments) is called on every
+// live object of the class (that class exactly): a widget the game drew once from the value (a HUD's segment bar).
+struct ManifestRefresh {
+    std::string label;
+    std::string objectClass;
+    std::string function; // in quotes when it has spaces: "Setup Segment Display"
+};
+
 // Chances kept in maps of ranked keys (a loot table's rarities, Common to Unique), reached from an object by a path of
 // fields: "Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities", where {} is each value of a map and []
 // each element of an array, the last a map of byte or int keys to floats. A tilt line is a slider (x1: the game's own)
@@ -447,6 +472,8 @@ struct Manifest {
     std::vector<ManifestCommand> calls;
     std::vector<ManifestEach> eaches;
     std::vector<ManifestSet> sets;
+    std::vector<ManifestChoice> choices;
+    std::vector<ManifestRefresh> refreshes;
     std::vector<ManifestWeights> weights;
     // fov <class> <float field>: the field of view's degrees are added to that field of every object of the class (a
     // camera mode's own view, which the game moves towards), not to the view the camera manager gives. For a game whose
