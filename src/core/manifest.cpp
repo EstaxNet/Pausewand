@@ -270,7 +270,59 @@ std::optional<ManifestCommand> parseCommand(const std::string& key, const std::s
     return command;
 }
 
+// Whether 1 (the game's own) lies in [lowest, highest] and is whole steps from either end: a slider clamped at an end
+// comes back to it.
+bool oneInSteps(double lowest, double highest, double step)
+{
+    constexpr double kRounding = 1e-6; // of a step: what decimal steps (0.1) leave of a whole count
+    const auto whole = [&](double span) { return std::abs(span / step - std::round(span / step)) < kRounding; };
+    return step > 0 && lowest <= 1 && highest >= 1 && whole(1 - lowest) && whole(highest - 1);
+}
+
+// weights <label> <owner> <path> tilt <lowest> <highest> <step> | unlock <key>=<chance>...; nullopt and `error` set if
+// malformed.
+std::optional<ManifestWeights> parseWeights(const std::string& rest, int number, std::string& error)
+{
+    std::string_view remaining = rest;
+    ManifestWeights weights;
+    weights.whole = takeQuoted(remaining, weights.label);
+    std::istringstream parts{std::string(remaining)};
+    std::string mode;
+    const auto bad = [&](std::string_view why) {
+        error = std::format("line {}: weights <label> <owner> <path> tilt <lowest> <highest> <step> | unlock <key>=<chance>...: {}", number, why);
+        return std::nullopt;
+    };
+    if (!(weights.whole || parts >> weights.label) || !(parts >> weights.owner >> weights.path >> mode))
+        return bad("a word missing");
+    if (mode == "tilt") {
+        weights.tilt = true;
+        if (!(parts >> weights.lowest >> weights.highest >> weights.step) || !oneInSteps(weights.lowest, weights.highest, weights.step))
+            return bad("1 within its range, whole steps from either end");
+    } else if (mode == "unlock") {
+        for (std::string word; parts >> word;) {
+            const std::size_t equal = word.find('=');
+            int seedKey = -1;
+            double chance = -1;
+            const char* end = word.data() + word.size();
+            if (equal == std::string::npos || std::from_chars(word.data(), word.data() + equal, seedKey).ptr != word.data() + equal ||
+                std::from_chars(word.data() + equal + 1, end, chance).ptr != end || seedKey < 0 || chance < 0 || chance > 1)
+                return bad(word);
+            if (std::ranges::any_of(weights.seeds, [&](const auto& seed) { return seed.first == seedKey; }))
+                return bad(std::format("key {} given twice", seedKey));
+            weights.seeds.emplace_back(seedKey, chance);
+        }
+        if (weights.seeds.empty())
+            return bad("no chance given");
+    } else {
+        return bad("tilt or unlock, not " + mode);
+    }
+    if (std::string more; parts >> more)
+        return bad("more than expected: " + more);
+    return weights;
+}
+
 // value <label> <owner class> <field> <kind> [max field | =number]; nullopt and `error` set if malformed.
+
 // What value and scale lines start with: the label (one word, or a quoted phrase that is the switch's whole text), the
 // owner, the field and the kind; `parts` left at what follows.
 bool readValueHead(const std::string& rest, ManifestValue& value, std::string& kind, std::istringstream& parts)
@@ -323,16 +375,12 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
     std::istringstream parts;
     std::string kind;
     ManifestValue::Scale scale;
-    if (!readValueHead(rest, value, kind, parts) || !(parts >> scale.lowest >> scale.highest >> scale.step) || scale.step <= 0 ||
-        scale.lowest > 1 || scale.highest < 1) {
+    if (!readValueHead(rest, value, kind, parts) || !(parts >> scale.lowest >> scale.highest >> scale.step)) {
         error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> [offset], 1 within", number);
         return std::nullopt;
     }
-    // 1 (the game's own) reached from either end by whole steps: a slider clamped at an end comes back to it.
-    constexpr double kRounding = 1e-6; // of a step: what decimal steps (0.1) leave of a whole count
-    const auto whole = [&](double span) { return std::abs(span / scale.step - std::round(span / scale.step)) < kRounding; };
-    if (!whole(1 - scale.lowest) || !whole(scale.highest - 1)) {
-        error = std::format("line {}: a scale's 1 must be whole steps from its lowest and its highest", number);
+    if (!oneInSteps(scale.lowest, scale.highest, scale.step)) {
+        error = std::format("line {}: a scale's 1 must lie within it, whole steps from its lowest and its highest", number);
         return std::nullopt;
     }
     if (std::string word; parts >> word) {
@@ -418,8 +466,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.theme = rest;
         } else if (key == "translations") {
             manifest.translations = rest;
-        } else if (key == "build") {
-            manifest.build = rest;
+        } else if (key == "build") { // build <id> [the version its publisher gives it]
+            const std::size_t space = rest.find_first_of(" 	");
+            manifest.build = rest.substr(0, space);
+            manifest.buildVersion = space == std::string::npos ? std::string{} : rest.substr(rest.find_first_not_of(" 	", space));
         } else if (key == "movekeys") {
             if (rest != "inputsettings") {
                 error = std::format("line {}: movekeys inputsettings", number);
@@ -638,6 +688,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             literal.value = value == "true";
             manifest.literals.push_back(std::move(literal));
+        } else if (key == "weights") {
+            auto weights = parseWeights(rest, number, error);
+            if (!weights)
+                return std::nullopt;
+            manifest.weights.push_back(std::move(*weights));
         } else if (key == "set") {
             std::string_view remaining = rest;
             ManifestSet set;
@@ -824,6 +879,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return std::nullopt;
         }
     }
+    // Weights lines of one owner and path work on the same chances: one slider (tilt) and one switch (unlock) at most.
+    for (std::size_t i = 0; i < manifest.weights.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j)
+            if (const ManifestWeights &a = manifest.weights[i], &b = manifest.weights[j]; a.owner == b.owner && a.path == b.path && a.tilt == b.tilt) {
+                error = std::format("weights {}: a second {} line for {} {}", a.label, a.tilt ? "tilt" : "unlock", a.owner, a.path);
+                return std::nullopt;
+            }
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
     // be kept under one name).
     for (const ManifestValue& scaled : manifest.values) {
@@ -989,7 +1051,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     if (!manifest.translations.empty())
         text += std::format("translations {}\n", manifest.translations);
     if (!manifest.build.empty())
-        text += std::format("build {}\n", manifest.build);
+        text += manifest.buildVersion.empty() ? std::format("build {}\n", manifest.build)
+                                              : std::format("build {} {}\n", manifest.build, manifest.buildVersion);
     if (manifest.processEventSlot >= 0)
         text += std::format("processevent {}\n", manifest.processEventSlot);
     if (manifest.moveKeysFromInputSettings)
@@ -1064,6 +1127,17 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestSet& set : manifest.sets)
         text += std::format("set {} {} {} {}{}\n", labelWord(set.label), set.objectClass,
                             set.field, set.value, set.watch ? " watch" : "");
+    for (const ManifestWeights& weights : manifest.weights) {
+        text += std::format("weights {} {} {}", labelWord(weights.label), weights.owner, weights.path);
+        if (weights.tilt)
+            text += std::format(" tilt {} {} {}", weights.lowest, weights.highest, weights.step);
+        else {
+            text += " unlock";
+            for (const auto& [seedKey, chance] : weights.seeds)
+                text += std::format(" {}={}", seedKey, chance);
+        }
+        text += "\n";
+    }
     for (const ManifestSet& fov : manifest.fovs)
         text += std::format("fov {} {}\n", fov.objectClass, fov.field);
     for (const ManifestEach& each : manifest.eaches) {

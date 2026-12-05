@@ -425,18 +425,12 @@ void addPlayerPage(const PwHost* host)
         }, nullptr);
         host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
     }
-    for (std::size_t i = 0; i < manifest.switches.size(); ++i)
-        if (manifest.switches[i].onPlayerPage)
-            addSwitch(host, page, i);
-    for (std::size_t i = 0; i < manifest.paramSwitches.size(); ++i) {
-        const std::string& label = manifest.paramSwitches[i].label;
-        host->toggle(page, label.c_str(), &g_paramSwitches[i]);
-        host->describe(page, describedOr(label, "The game's own parameters, as a mod of its tables sets them: given back when switched off."));
-    }
     if (!manifest.levels.empty()) {
         g_levels = std::make_unique<Level[]>(manifest.levels.size());
         host->dynamic(page, manifest.levelPage.c_str(), fillLevels, nullptr);
     }
+    // The switches, after what is done once: what keeps the character going (held values), what changes how the world
+    // takes them (switch lines), then the game's own parameters (paramswitch lines).
     g_holding = std::make_unique<bool[]>(manifest.holds.size());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i) {
         const xm::cry::Line& hold = manifest.holds[i];
@@ -445,6 +439,14 @@ void addPlayerPage(const PwHost* host)
         host->toggle(page, text.c_str(), &g_holding[i]);
         host->describe(page, describedOr(text, hold.whole ? "The game keeps this while it is on."
                                                           : xm::later("Keeps {} at its maximum.", hold.label).c_str()));
+    }
+    for (std::size_t i = 0; i < manifest.switches.size(); ++i)
+        if (manifest.switches[i].onPlayerPage)
+            addSwitch(host, page, i);
+    for (std::size_t i = 0; i < manifest.paramSwitches.size(); ++i) {
+        const std::string& label = manifest.paramSwitches[i].label;
+        host->toggle(page, label.c_str(), &g_paramSwitches[i]);
+        host->describe(page, describedOr(label, "The game's own parameters, as a mod of its tables sets them: given back when switched off."));
     }
 }
 
@@ -753,11 +755,12 @@ void addWorldPage(const PwHost* host)
         host->describe(world, "Where the character was before the last teleport.");
         host->dynamic(world, "Saved positions", fillPositions, nullptr);
     }
+    // What is done once, then the switches.
+    addCalls(host, world, manifest.worldCalls);
+    addCommands(host, world, manifest.commands);
     for (std::size_t i = 0; i < manifest.switches.size(); ++i)
         if (!manifest.switches[i].onPlayerPage)
             addSwitch(host, world, i);
-    addCalls(host, world, manifest.worldCalls);
-    addCommands(host, world, manifest.commands);
 }
 
 // ---- The Pausewand page's Field of view (the manifest's fov and setfov lines): degrees added to the game's own view.

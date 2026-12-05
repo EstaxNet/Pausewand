@@ -384,6 +384,23 @@ struct ManifestSet {
     bool watch = false; // "watch": new objects looked for every second (a menu's widgets, made at each opening), not 15 s
 };
 
+// Chances kept in maps of ranked keys (a loot table's rarities, Common to Unique), reached from an object by a path of
+// fields: "Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities", where {} is each value of a map and []
+// each element of an array, the last a map of byte or int keys to floats. A tilt line is a slider (x1: the game's own)
+// that weighs each chance by the factor to the power of its rank, the lowest key ranked 0; an unlock line is a switch
+// giving its chances to the keys a row leaves at 0 (gated by level). Lines of one object and path work together.
+//     weights "Rarer loot" LootRarityPoolsDataAsset <path> tilt 1 3 0.25
+//     weights "Locked rarities unlocked" LootRarityPoolsDataAsset <path> unlock 4=0.13 5=0.07 6=0.04
+struct ManifestWeights {
+    std::string label;
+    bool whole = false;
+    std::string owner; // a class (its first live object) or a path from the character, as a command's
+    std::string path;
+    bool tilt = false;                      // else unlock
+    double lowest = 1, highest = 1, step = 0; // tilt
+    std::vector<std::pair<int, double>> seeds; // unlock: key, chance
+};
+
 // The line under a switch or a button of the player module, by the text the player reads in English ("Infinite Health"
 // for a value line labelled Health); without one, the row keeps its default line. Translated by the menu when its
 // translations have the text.
@@ -423,10 +440,14 @@ struct Manifest {
     std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
     std::string translations; // the game's own texts in the player's languages: a file next to the manifest, "" for none
     std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
+    // The version the game's publisher gives that build ("1.0304629" in its patch notes), after the build on its line:
+    // shown while that build runs, for a game whose executable and screens say no such version. "" if none.
+    std::string buildVersion;
     std::vector<ManifestCommand> shows; // the Character page's values, then its buttons
     std::vector<ManifestCommand> calls;
     std::vector<ManifestEach> eaches;
     std::vector<ManifestSet> sets;
+    std::vector<ManifestWeights> weights;
     // fov <class> <float field>: the field of view's degrees are added to that field of every object of the class (a
     // camera mode's own view, which the game moves towards), not to the view the camera manager gives. For a game whose
     // camera moves from the view of the frame before, which would take the degrees added there in again. Label and

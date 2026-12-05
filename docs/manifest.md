@@ -126,7 +126,7 @@ what to look for again. The rest of this page lists every line.
 | `exe <file>` | The executable this manifest is for. |
 | `engine unreal5` or `engine unreal4` | The engine. Unreal 4.27 reads like 5. |
 | `processevent <slot>` | `UObject::ProcessEvent`'s index in the object virtual table. It varies with the engine version and build (68 to 79 seen); every line that calls a game function needs it. |
-| `build <id>` | The executable's build the manifest was made on: when the game changed since, the player is told. |
+| `build <id> [version]` | The executable's build the manifest was made on: when the game changed since, the player is told. The version its publisher gives that build (`1.0304629`, from its patch notes), after it, is shown as the game's while that build runs: for a game whose executable and screens give no such version. |
 | `theme <file>` | A [theme](themes.md) file in `modules/`. |
 | `translations <file>` | The game's own texts in the player's languages (its places, its items' kinds, its switches' names): a file in `modules/`, sealed in the pack with the manifest. See below. |
 | `movekeys inputsettings` | The free camera and flying read the player's movement, jump, crouch and sprint keys from the input settings' mappings (Unreal 4's input) when the game has no Enhanced Input mappings; a letter is the key that types it. Without this line, such a game's keys are taken by position (WASD, ZQSD on AZERTY). |
@@ -342,6 +342,29 @@ second, for objects the game makes again and again, such as a menu's widgets at 
 
 ```
 set "Travel from anywhere" MapScreen TravelEnabled true watch
+```
+
+## Weighing chances
+
+```
+weights <label> <owner> <path> tilt <lowest> <highest> <step>
+weights <label> <owner> <path> unlock <key>=<chance>...
+```
+
+Chances kept in maps of ranked keys, such as a loot table's rarities (Common to Unique), are reweighed while the line is
+on, and the game's own given back when it goes off. The owner is a class (its first live object) or a path from the
+character, as for a command. The path leads from it to the maps: its fields joined by dots, `{}` after a map's name for
+each of its values, `[]` after an array's for each of its elements, the last a map of byte or int keys (an enum) to
+floats, a row; its keys are ranked from the lowest, 0.
+
+A **tilt** line is a slider, at 1 at first (the game's own): each chance a row allows is weighed by the factor to the
+power of its rank, the row's total kept. An **unlock** line is a switch: a key a row leaves at 0 (kept for higher levels)
+gets its chance, a share of the row's total, the others sharing what is left; together at most 95 % of the row. Lines of
+one owner and path work together, on the game's own values as first read:
+
+```
+weights "Rarer loot" LootRarityPoolsDataAsset Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities tilt 1 3 0.25
+weights "Locked rarities unlocked" LootRarityPoolsDataAsset Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities unlock 4=0.13 5=0.07 6=0.04
 ```
 
 ## The field of view of a camera mode

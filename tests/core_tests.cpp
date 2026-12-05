@@ -1,6 +1,7 @@
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
+#include "core/weights.hpp"
 #include "core/menu.hpp"
 #include "store/layers.hpp"
 #include "store/store.hpp"
@@ -1273,6 +1274,31 @@ static void manifestParsing()
     CHECK(scaled && scaled->values.size() == 1 && scaled->values[0].scale && scaled->values[0].scale->highest == 20.0 &&
           scaled->values[0].scale->step == 0.25 && scaled->values[0].scale->offset == -1.0 && scaled->values[0].constant == 0.0);
     CHECK(scaled && parseManifest(toText(*scaled), error) && parseManifest(toText(*scaled), error)->values[0].scale->offset == -1.0);
+
+    // Weights lines: a slider tilting chances toward the higher ranks, a switch unlocking the ranks left at 0.
+    const std::string path = "Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities";
+    const auto weighed = parseManifest("weights \"Rarer loot\" LootRarityPoolsDataAsset " + path + " tilt 1 3 0.25\n" +
+                                       "weights \"Locked rarities unlocked\" LootRarityPoolsDataAsset " + path + " unlock 4=0.13 5=0.07 6=0.04\n",
+                                       error);
+    CHECK(weighed && weighed->weights.size() == 2 && weighed->weights[0].tilt && weighed->weights[0].highest == 3.0 &&
+          weighed->weights[0].path == path && !weighed->weights[1].tilt && weighed->weights[1].seeds.size() == 3 &&
+          (weighed->weights[1].seeds[2] == std::pair{6, 0.04}));
+    CHECK(weighed && parseManifest(toText(*weighed), error) && parseManifest(toText(*weighed), error)->weights[1].seeds[0].first == 4);
+    CHECK(!parseManifest("weights X A B tilt 1.1 3 0.25\n", error)); // 1 not reachable
+    CHECK(!parseManifest("weights X A B unlock 4=1.5\n", error));    // a chance above 1
+    CHECK(!parseManifest("weights X A B unlock\n", error));
+    CHECK(!parseManifest("weights X A B other 1\n", error));
+    CHECK(!parseManifest("weights X A B unlock 4=0.1 4=0.2\n", error)); // a key twice
+    CHECK(!parseManifest("weights X A B tilt 1 3 0.5\nweights Y A B tilt 1 2 0.5\n", error)); // two sliders, one table
+    const auto tabbed = parseManifest("build 6B072F6D-485600760\t1.0304629\n", error);
+    CHECK(tabbed && tabbed->build == "6B072F6D-485600760" && tabbed->buildVersion == "1.0304629");
+
+    // A build and the version its publisher gives it; a build alone gives none.
+    const auto built = parseManifest("build 6B072F6D-485600760 1.0304629\n", error);
+    CHECK(built && built->build == "6B072F6D-485600760" && built->buildVersion == "1.0304629");
+    CHECK(built && parseManifest(toText(*built), error) && parseManifest(toText(*built), error)->buildVersion == "1.0304629");
+    const auto bare = parseManifest("build 6B072F6D-485600760\n", error);
+    CHECK(bare && bare->build == "6B072F6D-485600760" && bare->buildVersion.empty());
     CHECK(!parseManifest("scale A B C gas 2 5 1\n", error) && error.starts_with("line 1:")); // 1 out of the range
     CHECK(!parseManifest("scale A B C int32 0 5 1\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("scale A B C gas 0.1 20 0.25\n", error) && error.starts_with("line 1:"));        // 1 off its steps
@@ -2341,9 +2367,27 @@ static void bugReport()
     CHECK(issueUrl(ticket) == std::string(kNewIssue) + "?title=Game%3A%20froze&body=" + urlEncoded(body));
 }
 
+// The weighing of a weights line, against what the loot mod it reproduces gives (its notes: x2 on a level 50 row).
+void weighing()
+{
+    const auto near = [](const std::vector<double>& a, const std::vector<double>& b) {
+        return a.size() == b.size() && std::ranges::equal(a, b, [](double x, double y) { return std::abs(x - y) < 0.002; });
+    };
+    const std::vector<double> row{0.19, 0.34, 0.30, 0.15, 0.02};
+    CHECK(near(xm::reweigh(row, 1.0, {}), row));
+    CHECK(near(xm::reweigh(row, 2.0, {}), {0.053, 0.189, 0.334, 0.334, 0.089}));
+    // A level 10 row: Master, Epic and Unique locked at 0 get their chances, the others share what is left.
+    CHECK(near(xm::reweigh({0.8, 0.2, 0, 0, 0}, 1.0, {0, 0, 0.13, 0.07, 0.04}), {0.608, 0.152, 0.13, 0.07, 0.04}));
+    // Seeds together at most 95 % of the row.
+    const auto capped = xm::reweigh({1, 0, 0}, 1.0, {0, 1, 1});
+    CHECK(std::abs(capped[0] - 0.05) < 1e-9 && std::abs(capped[1] + capped[2] - 0.95) < 1e-9);
+    CHECK(near(xm::reweigh({0, 0}, 2.0, {}), {0, 0})); // a row of nothing stays so
+}
+
 int main()
 {
     sdkFieldsAdded();
+    weighing();
     sharedPageMovedLast();
     byteOrderMark();
     wholeValueLabels();

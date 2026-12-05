@@ -379,19 +379,47 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
                 out.back().boolMask = mask;
             }
         }
+        // A property's type ("FloatProperty"), and the structure a structure property holds (FStructProperty::Struct, as
+        // above; 0 for any other).
+        const auto typeOf = [&](std::uint64_t property) {
+            const auto propertyClass = property ? get<std::uint64_t>(property + 8) : 0;
+            return propertyClass ? name(get<std::uint32_t>(propertyClass + fieldTypeName_)) : std::string{};
+        };
+        const auto structureOf = [&](std::uint64_t property) -> std::uintptr_t {
+            const auto inner = property ? get<std::uint64_t>(property + fieldName_ + 0x50) : 0;
+            return inner && nameOf(classOf(inner)).ends_with("Struct") ? inner : 0;
+        };
         // FArrayProperty::Inner, the elements' property: after its ArrayFlags in UE5 (+0x58), where a structure
         // property keeps its structure in UE4 (+0x50); kept where its type reads as a property.
         if (out.back().type == "ArrayProperty")
             for (const std::size_t at : {0x58, 0x50}) {
                 const auto inner = get<std::uint64_t>(field + fieldName_ + at);
-                const auto innerClass = inner ? get<std::uint64_t>(inner + 8) : 0;
-                std::string type = innerClass ? name(get<std::uint32_t>(innerClass + fieldTypeName_)) : std::string{};
-                if (type.ends_with("Property")) {
+                if (std::string type = typeOf(inner); type.ends_with("Property")) {
+                    out.back().elementStructure = type == "StructProperty" ? structureOf(inner) : 0;
                     out.back().elementType = std::move(type);
                     out.back().elementSize = get<std::int32_t>(inner + fieldName_ + 0x14);
                     break;
                 }
             }
+        // FMapProperty (Unreal 4.25 on): KeyProp (+0x50), ValueProp (+0x58), then its FScriptMapLayout: ValueOffset
+        // (+0x60), the set's HashNextIdOffset and HashIndexOffset, then an element's Size (+0x6C). Kept when both read as
+        // properties and the layout holds together (the value after the key, within the element).
+        if (out.back().type == "MapProperty") {
+            const auto key = get<std::uint64_t>(field + fieldName_ + 0x50), value = get<std::uint64_t>(field + fieldName_ + 0x58);
+            std::string keyType = typeOf(key), valueType = typeOf(value);
+            const auto keySize = key ? get<std::int32_t>(key + fieldName_ + 0x14) : 0, valueSize = value ? get<std::int32_t>(value + fieldName_ + 0x14) : 0;
+            const auto valueOffset = get<std::int32_t>(field + fieldName_ + 0x60), stride = get<std::int32_t>(field + fieldName_ + 0x6C);
+            if (keyType.ends_with("Property") && valueType.ends_with("Property") && keySize > 0 && valueOffset >= keySize &&
+                valueOffset + valueSize <= stride && stride <= 0x10000) {
+                out.back().keyType = std::move(keyType);
+                out.back().keySize = keySize;
+                out.back().elementType = std::move(valueType);
+                out.back().elementSize = valueSize;
+                out.back().elementStructure = structureOf(value);
+                out.back().valueOffset = valueOffset;
+                out.back().mapStride = stride;
+            }
+        }
         field = get<std::uint64_t>(field + fieldNext_);
     }
     return out;

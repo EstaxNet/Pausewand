@@ -40,6 +40,10 @@ A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
   lines, switches given to the game when changed and again after each load (Hide the interface, say).
 - CryEngine manifests: `worldcall` lines, buttons on the World page (the time of day, say), and `playerswitch` lines,
   switch lines shown on the Player page (the hero's own: invisibility, no fall damage).
+- Unreal manifests: `weights` lines, chances in maps of ranked keys (a loot table's rarities) reached through nested
+  maps and arrays, tilted toward the higher ranks by a slider, or given to the ranks left at 0 by a switch.
+- Unreal manifests: a `build` line may give the version the publisher calls that build, shown as the game's version
+  while it runs (an executable left at 1.0.0.0).
 - Unreal manifests: a call line may take several `{rows:...}` of one table, each given its field of the same row, an
   array field calling once per element (a bell's masks).
 - Unreal manifests: `scale` lines, a value held at a slider's number (a damage factor from x0 to x20), the game's own

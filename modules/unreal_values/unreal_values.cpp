@@ -7,6 +7,7 @@
 #include "descriptions.hpp"
 #include "eaches.hpp"
 #include "sets.hpp"
+#include "weights.hpp"
 #include "fov.hpp"
 #include "literals.hpp"
 #include "stops.hpp"
@@ -1480,10 +1481,15 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         say("effects ignored: the manifest gives no processevent slot");
     // A game updated since its manifest was made: said once, nothing turned off; what no longer works is greyed out as
     // it is found missing.
+    bool versionGiven = false; // the build the manifest was made on runs, and its line names its public version (a
+                               // gameversion line, the version the game shows, still wins)
     if (!manifest->build.empty()) {
         wchar_t exe[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        if (const std::string build = xm::exeBuild(exe); build != manifest->build) {
+        if (const std::string build = xm::exeBuild(exe); build == manifest->build && !manifest->buildVersion.empty() && PW_HAS(host, gameVersion)) {
+            host->gameVersion(manifest->buildVersion.c_str());
+            versionGiven = true;
+        } else if (build != manifest->build) {
             say(std::format("game updated since its manifest: made on build {}, running {}", manifest->build, build));
             host->notify(xm::tr("This game was updated since its menu was made: what no longer works is greyed out"));
         }
@@ -1498,6 +1504,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (manifest->processEventSlot >= 0) {
         eaches::start(gathering, *g_holder, manifest->eaches, commandObject, page);
         sets::add(gathering, manifest->sets, page);
+        weights::start(gathering, *g_holder, manifest->weights, commandObject, page);
         literals::start(gathering, *g_holder, manifest->literals, page);
         stops::start(gathering, *g_holder, manifest->stops, page);
         blocks::start(gathering, *g_holder, manifest->blocks, page);
@@ -1526,8 +1533,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     g_holder->start();
     watchConditions();
     if (manifest->processEventSlot >= 0) { // the holder runs requests only where game functions can be called
-        tellGameVersion(host);
-        if (manifest->gameVersion)
+        if (!versionGiven)
+            tellGameVersion(host);
+        if (manifest->gameVersion) // the version the game shows, when it shows one, over the build line's
             tellShownVersion(host, *manifest->gameVersion);
     }
 

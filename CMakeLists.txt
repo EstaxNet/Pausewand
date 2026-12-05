@@ -25,7 +25,7 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_compile_options(imgui PRIVATE /W0)
 
-add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp)
+add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp src/core/weights.cpp)
 target_include_directories(xm_core PUBLIC src)
 
 # Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).
@@ -107,7 +107,7 @@ target_link_libraries(xm_pack PUBLIC bcrypt)
 target_compile_definitions(xm_pack PRIVATE NOMINMAX)
 
 # Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
+add_library(unreal_values SHARED modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
             modules/unreal_values/positions.cpp)
 target_include_directories(unreal_values PRIVATE sdk)
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)

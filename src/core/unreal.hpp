@@ -25,8 +25,15 @@ struct Field {
     std::uint64_t flags = 0;  // FProperty::PropertyFlags (parameters: kParm, kOutParm, kReturnParm)
     std::uintptr_t structure = 0; // StructProperty: the structure it holds (its fields: fields(structure)), 0 if unknown
     std::uintptr_t enumeration = 0; // EnumProperty, or a ByteProperty of an enum: its UEnum (enumNames), 0 if none
-    std::string elementType;        // ArrayProperty: its elements' property type ("NameProperty"), empty if unknown
-    std::int32_t elementSize = 0;   // ArrayProperty: an element's size
+    std::string elementType;        // ArrayProperty: its elements' property type ("NameProperty"), empty if unknown;
+                                    // MapProperty: its values'
+    std::int32_t elementSize = 0;   // ArrayProperty: an element's size; MapProperty: a value's
+    std::uintptr_t elementStructure = 0; // ArrayProperty or MapProperty: the structure its elements (values) are, 0 if none
+    // MapProperty: its keys' type and size, where a value sits in an element (after its key), and an element's whole
+    // size (the pair and the set's links), from the map's layout (FMapProperty's, as from Unreal 4.25 on); 0 when they do
+    // not hold together.
+    std::string keyType;
+    std::int32_t keySize = 0, valueOffset = 0, mapStride = 0;
     // BoolProperty: its byte from offset and its bits there (0xFF a whole bool, one bit in a bit field); mask 0 if unread
     std::int32_t boolByte = 0;
     std::uint8_t boolMask = 0;
