@@ -1,6 +1,6 @@
 // The Player page's rows, from every part of the module (values, calls, sets, blocks, enemies), given to the menu in one
-// order: the character's values, then what is done once (buttons, an amount to type), then the switches; within each,
-// as the manifest's order lines say, the rows they do not name after in the order they came.
+// order: the character's values, then what is done once (buttons, an amount to type), then the switches and sliders;
+// within each, as the manifest's order lines say, the rows they do not name after in the order they came.
 
 #include "rows.hpp"
 
@@ -60,6 +60,11 @@ const PwHost* recorder(const PwHost* real)
     };
     g_recorder.toggle = [](PwPage*, const char* label, bool* value) {
         g_rows.push_back({kSwitch, label, [label = std::string(label), value](const PwHost& h, PwPage* p) { h.toggle(p, label.c_str(), value); }});
+    };
+    g_recorder.slider = [](PwPage*, const char* label, float* value, float min, float max, float step) { // a scale line's
+        g_rows.push_back({kSwitch, label, [label = std::string(label), value, min, max, step](const PwHost& h, PwPage* p) {
+                              h.slider(p, label.c_str(), value, min, max, step);
+                          }});
     };
     g_recorder.describe = [](PwPage*, const char* text) {
         if (!g_rows.empty())

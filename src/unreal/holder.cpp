@@ -349,7 +349,8 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             access_.write(item->address, &held, 4);
             continue;
         }
-        const float held = value.constant ? static_cast<float>(*value.constant)
+        const float held = value.source ? std::atomic_ref(const_cast<float&>(*value.source)).load() + static_cast<float>(value.scale->offset)
+                           : value.constant ? static_cast<float>(*value.constant)
                                           : readFloat(item->max + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0));
         if (value.kind == ValueKind::Gas)
             write(item->address + kAttributeBaseValue, held);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <iterator>
 #include <sstream>
@@ -270,15 +271,22 @@ std::optional<ManifestCommand> parseCommand(const std::string& key, const std::s
 }
 
 // value <label> <owner class> <field> <kind> [max field | =number]; nullopt and `error` set if malformed.
+// What value and scale lines start with: the label (one word, or a quoted phrase that is the switch's whole text), the
+// owner, the field and the kind; `parts` left at what follows.
+bool readValueHead(const std::string& rest, ManifestValue& value, std::string& kind, std::istringstream& parts)
+{
+    std::string_view remaining = rest;
+    value.whole = takeQuoted(remaining, value.label);
+    parts.str(std::string(remaining));
+    return (value.whole || parts >> value.label) && (parts >> value.owner >> value.field >> kind);
+}
+
 std::optional<ManifestValue> parseValue(const std::string& rest, int number, std::string& error)
 {
-    // The label: one word, or a quoted phrase that is the switch's whole text.
-    std::string_view remaining = rest;
     ManifestValue value;
-    value.whole = takeQuoted(remaining, value.label);
-    std::istringstream parts{std::string(remaining)};
+    std::istringstream parts;
     std::string kind;
-    if (!(value.whole || parts >> value.label) || !(parts >> value.owner >> value.field >> kind)) {
+    if (!readValueHead(rest, value, kind, parts)) {
         error = std::format("line {}: value <label> <owner class> <field> <kind> [max field]", number);
         return std::nullopt;
     }
@@ -305,6 +313,42 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
     } else {
         value.maxField = hold;
     }
+    return value;
+}
+
+// scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset]: a value held at a slider's number.
+std::optional<ManifestValue> parseScale(const std::string& rest, int number, std::string& error)
+{
+    ManifestValue value;
+    std::istringstream parts;
+    std::string kind;
+    ManifestValue::Scale scale;
+    if (!readValueHead(rest, value, kind, parts) || !(parts >> scale.lowest >> scale.highest >> scale.step) || scale.step <= 0 ||
+        scale.lowest > 1 || scale.highest < 1) {
+        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> [offset], 1 within", number);
+        return std::nullopt;
+    }
+    // 1 (the game's own) reached from either end by whole steps: a slider clamped at an end comes back to it.
+    constexpr double kRounding = 1e-6; // of a step: what decimal steps (0.1) leave of a whole count
+    const auto whole = [&](double span) { return std::abs(span / scale.step - std::round(span / scale.step)) < kRounding; };
+    if (!whole(1 - scale.lowest) || !whole(scale.highest - 1)) {
+        error = std::format("line {}: a scale's 1 must be whole steps from its lowest and its highest", number);
+        return std::nullopt;
+    }
+    if (std::string word; parts >> word) {
+        const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), scale.offset);
+        if (failure != std::errc{} || end != word.data() + word.size() || parts >> word) {
+            error = std::format("line {}: a scale's offset is one number, not {}", number, word);
+            return std::nullopt;
+        }
+    }
+    if (kind != "float" && kind != "gas") {
+        error = std::format("line {}: a scale's kind is float or gas, not {}", number, kind);
+        return std::nullopt;
+    }
+    value.kind = kind == "gas" ? ValueKind::Gas : ValueKind::Float;
+    value.constant = 1 + scale.offset; // the number at rest: what the holder saves and gives back works as for a value's
+    value.scale = scale;
     return value;
 }
 
@@ -767,8 +811,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 hostiles.args.resize(hostiles.args.size() - 2);
             }
             manifest.hostiles = std::move(hostiles);
-        } else if (key == "value") {
-            auto value = parseValue(rest, number, error);
+        } else if (key == "value" || key == "scale") {
+            auto value = key == "value" ? parseValue(rest, number, error) : parseScale(rest, number, error);
             if (!value)
                 return std::nullopt;
             manifest.values.push_back(std::move(*value));
@@ -779,6 +823,24 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             error = std::format("line {}: unknown key {}", number, key);
             return std::nullopt;
         }
+    }
+    // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
+    // be kept under one name).
+    for (const ManifestValue& scaled : manifest.values) {
+        if (!scaled.scale)
+            continue;
+        for (const ManifestValue& other : manifest.values)
+            if (other.scale ? other.label == scaled.label && (other.scale->lowest != scaled.scale->lowest || other.scale->highest != scaled.scale->highest ||
+                                                                other.scale->step != scaled.scale->step)
+                            : other.switchText() == scaled.label) {
+                error = std::format("scale {}: {}", scaled.label, other.scale ? "its lines give different ranges" : "a switch has the same text");
+                return std::nullopt;
+            }
+        for (const ManifestEffect& effect : manifest.effects)
+            if (effect.switchText() == scaled.label) {
+                error = std::format("scale {}: a switch has the same text", scaled.label);
+                return std::nullopt;
+            }
     }
     if (!manifest.summons.empty() && !manifest.summoner) {
         error = "summon lines need a summoner line";
@@ -822,9 +884,11 @@ std::string ManifestSummon::shownTitle() const
 std::string toLine(const ManifestValue& value)
 {
     static constexpr const char* kKinds[] = {"float", "int32", "gas"};
-    std::string line = std::format("value {} {} {} {}", value.whole ? std::format("\"{}\"", value.label) : value.label, value.owner,
-                                   value.field, kKinds[static_cast<int>(value.kind)]);
-    if (value.constant)
+    std::string line = std::format("{} {} {} {} {}", value.scale ? "scale" : "value", value.whole ? std::format("\"{}\"", value.label) : value.label,
+                                   value.owner, value.field, kKinds[static_cast<int>(value.kind)]);
+    if (value.scale)
+        line += std::format(" {} {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step, value.scale->offset);
+    else if (value.constant)
         line += std::format(" ={}", *value.constant);
     else if (!value.maxField.empty())
         line += " " + value.maxField;

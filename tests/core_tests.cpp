@@ -1268,6 +1268,19 @@ static void manifestParsing()
     CHECK(wounds->values[0].constant == 0.0 && wounds->values[0].maxField.empty());
     CHECK(!parseManifest("value A B C gas =x\n", error) && error.starts_with("line 1:"));
 
+    // A value held at a slider's number, plus an offset (a damage amplification is the factor less 1); written back the same.
+    const auto scaled = parseManifest("scale \"Damage dealt\" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1\n", error);
+    CHECK(scaled && scaled->values.size() == 1 && scaled->values[0].scale && scaled->values[0].scale->highest == 20.0 &&
+          scaled->values[0].scale->step == 0.25 && scaled->values[0].scale->offset == -1.0 && scaled->values[0].constant == 0.0);
+    CHECK(scaled && parseManifest(toText(*scaled), error) && parseManifest(toText(*scaled), error)->values[0].scale->offset == -1.0);
+    CHECK(!parseManifest("scale A B C gas 2 5 1\n", error) && error.starts_with("line 1:")); // 1 out of the range
+    CHECK(!parseManifest("scale A B C int32 0 5 1\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("scale A B C gas 0.1 20 0.25\n", error) && error.starts_with("line 1:"));        // 1 off its steps
+    CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1x\n", error) && error.starts_with("line 1:"));      // the offset
+    CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1 more\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("scale X B C gas 0 20 0.25\nscale X B D gas 0 5 0.25\n", error));                 // two ranges
+    CHECK(!parseManifest("scale \"Infinite Health\" B C gas 0 5 0.25\nvalue Health B D gas Max\n", error)); // a switch's text
+
     // An effect removed through the game's function, and where ProcessEvent sits.
     const auto effects = parseManifest("processevent 76\neffect Movement AvatarActor/AbilitySystemComponent GE_StepCost_C\n", error);
     CHECK(effects && effects->processEventSlot == 76 && effects->effects.size() == 1);

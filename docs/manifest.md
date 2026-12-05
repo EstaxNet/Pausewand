@@ -107,8 +107,11 @@ what to look for again. The rest of this page lists every line.
   fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{=Function.Field}`
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
   `{rows:<table path>:<field>}` calls the function once per row of that DataTable, given that field of the row (each
-  creature of a codex, say); `{rows:<table path>}` gives the row's name; `{each:<Function>}` calls it once per element
-  of the array that function of the object returns (the ids of the weapons carried). The parameter must be of the
+  creature of a codex, say); `{rows:<table path>}` gives the row's name. Several of them, of one table, give each
+  their field of the same row; a field that is an array, where the parameter takes one of its elements, calls the
+  function once per element (a bell's map, its layer, then each of its masks; one such field per line).
+  `{each:<Function>}` calls it once per element of the array that function of the object returns (the ids of the
+  weapons carried). The parameter must be of the
   values' type (the field's, the array's elements'), checked; the other arguments are the same each time. `unless
   <Function>` at the end skips the values that function of the object says true for (`IsEnemyDiscovered`: a creature
   already met is not registered again). Parameters not given are zero.
@@ -163,6 +166,21 @@ another form at once, and a quoted `"Super damage"` can group several values.
 A **value** is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
 base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), or `=` and a number
 (`=0`, for a "damage taken" counter).
+
+```
+scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset]
+```
+
+A **scale** is a value held at a slider's number rather than a fixed one: a slider on the Player page, from `lowest` to
+`highest` by `step`, at 1 at first, and the field held at its number plus `offset` (`float` or `gas`). At 1 nothing is
+held: the game keeps its own number, and gets back the one it had when the slider leaves 1. Lines with the same label
+share one slider: a damage factor over every kind of damage. A damage amplification that is the factor less 1 takes
+`-1`:
+
+```
+scale "Damage dealt" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1
+scale "Damage taken" BasicAttributeSet TakenReductionMultiplier_Physical gas 0 5 0.25
+```
 
 An **effect** is a gameplay effect removed from the owner, an `AbilitySystemComponent`, as soon as it is applied,
 through the game's own function: cooldowns, a movement cost, a debuff.

@@ -88,6 +88,13 @@ struct ManifestValue {
     std::string maxField;           // the field to copy, empty if none
     std::optional<double> constant; // or the number to keep
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
+    // A scale line: the number held follows a slider, its row's, from lowest to highest by step, plus offset (a damage
+    // amplification is the factor less 1). At 1 the game keeps its own: nothing is held.
+    struct Scale {
+        double lowest = 0, highest = 0, step = 0, offset = 0;
+    };
+    std::optional<Scale> scale;
+    const float* source = nullptr; // the slider a scale line follows: given by the module before the holder gets it
 
     // The text of the switch that holds it: the quoted label as it is, else "Infinite <label>". Lines with the same text
     // share one switch ("Super damage": melee, claws and magic).

@@ -480,10 +480,16 @@ struct GivenValues {
     std::string from;                // what they come from, for the messages
 };
 
-std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue, const std::string& spec)
+// A "{rows:...}" argument's table path and field: "" for the row's name.
+std::pair<std::string, std::string> tableAndField(const std::string& spec)
 {
     const std::size_t colon = spec.rfind(':');
-    const std::string path = spec.substr(0, colon), fieldName = colon == std::string::npos ? std::string{} : spec.substr(colon + 1);
+    return {spec.substr(0, colon), colon == std::string::npos ? std::string{} : spec.substr(colon + 1)};
+}
+
+std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue, const std::string& spec)
+{
+    const auto [path, fieldName] = tableAndField(spec);
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
     const std::uintptr_t rowStruct = table ? objects::follow(ue, *g_host, table, std::string_view("RowStruct")) : 0;
     // The row's name stands as a field at no offset of the row: its FName, where the table keeps it.
@@ -588,6 +594,108 @@ std::string runPerValue(const xm::unreal::Reader& ue, const xm::ManifestCommand&
     return {};
 }
 
+// A call line with several "{rows:<table path>:<field>}" arguments, all of one table: its function called once per row,
+// each such argument given its field of that row. A field that is an array, where the parameter takes one of its
+// elements, calls it once per element (a bell's masks: its map and layer, then each mask); one such field at most.
+std::string runPerRow(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::uintptr_t object, std::uintptr_t function,
+                      std::uintptr_t pawn)
+{
+    struct Taken {
+        std::size_t at = 0;
+        std::string field;        // empty: the row's name
+        std::int32_t offset = -1; // in the row; -1 the row's name
+        bool array = false;       // its elements, one per call
+        std::int32_t elementSize = 0;
+    };
+    std::string path;
+    std::vector<Taken> taken;
+    std::vector<std::string> args;
+    for (std::size_t i = 0; i < command.args.size(); ++i) {
+        const std::string& arg = command.args[i];
+        if (!arg.starts_with(kRows)) {
+            if (arg.starts_with(kEach) || arg.starts_with("{=") || arg == "then" || arg == "unless")
+                return arg + ": not with several {rows:...} arguments";
+            args.push_back(argumentOf(ue, arg, pawn));
+            continue;
+        }
+        if (!arg.ends_with('}'))
+            return arg + ": expected {rows:<table path>:<field>}";
+        auto [table, field] = tableAndField(arg.substr(kRows.size(), arg.size() - kRows.size() - 1));
+        if (!path.empty() && table != path)
+            return arg + ": the {rows:...} arguments of one line read one table";
+        path = table;
+        taken.push_back({.at = i, .field = std::move(field)});
+        args.emplace_back(); // given per row
+    }
+    const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
+    const std::uintptr_t rowStruct = table ? objects::follow(ue, *g_host, table, std::string_view("RowStruct")) : 0;
+    if (!rowStruct)
+        return path + ": not loaded";
+    constexpr std::int32_t kMostElements = 10000; // of a row's array: more is a misread count, not a table's
+    std::size_t arrays = 0;
+    for (Taken& t : taken) {
+        const auto parameter = parameterOf(ue, function, t.at);
+        if (!parameter)
+            return std::format("{}.{}: no parameter {}", command.objectClass, command.function, t.at + 1);
+        if (t.field.empty()) {
+            if (parameter->type != "NameProperty")
+                return std::format("{}.{}: its parameter {} is not a name, for the row's name", command.objectClass, command.function, t.at + 1);
+            continue;
+        }
+        const auto field = objects::fieldOf(ue, rowStruct, t.field);
+        if (!field || field->offset < 0)
+            return path + ": no field " + t.field;
+        t.offset = field->offset;
+        if (field->type == parameter->type && field->size == parameter->size)
+            continue;
+        if (field->type == "ArrayProperty" && field->elementType == parameter->type && field->elementSize == parameter->size && ++arrays == 1) {
+            t.array = true;
+            t.elementSize = field->elementSize;
+            continue;
+        }
+        return std::format("{}.{}: its parameter {} is not a {} like {}{}", command.objectClass, command.function, t.at + 1, field->type,
+                           field->name, arrays > 1 ? " (one array per line)" : "");
+    }
+    const auto rows = objects::tableRows(ue, *g_host, table);
+    if (rows.empty())
+        return path + ": no rows read";
+    std::vector<std::vector<std::string>> argLists;
+    for (const auto& [name, nameAt, row] : rows) {
+        std::uintptr_t elements = 0;
+        std::int32_t count = 1;
+        std::int32_t elementSize = 0;
+        std::size_t arrayArg = 0;
+        for (const Taken& t : taken) {
+            const std::uintptr_t at = t.offset < 0 ? nameAt : row + static_cast<std::uintptr_t>(t.offset);
+            if (!t.array) {
+                args[t.at] = std::format("copy:{:X}", at);
+                continue;
+            }
+            struct {
+                std::uintptr_t data;
+                std::int32_t count, max;
+            } array{};
+            if (!readGame(at, &array, sizeof(array)))
+                array = {};
+            elements = array.data;
+            count = std::clamp(array.data ? array.count : 0, 0, kMostElements);
+            elementSize = t.elementSize;
+            arrayArg = t.at;
+        }
+        for (std::int32_t e = 0; e < count; ++e) {
+            if (elementSize)
+                args[arrayArg] = std::format("copy:{:X}", elements + static_cast<std::uintptr_t>(e) * static_cast<std::uintptr_t>(elementSize));
+            argLists.push_back(args);
+        }
+    }
+    if (argLists.empty()) // every row's array empty: nothing done, said rather than reported as done
+        return path + ": no values in its rows";
+    if (auto done = callForEach(ue, object, function, argLists); const auto* failed = std::get_if<std::string>(&done))
+        return std::format("{} ({} to call; an exception stops the rest)", *failed, argLists.size());
+    say(std::format("{}: {} call(s) from {}", command.label, argLists.size(), path));
+    return {};
+}
+
 std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::string* result, std::uintptr_t pawn)
 {
     const std::uintptr_t object = commandObject(ue, command.objectClass, pawn);
@@ -607,6 +715,8 @@ std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         return command.objectClass + "." + command.function + " not found";
     // "{rows:<table path>:<field>}": the function called once per row of that DataTable, given that field of the row
     // (a creature of a codex, say), its other arguments the same each time.
+    if (std::ranges::count_if(command.args, [](const std::string& a) { return a.starts_with(kRows); }) > 1)
+        return result ? std::string("{rows:...} calls a function per row: not for a show line") : runPerRow(ue, command, object, function, pawn);
     if (const auto many = std::ranges::find_if(command.args, [](const std::string& a) { return a.starts_with(kRows) || a.starts_with(kEach); });
         many != command.args.end())
         return result ? *many + " calls a function per value: not for a show line"
@@ -802,15 +912,27 @@ std::unordered_map<std::string, std::string> g_switchTextOf;
 // Switches without a row of their own, and the switch they follow: values grouped under one text ("Super damage").
 std::vector<std::pair<bool*, bool*>> g_followers;
 
-// Keeps each grouped switch as its row's switch, ten times a second, on a thread of its own.
+// Scale lines' switches, and the slider each follows: on while it is off 1 (at 1 the game keeps its own number).
+struct Scaled {
+    float* slider;
+    bool* follower;
+    float step; // off 1 by half a step or more: the slider's 1 read with a float's rounding
+};
+std::vector<Scaled> g_scaled;
+
+// Keeps each grouped switch as its row's switch, and each scale's as its slider says, ten times a second, on a thread
+// of its own.
 void followSwitches()
 {
-    if (g_followers.empty())
+    if (g_followers.empty() && g_scaled.empty())
         return;
     std::thread([] {
-        for (;; Sleep(100))
+        for (;; Sleep(100)) {
             for (const auto& [leader, follower] : g_followers)
                 std::atomic_ref(*follower).store(std::atomic_ref(*leader).load());
+            for (const auto& [slider, follower, step] : g_scaled)
+                std::atomic_ref(*follower).store(std::abs(std::atomic_ref(*slider).load() - 1.0f) >= step / 2);
+        }
     }).detach();
 }
 
@@ -1072,9 +1194,18 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
 {
     // Only what can be held: a value with a maximum or a number, an effect to remove.
     std::vector<xm::ManifestValue> values;
+    static std::deque<float> sliders; // one per scale label, at 1 (the game's own) at first: the values point to them
+    std::unordered_map<std::string, float*> sliderOf;
     for (const xm::ManifestValue& value : manifest.values)
-        if (!value.maxField.empty() || value.constant)
+        if (!value.maxField.empty() || value.constant) {
             values.push_back(value);
+            if (value.scale) {
+                auto [at, made] = sliderOf.emplace(value.label, nullptr);
+                if (made)
+                    at->second = &sliders.emplace_back(1.0f);
+                values.back().source = at->second;
+            }
+        }
     const auto effects = manifest.processEventSlot >= 0 ? manifest.effects : std::vector<xm::ManifestEffect>{};
     const auto switches = g_holder->replace(values, effects, manifest.processEventSlot);
 
@@ -1114,8 +1245,21 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
         host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
     }
     std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
+    std::unordered_set<const float*> sliderShown;
     for (std::size_t i = 0; i < switches.size(); ++i) {
         const bool value = i < values.size();
+        if (value && values[i].scale) { // a slider's row, once per label; its switch follows it
+            float* slider = const_cast<float*>(values[i].source);
+            const xm::ManifestValue::Scale& scale = *values[i].scale;
+            g_scaled.push_back({slider, switches[i], static_cast<float>(scale.step)});
+            g_switchTextOf[values[i].label] = values[i].label; // a field missing: its slider's row is greyed out
+            if (sliderShown.insert(slider).second) {
+                host->slider(page, values[i].label.c_str(), slider, static_cast<float>(scale.lowest), static_cast<float>(scale.highest),
+                             static_cast<float>(scale.step));
+                host->describe(page, descriptions::of(values[i].label, xm::later("At 1, the game's own; the game keeps the number set.").c_str()));
+            }
+            continue;
+        }
         const std::string& label = value ? values[i].label : effects[i - values.size()].label;
         // In English: the menu translates the phrase when it knows it ("Infinite Health": "Santé infinie"), and keeps the
         // player's choice under this name whatever the language.
