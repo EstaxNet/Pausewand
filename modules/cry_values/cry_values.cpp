@@ -205,16 +205,22 @@ void onWorker(std::function<void()> work)
     later(std::move(work));
 }
 
-// A line run for an action, on the worker: a Lua error is said on screen.
-void runAction(const std::string& chunk, const std::string& what)
+constexpr int kActionWaitMs = 3000; // what a console command line waits for the game's script update, as lua() does
+
+// A line run for an action, on the worker; its outcome said on screen (and in the menu's activity): `done` (in the
+// player's language) once it worked, else the game's refusal. With `devMode`, the engine's dev mode is on while it runs
+// (a console command line).
+void runAction(const std::string& chunk, const std::string& what, const std::string& done, bool devMode = false)
 {
-    onWorker([chunk, what] {
+    onWorker([chunk, what, done, devMode] {
         std::string out;
         ensureDefined(g_manifest->define); // a save loaded since may have a Lua state of its own
-        if (!lua(chunk, out)) {
+        if (!(devMode ? xm::cry::run(chunk, out, kActionWaitMs, true) : lua(chunk, out))) {
             say(what + ": " + out);
             g_host->notify(xm::trf("{}: the game refused it", xm::tr(what.c_str())).c_str());
+            return;
         }
+        g_host->notify(done.c_str());
     });
 }
 
@@ -256,7 +262,7 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>
     for (const xm::cry::Line& call : calls) {
         host->action(page, call.label.c_str(), [](void* user) {
             const auto* line = static_cast<const xm::cry::Line*>(user);
-            runAction(line->lua, line->label);
+            runAction(line->lua, line->label, xm::tr(line->label.c_str()));
         }, const_cast<xm::cry::Line*>(&call));
         host->describe(page, describedOr(call.label, "Through the game's own function: its interface and saves follow."));
     }
@@ -361,7 +367,8 @@ void addPlayerPage(const PwHost* host)
             std::memcpy(amount, kept, sizeof(kept));
         host->text(page, "Gold to add", amount, sizeof(amount), [](void*) {
             if (const int count = std::atoi(amount))
-                runAction(xm::cry::fill(g_manifest->gold, {{"count", std::to_string(count)}}), "Gold to add");
+                runAction(xm::cry::fill(g_manifest->gold, {{"count", std::to_string(count)}}), "Gold to add",
+                          count > 0 ? xm::trf("Added {} gold", count) : xm::trf("Removed {} gold", -count));
             g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
         }, nullptr);
         host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
@@ -642,10 +649,36 @@ void fillPositions(PwPage* page, void*)
     }
 }
 
+// A command line's Lua: the console command, as the game's own console runs it.
+std::string consoleChunk(const std::string& command)
+{
+    std::string quoted;
+    for (const char c : command) {
+        if (c == '\\' || c == '"')
+            quoted += '\\';
+        quoted += c;
+    }
+    // The engine refuses a cheat-protected command silently: dev mode checked first, so that a flag not set (a game
+    // updated since) is said as a refusal rather than a success.
+    return "if not System.IsDevModeEnable() then error('the engine\\'s dev mode is off') end System.ExecuteCommand(\"" + quoted + "\")";
+}
+
+// A command line's button: its console command run with the engine's dev mode on.
+void addCommands(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>& commands)
+{
+    for (const xm::cry::Line& command : commands) {
+        host->action(page, command.label.c_str(), [](void* user) {
+            const auto* line = static_cast<const xm::cry::Line*>(user);
+            runAction(consoleChunk(line->lua), line->label, xm::tr(line->label.c_str()), true);
+        }, const_cast<xm::cry::Line*>(&command));
+        host->describe(page, describedOr(command.label, "Through the game's own console command."));
+    }
+}
+
 void addWorldPage(const PwHost* host)
 {
     const xm::cry::Manifest& manifest = *g_manifest;
-    if (manifest.speed.empty() && manifest.position.empty() && manifest.worldCalls.empty() &&
+    if (manifest.speed.empty() && manifest.position.empty() && manifest.worldCalls.empty() && manifest.commands.empty() &&
         std::ranges::all_of(manifest.switches, &xm::cry::Line::onPlayerPage))
         return;
     PwPage* world = host->page(host->root, "World");
@@ -667,6 +700,7 @@ void addWorldPage(const PwHost* host)
         if (!manifest.switches[i].onPlayerPage)
             addSwitch(host, world, i);
     addCalls(host, world, manifest.worldCalls);
+    addCommands(host, world, manifest.commands);
 }
 
 // ---- The Pausewand page's Field of view (the manifest's fov and setfov lines): degrees added to the game's own view.
@@ -965,8 +999,10 @@ void fillCatalog(PwPage* page, void*)
     picturesLoading(page);
 }
 
-// The give or remove line, on the items picked; the carried list read again right after.
-void act(const std::vector<Item>& shown, const std::string& line, const char* what, const size_t* tiles, size_t count, int quantity)
+// The give or remove line, on the items picked; the carried list read again right after. `done` says one done ("Added
+// {}", its title and quantity in place).
+void act(const std::vector<Item>& shown, const std::string& line, const char* what, const char* done, const size_t* tiles, size_t count,
+         int quantity)
 {
     if (!g_ready) { // said once, not once per tile
         g_host->notify(xm::tr("Load a save first"));
@@ -974,22 +1010,26 @@ void act(const std::vector<Item>& shown, const std::string& line, const char* wh
     }
     // One chunk per item: one the game refuses leaves the others done.
     for (size_t i = 0; i < count; ++i)
-        if (tiles[i] < shown.size())
-            runAction(xm::cry::fill(line, {{"key", shown[tiles[i]].key}, {"count", std::to_string(std::max(quantity, 1))}}), what);
+        if (tiles[i] < shown.size()) {
+            const Item& item = shown[tiles[i]];
+            const int n = std::max(quantity, 1);
+            runAction(xm::cry::fill(line, {{"key", item.key}, {"count", std::to_string(n)}}), what,
+                      xm::trf(done, n > 1 ? std::format("{} x{}", item.title, n) : item.title));
+        }
     g_carriedWanted = nowMs();
 }
 
 void addInventory(const PwHost* host)
 {
     PwPage* carried = host->grid(host->root, "Inventory", "Add", fillCarried, [](void*, const size_t* tiles, size_t count, int quantity) {
-        act(g_carriedShown, g_manifest->give, "Add", tiles, count, quantity);
+        act(g_carriedShown, g_manifest->give, "Add", "Added {}", tiles, count, quantity);
     }, nullptr);
     host->alternate(carried, "Remove", [](void*, const size_t* tiles, size_t count, int quantity) {
-        act(g_carriedShown, g_manifest->remove, "Remove", tiles, count, quantity);
+        act(g_carriedShown, g_manifest->remove, "Remove", "Removed {}", tiles, count, quantity);
     }, nullptr);
     host->decorate(carried, "inventory", "");
     PwPage* catalog = host->grid(host->root, "Add items", "Add", fillCatalog, [](void*, const size_t* tiles, size_t count, int quantity) {
-        act(g_catalogShown, g_manifest->give, "Add", tiles, count, quantity);
+        act(g_catalogShown, g_manifest->give, "Add", "Added {}", tiles, count, quantity);
     }, nullptr);
     host->decorate(catalog, "add", "");
 }
@@ -1140,6 +1180,9 @@ void work()
         std::this_thread::sleep_for(1s);
     }
     say("script system hooked");
+    if (!manifest.commands.empty())
+        say(xm::cry::devModeFound() ? "the engine's dev mode found: the command lines can run"
+                                    : "the engine's dev mode not found: the command lines will be refused");
     long long lastShown = 0, lastCarried = 0, catalogTried = -kCatalogRetryMs;
     for (;; std::this_thread::sleep_for(kPass)) {
         ensureDefined(manifest.define);

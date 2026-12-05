@@ -37,6 +37,7 @@ constexpr std::uint8_t kLuaThreadType = 8;   // LUA_TTHREAD, the lua_State's own
 struct Job {
     std::string text;
     std::string out;
+    bool devMode = false; // run with the engine's dev mode on (its cheat-protected commands allowed), then back
     bool ok = false;
     bool started = false; // taken by the main thread: it runs to its end
     bool done = false;
@@ -237,6 +238,72 @@ std::uintptr_t vtableOf(const Image& image, std::string_view mangled)
     return 0;
 }
 
+// ---- The engine's dev mode: what lets its cheat-protected console commands and variables ([VF_CHEAT]) work, as the
+// game's -devmode argument would. Set only while one chunk runs, on the main thread: no frame of the game sees it.
+
+std::uintptr_t g_systemVtable = 0; // CSystem's
+std::size_t g_devModeOffset = 0;   // its dev-mode flag (m_bInDevMode), 0 when not found
+std::uint8_t* g_devMode = nullptr; // that flag, in the CSystem the script system holds (main thread only)
+
+// Each place in the code that loads `target`'s address: lea r64, [rip + disp32] (REX.W 8D, mod 00, r/m 101).
+std::vector<std::uintptr_t> codeReferences(const Image& image, std::uintptr_t target)
+{
+    std::vector<std::uintptr_t> out;
+    for (const auto& s : image.code)
+        for (std::size_t i = 0; i + 7 <= s.size(); ++i) {
+            if ((s[i] != 0x48 && s[i] != 0x4C) || s[i + 1] != 0x8D || (s[i + 2] & 0xC7) != 0x05)
+                continue;
+            std::int32_t displacement = 0;
+            std::memcpy(&displacement, s.data() + i + 3, 4);
+            const auto at = reinterpret_cast<std::uintptr_t>(s.data() + i);
+            if (at + 7 + displacement == target)
+                out.push_back(at);
+        }
+    return out;
+}
+
+// The dev-mode flag's offset in CSystem. The engine reads its "-devmode" and "-nodevmode" arguments by name, then gives
+// the answer to CSystem::SetDevMode(this, bool), the next call:
+//     test dl, dl / jz +7 / mov byte ptr [rcx + was], 1 / mov [rcx + flag], dl / ret
+std::size_t findDevModeOffset(const Image& image)
+{
+    static constexpr int kAny = -1; // a displacement's byte
+    static constexpr int kSetDevMode[] = {0x84, 0xD2, 0x74, 0x07, 0xC6, 0x81, kAny, kAny, kAny, kAny, 0x01, 0x88, 0x91, kAny, kAny, kAny, kAny, 0xC3};
+    constexpr std::size_t kFlagAt = 13; // the second mov's displacement: the flag
+    const auto matches = [](const std::uint8_t* code) {
+        for (std::size_t i = 0; i < std::size(kSetDevMode); ++i)
+            if (kSetDevMode[i] != kAny && code[i] != kSetDevMode[i])
+                return false;
+        return true;
+    };
+    for (const std::uintptr_t text : findText(image, "nodevmode"))
+        for (const std::uintptr_t reference : codeReferences(image, text))
+            for (const std::uintptr_t call : callsOf(image, reference)) {
+                const auto* code = reinterpret_cast<const std::uint8_t*>(call);
+                if (!image.inCode(call) || !image.inCode(call + std::size(kSetDevMode) - 1) || !matches(code))
+                    continue;
+                std::uint32_t flag = 0;
+                std::memcpy(&flag, code + kFlagAt, 4);
+                return flag;
+            }
+    return 0;
+}
+
+// The dev-mode flag of the CSystem the script system points to (its ISystem, among its first members).
+std::uint8_t* devModeFlag(void* scriptSystem)
+{
+    if (g_devMode || !g_systemVtable || !g_devModeOffset)
+        return g_devMode;
+    constexpr std::size_t kMembers = 0x200; // bytes of CScriptSystem looked through (its ISystem: +0x98 in one game)
+    for (std::size_t at = 0; at < kMembers; at += 8) {
+        const auto pointer = *reinterpret_cast<const std::uintptr_t*>(static_cast<const std::uint8_t*>(scriptSystem) + at);
+        const auto* object = reinterpret_cast<const std::uint8_t*>(pointer);
+        if (pointer % 8 == 0 && readable(object, g_devModeOffset + 1) && *reinterpret_cast<const std::uintptr_t*>(object) == g_systemVtable)
+            return g_devMode = reinterpret_cast<std::uint8_t*>(pointer) + g_devModeOffset;
+    }
+    return nullptr;
+}
+
 // ---- Running chunks
 
 struct Chunk {
@@ -257,8 +324,16 @@ const char* readChunk(LuaState*, void* user, std::size_t* size)
 }
 
 // One chunk, on the main thread: loaded, called, its one result (or the error) read as text and popped.
-void execute(LuaState* lua, Job& job)
+void execute(void* scriptSystem, LuaState* lua, Job& job)
 {
+    std::uint8_t* const devMode = job.devMode ? devModeFlag(scriptSystem) : nullptr;
+    if (job.devMode && !devMode) {
+        job.out = "the engine's dev mode was not found";
+        return;
+    }
+    const std::uint8_t was = devMode ? *devMode : 0;
+    if (devMode)
+        *devMode = 1;
     Chunk chunk{&job.text};
     const int loaded = g_load(lua, readChunk, &chunk, "=pausewand");
     const int status = loaded == 0 ? g_pcall(lua, 0, 1, 0) : loaded;
@@ -267,6 +342,8 @@ void execute(LuaState* lua, Job& job)
     job.out = text ? std::string(text, length) : std::string(status ? "error without a message" : "");
     job.ok = status == 0;
     g_setTop(lua, -2);
+    if (devMode)
+        *devMode = was;
 }
 
 void runQueued(void* scriptSystem)
@@ -283,7 +360,7 @@ void runQueued(void* scriptSystem)
             job = g_queue.front();
             job->started = true;
         }
-        execute(lua, *job); // still queued meanwhile: a caller giving up waits for it rather than leaving
+        execute(scriptSystem, lua, *job); // still queued meanwhile: a caller giving up waits for it rather than leaving
         {
             std::lock_guard lock(g_mutex);
             g_queue.pop_front();
@@ -314,6 +391,8 @@ std::string installIn(HMODULE module)
     if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protection))
         return "the script system's table cannot be written";
     g_original = reinterpret_cast<Update>(*slot);
+    g_systemVtable = vtableOf(found, ".?AVCSystem@@"); // without either, only the dev-mode chunks fail
+    g_devModeOffset = g_systemVtable ? findDevModeOffset(found) : 0;
     std::atomic_ref(*slot).store(reinterpret_cast<void*>(&hookedUpdate)); // one aligned write
     VirtualProtect(slot, 8, protection, &protection);
     return "";
@@ -357,7 +436,12 @@ std::string wrap(std::string_view chunk)
     return std::format("local r = (function() {}\nend)() if r == nil then return '' end return tostring(r)", chunk);
 }
 
-bool run(std::string_view chunk, std::string& out, int timeoutMs)
+bool devModeFound()
+{
+    return g_devModeOffset != 0;
+}
+
+bool run(std::string_view chunk, std::string& out, int timeoutMs, bool devMode)
 {
     if (!g_original) {
         out = "no script system hooked";
@@ -369,6 +453,7 @@ bool run(std::string_view chunk, std::string& out, int timeoutMs)
     }
     auto job = std::make_shared<Job>();
     job->text = wrap(chunk);
+    job->devMode = devMode;
     std::unique_lock lock(g_mutex);
     g_queue.push_back(job);
     if (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return job->done; })) {

@@ -40,6 +40,11 @@ A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
   lines, switches given to the game when changed and again after each load (Hide the interface, say).
 - CryEngine manifests: `worldcall` lines, buttons on the World page (the time of day, say), and `playerswitch` lines,
   switch lines shown on the Player page (the hero's own: invisibility, no fall damage).
+- CryEngine games: each action done is said in a banner and in the menu's activity, as in Unreal games: a button's
+  name, the gold added or removed, the item added or removed with its quantity.
+- CryEngine manifests: `command` lines, World page buttons running one of the game's console commands, its
+  cheat-protected ones too: the engine's dev mode is on while it runs, and only then (found in the engine's code, not
+  set by an address).
 - CryEngine manifests: `levels` and `level` lines, a page of sliders, one per level (a skill, a stat): the game's own,
   read once a second; one the player moves is given to the game, then read back.
 - SDK 1.5: `pixels`, a tile's picture from pixels the module made itself (a game file it decoded) rather than a game

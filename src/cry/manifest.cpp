@@ -26,7 +26,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
 constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
     {"hold", &Manifest::holds},       {"call", &Manifest::calls},          {"show", &Manifest::shows},
     {"switch", &Manifest::switches},  {"playerswitch", &Manifest::switches}, {"worldcall", &Manifest::worldCalls},
-    {"level", &Manifest::levels},
+    {"command", &Manifest::commands}, {"level", &Manifest::levels},
 };
 
 // The label first, quoted or one word, then the rest: the Lua.

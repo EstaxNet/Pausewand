@@ -25,8 +25,12 @@ bool ready();
 // Runs `chunk` (Lua source: "return player.soul:GetState('health')") at the game's next script update; `out` gets
 // what it returns, turned to text by Lua's tostring ("" for nil). false with `out` the error: a Lua error, no script
 // system, or no update within `timeoutMs` (a loading screen; the chunk is then dropped, never run late). From any
-// thread but the game's main one, which it would wait for.
-bool run(std::string_view chunk, std::string& out, int timeoutMs = 3000);
+// thread but the game's main one, which it would wait for. With `devMode`, the engine's dev mode is on while the chunk
+// runs, and only then: the game's cheat-protected console commands ([VF_CHEAT]) work in it.
+bool run(std::string_view chunk, std::string& out, int timeoutMs = 3000, bool devMode = false);
+
+// Whether the engine's dev-mode flag was found at install (what run's devMode needs).
+bool devModeFound();
 
 // The text of the chunk run() hands to Lua: `chunk` inside a function, its result turned to text. Apart for the tests.
 std::string wrap(std::string_view chunk);

@@ -2174,6 +2174,9 @@ static void cryManifest()
     CHECK(levels && levels->levelMost == 30 && levels->levelPage == "Skills and stats" && levels->levels.size() == 1 &&
           levels->levels[0].label == "Sword");
     CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nlevel Sword sword({level})\n", error)); // no levels line
+    const auto commands = cry::parseManifest("exe G.exe\nengine cryengine\ncommand \"Unlock fast travel\" wh_rpg_discoverPOI fasttravel\n", error);
+    CHECK(commands && commands->commands.size() == 1 && commands->commands[0].label == "Unlock fast travel" &&
+          commands->commands[0].lua == "wh_rpg_discoverPOI fasttravel");
     CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nlevels 0 Skills\n", error));
     const auto plain = cry::parseLevel("14"), named = cry::parseLevel("14\tÉpée");
     CHECK(plain && plain->first == 14 && plain->second.empty());

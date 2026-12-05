@@ -31,6 +31,8 @@
 //     switch <label> <Lua>              a switch (a quoted label: its whole text); the Lua runs with {on} true or
 //                                       false when it changes, and again after each load while it is on
 //     worldcall <label> <Lua>           a button (the time of day...)
+//     command <label> <console command> a button running one of the game's console commands, cheat-protected ones
+//                                       too (the engine's dev mode on while it runs)
 //
 // The Pausewand page's Field of view (both or neither):
 //     fov <Lua>                         the view's degrees, as the game has them now
@@ -88,7 +90,7 @@ struct Manifest {
     std::string game, exe, engine, script;
     std::string supportVersion, requiredMenu, theme, translations, build;
     std::string define, ready, playing;
-    std::vector<Line> holds, calls, shows, switches, worldCalls, levels;
+    std::vector<Line> holds, calls, shows, switches, worldCalls, commands, levels;
     int levelMost = 0;
     std::string levelPage;
     std::string gold;
