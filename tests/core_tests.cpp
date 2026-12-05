@@ -15,6 +15,7 @@
 #include "cry/manifest.hpp"
 #include "cry/pak.hpp"
 #include "cry/script.hpp"
+#include "red3/files.hpp"
 #include "red3/manifest.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
@@ -2197,9 +2198,65 @@ static void red3Manifest()
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\ncall Lonely\n", error) && error.find("line 4") != std::string::npos);
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\namount \"XP\" addexp()\n", error) &&
           error.find("amount") != std::string::npos);
+    // The Add items page's lines, all four together; groups and hidden tags.
+    const auto items = xm::red3::parseManifest(
+        "game G\nexe G.exe\nengine redengine3\nitembundle ../a.bundle\nitembundle ../b.bundle\nitemfiles gameplay\\items\n"
+        "texts ../{language}.w3strings\ntextlanguage ja jp\ngroup alchemy_recipe Recipes and diagrams\nhide Quest\n"
+        "give additem('{key}',{count})\n",
+        error);
+    CHECK(items && items->catalog() && items->itemBundles.size() == 2 &&
+          items->itemFiles == std::vector<std::string>{"gameplay\\items"});
+    CHECK(items && items->textLanguages.at("ja") == "jp" && items->groups.at("alchemy_recipe") == "Recipes and diagrams");
+    CHECK(items && items->hiddenTags == std::vector<std::string>{"Quest"});
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nitembundle ../a.bundle\n", error) &&
+          error.find("together") != std::string::npos);
+
     // A support for a newer menu: refused, saying which menu it needs.
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nrequires 99.0.0\n", error) &&
           error.find("needs Pausewand 99.0.0") != std::string::npos);
+}
+
+// REDengine 3's files: key names hashed as the texts file indexes them, a texts file read, item definitions parsed.
+static void red3Files()
+{
+    // The game's key names hash as its texts file indexes them, in any case; an item definition read from its XML.
+    CHECK(xm::red3::keyHash("item_name_light_armor_01") == 4267659026u && xm::red3::keyHash("Item_Name_Light_Armor_01") == 4267659026u);
+    const auto definitions = xm::red3::itemDefinitions(
+        "<items>\n<item\n\tname=\"Light armor 01\"\n\tcategory=\"armor\"\n\tlocalisation_key_name=\"item_name_light_armor_01\"\n"
+        "\ticon_path=\"icons/a.png\"\n>\n<tags>\tAutogen, Armor,LightArmor\n</tags>\n<base_abilities><a>x</a></base_abilities>\n</item>\n"
+        "<item name=\"Second\" category=\"potion\"></item>\n</items>");
+    CHECK(definitions.size() == 2 && definitions[0].name == "Light armor 01" && definitions[0].category == "armor");
+    CHECK(definitions.size() == 2 && definitions[0].titleKey == "item_name_light_armor_01" && definitions[0].icon == "icons/a.png");
+    CHECK(definitions.size() == 2 && (definitions[0].tags == std::vector<std::string>{"Autogen", "Armor", "LightArmor"}));
+    CHECK(definitions.size() == 2 && definitions[1].name == "Second" && definitions[1].tags.empty());
+    // A texts file of the later languages (not masked), its strings block counted on four bytes, as the game's own are
+    // (a count limited to three bytes read the strings from the wrong place).
+    {
+        const auto file = std::filesystem::temp_directory_path() / "pausewand_test.w3strings";
+        std::string bytes = "RTSW";
+        const auto put32 = [&](std::uint32_t v) { bytes.append(reinterpret_cast<const char*>(&v), 4); };
+        put32(164);
+        bytes += std::string("\0\0", 2); // key1
+        bytes += '\x01';                  // one string: id 7, at 0, 2 bytes long
+        put32(7), put32(0), put32(2);
+        bytes += '\x01';                  // one key: its name's hash, id 7
+        put32(xm::red3::keyHash("k")), put32(7);
+        bytes += std::string("\x42\x80\x80\x00", 4); // 2 units, packed on four bytes
+        bytes += "Hi";
+        bytes += std::string("\0\0", 2); // key2
+        std::ofstream(file, std::ios::binary) << bytes;
+        const auto texts = xm::red3::readTexts(file);
+        CHECK(texts.size() == 1 && texts.count(xm::red3::keyHash("k")) && texts.at(xm::red3::keyHash("k")) == "Hi");
+        std::filesystem::remove(file);
+    }
+
+    // A definition left in a comment, a self-closing item, a variant's own tags: none of them read as an item's.
+    const auto tricky = xm::red3::itemDefinitions(
+        "<!-- <item name=\"Old\" category=\"armor\"></item> -->\n<item name_name=\"loot\" />\n"
+        "<item name=\"Real\" category=\"armor\">\n<variants><variant><tags>Quest</tags></variant></variants>\n</item>\n"
+        "<item name=\"After\" category=\"potion\"><tags>Potion</tags></item>");
+    CHECK(tricky.size() == 2 && tricky[0].name == "Real" && tricky[0].tags.empty());
+    CHECK(tricky.size() == 2 && tricky[1].name == "After" && tricky[1].tags == std::vector<std::string>{"Potion"});
 }
 
 // A CryEngine manifest: Lua lines, a line continued by an indented one, quoted labels, the inventory's four lines.
@@ -2425,6 +2482,7 @@ int main()
 {
     sdkFieldsAdded();
     red3Manifest();
+    red3Files();
     weighing();
     sharedPageMovedLast();
     byteOrderMark();

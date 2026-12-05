@@ -17,6 +17,16 @@
 //     amount <label> <default> <command>   an amount typed on the Player page, run with {count} at each Enter
 //     describe <row text> <line>        an explanation under that row
 //
+// The Add items page (itembundle, itemfiles, texts and give together), read from the game's own files at start:
+//     itembundle <path>                 a bundle holding item definitions, from the executable's folder (several)
+//     itemfiles <part>                  the definitions' files: the bundles' XML files whose name holds it (several:
+//                                       an item defined again keeps the definition of the first line that has it)
+//     texts <path>                      the texts file, {language} replaced by the menu's language (or its textlanguage)
+//     textlanguage <menu> <file>        the texts file's name for a menu language ("ja jp")
+//     group <category> <Group>          the page's group of a category of items; others go to Miscellaneous
+//     hide <tag>                        the items with this tag are not offered (quest items...)
+//     give <command>                    adds {count} of the item {key} ("additem('{key}',{count})")
+//
 // A label with spaces is quoted. Lines starting with # are comments.
 
 #include <map>
@@ -35,8 +45,13 @@ struct Line {
 
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold;
+    std::vector<std::string> itemBundles, itemFiles, hiddenTags;
+    std::string texts, give;
+    std::map<std::string, std::string> textLanguages, groups;
     std::vector<Line> calls, worldCalls, toggles, worldToggles, amounts;
     std::map<std::string, std::string> descriptions;
+
+    bool catalog() const { return !itemBundles.empty() && !itemFiles.empty() && !texts.empty() && !give.empty(); }
 };
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);

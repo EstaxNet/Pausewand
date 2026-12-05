@@ -12,12 +12,28 @@ namespace {
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"game", &Manifest::game},       {"exe", &Manifest::exe},     {"engine", &Manifest::engine},
     {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme}, {"translations", &Manifest::translations},
-    {"build", &Manifest::build},     {"gold", &Manifest::gold},
+    {"build", &Manifest::build},     {"gold", &Manifest::gold},         {"texts", &Manifest::texts},     {"give", &Manifest::give},
 };
 
 constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
     {"call", &Manifest::calls},     {"worldcall", &Manifest::worldCalls},
     {"toggle", &Manifest::toggles}, {"worldtoggle", &Manifest::worldToggles},
+};
+
+// The keys a line may repeat, each value added to its list.
+constexpr std::pair<std::string_view, std::vector<std::string> Manifest::*> kListKeys[] = {
+    {"itembundle", &Manifest::itemBundles}, {"itemfiles", &Manifest::itemFiles}, {"hide", &Manifest::hiddenTags},
+};
+
+// The keys whose line is a key then a value, each kept in its map; the usage said when one lacks its value.
+struct PairKey {
+    std::string_view key;
+    std::map<std::string, std::string> Manifest::*field;
+    std::string_view usage;
+};
+constexpr PairKey kPairKeys[] = {
+    {"textlanguage", &Manifest::textLanguages, "textlanguage <menu language> <file language>"},
+    {"group", &Manifest::groups, "group <category> <Group>"},
 };
 
 // The first word, or a quoted text, then the rest after spaces; false when either is missing.
@@ -72,6 +88,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         for (const auto& [name, field] : kLabelledKeys)
             if (key == name)
                 labelled = &(manifest.*field);
+        std::vector<std::string>* list = nullptr;
+        for (const auto& [name, field] : kListKeys)
+            if (key == name)
+                list = &(manifest.*field);
+        const PairKey* pair = nullptr;
+        for (const PairKey& candidate : kPairKeys)
+            if (key == candidate.key)
+                pair = &candidate;
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
@@ -87,6 +111,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!splitFirst(rest, entry.label, after) || !splitFirst(after, entry.amount, entry.command))
                 return bad("amount <label> <default> <command>");
             manifest.amounts.push_back(std::move(entry));
+        } else if (list) {
+            if (rest.empty())
+                return bad(key + " <value>");
+            list->push_back(rest);
+        } else if (pair) {
+            std::string first, second;
+            if (!splitFirst(rest, first, second))
+                return bad(pair->usage);
+            (manifest.*(pair->field))[first] = second;
         } else if (key == "describe") {
             std::string row, said;
             if (!splitFirst(rest, row, said))
@@ -104,6 +137,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     }
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine3") {
         error = "a REDengine 3 manifest needs game, exe and engine redengine3";
+        return std::nullopt;
+    }
+    const bool anyCatalog = !manifest.itemBundles.empty() || !manifest.itemFiles.empty() || !manifest.texts.empty() || !manifest.give.empty();
+    if (anyCatalog && !manifest.catalog()) {
+        error = "the Add items page needs itembundle, itemfiles, texts and give together";
         return std::nullopt;
     }
     return manifest;

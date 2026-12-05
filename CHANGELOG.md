@@ -20,11 +20,14 @@ A third engine: REDengine 3, with a first game, an open-world RPG.
 - Player module for REDengine 3 games (`red3_values`): Player and World pages from a manifest of console commands,
   `call`, `worldcall`, `toggle`, `worldtoggle` (`{on}` given true or false), `gold`, `amount` and `describe` lines. A
   switch of the game's own on/off commands is only given to the game when the player switches it.
+- REDengine 3 games' Add items page (`itembundle`, `itemfiles`, `texts`, `textlanguage`, `group`, `hide`, `give`
+  lines): the game's own item definitions and their names in the player's language, read from its installed files at
+  start (its bundles and its texts files), so that nothing of the game ships with the menu and an update is followed.
 
 ### Changed
 
-- The player modules of every engine find their manifest in `Pausewand.pak` the same way (one shared code); a support
-  for a newer menu is refused with the same words in every engine.
+- The player modules of every engine find their manifest in `Pausewand.pak` the same way (one shared code, a game path
+  of any length); a support for a newer menu is refused with the same words in every engine.
 
 ## [0.3.0] - 2026-12-05
 

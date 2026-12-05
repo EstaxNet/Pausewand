@@ -134,7 +134,8 @@ pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp mo
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
 
 # REDengine 3 kit: the game's console commands run on its thread, and its manifests (src/red3).
-add_library(xm_red3 STATIC src/red3/console.cpp src/red3/manifest.cpp)
+add_library(xm_red3 STATIC src/red3/console.cpp src/red3/manifest.cpp src/red3/files.cpp)
+target_include_directories(xm_red3 SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_include_directories(xm_red3 PUBLIC src)
 target_link_libraries(xm_red3 PUBLIC xm_core)
 target_compile_definitions(xm_red3 PRIVATE NOMINMAX)

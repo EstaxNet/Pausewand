@@ -5,6 +5,7 @@
 #include "core/i18n.hpp"
 #include "pack/pack.hpp"
 #include "red3/console.hpp"
+#include "red3/files.hpp"
 #include "red3/manifest.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
@@ -14,6 +15,7 @@
 #include <pausewand.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -28,6 +30,9 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -197,6 +202,128 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red3::Line& line, con
     g_amounts.push_back(std::move(amount));
 }
 
+// ---- Add items: the game's own item definitions and texts, read from its files (red3/files) on the worker, in the
+// menu's language, and given through the give line.
+
+struct Item {
+    std::string key, title, group, description;
+};
+std::mutex g_itemsLock;
+using Catalog = std::shared_ptr<const std::vector<Item>>; // shared, never changed once made: a page takes it whole
+Catalog g_catalog;                // sorted by group then title (under g_itemsLock)
+std::string g_catalogLanguage;    // the language its texts were read in, "" before (under g_itemsLock)
+bool g_catalogQueued = false;     // a reading waits on the worker (under g_itemsLock)
+Catalog g_catalogShown;           // what the page shows, in tile order (the render thread, as the grid's fill and run)
+
+std::filesystem::path besideGame(const std::string& relative)
+{
+    return xm::modules::runningExecutable().parent_path() / std::filesystem::path(relative);
+}
+
+std::unordered_map<std::uint32_t, std::string> textsIn(const std::string& language)
+{
+    const auto named = g_manifest->textLanguages.find(language);
+    return xm::red3::readTexts(besideGame(xm::red3::fill(g_manifest->texts, {{"language", named != g_manifest->textLanguages.end() ? named->second : language}})));
+}
+
+// Whether the page offers an item: none of its tags hidden, and a name the give line can quote (two items of the game
+// have a quote in theirs).
+bool offered(const xm::red3::Manifest& manifest, const xm::red3::ItemDefinition& item)
+{
+    const bool hidden = std::ranges::any_of(item.tags, [&](const std::string& tag) {
+        return std::ranges::find(manifest.hiddenTags, tag) != manifest.hiddenTags.end();
+    });
+    return !hidden && item.name.find_first_of("'\"") == std::string::npos;
+}
+
+std::vector<Item> catalogIn(const std::string& language)
+{
+    const xm::red3::Manifest& manifest = *g_manifest;
+    auto texts = textsIn(language);
+    if (texts.empty() && language != "en") {
+        say(std::format("catalog: no texts in {}, the English ones instead", language));
+        texts = textsIn("en");
+    }
+    const auto text = [&](const std::string& key) {
+        const auto found = key.empty() ? texts.end() : texts.find(xm::red3::keyHash(key));
+        return found == texts.end() ? std::string() : found->second;
+    };
+    std::vector<Item> items;
+    std::unordered_set<std::string> seen; // an item defined again: the definition of the first itemfiles line kept
+    for (const std::string& files : manifest.itemFiles)
+        for (const std::string& bundle : manifest.itemBundles)
+            for (const auto& [name, xml] : xm::red3::bundleFiles(besideGame(bundle), files, ".xml"))
+                for (const xm::red3::ItemDefinition& item : xm::red3::itemDefinitions(xml)) {
+                    std::string title = text(item.titleKey);
+                    if (title.empty() || !offered(manifest, item) || !seen.insert(item.name).second)
+                        continue;
+                    const auto group = manifest.groups.find(item.category);
+                    items.push_back({item.name, std::move(title), group != manifest.groups.end() ? group->second : "Miscellaneous",
+                                     text(item.descriptionKey)});
+                }
+    std::ranges::sort(items, [](const Item& a, const Item& b) { return std::tie(a.group, a.title) < std::tie(b.group, b.title); });
+    return items;
+}
+
+// On the worker. Whatever the game's files hold, it ends: a damaged file (an allocation it asks for, a read that fails)
+// leaves the page empty rather than ending the game, and the page asks again only when the language changes.
+void readCatalog(const std::string& language)
+{
+    std::vector<Item> items;
+    try {
+        items = catalogIn(language);
+        say(std::format("catalog: {} items, in {}", items.size(), language));
+    } catch (const std::exception& error) {
+        say(std::format("catalog: not read ({})", error.what()));
+    }
+    std::lock_guard lock(g_itemsLock);
+    g_catalog = std::make_shared<const std::vector<Item>>(std::move(items));
+    g_catalogLanguage = language;
+    g_catalogQueued = false;
+}
+
+void fillCatalog(PwPage* page, void*)
+{
+    const std::string language = g_host->language();
+    {
+        std::lock_guard lock(g_itemsLock);
+        if (g_catalogLanguage != language && !g_catalogQueued) { // read again in a language changed meanwhile
+            g_catalogQueued = true;
+            later([language] { readCatalog(language); });
+        }
+        if (g_catalogLanguage.empty()) {
+            g_host->decorate(page, "add", "");
+            g_host->loading(page, "Reading the catalog");
+            return;
+        }
+        g_catalogShown = g_catalog; // shared, not copied
+    }
+    g_host->decorate(page, "add", xm::later("Items in the catalog: {}", g_catalogShown->size()).c_str());
+    for (const Item& item : *g_catalogShown) {
+        g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()), "", "", false);
+        if (!item.description.empty())
+            g_host->describe(page, item.description.c_str());
+    }
+}
+
+void giveItems(const size_t* tiles, size_t count, int quantity)
+{
+    const int n = std::max(quantity, 1);
+    for (size_t i = 0; i < count; ++i)
+        if (g_catalogShown && tiles[i] < g_catalogShown->size()) {
+            const Item& item = (*g_catalogShown)[tiles[i]];
+            runCommand(xm::red3::fill(g_manifest->give, {{"key", item.key}, {"count", std::to_string(n)}}), "Add",
+                       xm::trf("Added {}", n > 1 ? std::format("{} x{}", item.title, n) : item.title));
+        }
+}
+
+void addCatalog(const PwHost* host)
+{
+    PwPage* page = host->grid(host->root, "Add items", "Add", fillCatalog,
+                              [](void*, const size_t* tiles, size_t count, int quantity) { giveItems(tiles, count, quantity); }, nullptr);
+    host->decorate(page, "add", "");
+}
+
 void addPages(const PwHost* host)
 {
     const xm::red3::Manifest& manifest = *g_manifest;
@@ -265,6 +392,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (const std::string error = xm::red3::install(); !error.empty())
         say("console: " + error);
     addPages(host);
+    if (g_manifest->catalog())
+        addCatalog(host);
     std::thread(work).detach();
     return true;
 }
