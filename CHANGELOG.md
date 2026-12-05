@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-05
+
 A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
 
 ### Menu
