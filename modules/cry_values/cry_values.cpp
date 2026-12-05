@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -207,6 +208,12 @@ void onWorker(std::function<void()> work)
 
 constexpr int kActionWaitMs = 3000; // what a console command line waits for the game's script update, as lua() does
 
+// What a banner names: "Apple", or "Apple x3" for more than one.
+std::string counted(const std::string& title, int count)
+{
+    return count > 1 ? std::format("{} x{}", title, count) : title;
+}
+
 // A line run for an action, on the worker; its outcome said on screen (and in the menu's activity): `done` (in the
 // player's language) once it worked, else the game's refusal. With `devMode`, the engine's dev mode is on while it runs
 // (a console command line).
@@ -248,6 +255,51 @@ const char* describedOr(const std::string& row, const char* fallback)
 std::unique_ptr<bool[]> g_switches; // one per switch line, the menu's
 std::vector<int> g_switchesSet;     // what each was last given: 0 off, 1 on, -1 never given (worker only)
 std::vector<bool> g_switchesAgain;  // given on, to give again (a load may have undone it) (worker only)
+
+// The paramswitch lines: the engine's RPG parameters given the line's values while on, their own (read when first
+// changed) given back when off. Parameters the game keeps for the session: given once, not after each load.
+std::unique_ptr<bool[]> g_paramSwitches; // one per paramswitch line, the menu's
+std::vector<int> g_paramSet;              // what each was last given: 0 off, 1 on, -1 never (worker only)
+std::vector<std::vector<float>> g_paramOwn; // each line's parameters as the game had them (worker only)
+
+void applyParamSwitches(const xm::cry::Manifest& manifest)
+{
+    constexpr auto kRetryAfter = std::chrono::seconds(10); // a failed search reads the whole code: not at each pass
+    static std::vector<std::string> lastError(manifest.paramSwitches.size());
+    static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.paramSwitches.size());
+    for (std::size_t i = 0; i < manifest.paramSwitches.size(); ++i) {
+        const int on = std::atomic_ref(g_paramSwitches[i]).load() ? 1 : 0;
+        if ((!on && g_paramSet[i] < 0) || on == g_paramSet[i] || std::chrono::steady_clock::now() < nextTry[i])
+            continue;
+        const xm::cry::ParamSwitch& line = manifest.paramSwitches[i];
+        for (const auto& [key, value] : line.values)
+            xm::cry::rpgParam(key); // each name's offset first: the structure may be found only through a later one
+        std::vector<float*> where;
+        for (const auto& [key, value] : line.values)
+            if (float* found = xm::cry::rpgParam(key))
+                where.push_back(found);
+            else
+                break;
+        if (where.size() != line.values.size()) {
+            // tried again later: the switch shows what the player chose, not what the game has
+            sayChanged(lastError[i], std::format("{}: parameter {} not found", line.label, line.values[where.size()].first));
+            nextTry[i] = std::chrono::steady_clock::now() + kRetryAfter;
+            continue;
+        }
+        if (on) {
+            if (g_paramOwn[i].empty())
+                for (const float* found : where)
+                    g_paramOwn[i].push_back(*found);
+            for (std::size_t k = 0; k < where.size(); ++k)
+                *where[k] = line.values[k].second;
+        } else if (!g_paramOwn[i].empty()) {
+            for (std::size_t k = 0; k < where.size(); ++k)
+                *where[k] = g_paramOwn[i][k];
+        }
+        g_paramSet[i] = on;
+        sayChanged(lastError[i], "");
+    }
+}
 
 // A switch line's row, on its page.
 void addSwitch(const PwHost* host, PwPage* page, std::size_t i)
@@ -376,6 +428,11 @@ void addPlayerPage(const PwHost* host)
     for (std::size_t i = 0; i < manifest.switches.size(); ++i)
         if (manifest.switches[i].onPlayerPage)
             addSwitch(host, page, i);
+    for (std::size_t i = 0; i < manifest.paramSwitches.size(); ++i) {
+        const std::string& label = manifest.paramSwitches[i].label;
+        host->toggle(page, label.c_str(), &g_paramSwitches[i]);
+        host->describe(page, describedOr(label, "The game's own parameters, as a mod of its tables sets them: given back when switched off."));
+    }
     if (!manifest.levels.empty()) {
         g_levels = std::make_unique<Level[]>(manifest.levels.size());
         host->dynamic(page, manifest.levelPage.c_str(), fillLevels, nullptr);
@@ -827,19 +884,24 @@ struct Pictures {
 
 constexpr int kLargestPicture = 1024; // each way: what the SDK's pixels takes
 
-// The tile's picture, when the menu takes pixels (SDK 1.5): handed the first time, named by its icon after.
-void picture(PwPage* page, const Item& item)
+// The last tile's picture, by its key (an item's icon, a summon's picture path): handed to the menu the first time.
+void picture(PwPage* page, const std::string& key)
 {
-    if (item.icon.empty() || !PW_HAS(g_host, pixels))
+    if (key.empty() || !PW_HAS(g_host, pixels))
         return;
     std::lock_guard lock(g_pictures.lock);
-    if (g_pictures.handed.contains(item.icon)) {
-        g_host->pixels(page, item.icon.c_str(), nullptr, 0, 0);
-    } else if (const auto found = g_pictures.waiting.find(item.icon); found != g_pictures.waiting.end()) {
-        g_host->pixels(page, item.icon.c_str(), found->second.rgba.data(), found->second.width, found->second.height);
-        g_pictures.handed.insert(item.icon);
+    if (g_pictures.handed.contains(key)) {
+        g_host->pixels(page, key.c_str(), nullptr, 0, 0);
+    } else if (const auto found = g_pictures.waiting.find(key); found != g_pictures.waiting.end()) {
+        g_host->pixels(page, key.c_str(), found->second.rgba.data(), found->second.width, found->second.height);
+        g_pictures.handed.insert(key);
         g_pictures.waiting.erase(found);
     }
+}
+
+void picture(PwPage* page, const Item& item)
+{
+    picture(page, item.icon);
 }
 
 void picturesLoading(PwPage* page)
@@ -862,17 +924,42 @@ void loadPictures(const std::vector<Item>& items)
     }
 }
 
-void loadPicturesFrom(const std::vector<Item>& items)
+// The icons line's pak, opened: false (and said) when it cannot be.
+bool openIcons(xm::cry::Pak& pak)
 {
     const xm::cry::Icons& icons = *g_manifest->icons;
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    xm::cry::Pak pak;
     std::string error;
     if (!pak.open(std::filesystem::path(exe).parent_path() / std::filesystem::path(std::u8string(icons.pak.begin(), icons.pak.end())), error)) {
         say("pictures: " + error);
-        return;
+        return false;
     }
+    return true;
+}
+
+// The picture at `path` in the pak, decoded; empty with `error` when not (missing, too large).
+std::vector<std::uint8_t> readPicture(xm::cry::Pak& pak, const std::string& path, int& width, int& height, std::string& error)
+{
+    std::vector<std::uint8_t> rgba;
+    if (const auto file = pak.read(path))
+        rgba = xm::cry::decodeDds(*file, width, height, error);
+    else
+        error = "not in the pak";
+    if (!rgba.empty() && (width > kLargestPicture || height > kLargestPicture)) {
+        error = std::format("{}x{} pixels, {} at most", width, height, kLargestPicture);
+        rgba.clear();
+    }
+    return rgba;
+}
+
+void loadPicturesFrom(const std::vector<Item>& items)
+{
+    const xm::cry::Icons& icons = *g_manifest->icons;
+    xm::cry::Pak pak;
+    std::string error;
+    if (!openIcons(pak))
+        return;
     std::vector<std::string> names;
     {
         std::unordered_set<std::string> seen;
@@ -888,16 +975,8 @@ void loadPicturesFrom(const std::vector<Item>& items)
     std::string firstRefusal;
     for (const std::string& name : names) {
         int width = 0, height = 0;
-        std::vector<std::uint8_t> rgba;
         error.clear();
-        if (const auto file = pak.read(icons.prefix + name + icons.suffix))
-            rgba = xm::cry::decodeDds(*file, width, height, error);
-        else
-            error = "not in the pak";
-        if (!rgba.empty() && (width > kLargestPicture || height > kLargestPicture)) {
-            error = std::format("{}x{} pixels, {} at most", width, height, kLargestPicture);
-            rgba.clear();
-        }
+        std::vector<std::uint8_t> rgba = readPicture(pak, icons.prefix + name + icons.suffix, width, height, error);
         std::lock_guard lock(g_pictures.lock);
         ++g_pictures.done;
         if (rgba.empty()) {
@@ -1014,9 +1093,226 @@ void act(const std::vector<Item>& shown, const std::string& line, const char* wh
             const Item& item = shown[tiles[i]];
             const int n = std::max(quantity, 1);
             runAction(xm::cry::fill(line, {{"key", item.key}, {"count", std::to_string(n)}}), what,
-                      xm::trf(done, n > 1 ? std::format("{} x{}", item.title, n) : item.title));
+                      xm::trf(done, counted(item.title, n)));
         }
     g_carriedWanted = nowMs();
+}
+
+// ---- Summon page (the manifest's summon lines): creatures made where the player looks, as the engine's own spawners
+// make theirs, so that their AI runs; the same grid as an Unreal game's.
+
+std::mutex g_summonLock;
+std::vector<std::vector<std::string>> g_summoned; // per summon line: the names of the creatures made (under g_summonLock)
+std::unordered_map<std::string, std::uintptr_t> g_classes; // entity class name -> its class (worker only)
+constexpr float kSummonAhead = 8;   // metres ahead of the player
+constexpr float kSummonSpacing = 1.5; // metres between creatures made together
+constexpr int kMostSummonedAtOnce = 10; // per tile and press, as on an Unreal game's page: each waits for a game frame
+std::vector<std::string> g_strayProbes;  // class probes whose removal got no answer, removed again later (worker only)
+
+// A class probe removed by its name; false when the game did not answer (a loading screen).
+bool removeProbe(const std::string& probe)
+{
+    std::string out;
+    return lua(std::format("local e = System.GetEntityByName('{}') if e then System.RemoveEntity(e.id) end", probe), out);
+}
+
+void sayCannotSummon(const xm::cry::Summon& what)
+{
+    g_host->notify(xm::trf("{} cannot be summoned", xm::tr(what.title.c_str())).c_str());
+}
+
+// The engine's class named `name`, read from an entity of it made for the purpose, kept until read (a game's own may go
+// meanwhile), then removed by its id.
+std::uintptr_t entityClass(const std::string& name)
+{
+    if (const auto found = g_classes.find(name); found != g_classes.end())
+        return found->second;
+    static int probes = 0;
+    const std::string probe = std::format("PausewandClassProbe_{}", ++probes);
+    std::string out;
+    const std::string chunk = std::format(
+        "local p = player:GetWorldPos()\n"
+        "local e = System.SpawnEntity({{class = '{0}', name = '{1}', position = {{x = p.x, y = p.y, z = p.z - 500}}}})\n"
+        "return e and tostring(e.__this) or ''", name, probe);
+    std::uintptr_t found = 0;
+    if (lua(chunk, out) && out.find(": ") != std::string::npos) {
+        std::uintptr_t entity = 0;
+        const std::string hex = out.substr(out.find(": ") + 2, 16);
+        std::from_chars(hex.data(), hex.data() + hex.size(), entity, 16);
+        found = xm::cry::entityClassOf(entity);
+    }
+    if (!removeProbe(probe))
+        g_strayProbes.push_back(probe);
+    if (found)
+        g_classes[name] = found;
+    return found;
+}
+
+// `count` creatures of a summon line, side by side where the player looks, on the ground.
+void summon(std::size_t line, int count)
+{
+    const xm::cry::Summon& what = g_manifest->summons[line];
+    const bool spawns = xm::cry::spawnFound(); // checked first: no probe made for nothing
+    const std::uintptr_t klass = spawns ? entityClass(what.entityClass) : 0;
+    if (!klass) {
+        say(std::format("summon {}: {}", what.title, spawns ? "no class " + what.entityClass : "the engine's spawn request was not found"));
+        sayCannotSummon(what);
+        return;
+    }
+    std::string out;
+    const std::string places = std::format(
+        "local p, d = player:GetWorldPos(), player:GetWorldDir() local o = {{}}\n"
+        "for k = 0, {0} - 1 do local side = (k - ({0} - 1) / 2) * {2}\n"
+        "  local x, y = p.x + {1} * d.x - side * d.y, p.y + {1} * d.y + side * d.x\n"
+        "  o[#o + 1] = string.format('%f %f %f', x, y, System.GetTerrainElevation({{x = x, y = y, z = 0}}) + 0.2) end\n"
+        "return table.concat(o, ';')", count, kSummonAhead, kSummonSpacing);
+    if (!lua(places, out)) {
+        say("summon: " + out);
+        sayCannotSummon(what);
+        return;
+    }
+    // This session's mark in the names: a save may keep creatures named by an earlier one.
+    static const auto session = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    static int number = 0;
+    int made = 0;
+    std::istringstream list(out);
+    for (std::string place; std::getline(list, place, ';');) {
+        float x = 0, y = 0, z = 0;
+        if (std::istringstream numbers(place); !(numbers >> x >> y >> z))
+            continue;
+        const std::string name = std::format("PausewandSummoned_{}_{}_{}", session, line, ++number);
+        if (const std::string error = xm::cry::spawnLikeSpawners(klass, what.soul, x, y, z, name); !error.empty()) {
+            say(std::format("summon {}: {}", what.title, error));
+            continue;
+        }
+        // Kept once the engine took it: a name gone by Remove's time is skipped there.
+        std::lock_guard lock(g_summonLock);
+        g_summoned[line].push_back(name);
+        ++made;
+    }
+    if (made == 0) {
+        sayCannotSummon(what);
+        return;
+    }
+    const std::string title = xm::tr(what.title.c_str());
+    g_host->notify(xm::trf("Summoned: {}", counted(title, made)).c_str());
+}
+
+// The last `count` creatures of a summon line made, removed, newest first (those the game removed already, skipped).
+void unsummon(std::size_t line, int count)
+{
+    std::vector<std::string> names;
+    {
+        std::lock_guard lock(g_summonLock);
+        auto& made = g_summoned[line];
+        const auto from = made.end() - std::min<std::ptrdiff_t>(count, std::ssize(made));
+        names.assign(std::make_reverse_iterator(made.end()), std::make_reverse_iterator(from));
+        made.erase(from, made.end());
+    }
+    int removed = 0;
+    std::vector<std::string> unanswered; // kept for the next Remove: the game did not answer (a loading screen)
+    std::string out;
+    for (const std::string& name : names) {
+        if (!lua(std::format("local e = System.GetEntityByName('{}') if not e then return 'gone' end System.RemoveEntity(e.id) return 'removed'", name), out))
+            unanswered.push_back(name);
+        else if (out == "removed")
+            ++removed;
+    }
+    if (!unanswered.empty()) {
+        std::lock_guard lock(g_summonLock);
+        g_summoned[line].insert(g_summoned[line].end(), unanswered.begin(), unanswered.end());
+    }
+    if (removed == 0)
+        return;
+    const std::string title = xm::tr(g_manifest->summons[line].title.c_str());
+    g_host->notify(xm::trf("Removed {}", counted(title, removed)).c_str());
+}
+
+// The creatures still in the world, from what the page counts: those despawned or gone with a load, dropped (a body
+// stays counted, for Remove to take away).
+void pruneSummoned()
+{
+    std::erase_if(g_strayProbes, removeProbe);
+    std::vector<std::string> names;
+    {
+        std::lock_guard lock(g_summonLock);
+        for (const auto& line : g_summoned)
+            names.insert(names.end(), line.begin(), line.end());
+    }
+    if (names.empty())
+        return;
+    std::string chunk = "local alive = {}\n";
+    for (const std::string& name : names)
+        chunk += std::format("do local e = System.GetEntityByName('{0}') if e then alive[#alive + 1] = '{0}' end end\n", name);
+    chunk += "return table.concat(alive, ';')";
+    std::string out;
+    if (!lua(chunk, out))
+        return; // no answer: kept as they are
+    std::unordered_set<std::string> alive;
+    std::istringstream list(out);
+    for (std::string name; std::getline(list, name, ';');)
+        alive.insert(name);
+    std::lock_guard lock(g_summonLock);
+    for (auto& line : g_summoned)
+        std::erase_if(line, [&](const std::string& name) { return !alive.contains(name) && std::ranges::find(names, name) != names.end(); });
+}
+
+void fillSummons(PwPage* page, void*)
+{
+    std::lock_guard lock(g_summonLock);
+    std::size_t alive = 0;
+    for (std::size_t i = 0; i < g_manifest->summons.size(); ++i) {
+        const xm::cry::Summon& what = g_manifest->summons[i];
+        const std::size_t made = g_summoned[i].size();
+        alive += made;
+        g_host->tile(page, xm::tr(what.title.c_str()), xm::tr(what.group.c_str()), made ? std::format("x {}", made).c_str() : "", "", false);
+        picture(page, what.picture);
+        g_host->describe(page, xm::tr(describedOr(what.title, "Comes where you look, made as the game's own creatures are: their own behavior.")));
+    }
+    g_host->decorate(page, "summon", xm::later("Creatures summoned: {}", alive).c_str());
+}
+
+// The summons' pictures, read on a thread of their own: the tiles show them once there.
+void loadSummonPictures()
+{
+    try {
+        xm::cry::Pak pak;
+        if (!openIcons(pak))
+            return;
+        for (const xm::cry::Summon& what : g_manifest->summons) {
+            if (what.picture.empty())
+                continue;
+            int width = 0, height = 0;
+            std::string error;
+            std::vector<std::uint8_t> rgba = readPicture(pak, what.picture, width, height, error);
+            if (rgba.empty()) {
+                say(std::format("summon {}: picture {}: {}", what.title, what.picture, error));
+                continue;
+            }
+            std::lock_guard lock(g_pictures.lock);
+            g_pictures.waiting[what.picture] = {std::move(rgba), width, height};
+        }
+    } catch (const std::exception& error) {
+        say(std::string("summon pictures not read: ") + error.what());
+    }
+}
+
+void addSummons(const PwHost* host)
+{
+    g_summoned.resize(g_manifest->summons.size());
+    if (g_manifest->icons && PW_HAS(host, pixels))
+        std::thread(loadSummonPictures).detach();
+    PwPage* page = host->grid(host->root, "Summon", "Summon", fillSummons, [](void*, const size_t* tiles, size_t count, int quantity) {
+        for (size_t i = 0; i < count; ++i)
+            if (tiles[i] < g_manifest->summons.size())
+                onWorker([line = tiles[i], quantity] { summon(line, std::clamp(quantity, 1, kMostSummonedAtOnce)); });
+    }, nullptr);
+    host->alternate(page, "Remove", [](void*, const size_t* tiles, size_t count, int quantity) {
+        for (size_t i = 0; i < count; ++i)
+            if (tiles[i] < g_manifest->summons.size())
+                onWorker([line = tiles[i], quantity] { unsummon(line, std::max(quantity, 1)); });
+    }, nullptr);
+    host->decorate(page, "summon", "");
 }
 
 void addInventory(const PwHost* host)
@@ -1192,6 +1488,7 @@ void work()
         hold(manifest);
         applySpeed(manifest);
         applySwitches(manifest);
+        applyParamSwitches(manifest);
         holdFieldOfView(manifest);
         if (runQueued())
             lastCarried = 0; // what an action changed, read at once
@@ -1200,6 +1497,7 @@ void work()
             lastShown = now;
             readShown(manifest);
             readLevels(manifest);
+            pruneSummoned();
         }
         if (!manifest.inventory())
             continue;
@@ -1264,6 +1562,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     }
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
+    g_paramSwitches = std::make_unique<bool[]>(g_manifest->paramSwitches.size());
+    g_paramSet.assign(g_manifest->paramSwitches.size(), -1);
+    g_paramOwn.assign(g_manifest->paramSwitches.size(), {});
     g_switches = std::make_unique<bool[]>(g_manifest->switches.size()); // shown on the Player and World pages
     g_switchesSet.assign(g_manifest->switches.size(), -1);
     g_switchesAgain.assign(g_manifest->switches.size(), false);
@@ -1274,6 +1575,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say});
     if (g_manifest->inventory())
         addInventory(host);
+    if (!g_manifest->summons.empty())
+        addSummons(host);
     std::thread(work).detach();
     return true;
 }

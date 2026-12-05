@@ -40,6 +40,11 @@ A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
   lines, switches given to the game when changed and again after each load (Hide the interface, say).
 - CryEngine manifests: `worldcall` lines, buttons on the World page (the time of day, say), and `playerswitch` lines,
   switch lines shown on the Player page (the hero's own: invisibility, no fall damage).
+- CryEngine manifests: `paramswitch` lines, switches giving the engine's RPG parameters (its rpg_param table's) values
+  of their own while on, found where its code reads them: what a mod of its tables does at start, while the game runs.
+- CryEngine games' Summon page, from the manifest's `summon` lines: creatures made where the player looks, as the
+  engine's own spawners make theirs (their AI runs, unlike entities from the script system's SpawnEntity), a quantity
+  at a time, and removed again; the same grid as in Unreal games, each creature with its picture (a DDS of the game's).
 - CryEngine games: each action done is said in a banner and in the menu's activity, as in Unreal games: a button's
   name, the gold added or removed, the item added or removed with its quantity.
 - CryEngine manifests: `command` lines, World page buttons running one of the game's console commands, its

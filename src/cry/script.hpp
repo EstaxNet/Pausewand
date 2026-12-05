@@ -10,6 +10,7 @@
 // lua_settop) are found through Lua's own base library table: what loadstring, pcall and next call.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -28,6 +29,30 @@ bool ready();
 // thread but the game's main one, which it would wait for. With `devMode`, the engine's dev mode is on while the chunk
 // runs, and only then: the game's cheat-protected console commands ([VF_CHEAT]) work in it.
 bool run(std::string_view chunk, std::string& out, int timeoutMs = 3000, bool devMode = false);
+
+// Runs `work` (native code: the engine's own functions) on the game's main thread at its next script update, as run()
+// does a chunk. false when it did not run within `timeoutMs` (it is then dropped), nothing is hooked, or it faulted (an
+// access violation inside is caught: the game goes on).
+bool runNative(std::function<void()> work, int timeoutMs = 3000);
+
+// Spawning as the engine's own spawners do (an engine whose characters have souls): the entity gets its soul and its
+// AI runs, unlike one the script system's SpawnEntity makes. `entityClass` is the class (entityClassOf an entity of it),
+// `soul` the soul's GUID ("f9418bb6-2f37-48f9-bae9-5a382aaa3533"), `name` the entity's. "" once spawned, else why not.
+// From any thread but the main one: it runs there, at the next script update.
+std::string spawnLikeSpawners(std::uintptr_t entityClass, std::string_view soul, float x, float y, float z, const std::string& name);
+
+// The class of an entity, from its native IEntity* (what a Lua entity's __this holds); 0 if not found. Read where the
+// entity cannot go meanwhile (the main thread, or an entity that stays).
+std::uintptr_t entityClassOf(std::uintptr_t entity);
+
+// The value the engine uses for one of its RPG parameters (a key of its rpg_param table: "BaseInventoryCapacity"), where
+// its code reads it: changed there, it takes effect at once, as a table mod's does at start. nullptr when not found
+// (the name unknown to the code, or no structure, or several candidates). The first call for a name searches the code
+// (a moment). Not to be kept: the game may make the structure again (a save loaded), each call gives where it is now.
+float* rpgParam(std::string_view name);
+
+// Whether the engine's spawn request was found at install (what spawnLikeSpawners needs).
+bool spawnFound();
 
 // Whether the engine's dev-mode flag was found at install (what run's devMode needs).
 bool devModeFound();

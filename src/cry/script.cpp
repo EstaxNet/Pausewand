@@ -6,15 +6,21 @@
 #include <Zydis/Zydis.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <format>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace xm::cry {
@@ -35,6 +41,7 @@ constexpr std::size_t kStateOffset = 0x10;   // CScriptSystem's lua_State* (seen
 constexpr std::uint8_t kLuaThreadType = 8;   // LUA_TTHREAD, the lua_State's own type byte at +8
 
 struct Job {
+    std::function<void()> native; // when set, run instead of the Lua text
     std::string text;
     std::string out;
     bool devMode = false; // run with the engine's dev mode on (its cheat-protected commands allowed), then back
@@ -141,12 +148,19 @@ std::vector<std::uintptr_t> findText(const Image& image, std::string_view text)
     return findData(image, std::span(reinterpret_cast<const std::uint8_t*>(zeroEnded.data()), zeroEnded.size()), false);
 }
 
+// A decoder for the game's code (x64).
+ZydisDecoder x64Decoder()
+{
+    ZydisDecoder decoder{};
+    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    return decoder;
+}
+
 // The functions a function calls directly (E8 rel32), in order, up to its first ret; a tail jump (E9) counts as its
 // last call.
 std::vector<std::uintptr_t> callsOf(const Image& image, std::uintptr_t function)
 {
-    ZydisDecoder decoder{};
-    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    const ZydisDecoder decoder = x64Decoder();
     std::vector<std::uintptr_t> calls;
     std::uintptr_t at = function;
     for (int i = 0; i < 200 && image.inCode(at); ++i) {
@@ -304,6 +318,150 @@ std::uint8_t* devModeFlag(void* scriptSystem)
     return nullptr;
 }
 
+// ---- Spawning as the engine's own spawners do (an engine whose characters have souls, XGen AI). Its spawners queue
+// requests that one function runs: it spawns the entity, gives it its soul (guidSharedSoulId, an instance of it,
+// soulPool, difficulty in its Properties) and starts its AI. An entity spawned by the script system's SpawnEntity gets
+// no AI: it stands still. The request's layout, as read in the function and in the requests the spawners make:
+//     +0x00 +0x08 +0x28 +0x30 +0x68   strings (CryString: a pointer to text after a 12-byte header), soulPool at +0x68
+//     +0x10 the soul's GUID   +0x20 its instance (32 bits)   +0x24 difficulty   +0x40 position   +0x58 1.0
+//     +0x5D +0x5E 1 (flags the spawners give)   +0x70 2   +0x78 a done-callback (std::function; target at +0xB0)
+//     +0xB8 SEntitySpawnParams: class +0xD0, layer name +0xE0, name +0xF0, flags +0xF8 +0xFC, position +0x108,
+//           rotation +0x114, scale +0x124
+
+std::uintptr_t g_spawnRequest = 0;     // the function a spawner's request runs through, 0 when not found
+std::uintptr_t g_entityClassVtable = 0; // CEntityClass's
+
+constexpr std::size_t kRequestSize = 0x160;
+// Where the request's fields are (the layout above).
+namespace field {
+constexpr std::size_t kStrings[] = {0x00, 0x08, 0x28, 0x30, 0x68}; // soulPool among them (+0x68): all empty
+constexpr std::size_t kSoul = 0x10, kInstance = 0x20, kDifficulty = 0x24, kPosition = 0x40, kOne = 0x58;
+constexpr std::size_t kFlagA = 0x5D, kFlagB = 0x5E, kKind = 0x70;
+// SEntitySpawnParams, from +0xB8
+constexpr std::size_t kClass = 0xD0, kLayer = 0xE0, kName = 0xF0, kFlags = 0xF8, kFlagsExtended = 0xFC;
+constexpr std::size_t kSpawnPosition = 0x108, kRotationW = 0x120, kScale = 0x124;
+} // namespace field
+
+// A static empty CryString, as the engine's own: reference count -1 (never freed), length 0, room 0, then the text.
+struct EmptyString {
+    std::int32_t references = -1, length = 0, room = 0;
+    char text[4] = {};
+};
+const EmptyString g_emptyString;
+
+// The function that refers to both strings: where the request's soul properties are written.
+std::uintptr_t findSpawnRequest(const Image& image)
+{
+    std::vector<std::uintptr_t> pools;
+    for (const std::uintptr_t text : findText(image, "soulPool"))
+        for (const std::uintptr_t reference : codeReferences(image, text))
+            pools.push_back(reference);
+    for (const std::uintptr_t text : findText(image, "sharedSoulInstanceId"))
+        for (const std::uintptr_t reference : codeReferences(image, text)) {
+            DWORD64 base = 0;
+            const PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(reference, &base, nullptr);
+            if (!function)
+                continue;
+            const std::uintptr_t begin = base + function->BeginAddress, end = base + function->EndAddress;
+            if (std::ranges::any_of(pools, [&](std::uintptr_t pool) { return pool >= begin && pool < end; }))
+                return begin;
+        }
+    return 0;
+}
+
+// "f9418bb6-2f37-48f9-bae9-5a382aaa3533" as stored (its first three fields little-endian); nullopt for anything else.
+std::optional<std::array<std::uint8_t, 16>> guidBytes(std::string_view text)
+{
+    std::string hex;
+    for (const char c : text)
+        if (c != '-')
+            hex += c;
+    if (hex.size() != 32 || text.size() != 36)
+        return std::nullopt;
+    std::array<std::uint8_t, 16> plain{};
+    for (std::size_t i = 0; i < 16; ++i) {
+        const auto [end, error] = std::from_chars(hex.data() + i * 2, hex.data() + i * 2 + 2, plain[i], 16);
+        if (error != std::errc())
+            return std::nullopt;
+    }
+    std::array<std::uint8_t, 16> out = plain;
+    std::reverse(out.begin(), out.begin() + 4);
+    std::reverse(out.begin() + 4, out.begin() + 6);
+    std::reverse(out.begin() + 6, out.begin() + 8);
+    return out;
+}
+
+// ---- The engine's RPG parameters (its rpg_param table: "BaseInventoryCapacity" 90...): read at start into a structure
+// the code reads them from, each at an offset of its own. A table mod changes them before that; here they are found
+// where the code reads them, and changed while the game runs (they take effect at the next computation).
+Image g_image; // the module hooked, kept for the searches done later (rpgParam)
+std::mutex g_paramsLock;
+std::uintptr_t g_paramsGlobal = 0; // the global holding the structure's address, once found: read at each use, the
+                                    // structure may be made again (a save loaded)
+std::unordered_map<std::string, std::size_t> g_paramOffsets;
+
+// The offset the engine registers `name` at: after the code loads the name, the first "mov r9d, imm32" (41 B9) gives it.
+std::optional<std::size_t> paramOffset(std::string_view name)
+{
+    constexpr int kWithin = 24; // instructions after the name: its registration call's arguments are set by then
+    const ZydisDecoder decoder = x64Decoder();
+    for (const std::uintptr_t text : findText(g_image, name))
+        for (const std::uintptr_t reference : codeReferences(g_image, text)) { // a longer name's end has none
+            std::uintptr_t at = reference;
+            for (int i = 0; i < kWithin && g_image.inCode(at + 15); ++i) {
+                const auto* code = reinterpret_cast<const std::uint8_t*>(at);
+                ZydisDecodedInstruction instruction{};
+                if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, code, 15, &instruction)))
+                    break;
+                if (code[0] == 0x41 && code[1] == 0xB9 && instruction.length == 6) {
+                    std::uint32_t offset = 0;
+                    std::memcpy(&offset, code + 2, 4);
+                    return offset;
+                }
+                at += instruction.length;
+            }
+        }
+    return std::nullopt;
+}
+
+// The structure: a global pointer the code loads (mov rax, [rip+disp32]: 48 8B 05) right before reading [rax+offset]
+// as a float (into an XMM register). Read as a float only: other objects are read at the same offsets for other things
+// (KCD2: a game object read at BaseInventoryCapacity's, as an int). The global, 0 when none or several: a small offset
+// read the same way in unrelated objects is no proof of which one it is.
+std::uintptr_t paramsGlobal(std::size_t offset)
+{
+    std::uintptr_t found = 0;
+    const ZydisDecoder decoder = x64Decoder();
+    for (const auto& section : g_image.code)
+        for (std::size_t i = 0; i + 7 + 15 <= section.size(); ++i) {
+            if (section[i] != 0x48 || section[i + 1] != 0x8B || section[i + 2] != 0x05)
+                continue;
+            const auto at = reinterpret_cast<std::uintptr_t>(section.data() + i);
+            std::int32_t displacement = 0;
+            std::memcpy(&displacement, section.data() + i + 3, 4);
+            ZydisDecodedInstruction next{};
+            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, section.data() + i + 7, 15, &next, operands)))
+                continue;
+            bool reads = false, asFloat = false;
+            for (ZyanU8 k = 0; k < next.operand_count_visible; ++k) {
+                reads |= operands[k].type == ZYDIS_OPERAND_TYPE_MEMORY && operands[k].mem.base == ZYDIS_REGISTER_RAX &&
+                         operands[k].mem.index == ZYDIS_REGISTER_NONE && operands[k].mem.disp.value == static_cast<ZyanI64>(offset);
+                asFloat |= operands[k].type == ZYDIS_OPERAND_TYPE_REGISTER && operands[k].reg.value >= ZYDIS_REGISTER_XMM0 &&
+                           operands[k].reg.value <= ZYDIS_REGISTER_XMM31;
+            }
+            reads &= asFloat;
+            const std::uintptr_t global = at + 7 + displacement;
+            // in .data's zero-filled tail, beyond what Image keeps: given by the code, readable is check enough
+            if (!reads || global % 8 != 0 || !readable(reinterpret_cast<const std::uint8_t*>(global), 8))
+                continue;
+            if (found && found != global)
+                return 0;
+            found = global;
+        }
+    return found;
+}
+
 // ---- Running chunks
 
 struct Chunk {
@@ -324,8 +482,29 @@ const char* readChunk(LuaState*, void* user, std::size_t* size)
 }
 
 // One chunk, on the main thread: loaded, called, its one result (or the error) read as text and popped.
+// Native work run under structured exception handling: engine code called the way a guess of its layout says (a
+// game updated since) faults here, not in the game's own frame. Apart: __try takes no objects to unwind.
+void invokeNative(void* work)
+{
+    (*static_cast<const std::function<void()>*>(work))();
+}
+
+bool guarded(void (*call)(void*), void* work)
+{
+    __try {
+        call(work);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void execute(void* scriptSystem, LuaState* lua, Job& job)
 {
+    if (job.native) {
+        job.ok = guarded(invokeNative, &job.native);
+        return;
+    }
     std::uint8_t* const devMode = job.devMode ? devModeFlag(scriptSystem) : nullptr;
     if (job.devMode && !devMode) {
         job.out = "the engine's dev mode was not found";
@@ -391,7 +570,10 @@ std::string installIn(HMODULE module)
     if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protection))
         return "the script system's table cannot be written";
     g_original = reinterpret_cast<Update>(*slot);
+    g_image = found;
     g_systemVtable = vtableOf(found, ".?AVCSystem@@"); // without either, only the dev-mode chunks fail
+    g_entityClassVtable = vtableOf(found, ".?AVCEntityClass@@"); // without these, only spawning fails
+    g_spawnRequest = g_entityClassVtable ? findSpawnRequest(found) : 0;
     g_devModeOffset = g_systemVtable ? findDevModeOffset(found) : 0;
     std::atomic_ref(*slot).store(reinterpret_cast<void*>(&hookedUpdate)); // one aligned write
     VirtualProtect(slot, 8, protection, &protection);
@@ -434,6 +616,104 @@ std::string wrap(std::string_view chunk)
 {
     // The chunk's own lines keep their numbers in error messages: the function starts on its first line.
     return std::format("local r = (function() {}\nend)() if r == nil then return '' end return tostring(r)", chunk);
+}
+
+bool runNative(std::function<void()> work, int timeoutMs)
+{
+    if (!g_original || GetCurrentThreadId() == g_mainThread)
+        return false;
+    auto job = std::make_shared<Job>();
+    job->native = std::move(work);
+    std::unique_lock lock(g_mutex);
+    g_queue.push_back(job);
+    if (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return job->done; })) {
+        if (!job->started) {
+            std::erase(g_queue, job);
+            return false;
+        }
+        g_doneSignal.wait(lock, [&] { return job->done; });
+    }
+    return job->ok;
+}
+
+float* rpgParam(std::string_view name)
+{
+    std::lock_guard lock(g_paramsLock);
+    const std::string key(name);
+    auto known = g_paramOffsets.find(key);
+    if (known == g_paramOffsets.end()) {
+        const auto offset = paramOffset(name);
+        if (!offset)
+            return nullptr;
+        known = g_paramOffsets.emplace(key, *offset).first;
+    }
+    // One structure holds them all, but the code reads only some right after loading it (BaseInventoryCapacity: never):
+    // found through any parameter met so far.
+    for (auto it = g_paramOffsets.begin(); !g_paramsGlobal && it != g_paramOffsets.end(); ++it)
+        g_paramsGlobal = paramsGlobal(it->second);
+    if (!g_paramsGlobal)
+        return nullptr;
+    const auto structure = *reinterpret_cast<const std::uintptr_t*>(g_paramsGlobal);
+    if (!structure || structure % 4 != 0 || !readable(reinterpret_cast<const std::uint8_t*>(structure), known->second + 4))
+        return nullptr;
+    return reinterpret_cast<float*>(structure + known->second);
+}
+
+bool spawnFound()
+{
+    return g_spawnRequest != 0;
+}
+
+std::uintptr_t entityClassOf(std::uintptr_t entity)
+{
+    constexpr std::size_t kMembers = 0x100; // bytes of the entity looked through (its class: +0x20 in one game)
+    const auto* members = reinterpret_cast<const std::uint8_t*>(entity);
+    if (!g_entityClassVtable || !readable(members, kMembers))
+        return 0;
+    for (std::size_t at = 0; at < kMembers; at += 8) {
+        const auto pointer = *reinterpret_cast<const std::uintptr_t*>(members + at);
+        if (pointer % 8 == 0 && readable(reinterpret_cast<const std::uint8_t*>(pointer), 8) &&
+            *reinterpret_cast<const std::uintptr_t*>(pointer) == g_entityClassVtable)
+            return pointer;
+    }
+    return 0;
+}
+
+std::string spawnLikeSpawners(std::uintptr_t entityClass, std::string_view soul, float x, float y, float z, const std::string& name)
+{
+    if (!g_spawnRequest)
+        return "the engine's spawn request was not found";
+    const auto guid = guidBytes(soul);
+    if (!guid)
+        return "not a soul GUID: " + std::string(soul);
+    alignas(16) std::array<std::uint8_t, kRequestSize> request{};
+    const auto put = [&](std::size_t at, auto value) { std::memcpy(request.data() + at, &value, sizeof(value)); };
+    const auto empty = reinterpret_cast<std::uintptr_t>(g_emptyString.text);
+    for (const std::size_t at : field::kStrings)
+        put(at, empty);
+    put(field::kLayer, empty);
+    std::memcpy(request.data() + field::kSoul, guid->data(), guid->size());
+    static std::atomic<std::uint32_t> instance{static_cast<std::uint32_t>(GetTickCount64()) | 0x100000};
+    put(field::kInstance, instance.fetch_add(0x9E3779B1)); // an instance of its own, as each spawned animal has
+    put(field::kDifficulty, 0.0f);
+    const std::array<float, 3> place{x, y, z}; // copied whole by put (a C array would decay to a pointer)
+    put(field::kPosition, place);
+    put(field::kOne, 1.0f);
+    request[field::kFlagA] = request[field::kFlagB] = 1;
+    put(field::kKind, std::uint32_t{2});
+    put(field::kClass, entityClass);
+    put(field::kName, reinterpret_cast<std::uintptr_t>(name.c_str()));
+    put(field::kFlags, std::uint32_t{0x01000000}); // as the spawners give them
+    put(field::kFlagsExtended, std::uint32_t{0x80});
+    put(field::kSpawnPosition, place);
+    put(field::kRotationW, 1.0f); // rotation: none
+    const std::array<float, 3> scale{1, 1, 1};
+    put(field::kScale, scale);
+    using Request = void (*)(void*, void*);
+    const auto run = reinterpret_cast<Request>(g_spawnRequest);
+    if (!runNative([&] { run(nullptr, request.data()); }))
+        return "the engine's spawn request failed, or no script update within 3 s";
+    return "";
 }
 
 bool devModeFound()

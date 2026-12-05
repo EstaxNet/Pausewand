@@ -16,6 +16,8 @@
 //                                       times a second while it is on
 //     call <label> <Lua>                a button
 //     show <label> <Lua>                a value shown (and pinnable), read once a second
+//     paramswitch <label> <key>=<value>...   a switch giving the engine's RPG parameters (its rpg_param table's keys)
+//                                       these values while on, their own back when off
 //     playerswitch <label> <Lua>        a switch line's switch, on this page (the hero's own: invisibility...)
 //     levels <most> <page title>        a page of its own for the level lines, their sliders from 0 to <most>
 //     level <label> <Lua>               a slider on that page: the Lua runs with {level} nil to read, a number to set
@@ -33,6 +35,11 @@
 //     worldcall <label> <Lua>           a button (the time of day...)
 //     command <label> <console command> a button running one of the game's console commands, cheat-protected ones
 //                                       too (the engine's dev mode on while it runs)
+//
+// The Summon page:
+//     summon <group> <title> <class> <soul> [picture]   a creature (group and title: a word, or quoted), made
+//                                       where the player looks as the engine's spawners make theirs (its own AI); its
+//                                       picture, a DDS in the icons line's pak
 //
 // The Pausewand page's Field of view (both or neither):
 //     fov <Lua>                         the view's degrees, as the game has them now
@@ -82,6 +89,20 @@ struct Mark {
     std::string icon, lua;
 };
 
+// A Player page switch that gives the engine's RPG parameters (its rpg_param table's keys) values of its own while on,
+// as a table mod gives them at start, and their own back when off.
+struct ParamSwitch {
+    std::string label;
+    bool whole = false;
+    std::vector<std::pair<std::string, float>> values; // key, value
+};
+
+// A creature the Summon page makes, as the engine's own spawners do: its group ("Beasts"), its title, its entity class
+// ("Wolf", "NPC"), its soul's GUID, and its picture (a DDS's path in the icons line's pak; "" for none).
+struct Summon {
+    std::string group, title, entityClass, soul, picture;
+};
+
 struct Icons {
     std::string pak, prefix, suffix;
 };
@@ -98,6 +119,8 @@ struct Manifest {
     std::string fov, setFov;
     std::string camera, overlayHide;
     std::vector<Mark> marks;
+    std::vector<Summon> summons;
+    std::vector<ParamSwitch> paramSwitches;
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;
     std::map<std::string, std::string> descriptions; // row text -> its explanation

@@ -2182,6 +2182,21 @@ static void cryManifest()
     CHECK(plain && plain->first == 14 && plain->second.empty());
     CHECK(named && named->first == 14 && named->second == "Épée");
     CHECK(!cry::parseLevel("nil") && !cry::parseLevel("") && !cry::parseLevel("error: x"));
+    const auto summons = cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts \"Grey wolf\" Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n", error);
+    CHECK(summons && summons->summons.size() == 1 && summons->summons[0].group == "Beasts" && summons->summons[0].title == "Grey wolf" &&
+          summons->summons[0].entityClass == "Wolf" && summons->summons[0].soul == "f9418bb6-2f37-48f9-bae9-5a382aaa3533");
+    const auto pictured = cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533 Icons/wolf.dds\n", error);
+    CHECK(pictured && pictured->summons[0].picture == "Icons/wolf.dds" && summons->summons[0].picture.empty());
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533 a.dds more\n", error));
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf Wolf not-a-guid\n", error));
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf\n", error));
+    const auto params = cry::parseManifest(
+        "exe G.exe\nengine cryengine\nparamswitch \"Unlimited carry weight\" BaseInventoryCapacity=9999999 MaxBaseInventoryCapacity=9999999\n", error);
+    CHECK(params && params->paramSwitches.size() == 1 && params->paramSwitches[0].label == "Unlimited carry weight" &&
+          params->paramSwitches[0].values.size() == 2 && params->paramSwitches[0].values[1].first == "MaxBaseInventoryCapacity" &&
+          params->paramSwitches[0].values[1].second == 9999999.0f);
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nparamswitch Carry BaseInventoryCapacity\n", error));
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nparamswitch Carry =5\n", error));
     CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nswitch\n", error));
     const auto hiding = cry::parseManifest("exe G.exe\nengine cryengine\noverlayhide return paused()\n", error);
     CHECK(hiding && hiding->overlayHide == "return paused()");

@@ -131,6 +131,39 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!splitLabel(rest, entry))
                 return bad("describe <row text> <its line>");
             manifest.descriptions[entry.label] = entry.lua;
+        } else if (key == "paramswitch") {
+            // paramswitch <label> <key>=<value>...
+            Line entry;
+            if (!splitLabel(rest, entry))
+                return bad("paramswitch <label> <key>=<value>...");
+            ParamSwitch param{entry.label, entry.whole, {}};
+            std::istringstream words(entry.lua);
+            for (std::string word; words >> word;) {
+                const std::size_t equal = word.find('=');
+                float value = 0;
+                const char* digits = equal == std::string::npos ? nullptr : word.c_str() + equal + 1;
+                const auto [end, failure] = digits ? std::from_chars(digits, word.c_str() + word.size(), value) : std::from_chars_result{};
+                if (!digits || equal == 0 || failure != std::errc() || end != word.c_str() + word.size())
+                    return bad("paramswitch <label> <key>=<value>...: " + word);
+                param.values.emplace_back(word.substr(0, equal), value);
+            }
+            if (param.values.empty())
+                return bad("paramswitch <label> <key>=<value>...");
+            manifest.paramSwitches.push_back(std::move(param));
+        } else if (key == "summon") {
+            // summon <group> <title> <class> <soul>: the group and the title split as labels are (quoted or a word).
+            Line group, title;
+            if (!splitLabel(rest, group) || !splitLabel(group.lua, title))
+                return bad("summon <group> <title> <class> <soul>");
+            std::istringstream words(title.lua);
+            Summon summon{group.label, title.label, "", "", ""};
+            std::string more;
+            if (!(words >> summon.entityClass >> summon.soul) || summon.soul.size() != 36)
+                return bad("summon <group> <title> <class> <soul GUID> [picture]");
+            words >> summon.picture;
+            if (words >> more)
+                return bad("summon <group> <title> <class> <soul GUID> [picture]");
+            manifest.summons.push_back(std::move(summon));
         } else if (key == "levels") {
             std::istringstream words(rest);
             if (!(words >> manifest.levelMost) || manifest.levelMost <= 0 || !std::getline(words >> std::ws, manifest.levelPage))
