@@ -2164,6 +2164,21 @@ static void cryManifest()
     const auto switches = cry::parseManifest("exe G.exe\nengine cryengine\nswitch \"Hide the interface\" hud({on})\n", error);
     CHECK(switches && switches->switches.size() == 1 && switches->switches[0].label == "Hide the interface" &&
           switches->switches[0].lua == "hud({on})");
+    const auto worldCalls = cry::parseManifest("exe G.exe\nengine cryengine\nworldcall Night night()\ncall Heal heal()\n", error);
+    CHECK(worldCalls && worldCalls->worldCalls.size() == 1 && worldCalls->worldCalls[0].label == "Night" &&
+          worldCalls->worldCalls[0].lua == "night()" && worldCalls->calls.size() == 1);
+    const auto mixed = cry::parseManifest("exe G.exe\nengine cryengine\nswitch Hud hud({on})\nplayerswitch Ghost ghost({on})\n", error);
+    CHECK(mixed && mixed->switches.size() == 2 && !mixed->switches[0].onPlayerPage && mixed->switches[1].onPlayerPage &&
+          mixed->switches[1].label == "Ghost");
+    const auto levels = cry::parseManifest("exe G.exe\nengine cryengine\nlevels 30 Skills and stats\nlevel Sword sword({level})\n", error);
+    CHECK(levels && levels->levelMost == 30 && levels->levelPage == "Skills and stats" && levels->levels.size() == 1 &&
+          levels->levels[0].label == "Sword");
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nlevel Sword sword({level})\n", error)); // no levels line
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nlevels 0 Skills\n", error));
+    const auto plain = cry::parseLevel("14"), named = cry::parseLevel("14\tÉpée");
+    CHECK(plain && plain->first == 14 && plain->second.empty());
+    CHECK(named && named->first == 14 && named->second == "Épée");
+    CHECK(!cry::parseLevel("nil") && !cry::parseLevel("") && !cry::parseLevel("error: x"));
     CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nswitch\n", error));
     const auto hiding = cry::parseManifest("exe G.exe\nengine cryengine\noverlayhide return paused()\n", error);
     CHECK(hiding && hiding->overlayHide == "return paused()");

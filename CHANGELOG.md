@@ -38,6 +38,10 @@ A first engine besides Unreal: CryEngine, with a first game, a medieval RPG.
 - CryEngine games' World page: the game's speed (x0.25 to x4, given again after each load) and saved positions (save,
   go back, rename, forget, back to the last point), from the manifest's speed, position and teleport lines; `switch`
   lines, switches given to the game when changed and again after each load (Hide the interface, say).
+- CryEngine manifests: `worldcall` lines, buttons on the World page (the time of day, say), and `playerswitch` lines,
+  switch lines shown on the Player page (the hero's own: invisibility, no fall damage).
+- CryEngine manifests: `levels` and `level` lines, a page of sliders, one per level (a skill, a stat): the game's own,
+  read once a second; one the player moves is given to the game, then read back.
 - SDK 1.5: `pixels`, a tile's picture from pixels the module made itself (a game file it decoded) rather than a game
   texture; kept by key, made into a texture only when shown.
 - Input: a game whose code sits in a DLL beside a small executable has that DLL's imports hooked too (the module that

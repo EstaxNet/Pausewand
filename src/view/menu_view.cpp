@@ -16,6 +16,13 @@
 namespace xm {
 namespace {
 
+// A slider's value: whole when its step is (a level, 24), else with two decimals.
+std::string sliderText(const Slider& slider)
+{
+    return slider.step >= 1 && slider.step == std::floor(slider.step) ? std::format("{:.0f}", *slider.value)
+                                                                        : std::format("{:.2f}", *slider.value);
+}
+
 // Where each clickable thing is drawn, filled during drawMenu.
 std::vector<Hotspot>* g_spots = nullptr;
 // What ImGui draws for a tile's picture, from Chrome::picture, during drawMenu.
@@ -355,7 +362,7 @@ float drawValue(ImDrawList& draw, const Pen& pen, const Row& row, float right, f
             return w;
         },
         [&](const Slider& slider) {
-            const std::string text = std::format("{:.2f}", *slider.value);
+            const std::string text = sliderText(slider);
             pen.right(right, y, height, th().text, text);
             const float textWidth = pen.width(text) + 14.0f * s;
             const float barWidth = 180.0f * s;
@@ -721,7 +728,7 @@ float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& 
             pill(draw, pillPen, ix, y, *toggle.value ? "ON" : "OFF", *toggle.value ? th().onFill : th().well, *toggle.value ? th().onBorder : th().borderStrong,
                  *toggle.value ? th().onText : th().muted);
         },
-        [&](const Slider& slider) { pill(draw, pillPen, ix, y, std::format("{:.2f}", *slider.value), th().well, th().borderStrong, th().text); },
+        [&](const Slider& slider) { pill(draw, pillPen, ix, y, sliderText(slider), th().well, th().borderStrong, th().text); },
         [&](const Choice& choice) { pill(draw, pillPen, ix, y, choiceText(choice), th().well, th().borderStrong, th().text); },
         [&](const Action&) { pill(draw, pillPen, ix, y, "ACTION", th().well, th().borderStrong, th().text); },
         [&](const Text& field) { pill(draw, pillPen, ix, y, field.get().empty() ? "-" : field.get(), th().well, th().borderStrong, th().text); },
@@ -1519,7 +1526,7 @@ void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Fr
         // What the option is now: ON / OFF, the slider's value, the choice's option.
         const std::string state = std::visit(Overloaded{
             [](const Toggle& toggle) { return std::string(tr(*toggle.value ? "ON" : "OFF")); },
-            [](const Slider& slider) { return std::format("{:.2f}", *slider.value); },
+            [](const Slider& slider) { return sliderText(slider); },
             [](const Choice& choice) { return choiceText(choice); },
             [](const Info& info) { return info.get(); },
             [](const auto&) { return std::string(); },

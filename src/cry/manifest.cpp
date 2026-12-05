@@ -2,6 +2,7 @@
 
 #include "core/manifest.hpp" // versionNumbers
 
+#include <charconv>
 #include <format>
 #include <sstream>
 #include <utility>
@@ -19,6 +20,13 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"speed", &Manifest::speed},     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},   {"camera", &Manifest::camera},
     {"overlayhide", &Manifest::overlayHide},
+};
+
+// The keys whose line is a label then Lua, each added to its list (playerswitch: a switch shown on the Player page).
+constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
+    {"hold", &Manifest::holds},       {"call", &Manifest::calls},          {"show", &Manifest::shows},
+    {"switch", &Manifest::switches},  {"playerswitch", &Manifest::switches}, {"worldcall", &Manifest::worldCalls},
+    {"level", &Manifest::levels},
 };
 
 // The label first, quoted or one word, then the rest: the Lua.
@@ -84,6 +92,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         for (const auto& [name, field] : kSingleKeys)
             if (key == name)
                 single = &(manifest.*field);
+        std::vector<Line>* labelled = nullptr;
+        for (const auto& [name, field] : kLabelledKeys)
+            if (key == name)
+                labelled = &(manifest.*field);
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
@@ -99,12 +111,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
 #endif
-        } else if (key == "hold" || key == "call" || key == "show" || key == "switch") {
+        } else if (labelled) {
             Line entry;
             if (!splitLabel(rest, entry))
                 return bad(key + " <label> <Lua>");
-            (key == "hold" ? manifest.holds : key == "call" ? manifest.calls : key == "show" ? manifest.shows : manifest.switches)
-                .push_back(std::move(entry));
+            entry.onPlayerPage = key == "playerswitch";
+            labelled->push_back(std::move(entry));
         } else if (key == "mark") {
             Line entry;
             if (!splitLabel(rest, entry))
@@ -119,6 +131,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!splitLabel(rest, entry))
                 return bad("describe <row text> <its line>");
             manifest.descriptions[entry.label] = entry.lua;
+        } else if (key == "levels") {
+            std::istringstream words(rest);
+            if (!(words >> manifest.levelMost) || manifest.levelMost <= 0 || !std::getline(words >> std::ws, manifest.levelPage))
+                return bad("levels <most> <page title>");
         } else if (key == "icons") {
             std::istringstream words(rest);
             Icons icons;
@@ -147,6 +163,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         error = "fov and setfov lines come together";
         return std::nullopt;
     }
+    if (!manifest.levels.empty() && manifest.levelPage.empty()) {
+        error = "level lines need a levels line";
+        return std::nullopt;
+    }
     if (manifest.position.empty() != manifest.teleport.empty()) {
         error = "position and teleport lines come together";
         return std::nullopt;
@@ -157,6 +177,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     }
     return manifest;
+}
+
+std::optional<std::pair<int, std::string>> parseLevel(std::string_view text)
+{
+    const std::string_view number = text.substr(0, text.find('\t'));
+    int level = 0;
+    const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), level);
+    if (error != std::errc() || end != number.data() + number.size())
+        return std::nullopt;
+    return std::pair{level, number.size() < text.size() ? std::string(text.substr(number.size() + 1)) : std::string()};
 }
 
 std::optional<Place> parsePlace(std::string_view text)

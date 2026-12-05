@@ -15,6 +15,7 @@
 #include <pausewand.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -236,6 +237,112 @@ const char* describedOr(const std::string& row, const char* fallback)
     return found != g_manifest->descriptions.end() ? found->second.c_str() : fallback;
 }
 
+// The switch lines: each given to the game when it changes, and again after each load while on (by the worker). One
+// never switched on is not given its "off": the game's own state is left alone.
+std::unique_ptr<bool[]> g_switches; // one per switch line, the menu's
+std::vector<int> g_switchesSet;     // what each was last given: 0 off, 1 on, -1 never given (worker only)
+std::vector<bool> g_switchesAgain;  // given on, to give again (a load may have undone it) (worker only)
+
+// A switch line's row, on its page.
+void addSwitch(const PwHost* host, PwPage* page, std::size_t i)
+{
+    host->toggle(page, g_manifest->switches[i].label.c_str(), &g_switches[i]);
+    host->describe(page, describedOr(g_manifest->switches[i].label, "Given to the game when switched, and again after each load."));
+}
+
+// A call line's button: its Lua run when pressed.
+void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>& calls)
+{
+    for (const xm::cry::Line& call : calls) {
+        host->action(page, call.label.c_str(), [](void* user) {
+            const auto* line = static_cast<const xm::cry::Line*>(user);
+            runAction(line->lua, line->label);
+        }, const_cast<xm::cry::Line*>(&call));
+        host->describe(page, describedOr(call.label, "Through the game's own function: its interface and saves follow."));
+    }
+}
+
+// ---- The levels page (the manifest's levels and level lines): a slider per level, the game's as last read. One the
+// player moves is given to the game, then read back: a level the game refuses goes back to its own.
+struct Level {
+    float slider = 0;           // the menu's row (render thread); the worker writes it, as read, while the player leaves it
+    std::optional<float> given; // what the worker last wrote in it: another value is the player's (worker only)
+    bool known = false;         // the character has it: a row (under g_levelsLock)
+    std::string title;          // the row's text: the line's answer, or its label (under g_levelsLock)
+};
+std::mutex g_levelsLock;
+std::unique_ptr<Level[]> g_levels; // one per level line
+
+void fillLevels(PwPage* page, void*)
+{
+    const xm::cry::Manifest& manifest = *g_manifest;
+    g_host->decorate(page, "player", "");
+    std::lock_guard lock(g_levelsLock);
+    bool any = false;
+    for (std::size_t i = 0; i < manifest.levels.size(); ++i) {
+        Level& level = g_levels[i];
+        if (!level.known)
+            continue;
+        any = true;
+        g_host->slider(page, level.title.c_str(), &level.slider, 0, static_cast<float>(manifest.levelMost), 1);
+        g_host->describe(page, describedOr(manifest.levels[i].label, "Right raises it; the game never lowers a level."));
+    }
+    if (!any)
+        g_host->loading(page, g_ready ? "Reading the levels" : "Load a save first");
+}
+
+constexpr std::string_view kLevelError = "error: "; // a level line's answer when its Lua failed, its error after
+
+// One chunk for every level line, its answers one per line: each line's Lua with {level} the slider's value when the
+// player moved it (asked: what each slider holds now), nil to read; each in a pcall, one line's error leaving the
+// others read.
+std::string levelsChunk(const xm::cry::Manifest& manifest, const std::vector<float>& asked)
+{
+    std::string chunk = "local r = {}\n";
+    for (std::size_t i = 0; i < manifest.levels.size(); ++i) {
+        const bool moved = g_levels[i].given && asked[i] != *g_levels[i].given;
+        const std::string value = moved ? std::to_string(static_cast<int>(std::lround(asked[i]))) : "nil";
+        chunk += std::format("do local ok, v = pcall(function() {}\nend) r[{}] = ok and tostring(v) or \"{}\" .. tostring(v) end\n",
+                             xm::cry::fill(manifest.levels[i].lua, {{"level", value}}), i + 1, kLevelError);
+    }
+    return chunk + "return table.concat(r, \"\\n\")";
+}
+
+// Each level: the one the player moved given to the game, the others read, all in one chunk (one frame of the game's).
+void readLevels(const xm::cry::Manifest& manifest)
+{
+    static std::string lastError; // said when it changes only
+    if (manifest.levels.empty())
+        return;
+    std::vector<float> asked(manifest.levels.size());
+    for (std::size_t i = 0; i < manifest.levels.size(); ++i)
+        asked[i] = std::atomic_ref(g_levels[i].slider).load();
+    const std::string chunk = levelsChunk(manifest, asked);
+    std::string out;
+    ensureDefined(manifest.define);
+    if (!lua(chunk, out)) {
+        sayChanged(lastError, "level lines: " + out);
+        return;
+    }
+    std::istringstream answers(out);
+    std::string answer;
+    std::lock_guard lock(g_levelsLock);
+    for (std::size_t i = 0; i < manifest.levels.size() && std::getline(answers, answer); ++i) {
+        Level& level = g_levels[i];
+        if (answer.starts_with(kLevelError))
+            sayChanged(lastError, "level " + manifest.levels[i].label + ": " + answer.substr(kLevelError.size()));
+        const auto read = xm::cry::parseLevel(answer);
+        level.known = read.has_value();
+        if (!read)
+            continue;
+        level.title = read->second.empty() ? manifest.levels[i].label : read->second;
+        const auto now = static_cast<float>(read->first);
+        // Written only if the player has not moved it meanwhile: that move is given at the next pass.
+        if (float expected = asked[i]; std::atomic_ref(level.slider).compare_exchange_strong(expected, now))
+            level.given = now;
+    }
+}
+
 void addPlayerPage(const PwHost* host)
 {
     const xm::cry::Manifest& manifest = *g_manifest;
@@ -244,13 +351,7 @@ void addPlayerPage(const PwHost* host)
     g_shown.resize(manifest.shows.size());
     for (std::size_t i = 0; i < manifest.shows.size(); ++i)
         host->info(page, manifest.shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
-    for (const xm::cry::Line& call : manifest.calls) {
-        host->action(page, call.label.c_str(), [](void* user) {
-            const auto* line = static_cast<const xm::cry::Line*>(user);
-            runAction(line->lua, line->label);
-        }, const_cast<xm::cry::Line*>(&call));
-        host->describe(page, describedOr(call.label, "Through the game's own function: its interface and saves follow."));
-    }
+    addCalls(host, page, manifest.calls);
     // Money: an amount, 1,000 at first, added at each Enter; one typed instead is kept for the next times.
     if (!manifest.gold.empty()) {
         static char amount[16] = "1000";
@@ -264,6 +365,13 @@ void addPlayerPage(const PwHost* host)
             g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
         }, nullptr);
         host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
+    }
+    for (std::size_t i = 0; i < manifest.switches.size(); ++i)
+        if (manifest.switches[i].onPlayerPage)
+            addSwitch(host, page, i);
+    if (!manifest.levels.empty()) {
+        g_levels = std::make_unique<Level[]>(manifest.levels.size());
+        host->dynamic(page, manifest.levelPage.c_str(), fillLevels, nullptr);
     }
     g_holding = std::make_unique<bool[]>(manifest.holds.size());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i) {
@@ -307,12 +415,6 @@ void applySpeed(const xm::cry::Manifest& manifest)
         sayChanged(lastError, "speed line: " + out);
     }
 }
-
-// The switch lines: each given to the game when it changes, and again after each load while on (by the worker). One
-// never switched on is not given its "off": the game's own state is left alone.
-std::unique_ptr<bool[]> g_switches; // one per switch line, the menu's
-std::vector<int> g_switchesSet;     // what each was last given: 0 off, 1 on, -1 never given (worker only)
-std::vector<bool> g_switchesAgain;  // given on, to give again (a load may have undone it) (worker only)
 
 void applySwitches(const xm::cry::Manifest& manifest)
 {
@@ -543,7 +645,8 @@ void fillPositions(PwPage* page, void*)
 void addWorldPage(const PwHost* host)
 {
     const xm::cry::Manifest& manifest = *g_manifest;
-    if (manifest.speed.empty() && manifest.position.empty() && manifest.switches.empty())
+    if (manifest.speed.empty() && manifest.position.empty() && manifest.worldCalls.empty() &&
+        std::ranges::all_of(manifest.switches, &xm::cry::Line::onPlayerPage))
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
@@ -560,13 +663,10 @@ void addWorldPage(const PwHost* host)
         host->describe(world, "Where the character was before the last teleport.");
         host->dynamic(world, "Saved positions", fillPositions, nullptr);
     }
-    g_switches = std::make_unique<bool[]>(manifest.switches.size());
-    g_switchesSet.assign(manifest.switches.size(), -1);
-    g_switchesAgain.assign(manifest.switches.size(), false);
-    for (std::size_t i = 0; i < manifest.switches.size(); ++i) {
-        host->toggle(world, manifest.switches[i].label.c_str(), &g_switches[i]);
-        host->describe(world, describedOr(manifest.switches[i].label, "Given to the game when switched, and again after each load."));
-    }
+    for (std::size_t i = 0; i < manifest.switches.size(); ++i)
+        if (!manifest.switches[i].onPlayerPage)
+            addSwitch(host, world, i);
+    addCalls(host, world, manifest.worldCalls);
 }
 
 // ---- The Pausewand page's Field of view (the manifest's fov and setfov lines): degrees added to the game's own view.
@@ -1056,6 +1156,7 @@ void work()
         if (now - lastShown >= kShownEveryMs) {
             lastShown = now;
             readShown(manifest);
+            readLevels(manifest);
         }
         if (!manifest.inventory())
             continue;
@@ -1120,6 +1221,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     }
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
+    g_switches = std::make_unique<bool[]>(g_manifest->switches.size()); // shown on the Player and World pages
+    g_switchesSet.assign(g_manifest->switches.size(), -1);
+    g_switchesAgain.assign(g_manifest->switches.size(), false);
     addPlayerPage(host);
     addWorldPage(host);
     addFieldOfView(host);

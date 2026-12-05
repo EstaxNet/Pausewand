@@ -16,6 +16,11 @@
 //                                       times a second while it is on
 //     call <label> <Lua>                a button
 //     show <label> <Lua>                a value shown (and pinnable), read once a second
+//     playerswitch <label> <Lua>        a switch line's switch, on this page (the hero's own: invisibility...)
+//     levels <most> <page title>        a page of its own for the level lines, their sliders from 0 to <most>
+//     level <label> <Lua>               a slider on that page: the Lua runs with {level} nil to read, a number to set
+//                                       it, and answers the level after, "<level>" or "<level>\t<title>" (the row's
+//                                       text, in the player's language), nil for one the character lacks (no row)
 //     gold <Lua>                        adds {count} money: the Player page's money buttons
 //     describe <row text> <line>        an explanation under that row
 //
@@ -25,6 +30,7 @@
 //     teleport <Lua>                    moves the character to {x} {y} {z}: saved positions, the last point
 //     switch <label> <Lua>              a switch (a quoted label: its whole text); the Lua runs with {on} true or
 //                                       false when it changes, and again after each load while it is on
+//     worldcall <label> <Lua>           a button (the time of day...)
 //
 // The Pausewand page's Field of view (both or neither):
 //     fov <Lua>                         the view's degrees, as the game has them now
@@ -65,6 +71,7 @@ struct Line {
     std::string label;
     bool whole = false; // the label was quoted: the row's whole text
     std::string lua;
+    bool onPlayerPage = false; // a playerswitch line: a switch on the Player page
 };
 
 struct Mark {
@@ -81,7 +88,9 @@ struct Manifest {
     std::string game, exe, engine, script;
     std::string supportVersion, requiredMenu, theme, translations, build;
     std::string define, ready, playing;
-    std::vector<Line> holds, calls, shows, switches;
+    std::vector<Line> holds, calls, shows, switches, worldCalls, levels;
+    int levelMost = 0;
+    std::string levelPage;
     std::string gold;
     std::string speed, position, teleport;
     std::string fov, setFov;
@@ -93,6 +102,9 @@ struct Manifest {
 
     bool inventory() const { return !carried.empty(); }
 };
+
+// A level line's answer: its level and the title it gave ("" when none); nullopt for nil or anything else.
+std::optional<std::pair<int, std::string>> parseLevel(std::string_view text);
 
 // nullopt with `error` ("line 4: ...") when the text is not a CryEngine manifest this menu can use.
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);

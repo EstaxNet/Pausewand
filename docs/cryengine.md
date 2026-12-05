@@ -71,6 +71,10 @@ spaces is quoted.
 | `ready <Lua>` | Returns true once a save is loaded; the other lines wait for it. |
 | `overlayhide <Lua>` | Optional. True while nothing may be drawn over the game (its photo mode, its pauses): the Overlay page's marks, radar and alerts wait. Read with the marks, twice a second. |
 | `switch <label> <Lua>` | A switch on the World page (a quoted label: its whole text). The Lua runs with `{on}` `true` or `false` when it changes, and again after each load while it is on; one never switched on is not given its `false`. |
+| `playerswitch <label> <Lua>` | A `switch` shown on the Player page: the hero's own (invisibility, no fall damage...). |
+| `levels <most> <title>` | A page of its own, on the Player page, for the level lines: their sliders go from 0 to `<most>`. |
+| `level <label> <Lua>` | A slider on that page. The Lua runs with `{level}` `nil` to read the level, or the one the player moved the slider to, and returns the level after: `<level>`, or `<level>` and a tab then the row's text in the player's language (the game's own name). `nil` for one the character lacks: no row. All the level lines are read in one chunk, once a second. |
+| `worldcall <label> <Lua>` | A button on the World page (the time of day...), as `call` is on the Player page. |
 | `playing <Lua>` | Optional. Returns true once the save's loading is over and the world runs (a game may make its player before its loading screen ends). The overlay waits for it; without it, `ready` is enough. |
 | `hold <label> <Lua>` | A switch, "Infinite *label*" (a quoted label: its whole text). Its Lua runs four times a second while it is on. |
 | `call <label> <Lua>` | A button. |
