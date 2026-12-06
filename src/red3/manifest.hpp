@@ -36,6 +36,9 @@
 //                                       (with storage), maybe only those meeting it: a bool property ("isEmpty"), or
 //                                       an inventory's path then "#*" (it holds something: "inv#*", with items)
 //     storage <member> <elements> <count> <size>   the game object's storage of gameplay entities (hexadecimal)
+//     health <manager> <stats> <kind> <size> <current> <most> <kind at>   the enemies' health bars over their markers
+//                                       (the h lines' things): their manager's path, its array of stats and the property
+//                                       naming the health's kind; the stats' size and offsets, in hexadecimal
 //     overlayhide <flag>                nothing drawn while it is true (several lines: any): a native getter of the game's
 //                                       object, "GetPhotomodeEnabled()", or a bool property's path, "isDialogOrCutscenePlaying"
 //     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
@@ -112,6 +115,14 @@ struct StorageLayout {
     unsigned member = 0, elements = 0, count = 0, size = 0;
 };
 
+// An actor's health, for the enemies' bars on the Overlay page: its manager's property (a handle), the manager's array
+// of stats and its property naming the stat that is the actor's health; each stat's size, and the offsets of its
+// current value, its most (floats) and its kind (an int).
+struct HealthLayout {
+    std::string manager, stats, kind;
+    unsigned size = 0, current = 0, most = 0, kindAt = 0;
+};
+
 // One switch of the Overlay page: its label, icon, flags (h: an enemy, t: a treasure), and what it marks: an array's
 // things (a path, "player.hostileEnemies"), or the stored entities of classes (comma-separated), maybe only those
 // meeting a condition ("if inv#*", "unless isEmpty").
@@ -138,6 +149,7 @@ struct Manifest {
     ItemLayout items;
     CameraLayout camera;
     StorageLayout storage;
+    HealthLayout health;
     std::vector<std::string> overlayHides;
     std::vector<MarkLine> marks;
     std::map<std::string, std::string> descriptions;

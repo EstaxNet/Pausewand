@@ -560,6 +560,11 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         point.id = std::format("{:x}", spot.object);
         point.line = line;
         point.hostile = mark.flags.find('h') != std::string::npos;
+        if (point.hostile && !g_manifest->health.manager.empty()) { // its health bar; one at none is dead
+            point.bar = xm::red3::objects::health(spot.object, g_manifest->health).value_or(-1.0f);
+            if (point.bar == 0)
+                continue;
+        }
         point.treasure = mark.flags.find('t') != std::string::npos;
         points.push_back(std::move(point));
     }

@@ -18,6 +18,9 @@ date; until then, everything is under "Unreleased".
   from their definitions (price) and their base abilities (weight), in the same text as the CryEngine module's
   (modules/common/item_details).
 
+- REDengine 3 games' enemies' health bars on the Overlay page (`health` line): the actors' manager, its array of
+  stats and the property naming the health's kind, the stats' layout; drawn as the Unreal module's bars.
+
 - REDengine 3 games' buttons may run several console commands, separated by "; ", in the same frame.
 
 - REDengine 3 games' Remove on the Inventory page (`remove` line), as in the other engines: the items picked taken

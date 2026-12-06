@@ -73,6 +73,9 @@ struct Spot {
 };
 std::optional<std::vector<Spot>> spots(std::string_view array);
 
+// An actor's health as a part of its most, 0 to 1 (the health line's layout); none if it cannot be read.
+std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout);
+
 // The gameplay entities of these classes the game object's storage holds (the storage line's layout) within
 // `around.range` metres of `around`'s place, that meet the condition (empty: all), each where it stands.
 struct StoredCondition {

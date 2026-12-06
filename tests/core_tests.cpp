@@ -2305,6 +2305,15 @@ static void red3Manifest()
           hidden->overlayHides[1] == "isDialogOrCutscenePlaying");
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\noverlayhide a b\n", error) &&
           error.find("overlayhide <getter()>") != std::string::npos);
+    // The health line: the manager, its stats and kind properties, then the stats' layout in hexadecimal.
+    const auto healthy = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nhealth abilityManager statPoints "
+                                                 "usedHealthType 0c 10 4 8\n", error);
+    CHECK(healthy && healthy->health.manager == "abilityManager" && healthy->health.stats == "statPoints" &&
+          healthy->health.kind == "usedHealthType" && healthy->health.size == 12 && healthy->health.current == 16 &&
+          healthy->health.most == 4 &&
+          healthy->health.kindAt == 8);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nhealth abilityManager statPoints usedHealthType 0c\n",
+                                   error) && error.find("health <manager>") != std::string::npos);
     // The icons line: the texture cache and the part of its names the icon paths follow, both needed.
     const auto pictured = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nicons ../t.cache gui_new\\\n", error);
     CHECK(pictured && pictured->iconCache == "../t.cache" && pictured->iconPart == "gui_new\\");

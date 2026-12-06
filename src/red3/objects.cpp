@@ -35,7 +35,7 @@ constexpr std::uintptr_t kResourceFileAt = 0x58, kFileNameAt = 0x18; // a resour
 constexpr std::size_t kLongestFileName = 260;
 constexpr std::size_t kLongestName = 256, kNamePiece = 16, kPage = 4096;
 constexpr std::size_t kLongestCheckedName = 64;
-constexpr std::uint32_t kMostProperties = 10000, kMostItems = 100000;
+constexpr std::uint32_t kMostProperties = 10000, kMostItems = 100000, kMostStats = 64;
 constexpr std::uint32_t kFewestNames = 1000, kMostNames = 50'000'000;
 
 template <class T>
@@ -495,6 +495,33 @@ std::optional<std::vector<Spot>> spots(std::string_view array)
             found.push_back({xyz[0], xyz[1], xyz[2], thing});
     }
     return found;
+}
+
+std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout)
+{
+    std::lock_guard lock(g_lock);
+    const std::uintptr_t manager = installed() && actor ? objectOf(pointerAt(propertyAt(actor, layout.manager))) : 0;
+    std::int32_t kind = -1;
+    if (!manager || !readAt(propertyAt(manager, layout.kind), kind))
+        return std::nullopt;
+    const std::uintptr_t statsAt = propertyAt(manager, layout.stats);
+    const std::optional<Array> stats = statsAt ? arrayAt(statsAt, kMostStats) : std::nullopt;
+    for (std::uint32_t i = 0; stats && i < stats->count; ++i) {
+        const std::uintptr_t stat = stats->items + std::uintptr_t{i} * layout.size;
+        std::int32_t statKind = -1;
+        float current = 0, most = 0;
+        if (!readAt(stat + layout.kindAt, statKind) || statKind != kind)
+            continue;
+        if (!readAt(stat + layout.current, current) || !readAt(stat + layout.most, most) || !std::isfinite(current) ||
+            !std::isfinite(most))
+            return std::nullopt;
+        if (current <= 0)
+            return 0.0f; // dead, whatever its most (as the Unreal module's bars)
+        if (most <= 0)
+            return std::nullopt;
+        return std::clamp(current / most, 0.0f, 1.0f);
+    }
+    return std::nullopt;
 }
 
 namespace {

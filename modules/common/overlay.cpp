@@ -214,6 +214,7 @@ screen::Mark markOf(const Point& point)
     mark.name = !point.title.empty() ? point.title : std::string(xm::tr(line.label.c_str()));
     mark.stolen = point.stolen;
     mark.locked = point.locked;
+    mark.bar = point.bar;
     return mark;
 }
 

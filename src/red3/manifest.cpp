@@ -210,6 +210,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             StorageLayout& storage = manifest.storage;
             if (!hexWords(words, {&storage.member, &storage.elements, &storage.count, &storage.size}) || storage.size == 0)
                 return bad("storage <member> <elements> <count> <size>, in hexadecimal");
+        } else if (key == "health") {
+            std::istringstream words(rest);
+            HealthLayout& health = manifest.health;
+            if (!(words >> health.manager >> health.stats >> health.kind) ||
+                !hexWords(words, {&health.size, &health.current, &health.most, &health.kindAt}) || health.size == 0)
+                return bad("health <manager> <stats> <kind> <size> <current> <most> <kind at>, the last four in "
+                           "hexadecimal");
         } else if (key == "items") {
             // Four hexadecimal numbers, each whole: the array's offset, an item's size, its name's and quantity's offsets.
             ItemLayout layout;

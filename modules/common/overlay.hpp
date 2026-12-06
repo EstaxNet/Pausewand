@@ -28,6 +28,7 @@ struct Point {
     std::string id;
     std::size_t line = 0;
     bool stolen = false, locked = false, hostile = false, treasure = false;
+    float bar = -1; // a health bar's fill, 0 to 1; -1 none
 };
 
 // One switch of the page: its label, its icon (chest, gem, sword, swords, leaf, bag, scales, or another word for a ring),
