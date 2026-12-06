@@ -39,6 +39,10 @@
 //     health <manager> <stats> <kind> <size> <current> <most> <kind at>   the enemies' health bars over their markers
 //                                       (the h lines' things): their manager's path, its array of stats and the property
 //                                       naming the health's kind; the stats' size and offsets, in hexadecimal
+//     holdflag <label> <path> <0|1>     a switch on the Player page keeping a bool property (only: one byte is
+//                                       written) at that value while on
+//                                       (written again a few times a second: a load remakes it); the game's own given
+//                                       back when off ("player.isGameplayVisible 0"; with root)
 //     overlayhide <flag>                nothing drawn while it is true (several lines: any): a native getter of the game's
 //                                       object, "GetPhotomodeEnabled()", or a bool property's path, "isDialogOrCutscenePlaying"
 //     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
@@ -123,6 +127,13 @@ struct HealthLayout {
     unsigned size = 0, current = 0, most = 0, kindAt = 0;
 };
 
+// A switch keeping a bool property of the game's objects at a value while on (written again at each pass: a load
+// remakes the objects), the game's own given back when off.
+struct HeldFlag {
+    std::string label, path;
+    bool value = false;
+};
+
 // One switch of the Overlay page: its label, icon, flags (h: an enemy, t: a treasure), and what it marks: an array's
 // things (a path, "player.hostileEnemies"), or the stored entities of classes (comma-separated), maybe only those
 // meeting a condition ("if inv#*", "unless isEmpty").
@@ -151,6 +162,7 @@ struct Manifest {
     StorageLayout storage;
     HealthLayout health;
     std::vector<std::string> overlayHides;
+    std::vector<HeldFlag> heldFlags;
     std::vector<MarkLine> marks;
     std::map<std::string, std::string> descriptions;
 

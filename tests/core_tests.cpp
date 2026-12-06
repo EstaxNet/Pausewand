@@ -2305,6 +2305,16 @@ static void red3Manifest()
           hidden->overlayHides[1] == "isDialogOrCutscenePlaying");
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\noverlayhide a b\n", error) &&
           error.find("overlayhide <getter()>") != std::string::npos);
+    // A holdflag line: a switch keeping a bool property at 0 or 1 (with root).
+    const auto held = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\n"
+                                              "holdflag Invisibility player.isGameplayVisible 0\n", error);
+    CHECK(held && held->heldFlags.size() == 1 && held->heldFlags[0].label == "Invisibility" &&
+          held->heldFlags[0].path == "player.isGameplayVisible" && !held->heldFlags[0].value);
+    for (const char* line : {"root R\nholdflag Invisibility player.x\n", "root R\nholdflag Invisibility player.x 2\n"})
+        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
+              error.find("holdflag <label>") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nholdflag Invisibility player.x 0\n", error) &&
+          error.find("need the root line") != std::string::npos);
     // The health line: the manager, its stats and kind properties, then the stats' layout in hexadecimal.
     const auto healthy = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nhealth abilityManager statPoints "
                                                  "usedHealthType 0c 10 4 8\n", error);

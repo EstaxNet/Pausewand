@@ -201,6 +201,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!parseMark(rest, mark))
                 return bad("mark <label> <icon> <flags: h, t or -> <array, or classes [if|unless <condition>]>");
             manifest.marks.push_back(std::move(mark));
+        } else if (key == "holdflag") {
+            HeldFlag held;
+            std::string after, value;
+            if (!splitFirst(rest, held.label, after) || !splitFirst(after, held.path, value) ||
+                (value != "0" && value != "1"))
+                return bad("holdflag <label> <path> <0|1>");
+            held.value = value == "1";
+            manifest.heldFlags.push_back(std::move(held));
         } else if (key == "overlayhide") {
             if (rest.empty() || rest.find(' ') != std::string::npos)
                 return bad("overlayhide <getter()> or <property path>");
@@ -249,6 +257,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     }
     // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
+    if (!manifest.heldFlags.empty() && manifest.root.empty()) {
+        error = "holdflag lines need the root line: the game's object their paths start from";
+        return std::nullopt;
+    }
     if (!manifest.remove.empty() && manifest.inventory.empty()) {
         error = "the remove line needs the inventory line: it acts on the Inventory page";
         return std::nullopt;

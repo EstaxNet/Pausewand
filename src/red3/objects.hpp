@@ -52,6 +52,9 @@ std::optional<View> freeCamera(std::string_view getter);
 
 // A bool property at that path from the game's object ("isDialogOrCutscenePlaying"); nothing if it cannot be read.
 std::optional<bool> flag(std::string_view path);
+// Writes it (one byte: the path must name a bool property), on the game's thread at its next tick; false if it cannot
+// be (not found, or no tick took it).
+bool setFlag(std::string_view path, bool value);
 
 // The bool a native getter of the game's object reads ("IsFreeCameraEnabled"), read in place; nothing if not found.
 std::optional<bool> nativeFlag(std::string_view getter);

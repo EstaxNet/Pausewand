@@ -296,6 +296,7 @@ void shownValue(void* user, char* buffer, std::size_t size)
 
 void readCarried();     // the Inventory page's, below
 void applyFreeCamera(); // the free camera's, below
+void applyHeldFlags();  // the holdflag lines', below
 
 void work()
 {
@@ -316,8 +317,58 @@ void work()
         readShown();
         readCarried();
         applyFreeCamera();
-        if (!g_manifest->marks.empty() && !g_objectsFound) // the overlay waits on them, whatever else reads them
+        applyHeldFlags();
+        // The overlay and the held flags wait on them, whatever else reads them.
+        if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty()) && !g_objectsFound)
             objectsReady();
+    }
+}
+
+// ---- Held flags (holdflag lines): a bool property kept at a value while the switch is on, written again at each of the
+// worker's passes (a few times a second) where the game has another (a load remakes the object); the game's own given
+// back once when switched off.
+
+struct HeldState {
+    bool on = false;            // the menu's switch (read through atomic_ref)
+    std::optional<bool> own;    // the game's own value, read before the first write (the worker's)
+    bool given = false;         // the line's value is in the game (the worker's)
+};
+std::unique_ptr<HeldState[]> g_heldFlags;
+
+void applyHeldFlags()
+{
+    for (std::size_t i = 0; i < g_manifest->heldFlags.size() && g_objectsFound; ++i) {
+        const xm::red3::HeldFlag& line = g_manifest->heldFlags[i];
+        HeldState& held = g_heldFlags[i];
+        const bool on = std::atomic_ref(held.on).load();
+        if (!on) {
+            if (held.given && held.own) {
+                const bool givenBack = xm::red3::objects::setFlag(line.path, *held.own);
+                if (!givenBack && xm::red3::objects::flag(line.path))
+                    continue; // the character there, the write failed: tried again at the next pass
+            }
+            held.given = false;
+            held.own.reset(); // read again at the next switching on: an older one would undo the game's own since
+            continue;
+        }
+        const std::optional<bool> now = xm::red3::objects::flag(line.path);
+        if (!now)
+            continue; // no character yet (a load): written once it is there
+        if (!held.given && *now != line.value)
+            held.own = now;
+        if (*now != line.value)
+            xm::red3::objects::setFlag(line.path, line.value);
+        held.given = true;
+    }
+}
+
+void addHeldFlags(const PwHost* host, PwPage* page)
+{
+    g_heldFlags = std::make_unique<HeldState[]>(g_manifest->heldFlags.size());
+    for (std::size_t i = 0; i < g_manifest->heldFlags.size(); ++i) {
+        const std::string& label = g_manifest->heldFlags[i].label;
+        host->toggle(page, label.c_str(), &g_heldFlags[i].on);
+        host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
     }
 }
 
@@ -1075,6 +1126,7 @@ void addPages(const PwHost* host)
     for (const xm::red3::Line& amount : manifest.amounts)
         addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
     addToggles(host, player, manifest.toggles);
+    addHeldFlags(host, player);
     if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.speed.empty() && manifest.position.empty() &&
         manifest.freeCamera.empty())
         return;

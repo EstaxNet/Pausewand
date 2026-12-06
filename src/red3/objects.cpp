@@ -206,6 +206,14 @@ std::uintptr_t walk(const std::vector<std::string_view>& names, std::size_t walk
     return object;
 }
 
+// Where the last property of a path from the game's object is kept ("player.isGameplayVisible"); 0 if not found.
+std::uintptr_t propertyAtPath(std::string_view path)
+{
+    const std::vector<std::string_view> names = split(path, ".");
+    const std::uintptr_t object = walk(names, names.size() - 1);
+    return object ? propertyAt(object, names.back()) : 0;
+}
+
 // The object a whole path names ("player.inv"); 0 when a step is missing.
 std::uintptr_t objectAt(std::string_view path)
 {
@@ -339,11 +347,9 @@ std::optional<Place> place(std::string_view position, std::string_view world)
     std::lock_guard lock(g_lock);
     if (!installed())
         return std::nullopt;
-    const std::vector<std::string_view> names = split(position, ".");
-    const std::uintptr_t object = walk(names, names.size() - 1);
     Place found;
     float xyz[3];
-    if (!object || !xyzAt(pointerAt(propertyAt(object, names.back())), xyz))
+    if (!xyzAt(pointerAt(propertyAtPath(position)), xyz))
         return std::nullopt;
     found.x = xyz[0], found.y = xyz[1], found.z = xyz[2];
     // The world: its resource's file, that file's name ("<world>.w2w"), its extension left out.
@@ -427,13 +433,30 @@ std::optional<bool> flag(std::string_view path)
     std::lock_guard lock(g_lock);
     if (!installed())
         return std::nullopt;
-    const std::vector<std::string_view> names = split(path, ".");
-    const std::uintptr_t object = walk(names, names.size() - 1);
-    const std::uintptr_t at = object ? propertyAt(object, names.back()) : 0;
+    const std::uintptr_t at = propertyAtPath(path);
     std::uint8_t value = 0;
     if (!at || !readAt(at, value))
         return std::nullopt;
     return value != 0;
+}
+
+bool setFlag(std::string_view path, bool value)
+{
+    // Found and written on the game's thread, at its tick: a load (on that thread too) cannot free the object between
+    // the walk and the write. No one holds g_lock while waiting for a tick (callNative lets it go first).
+    bool written = false;
+    std::string out;
+    const std::string where(path);
+    const bool ran = runNative([&written, &where, value] {
+        std::lock_guard lock(g_lock);
+        if (!installed())
+            return;
+        const std::uintptr_t at = propertyAtPath(where);
+        const std::uint8_t byte = value ? 1 : 0;
+        SIZE_T done = 0;
+        written = at && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(at), &byte, 1, &done) && done == 1;
+    }, out, kNativeWaitMs);
+    return ran && written;
 }
 
 std::optional<bool> nativeFlag(std::string_view getter)
@@ -479,9 +502,7 @@ std::optional<std::vector<Spot>> spots(std::string_view array)
     std::lock_guard lock(g_lock);
     if (!installed())
         return std::nullopt;
-    const std::vector<std::string_view> names = split(array, ".");
-    const std::uintptr_t object = walk(names, names.size() - 1);
-    const std::uintptr_t at = object ? propertyAt(object, names.back()) : 0;
+    const std::uintptr_t at = propertyAtPath(array);
     const std::optional<Array> list = at ? arrayAt(at, kMostItems) : std::nullopt;
     if (!list)
         return std::nullopt;

@@ -18,6 +18,9 @@ date; until then, everything is under "Unreleased".
   from their definitions (price) and their base abilities (weight), in the same text as the CryEngine module's
   (modules/common/item_details).
 
+- REDengine 3 games' holdflag line: a switch on the Player page keeping a bool property of the game's objects at 0 or 1
+  while on, written again a few times a second (a load remakes the object), the game's own given back when switched off.
+
 - REDengine 3 games' enemies' health bars on the Overlay page (`health` line): the actors' manager, its array of
   stats and the property naming the health's kind, the stats' layout; drawn as the Unreal module's bars.
 
