@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -32,5 +33,23 @@ const std::uint8_t* findBytes(const Image& image, std::string_view bytes);
 
 // The virtual table of a class, from its MSVC type name (".?AVCR4GameEngine@@"); null if not found.
 void** vtableOf(const Image& image, std::string_view mangled);
+
+// Whether that address is in the executable's code.
+bool inCode(const Image& image, const std::uint8_t* at);
+
+// The first rip-relative reference to `target` in the code: where its rel32 sits, after a ModRM byte naming
+// [rip+disp32] (mod 00, r/m 101), so that four bytes landing there by chance do not count. Null if none.
+const std::uint8_t* firstReference(const Image& image, const std::uint8_t* target);
+
+// A native script method's stub, found from its registration (its name, the stub's address loaded beside it); null if not.
+const std::uint8_t* nativeStub(const Image& image, std::string_view name);
+
+// The virtual function a native script method of the engine calls ("EnableFreeCamera", a CGame method), as its slot in
+// the object's virtual table: its stub reads its parameters, then "call [rax+disp32]". Nothing when not found.
+std::optional<int> nativeSlot(const Image& image, std::string_view name);
+
+// The member a native getter of the engine reads from its object, a pointer or a bool ("GetFreeCameraPosition" reads
+// CGame's free camera, "IsFreeCameraEnabled" its flag), as its offset in the object. Nothing when not found.
+std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view name);
 
 } // namespace xm::red3

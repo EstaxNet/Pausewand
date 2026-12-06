@@ -5,6 +5,7 @@
 // text (0x18 further for a name made while the game runs, in the executable for the engine's first ones).
 #include "red3/objects.hpp"
 
+#include "red3/console.hpp"
 #include "red3/image.hpp"
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 namespace xm::red3::objects {
 namespace {
 
+constexpr int kNativeWaitMs = 3000; // the engine ticks many times a second: paused longer, the call is dropped
 constexpr std::uintptr_t kLowestAddress = 0x10000; // below, Windows never maps anything
 constexpr std::uintptr_t kClassAt = 0x18, kScriptBlockAt = 0x20, kHandleObjectAt = 8;
 constexpr std::uintptr_t kPropertiesAt = 0xd8, kPropertyNameAt = 0x10, kPropertyPlaceAt = 0x20;
@@ -59,6 +61,16 @@ std::optional<Array> arrayAt(std::uintptr_t at, std::uint32_t most)
         (array.count && !array.items))
         return std::nullopt;
     return array;
+}
+
+// What `find` gives for that name, looked for once (reading the executable each time would take a while): kept in `found`.
+template <class Value, class Find>
+Value foundOnce(std::map<std::string, Value, std::less<>>& found, std::string_view name, Find find)
+{
+    auto known = found.find(name);
+    if (known == found.end())
+        known = found.emplace(std::string(name), find()).first;
+    return known->second;
 }
 
 std::uintptr_t g_rootAt = 0;  // the global holding the game's object
@@ -325,6 +337,77 @@ std::optional<Place> place(std::string_view position, std::string_view world)
     if (found.world.empty() || !std::isfinite(found.x) || !std::isfinite(found.y) || !std::isfinite(found.z))
         return std::nullopt;
     return found;
+}
+
+bool callNative(std::string_view method, bool on, std::string& why)
+{
+    if (!installed()) {
+        why = "the game's object was not found";
+        return false;
+    }
+    static std::map<std::string, std::optional<int>, std::less<>> slots;
+    const std::optional<int> slot = foundOnce(slots, method, [&] { return nativeSlot(game(), method); });
+    const std::uintptr_t object = pointerAt(g_rootAt);
+    const std::uintptr_t function = slot ? pointerAt(pointerAt(object) + 8 * std::uintptr_t(*slot)) : 0;
+    if (!function || !inCode(game(), reinterpret_cast<const std::uint8_t*>(function))) {
+        why = std::string(method) + " was not found in the game's code";
+        return false;
+    }
+    using Method = void (*)(void*, bool);
+    return runNative([object, function, on] { reinterpret_cast<Method>(function)(reinterpret_cast<void*>(object), on); }, why,
+                     kNativeWaitMs);
+}
+
+namespace {
+
+// The free camera object (CGame's, read by the getter's member): its place at +0x10 (x, y, z, w) and its angles at +0x20
+// (roll, pitch, yaw, degrees), each again at +0x30 and +0x40 (MoveFreeCamera writes both: measured 2026-12-06).
+constexpr std::uintptr_t kViewPlaceAt = 0x10, kViewAnglesAt = 0x20, kViewCopyAfter = 0x20;
+
+// Where the game's object keeps what that native getter reads; 0 when not found.
+std::uintptr_t memberAt(std::string_view getter)
+{
+    static std::map<std::string, std::optional<std::uint32_t>, std::less<>> members;
+    const std::optional<std::uint32_t> member = foundOnce(members, getter, [&] { return nativeMember(game(), getter); });
+    const std::uintptr_t object = installed() && member ? pointerAt(g_rootAt) : 0;
+    return object ? object + *member : 0;
+}
+
+std::uintptr_t freeCameraObject(std::string_view getter)
+{
+    return pointerAt(memberAt(getter));
+}
+
+} // namespace
+
+std::optional<View> freeCamera(std::string_view getter)
+{
+    const std::uintptr_t camera = freeCameraObject(getter);
+    float place[3], angles[3];
+    if (!camera || !readAt(camera + kViewPlaceAt, place) || !readAt(camera + kViewAnglesAt, angles))
+        return std::nullopt;
+    return View{place[0], place[1], place[2], angles[0], angles[1], angles[2]};
+}
+
+std::optional<bool> nativeFlag(std::string_view getter)
+{
+    std::uint8_t flag = 0;
+    const std::uintptr_t at = memberAt(getter);
+    if (!at || !readAt(at, flag))
+        return std::nullopt;
+    return flag != 0;
+}
+
+bool placeFreeCamera(std::string_view getter, const View& view)
+{
+    const std::uintptr_t camera = freeCameraObject(getter);
+    const float place[3] = {view.x, view.y, view.z}, angles[3] = {view.roll, view.pitch, view.yaw};
+    const auto write = [](std::uintptr_t at, const float (&values)[3]) {
+        SIZE_T done = 0;
+        return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(at), values, sizeof values, &done) && done == sizeof values;
+    };
+    return camera && write(camera + kViewPlaceAt, place) && write(camera + kViewAnglesAt, angles) &&
+           write(camera + kViewPlaceAt + kViewCopyAfter, place) && write(camera + kViewAnglesAt + kViewCopyAfter, angles);
 }
 
 std::optional<long long> value(std::string_view expression, const ItemLayout& items)

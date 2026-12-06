@@ -39,4 +39,19 @@ struct Place {
 };
 std::optional<Place> place(std::string_view position, std::string_view world);
 
+// Calls the game's object's native script method `method`, whose one parameter is a bool ("EnableFreeCamera"), with
+// `on`, on the game's thread at the engine's next tick. False, `why` saying why, when it is not found or no tick took it.
+bool callNative(std::string_view method, bool on, std::string& why);
+
+// The engine's free camera, CGame's (its getter "GetFreeCameraPosition" names the member holding it): where it is and
+// where it looks, angles in degrees (yaw 0 looking along +y, growing to the left). Read and written in place, any thread.
+struct View {
+    float x = 0, y = 0, z = 0, roll = 0, pitch = 0, yaw = 0;
+};
+std::optional<View> freeCamera(std::string_view getter);
+
+// The bool a native getter of the game's object reads ("IsFreeCameraEnabled"), read in place; nothing if not found.
+std::optional<bool> nativeFlag(std::string_view getter);
+bool placeFreeCamera(std::string_view getter, const View& view);
+
 } // namespace xm::red3::objects

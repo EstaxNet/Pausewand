@@ -21,6 +21,7 @@
 #include <cstring>
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -39,27 +40,7 @@ using Execute = bool (*)(void*, const TString*, TString*);
 using Free = void (*)(void*);
 using Tick = void (*)(void*, float);
 
-bool inCode(const Image& image, const std::uint8_t* at)
-{
-    for (const Span& code : sections(image, IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ))
-        if (at >= code.from && at < code.from + code.size)
-            return true;
-    return false;
-}
 
-// The first rip-relative reference to `target` in the code: where its rel32 sits, after a ModRM byte naming
-// [rip+disp32] (mod 00, r/m 101), so that four bytes landing there by chance do not count.
-const std::uint8_t* firstReference(const Image& image, const std::uint8_t* target)
-{
-    for (const Span& code : sections(image, IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ))
-        for (const std::uint8_t* p = code.from + 1; p + 4 <= code.from + code.size; ++p) {
-            std::int32_t rel;
-            std::memcpy(&rel, p, 4);
-            if (p + 4 + rel == target && (p[-1] & 0xC7) == 0x05)
-                return p;
-        }
-    return nullptr;
-}
 
 const std::uint8_t* callTarget(const std::uint8_t* call)
 {
@@ -82,6 +63,7 @@ constexpr int kTickSlot = 11;  // CR4GameEngine::Tick(float): it calls CBaseEngi
 
 struct Request {
     std::string command;
+    std::function<void()> native; // run instead of a command: native code on the game's thread (runNative)
     std::string out;
     bool ok = false;
     bool done = false;
@@ -97,6 +79,17 @@ Tick g_tick = nullptr;
 std::string g_installError = "not installed";
 
 // One command, on the game's thread. A fault in the game's command is caught: it says so instead of ending the game.
+// A native job, an access violation inside it caught as a console command's is: the game goes on.
+bool nativeGuarded(const std::function<void()>& work)
+{
+    __try {
+        work();
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+
 bool executeGuarded(const TString* command, TString* out)
 {
     __try {
@@ -122,6 +115,14 @@ void tick(void* engine, float seconds)
         batch.swap(g_pending); // its callers wait for each request taken, and free it
     }
     for (Request* request : batch) {
+        if (request->native) {
+            const bool ok = nativeGuarded(request->native);
+            std::lock_guard lock(g_mutex);
+            request->ok = ok;
+            request->out = ok ? "" : "the call faulted (an object gone since it was asked for?)";
+            request->done = true;
+            continue;
+        }
         std::string text = request->command;
         TString command{text.data(), static_cast<std::uint32_t>(text.size() + 1)};
         if (request->groupFailed && *request->groupFailed) { // an earlier one of its caller's failed
@@ -145,6 +146,28 @@ void tick(void* engine, float seconds)
     if (!batch.empty())
         g_doneSignal.notify_all();
     g_tick(engine, seconds);
+}
+
+// Queues the requests for the engine's next tick and waits for them, under `lock` (g_mutex). False when no tick took them
+// within `timeoutMs`: still queued (the tick takes a whole batch, so all of them are), they are taken out and freed, never
+// run later, since the caller is told they failed. Taken by the tick already: they run now, waited for, so that the
+// caller is told what ran; then the caller frees them.
+bool submit(const std::vector<Request*>& requests, std::unique_lock<std::mutex>& lock, std::string& out, int timeoutMs)
+{
+    g_pending.insert(g_pending.end(), requests.begin(), requests.end());
+    const auto allDone = [&] { return std::ranges::all_of(requests, [](const Request* r) { return r->done; }); };
+    if (g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), allDone))
+        return true;
+    if (std::ranges::find(g_pending, requests.front()) == g_pending.end()) {
+        g_doneSignal.wait(lock, allDone);
+        return true;
+    }
+    for (Request* request : requests) {
+        g_pending.erase(std::ranges::find(g_pending, request));
+        delete request;
+    }
+    out = "no engine tick within the time given (the game paused, or still loading)";
+    return false;
 }
 
 } // namespace
@@ -194,6 +217,7 @@ unsigned stalls()
     return g_stalls.load();
 }
 
+
 bool run(const std::vector<std::string>& commands, std::string& out, int timeoutMs)
 {
     if (commands.empty()) { // a switch's on or off part left empty: nothing run is no success
@@ -210,21 +234,8 @@ bool run(const std::vector<std::string>& commands, std::string& out, int timeout
     for (const std::string& command : commands)
         requests.push_back(new Request{.command = command, .groupFailed = &groupFailed});
     std::unique_lock lock(g_mutex);
-    g_pending.insert(g_pending.end(), requests.begin(), requests.end());
-    const auto allDone = [&] { return std::ranges::all_of(requests, [](const Request* r) { return r->done; }); };
-    if (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), allDone)) {
-        // Still queued (the tick takes a whole batch, so all of them are): taken out, never run later, since the caller
-        // is told it failed. Taken by the tick already: they run now, waited for, so that the caller is told what ran.
-        if (std::ranges::find(g_pending, requests.front()) != g_pending.end()) {
-            for (Request* request : requests) {
-                g_pending.erase(std::ranges::find(g_pending, request));
-                delete request;
-            }
-            out = "no engine tick within the time given (the game paused, or still loading)";
-            return false;
-        }
-        g_doneSignal.wait(lock, allDone);
-    }
+    if (!submit(requests, lock, out, timeoutMs))
+        return false;
     bool ok = true;
     out.clear();
     for (Request* request : requests) {
@@ -240,6 +251,22 @@ bool run(const std::vector<std::string>& commands, std::string& out, int timeout
 bool run(const std::string& command, std::string& out, int timeoutMs)
 {
     return run(std::vector<std::string>{command}, out, timeoutMs);
+}
+
+bool runNative(std::function<void()> work, std::string& out, int timeoutMs)
+{
+    if (const std::string error = install(); !error.empty()) {
+        out = error;
+        return false;
+    }
+    auto* request = new Request{.native = std::move(work)};
+    std::unique_lock lock(g_mutex);
+    if (!submit({request}, lock, out, timeoutMs))
+        return false;
+    const bool ok = request->ok;
+    out = std::move(request->out);
+    delete request;
+    return ok;
 }
 
 } // namespace xm::red3

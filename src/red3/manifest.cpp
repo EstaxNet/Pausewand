@@ -14,7 +14,7 @@ namespace {
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"game", &Manifest::game},       {"exe", &Manifest::exe},     {"engine", &Manifest::engine},
     {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme}, {"translations", &Manifest::translations},
-    {"build", &Manifest::build},     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},       {"summon", &Manifest::summon},         {"root", &Manifest::root},         {"position", &Manifest::position}, {"world", &Manifest::world}, {"teleport", &Manifest::teleport}, {"inventory", &Manifest::inventory},         {"texts", &Manifest::texts},     {"give", &Manifest::give},
+    {"build", &Manifest::build},     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},       {"summon", &Manifest::summon},         {"root", &Manifest::root},         {"position", &Manifest::position}, {"world", &Manifest::world}, {"teleport", &Manifest::teleport}, {"inventory", &Manifest::inventory}, {"bindings", &Manifest::bindings},         {"texts", &Manifest::texts},     {"give", &Manifest::give},
 };
 
 constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
@@ -133,6 +133,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 creature.alias.find_first_of(" '\"") != std::string::npos)
                 return bad("creature <group> <name key> <alias>");
             manifest.creatures.push_back(std::move(creature));
+        } else if (key == "freecamera") {
+            std::string getters;
+            if (!splitFirst(rest, manifest.freeCamera, getters) ||
+                !splitFirst(getters, manifest.freeCameraGetter, manifest.freeCameraState) ||
+                manifest.freeCameraState.find(' ') != std::string::npos)
+                return bad("freecamera <method> <place getter> <state getter>");
         } else if (key == "items") {
             // Four hexadecimal numbers, each whole: the array's offset, an item's size, its name's and quantity's offsets.
             ItemLayout layout;
@@ -186,6 +192,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     }
     if (manifest.summon.empty() != manifest.creatures.empty() || (!manifest.summon.empty() && manifest.texts.empty())) {
         error = "the Summon page needs summon, creature and texts lines together";
+        return std::nullopt;
+    }
+    if (!manifest.freeCamera.empty() && (manifest.root.empty() || manifest.freeCameraGetter.empty())) {
+        error = "freecamera <method> <place getter> <state getter>, with the root line: the game's object holding the camera";
         return std::nullopt;
     }
     if (!manifest.shows.empty() && manifest.root.empty()) {

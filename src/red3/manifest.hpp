@@ -19,6 +19,13 @@
 //                                       without {on} holding " / " is read as on / off: a division needs {on}; "; "
 //                                       always separates two commands, even in quotes
 //     worldtoggle <label> <command>     a toggle line's switch, on the World page
+//     freecamera <method> <place getter> <state getter>   the World page's Free camera: the engine's own, turned
+//                                       on and off by the game's object's native method (its one parameter a bool,
+//                                       "EnableFreeCamera"), moved by the module from the keyboard and mouse through the
+//                                       object the place getter reads ("GetFreeCameraPosition"); the state getter's flag
+//                                       ("IsFreeCameraEnabled") tells when the game turned it off itself; with root
+//     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
+//                                       input.settings"): the free camera moves with them (else keys by position)
 //     gold <command>                    adds {count} money: the Player page's Gold to add ("addmoney({count})")
 //     speed <command>                   sets the game's speed to {speed}: the World page's Game speed ("slow({speed})")
 //     summon <command>                  brings {count} of the creature {alias}: the Summon page ("spawn('{alias}',{count})")
@@ -77,7 +84,7 @@ struct ItemLayout {
 };
 
 struct Manifest {
-    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory;
+    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;
     std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;
     std::string texts, give;

@@ -11,6 +11,13 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 3 games' free camera (`freecamera` line): the engine's own, turned on by the game's object's native method
+  (its virtual function found from the method's registration and stub, no address written) on the game's thread, then
+  moved by the module from the keyboard and mouse, the game getting neither meanwhile, as in an Unreal game. With the
+  `bindings` line, the player's own movement keys from the game's bindings file (forward, back, left, right, jump up,
+  sprint faster), else keys by position. The game turning it off itself (a load, a scene: the state getter's flag)
+  turns the switch off and gives the keys back; one that cannot be turned on is switched off, not tried again.
+
 - Text size, on the Pausewand page: 100% (the menu's own), 115%, 130% or 150% (a player's request). Everything the
   menu draws grows in the same frame, fewer rows showing at once: the sections become a rail of icons (as beside an
   item grid) and the side panels keep their share of the frame, so the page in the middle keeps its room; an item

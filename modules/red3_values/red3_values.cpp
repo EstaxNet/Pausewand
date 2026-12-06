@@ -4,6 +4,7 @@
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "pack/pack.hpp"
+#include "red3/bindings.hpp"
 #include "red3/console.hpp"
 #include "red3/files.hpp"
 #include "red3/manifest.hpp"
@@ -16,16 +17,23 @@
 
 #include <pausewand.h>
 #include <windows.h>
+#include <shlobj.h>
+#include <timeapi.h>
+#pragma comment(lib, "shell32.lib") // SHGetKnownFolderPath: the player's Documents folder
+#pragma comment(lib, "ole32.lib")   // CoTaskMemFree
+#pragma comment(lib, "winmm.lib")   // timeBeginPeriod
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <functional>
 #include <memory>
@@ -279,7 +287,8 @@ void shownValue(void* user, char* buffer, std::size_t size)
     std::snprintf(buffer, size, "%s", i < g_shown.size() ? g_shown[i].c_str() : "");
 }
 
-void readCarried(); // the Inventory page's, below
+void readCarried();     // the Inventory page's, below
+void applyFreeCamera(); // the free camera's, below
 
 void work()
 {
@@ -299,6 +308,7 @@ void work()
         applySpeed();
         readShown();
         readCarried();
+        applyFreeCamera();
     }
 }
 
@@ -318,6 +328,171 @@ std::optional<xm::modules::positions::Place> characterPlace()
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
     return xm::red3::run(xm::red3::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why, kCommandWaitMs);
+}
+
+// ---- Free camera (the freecamera line): the engine's own, turned on and off by the game's object's method on the worker;
+// moved from its own thread about 60 times a second while the game is in front and the menu closed: the player's own
+// movement keys (the bindings line: forward, back, left, right, jump up, sprint faster), else keys by position (ZQSD on
+// AZERTY, WASD on QWERTY, E up, Shift faster); down by position (A on AZERTY, Q on QWERTY: the game has no crouch); the
+// mouse or the arrows to turn. The game gets neither keyboard nor mouse meanwhile.
+
+bool g_freeCamera = false;              // the menu's switch (read through atomic_ref)
+bool g_cameraGiven = false;             // the engine's camera on, as last given (worker only)
+std::atomic<bool> g_cameraActive{false}; // the camera driven: set by the worker once on, the view read
+xm::red3::Bindings g_bindings;          // the player's keys, read before the camera is first driven (then read only)
+std::mutex g_viewLock;
+xm::red3::objects::View g_view;         // where it is and looks (under g_viewLock)
+constexpr auto kCameraFrame = std::chrono::milliseconds(16);
+constexpr float kCameraSpeed = 6, kCameraFastSpeed = 24; // metres a second
+constexpr float kCameraTurn = 90;                         // degrees a second, by the arrows
+constexpr float kMouseDegrees = 0.07f;                    // degrees per Raw Input count
+constexpr float kMostPitch = 89;                          // degrees, up or down
+constexpr float kRadiansPerDegree = 3.14159265f / 180;
+// Keys by position (scan codes), without the player's bindings: W S A D on QWERTY (Z S Q D on AZERTY), E up; down always
+// by position (the game has no crouch): Q on QWERTY, A on AZERTY.
+constexpr UINT kForwardScan = 0x11, kBackScan = 0x1F, kLeftScan = 0x1E, kRightScan = 0x20, kUpScan = 0x12, kDownScan = 0x10;
+
+// The player's keys, from the bindings line's file under their Documents folder; said once in the log.
+void readBindings()
+{
+    PWSTR documents = nullptr;
+    if (g_manifest->bindings.empty() || FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
+        return;
+    const std::filesystem::path file = std::filesystem::path(documents) / std::filesystem::path(g_manifest->bindings);
+    CoTaskMemFree(documents);
+    std::ifstream in(file, std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in), {}};
+    g_bindings = xm::red3::parseBindings(text);
+    say(g_bindings.found() ? std::format("free camera: the player's keys ({} forward, {} up)", g_bindings.forward.size(), g_bindings.up.size())
+                           : "free camera: no movement keys in " + file.string() + ", keys by position instead");
+}
+
+// The keyboard and mouse given back to the game, the camera no longer driven; the timer's precision given back too.
+void releaseFreeCamera()
+{
+    if (!g_cameraActive.exchange(false))
+        return;
+    g_host->holdInput(false);
+    timeEndPeriod(1);
+}
+
+// The switch turned off by the module itself, `why` in the log; the engine's camera turned off too if it is on.
+void dropFreeCamera(const std::string& why, const char* said = "Free camera not available in this game")
+{
+    releaseFreeCamera();
+    std::atomic_ref(g_freeCamera).store(false);
+    if (g_cameraGiven) {
+        std::string out;
+        xm::red3::objects::callNative(g_manifest->freeCamera, false, out);
+        g_cameraGiven = false;
+    }
+    say("Free camera off: " + why);
+    g_host->notify(xm::tr(said));
+}
+
+// The worker's: the engine's camera turned on or off as the switch says, the keyboard and mouse taken or given back. One
+// the game turned off itself (a load, a death, a scene) turns the switch off; so does one that could not be turned on,
+// rather than trying again at each pass (each try may wait for a tick that a paused game does not give).
+void applyFreeCamera()
+{
+    if (g_manifest->freeCamera.empty())
+        return;
+    if (g_cameraActive && xm::red3::objects::nativeFlag(g_manifest->freeCameraState) != true) {
+        g_cameraGiven = false; // the game's own doing: nothing to turn off
+        dropFreeCamera("the game turned it off", "Free camera turned off: the game took its view back");
+        return;
+    }
+    const bool wanted = std::atomic_ref(g_freeCamera).load();
+    if (wanted == g_cameraGiven || !objectsReady())
+        return;
+    static bool bindingsRead = false;
+    if (!std::exchange(bindingsRead, true))
+        readBindings();
+    if (!wanted)
+        releaseFreeCamera();
+    std::string why;
+    if (!xm::red3::objects::callNative(g_manifest->freeCamera, wanted, why)) {
+        if (wanted)
+            dropFreeCamera(why);
+        else
+            say("Free camera: " + why); // tried again at the next pass
+        return;
+    }
+    g_cameraGiven = wanted;
+    if (!wanted)
+        return;
+    const auto view = xm::red3::objects::freeCamera(g_manifest->freeCameraGetter);
+    if (!view) {
+        dropFreeCamera("its place could not be read");
+        return;
+    }
+    {
+        std::lock_guard lock(g_viewLock);
+        g_view = *view;
+    }
+    timeBeginPeriod(1); // the driver's 16 ms sleeps, not Windows' 15.6 ms ticks rounded up
+    g_host->holdInput(true);
+    g_cameraActive = true;
+}
+
+// What the keys held ask of the camera: along the view, to the side and up (each -1, 0 or 1), turn and tilt by the
+// arrows, faster.
+struct Motion {
+    float forward = 0, side = 0, up = 0, turn = 0, tilt = 0;
+    bool fast = false;
+};
+
+Motion heldMotion(HWND window)
+{
+    const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window, nullptr));
+    const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
+    const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
+    const auto held = [&](const std::vector<int>& keys) { return float(std::ranges::any_of(keys, key)); };
+    const xm::red3::Bindings& own = g_bindings;
+    const bool bound = own.found();
+    Motion motion;
+    motion.forward = bound ? held(own.forward) - held(own.back) : float(at(kForwardScan)) - float(at(kBackScan));
+    motion.side = bound ? held(own.right) - held(own.left) : float(at(kRightScan)) - float(at(kLeftScan));
+    motion.up = (bound && !own.up.empty() ? held(own.up) : float(at(kUpScan))) - float(at(kDownScan));
+    motion.fast = bound && !own.fast.empty() ? held(own.fast) != 0 : key(VK_SHIFT);
+    motion.turn = float(key(VK_LEFT)) - float(key(VK_RIGHT));
+    motion.tilt = float(key(VK_UP)) - float(key(VK_DOWN));
+    return motion;
+}
+
+// The view turned by the arrows and the mouse (its counts dx, dy), then moved along it, for `seconds`.
+void moveView(xm::red3::objects::View& view, const Motion& motion, long dx, long dy, float seconds)
+{
+    view.yaw += motion.turn * kCameraTurn * seconds - float(dx) * kMouseDegrees;
+    view.pitch = std::clamp(view.pitch + motion.tilt * kCameraTurn * seconds - float(dy) * kMouseDegrees, -kMostPitch, kMostPitch);
+    const float step = (motion.fast ? kCameraFastSpeed : kCameraSpeed) * seconds;
+    const float yaw = view.yaw * kRadiansPerDegree, pitch = view.pitch * kRadiansPerDegree;
+    // Looking along +y at yaw 0, turning left as it grows: ahead (-sin, cos), to the right (cos, sin).
+    view.x += (motion.forward * -std::sin(yaw) * std::cos(pitch) + motion.side * std::cos(yaw)) * step;
+    view.y += (motion.forward * std::cos(yaw) * std::cos(pitch) + motion.side * std::sin(yaw)) * step;
+    view.z += (motion.forward * std::sin(pitch) + motion.up) * step;
+}
+
+void driveFreeCamera()
+{
+    auto last = std::chrono::steady_clock::now();
+    for (;;) {
+        std::this_thread::sleep_for(kCameraFrame);
+        const auto now = std::chrono::steady_clock::now();
+        const float seconds = std::chrono::duration<float>(now - last).count();
+        last = now;
+        long dx = 0, dy = 0;
+        g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
+        const auto window = static_cast<HWND>(g_host->window());
+        if (!g_cameraActive || g_host->menuOpen() || GetForegroundWindow() != window)
+            continue;
+        const Motion motion = heldMotion(window);
+        if (!motion.forward && !motion.side && !motion.up && !motion.turn && !motion.tilt && !dx && !dy)
+            continue;
+        std::lock_guard lock(g_viewLock);
+        moveView(g_view, motion, dx, dy, seconds);
+        xm::red3::objects::placeFreeCamera(g_manifest->freeCameraGetter, g_view);
+    }
 }
 
 // ---- Pages
@@ -685,12 +860,17 @@ void addPages(const PwHost* host)
     for (const xm::red3::Line& amount : manifest.amounts)
         addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
     addToggles(host, player, manifest.toggles);
-    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.speed.empty() && manifest.position.empty())
+    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.speed.empty() && manifest.position.empty() &&
+        manifest.freeCamera.empty())
         return;
     PwPage* world = host->page(host->root, "World");
     if (!manifest.speed.empty()) {
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
         host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
+    }
+    if (!manifest.freeCamera.empty()) {
+        host->toggle(world, "Free camera", &g_freeCamera);
+        host->describe(world, describedOr("Free camera", "The view leaves the character, the game gets no keys: mouse or arrows turn, the game's movement keys move (jump up, sprint faster)."));
     }
     if (!manifest.position.empty()) {
         xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
@@ -753,5 +933,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (!g_manifest->summon.empty() && !g_manifest->creatures.empty() && !g_manifest->texts.empty())
         addSummons(host);
     std::thread(work).detach();
+    if (!g_manifest->freeCamera.empty())
+        std::thread(driveFreeCamera).detach();
     return true;
 }

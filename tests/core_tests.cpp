@@ -16,6 +16,7 @@
 #include "cry/pak.hpp"
 #include "cry/script.hpp"
 #include "red3/files.hpp"
+#include "red3/bindings.hpp"
 #include "red3/manifest.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
@@ -2241,6 +2242,30 @@ static void red3Manifest()
     CHECK(manifest->position == "player.transform" && manifest->world == "activeWorld" && manifest->teleport == "tptopos({x},{y},{z})");
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nposition player.transform\n", error) &&
           error.find("position, world and teleport together") != std::string::npos);
+    // The free camera: the game's object's method turning it on and off, the getters of its place and state (with root).
+    const auto camera = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nfreecamera EnableFreeCamera GetFreeCameraPosition IsFreeCameraEnabled\n", error);
+    CHECK(camera && camera->freeCamera == "EnableFreeCamera" && camera->freeCameraGetter == "GetFreeCameraPosition"
+          && camera->freeCameraState == "IsFreeCameraEnabled");
+    for (const char* lines : {"freecamera EnableFreeCamera GetFreeCameraPosition IsFreeCameraEnabled\n", "root R\nfreecamera EnableFreeCamera GetFreeCameraPosition\n"})
+        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + lines, error) &&
+              error.find("freecamera <method> <place getter> <state getter>") != std::string::npos);
+    // The player's keys: forward and back on the vertical axis, right and left on the other, Jump up and Sprint faster;
+    // a pad's and the mouse's left out, each key once; only the on-foot section's ([Exploration]): the horse's Up is not.
+    const xm::red3::Bindings keys = xm::red3::parseBindings(
+        "[Horse]\r\nIK_Up=(Action=GI_AxisLeftY,State=Axis,Value=1)\r\n"
+        "[Exploration]\r\nIK_E=(Action=GI_AxisLeftY,State=Axis,Value=1)\r\nIK_F=(Action=GI_AxisLeftX,State=Axis,Value=1)\r\n"
+        "IK_S=(Action=GI_AxisLeftX,State=Axis,Value=-1)\r\nIK_Pad_LeftAxisY=(Action=GI_AxisLeftY)\r\n"
+        "IK_D=(Action=GI_AxisLeftY,State=Axis,Value=-1)\r\nIK_E=(Action=GI_AxisLeftY,State=Axis,Value=1)\r\n"
+        "IK_LShift=(Action=Sprint)\r\nIK_Pad_A_CROSS=(Action=Sprint)\r\nIK_Q=(Action=Jump)\r\nIK_Q=(Action=JumpBack)\r\n"
+        "[Boat]\r\nIK_Down=(Action=GI_AxisLeftY,State=Axis,Value=-1)\r\n");
+    CHECK(keys.found() && keys.forward == std::vector<int>{'E'} && keys.back == std::vector<int>{'D'} &&
+          keys.left == std::vector<int>{'S'} && keys.right == std::vector<int>{'F'} && keys.up == std::vector<int>{'Q'} &&
+          keys.fast == std::vector<int>{0xA0}); // VK_LSHIFT
+    CHECK(xm::red3::virtualKey("IK_F8") == 0x77 && xm::red3::virtualKey("IK_NumPad4") == 0x64 && // VK_F8, VK_NUMPAD4
+          xm::red3::virtualKey("IK_Space") == 0x20 && xm::red3::virtualKey("IK_MouseX") == 0 && xm::red3::virtualKey("E") == 0);
+    CHECK(!xm::red3::parseBindings("[Empty]\r\n").found());
+    const auto bound = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nbindings My Game/input.settings\n", error);
+    CHECK(bound && bound->bindings == "My Game/input.settings");
     // The Inventory page: the inventory's path, read with the items layout and named by the catalog (refused without).
     CHECK(manifest->inventory == "player.inv");
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nitems 1 2 3 4\ninventory player.inv\n", error) &&

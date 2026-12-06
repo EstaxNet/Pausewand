@@ -1,7 +1,16 @@
 #include "red3/image.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <initializer_list>
 #include <string>
+
+namespace {
+
+constexpr std::ptrdiff_t kRegistrationBytes = 0x40; // from the stub's address to the name, in a registration
+constexpr std::ptrdiff_t kStubBytes = 0x80;         // a native stub's parameter reading, before its call
+
+} // namespace
 
 namespace xm::red3 {
 namespace {
@@ -39,6 +48,26 @@ const std::uint8_t* findBytes(const Image& image, std::string_view bytes)
     return nullptr;
 }
 
+bool inCode(const Image& image, const std::uint8_t* at)
+{
+    for (const Span& code : sections(image, IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ))
+        if (at >= code.from && at < code.from + code.size)
+            return true;
+    return false;
+}
+
+const std::uint8_t* firstReference(const Image& image, const std::uint8_t* target)
+{
+    for (const Span& code : sections(image, IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ))
+        for (const std::uint8_t* p = code.from + 1; p + 4 <= code.from + code.size; ++p) {
+            std::int32_t rel;
+            std::memcpy(&rel, p, 4);
+            if (p + 4 + rel == target && (p[-1] & 0xC7) == 0x05)
+                return p;
+        }
+    return nullptr;
+}
+
 // The virtual table of a class, from its MSVC type name (".?AVCR4GameEngine@@"): type descriptor, then the complete object
 // locator naming it, then the table that points to that locator, just before its first slot.
 void** vtableOf(const Image& image, std::string_view mangled)
@@ -68,6 +97,66 @@ void** vtableOf(const Image& image, std::string_view mangled)
                 }
         }
     return nullptr;
+}
+
+namespace {
+
+// The 32-bit operand right after the first `opcode` in a stub's first kStubBytes that `accept` takes; nothing if none.
+template <class Accept>
+std::optional<std::int32_t> stubOperand(const std::uint8_t* stub, std::initializer_list<std::uint8_t> opcode, Accept accept)
+{
+    for (const std::uint8_t* p = stub; p && p + opcode.size() + 4 <= stub + kStubBytes; ++p) {
+        if (!std::equal(opcode.begin(), opcode.end(), p))
+            continue;
+        std::int32_t operand;
+        std::memcpy(&operand, p + opcode.size(), 4);
+        if (accept(operand))
+            return operand;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+const std::uint8_t* nativeStub(const Image& image, std::string_view name)
+{
+    // The name's own text: zero before and after it (not the end of a longer name).
+    const std::string text = std::string(name) + '\0';
+    const std::uint8_t* found = nullptr;
+    for (const Span& span : sections(image, IMAGE_SCN_MEM_READ))
+        for (std::size_t i = 1; !found && i + text.size() <= span.size; ++i)
+            if (span.from[i - 1] == 0 && std::memcmp(span.from + i, text.data(), text.size()) == 0)
+                found = span.from + i;
+    const std::uint8_t* use = found ? firstReference(image, found) : nullptr;
+    // Its registration: the stub's address loaded just before the name ("lea rax, [stub]"), within kRegistrationBytes;
+    // the closest one, looked for backwards: registrations follow one another, the method before's may be in reach.
+    for (const std::uint8_t* p = use ? use - 7 : nullptr; p && p >= use - kRegistrationBytes; --p)
+        if (p[0] == 0x48 && p[1] == 0x8D && p[2] == 0x05) {
+            std::int32_t rel;
+            std::memcpy(&rel, p + 3, 4);
+            if (inCode(image, p + 7 + rel))
+                return p + 7 + rel;
+        }
+    return nullptr;
+}
+
+std::optional<int> nativeSlot(const Image& image, std::string_view name)
+{
+    // The stub: its parameters read, then the object's virtual function called ("call [rax+disp32]").
+    const auto offset = stubOperand(nativeStub(image, name), {0xFF, 0x90}, [](std::int32_t at) { return at >= 0 && at % 8 == 0; });
+    return offset ? std::optional<int>(*offset / 8) : std::nullopt;
+}
+
+std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view name)
+{
+    // A getter's stub: the member it reads from the object first, a pointer ("mov rax, [rcx+disp32]") or a bool
+    // ("movzx eax, byte ptr [rcx+disp32]").
+    const std::uint8_t* stub = nativeStub(image, name);
+    const auto accept = [](std::int32_t at) { return at >= 0; };
+    auto offset = stubOperand(stub, {0x48, 0x8B, 0x81}, accept);
+    if (!offset)
+        offset = stubOperand(stub, {0x0F, 0xB6, 0x81}, accept);
+    return offset ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(*offset)) : std::nullopt;
 }
 
 } // namespace xm::red3
