@@ -1,5 +1,7 @@
 #include "core/manifest.hpp"
 
+#include "core/manifest_syntax.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -254,7 +256,7 @@ std::optional<ManifestCondition> parseCondition(const std::string& rest, int num
     return condition;
 }
 
-// show <label> <class> <function>, call <label> <class> <function> [args]; nullopt and `error` set if malformed.
+// show <label> <class> <function>, button <label> <class> <function> [args]; nullopt and `error` set if malformed.
 std::optional<ManifestCommand> parseCommand(const std::string& key, const std::string& rest, int number, std::string& error)
 {
     ManifestCommand command;
@@ -272,7 +274,7 @@ std::optional<ManifestCommand> parseCommand(const std::string& key, const std::s
     if (command.label.empty())
         parts >> command.label;
     if (!(parts >> command.objectClass >> command.function) || command.label.empty()) {
-        error = std::format("line {}: {} <label> <class> <function>{}", number, key, key == "call" ? " [arguments]" : "");
+        error = std::format("line {}: {} <label> <class> <function>{}", number, key, key == "button" ? " [arguments]" : "");
         return std::nullopt;
     }
     for (std::string arg; parts >> arg;)
@@ -335,9 +337,9 @@ std::optional<ManifestWeights> parseWeights(const std::string& rest, int number,
     return weights;
 }
 
-// value <label> <owner class> <field> <kind> [max field | =number]; nullopt and `error` set if malformed.
+// hold <label> <owner class> <field> <kind> [max field | =number]; nullopt and `error` set if malformed.
 
-// What value and scale lines start with: the label (one word, or a quoted phrase that is the switch's whole text), the
+// What hold and scale lines start with: the label (one word, or a quoted phrase that is the switch's whole text), the
 // owner, the field and the kind; `parts` left at what follows.
 bool readValueHead(const std::string& rest, ManifestValue& value, std::string& kind, std::istringstream& parts)
 {
@@ -353,7 +355,7 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
     std::istringstream parts;
     std::string kind;
     if (!readValueHead(rest, value, kind, parts)) {
-        error = std::format("line {}: value <label> <owner class> <field> <kind> [max field]", number);
+        error = std::format("line {}: hold <label> <owner class> <field> <kind> [max field]", number);
         return std::nullopt;
     }
     if (kind == "float")
@@ -479,21 +481,32 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         text.remove_prefix(3);
     if (needsNewerMenu(text, error))
         return std::nullopt;
+    const auto read = syntax::lines(text, error);
+    if (!read)
+        return std::nullopt;
     Manifest manifest;
-    std::istringstream lines{std::string(text)};
-    int number = 0;
-    for (std::string line; std::getline(lines, line);) {
-        ++number;
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        std::istringstream words(line);
-        std::string key;
-        if (!(words >> key) || key.starts_with('#'))
-            continue;
-        std::string rest;
-        std::getline(words >> std::ws, rest);
-        while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t')) // "exe Game.exe ": not part of the name
-            rest.pop_back();
+    for (const syntax::Line& line : *read) {
+        const int number = line.number;
+        const std::string& key = line.kind;
+        std::string rest = line.rest; // trimmed: "exe Game.exe " is not part of the name
+        // The rows of the grammar every engine shares (core/manifest_syntax): their page, label, options and flags read
+        // here. A mark or an effect is read from the row; a button and a held value by parseCommand and parseValue, given
+        // the label back first (quoted when it was: a quoted label is a switch's whole text) and the payload.
+        std::optional<syntax::Row> row;
+        if (key == "button" || key == "hold" || key == "mark") {
+            row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
+            if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {}, {"effect", "grant"}, error)
+                         : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, error)
+                                         : syntax::onlyKnown(*row, {}, {}, error)))
+                row.reset();
+            if (row && row->flags.contains("effect") && row->flags.contains("grant"))
+                error = "+effect or +grant, not both", row.reset();
+            if (!row) {
+                error = syntax::at(line.number, error);
+                return std::nullopt;
+            }
+            rest = (row->quoted ? "\"" + row->label + "\"" : row->label) + " " + row->payload;
+        }
         if (key == "game") {
             manifest.game = rest;
         } else if (key == "exe") {
@@ -596,12 +609,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.overlayHidesWithCursor = true;
-        } else if (key == "detect") {
-            std::string_view remaining = rest;
+        } else if (key == "mark") {
             ManifestDetect detect;
-            const bool quoted = takeQuoted(remaining, detect.label);
-            std::istringstream parts{std::string(remaining)};
-            bool good = (quoted || parts >> detect.label) && parts >> detect.objectClass && !detect.objectClass.starts_with('|') &&
+            detect.label = row->label;
+            detect.hostile = row->flags.contains("hostile");
+            detect.treasure = row->flags.contains("treasure");
+            detect.icon = row->option("icon");
+            std::istringstream parts{row->payload};
+            bool good = parts >> detect.objectClass && !detect.objectClass.starts_with('|') &&
                         !detect.objectClass.ends_with('|') && !detect.objectClass.contains("||"); // no empty class name
             const auto byte = [](int value) { return 0 <= value && value <= 255; }; // a state or rarity is a byte's value
             for (std::string word; good && parts >> word;) {
@@ -631,21 +646,18 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     good = static_cast<bool>(parts >> detect.rarityLowest) && byte(detect.rarityLowest);
                 } else if (word == "highest") {
                     good = static_cast<bool>(parts >> detect.rarityHighest) && byte(detect.rarityHighest);
-                } else if (word == "beep") {
-                    detect.beep = true;
-                } else if (word == "hostile") {
-                    detect.hostile = true;
                 } else if (word == "bar" && parts >> detect.barPath >> detect.barMaxPath) {
-                } else if (word == "icon" && parts >> detect.icon) {
-                    // the overlay's drawings: another name (a typo) would silently show a ring
-                    good = std::ranges::contains(std::array<std::string_view, 7>{"chest", "gem", "sword", "swords", "leaf", "bag", "scales"}, detect.icon);
                 } else {
                     good = false;
                 }
             }
+            // the overlay's drawings: another name (a typo) would silently show a ring
+            if (!detect.icon.empty() &&
+                !std::ranges::contains(std::array<std::string_view, 7>{"chest", "gem", "sword", "swords", "leaf", "bag", "scales"}, detect.icon))
+                good = false;
             if (!good) {
-                error = std::format("line {}: detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... [tagged <path> <name>]... "
-                                    "[value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>] [icon <name>] [hostile] [beep]", number);
+                error = std::format("line {}: mark <label> [icon=<name>] [+hostile] [+treasure] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
+                                    "[tagged <path> <name>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]", number);
                 return std::nullopt;
             }
             manifest.detects.push_back(std::move(detect));
@@ -823,19 +835,21 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 each.offArgs.assign(slash + 1, command->args.end());
             }
             manifest.eaches.push_back(std::move(each));
-        } else if (key == "show" || key == "call") {
+        } else if (key == "show" || key == "button") {
             auto command = parseCommand(key, rest, number, error);
             if (!command)
                 return std::nullopt;
+            if (row && row->page == syntax::Page::World && !std::ranges::contains(manifest.world, command->label))
+                manifest.world.push_back(command->label); // a button of several lines: one name
             (key == "show" ? manifest.shows : manifest.calls).push_back(std::move(*command));
-        } else if (key == "effect" || key == "grant") {
-            std::string_view remaining = rest; // the label: one word, or a quoted phrase that is the switch's text
+        } else if (key == "hold" && (row->flags.contains("effect") || row->flags.contains("grant"))) {
             ManifestEffect effect;
-            effect.grant = key == "grant";
-            effect.whole = takeQuoted(remaining, effect.label);
-            std::istringstream parts{std::string(remaining)};
-            if (!(effect.whole || parts >> effect.label) || !(parts >> effect.owner >> effect.effectClass)) {
-                error = std::format("line {}: {} <label> <owner> <gameplay effect class>", number, key);
+            effect.label = row->label;
+            effect.whole = row->quoted; // a quoted label is the switch's whole text
+            effect.grant = row->flags.contains("grant");
+            std::istringstream parts{row->payload};
+            if (!(parts >> effect.owner >> effect.effectClass)) {
+                error = std::format("line {}: hold <label> +{} <owner> <gameplay effect class>", number, effect.grant ? "grant" : "effect");
                 return std::nullopt;
             }
             manifest.effects.push_back(std::move(effect));
@@ -933,8 +947,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 hostiles.args.resize(hostiles.args.size() - 2);
             }
             manifest.hostiles = std::move(hostiles);
-        } else if (key == "value" || key == "scale") {
-            auto value = key == "value" ? parseValue(rest, number, error) : parseScale(rest, number, error);
+        } else if (key == "hold" || key == "scale") {
+            auto value = key == "hold" ? parseValue(rest, number, error) : parseScale(rest, number, error);
             if (!value)
                 return std::nullopt;
             manifest.values.push_back(std::move(*value));
@@ -1013,7 +1027,7 @@ std::string ManifestSummon::shownTitle() const
 std::string toLine(const ManifestValue& value)
 {
     static constexpr const char* kKinds[] = {"float", "int32", "gas"};
-    std::string line = std::format("{} {} {} {} {}", value.scale ? "scale" : "value", value.whole ? std::format("\"{}\"", value.label) : value.label,
+    std::string line = std::format("{} {} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,
                                    value.owner, value.field, kKinds[static_cast<int>(value.kind)]);
     if (value.scale)
         line += std::format(" {} {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step, value.scale->offset);
@@ -1026,8 +1040,8 @@ std::string toLine(const ManifestValue& value)
 
 std::string toLine(const ManifestEffect& effect)
 {
-    return std::format("{} {} {} {}", effect.grant ? "grant" : "effect", effect.whole ? std::format("\"{}\"", effect.label) : effect.label,
-                       effect.owner, effect.effectClass);
+    return std::format("hold {} +{} {} {}", effect.whole ? std::format("\"{}\"", effect.label) : effect.label,
+                       effect.grant ? "grant" : "effect", effect.owner, effect.effectClass);
 }
 
 namespace {
@@ -1141,7 +1155,14 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     if (manifest.pinSpeed)
         text += "speed pin\n";
     for (const ManifestDetect& detect : manifest.detects) {
-        text += std::format("detect \"{}\" {}", detect.label, detect.objectClass);
+        text += std::format("mark \"{}\"", detect.label);
+        if (!detect.icon.empty())
+            text += " icon=" + detect.icon;
+        if (detect.hostile)
+            text += " +hostile";
+        if (detect.treasure)
+            text += " +treasure";
+        text += " " + detect.objectClass;
         for (const ManifestDetect::Condition& condition : detect.conditions)
             text += !condition.tag.empty()   ? std::format(" tagged {} {}", condition.path, condition.tag)
                     : condition.name.empty() ? std::format(" state {} {}-{}", condition.path, condition.min, condition.max)
@@ -1157,12 +1178,6 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += std::format(" highest {}", detect.rarityHighest);
         if (!detect.barPath.empty())
             text += std::format(" bar {} {}", detect.barPath, detect.barMaxPath);
-        if (!detect.icon.empty())
-            text += " icon " + detect.icon;
-        if (detect.hostile)
-            text += " hostile";
-        if (detect.beep)
-            text += " beep";
         text += "\n";
     }
     if (manifest.recipes)
@@ -1279,7 +1294,7 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestCommand& c : manifest.shows)
         command("show", c);
     for (const ManifestCommand& c : manifest.calls)
-        command("call", c);
+        command("button", c);
     for (const ManifestCondition& c : manifest.conditions)
         text += std::format("unavailable \"{}\" \"{}\" {} {}\n", c.label, c.reason, c.objectClass, c.function);
     return text;

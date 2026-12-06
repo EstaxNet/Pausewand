@@ -1,10 +1,10 @@
 #include "red3/manifest.hpp"
 
 #include "core/manifest.hpp" // versionNumbers
+#include "core/manifest_syntax.hpp"
 
 #include <algorithm>
 #include <charconv>
-#include <format>
 #include <initializer_list>
 #include <sstream>
 #include <utility>
@@ -13,14 +13,25 @@ namespace xm::red3 {
 namespace {
 
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
-    {"game", &Manifest::game},       {"exe", &Manifest::exe},     {"engine", &Manifest::engine},
-    {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme}, {"translations", &Manifest::translations},
-    {"build", &Manifest::build},     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},       {"summon", &Manifest::summon},         {"root", &Manifest::root},         {"position", &Manifest::position}, {"world", &Manifest::world}, {"teleport", &Manifest::teleport}, {"inventory", &Manifest::inventory}, {"bindings", &Manifest::bindings},         {"texts", &Manifest::texts},     {"give", &Manifest::give}, {"remove", &Manifest::remove},
-};
-
-constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
-    {"call", &Manifest::calls},     {"worldcall", &Manifest::worldCalls},
-    {"toggle", &Manifest::toggles}, {"worldtoggle", &Manifest::worldToggles}, {"show", &Manifest::shows},
+    {"game", &Manifest::game},
+    {"exe", &Manifest::exe},
+    {"engine", &Manifest::engine},
+    {"version", &Manifest::supportVersion},
+    {"theme", &Manifest::theme},
+    {"translations", &Manifest::translations},
+    {"build", &Manifest::build},
+    {"gold", &Manifest::gold},
+    {"speed", &Manifest::speed},
+    {"summon", &Manifest::summon},
+    {"root", &Manifest::root},
+    {"position", &Manifest::position},
+    {"world", &Manifest::world},
+    {"teleport", &Manifest::teleport},
+    {"inventory", &Manifest::inventory},
+    {"bindings", &Manifest::bindings},
+    {"texts", &Manifest::texts},
+    {"give", &Manifest::give},
+    {"remove", &Manifest::remove},
 };
 
 // The keys a line may repeat, each value added to its list.
@@ -56,34 +67,12 @@ bool hexWords(std::istringstream& words, std::initializer_list<unsigned*> number
     return !(words >> word);
 }
 
-// The first word, or a quoted text, then the rest after spaces; false when either is missing.
-bool splitFirst(const std::string& text, std::string& first, std::string& rest)
+// A mark row's payload: an array's path, or classes (comma-separated) maybe with a condition.
+bool parseTarget(const std::string& payload, MarkLine& mark)
 {
-    std::size_t end = 0;
-    if (text.starts_with('"')) {
-        end = text.find('"', 1);
-        if (end == std::string::npos)
-            return false;
-        first = text.substr(1, end - 1);
-        ++end;
-    } else {
-        end = text.find_first_of(" \t");
-        first = text.substr(0, end);
-    }
-    const std::size_t at = end == std::string::npos ? std::string::npos : text.find_first_not_of(" \t", end);
-    rest = at == std::string::npos ? "" : text.substr(at);
-    return !first.empty() && !rest.empty();
-}
-
-// A mark line after its key: label, icon, flags, then an array's path, or classes (comma-separated) maybe with a condition.
-bool parseMark(const std::string& rest, MarkLine& mark)
-{
-    std::string after, target, word, more;
-    std::istringstream words;
-    if (splitFirst(rest, mark.label, after))
-        words.str(after);
-    bool read = static_cast<bool>(words >> mark.icon >> mark.flags >> target) &&
-                mark.flags.find_first_not_of("ht-") == std::string::npos;
+    std::istringstream words(payload);
+    std::string target, word, more;
+    bool read = static_cast<bool>(words >> target);
     if (read && words >> word) { // a condition: stored entities only
         mark.unless = word == "unless";
         read = (word == "if" || word == "unless") && (words >> mark.condition) && !(words >> more);
@@ -101,39 +90,26 @@ bool parseMark(const std::string& rest, MarkLine& mark)
     return read;
 }
 
+
 } // namespace
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
-    if (text.starts_with("\xEF\xBB\xBF"))
-        text.remove_prefix(3);
+    const auto read = syntax::lines(text, error);
+    if (!read)
+        return std::nullopt;
     Manifest manifest;
-    std::istringstream in{std::string(text)};
-    int number = 0;
-    for (std::string line; std::getline(in, line);) {
-        ++number;
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        if (line.find_first_not_of(" \t") == std::string::npos || line.starts_with('#'))
-            continue;
-        const std::size_t keyEnd = line.find_first_of(" \t");
-        const std::string key = line.substr(0, keyEnd);
-        const std::size_t restAt = keyEnd == std::string::npos ? std::string::npos : line.find_first_not_of(" \t", keyEnd);
-        std::string rest = restAt == std::string::npos ? "" : line.substr(restAt);
-        while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t'))
-            rest.pop_back();
+    for (const syntax::Line& line : *read) {
+        const std::string& key = line.kind;
+        const std::string& rest = line.rest;
         const auto bad = [&](std::string_view usage) {
-            error = std::format("line {}: {}", number, usage);
+            error = syntax::at(line.number, usage);
             return std::nullopt;
         };
         std::string* single = nullptr;
         for (const auto& [name, field] : kSingleKeys)
             if (key == name)
                 single = &(manifest.*field);
-        std::vector<Line>* labelled = nullptr;
-        for (const auto& [name, field] : kLabelledKeys)
-            if (key == name)
-                labelled = &(manifest.*field);
         std::vector<std::string>* list = nullptr;
         for (const auto& [name, field] : kListKeys)
             if (key == name)
@@ -142,73 +118,88 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         for (const PairKey& candidate : kPairKeys)
             if (key == candidate.key)
                 pair = &candidate;
+        std::string why; // what the grammar refused in a row, said after the line's usage
+        const auto said = [&](std::string usage) { return bad(why.empty() ? usage : usage + ": " + why); };
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
             *single = rest;
-        } else if (labelled) {
-            Line entry;
-            if (!splitFirst(rest, entry.label, entry.command))
-                return bad(key + " <label> <command>");
+        } else if (key == "button" || key == "switch") {
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+                return said(key + " [world] <label> <command>");
             // An on / off line with one part left out: the trimmed line keeps only its " /" or "/ " (never a command).
-            const bool aSwitch = key == "toggle" || key == "worldtoggle";
-            if (aSwitch && (entry.command.ends_with(" /") || entry.command.starts_with("/ ") || entry.command == "/"))
-                return bad(key + " <label> <on command> / <off command>: both parts needed");
-            labelled->push_back(std::move(entry));
+            const std::string& command = row->payload;
+            if (key == "switch" && (command.ends_with(" /") || command.starts_with("/ ") || command == "/"))
+                return bad("switch [world] <label> <on command> / <off command>: both parts needed");
+            const bool world = row->page == syntax::Page::World;
+            auto& lines = key == "button" ? (world ? manifest.worldCalls : manifest.calls)
+                                          : (world ? manifest.worldToggles : manifest.toggles);
+            lines.push_back({row->label, command, {}});
+        } else if (key == "show") {
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+                return said("show <label> <path>");
+            manifest.shows.push_back({row->label, row->payload, {}});
         } else if (key == "amount") {
-            Line entry;
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"default"}, {}, why) || row->option("default").empty())
+                return said("amount <label> default=<amount> <command>");
+            manifest.amounts.push_back({row->label, row->payload, row->option("default")});
+        } else if (key == "hold") {
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            std::string path, value;
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !syntax::firstWord(row->payload, path, value) ||
+                (value != "0" && value != "1"))
+                return said("hold <label> <path> <0|1>");
+            manifest.heldFlags.push_back({row->label, path, value == "1"});
+        } else if (key == "mark") {
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <array, or classes [if|unless <condition>]>";
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, why) || row->option("icon").empty())
+                return said(usage);
+            MarkLine mark{.label = row->label, .icon = row->option("icon"), .hostile = row->flags.contains("hostile"),
+                          .treasure = row->flags.contains("treasure")};
+            if (!parseTarget(row->payload, mark))
+                return bad(usage);
+            manifest.marks.push_back(std::move(mark));
+        } else if (key == "creature") {
+            constexpr const char* usage = "creature <group> <name key> [picture=<texture>] <alias>";
+            Creature creature;
             std::string after;
-            if (!splitFirst(rest, entry.label, after) || !splitFirst(after, entry.amount, entry.command))
-                return bad("amount <label> <default> <command>");
-            manifest.amounts.push_back(std::move(entry));
+            if (!syntax::firstWord(rest, creature.group, after))
+                return bad(usage);
+            const auto row = syntax::row(after, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"picture"}, {}, why) || row->payload.find_first_of(" '\"") != std::string::npos)
+                return said(usage);
+            creature.nameKey = row->label;
+            creature.alias = row->payload;
+            creature.picture = row->option("picture");
+            manifest.creatures.push_back(std::move(creature));
         } else if (list) {
             if (rest.empty())
                 return bad(key + " <value>");
             list->push_back(rest);
         } else if (pair) {
             std::string first, second;
-            if (!splitFirst(rest, first, second))
+            if (!syntax::firstWord(rest, first, second) || second.empty())
                 return bad(pair->usage);
             (manifest.*(pair->field))[first] = second;
-        } else if (key == "creature") {
-            constexpr const char* usage = "creature <group> <name key> <alias> [picture]";
-            Creature creature;
-            std::string after, aliasAndPicture;
-            if (!splitFirst(rest, creature.group, after) || !splitFirst(after, creature.nameKey, aliasAndPicture))
-                return bad(usage);
-            if (!splitFirst(aliasAndPicture, creature.alias, creature.picture))
-                creature.alias = aliasAndPicture; // no picture
-            if (creature.alias.empty() || creature.alias.find_first_of("'\"") != std::string::npos ||
-                creature.picture.find(' ') != std::string::npos)
-                return bad(usage);
-            manifest.creatures.push_back(std::move(creature));
         } else if (key == "freecamera") {
             std::string getters;
-            if (!splitFirst(rest, manifest.freeCamera, getters) ||
-                !splitFirst(getters, manifest.freeCameraGetter, manifest.freeCameraState) ||
-                manifest.freeCameraState.find(' ') != std::string::npos)
+            if (!syntax::firstWord(rest, manifest.freeCamera, getters) ||
+                !syntax::firstWord(getters, manifest.freeCameraGetter, manifest.freeCameraState) ||
+                manifest.freeCameraState.empty() || manifest.freeCameraState.find(' ') != std::string::npos)
                 return bad("freecamera <method> <place getter> <state getter>");
-        } else if (key == "icons") {
-            if (!splitFirst(rest, manifest.iconCache, manifest.iconPart) || manifest.iconPart.find(' ') != std::string::npos)
-                return bad("icons <texture cache> <part of its names>");
+        } else if (key == "pictures") {
+            if (!syntax::firstWord(rest, manifest.iconCache, manifest.iconPart) || manifest.iconPart.empty() ||
+                manifest.iconPart.find(' ') != std::string::npos)
+                return bad("pictures <texture cache> <part of its names>");
         } else if (key == "camera") {
             std::istringstream words(rest);
             CameraLayout& camera = manifest.camera;
             if (!(words >> camera.world >> camera.getter) || !hexWords(words, {&camera.place, &camera.angles, &camera.fov}))
                 return bad("camera <world> <getter> <place> <angles> <fov>, the offsets in hexadecimal");
-        } else if (key == "mark") {
-            MarkLine mark;
-            if (!parseMark(rest, mark))
-                return bad("mark <label> <icon> <flags: h, t or -> <array, or classes [if|unless <condition>]>");
-            manifest.marks.push_back(std::move(mark));
-        } else if (key == "holdflag") {
-            HeldFlag held;
-            std::string after, value;
-            if (!splitFirst(rest, held.label, after) || !splitFirst(after, held.path, value) ||
-                (value != "0" && value != "1"))
-                return bad("holdflag <label> <path> <0|1>");
-            held.value = value == "1";
-            manifest.heldFlags.push_back(std::move(held));
         } else if (key == "overlayhide") {
             if (rest.empty() || rest.find(' ') != std::string::npos)
                 return bad("overlayhide <getter()> or <property path>");
@@ -233,10 +224,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("items <array offset> <item size> <name offset> <quantity offset>, in hexadecimal");
             manifest.items = layout;
         } else if (key == "describe") {
-            std::string row, said;
-            if (!splitFirst(rest, row, said))
+            std::string row, explanation;
+            if (!syntax::firstWord(rest, row, explanation) || explanation.empty())
                 return bad("describe <row text> <its line>");
-            manifest.descriptions[row] = said;
+            manifest.descriptions[row] = explanation;
         } else if (key == "requires") {
             manifest.requiredMenu = rest;
             if (!versionNumbers(rest))
@@ -258,7 +249,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     }
     // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
     if (!manifest.heldFlags.empty() && manifest.root.empty()) {
-        error = "holdflag lines need the root line: the game's object their paths start from";
+        error = "hold lines need the root line: the game's object their paths start from";
         return std::nullopt;
     }
     if (!manifest.remove.empty() && manifest.inventory.empty()) {
@@ -333,14 +324,23 @@ std::vector<std::string> commands(const std::string& text)
 {
     constexpr std::string_view kThen = "; ";
     std::vector<std::string> out;
-    for (std::size_t start = 0;;) {
-        const std::size_t end = text.find(kThen, start);
-        if (std::string one = text.substr(start, end - start); !one.empty())
-            out.push_back(std::move(one));
-        if (end == std::string::npos)
-            return out;
-        start = end + kThen.size();
+    // A continuation line (joined with a line break) is a command of its own: its indentation and a ";" ending the
+    // line before it taken off.
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        line.erase(0, line.find_first_not_of(" \t"));
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == ';'))
+            line.pop_back();
+        for (std::size_t start = 0;;) {
+            const std::size_t end = line.find(kThen, start);
+            if (std::string one = line.substr(start, end - start); !one.empty())
+                out.push_back(std::move(one));
+            if (end == std::string::npos)
+                break;
+            start = end + kThen.size();
+        }
     }
+    return out;
 }
 
 bool setsState(const std::string& command)

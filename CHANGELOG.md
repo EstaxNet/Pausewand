@@ -9,6 +9,25 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-06
+
+One manifest syntax for every engine: the rows of an Unreal, CryEngine or REDengine 3 manifest are written the same way.
+
+### Changed
+
+- The manifests' rows follow one grammar, read by one parser (`src/core/manifest_syntax`):
+  `<kind> [world] <label> [options] <the rest>`, an option being `name=value` or `+flag` after the label (`::` ends
+  them), the rest the engine's own (Lua, console commands, Unreal paths). A line starting with a space or a tab
+  continues the one before it, in every engine. Unknown options and flags are refused, with their line.
+- The same words in every engine: `button [world]` (was `call`, `worldcall`, CryEngine's `command`, now
+  `button world <label> +console`), `switch [world]` (was REDengine 3's `toggle` and `worldtoggle`, CryEngine's
+  `playerswitch` and `switch`), `hold` (was Unreal's `value`, `effect` and `grant`, now `hold <label> +effect|+grant`,
+  REDengine 3's `holdflag`), `mark <label> icon=<icon> [+hostile] [+treasure]` (was Unreal's `detect`, the
+  icon and flags as words), `creature <group> <name> [picture=...]` (was CryEngine's `summon`), `pictures` (was
+  `icons` in CryEngine and REDengine 3), `amount <label> default=<n>`. A manifest of an older menu is refused: a
+  support and its menu ship together.
+- The manifest written by the creators' Export uses these words.
+
 ## [0.4.0] - 2026-12-06
 
 REDengine 3 grows into a full support: values, inventory, pictures, positions, free camera, Overlay, held switches.

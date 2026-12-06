@@ -8,9 +8,11 @@
 //     engine redengine3
 //     version 1.0.0 | theme <file> | translations <file> | build <exeBuild> | requires <menu version>
 //
-//     call <label> <command>            a button on the Player page (several commands: separated by "; ", one frame)
-//     worldcall <label> <command>       a button on the World page
-//     toggle <label> <command>          a switch on the Player page; the command runs at each change: a game's own
+// Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <command>.
+//
+//     button [world] <label> <command>  a button on the Player page, or the World page (several commands: separated by
+//                                       "; ", one frame)
+//     switch [world] <label> <command>  a switch on the Player page, or the World page; the command runs at each change: a game's own
 //                                       on/off command ("god()"), one given {on} as true or false ("ShowAllFT({on})"),
 //                                       or a command for on and one for off, split at the last " / " ("addfact('x') /
 //                                       removefact('x')"), each maybe several separated by "; "; the last two given the
@@ -18,7 +20,6 @@
 //                                       stalled (a load), and after a game's own on/off command of their page. A command
 //                                       without {on} holding " / " is read as on / off: a division needs {on}; "; "
 //                                       always separates two commands, even in quotes
-//     worldtoggle <label> <command>     a toggle line's switch, on the World page
 //     freecamera <method> <place getter> <state getter>   the World page's Free camera: the engine's own, turned
 //                                       on and off by the game's object's native method (its one parameter a bool,
 //                                       "EnableFreeCamera"), moved by the module from the keyboard and mouse through the
@@ -29,17 +30,17 @@
 //     camera <world> <getter> <place> <angles> <fov>   the game's camera: the world object's path ("activeWorld"),
 //                                       its getter of the camera director ("GetCameraDirector"), and the director's
 //                                       offsets of its place, angles and field of view, in hexadecimal
-//     mark <label> <icon> <flags> <array>   one switch: the things an array property holds ("player.hostileEnemies"),
-//                                       marked where they stand; flags h (an enemy, red, the threat alert), t (a
-//                                       treasure, the detector) or -; icon as the CryEngine module's (chest, swords...)
-//     mark <label> <icon> <flags> <Class>[,<Class>...] [if|unless <condition>]   the stored entities of those classes
+//     mark <label> icon=<icon> [+hostile] [+treasure] <array>   one switch: the things an array property holds
+//                                       ("player.hostileEnemies"), marked where they stand; +hostile an enemy (red, the
+//                                       threat alert), +treasure the detector's; icon as the CryEngine module's (chest...)
+//     mark <label> icon=<icon> [flags] <Class>[,<Class>...] [if|unless <condition>]   the stored entities of those classes
 //                                       (with storage), maybe only those meeting it: a bool property ("isEmpty"), or
 //                                       an inventory's path then "#*" (it holds something: "inv#*", with items)
 //     storage <member> <elements> <count> <size>   the game object's storage of gameplay entities (hexadecimal)
 //     health <manager> <stats> <kind> <size> <current> <most> <kind at>   the enemies' health bars over their markers
-//                                       (the h lines' things): their manager's path, its array of stats and the property
+//                                       (the +hostile lines' things): their manager's path, its array of stats and the property
 //                                       naming the health's kind; the stats' size and offsets, in hexadecimal
-//     holdflag <label> <path> <0|1>     a switch on the Player page keeping a bool property (only: one byte is
+//     hold <label> <path> <0|1>         a switch on the Player page keeping a bool property (only: one byte is
 //                                       written) at that value while on
 //                                       (written again a few times a second: a load remakes it); the game's own given
 //                                       back when off ("player.isGameplayVisible 0"; with root)
@@ -50,9 +51,10 @@
 //     gold <command>                    adds {count} money: the Player page's Gold to add ("addmoney({count})")
 //     speed <command>                   sets the game's speed to {speed}: the World page's Game speed ("slow({speed})")
 //     summon <command>                  brings {count} of the creature {alias}: the Summon page ("spawn('{alias}',{count})")
-//     creature <group> <name key> <alias> [picture]   a creature the Summon page offers, its name in the game's texts
-//                                       (with texts), its picture in the texture cache (with icons: "textures\journal\...")
-//     amount <label> <default> <command>   an amount typed on the Player page, run with {count} at each Enter
+//     creature <group> <name key> [picture=<texture>] <alias>   a creature the Summon page offers, its name in the
+//                                       game's texts (with texts), its picture in the texture cache (with pictures:
+//                                       "textures\journal\...")
+//     amount <label> default=<amount> <command>   an amount typed on the Player page, run with {count} at each Enter
 //
 // Values read from the game's objects (red3/objects), shown at the top of the Player page:
 //     root <C++ class>                  the game's object, where each path starts ("CR4Game")
@@ -76,7 +78,7 @@
 //     texts <path>                      the texts file, {language} replaced by the menu's language (or its textlanguage)
 //     textlanguage <menu> <file>        the texts file's name for a menu language ("ja jp")
 //     group <category> <Group>          the page's group of a category of items; others go to Miscellaneous
-//     icons <cache> <part>              the items' pictures: the texture cache (from the executable's folder) holding
+//     pictures <cache> <part>           the items' pictures: the texture cache (from the executable's folder) holding
 //                                       them, each under its item's icon path after <part> ("gui_new\")
 //     hide <tag>                        the items with this tag are not offered (quest items...)
 //     give <command>                    adds {count} of the item {key} ("additem('{key}',{count})")
@@ -84,7 +86,7 @@
 //                                       once, or one each time when it has no {count} ("removeitem('{key}')", run as
 //                                       many times, in the same frame; several commands separated by "; "); never more than is carried
 //
-// A label with spaces is quoted. Lines starting with # are comments.
+// A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
 
 #include <map>
 #include <optional>
@@ -103,7 +105,7 @@ struct Line {
 // A creature the Summon page offers: its group there, the key of its name in the game's texts, its resource alias.
 struct Creature {
     std::string group, nameKey, alias;
-    std::string picture; // in the texture cache, as the icons line indexes it; "" without
+    std::string picture; // in the texture cache, as the pictures line indexes it; "" without
 };
 
 // The game's camera, through the world object's camera director: the world's path, the getter whose member is the
@@ -134,11 +136,13 @@ struct HeldFlag {
     bool value = false;
 };
 
-// One switch of the Overlay page: its label, icon, flags (h: an enemy, t: a treasure), and what it marks: an array's
+// One switch of the Overlay page: its label, icon, whether its things are enemies (+hostile: red, the threat alert) or
+// treasures (+treasure: the detector), and what it marks: an array's
 // things (a path, "player.hostileEnemies"), or the stored entities of classes (comma-separated), maybe only those
 // meeting a condition ("if inv#*", "unless isEmpty").
 struct MarkLine {
-    std::string label, icon, flags, array;
+    std::string label, icon, array;
+    bool hostile = false, treasure = false;
     std::vector<std::string> classes;
     std::string condition;
     bool unless = false;
@@ -154,7 +158,7 @@ struct Manifest {
     std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;
     std::string texts, give, remove;
-    std::string iconCache, iconPart; // the icons line: the texture cache, the part of its names an icon path follows
+    std::string iconCache, iconPart; // the pictures line: the texture cache, the part of its names an icon path follows
     std::map<std::string, std::string> textLanguages, groups;
     std::vector<Line> calls, worldCalls, toggles, worldToggles, amounts, shows;
     ItemLayout items;
@@ -174,12 +178,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 // The command with each {name} replaced by its value.
 std::string fill(std::string command, const std::map<std::string, std::string>& values);
 
-// A toggle line's command for that state: its part before " / " for on and after it for off, or {on} given true or
+// A switch line's command for that state: its part before " / " for on and after it for off, or {on} given true or
 // false; a game's own on/off command as it is.
 std::string toggleCommand(const std::string& command, bool on);
 // A command's parts separated by "; ", run one after the other ("removefact('x'); addfact('x')").
 std::vector<std::string> commands(const std::string& text);
-// Whether a toggle line sets the state it is given (a {on}, or an on and an off command), rather than flipping it.
+// Whether a switch line sets the state it is given (a {on}, or an on and an off command), rather than flipping it.
 bool setsState(const std::string& command);
 
 } // namespace xm::red3

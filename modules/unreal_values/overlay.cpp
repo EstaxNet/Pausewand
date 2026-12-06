@@ -1,4 +1,4 @@
-// The Overlay page. Once a second, on the holder's thread, the live objects the detect lines name, within range, become
+// The Overlay page. Once a second, on the holder's thread, the live objects the mark lines name, within range, become
 // points (a place, a label, a color, a distance); at each frame the menu is closed, the menu's overlay draws them where
 // the player's camera sees them (the camera read at that frame), or as an arrow at the screen's edge. The detector beeps
 // faster and higher as the player nears the closest point of a line marked "beep" (the treasures).
@@ -116,7 +116,7 @@ std::atomic<bool> g_looking = false; // a look queued or running: the next waits
 // load they would be the last world's; older than this, they are not drawn.
 std::atomic<unsigned long long> g_lookedAt = 0;
 constexpr unsigned long long kStaleMs = 10000; // the holder's thread is shared: a look may wait a few seconds
-// The object table is walked a slice per look: the objects of the detect lines' classes found there are the
+// The object table is walked a slice per look: the objects of the mark lines' classes found there are the
 // candidates each look weighs (a full walk each second would keep the holder's thread, which holds the values, busy).
 constexpr std::size_t kSlice = 60000;
 // The last look within this, the session follows on: what was used up meanwhile and the way walked count.
@@ -152,7 +152,7 @@ bool stale()
     return GetTickCount64() - lookedAt > kStaleMs;
 }
 
-// The map's marker is the point past the last detect line.
+// The map's marker is the point past the last mark line.
 bool isMapMarker(const Point& point)
 {
     return point.line == g_lines.size();
@@ -219,7 +219,7 @@ std::string titleOf(std::uintptr_t definition)
     return found == g_titles.end() ? std::string{} : found->second;
 }
 
-// Whether `object` is of one of the classes a detect line names, separated by '|' (the kinds of merchants).
+// Whether `object` is of one of the classes a mark line names, separated by '|' (the kinds of merchants).
 bool isAny(const xm::unreal::Reader& ue, std::uintptr_t object, std::string_view classes)
 {
     for (const auto part : std::views::split(classes, '|'))
@@ -228,7 +228,7 @@ bool isAny(const xm::unreal::Reader& ue, std::uintptr_t object, std::string_view
     return false;
 }
 
-// The next slice of the object table: its objects of the detect lines' classes join the candidates, those of the
+// The next slice of the object table: its objects of the mark lines' classes join the candidates, those of the
 // slice that were and no longer are (freed, replaced) leave.
 void walk(const xm::unreal::Reader& ue, std::vector<Candidate>& candidates)
 {
@@ -386,7 +386,7 @@ std::vector<std::size_t> usedUp(const xm::unreal::Reader& ue, const std::vector<
     return done;
 }
 
-// What the detect lines name around the player, now.
+// What the mark lines name around the player, now.
 // The character's controller's bShowMouseCursor: its byte and its bit. A bool of a bit field has no mask in what the
 // reader gives, but the engine declares these bools in order from the lowest bit, and reflection lists them in that
 // order: the field's rank among the bools at its offset is its bit.
@@ -464,7 +464,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     float nearest = -1, enemy = -1;
     for (const Candidate& candidate : candidates)
         if (auto point = pointOf(ue, candidate, *here, range, minimum, hostile)) {
-            if (g_lines[point->line].beep && (nearest < 0 || point->distance < nearest))
+            if (g_lines[point->line].treasure && (nearest < 0 || point->distance < nearest))
                 nearest = point->distance;
             if (g_lines[point->line].hostile && (enemy < 0 || point->distance < enemy))
                 enemy = point->distance;
@@ -691,7 +691,7 @@ void draw(PwCanvas* canvas, void*)
     screen::draw(*g_host, canvas, g_switches, std::move(frame));
 }
 
-// The Overlay page (overlay_screen's rows): one switch per detect line, then the map's marker and the herbalist.
+// The Overlay page (overlay_screen's rows): one switch per mark line, then the map's marker and the herbalist.
 void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
 {
     screen::Page page;

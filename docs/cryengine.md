@@ -56,11 +56,13 @@ carried return mygame.carriedLines()
 catalog return mygame.catalogLines()
 give mygame.give("{key}", {count})
 remove player.inventory:DeleteItemOfClass("{key}", {count})
-icons ../../Data/GameData.pak Libs/UI/Textures/Icons/Items/ _icon.dds
+pictures ../../Data/GameData.pak Libs/UI/Textures/Icons/Items/ _icon.dds
 ```
 
-A line starting with a space or a tab continues the line before it, so that longer Lua stays readable. A label with
-spaces is quoted.
+The rows follow the grammar every engine's manifest shares: `<kind> [world] <label> [options] <Lua>`. A label with
+spaces is quoted; an option is `name=value` or `+flag`, after the label and before the Lua (`::` ends the options, for
+Lua that would start like one, `x=1`). A line starting with a space or a tab continues the line before it, so that
+longer Lua stays readable.
 
 | Line | What it does |
 |---|---|
@@ -70,17 +72,15 @@ spaces is quoted.
 | `define <Lua>` | Run before the lines below, once per Lua state: helpers they share, in a global table of their own (its `local`s are seen only by the functions it defines). |
 | `ready <Lua>` | Returns true once a save is loaded; the other lines wait for it. |
 | `overlayhide <Lua>` | Optional. True while nothing may be drawn over the game (its photo mode, its pauses): the Overlay page's marks, radar and alerts wait. Read with the marks, twice a second. |
-| `switch <label> <Lua>` | A switch on the World page (a quoted label: its whole text). The Lua runs with `{on}` `true` or `false` when it changes, and again after each load while it is on; one never switched on is not given its `false`. |
-| `playerswitch <label> <Lua>` | A `switch` shown on the Player page: the hero's own (invisibility, no fall damage...). |
+| `switch [world] <label> <Lua>` | A switch on the Player page (the hero's own: invisibility, no fall damage...), or with `world` the World page (a quoted label: its whole text). The Lua runs with `{on}` `true` or `false` when it changes, and again after each load while it is on; one never switched on is not given its `false`. |
 | `paramswitch <label> <key>=<value>...` | A Player page switch giving the engine's RPG parameters (its `rpg_param` table's keys, `BaseInventoryCapacity`) these values while on, and their own back when off, as a mod of its tables would at start. Each is found where the engine reads it: its offset from the code that registers its name, the structure from the global the code loads it through, then reads as a float (a parameter the code never reads that way is found in the structure another one of its line found). It takes effect at once. |
-| `summon <group> <title> <class> <soul> [picture]` | A creature on the Summon page, with its picture when given (a DDS's path in the `icons` line's pak) (a grid, as in Unreal games: a quantity, Summon, Remove), made where the player looks. Made as the engine's own spawners make theirs, through the function their requests run through (found by the soul properties it writes, `sharedSoulInstanceId` and `soulPool`), so that its AI runs: an entity from the script system's `SpawnEntity` stands still. `<class>` is the entity class (`Wolf`, `NPC`), `<soul>` the soul's GUID. For engines whose characters have souls. |
-| `command <label> <console command>` | A button on the World page running one of the game's console commands (`System.ExecuteCommand`), cheat-protected ones too: the engine's dev mode (what its `-devmode` argument turns on) is on while that chunk runs, on the game's main thread, and back off at once. The flag is found in `CSystem::SetDevMode`, called after the engine reads its `nodevmode` argument; `CSystem`, by its RTTI, among the script system's members. |
+| `creature <group> <title> [picture=<dds>] <class> <soul>` | A creature on the Summon page, with its picture when given (a DDS's path in the `pictures` line's pak) (a grid, as in Unreal games: a quantity, Summon, Remove), made where the player looks. Made as the engine's own spawners make theirs, through the function their requests run through (found by the soul properties it writes, `sharedSoulInstanceId` and `soulPool`), so that its AI runs: an entity from the script system's `SpawnEntity` stands still. `<class>` is the entity class (`Wolf`, `NPC`), `<soul>` the soul's GUID. For engines whose characters have souls. |
+| `button world <label> +console <console command>` | A button on the World page running one of the game's console commands (`System.ExecuteCommand`), cheat-protected ones too: the engine's dev mode (what its `-devmode` argument turns on) is on while that chunk runs, on the game's main thread, and back off at once. The flag is found in `CSystem::SetDevMode`, called after the engine reads its `nodevmode` argument; `CSystem`, by its RTTI, among the script system's members. |
 | `levels <most> <title>` | A page of its own, on the Player page, for the level lines: their sliders go from 0 to `<most>`. |
 | `level <label> <Lua>` | A slider on that page. The Lua runs with `{level}` `nil` to read the level, or the one the player moved the slider to, and returns the level after: `<level>`, or `<level>` and a tab then the row's text in the player's language (the game's own name). `nil` for one the character lacks: no row. All the level lines are read in one chunk, once a second. |
-| `worldcall <label> <Lua>` | A button on the World page (the time of day...), as `call` is on the Player page. |
 | `playing <Lua>` | Optional. Returns true once the save's loading is over and the world runs (a game may make its player before its loading screen ends). The overlay waits for it; without it, `ready` is enough. |
 | `hold <label> <Lua>` | A switch, "Infinite *label*" (a quoted label: its whole text). Its Lua runs four times a second while it is on. |
-| `call <label> <Lua>` | A button. |
+| `button [world] <label> <Lua>` | A button on the Player page, or with `world` the World page (the time of day...). |
 | `show <label> <Lua>` | A value read once a second, shown on the Player page (and pinnable). |
 | `gold <Lua>` | Adds `{count}` money: the Player page's *Gold to add*. A negative count takes some away, when the Lua says how. |
 | `describe <row> <text>` | The explanation under that row. |
@@ -90,8 +90,8 @@ spaces is quoted.
 | `give <Lua>`, `remove <Lua>` | Add or remove `{count}` of the item `{key}`. The four inventory lines come together. |
 | `fov <Lua>`, `setfov <Lua>` | The Pausewand page's *Field of view*, -10° to +30°: `fov` returns the view's degrees as the game has them, `setfov` sets them to `{degrees}`. A view the game changes itself (a zoom, its own setting) becomes the one the degrees are added to. Together. |
 | `camera <Lua>` | The view for the Overlay page: `"x y z  fx fy fz  ux uy uz  fov"`, its place, the direction it looks, its up and its vertical field of view in radians. Read again at each game update while the overlay is on, so that the marks follow the camera. |
-| `mark <label> <icon> <Lua>` | One switch of the Overlay page: the points within `{range}` metres (and worth `{minimum}` or more, when a line names it: the page then has the Minimum value choice), one per line, `"x y z"`, then by tabs a title and flags (`s` theft, `l` locked, `h` an enemy, drawn in red, heard by the threat alert; `t` a treasure, heard by the treasure detector), then by a tab the thing's own id: with it, the session summary counts a point gone while near (emptied, picked up, defeated). Icons as an Unreal `detect` line's. Drawn while the menu is closed and the game hides its cursor: the closest of each line with its title, the others with their distance, an arrow at the screen's edge for the closest out of view. The page also has the radar, and with the menu's tone (SDK 1.3) the threat alert and the treasure detector, as an Unreal game's. Needs the camera line. |
-| `icons <pak> <prefix> <suffix>` | Item pictures: the file *prefix* + icon + *suffix* of that zip archive, relative to the executable's folder. DDS in BC1, BC3, BC7 or 8-bit RGBA, read by the module (`src/cry/pak.cpp`) and given to the menu as pixels (SDK 1.5). |
+| `mark <label> icon=<icon> <Lua>` | One switch of the Overlay page: the points within `{range}` metres (and worth `{minimum}` or more, when a line names it: the page then has the Minimum value choice), one per line, `"x y z"`, then by tabs a title and flags (`s` theft, `l` locked, `h` an enemy, drawn in red, heard by the threat alert; `t` a treasure, heard by the treasure detector), then by a tab the thing's own id: with it, the session summary counts a point gone while near (emptied, picked up, defeated). Icons as an Unreal `mark` line's. Drawn while the menu is closed and the game hides its cursor: the closest of each line with its title, the others with their distance, an arrow at the screen's edge for the closest out of view. The page also has the radar, and with the menu's tone (SDK 1.3) the threat alert and the treasure detector, as an Unreal game's. Needs the camera line. |
+| `pictures <pak> <prefix> <suffix>` | Item pictures: the file *prefix* + icon + *suffix* of that zip archive, relative to the executable's folder. DDS in BC1, BC3, BC7 or 8-bit RGBA, read by the module (`src/cry/pak.cpp`) and given to the menu as pixels (SDK 1.5). |
 
 `{count}` and `{key}` are replaced before the Lua runs. Group names and labels are English: the menu translates the ones
 it knows, and the game's translations file the others.

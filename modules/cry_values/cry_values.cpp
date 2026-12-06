@@ -588,7 +588,7 @@ std::vector<Item> parseItems(const std::string& text)
     return items;
 }
 
-// The items' and summons' pictures, from the game's pak (the manifest's icons line), decoded on the worker, by their
+// The items' and summons' pictures, from the game's pak (the manifest's pictures line), decoded on the worker, by their
 // icon names or picture paths.
 xm::modules::pictures::Store g_pictures;
 
@@ -605,7 +605,7 @@ void loadPictures(const std::vector<Item>& items)
     }
 }
 
-// The icons line's pak, opened: false (and said) when it cannot be.
+// The pictures line's pak, opened: false (and said) when it cannot be.
 bool openIcons(xm::cry::Pak& pak)
 {
     const xm::cry::Icons& icons = *g_manifest->icons;
@@ -756,11 +756,11 @@ void act(const std::vector<Item>& shown, const std::string& line, const char* wh
     g_carriedWanted = nowMs();
 }
 
-// ---- Summon page (the manifest's summon lines): creatures made where the player looks, as the engine's own spawners
+// ---- Summon page (the manifest's creature lines): creatures made where the player looks, as the engine's own spawners
 // make theirs, so that their AI runs; the same grid as an Unreal game's.
 
 std::mutex g_summonLock;
-std::vector<std::vector<std::string>> g_summoned; // per summon line: the names of the creatures made (under g_summonLock)
+std::vector<std::vector<std::string>> g_summoned; // per creature line: the names of the creatures made (under g_summonLock)
 std::unordered_map<std::string, std::uintptr_t> g_classes; // entity class name -> its class (worker only)
 constexpr float kSummonAhead = 8;   // metres ahead of the player
 constexpr float kSummonSpacing = 1.5; // metres between creatures made together
@@ -806,7 +806,7 @@ std::uintptr_t entityClass(const std::string& name)
     return found;
 }
 
-// `count` creatures of a summon line, side by side where the player looks, on the ground.
+// `count` creatures of a creature line, side by side where the player looks, on the ground.
 void summon(std::size_t line, int count)
 {
     const xm::cry::Summon& what = g_manifest->summons[line];
@@ -856,7 +856,7 @@ void summon(std::size_t line, int count)
     g_host->notify(xm::trf("Summoned: {}", counted(title, made)).c_str());
 }
 
-// The last `count` creatures of a summon line made, removed, newest first (those the game removed already, skipped).
+// The last `count` creatures of a creature line made, removed, newest first (those the game removed already, skipped).
 void unsummon(std::size_t line, int count)
 {
     std::vector<std::string> names;

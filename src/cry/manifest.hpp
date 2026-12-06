@@ -12,13 +12,14 @@
 //     ready <Lua>                       true once a save is loaded (the lines below run only then)
 //     playing <Lua>                     true once the save's loading is over and the world runs: the overlay waits for
 //                                       it (without it, ready is enough)
+// Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <Lua>.
+//
 //     hold <label> <Lua>                a switch "Infinite <label>" (a quoted label: its whole text); the Lua runs four
 //                                       times a second while it is on
-//     call <label> <Lua>                a button
+//     button [world] <label> <Lua>     a button, on the Player page or the World page (the time of day...)
 //     show <label> <Lua>                a value shown (and pinnable), read once a second
 //     paramswitch <label> <key>=<value>...   a switch giving the engine's RPG parameters (its rpg_param table's keys)
 //                                       these values while on, their own back when off
-//     playerswitch <label> <Lua>        a switch line's switch, on this page (the hero's own: invisibility...)
 //     levels <most> <page title>        a page of its own for the level lines, their sliders from 0 to <most>
 //     level <label> <Lua>               a slider on that page: the Lua runs with {level} nil to read, a number to set
 //                                       it, and answers the level after, "<level>" or "<level>\t<title>" (the row's
@@ -30,16 +31,16 @@
 //     speed <Lua>                       sets the game's speed to {speed} (0.25 to 4): the Game speed choice
 //     position <Lua>                    where the character stands: "x y z map", map a word
 //     teleport <Lua>                    moves the character to {x} {y} {z}: saved positions, the last point
-//     switch <label> <Lua>              a switch (a quoted label: its whole text); the Lua runs with {on} true or
-//                                       false when it changes, and again after each load while it is on
-//     worldcall <label> <Lua>           a button (the time of day...)
-//     command <label> <console command> a button running one of the game's console commands, cheat-protected ones
-//                                       too (the engine's dev mode on while it runs)
+//     switch [world] <label> <Lua>      a switch, on the Player page (the hero's own: invisibility...) or this one (a
+//                                       quoted label: its whole text); the Lua runs with {on} true or false when it
+//                                       changes, and again after each load while it is on
+//     button world <label> +console <console command>   a button running one of the game's console commands,
+//                                       cheat-protected ones too (the engine's dev mode on while it runs)
 //
 // The Summon page:
-//     summon <group> <title> <class> <soul> [picture]   a creature (group and title: a word, or quoted), made
-//                                       where the player looks as the engine's spawners make theirs (its own AI); its
-//                                       picture, a DDS in the icons line's pak
+//     creature <group> <title> [picture=<dds>] <class> <soul>   a creature (group and title: a word, or quoted),
+//                                       made where the player looks as the engine's spawners make theirs (its own AI);
+//                                       its picture, a DDS in the pictures line's pak
 //
 // The Pausewand page's Field of view (both or neither):
 //     fov <Lua>                         the view's degrees, as the game has them now
@@ -49,7 +50,7 @@
 //     camera <Lua>                      the view: "x y z  fx fy fz  ux uy uz  fov", its place, the direction it looks,
 //                                       its up, and its vertical field of view in radians
 //     overlayhide <Lua>                 true while nothing may be drawn over the game (its photo mode, its pauses)
-//     mark <label> <icon> <Lua>         one switch: the points around the player within {range} metres (and worth
+//     mark <label> icon=<icon> <Lua>    one switch: the points around the player within {range} metres (and worth
 //                                       {minimum} or more, when named: the page's Minimum value), one per line,
 //                                       "x y z", then by tabs its title, its flags (s: theft, l: locked, h: an enemy,
 //                                       in red and for the threat alert, t: a treasure, for the detector) and the
@@ -62,7 +63,7 @@
 //     catalog <Lua>                     every item that can be added, same fields (quantity ignored)
 //     give <Lua>                        adds {count} of the item {key}
 //     remove <Lua>                      removes {count} of the carried item {key}
-//     icons <pak> <prefix> <suffix>     pictures: <icon> is the file <prefix><icon><suffix> of that pak of the game's
+//     pictures <pak> <prefix> <suffix>  the items' pictures: <icon> is the file <prefix><icon><suffix> of that pak of the game's
 //                                       folder (a zip of DDS files, BC7 or uncompressed)
 //
 // A line starting with a space or a tab continues the line before it (a newline between them), so that Lua longer
@@ -80,7 +81,7 @@ struct Line {
     std::string label;
     bool whole = false; // the label was quoted: the row's whole text
     std::string lua;
-    bool onPlayerPage = false; // a playerswitch line: a switch on the Player page
+    bool onPlayerPage = false; // a switch line without world: on the Player page
 };
 
 struct Mark {
@@ -98,7 +99,7 @@ struct ParamSwitch {
 };
 
 // A creature the Summon page makes, as the engine's own spawners do: its group ("Beasts"), its title, its entity class
-// ("Wolf", "NPC"), its soul's GUID, and its picture (a DDS's path in the icons line's pak; "" for none).
+// ("Wolf", "NPC"), its soul's GUID, and its picture (a DDS's path in the pictures line's pak; "" for none).
 struct Summon {
     std::string group, title, entityClass, soul, picture;
 };

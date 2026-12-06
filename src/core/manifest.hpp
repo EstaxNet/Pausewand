@@ -6,7 +6,7 @@
 //     game The Lantern Keeper
 //     exe LanternKeeper.exe
 //     engine unreal5
-//     value <label> <owner> <field> <kind> [hold]
+//     hold <label> <owner> <field> <kind> [hold]
 //
 // owner: "Class", an object owned by the player's pawn (Unreal: its Outer is the pawn), or
 //        "Field/.../Class", following object fields from the pawn first (e.g. AvatarActor/VitalityAttributeSet).
@@ -14,9 +14,9 @@
 // hold: what "infinite" keeps the value at: a field of the owner (MaxHealth) or a number (=0, for lost hit points).
 //
 //     processevent <slot>
-//     effect <label> <owner> <gameplay effect class>
+//     hold <label> +effect <owner> <gameplay effect class>
 //
-// effect: "infinite" keeps removing that active gameplay effect from the owner, an AbilitySystemComponent
+// +effect: "infinite" keeps removing that active gameplay effect from the owner, an AbilitySystemComponent
 //         (in a turn-based RPG, GE_StepCost_C carries the movement spent). Goes through the game's own function, called
 //         with ProcessEvent, whose slot in the UObject virtual table depends on the engine version.
 //
@@ -66,7 +66,7 @@
 // create, handle, locked and gold: a function of the first live object of that class, or of its default object for a
 // function library (create returns the new item, handle the id, locked a bool); give, remove, consume, items: functions
 // of the inventory owner. Arguments are words in parameter order: numbers, true/false, - for zero,
-// {object:Class} (the first live object of that class, for a show or call line), and {tag} (the definition's tag),
+// {object:Class} (the first live object of that class, for a show or button line), and {tag} (the definition's tag),
 // {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
 // of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
 
@@ -230,7 +230,7 @@ struct ManifestInventory {
     bool names() const { return !carriedClass.empty(); }
 };
 
-// A game function the menu shows the result of ("show": a level) or calls from a button ("call": gain a level), on the
+// A game function the menu shows the result of ("show": a level) or calls from a button ("button": gain a level), on the
 // first live object of a class, or the class default object when there is none (static functions).
 struct ManifestCommand {
     std::string label;             // "Gain a level": in quotes in the manifest when it has spaces
@@ -304,7 +304,7 @@ struct ManifestStop {
 // component: then its actor), within the page's range, that pass every condition. "state": a byte reached by a path of
 // fields from the object, and the values it must have (an interaction available, not used up; a rarity); "named": the
 // object such a path leads to, by name (a loot table); "value": a number reached the same way (an item's price), for
-// the page's minimum value; "beep": the treasure detector beeps for these. "title": the item definition a path leads to,
+// the page's minimum value; "+treasure": the treasure detector beeps for these. "title": the item definition a path leads to,
 // whose title (the inventory's catalog) names the point; "rarity": a byte whose value colors it (junk, then common,
 // superior, master, epic, unique, mythic; "lowest" and "quest" below); "stolen" and "locked": a bool that, set, marks it as theft or locked;
 // "title" may lead to a name (FName) instead: the catalog's item of that id (a pickup naming its table row); "value" and
@@ -316,8 +316,8 @@ struct ManifestStop {
 // "icon": what the marker shows (chest, gem, sword, swords, leaf, bag; a ring without);
 // "bar": a value and its maximum (attributes of the Gameplay Ability System, or numbers), drawn as a bar, and the point
 // left out when the value is 0 (dead). An object goes to the first line it passes.
-//     detect Caches ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot beep
-//     detect Items PickupComponent state State 4-4 value Item/Price
+//     mark Caches +treasure ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot
+//     mark Items PickupComponent state State 4-4 value Item/Price
 struct ManifestDetect {
     struct Condition {
         std::string path;
@@ -335,7 +335,7 @@ struct ManifestDetect {
     int rarityHighest = -1; // highest: the scale's top; a value above it (a kind, not a rarity) colors nothing; -1 none
     std::string barPath, barMaxPath;
     std::string icon;
-    bool beep = false;
+    bool treasure = false;
     bool hostile = false;
 };
 
@@ -427,7 +427,7 @@ struct ManifestWeights {
 };
 
 // The line under a switch or a button of the player module, by the text the player reads in English ("Infinite Health"
-// for a value line labelled Health); without one, the row keeps its default line. Translated by the menu when its
+// for a hold line labelled Health); without one, the row keeps its default line. Translated by the menu when its
 // translations have the text.
 //     describe "Unlimited item use" "Items used are not consumed."
 //
@@ -524,7 +524,7 @@ std::optional<std::vector<int>> versionNumbers(std::string_view text);
 std::string newerMenuNeeded(std::string_view wanted);
 // The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.
 std::string toText(const Manifest& manifest, const std::vector<std::string>& header = {});
-// One "value" or "effect" line, without its end of line.
+// One "hold" line (a value, or with +effect or +grant an effect), without its end of line.
 std::string toLine(const ManifestValue& value);
 std::string toLine(const ManifestEffect& effect);
 

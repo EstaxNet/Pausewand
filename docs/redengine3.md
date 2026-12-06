@@ -32,7 +32,7 @@ sequenceDiagram
   the engine's name pool. A path of property names from the game's object (`player.levelManager.level`) is followed
   through handles. **Every read goes through `ReadProcessMemory`**: a fault, even caught, can freeze such a game, so a
   read that fails returns nothing instead (`src/red3/objects.cpp`).
-- **Writes.** The few values a line keeps (a `holdflag` switch) are found and written on the game's thread at its tick,
+- **Writes.** The few values a line keeps (a `hold` switch) are found and written on the game's thread at its tick,
   so that a load, on that thread too, cannot free the object in between.
 - **Files.** The item definitions (XML in the game's bundles), their names in the player's language (the texts file)
   and their pictures (the texture cache, BC2, BC3 or 8-bit RGBA) are read from the game's folder at start
@@ -53,13 +53,13 @@ translations MyGame.lang
 root CMyGame
 show Level player.levelManager.level
 show Money player.inv#Money
-call "Restore health" healme()
-toggle Invincible god()
-toggle "Infinite stamina" removefact("debug_stamina"); addfact("debug_stamina") / removefact("debug_stamina")
+button "Restore health" healme()
+switch Invincible god()
+switch "Infinite stamina" removefact("debug_stamina"); addfact("debug_stamina") / removefact("debug_stamina")
 describe "Infinite stamina" The game's own cheat. Kept in the save.
-holdflag Invisibility player.isGameplayVisible 0
+hold Invisibility player.isGameplayVisible 0
 gold addmoney({count})
-worldcall "One hour later" wait(0,1)
+button world "One hour later" wait(0,1)
 speed slow({speed})
 position player.transform
 world activeWorld
@@ -67,14 +67,16 @@ teleport tptopos({x},{y},{z})
 itembundle ../../content/bundles/xml.bundle
 itemfiles gameplay\items
 texts ../../content/{language}.strings
-icons ../../content/texture.cache gui_new\
+pictures ../../content/texture.cache gui_new\
 give additem('{key}',{count})
 remove removeitem('{key}')
 summon spawn('{alias}',{count})
-creature Beasts wolf wolf textures\journal\bestiary\wolf.png
+creature Beasts wolf picture=textures\journal\bestiary\wolf.png wolf
 ```
 
-A label with spaces is quoted. Lines starting with `#` are comments.
+The rows follow the grammar every engine's manifest shares: `<kind> [world] <label> [options] <command>`. A label with
+spaces is quoted; an option is `name=value` or `+flag`, before the command (`::` ends the options, for a command that
+would look like one). Lines starting with `#` are comments; a line starting with a space continues the one before.
 
 ## Lines
 
@@ -82,12 +84,10 @@ A label with spaces is quoted. Lines starting with `#` are comments.
 |---|---|
 | `game`, `exe`, `engine redengine3` | The game, its executable, and this format. |
 | `version`, `theme`, `translations`, `build`, `requires` | As in an [Unreal manifest](manifest.md#game). |
-| `call <label> <command>` | A button on the Player page. Several commands separated by `; ` run in the same frame. |
-| `worldcall <label> <command>` | A button on the World page. |
-| `toggle <label> <command>` | A switch on the Player page. The command runs at each change: a game's own on/off command (`god()`), one given `{on}` as `true` or `false` (`ShowAllFT({on})`), or one for on and one for off split at the last ` / `. The last two are given the menu's state at start, off too, and again after the engine stalls (a load); after a game's own on/off command, the switches of its page are given again. |
-| `worldtoggle <label> <command>` | A toggle on the World page. |
-| `holdflag <label> <path> <0\|1>` | A switch on the Player page keeping a **bool** property at that value while on (one byte is written: the path must name a bool), written again a few times a second (a load remakes the object); the game's own value given back when off. Needs `root`. |
-| `amount <label> <default> <command>` | An amount typed on the Player page, run with `{count}` at each Enter. |
+| `button [world] <label> <command>` | A button on the Player page, or with `world` the World page. Several commands separated by `; ` run in the same frame. |
+| `switch [world] <label> <command>` | A switch on the Player page, or with `world` the World page. The command runs at each change: a game's own on/off command (`god()`), one given `{on}` as `true` or `false` (`ShowAllFT({on})`), or one for on and one for off split at the last ` / `. The last two are given the menu's state at start, off too, and again after the engine stalls (a load); after a game's own on/off command, the switches of its page are given again. |
+| `hold <label> <path> <0\|1>` | A switch on the Player page keeping a **bool** property at that value while on (one byte is written: the path must name a bool), written again a few times a second (a load remakes the object); the game's own value given back when off. Needs `root`. |
+| `amount <label> default=<amount> <command>` | An amount typed on the Player page, run with `{count}` at each Enter. |
 | `gold <command>` | The Player page's *Gold to add*: adds `{count}` money. |
 | `speed <command>` | The World page's *Game speed*, x0.25 to x4: `{speed}`, given again after each load. |
 | `describe <row> <text>` | The explanation under that row. |
@@ -114,21 +114,21 @@ A label with spaces is quoted. Lines starting with `#` are comments.
 | `textlanguage <menu> <file>` | The texts file's name for a menu language (`ja jp`). |
 | `group <category> <Group>` | The page's group of a category of items; others go to Miscellaneous. |
 | `hide <tag>` | The items with this tag are not offered (quest items...). |
-| `icons <cache> <part>` | The items' pictures: the texture cache holding them, each under its item's icon path after `<part>`. Each item's weight (from its base abilities) and value (its price) are shown beside it too. |
+| `pictures <cache> <part>` | The items' pictures: the texture cache holding them, each under its item's icon path after `<part>`. Each item's weight (from its base abilities) and value (its price) are shown beside it too. |
 | `give <command>` | Adds `{count}` of the item `{key}`. Needs `itembundle`, `itemfiles` and `texts`. |
 | `remove <command>` | The Inventory page's Remove: `{count}` at once, or one each time when the command has no `{count}`; never more than is carried. |
 | `summon <command>` | Brings `{count}` of the creature `{alias}`: the Summon page. |
-| `creature <group> <name key> <alias> [picture]` | A creature the Summon page offers: its name from the game's texts, its picture from the texture cache (with `icons`). |
+| `creature <group> <name key> [picture=<texture>] <alias>` | A creature the Summon page offers: its name from the game's texts, its picture from the texture cache (with `pictures`). |
 
 ### The Overlay page
 
 | Line | What it does |
 |---|---|
 | `camera <world> <getter> <place> <angles> <fov>` | The game's camera: the world object's path, the getter of its camera director, and the director's offsets of its place, angles and field of view (hexadecimal). |
-| `mark <label> <icon> <flags> <array>` | One switch: the things an array property holds (`player.hostileEnemies`), marked where they stand. Flags: `h` an enemy (red, the threat alert), `t` a treasure (the detector), or `-`. |
-| `mark <label> <icon> <flags> <Class>[,<Class>...] [if\|unless <condition>]` | One switch: the stored entities of those classes (with `storage`), maybe only those meeting a condition: a bool property (`unless isEmpty`), or an inventory's path then `#*` (it holds something: `if inv#*`). |
+| `mark <label> icon=<icon> [+hostile] [+treasure] <array>` | One switch: the things an array property holds (`player.hostileEnemies`), marked where they stand. `+hostile`: an enemy (red, the threat alert); `+treasure`: a treasure (the detector). |
+| `mark <label> icon=<icon> [flags] <Class>[,<Class>...] [if\|unless <condition>]` | One switch: the stored entities of those classes (with `storage`), maybe only those meeting a condition: a bool property (`unless isEmpty`), or an inventory's path then `#*` (it holds something: `if inv#*`). |
 | `storage <member> <elements> <count> <size>` | The game object's storage of gameplay entities (hexadecimal). |
-| `health <manager> <stats> <kind> <size> <current> <most> <kind at>` | The enemies' health bars over their markers (the `h` lines' things): their manager's path, its array of stats, the property naming the health's kind, the stats' size and offsets (hexadecimal). An enemy with none left is not marked. |
+| `health <manager> <stats> <kind> <size> <current> <most> <kind at>` | The enemies' health bars over their markers (the `+hostile` lines' things): their manager's path, its array of stats, the property naming the health's kind, the stats' size and offsets (hexadecimal). An enemy with none left is not marked. |
 | `overlayhide <flag>` | Nothing drawn while it is true (several lines: any): a native getter of the game's object (`IsPaused()`, `GetPhotomodeEnabled()`), or a bool property's path. |
 
 The page itself (range, minimum value, radar, arrows, threat alert, treasure detector, session summary) is the one every

@@ -296,7 +296,7 @@ void shownValue(void* user, char* buffer, std::size_t size)
 
 void readCarried();     // the Inventory page's, below
 void applyFreeCamera(); // the free camera's, below
-void applyHeldFlags();  // the holdflag lines', below
+void applyHeldFlags();  // the hold lines', below
 
 void work()
 {
@@ -324,7 +324,7 @@ void work()
     }
 }
 
-// ---- Held flags (holdflag lines): a bool property kept at a value while the switch is on, written again at each of the
+// ---- Held flags (hold lines): a bool property kept at a value while the switch is on, written again at each of the
 // worker's passes (a few times a second) where the game has another (a load remakes the object); the game's own given
 // back once when switched off.
 
@@ -610,13 +610,13 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         overlay::Point point{spot.x, spot.y, spot.z};
         point.id = std::format("{:x}", spot.object);
         point.line = line;
-        point.hostile = mark.flags.find('h') != std::string::npos;
+        point.hostile = mark.hostile;
         if (point.hostile && !g_manifest->health.manager.empty()) { // its health bar; one at none is dead
             point.bar = xm::red3::objects::health(spot.object, g_manifest->health).value_or(-1.0f);
             if (point.bar == 0)
                 continue;
         }
-        point.treasure = mark.flags.find('t') != std::string::npos;
+        point.treasure = mark.treasure;
         points.push_back(std::move(point));
     }
     return true;
@@ -703,7 +703,7 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red3::Line& line, con
 
 struct Item {
     std::string key, title, group, description;
-    std::string icon; // its picture in the texture cache, as the icons line indexes it ("icons\inventory\...png")
+    std::string icon; // its picture in the texture cache, as the pictures line indexes it ("icons\inventory\...png")
 };
 std::mutex g_itemsLock;
 using Catalog = std::shared_ptr<const std::vector<Item>>; // shared, never changed once made: a page takes it whole
@@ -755,7 +755,7 @@ std::string iconKey(std::string path)
     return path;
 }
 
-// The items' pictures (the icons line), read once from the texture cache, on a thread of their own: a long read that
+// The items' pictures (the pictures line), read once from the texture cache, on a thread of their own: a long read that
 // the worker's other work does not wait on; whatever happens there, the game goes on without pictures.
 xm::modules::pictures::Store g_pictures;
 std::atomic<bool> g_picturesStarted{false};

@@ -1,6 +1,7 @@
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
+#include "core/manifest_syntax.hpp"
 #include "core/weights.hpp"
 #include "core/menu.hpp"
 #include "store/layers.hpp"
@@ -1257,8 +1258,8 @@ static void manifestParsing()
 {
     std::string error;
     const auto manifest = parseManifest("# found 2026-11-26\r\ngame The Lantern Keeper\nexe LanternKeeper.exe\n\n"
-                                        "value Health HeroAttributeSet Health gas MaxHealth\n"
-                                        "value Gold Wallet Coins int32\n",
+                                        "hold Health HeroAttributeSet Health gas MaxHealth\n"
+                                        "hold Gold Wallet Coins int32\n",
                                         error);
     CHECK(manifest && error.empty());
     CHECK(manifest->game == "The Lantern Keeper" && manifest->exe == "LanternKeeper.exe");
@@ -1266,15 +1267,15 @@ static void manifestParsing()
     CHECK(manifest->values[0].kind == ValueKind::Gas && manifest->values[0].maxField == "MaxHealth");
     CHECK(manifest->values[1].kind == ValueKind::Int32 && manifest->values[1].maxField.empty());
 
-    CHECK(!parseManifest("value Health HeroAttributeSet\n", error) && error.starts_with("line 1:"));
-    CHECK(!parseManifest("game x\nvalue A B C double\n", error) && error.starts_with("line 2:"));
+    CHECK(!parseManifest("hold Health HeroAttributeSet\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("game x\nhold A B C double\n", error) && error.starts_with("line 2:"));
     CHECK(!parseManifest("speed 2\n", error));
 
     // An owner path and a held number: a game that counts the damage taken keeps it at 0.
-    const auto wounds = parseManifest("value Health AvatarActor/VitalityAttributeSet WoundPoints gas =0\n", error);
+    const auto wounds = parseManifest("hold Health AvatarActor/VitalityAttributeSet WoundPoints gas =0\n", error);
     CHECK(wounds && wounds->values[0].owner == "AvatarActor/VitalityAttributeSet");
     CHECK(wounds->values[0].constant == 0.0 && wounds->values[0].maxField.empty());
-    CHECK(!parseManifest("value A B C gas =x\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("hold A B C gas =x\n", error) && error.starts_with("line 1:"));
 
     // A value held at a slider's number, plus an offset (a damage amplification is the factor less 1); written back the same.
     const auto scaled = parseManifest("scale \"Damage dealt\" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1\n", error);
@@ -1312,13 +1313,13 @@ static void manifestParsing()
     CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1x\n", error) && error.starts_with("line 1:"));      // the offset
     CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1 more\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("scale X B C gas 0 20 0.25\nscale X B D gas 0 5 0.25\n", error));                 // two ranges
-    CHECK(!parseManifest("scale \"Infinite Health\" B C gas 0 5 0.25\nvalue Health B D gas Max\n", error)); // a switch's text
+    CHECK(!parseManifest("scale \"Infinite Health\" B C gas 0 5 0.25\nhold Health B D gas Max\n", error)); // a switch's text
 
     // An effect removed through the game's function, and where ProcessEvent sits.
-    const auto effects = parseManifest("processevent 76\neffect Movement AvatarActor/AbilitySystemComponent GE_StepCost_C\n", error);
+    const auto effects = parseManifest("processevent 76\nhold Movement +effect AvatarActor/AbilitySystemComponent GE_StepCost_C\n", error);
     CHECK(effects && effects->processEventSlot == 76 && effects->effects.size() == 1);
     CHECK(effects->effects[0].owner == "AvatarActor/AbilitySystemComponent" && effects->effects[0].effectClass == "GE_StepCost_C");
-    CHECK(!parseManifest("processevent x\n", error) && !parseManifest("effect Movement Owner\n", error));
+    CHECK(!parseManifest("processevent x\n", error) && !parseManifest("hold Movement +effect Owner\n", error));
 
     // The field of view added to a camera mode's own field, written back the same.
     const auto fovs = parseManifest("fov CameraModeAsset Settings.FOV\n", error);
@@ -1463,11 +1464,11 @@ static void manifestParsing()
     CHECK(themed && themed->theme == "MyGame.theme" && toText(*themed).contains("theme MyGame.theme\n"));
     // The Character page: shown values and called functions; a label with spaces in quotes; written back as read.
     const auto character = parseManifest("show Level ProgressionSubsystem GetLevel\n"
-                                         "call \"Gain a skill point\" ProgressionSubsystem GrantTalentPoints 1\n", error);
+                                         "button \"Gain a skill point\" ProgressionSubsystem GrantTalentPoints 1\n", error);
     CHECK(character && character->shows.size() == 1 && character->shows[0].label == "Level" && character->calls.size() == 1);
     CHECK(character && character->calls[0].label == "Gain a skill point" && character->calls[0].function == "GrantTalentPoints" &&
           character->calls[0].args == std::vector<std::string>{"1"});
-    CHECK(character && toText(*character).contains("call \"Gain a skill point\" ProgressionSubsystem GrantTalentPoints 1\n") &&
+    CHECK(character && toText(*character).contains("button \"Gain a skill point\" ProgressionSubsystem GrantTalentPoints 1\n") &&
           toText(*parseManifest(toText(*character), error)) == toText(*character));
     CHECK(!parseManifest("show Level ProgressionSubsystem GetLevel 3\n", error) && error.starts_with("line 1: show"));
     // A function greyed out while a game value is true, with its reason; written back as read.
@@ -1476,7 +1477,7 @@ static void manifestParsing()
           battle->conditions[0].reason == "In combat" && battle->conditions[0].function == "IsInCombat");
     CHECK(battle && toText(*battle).contains("unavailable \"Free camera\" \"In combat\" CombatStateComponent IsInCombat\n"));
     CHECK(!parseManifest("unavailable Free camera In combat X Y\n", error) && error.starts_with("line 1: unavailable"));
-    CHECK(!parseManifest("call \"Gain a level ProgressionSubsystem GrantLevel\n", error) && error.starts_with("line 1: call"));
+    CHECK(!parseManifest("button \"Gain a level ProgressionSubsystem GrantLevel\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("inventory ItemStoreComponent\ncatalog A B C\ngive G\nremove R\n", error)); // neither model complete
     CHECK(!parseManifest("inventory A B C\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("catalog ItemArchetype ItemTag Title\n", error)); // the other lines are missing
@@ -1611,30 +1612,30 @@ static void wholeValueLabels()
 {
     std::string error;
     const auto manifest = parseManifest(
-        "value \"No sword skill cooldown\" ProgressAttributeSet BladeCooldownScale gas =0\n"
-        "value Health HeroAttributeSet Health gas MaxHealth\n", error);
+        "hold \"No sword skill cooldown\" ProgressAttributeSet BladeCooldownScale gas =0\n"
+        "hold Health HeroAttributeSet Health gas MaxHealth\n", error);
     CHECK(manifest && manifest->values.size() == 2);
     const ManifestValue& cooldown = manifest->values[0];
     CHECK(cooldown.whole && cooldown.label == "No sword skill cooldown" && cooldown.owner == "ProgressAttributeSet" &&
           cooldown.field == "BladeCooldownScale" && cooldown.constant == 0.0);
     CHECK(cooldown.switchText() == "No sword skill cooldown");
     CHECK(!manifest->values[1].whole && manifest->values[1].switchText() == "Infinite Health");
-    CHECK(toLine(cooldown) == "value \"No sword skill cooldown\" ProgressAttributeSet BladeCooldownScale gas =0");
+    CHECK(toLine(cooldown) == "hold \"No sword skill cooldown\" ProgressAttributeSet BladeCooldownScale gas =0");
 
     // An effect line too: its quoted label is its switch's whole text, shared with values of the same text.
-    const auto effects = parseManifest("effect \"No skill cooldown\" AbilitySystemComponent GE_SkillCooldown_C\n"
-                                       "effect Movement AbilitySystemComponent GE_StepCost_C\n", error);
+    const auto effects = parseManifest("hold \"No skill cooldown\" +effect AbilitySystemComponent GE_SkillCooldown_C\n"
+                                       "hold Movement +effect AbilitySystemComponent GE_StepCost_C\n", error);
     CHECK(effects && effects->effects.size() == 2);
     const ManifestEffect& cooldownEffect = effects->effects[0];
     CHECK(cooldownEffect.whole && cooldownEffect.label == "No skill cooldown" && cooldownEffect.owner == "AbilitySystemComponent" &&
           cooldownEffect.effectClass == "GE_SkillCooldown_C" && cooldownEffect.switchText() == "No skill cooldown");
     CHECK(!effects->effects[1].whole && effects->effects[1].switchText() == "Infinite Movement");
-    CHECK(toLine(cooldownEffect) == "effect \"No skill cooldown\" AbilitySystemComponent GE_SkillCooldown_C");
+    CHECK(toLine(cooldownEffect) == "hold \"No skill cooldown\" +effect AbilitySystemComponent GE_SkillCooldown_C");
     CHECK(!cooldownEffect.grant);
     // A grant line: the effect applied while its switch is on.
-    const auto granted = parseManifest("grant \"No fall damage\" AbilitySystemComponent GE_FallingImmunity_C\n", error);
+    const auto granted = parseManifest("hold \"No fall damage\" +grant AbilitySystemComponent GE_FallingImmunity_C\n", error);
     CHECK(granted && granted->effects.size() == 1 && granted->effects[0].grant && granted->effects[0].switchText() == "No fall damage");
-    CHECK(granted && toLine(granted->effects[0]) == "grant \"No fall damage\" AbilitySystemComponent GE_FallingImmunity_C");
+    CHECK(granted && toLine(granted->effects[0]) == "hold \"No fall damage\" +grant AbilitySystemComponent GE_FallingImmunity_C");
 }
 
 // Super damage kills on the first hit (the game sees 0 and runs its death).
@@ -1757,61 +1758,61 @@ static void detectLines()
     const auto reparsed = [&error](const Manifest& manifest) { return parseManifest(toText(manifest), error); };
 
     // Conditions: state ranges and a named object, then a value.
-    const auto manifest = parseManifest("detect Caches ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot beep\n"
-                                        "detect \"Lying items\" PickupComponent state State 4-4 state Item/Rarity 6-7 value Item/Price\n", error);
+    const auto manifest = parseManifest("mark Caches +treasure ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot\n"
+                                        "mark \"Lying items\" PickupComponent state State 4-4 state Item/Rarity 6-7 value Item/Price\n", error);
     CHECK(manifest && manifest->detects.size() == 2);
     const ManifestDetect& caches = manifest->detects[0];
-    CHECK(caches.conditions.size() == 2 && caches.beep);
+    CHECK(caches.conditions.size() == 2 && caches.treasure);
     CHECK(caches.conditions[0].path == "Interaction/State" && caches.conditions[0].min == 2 && caches.conditions[0].max == 4);
     CHECK(caches.conditions[1].name == "HiddenLoot");
     const ManifestDetect& items = manifest->detects[1];
-    CHECK(items.label == "Lying items" && items.valuePath == "Item/Price" && !items.beep);
+    CHECK(items.label == "Lying items" && items.valuePath == "Item/Price" && !items.treasure);
     CHECK(items.conditions.size() == 2 && items.conditions[1].min == 6);
     const auto again = reparsed(*manifest);
-    CHECK(again && again->detects.size() == 2 && again->detects[0].beep && again->detects[0].conditions[1].path == "Loot/Table" &&
+    CHECK(again && again->detects.size() == 2 && again->detects[0].treasure && again->detects[0].conditions[1].path == "Loot/Table" &&
           again->detects[1].conditions[1].max == 7 && again->detects[1].valuePath == "Item/Price");
 
     // Paths that name and color a point.
-    const auto paths = parseManifest("detect Items PickupComponent title Item rarity Item/Rarity stolen bStolen locked Lock.bOn\n", error);
+    const auto paths = parseManifest("mark Items PickupComponent title Item rarity Item/Rarity stolen bStolen locked Lock.bOn\n", error);
     CHECK(paths && paths->detects[0].titlePath == "Item" && paths->detects[0].rarityPath == "Item/Rarity" &&
           paths->detects[0].stolenPath == "bStolen" && paths->detects[0].lockedPath == "Lock.bOn");
     const auto pathsAgain = reparsed(*paths);
     CHECK(pathsAgain && pathsAgain->detects[0].lockedPath == "Lock.bOn" && pathsAgain->detects[0].titlePath == "Item");
 
     // The rarity scale: junk's value and quest items' value; without quest, none (-1).
-    const auto rarity = parseManifest("detect Items PickupComponent rarity Item/Rarity lowest 1 quest 8\n", error);
+    const auto rarity = parseManifest("mark Items PickupComponent rarity Item/Rarity lowest 1 quest 8\n", error);
     CHECK(rarity && rarity->detects[0].rarityLowest == 1 && rarity->detects[0].rarityQuest == 8);
     const auto rarityAgain = reparsed(*rarity);
     CHECK(rarityAgain && rarityAgain->detects[0].rarityLowest == 1 && rarityAgain->detects[0].rarityQuest == 8);
-    CHECK(parseManifest("detect Items PickupComponent\n", error)->detects[0].rarityQuest == -1);
+    CHECK(parseManifest("mark Items PickupComponent\n", error)->detects[0].rarityQuest == -1);
     // A pickup naming its row: value and rarity read on its item definition ('@'), the scale's top given.
-    const auto row = parseManifest("detect Items Pickup_C title ItemName value @Value rarity @Rarity highest 4\n", error);
+    const auto row = parseManifest("mark Items Pickup_C title ItemName value @Value rarity @Rarity highest 4\n", error);
     CHECK(row && row->detects[0].valuePath == "@Value" && row->detects[0].rarityPath == "@Rarity" && row->detects[0].rarityHighest == 4);
     const auto rowAgain = reparsed(*row);
     CHECK(rowAgain && rowAgain->detects[0].rarityHighest == 4);
-    CHECK(parseManifest("detect Items PickupComponent\n", error)->detects[0].rarityHighest == -1);
+    CHECK(parseManifest("mark Items PickupComponent\n", error)->detects[0].rarityHighest == -1);
 
     // An enemy's bar, among the game's enemies only.
-    const auto enemy = parseManifest("detect Enemies HealthSet bar Health MaxHealth hostile\n", error);
+    const auto enemy = parseManifest("mark Enemies +hostile HealthSet bar Health MaxHealth\n", error);
     CHECK(enemy && enemy->detects[0].hostile && enemy->detects[0].barPath == "Health" && enemy->detects[0].barMaxPath == "MaxHealth");
     const auto enemyAgain = reparsed(*enemy);
     CHECK(enemyAgain && enemyAgain->detects[0].hostile && enemyAgain->detects[0].barMaxPath == "MaxHealth");
 
-    const auto icon = parseManifest("detect Plants PlantActor icon leaf\n", error);
+    const auto icon = parseManifest("mark Plants icon=leaf PlantActor\n", error);
     CHECK(icon && icon->detects[0].icon == "leaf");
     const auto iconAgain = reparsed(*icon);
     CHECK(iconAgain && iconAgain->detects[0].icon == "leaf");
 
     // Refused.
-    CHECK(!parseManifest("detect Chests ChestActor state Interaction/State 4-2\n", error) && error.starts_with("line 1: detect")); // min above max
-    CHECK(!parseManifest("detect Chests ChestActor state Interaction/State 2-4x\n", error));  // not a number
-    CHECK(!parseManifest("detect Chests ChestActor state Interaction/State 2-300\n", error)); // beyond a byte
-    CHECK(!parseManifest("detect Items PickupComponent quest x\n", error));
-    CHECK(!parseManifest("detect Items PickupComponent lowest 300\n", error));
-    CHECK(!parseManifest("detect Enemies HealthSet bar Health\n", error)); // a bar without its maximum
-    CHECK(!parseManifest("detect Chests\n", error));                       // no class
-    CHECK(!parseManifest("detect Chests ChestActor color red\n", error));  // an unknown option
-    CHECK(!parseManifest("detect Plants PlantActor icon lef\n", error));   // an unknown icon
+    CHECK(!parseManifest("mark Chests ChestActor state Interaction/State 4-2\n", error) && error.starts_with("line 1: mark")); // min above max
+    CHECK(!parseManifest("mark Chests ChestActor state Interaction/State 2-4x\n", error));  // not a number
+    CHECK(!parseManifest("mark Chests ChestActor state Interaction/State 2-300\n", error)); // beyond a byte
+    CHECK(!parseManifest("mark Items PickupComponent quest x\n", error));
+    CHECK(!parseManifest("mark Items PickupComponent lowest 300\n", error));
+    CHECK(!parseManifest("mark Enemies HealthSet bar Health\n", error)); // a bar without its maximum
+    CHECK(!parseManifest("mark Chests\n", error));                       // no class
+    CHECK(!parseManifest("mark Chests ChestActor color red\n", error));  // an unknown option
+    CHECK(!parseManifest("mark Plants icon=lef PlantActor\n", error));   // an unknown icon
 }
 
 // The recipes line, for the Overlay page's herbalist: it round-trips; one without its ingredients field is refused.
@@ -1844,20 +1845,27 @@ static void detectClasses()
     {
         // Whom a character fights, by its own list of names; its health in a stats map, by key.
         std::string error;
-        const auto foes = parseManifest("detect Enemies NPC_C tagged Stats/EnemyTags Player bar Stats/Values[1] Stats/Values[2] hostile icon swords\n", error);
+        const auto foes = parseManifest("mark Enemies icon=swords +hostile NPC_C tagged Stats/EnemyTags Player bar Stats/Values[1] Stats/Values[2]\n", error);
         CHECK(foes && foes->detects[0].conditions.size() == 1 && foes->detects[0].conditions[0].tag == "Player" &&
               foes->detects[0].conditions[0].path == "Stats/EnemyTags" && foes->detects[0].barPath == "Stats/Values[1]");
         const auto again = foes ? parseManifest(toText(*foes), error) : std::nullopt;
         CHECK(again && again->detects[0].conditions[0].tag == "Player" && again->detects[0].barMaxPath == "Stats/Values[2]");
-        CHECK(!parseManifest("detect Enemies NPC_C tagged Stats/EnemyTags\n", error)); // no name
+        CHECK(!parseManifest("mark Enemies NPC_C tagged Stats/EnemyTags\n", error)); // no name
     }
     std::string error;
-    const auto vendors = parseManifest("detect Merchants ShopPin|SmithPin icon scales\n", error);
+    const auto vendors = parseManifest("mark Merchants icon=scales ShopPin|SmithPin\n", error);
     CHECK(vendors && vendors->detects[0].objectClass == "ShopPin|SmithPin" && vendors->detects[0].icon == "scales");
     const auto again = parseManifest(toText(*vendors), error);
     CHECK(again && again->detects[0].objectClass == "ShopPin|SmithPin");
-    CHECK(!parseManifest("detect Merchants ShopPin||SmithPin\n", error) && error.starts_with("line 1: detect"));
-    CHECK(!parseManifest("detect Merchants ShopPin|\n", error) && error.starts_with("line 1: detect"));
+    CHECK(!parseManifest("mark Merchants ShopPin||SmithPin\n", error) && error.starts_with("line 1: mark"));
+    CHECK(!parseManifest("mark Merchants ShopPin|\n", error) && error.starts_with("line 1: mark"));
+    // The rows every engine shares: a World page button, a hold's one flag, a mark's flags; anything else refused, said.
+    const auto worldButton = parseManifest("button world Noon Sky_C SetTime 1200\nbutton Heal Pawn Heal\n", error);
+    CHECK(worldButton && worldButton->calls.size() == 2 && worldButton->world == std::vector<std::string>{"Noon"});
+    CHECK(!parseManifest("hold Fall +effect +grant Owner GE_Fall_C\n", error) && error.find("not both") != std::string::npos);
+    CHECK(!parseManifest("mark Chests +loud ChestActor\n", error) && error.find("unknown flag +loud") != std::string::npos);
+    CHECK(!parseManifest("button Heal size=2 Pawn Heal\n", error) && error.find("unknown option size") != std::string::npos);
+    CHECK(!parseManifest("mark Chests icon=chest size=2 ChestActor\n", error) && error.find("unknown option size") != std::string::npos);
 }
 
 // An item's stats, an array of (key, value) pairs: the value of a key, 0 for a key it lacks.
@@ -2204,14 +2212,69 @@ static void sdkFieldsAdded()
 }
 
 // A REDengine 3 manifest: console commands, quoted labels, an amount's default, the {on} and {count} values.
+// The grammar every engine's manifest shares (core/manifest_syntax): lines, then a row's parts.
+static void manifestSyntax()
+{
+    std::string error;
+    // Comments and blank lines left out, a BOM and CRLF ends taken off, a continuation joined with a line break, each
+    // line numbered from its first.
+    const auto read = xm::syntax::lines("\xEF\xBB\xBF# a comment\r\ngame My Game\r\n\r\nhold Health\r\n\tplayer.health = 100\r\n"
+                                        "button world \"One hour\" wait(1)\n",
+                                        error);
+    CHECK(read && read->size() == 3);
+    CHECK(read && (*read)[0].number == 2 && (*read)[0].kind == "game" && (*read)[0].rest == "My Game");
+    CHECK(read && (*read)[1].number == 4 && (*read)[1].kind == "hold" && (*read)[1].rest == "Health\n\tplayer.health = 100");
+    CHECK(read && (*read)[2].number == 6 && (*read)[2].kind == "button");
+    // A continuation with no line before it, or after a comment: refused, with its line.
+    CHECK(!xm::syntax::lines("  orphan\n", error) && error.find("line 1") != std::string::npos);
+    CHECK(!xm::syntax::lines("# c\n  orphan\n", error) && error.find("line 2") != std::string::npos);
+    // A line of its kind only: its rest starts with the continuation, no line break before it (a quoted label stays first).
+    const auto headOnly = xm::syntax::lines("paramswitch\n  \"Carry more\" Capacity=2\n", error);
+    CHECK(headOnly && (*headOnly)[0].rest == "\"Carry more\" Capacity=2");
+    // Spaces ending a continuation line are not part of the text, as on a first line.
+    const auto ending = xm::syntax::lines("hold X  \n\ta()  \t\n", error);
+    CHECK(ending && (*ending)[0].rest == "X\n\ta()");
+
+    // A row: a page word, a quoted label, options, flags, then the payload as written.
+    auto r = xm::syntax::row("world \"Freeze time\" icon=clock +hostile testpause() / testunpause()", xm::syntax::Pages::PlayerOrWorld, error);
+    CHECK(r && r->page == xm::syntax::Page::World && r->label == "Freeze time" && r->quoted);
+    CHECK(r && r->options.size() == 1 && r->options.at("icon") == "clock" && r->flags == std::set<std::string>{"hostile"});
+    CHECK(r && r->payload == "testpause() / testunpause()");
+    // No page word: the player's page; a one-word label.
+    r = xm::syntax::row("Invincible god()", xm::syntax::Pages::PlayerOrWorld, error);
+    CHECK(r && r->page == xm::syntax::Page::Player && r->label == "Invincible" && !r->quoted && r->payload == "god()");
+    // A page word as the label is quoted; without pages allowed, the first word is the label.
+    r = xm::syntax::row("\"world\" go()", xm::syntax::Pages::PlayerOrWorld, error);
+    CHECK(r && r->page == xm::syntax::Page::Player && r->label == "world");
+    r = xm::syntax::row("world go()", xm::syntax::Pages::Player, error);
+    CHECK(r && r->label == "world" && r->payload == "go()");
+    // :: ends the options, for a payload that looks like one.
+    r = xm::syntax::row("Count +minimum :: x=1 return x", xm::syntax::Pages::PlayerOrWorld, error);
+    CHECK(r && r->flags == std::set<std::string>{"minimum"} && r->payload == "x=1 return x");
+    // The options end at the first word that is neither; a payload keeps its line breaks.
+    r = xm::syntax::row("Health player.soul:SetState('health', 9999)\n\tother()", xm::syntax::Pages::PlayerOrWorld, error);
+    CHECK(r && r->options.empty() && r->payload == "player.soul:SetState('health', 9999)\n\tother()");
+    // No payload where one is needed, an unclosed quote, no label: refused, said.
+    CHECK(!xm::syntax::row("Lonely", xm::syntax::Pages::PlayerOrWorld, error) && error.find("nothing after") != std::string::npos);
+    CHECK(!xm::syntax::row("\"Unclosed go()", xm::syntax::Pages::PlayerOrWorld, error) && error.find("quote") != std::string::npos);
+    CHECK(!xm::syntax::row("", xm::syntax::Pages::PlayerOrWorld, error) && error.find("label") != std::string::npos);
+    CHECK(!xm::syntax::row("world", xm::syntax::Pages::PlayerOrWorld, error) && error.find("label") != std::string::npos);
+    // An error said with its line.
+    CHECK(xm::syntax::at(12, "no value") == "line 12: no value");
+}
+
 static void red3Manifest()
 {
     std::string error;
+    // A manifest of these lines after a REDengine 3 header.
+    const auto red3Lines = [&](const std::string& lines) {
+        return xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + lines, error);
+    };
     const auto manifest = xm::red3::parseManifest(
         "# a comment\ngame Some Game\nexe Game.exe\nengine redengine3\nversion 1.0.0\n"
-        "call \"Restore vitality\" healme()\ndescribe \"Restore vitality\" Vitality back to its maximum.\n"
-        "gold addmoney({count})\namount \"Experience to add\" 1000 addexp({count})\n"
-        "toggle Invincible god()\nworldcall Fog changeweather('WT_Fog')\nworldtoggle \"Fast travel\" AllowFT({on})\n"
+        "button \"Restore vitality\" healme()\ndescribe \"Restore vitality\" Vitality back to its maximum.\n"
+        "gold addmoney({count})\namount \"Experience to add\" default=1000 addexp({count})\n"
+        "switch Invincible god()\nbutton world Fog changeweather('WT_Fog')\nswitch world \"Fast travel\" AllowFT({on})\n"
         "speed slow({speed})\nsummon spawn('{alias}',{count})\ncreature \"Cursed ones\" werewolf werewolf_lvl2\n"
         "itembundle content/items.bundle\nitemfiles def_item\ntexts {language}.w3strings\ngive additem('{key}',{count})\n"
         "root CR4Game\nshow Level player.levelManager.level\nshow Crowns player.inv#Crowns\nitems 140 68 58 54\n"
@@ -2234,20 +2297,20 @@ static void red3Manifest()
           manifest->items.quantity == 0x54);
     // An items line short of a number, with one not hexadecimal, or an item size of 0; show lines without root: refused.
     for (const char* line : {"items 140 68 58\n", "items 140 68 58 5g\n", "items 140 0 58 54\n"})
-        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
+        CHECK(!red3Lines(line) &&
               error.find("items <array offset>") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nshow Level player.level\n", error) &&
+    CHECK(!red3Lines("show Level player.level\n") &&
           error.find("root line") != std::string::npos);
     // Saved positions: where the character stands, its world, and the command that moves it, together only.
     CHECK(manifest->position == "player.transform" && manifest->world == "activeWorld" && manifest->teleport == "tptopos({x},{y},{z})");
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nposition player.transform\n", error) &&
+    CHECK(!red3Lines("root R\nposition player.transform\n") &&
           error.find("position, world and teleport together") != std::string::npos);
     // The free camera: the game's object's method turning it on and off, the getters of its place and state (with root).
-    const auto camera = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nfreecamera EnableFreeCamera GetFreeCameraPosition IsFreeCameraEnabled\n", error);
+    const auto camera = red3Lines("root R\nfreecamera EnableFreeCamera GetFreeCameraPosition IsFreeCameraEnabled\n");
     CHECK(camera && camera->freeCamera == "EnableFreeCamera" && camera->freeCameraGetter == "GetFreeCameraPosition"
           && camera->freeCameraState == "IsFreeCameraEnabled");
     for (const char* lines : {"freecamera EnableFreeCamera GetFreeCameraPosition IsFreeCameraEnabled\n", "root R\nfreecamera EnableFreeCamera GetFreeCameraPosition\n"})
-        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + lines, error) &&
+        CHECK(!red3Lines(lines) &&
               error.find("freecamera <method> <place getter> <state getter>") != std::string::npos);
     // The player's keys: forward and back on the vertical axis, right and left on the other, Jump up and Sprint faster;
     // a pad's and the mouse's left out, each key once; only the on-foot section's ([Exploration]): the horse's Up is not.
@@ -2264,95 +2327,94 @@ static void red3Manifest()
     CHECK(xm::red3::virtualKey("IK_F8") == 0x77 && xm::red3::virtualKey("IK_NumPad4") == 0x64 && // VK_F8, VK_NUMPAD4
           xm::red3::virtualKey("IK_Space") == 0x20 && xm::red3::virtualKey("IK_MouseX") == 0 && xm::red3::virtualKey("E") == 0);
     CHECK(!xm::red3::parseBindings("[Empty]\r\n").found());
-    const auto bound = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nbindings My Game/input.settings\n", error);
+    const auto bound = red3Lines("bindings My Game/input.settings\n");
     CHECK(bound && bound->bindings == "My Game/input.settings");
     // The Overlay page: the game's camera through the world's director (offsets in hexadecimal), and an array's things.
-    const auto marked = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera activeWorld GetCameraDirector 70 80 a0\n"
-                                                "mark Enemies swords h player.hostileEnemies\nmark \"Loot bags\" bag - world.bags\n", error);
+    const auto marked = red3Lines("root R\ncamera activeWorld GetCameraDirector 70 80 a0\n"
+                                                "mark Enemies icon=swords +hostile player.hostileEnemies\nmark \"Loot bags\" icon=bag world.bags\n");
     CHECK(marked && marked->camera.world == "activeWorld" && marked->camera.getter == "GetCameraDirector" &&
           marked->camera.place == 0x70 && marked->camera.angles == 0x80 && marked->camera.fov == 0xA0);
-    CHECK(marked && marked->marks.size() == 2 && marked->marks[0].icon == "swords" && marked->marks[0].flags == "h" &&
+    CHECK(marked && marked->marks.size() == 2 && marked->marks[0].icon == "swords" && marked->marks[0].hostile && !marked->marks[0].treasure &&
           marked->marks[0].array == "player.hostileEnemies" && marked->marks[1].label == "Loot bags");
     for (const char* lines : {"camera activeWorld GetCameraDirector 70 80\n", "camera activeWorld GetCameraDirector 70 80 zz\n"})
-        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + lines, error) &&
+        CHECK(!red3Lines(lines) &&
               error.find("camera <world>") != std::string::npos);
     // Stored entities of classes, maybe with a condition; the storage's layout in hexadecimal.
-    const auto stored = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera w GetCameraDirector 70 80 a0\n"
-                                                "items 1 2 3 4\nstorage 10040 18 14 20\nmark Chests chest t W3AnimatedContainer,W3Container if inv#*\n"
-                                                "mark Herbs leaf - W3Herb unless isEmpty\n", error);
+    const auto stored = red3Lines("root R\ncamera w GetCameraDirector 70 80 a0\n"
+                                                "items 1 2 3 4\nstorage 10040 18 14 20\nmark Chests icon=chest +treasure W3AnimatedContainer,W3Container if inv#*\n"
+                                                "mark Herbs icon=leaf W3Herb unless isEmpty\n");
     CHECK(stored && stored->storage.member == 0x10040 && stored->storage.elements == 0x18 && stored->storage.count == 0x14 &&
           stored->storage.size == 0x20 && stored->marks.size() == 2);
     CHECK(stored && (stored->marks[0].classes == std::vector<std::string>{"W3AnimatedContainer", "W3Container"}) &&
           stored->marks[0].condition == "inv#*" && !stored->marks[0].unless && stored->marks[0].array.empty() &&
           (stored->marks[1].classes == std::vector<std::string>{"W3Herb"}) && stored->marks[1].unless);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera w g 70 80 a0\nmark Herbs leaf - W3Herb\n", error) &&
+    CHECK(!red3Lines("root R\ncamera w g 70 80 a0\nmark Herbs icon=leaf W3Herb\n") &&
           error.find("need the storage line") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera w g 70 80 a0\nstorage 1 2 3 4\n"
-                                   "mark Chests chest t W3Container if inv#*\n", error) &&
+    CHECK(!red3Lines("root R\ncamera w g 70 80 a0\nstorage 1 2 3 4\n"
+                                   "mark Chests icon=chest +treasure W3Container if inv#*\n") &&
           error.find("need the items line") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nmark Foes swords h player.hostileEnemies if alive\n", error) &&
+    CHECK(!red3Lines("mark Foes icon=swords +hostile player.hostileEnemies if alive\n") &&
           error.find("mark <label>") != std::string::npos); // an array's path takes no condition
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nmark Herbs leaf - W3Herb when isEmpty\n", error) &&
+    CHECK(!red3Lines("mark Herbs icon=leaf W3Herb when isEmpty\n") &&
           error.find("mark <label>") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nmark Enemies swords x player.a\n", error) &&
+    CHECK(!red3Lines("mark Enemies icon=swords +foe player.a\n") &&
           error.find("mark <label>") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nmark Enemies swords h player.a\n", error) &&
+    CHECK(!red3Lines("root R\nmark Enemies icon=swords +hostile player.a\n") &&
           error.find("root and camera lines") != std::string::npos);
     // The Overlay hidden by native getters or bool properties.
-    const auto hidden = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\n"
-                                                "overlayhide GetPhotomodeEnabled()\noverlayhide isDialogOrCutscenePlaying\n", error);
+    const auto hidden = red3Lines("root R\n"
+                                                "overlayhide GetPhotomodeEnabled()\noverlayhide isDialogOrCutscenePlaying\n");
     CHECK(hidden && hidden->overlayHides.size() == 2 && hidden->overlayHides[0] == "GetPhotomodeEnabled()" &&
           hidden->overlayHides[1] == "isDialogOrCutscenePlaying");
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\noverlayhide a b\n", error) &&
+    CHECK(!red3Lines("overlayhide a b\n") &&
           error.find("overlayhide <getter()>") != std::string::npos);
-    // A holdflag line: a switch keeping a bool property at 0 or 1 (with root).
-    const auto held = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\n"
-                                              "holdflag Invisibility player.isGameplayVisible 0\n", error);
+    // A hold line: a switch keeping a bool property at 0 or 1 (with root).
+    const auto held = red3Lines("root R\n"
+                                              "hold Invisibility player.isGameplayVisible 0\n");
     CHECK(held && held->heldFlags.size() == 1 && held->heldFlags[0].label == "Invisibility" &&
           held->heldFlags[0].path == "player.isGameplayVisible" && !held->heldFlags[0].value);
-    for (const char* line : {"root R\nholdflag Invisibility player.x\n", "root R\nholdflag Invisibility player.x 2\n"})
-        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
-              error.find("holdflag <label>") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nholdflag Invisibility player.x 0\n", error) &&
+    for (const char* line : {"root R\nhold Invisibility player.x\n", "root R\nhold Invisibility player.x 2\n"})
+        CHECK(!red3Lines(line) &&
+              error.find("hold <label>") != std::string::npos);
+    CHECK(!red3Lines("hold Invisibility player.x 0\n") &&
           error.find("need the root line") != std::string::npos);
     // The health line: the manager, its stats and kind properties, then the stats' layout in hexadecimal.
-    const auto healthy = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nhealth abilityManager statPoints "
-                                                 "usedHealthType 0c 10 4 8\n", error);
+    const auto healthy = red3Lines("health abilityManager statPoints "
+                                                 "usedHealthType 0c 10 4 8\n");
     CHECK(healthy && healthy->health.manager == "abilityManager" && healthy->health.stats == "statPoints" &&
           healthy->health.kind == "usedHealthType" && healthy->health.size == 12 && healthy->health.current == 16 &&
           healthy->health.most == 4 &&
           healthy->health.kindAt == 8);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nhealth abilityManager statPoints usedHealthType 0c\n",
-                                   error) && error.find("health <manager>") != std::string::npos);
-    // The icons line: the texture cache and the part of its names the icon paths follow, both needed.
-    const auto pictured = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nicons ../t.cache gui_new\\\n", error);
+    CHECK(!red3Lines("health abilityManager statPoints usedHealthType 0c\n") && error.find("health <manager>") != std::string::npos);
+    // The pictures line: the texture cache and the part of its names the icon paths follow, both needed.
+    const auto pictured = red3Lines("pictures ../t.cache gui_new\\\n");
     CHECK(pictured && pictured->iconCache == "../t.cache" && pictured->iconPart == "gui_new\\");
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nicons ../t.cache\n", error) &&
-          error.find("icons <texture cache>") != std::string::npos);
+    CHECK(!red3Lines("pictures ../t.cache\n") &&
+          error.find("pictures <texture cache>") != std::string::npos);
     // The Inventory page's Remove: its command, on the Inventory page only.
     CHECK(manifest->remove.empty());
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nremove removeitem('{key}')\n", error) &&
+    CHECK(!red3Lines("remove removeitem('{key}')\n") &&
           error.find("needs the inventory line") != std::string::npos);
     // The Inventory page: the inventory's path, read with the items layout and named by the catalog (refused without).
     CHECK(manifest->inventory == "player.inv");
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nitems 1 2 3 4\ninventory player.inv\n", error) &&
+    CHECK(!red3Lines("root R\nitems 1 2 3 4\ninventory player.inv\n") &&
           error.find("the Add items lines") != std::string::npos);
     // An items line's numbers may be split by tabs too; an item counted without it, a Summon page short of its lines:
     // refused rather than shown empty.
-    const auto tabbed = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nitems 140\t98\t58\t54\n", error);
+    const auto tabbed = red3Lines("items 140\t98\t58\t54\n");
     CHECK(tabbed && tabbed->items.size == 0x98 && tabbed->items.quantity == 0x54);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nshow Crowns player.inv#Crowns\n", error) &&
+    CHECK(!red3Lines("root R\nshow Crowns player.inv#Crowns\n") &&
           error.find("needs the items line") != std::string::npos);
     for (const char* lines : {"summon spawn('{alias}')\n", "creature Beasts wolf wolf\n", "summon spawn('{alias}')\ncreature Beasts wolf wolf\n"})
-        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + lines, error) &&
+        CHECK(!red3Lines(lines) &&
               error.find("summon, creature and texts") != std::string::npos);
     // A creature line without its alias, or an alias a command could not quote: refused.
-    for (const char* line : {"creature Beasts wolf\n", "creature Beasts wolf it's\n", "creature Beasts wolf wolf a b\n"})
-        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
+    for (const char* line : {"creature Beasts wolf\n", "creature Beasts wolf it's\n", "creature Beasts wolf wolf a\n", "creature Beasts wolf size=2 wolf\n"})
+        CHECK(!red3Lines(line) &&
               error.find("creature <group>") != std::string::npos);
-    // A creature's picture, after its alias.
-    const auto summoned = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\ntexts t\nsummon spawn('{alias}')\n"
-                                                  "creature Beasts wolf wolf_lvl1 textures\\bestiary_wolf.png\n", error);
+    // A creature's picture, an option before its alias.
+    const auto summoned = red3Lines("texts t\nsummon spawn('{alias}')\n"
+                                                  "creature Beasts wolf picture=textures\\bestiary_wolf.png wolf_lvl1\n");
     CHECK(summoned && summoned->creatures.size() == 1 && summoned->creatures[0].alias == "wolf_lvl1" &&
           summoned->creatures[0].picture == "textures\\bestiary_wolf.png");
     CHECK(manifest->amounts.size() == 1 && manifest->amounts[0].label == "Experience to add" && manifest->amounts[0].amount == "1000" &&
@@ -2371,32 +2433,39 @@ static void red3Manifest()
     CHECK(xm::red3::toggleCommand("SetTimeScale(1 / 2) / SetTimeScale(1)", true) == "SetTimeScale(1 / 2)"); // split at the last
     CHECK((xm::red3::commands("removefact('x'); addfact('x')") == std::vector<std::string>{"removefact('x')", "addfact('x')"}));
     CHECK((xm::red3::commands("god()") == std::vector<std::string>{"god()"}) && xm::red3::commands("").empty());
+    // A continuation line: a command of its own, its indentation and the ";" before it taken off.
+    CHECK((xm::red3::commands("addfact('a');\n    addfact('b'); god()") == std::vector<std::string>{"addfact('a')", "addfact('b')", "god()"}));
     // An on / off switch line with one part left out: refused.
-    for (const char* line : {"toggle X addfact('x') /\n", "toggle X / removefact('x')\n", "worldtoggle X a() / \n"})
-        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
+    for (const char* line : {"switch X addfact('x') /\n", "switch X / removefact('x')\n", "switch world X a() / \n"})
+        CHECK(!red3Lines(line) &&
               error.find("both parts needed") != std::string::npos);
 
     // Another engine, an unknown line, a label without its command, an amount without its default: refused, said why.
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine cryengine\n", error) && error.find("redengine3") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nhold x y\n", error) && error.find("unknown line hold") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\ncall Lonely\n", error) && error.find("line 4") != std::string::npos);
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\namount \"XP\" addexp()\n", error) &&
+    CHECK(!red3Lines("holdflag x y 0\n") && error.find("unknown line holdflag") != std::string::npos);
+    CHECK(!red3Lines("button Lonely\n") && error.find("line 4") != std::string::npos);
+    CHECK(!red3Lines("amount \"XP\" addexp()\n") &&
           error.find("amount") != std::string::npos);
+    // A row on a page it has no place on, an option or flag the line does not know: refused, said.
+    CHECK(!red3Lines("button pausewand X a()\n") &&
+          error.find("Pausewand page") != std::string::npos);
+    CHECK(!red3Lines("switch X size=2 a()\n") &&
+          error.find("unknown option size") != std::string::npos);
+    CHECK(!red3Lines("button X +loud a()\n") &&
+          error.find("unknown flag +loud") != std::string::npos);
     // The Add items page's lines, all four together; groups and hidden tags.
-    const auto items = xm::red3::parseManifest(
-        "game G\nexe G.exe\nengine redengine3\nitembundle ../a.bundle\nitembundle ../b.bundle\nitemfiles gameplay\\items\n"
-        "texts ../{language}.w3strings\ntextlanguage ja jp\ngroup alchemy_recipe Recipes and diagrams\nhide Quest\n"
-        "give additem('{key}',{count})\n",
-        error);
+    const auto items = red3Lines("itembundle ../a.bundle\nitembundle ../b.bundle\nitemfiles gameplay\\items\n"
+                            "texts ../{language}.w3strings\ntextlanguage ja jp\ngroup alchemy_recipe Recipes and diagrams\nhide Quest\n"
+                            "give additem('{key}',{count})\n");
     CHECK(items && items->catalog() && items->itemBundles.size() == 2 &&
           items->itemFiles == std::vector<std::string>{"gameplay\\items"});
     CHECK(items && items->textLanguages.at("ja") == "jp" && items->groups.at("alchemy_recipe") == "Recipes and diagrams");
     CHECK(items && items->hiddenTags == std::vector<std::string>{"Quest"});
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nitembundle ../a.bundle\n", error) &&
+    CHECK(!red3Lines("itembundle ../a.bundle\n") &&
           error.find("together") != std::string::npos);
 
     // A support for a newer menu: refused, saying which menu it needs.
-    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nrequires 99.0.0\n", error) &&
+    CHECK(!red3Lines("requires 99.0.0\n") &&
           error.find("needs Pausewand 99.0.0") != std::string::npos);
 }
 
@@ -2462,6 +2531,10 @@ static void red3Files()
 static void cryManifest()
 {
     std::string error;
+    // A manifest of these lines after a CryEngine header.
+    const auto cryLines = [&](const std::string& lines) {
+        return cry::parseManifest("exe G.exe\nengine cryengine\n" + lines, error);
+    };
     const auto manifest = cry::parseManifest("game Some Game\nexe Game.exe\nengine cryengine\nscript Engine.dll\n"
                                              "define helpers = {}\n\tfunction helpers.one() return 1 end\n"
                                              "hold Health player.health = 100\nhold \"Never hungry\" player.hunger = 100\n"
@@ -2480,57 +2553,64 @@ static void cryManifest()
     CHECK(cry::fill(manifest->give, {{"key", "abc"}, {"count", "5"}}) == "add('abc', 5)");
 
     // Half an inventory, an unknown key, a continuation with nothing before it, another engine: refused, said why.
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\ncarried return list()\n", error) && error.find("inventory") != std::string::npos);
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nposition return where()\n", error) && error.find("teleport") != std::string::npos);
-    const auto world = cry::parseManifest("exe G.exe\nengine cryengine\nspeed set({speed})\nposition return where()\nteleport go({x}, {y}, {z})\n", error);
+    CHECK(!cryLines("carried return list()\n") && error.find("inventory") != std::string::npos);
+    CHECK(!cryLines("position return where()\n") && error.find("teleport") != std::string::npos);
+    const auto world = cryLines("speed set({speed})\nposition return where()\nteleport go({x}, {y}, {z})\n");
     CHECK(world && world->speed == "set({speed})" && world->teleport == "go({x}, {y}, {z})");
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nfov return view()\n", error) && error.find("setfov") != std::string::npos);
-    // Mark lines: label, icon, Lua; they need the camera line. A view as the camera line gives it.
-    const auto marks = cry::parseManifest("exe G.exe\nengine cryengine\ncamera return view()\nmark Chests chest return chests({range})\n"
-                                          "mark \"Rare items\" gem return rare()\n", error);
+    CHECK(!cryLines("fov return view()\n") && error.find("setfov") != std::string::npos);
+    // Mark lines: label, icon=, Lua; they need the camera line. A view as the camera line gives it.
+    const auto marks = cryLines("camera return view()\nmark Chests icon=chest return chests({range})\n"
+                                          "mark \"Rare items\" icon=gem return rare()\n");
     CHECK(marks && marks->marks.size() == 2 && marks->marks[0].label == "Chests" && marks->marks[0].icon == "chest" &&
           marks->marks[0].lua == "return chests({range})" && marks->marks[1].whole && marks->marks[1].icon == "gem");
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nmark Chests chest return chests()\n", error) && error.find("camera") != std::string::npos);
-    const auto playing = cry::parseManifest("exe G.exe\nengine cryengine\nready return ok()\nplaying return not paused()\n", error);
+    CHECK(!cryLines("mark Chests icon=chest return chests()\n") && error.find("camera") != std::string::npos);
+    const auto playing = cryLines("ready return ok()\nplaying return not paused()\n");
     CHECK(playing && playing->ready == "return ok()" && playing->playing == "return not paused()");
-    const auto switches = cry::parseManifest("exe G.exe\nengine cryengine\nswitch \"Hide the interface\" hud({on})\n", error);
+    const auto switches = cryLines("switch world \"Hide the interface\" hud({on})\n");
     CHECK(switches && switches->switches.size() == 1 && switches->switches[0].label == "Hide the interface" &&
           switches->switches[0].lua == "hud({on})");
-    const auto worldCalls = cry::parseManifest("exe G.exe\nengine cryengine\nworldcall Night night()\ncall Heal heal()\n", error);
+    const auto worldCalls = cryLines("button world Night night()\nbutton Heal heal()\n");
     CHECK(worldCalls && worldCalls->worldCalls.size() == 1 && worldCalls->worldCalls[0].label == "Night" &&
           worldCalls->worldCalls[0].lua == "night()" && worldCalls->calls.size() == 1);
-    const auto mixed = cry::parseManifest("exe G.exe\nengine cryengine\nswitch Hud hud({on})\nplayerswitch Ghost ghost({on})\n", error);
+    const auto mixed = cryLines("switch world Hud hud({on})\nswitch Ghost ghost({on})\n");
     CHECK(mixed && mixed->switches.size() == 2 && !mixed->switches[0].onPlayerPage && mixed->switches[1].onPlayerPage &&
           mixed->switches[1].label == "Ghost");
-    const auto levels = cry::parseManifest("exe G.exe\nengine cryengine\nlevels 30 Skills and stats\nlevel Sword sword({level})\n", error);
+    const auto levels = cryLines("levels 30 Skills and stats\nlevel Sword sword({level})\n");
     CHECK(levels && levels->levelMost == 30 && levels->levelPage == "Skills and stats" && levels->levels.size() == 1 &&
           levels->levels[0].label == "Sword");
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nlevel Sword sword({level})\n", error)); // no levels line
-    const auto commands = cry::parseManifest("exe G.exe\nengine cryengine\ncommand \"Unlock fast travel\" wh_rpg_discoverPOI fasttravel\n", error);
+    CHECK(!cryLines("level Sword sword({level})\n")); // no levels line
+    const auto commands = cryLines("button world \"Unlock fast travel\" +console wh_rpg_discoverPOI fasttravel\n");
     CHECK(commands && commands->commands.size() == 1 && commands->commands[0].label == "Unlock fast travel" &&
           commands->commands[0].lua == "wh_rpg_discoverPOI fasttravel");
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nlevels 0 Skills\n", error));
+    CHECK(!cryLines("levels 0 Skills\n"));
     const auto plain = cry::parseLevel("14"), named = cry::parseLevel("14\tÉpée");
     CHECK(plain && plain->first == 14 && plain->second.empty());
     CHECK(named && named->first == 14 && named->second == "Épée");
     CHECK(!cry::parseLevel("nil") && !cry::parseLevel("") && !cry::parseLevel("error: x"));
-    const auto summons = cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts \"Grey wolf\" Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n", error);
+    const auto summons = cryLines("creature Beasts \"Grey wolf\" Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n");
     CHECK(summons && summons->summons.size() == 1 && summons->summons[0].group == "Beasts" && summons->summons[0].title == "Grey wolf" &&
           summons->summons[0].entityClass == "Wolf" && summons->summons[0].soul == "f9418bb6-2f37-48f9-bae9-5a382aaa3533");
-    const auto pictured = cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533 Icons/wolf.dds\n", error);
+    const auto pictured = cryLines("creature Beasts Wolf picture=Icons/wolf.dds Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n");
     CHECK(pictured && pictured->summons[0].picture == "Icons/wolf.dds" && summons->summons[0].picture.empty());
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533 a.dds more\n", error));
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf Wolf not-a-guid\n", error));
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nsummon Beasts Wolf\n", error));
+    CHECK(!cryLines("creature Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533 more\n"));
+    CHECK(!cryLines("creature Beasts Wolf Wolf not-a-guid\n"));
+    CHECK(!cryLines("creature Beasts Wolf\n"));
     const auto params = cry::parseManifest(
         "exe G.exe\nengine cryengine\nparamswitch \"Unlimited carry weight\" BaseInventoryCapacity=9999999 MaxBaseInventoryCapacity=9999999\n", error);
     CHECK(params && params->paramSwitches.size() == 1 && params->paramSwitches[0].label == "Unlimited carry weight" &&
           params->paramSwitches[0].values.size() == 2 && params->paramSwitches[0].values[1].first == "MaxBaseInventoryCapacity" &&
           params->paramSwitches[0].values[1].second == 9999999.0f);
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nparamswitch Carry BaseInventoryCapacity\n", error));
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nparamswitch Carry =5\n", error));
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nswitch\n", error));
-    const auto hiding = cry::parseManifest("exe G.exe\nengine cryengine\noverlayhide return paused()\n", error);
+    CHECK(!cryLines("paramswitch Carry BaseInventoryCapacity\n"));
+    CHECK(!cryLines("paramswitch Carry =5\n"));
+    CHECK(!cryLines("switch\n"));
+    // A console command only as a World page button; a mark without its icon; an option a line does not know: refused.
+    CHECK(!cryLines("button Map +console reveal\n") &&
+          error.find("World page only") != std::string::npos);
+    CHECK(!cryLines("camera return v()\nmark Chests return c()\n") &&
+          error.find("icon=") != std::string::npos);
+    CHECK(!cryLines("hold Health size=2 player.health = 100\n") &&
+          error.find("unknown option size") != std::string::npos);
+    const auto hiding = cryLines("overlayhide return paused()\n");
     CHECK(hiding && hiding->overlayHide == "return paused()");
     const auto view = cry::parseView("1 2 3 0 1 0 0 0 1 0.76");
     CHECK(view && view->place[2] == 3 && view->ahead[1] == 1 && view->up[2] == 1 && view->fov == 0.76);
@@ -2539,7 +2619,7 @@ static void cryManifest()
     const auto place = cry::parsePlace("3010.26 785.94 57.41 kutnohorsko");
     CHECK(place && place->x == 3010.26 && place->z == 57.41 && place->map == "kutnohorsko");
     CHECK(!cry::parsePlace("3010.26 785.94 kutnohorsko") && !cry::parsePlace("1 2 3 map extra") && !cry::parsePlace(""));
-    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nvalue Health a b float\n", error) && error.find("line 3") != std::string::npos);
+    CHECK(!cryLines("value Health a b float\n") && error.find("line 3") != std::string::npos);
     CHECK(!cry::parseManifest("\tstray\nexe G.exe\nengine cryengine\n", error) && error.find("line 1") != std::string::npos);
     CHECK(!cry::parseManifest("exe G.exe\nengine unreal5\nvalue Health a b float\n", error) && error.find("not a CryEngine") != std::string::npos);
 
@@ -2687,6 +2767,7 @@ void weighing()
 int main()
 {
     sdkFieldsAdded();
+    manifestSyntax();
     red3Manifest();
     red3Files();
     weighing();

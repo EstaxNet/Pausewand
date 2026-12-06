@@ -1,9 +1,9 @@
 #include "cry/manifest.hpp"
 
 #include "core/manifest.hpp" // versionNumbers
+#include "core/manifest_syntax.hpp"
 
 #include <charconv>
-#include <format>
 #include <sstream>
 #include <utility>
 
@@ -22,80 +22,39 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"overlayhide", &Manifest::overlayHide},
 };
 
-// The keys whose line is a label then Lua, each added to its list (playerswitch: a switch shown on the Player page).
-constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
-    {"hold", &Manifest::holds},       {"call", &Manifest::calls},          {"show", &Manifest::shows},
-    {"switch", &Manifest::switches},  {"playerswitch", &Manifest::switches}, {"worldcall", &Manifest::worldCalls},
-    {"command", &Manifest::commands}, {"level", &Manifest::levels},
+// The rows whose payload is Lua, each added to its list; all on the Player page (button and switch: below, with a page).
+constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kRowKeys[] = {
+    {"hold", &Manifest::holds}, {"show", &Manifest::shows}, {"level", &Manifest::levels},
 };
 
-// The label first, quoted or one word, then the rest: the Lua.
-bool splitLabel(const std::string& rest, Line& line)
-{
-    std::size_t end = 0;
-    if (rest.starts_with('"')) {
-        end = rest.find('"', 1);
-        if (end == std::string::npos)
-            return false;
-        line.label = rest.substr(1, end - 1);
-        line.whole = true;
-        ++end;
-    } else {
-        end = rest.find_first_of(" \t");
-        line.label = rest.substr(0, end);
-    }
-    const std::size_t lua = end == std::string::npos ? std::string::npos : rest.find_first_not_of(" \t", end);
-    line.lua = lua == std::string::npos ? "" : rest.substr(lua);
-    return !line.label.empty() && !line.lua.empty();
-}
+// A soul's GUID as the game's tables write it: 8-4-4-4-12 hexadecimal digits and their dashes.
+constexpr std::size_t kGuidLength = 36;
 
 } // namespace
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
-    if (text.starts_with("\xEF\xBB\xBF"))
-        text.remove_prefix(3);
-    // Continuation lines joined to their line first, each with the number of its first line.
-    std::vector<std::pair<int, std::string>> lines;
-    std::istringstream in{std::string(text)};
-    int number = 0;
-    for (std::string line; std::getline(in, line);) {
-        ++number;
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        const bool blank = line.find_first_not_of(" \t") == std::string::npos;
-        if (!blank && (line[0] == ' ' || line[0] == '\t')) {
-            if (lines.empty() || lines.back().second.starts_with('#')) {
-                error = std::format("line {}: a continuation line with no line before it", number);
-                return std::nullopt;
-            }
-            lines.back().second += "\n" + line;
-        } else if (!blank) {
-            lines.emplace_back(number, line);
-        }
-    }
+    const auto read = syntax::lines(text, error);
+    if (!read)
+        return std::nullopt;
     Manifest manifest;
-    for (auto& [at, line] : lines) {
-        if (line.starts_with('#'))
-            continue;
-        const std::size_t keyEnd = line.find_first_of(" \t\n");
-        const std::string key = line.substr(0, keyEnd);
-        const std::size_t restAt = keyEnd == std::string::npos ? std::string::npos : line.find_first_not_of(" \t\n", keyEnd);
-        std::string rest = restAt == std::string::npos ? "" : line.substr(restAt);
-        while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t'))
-            rest.pop_back();
+    for (const syntax::Line& line : *read) {
+        const std::string& key = line.kind;
+        const std::string& rest = line.rest;
         const auto bad = [&](std::string_view usage) {
-            error = std::format("line {}: {}", at, usage);
+            error = syntax::at(line.number, usage);
             return std::nullopt;
         };
+        std::string why;
+        const auto said = [&](std::string usage) { return bad(why.empty() ? usage : usage + ": " + why); };
         std::string* single = nullptr;
         for (const auto& [name, field] : kSingleKeys)
             if (key == name)
                 single = &(manifest.*field);
-        std::vector<Line>* labelled = nullptr;
-        for (const auto& [name, field] : kLabelledKeys)
+        std::vector<Line>* rows = nullptr;
+        for (const auto& [name, field] : kRowKeys)
             if (key == name)
-                labelled = &(manifest.*field);
+                rows = &(manifest.*field);
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
@@ -106,33 +65,44 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("requires <menu version>");
             if (error = newerMenuNeeded(rest); !error.empty())
                 return std::nullopt;
-        } else if (labelled) {
-            Line entry;
-            if (!splitLabel(rest, entry))
-                return bad(key + " <label> <Lua>");
-            entry.onPlayerPage = key == "playerswitch";
-            labelled->push_back(std::move(entry));
+        } else if (rows) {
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+                return said(key + " <label> <Lua>");
+            rows->push_back({row->label, row->quoted, row->payload, false});
+        } else if (key == "button") {
+            // +console: one of the game's console commands rather than Lua, on the World page.
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {"console"}, why))
+                return said("button [world] [+console] <label> <Lua or console command>");
+            const bool world = row->page == syntax::Page::World, console = row->flags.contains("console");
+            if (console && !world)
+                return bad("button +console: on the World page only (button world <label> +console ...)");
+            auto& list = console ? manifest.commands : world ? manifest.worldCalls : manifest.calls;
+            list.push_back({row->label, row->quoted, row->payload, false});
+        } else if (key == "switch") {
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+                return said("switch [world] <label> <Lua>");
+            manifest.switches.push_back({row->label, row->quoted, row->payload, row->page == syntax::Page::Player});
         } else if (key == "mark") {
-            Line entry;
-            if (!splitLabel(rest, entry))
-                return bad("mark <label> <icon> <Lua>");
-            const std::size_t iconEnd = entry.lua.find_first_of(" \t\n");
-            const std::size_t luaAt = iconEnd == std::string::npos ? std::string::npos : entry.lua.find_first_not_of(" \t\n", iconEnd);
-            if (luaAt == std::string::npos)
-                return bad("mark <label> <icon> <Lua>");
-            manifest.marks.push_back({entry.label, entry.whole, entry.lua.substr(0, iconEnd), entry.lua.substr(luaAt)});
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"icon"}, {}, why) || row->option("icon").empty())
+                return said("mark <label> icon=<icon> <Lua>");
+            manifest.marks.push_back({row->label, row->quoted, row->option("icon"), row->payload});
         } else if (key == "describe") {
-            Line entry;
-            if (!splitLabel(rest, entry))
+            std::string row, explanation;
+            if (!syntax::firstWord(rest, row, explanation) || explanation.empty())
                 return bad("describe <row text> <its line>");
-            manifest.descriptions[entry.label] = entry.lua;
+            manifest.descriptions[row] = explanation;
         } else if (key == "paramswitch") {
-            // paramswitch <label> <key>=<value>...
-            Line entry;
-            if (!splitLabel(rest, entry))
+            // paramswitch <label> <key>=<value>...: its words are all name=value, so not read as a row's options.
+            ParamSwitch param;
+            std::string values;
+            param.whole = rest.starts_with('"');
+            if (!syntax::firstWord(rest, param.label, values))
                 return bad("paramswitch <label> <key>=<value>...");
-            ParamSwitch param{entry.label, entry.whole, {}};
-            std::istringstream words(entry.lua);
+            std::istringstream words(values);
             for (std::string word; words >> word;) {
                 const std::size_t equal = word.find('=');
                 float value = 0;
@@ -145,29 +115,31 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (param.values.empty())
                 return bad("paramswitch <label> <key>=<value>...");
             manifest.paramSwitches.push_back(std::move(param));
-        } else if (key == "summon") {
-            // summon <group> <title> <class> <soul>: the group and the title split as labels are (quoted or a word).
-            Line group, title;
-            if (!splitLabel(rest, group) || !splitLabel(group.lua, title))
-                return bad("summon <group> <title> <class> <soul>");
-            std::istringstream words(title.lua);
-            Summon summon{group.label, title.label, "", "", ""};
-            std::string more;
-            if (!(words >> summon.entityClass >> summon.soul) || summon.soul.size() != 36)
-                return bad("summon <group> <title> <class> <soul GUID> [picture]");
-            words >> summon.picture;
-            if (words >> more)
-                return bad("summon <group> <title> <class> <soul GUID> [picture]");
+        } else if (key == "creature") {
+            // creature <group> <title> [picture=<dds>] <class> <soul>
+            constexpr const char* usage = "creature <group> <title> [picture=<dds>] <class> <soul GUID>";
+            Summon summon;
+            std::string after, more;
+            if (!syntax::firstWord(rest, summon.group, after))
+                return bad(usage);
+            const auto row = syntax::row(after, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"picture"}, {}, why))
+                return said(usage);
+            summon.title = row->label;
+            summon.picture = row->option("picture");
+            std::istringstream words(row->payload);
+            if (!(words >> summon.entityClass >> summon.soul) || summon.soul.size() != kGuidLength || words >> more)
+                return bad(usage);
             manifest.summons.push_back(std::move(summon));
         } else if (key == "levels") {
             std::istringstream words(rest);
             if (!(words >> manifest.levelMost) || manifest.levelMost <= 0 || !std::getline(words >> std::ws, manifest.levelPage))
                 return bad("levels <most> <page title>");
-        } else if (key == "icons") {
+        } else if (key == "pictures") {
             std::istringstream words(rest);
             Icons icons;
             if (!(words >> icons.pak >> icons.prefix >> icons.suffix))
-                return bad("icons <pak> <prefix> <suffix>");
+                return bad("pictures <pak> <prefix> <suffix>");
             manifest.icons = icons;
         } else if (!manifest.engine.empty() && manifest.engine != "cryengine") {
             break; // another engine's manifest: said below, rather than its first line this parser does not know

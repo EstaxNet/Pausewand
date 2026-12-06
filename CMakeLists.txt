@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Pausewand VERSION 0.4.0 LANGUAGES CXX)
+project(Pausewand VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,7 +25,7 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_compile_options(imgui PRIVATE /W0)
 
-add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp src/core/weights.cpp)
+add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/manifest_syntax.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp src/core/weights.cpp)
 target_include_directories(xm_core PUBLIC src)
 
 # Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).

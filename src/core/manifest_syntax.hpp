@@ -1,0 +1,75 @@
+#pragma once
+
+// The grammar every engine's manifest shares (Unreal, CryEngine, REDengine 3): its lines, and the parts of a row line.
+// What a line does in the game, its payload, is left to the engine's kit.
+//
+//     <kind> [<page>] <label> [<option>]... [::] <payload>
+//
+// - `#` starts a comment line. A line starting with a space or a tab continues the one before it (joined with a line
+//   break, so that Lua stays as written; the spaces ending it dropped, as a first line's are).
+// - page: `player` (the default) or `world`, for the kinds that may go on both; a label that is one of these words (or
+//   `pausewand`: no row goes on that page) is quoted.
+// - label: one word, or a phrase in double quotes.
+// - options: `name=value` or `+flag` (lower-case names), read until the first word that is neither; `::` ends them
+//   (and is dropped), for a payload that would start like one.
+// - payload: the rest of the line, as written.
+
+#include <cstddef>
+#include <initializer_list>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace xm::syntax {
+
+// One line of a manifest, its continuation lines joined: its first word, the rest, and the number of its first line.
+struct Line {
+    int number = 0;
+    std::string kind;
+    std::string rest;
+};
+
+// The manifest's lines, comments and blank lines left out; none, with `error` naming the line, when a continuation
+// line has no line before it.
+std::optional<std::vector<Line>> lines(std::string_view text, std::string& error);
+
+enum class Page { Player, World };
+// Where a kind of row may go: the Player page only (no page word read), or the World page too (with `world`).
+enum class Pages { Player, PlayerOrWorld };
+
+// A row line's parts after its kind.
+struct Row {
+    Page page = Page::Player;
+    std::string label;
+    bool quoted = false; // the label was in double quotes
+    std::map<std::string, std::string> options; // name=value
+    std::set<std::string> flags;                // +flag
+    std::string payload;
+
+    // The value of option `name`, "" without it (an option's value is never empty).
+    std::string option(const std::string& name) const
+    {
+        const auto found = options.find(name);
+        return found == options.end() ? std::string() : found->second;
+    }
+};
+
+// The parts of a row line's rest, on the pages a kind of row may go on. None, with `error`, when there is no
+// label, a quote is not closed, the page is Pausewand's, or nothing follows the label and the options.
+std::optional<Row> row(std::string_view rest, Pages pages, std::string& error);
+
+// Whether the row has only options and flags among these (each kind of line has its own); false with the first
+// other one said in `unknown` ("unknown option size", "unknown flag +loud").
+bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, std::initializer_list<std::string_view> flags,
+               std::string& unknown);
+
+// The first word or quoted phrase of `text`, and what follows it (trimmed); false when there is none.
+bool firstWord(std::string_view text, std::string& word, std::string& after);
+
+// An error said with its line: "line 12: <text>".
+std::string at(int number, std::string_view text);
+
+} // namespace xm::syntax

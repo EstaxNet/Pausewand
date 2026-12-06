@@ -1,0 +1,163 @@
+// The grammar every engine's manifest shares (manifest_syntax.hpp).
+
+#include "core/manifest_syntax.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <format>
+#include <sstream>
+#include <utility>
+
+namespace xm::syntax {
+namespace {
+
+constexpr std::string_view kSpace = " \t\n"; // between words, a continuation's line break too
+constexpr std::string_view kBlank = " \t";    // what a line of the file starts or ends with
+constexpr std::string_view kEndOptions = "::";
+constexpr std::array<std::pair<std::string_view, Page>, 2> kPages{{{"player", Page::Player}, {"world", Page::World}}};
+constexpr std::string_view kMenuPage = "pausewand"; // the menu's own page: no manifest row goes there
+
+std::string_view trimmed(std::string_view text)
+{
+    const std::size_t from = text.find_first_not_of(kSpace);
+    if (from == std::string_view::npos)
+        return {};
+    return text.substr(from, text.find_last_not_of(kSpace) - from + 1);
+}
+
+// An option's name: lower-case letters, digits and underscores, starting with a letter.
+bool optionName(std::string_view name)
+{
+    return !name.empty() && std::islower(static_cast<unsigned char>(name[0])) &&
+           std::ranges::all_of(name, [](char c) { return std::islower(static_cast<unsigned char>(c)) || std::isdigit(static_cast<unsigned char>(c)) || c == '_'; });
+}
+
+// The word at the start of `text` (to its first space) and what follows it, trimmed.
+std::pair<std::string_view, std::string_view> nextWord(std::string_view text)
+{
+    const std::size_t end = text.find_first_of(kSpace);
+    return {text.substr(0, end), end == std::string_view::npos ? std::string_view{} : trimmed(text.substr(end))};
+}
+
+} // namespace
+
+std::optional<std::vector<Line>> lines(std::string_view text, std::string& error)
+{
+    if (text.starts_with("\xEF\xBB\xBF"))
+        text.remove_prefix(3);
+    std::vector<Line> found;
+    bool afterComment = false; // the last line kept was a comment: nothing to continue
+    std::istringstream in{std::string(text)};
+    int number = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++number;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.find_first_not_of(kBlank) == std::string::npos)
+            continue;
+        if (kBlank.contains(line[0])) {
+            if (found.empty() || afterComment) {
+                error = at(number, "a continuation line with no line before it");
+                return std::nullopt;
+            }
+            line.erase(line.find_last_not_of(kBlank) + 1); // no line's text ends with spaces
+            std::string& joined = found.back().rest; // a line of its kind only: its rest starts here, not on a line break
+            joined += joined.empty() ? std::string(trimmed(line)) : "\n" + line;
+            continue;
+        }
+        afterComment = line.starts_with('#');
+        if (afterComment)
+            continue;
+        const auto [kind, rest] = nextWord(line);
+        found.push_back({number, std::string(kind), std::string(rest)});
+    }
+    return found;
+}
+
+bool firstWord(std::string_view text, std::string& word, std::string& after)
+{
+    text = trimmed(text);
+    if (text.starts_with('"')) {
+        const std::size_t close = text.find('"', 1);
+        if (close == std::string_view::npos)
+            return false;
+        word = std::string(text.substr(1, close - 1));
+        after = std::string(trimmed(text.substr(close + 1)));
+        return !word.empty();
+    }
+    const auto [first, rest] = nextWord(text);
+    word = std::string(first);
+    after = std::string(rest);
+    return !word.empty();
+}
+
+std::optional<Row> row(std::string_view rest, Pages pages, std::string& error)
+{
+    Row parsed;
+    std::string_view text = trimmed(rest);
+    if (pages == Pages::PlayerOrWorld && !text.starts_with('"')) {
+        const auto [word, after] = nextWord(text);
+        if (word == kMenuPage) {
+            error = "no row on the Pausewand page";
+            return std::nullopt;
+        }
+        const auto page = std::ranges::find(kPages, word, &std::pair<std::string_view, Page>::first);
+        if (page != kPages.end()) {
+            parsed.page = page->second;
+            text = after;
+        }
+    }
+    std::string after;
+    parsed.quoted = text.starts_with('"');
+    if (!firstWord(text, parsed.label, after)) {
+        error = parsed.quoted && text.find('"', 1) == std::string_view::npos ? "a label's quote is not closed" : "no label";
+        return std::nullopt;
+    }
+    std::string_view left = after;
+    while (!left.empty()) {
+        const auto [word, next] = nextWord(left);
+        if (word == kEndOptions) {
+            left = next;
+            break;
+        }
+        if (word.size() > 1 && word[0] == '+' && optionName(word.substr(1))) {
+            parsed.flags.emplace(word.substr(1));
+        } else if (const std::size_t equals = word.find('=');
+                   equals != std::string_view::npos && equals + 1 < word.size() && optionName(word.substr(0, equals))) {
+            parsed.options[std::string(word.substr(0, equals))] = std::string(word.substr(equals + 1));
+        } else {
+            break;
+        }
+        left = next;
+    }
+    parsed.payload = std::string(left);
+    if (parsed.payload.empty()) {
+        error = std::format("nothing after the label \"{}\"", parsed.label);
+        return std::nullopt;
+    }
+    return parsed;
+}
+
+bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, std::initializer_list<std::string_view> flags,
+               std::string& unknown)
+{
+    for (const auto& [name, value] : row.options)
+        if (std::ranges::find(options, name) == options.end()) {
+            unknown = "unknown option " + name;
+            return false;
+        }
+    for (const std::string& flag : row.flags)
+        if (std::ranges::find(flags, flag) == flags.end()) {
+            unknown = "unknown flag +" + flag;
+            return false;
+        }
+    return true;
+}
+
+std::string at(int number, std::string_view text)
+{
+    return std::format("line {}: {}", number, text);
+}
+
+} // namespace xm::syntax

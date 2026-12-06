@@ -46,7 +46,7 @@ function needs it. It depends on the engine version and build (68 to 79 seen so 
 ### 2. Hold a value
 
 ```
-value Health HeroAttributeSet Health gas MaxHealth
+hold Health HeroAttributeSet Health gas MaxHealth
 ```
 
 Read it as: "the switch **Infinite Health** holds the `Health` field of the `HeroAttributeSet` the character owns,
@@ -63,7 +63,7 @@ flowchart LR
 ### 3. Remove an effect
 
 ```
-effect "No skill cooldown" AbilitySystemComponent GE_SkillCooldown_C
+hold "No skill cooldown" +effect AbilitySystemComponent GE_SkillCooldown_C
 ```
 
 While the switch is on, the cooldown effect is removed from the character's ability system as soon as it is applied.
@@ -73,7 +73,7 @@ The label is quoted, so it is the switch's whole text; a one-word label would ma
 
 ```
 show Level ExperienceComponent GetLevel
-call "Gain a level" ExperienceComponent GrantLevel
+button "Gain a level" ExperienceComponent GrantLevel
 ```
 
 The Player page now shows the character's level, and a button that calls the game's own `GrantLevel`.
@@ -94,8 +94,12 @@ what to look for again. The rest of this page lists every line.
 
 ## Conventions
 
-- `#` starts a comment line. Words are separated by spaces.
-- A **label** is one word, or a phrase in double quotes. A value's or effect's one-word label makes the switch
+- `#` starts a comment line. Words are separated by spaces. A line starting with a space or a tab continues the line
+  before it.
+- The `button`, `hold` and `mark` lines follow the grammar every engine's manifest shares (the same as in
+  [CryEngine](cryengine.md) and [REDengine 3](redengine3.md) manifests): `<kind> [world] <label> [options] <the rest>`,
+  an option being `name=value` or `+flag` after the label (`::` ends them, for a rest that would start like one).
+- A **label** is one word, or a phrase in double quotes. A held value's or effect's one-word label makes the switch
   "Infinite <label>"; a quoted label is the switch's whole text. Lines with the same switch text share one switch.
 - An **owner** is a class: the object of that class the player's character owns (its Outer is the character). Or a
   path of object fields from the character, ending with the class: `AvatarActor/VitalityAttributeSet`.
@@ -155,15 +159,15 @@ menu version that reads it tells the player to update instead.
 ## Values and effects
 
 ```
-value <label> <owner> <field> <kind> <hold>
-effect <label> <owner> <gameplay effect class>
-grant <label> <owner> <gameplay effect class>
+hold <label> <owner> <field> <kind> <hold>
+hold <label> +effect <owner> <gameplay effect class>
+hold <label> +grant <owner> <gameplay effect class>
 ```
 
 Lines that make the same switch text share one switch: "Infinite Health" can hold the health of the human form and of
 another form at once, and a quoted `"Super damage"` can group several values.
 
-A **value** is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
+A **value** (a `hold` line without a flag) is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
 base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), or `=` and a number
 (`=0`, for a "damage taken" counter).
 
@@ -236,20 +240,20 @@ hostiles - FactionLibrary GetRelation {pawn} {character} = 2
 
 ```
 show <label> <class> <function or field>
-call <label> <class> <function> [arguments]
+button [world] <label> <class> <function> [arguments]
 unavailable "<label>" "<reason>" <class> <function or field>
 ```
 
 `show` displays what a function without arguments returns, or a field (the level, the experience);
-`<function>.<field>` displays a field of what the function gives back (`GetPlan.HoursLeft`). `call` makes a
-button; `then <function>` after its arguments calls a function of the object the first one returned. Call lines
-with the same label make one button, which calls them in order (the first that fails stops the others). `unavailable`
+`<function>.<field>` displays a field of what the function gives back (`GetPlan.HoursLeft`). `button` makes a
+button, on the World page with `world`; `then <function>` after its arguments calls a function of the object the first
+one returned. Button lines with the same label make one button, which calls them in order (the first that fails stops the others). `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
 
 The class is the first live object of that class (its default object for a function library), or a path of object
 fields from the character (`AvatarActor/ExperienceAttributeSet`), or a class then object fields from its object after
-`>`: `call Noon Sky_C>DayTimeline SetPlaybackPosition 1200 false true`, a function of the sky's timeline.
+`>`: `button world Noon Sky_C>DayTimeline SetPlaybackPosition 1200 false true`, a function of the sky's timeline.
 
 Both wait 10 s after a character appears (a save loaded): a game function called into a character still being set up
 could crash the game. Until then, a `show` value not read yet reads "...".
@@ -272,7 +276,7 @@ is set again:
 each "Travel from anywhere" Quests_C SetFlag text:map_open true when not HasFlag text:map_open
 ```
 
-A class with `>`, as a call line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
+A class with `>`, as a button line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
 call is made on it while the switch is on (on the new one after a load), the call after `/` when it goes off.
 
 ```
@@ -286,7 +290,7 @@ describe <switch or button text> <its line>
 ```
 
 The line shown under a switch or a button, by the text the player reads in English: a quoted label as written,
-"Infinite Health" for `value Health ...`, a button's label. Without one, the row keeps its default line. The menu
+"Infinite Health" for `hold Health ...`, a button's label. Without one, the row keeps its default line. The menu
 translates the line into the player's language when its translations have it.
 
 ```
@@ -313,7 +317,7 @@ order "Infinite Health" Invincible "Damage ×5"
 world <row text> [row text...]
 ```
 
-Rows named by world lines show on the World page instead: the values shown at its top, the others after its buttons
+Rows named by world lines show on the World page instead (a button says it on its own line: `button world`): the values shown at its top, the others after its buttons
 (positions, the map's marker) and before its switches, in the order the order lines give them. For what concerns the world rather than the character, such as
 revealing the map.
 
@@ -453,9 +457,9 @@ literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
 ## Marking what is around the player
 
 ```
-detect <label> <class> [state <path> <min>-<max>]... [named <path> <name>]... [tagged <path> <name>]... [value <path>]
-       [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>]
-       [bar <path> <max path>] [icon <name>] [hostile] [beep]
+mark <label> [icon=<name>] [+hostile] [+treasure] <class> [state <path> <min>-<max>]... [named <path> <name>]...
+     [tagged <path> <name>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
+     [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]
 ```
 
 The Overlay page (a page of its own, menu closed, SDK 1.2) marks the live objects of the class within its range that
@@ -469,7 +473,7 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `tagged`: an array of names (FName) such a path leads to holds that name: a character's own list of whom it fights
   (`tagged Stats/EnemyTags Player`).
 - `value`: a number reached the same way (an item's price), for the page's minimum value.
-- `beep`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
+- `+treasure`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
 - `title`: the item definition a path leads to; its title in the inventory's catalog names the point (with its value,
   when the line has one), for the near points and the closest of each line.
 - `rarity`: a byte whose value colors the point, from junk (0) through common, superior, master, epic, unique, mythic.
@@ -481,11 +485,11 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `stolen`, `locked`: a bool that, set, marks the point as theft (red) or locked (a padlock).
 - `bar`: a value and its maximum (attributes of the Gameplay Ability System, or numbers) drawn as a bar over the
   point; a point whose value is 0 (dead) is left out.
-- `hostile`: the line's points are enemies. With a `hostiles` line (read with an `enemies` line), only the characters
+- `+hostile`: the line's points are enemies. With a `hostiles` line (read with an `enemies` line), only the characters
   the game lists as the player's enemies, the object's actor tested; without one, the line's own conditions say who is an enemy (a `tagged` line).
   With such a line, the page has a Threat alert switch: an enemy within 20 m sets off two low beeps and a red warning
   at the top of the screen.
-- `icon`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
+- `icon=`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
   `leaf`, `bag`, `scales` (a merchant; another name is refused); a ring without. The map's marker is a pin.
 
 Paths go through objects with `/` and into structures with `.` (`Config.Item`); the last step may be an entry of a map
@@ -498,12 +502,12 @@ and a session summary: per line, what was used up before the player or killed wh
 stops passing its line's conditions, or whose bar empties), and how far the player walked.
 
 What the page asks the game itself (the `hostiles` list, the recipes, the map's marker) waits 10 s after a character
-appears, as `show` lines do: until then, `hostile` lines mark nothing.
+appears, as `show` lines do: until then, `+hostile` lines mark nothing.
 
 ```
-detect Caches ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot beep
-detect "Rare items" PickupComponent state State 4-4 state Item/Rarity 6-7 beep
-detect Items PickupComponent state State 4-4 value Item/Price
+mark Caches icon=gem +treasure ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot
+mark "Rare items" icon=sword +treasure PickupComponent state State 4-4 state Item/Rarity 6-7
+mark Items icon=bag PickupComponent state State 4-4 value Item/Price
 ```
 
 ## Recipes for the herbalist
@@ -536,7 +540,7 @@ again, the last first: through the game's own death when the manifest has an `en
 else destroyed, which leaves the game's AI pointing at them (a game crashed so). With an `enemies` line, one killed is
 hit again once a second until its health is at 0 (5 s at most: a game took one hit of three in a frame), and one whose
 body stays there dead is no longer counted. The summoner is the game's own function
-that makes a character from a definition (an asynchronous action, say), called as a call line's: on the first live
+that makes a character from a definition (an asynchronous action, say), called as a button line's: on the first live
 object of the class, or its default object. Its arguments are words as a call's, and four more: `{definition}` (the
 definition's class, loaded through the engine, as a soft class reference), `{default:Field}` (that field of the
 definition's default object, copied as it is: the AI it names), `{place}` (the point in front of the player) and `{yaw}`
