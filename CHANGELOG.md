@@ -9,6 +9,11 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-06
+
+REDengine 3 grows into a full support: values, inventory, pictures, positions, free camera, Overlay, held switches.
+The Overlay page is now one for every engine; the menu's text can be made larger.
+
 ### Added
 
 - REDengine 3 games' pictures (`icons` line, and a picture after a `creature` line's alias): the items' and creatures'
