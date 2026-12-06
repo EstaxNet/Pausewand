@@ -12,7 +12,8 @@ themes, saved settings, key shortcuts and notifications. A module only describes
 
 For Unreal Engine 4.27 and 5 games, the generic module `unreal_values` needs no code at all: a text **manifest**
 names, by reflection, what to read and change in the game (health to hold, effects to remove, the inventory, game
-functions to call), and the module builds the menu from it.
+functions to call), and the module builds the menu from it. CryEngine games (`cry_values`, lines of Lua the game runs)
+and REDengine 3 games (`red3_values`, the game's own console commands and reflection) are supported the same way.
 
 **Single-player only.** Pausewand is not meant for online games, and does not bypass anti-cheat or DRM. The runtime
 never connects to the network.
@@ -26,13 +27,13 @@ flowchart LR
     game["Game"] --> loader["ASI loader"] --> asi["Pausewand.asi<br/>the menu"]
     asi <-->|"SDK<br/>sdk/pausewand.h"| mod["Modules<br/>one per game or engine"]
     mod -->|"reads and changes"| game
-    manifest["Manifest<br/>(Unreal games)"] --> uv["unreal_values<br/>a module"]
+    manifest["Manifest<br/>(Unreal, CryEngine,<br/>REDengine 3 games)"] --> uv["unreal_values, cry_values,<br/>red3_values: modules"]
     uv -.- mod
 ```
 
 The menu draws itself over the game's frames and takes the input while it is open. **Modules** fill it with pages:
-a module written in C or C++ for any game, or, for Unreal games, the generic `unreal_values` module driven by a text
-manifest. [How it works](docs/architecture.md) follows a launch step by step.
+a module written in C or C++ for any game, or, for an Unreal, CryEngine or REDengine 3 game, its engine's generic
+module driven by a text manifest. [How it works](docs/architecture.md) follows a launch step by step.
 
 ## Where to start
 
@@ -42,6 +43,7 @@ manifest. [How it works](docs/architecture.md) follows a launch step by step.
 | Understand the words used here | [Concepts](docs/concepts.md) |
 | Support an Unreal game without code | [Unreal manifests](docs/manifest.md), a tutorial then the reference |
 | Support a CryEngine game without code | [CryEngine manifests](docs/cryengine.md): lines of Lua the game runs |
+| Support a REDengine 3 game without code | [REDengine 3 manifests](docs/redengine3.md): the game's console commands and reflection |
 | Write a module for any game | [Writing a module](docs/sdk.md), a first module in four steps |
 | Give a game its look | [Themes](docs/themes.md) |
 | Build Pausewand and run its tests | [Building](docs/building.md) |
@@ -54,6 +56,9 @@ manifest. [How it works](docs/architecture.md) follows a launch step by step.
 - Pinned rows shown over the game with the menu closed; favorites and recent items.
 - A key combination for any switch or action, set from the menu, used with the menu closed; a banner says what it did.
 - One theme per game: colors, fonts, shapes, and two images of its own.
+- Text size from 100% to 150%: the whole menu, the pinned rows and the overlays grow with it.
+- An Overlay page shared by every engine's module: markers over what is around the player, health bars, arrows at the
+  screen's edge, a radar, a threat alert, a treasure detector and a session summary, drawn with the menu closed.
 - English, French, German, Spanish, Italian, Polish, Russian, Japanese, Korean and Chinese.
 - Settings kept per game in the player's own folder, apart from what is shipped, so that an update never erases them.
 - Rows a game version lacks are greyed out, with the reason; a bug can be reported from the menu, the
@@ -73,6 +78,8 @@ The menu opens with **Insert**, or **LB + D-pad down** on a gamepad.
 | `src/store/` | `Pausewand.pak` and the player's store |
 | `src/unreal/`, `modules/unreal_values/` | The Unreal kit and the generic Unreal module |
 | `src/cry/`, `modules/cry_values/` | The CryEngine kit (Lua in the game's script system, its paks) and the generic CryEngine module |
+| `src/red3/`, `modules/red3_values/` | The REDengine 3 kit (console commands on the game's thread, reflection, bundles, texts, texture cache) and the generic REDengine 3 module |
+| `modules/common/` | What the engine modules share: the Overlay page, item pictures and details, saved positions, field of view |
 | `src/pack/` | Sealed packs: a manifest and theme encrypted and signed |
 | `sdk/pausewand.h` | The C interface a module includes (SDK 1.2) |
 | `examples/` | Two example modules |

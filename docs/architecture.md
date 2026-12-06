@@ -17,7 +17,7 @@ flowchart TB
             files["Files<br/>src/host/files, src/store"]
             loader["Module loader<br/>src/host/modules"]
         end
-        modules["Modules<br/>unreal_values.dll, cry_values.dll, yours"]
+        modules["Modules<br/>unreal_values.dll, cry_values.dll,<br/>red3_values.dll, yours"]
         engine["The game and its engine"]
     end
     pak[("Pausewand.pak<br/>shipped")]
@@ -227,7 +227,36 @@ grids as for Unreal.
 Such a game's code may sit in a DLL beside a small executable: the input guard hooks the imports of the module that made
 the swapchain too, and blocks DirectInput 8 keyboards and mice in dinput8's own device class.
 
-## 8. Sealed packs
+## 8. The REDengine 3 kit
+
+A REDengine 3 game leaves its debug console behind its scripts, so the way in is the console's own executor, with the
+engine's reflection for what a command cannot give (`src/red3/`, [REDengine 3 manifests](redengine3.md)):
+
+- **Commands on the game's thread** (`console`): the executor is found in the executable by the text its debug server
+  prints next to it, and the engine's tick is hooked through its virtual table. Queued commands run there between two
+  frames, the scripts' `exec` functions only; native work (a method of the game's object, a write) runs the same way.
+- **Reflection** (`objects`): classes, their properties by name and offset, scripted or native, and the name pool, read
+  only through `ReadProcessMemory`: a fault, even caught, can freeze such a game, so a failed read returns nothing.
+- **Game files** (`files`): the bundles' item definitions, the texts in the player's language, and the texture cache's
+  pictures (BC2, BC3, 8-bit RGBA), decoded with the CryEngine kit's decoder.
+- **Native methods** (`image`): a method of the game's object with no console command is found from its registration
+  and stub in the executable: its virtual slot, or the member its getter reads.
+
+**`modules/red3_values/`** builds the menu of a REDengine 3 game from its manifest: the same pages as the other engines'.
+
+## 9. What the engine modules share
+
+The three engine modules differ in how they read a game, not in what the player sees. `modules/common/` holds what they
+share, compiled into each:
+
+- **The Overlay page** (`overlay_screen`): its rows, and the drawing of a frame (markers, health bars, arrows at the
+  screen's edge, radar, threat alert, session summary), in metres. Each module only reads its points and camera and
+  hands them over: Unreal's once a second in the object table, CryEngine's and REDengine 3's through their mark lines.
+- **Item pictures and details** (`pictures`, `item_details`): pictures decoded once and handed to the menu the first
+  time a tile shows them; the text beside a tile, weight, value and description.
+- **Saved positions and field of view** (`positions`, `fov`).
+
+## 10. Sealed packs
 
 A manifest and theme can ship as a sealed pack (`.pwpack`, `src/pack/`): encrypted with AES-256-GCM and signed with
 ECDSA P-256 over SHA-256, with Windows CNG. The module that opens them holds the key, built in from a folder outside

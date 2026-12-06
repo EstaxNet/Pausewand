@@ -99,9 +99,11 @@ flowchart LR
     load["A save is loaded"] -->|"new character"| find
 ```
 
-**Manifest.** A text file describing one Unreal game: which fields to hold, which effects to remove, which functions
-to call, how its inventory works. The generic module `unreal_values` reads it and builds the menu. See
-[Unreal manifests](manifest.md).
+**Manifest.** A text file describing one game for its engine's generic module, which reads it and builds the menu. For
+an Unreal game (`unreal_values`): which fields to hold, which effects to remove, which functions to call, how its
+inventory works ([Unreal manifests](manifest.md)). For a CryEngine game (`cry_values`): lines of Lua the game runs
+([CryEngine manifests](cryengine.md)). For a REDengine 3 game (`red3_values`): the game's own console commands, and
+paths through its reflection ([REDengine 3 manifests](redengine3.md)).
 
 **Sealed pack.** A manifest and theme encrypted and signed into a `.pwpack`, so that it ships unreadable and
 unchangeable in a text editor.

@@ -1,0 +1,157 @@
+# REDengine 3 manifests
+
+A REDengine 3 game keeps its rules in its scripts, and leaves a debug console behind them: every function its scripts
+mark `exec` (`addmoney`, `additem`, `spawn`...) can be typed there. The generic module `red3_values` builds a game's menu
+from a **manifest** whose lines are mostly those console commands, run on the game's own thread. What a command cannot
+give (a value to show, the camera, what lies around the player) is read through the engine's own reflection, and the
+items, their names and their pictures from the game's installed files. No code to build: a text file, sealed with the
+game's theme like an [Unreal manifest](manifest.md).
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant M as red3_values (its thread)
+    participant Q as Queue
+    participant T as Engine Tick (game's thread)
+    participant C as Console executor
+    M->>Q: "addmoney(1000)"
+    Note over M: waits (3 s at most)
+    T->>T: the game's own tick
+    T->>Q: anything queued?
+    Q->>C: Execute("addmoney(1000)")
+    C-->>Q: what the console printed
+    Q-->>M: done, or why not
+```
+
+- **Commands.** The console's executor is found in the executable by the text its debug server prints next to it; the
+  engine's tick is hooked through its virtual table, and runs the queued commands between two frames, as one typed in
+  the debug console would. Only the scripts' `exec` functions run this way. Several commands separated by `; ` run in
+  the same frame (`src/red3/console.cpp`).
+- **Values.** Each object knows its class, each class its properties by name, offset and kind; a name is an index in
+  the engine's name pool. A path of property names from the game's object (`player.levelManager.level`) is followed
+  through handles. **Every read goes through `ReadProcessMemory`**: a fault, even caught, can freeze such a game, so a
+  read that fails returns nothing instead (`src/red3/objects.cpp`).
+- **Writes.** The few values a line keeps (a `holdflag` switch) are found and written on the game's thread at its tick,
+  so that a load, on that thread too, cannot free the object in between.
+- **Files.** The item definitions (XML in the game's bundles), their names in the player's language (the texts file)
+  and their pictures (the texture cache, BC2, BC3 or 8-bit RGBA) are read from the game's folder at start
+  (`src/red3/files.cpp`). Nothing of the game is shipped, and a game update is followed.
+- **Native methods.** A method of the game's object with no console command (the engine's free camera) is called
+  through its virtual table slot, found from the method's registration in the executable, on the game's thread.
+
+## A manifest
+
+```
+# My Game: its console's exec functions, its reflection (CMyGame), its bundles.
+game My Game
+exe MyGame.exe
+engine redengine3
+version 1.0.0
+theme MyGame.theme
+translations MyGame.lang
+root CMyGame
+show Level player.levelManager.level
+show Money player.inv#Money
+call "Restore health" healme()
+toggle Invincible god()
+toggle "Infinite stamina" removefact("debug_stamina"); addfact("debug_stamina") / removefact("debug_stamina")
+describe "Infinite stamina" The game's own cheat. Kept in the save.
+holdflag Invisibility player.isGameplayVisible 0
+gold addmoney({count})
+worldcall "One hour later" wait(0,1)
+speed slow({speed})
+position player.transform
+world activeWorld
+teleport tptopos({x},{y},{z})
+itembundle ../../content/bundles/xml.bundle
+itemfiles gameplay\items
+texts ../../content/{language}.strings
+icons ../../content/texture.cache gui_new\
+give additem('{key}',{count})
+remove removeitem('{key}')
+summon spawn('{alias}',{count})
+creature Beasts wolf wolf textures\journal\bestiary\wolf.png
+```
+
+A label with spaces is quoted. Lines starting with `#` are comments.
+
+## Lines
+
+| Line | What it does |
+|---|---|
+| `game`, `exe`, `engine redengine3` | The game, its executable, and this format. |
+| `version`, `theme`, `translations`, `build`, `requires` | As in an [Unreal manifest](manifest.md#game). |
+| `call <label> <command>` | A button on the Player page. Several commands separated by `; ` run in the same frame. |
+| `worldcall <label> <command>` | A button on the World page. |
+| `toggle <label> <command>` | A switch on the Player page. The command runs at each change: a game's own on/off command (`god()`), one given `{on}` as `true` or `false` (`ShowAllFT({on})`), or one for on and one for off split at the last ` / `. The last two are given the menu's state at start, off too, and again after the engine stalls (a load); after a game's own on/off command, the switches of its page are given again. |
+| `worldtoggle <label> <command>` | A toggle on the World page. |
+| `holdflag <label> <path> <0\|1>` | A switch on the Player page keeping a **bool** property at that value while on (one byte is written: the path must name a bool), written again a few times a second (a load remakes the object); the game's own value given back when off. Needs `root`. |
+| `amount <label> <default> <command>` | An amount typed on the Player page, run with `{count}` at each Enter. |
+| `gold <command>` | The Player page's *Gold to add*: adds `{count}` money. |
+| `speed <command>` | The World page's *Game speed*, x0.25 to x4: `{speed}`, given again after each load. |
+| `describe <row> <text>` | The explanation under that row. |
+
+### Values from the game's objects
+
+| Line | What it does |
+|---|---|
+| `root <C++ class>` | The game's object, where each path starts, found by its class. |
+| `show <label> <path>[ + <path>]` | A value shown at the top of the Player page, read once a second: property names from the root (handles followed); the last may be `<name>:<hex>` (the int at that offset in its array), or a path to an inventory then `#<item>` (that item's quantity). |
+| `items <array> <size> <name> <quantity>` | How an inventory's items lie in its component (hexadecimal): the array's offset, an item's size, its name's and quantity's offsets. |
+| `inventory <path>` | The Inventory page: what the inventory component there holds, named from the Add items catalog; Add gives more of the items checked. |
+| `position <path>`, `world <path>`, `teleport <command>` | The World page's saved positions: where the character stands (a pointer to its x, y, z), the world object (its file's name is the map of a position), and the command moving it to `{x}` `{y}` `{z}`. Together. |
+| `freecamera <method> <place getter> <state getter>` | The World page's *Free camera*: the engine's own, turned on and off by the game object's native method (one bool parameter), moved by the module through the object the place getter reads; the state getter's flag tells when the game turned it off itself (a load, a scene). Needs `root`. |
+| `bindings <path>` | The player's own key file, under their Documents folder: the free camera moves with their forward, back, left, right, up and sprint keys (else keys by position). |
+
+### The Add items and Summon pages
+
+| Line | What it does |
+|---|---|
+| `itembundle <path>` | A bundle holding item definitions, from the executable's folder (several lines allowed). |
+| `itemfiles <part>` | The definitions' XML files: those whose name holds it (several: an item defined again keeps the first line's definition). |
+| `texts <path>` | The texts file, `{language}` replaced by the menu's language. |
+| `textlanguage <menu> <file>` | The texts file's name for a menu language (`ja jp`). |
+| `group <category> <Group>` | The page's group of a category of items; others go to Miscellaneous. |
+| `hide <tag>` | The items with this tag are not offered (quest items...). |
+| `icons <cache> <part>` | The items' pictures: the texture cache holding them, each under its item's icon path after `<part>`. Each item's weight (from its base abilities) and value (its price) are shown beside it too. |
+| `give <command>` | Adds `{count}` of the item `{key}`. Needs `itembundle`, `itemfiles` and `texts`. |
+| `remove <command>` | The Inventory page's Remove: `{count}` at once, or one each time when the command has no `{count}`; never more than is carried. |
+| `summon <command>` | Brings `{count}` of the creature `{alias}`: the Summon page. |
+| `creature <group> <name key> <alias> [picture]` | A creature the Summon page offers: its name from the game's texts, its picture from the texture cache (with `icons`). |
+
+### The Overlay page
+
+| Line | What it does |
+|---|---|
+| `camera <world> <getter> <place> <angles> <fov>` | The game's camera: the world object's path, the getter of its camera director, and the director's offsets of its place, angles and field of view (hexadecimal). |
+| `mark <label> <icon> <flags> <array>` | One switch: the things an array property holds (`player.hostileEnemies`), marked where they stand. Flags: `h` an enemy (red, the threat alert), `t` a treasure (the detector), or `-`. |
+| `mark <label> <icon> <flags> <Class>[,<Class>...] [if\|unless <condition>]` | One switch: the stored entities of those classes (with `storage`), maybe only those meeting a condition: a bool property (`unless isEmpty`), or an inventory's path then `#*` (it holds something: `if inv#*`). |
+| `storage <member> <elements> <count> <size>` | The game object's storage of gameplay entities (hexadecimal). |
+| `health <manager> <stats> <kind> <size> <current> <most> <kind at>` | The enemies' health bars over their markers (the `h` lines' things): their manager's path, its array of stats, the property naming the health's kind, the stats' size and offsets (hexadecimal). An enemy with none left is not marked. |
+| `overlayhide <flag>` | Nothing drawn while it is true (several lines: any): a native getter of the game's object (`IsPaused()`, `GetPhotomodeEnabled()`), or a bool property's path. |
+
+The page itself (range, minimum value, radar, arrows, threat alert, treasure detector, session summary) is the one every
+engine's module shares.
+
+## Finding the lines
+
+- **Console commands.** The game's scripts are plain text: every `exec function` is a candidate, and reading it shows
+  what it does (a cheat may toggle, set a fact, or need an argument). Try a command before writing its line, and copy
+  the saves first: a game may save on its own.
+- **Facts.** Many of a game's cheats are facts its scripts check (`FactsQuerySum("...")`): `addfact` and `removefact`
+  turn them on and off, and the save keeps them.
+- **Paths.** A property's name is the scripts' own (`var isGameplayVisible : bool;`): the reflection finds it by name,
+  native or scripted.
+- **Offsets.** What reflection does not name (an inventory's items, the storage of entities, the camera director) is
+  measured once in memory and written in hexadecimal; a game update may move them, and the `build` line tells the
+  player.
+
+## Limits
+
+- Commands run on the game's thread between two frames; one waits while the game is paused or loading, and is dropped
+  after 3 s.
+- A script cannot be replaced: what a script mod does by rewriting a function, a line can only do through a command, a
+  fact or a value the function reads.
+- Reads never fault, so a wrong path or offset shows nothing rather than crashing the game: the log says which line
+  could not be read.

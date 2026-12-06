@@ -3,7 +3,7 @@
 Pausewand ships per game: `Pausewand.asi`, the menu, and `Pausewand.pak`, which holds that game's modules, fonts and
 images. Both go next to the game's executable, the `.exe` that actually runs (for an Unreal game, usually in
 `<Game>\Binaries\Win64\`, not the launcher at the game's root; for a CryEngine game, in `Bin\Win64...\`, beside
-the DLL that holds the engine).
+the DLL that holds the engine; for a REDengine 3 game, in `bin\x64_dx12\`, the Direct3D 12 executable).
 
 ## Requirements
 
