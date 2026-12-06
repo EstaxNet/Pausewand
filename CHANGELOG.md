@@ -66,6 +66,13 @@ date; until then, everything is under "Unreleased".
   after the engine stalled (a load, which stops it for seconds), and the switches of a page after one of the
   game's own on/off commands there, which may change them. Each part may be several commands separated by "; ".
 
+### Changed
+
+- The Overlay page's rows and drawing are now one for every engine (modules/common/overlay_screen): Unreal, CryEngine
+  and REDengine 3 modules only read their points and camera, in metres, and hand them over. Same markers, arrows,
+  radar, summary and threat alert everywhere: one palette of line colors, titles within 15 m, markers shrinking to
+  60 m. The icons and alerts moved to modules/common.
+
 ### Fixed
 
 - A focused card's border on a theme with near-square corners spiked across the whole card when it was as thick

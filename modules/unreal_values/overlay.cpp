@@ -7,8 +7,8 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
-#include "overlay_alerts.hpp"
-#include "overlay_icons.hpp"
+#include "../common/overlay_alerts.hpp"
+#include "../common/overlay_screen.hpp"
 #include "core/i18n.hpp"
 
 #include <pausewand.h>
@@ -21,7 +21,6 @@
 #include <cmath>
 #include <cstring>
 #include <format>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -35,36 +34,21 @@ namespace {
 const PwHost* g_host = nullptr;
 std::vector<xm::ManifestDetect> g_lines;
 
-// The page's switches and choices, written by the menu's thread: the others read them through std::atomic_ref.
-bool g_on = false;
-bool g_arrows = true;
-bool g_sound = false;
-int g_range = 1;
-int g_minimum = 0;
-std::unique_ptr<bool[]> g_shown; // one per line
+// The page's switches and choices (overlay_screen's), and this module's own: written by the menu's thread, the others
+// read them through std::atomic_ref.
+screen::Switches g_switches;
 bool g_marker = true;  // "Map marker"
-bool g_radar = false;  // "Radar"
-bool g_summary = false; // "Session summary"
 bool g_herbalist = false; // "Herbalist"
-bool g_threat = false; // "Threat alert"
-constexpr std::array<const char*, 4> kRanges{"30 m", "50 m", "80 m", "120 m"};
-constexpr std::array<float, 4> kRangeCm{3000, 5000, 8000, 12000};
-constexpr std::array<std::uint32_t, 6> kColors{0xFF3FC8FF, 0xFF6BD96B, 0xFFFFB45A, 0xFFE070E0, 0xFF5A8CFF, 0xFFE0E0E0};
-// The page's choices as values; the menu may write any index, so it is kept within the lists.
+constexpr double kCmPerMetre = 100; // Unreal's unit
+constexpr double metres(double cm)
+{
+    return cm / kCmPerMetre;
+}
 float rangeCm()
 {
-    return kRangeCm[static_cast<std::size_t>(std::clamp(std::atomic_ref(g_range).load(), 0, static_cast<int>(kRangeCm.size()) - 1))];
-}
-int minimumValue()
-{
-    using alerts::kMinimumValues;
-    return kMinimumValues[static_cast<std::size_t>(std::clamp(std::atomic_ref(g_minimum).load(), 0, static_cast<int>(kMinimumValues.size()) - 1))];
+    return static_cast<float>(g_switches.rangeMetres() * kCmPerMetre);
 }
 constexpr double kLiftCm = 50;          // a marker a little above the place (an actor's root is at its feet)
-constexpr float kEdgePx = 40;           // nearer the screen's edge than this, a point counts as out of view
-constexpr float kArrowInsetPx = 60;     // the arrows' ellipse, inside the screen's edge
-constexpr float kShrinkCm = 15000;      // a marker shrinks with distance, down to its smallest at this one
-constexpr std::uint32_t kShade = 0x90101010; // under a marker's ring: readable over any ground
 constexpr double kDegrees = 3.14159265358979 / 180.0;
 
 struct Point {
@@ -89,15 +73,11 @@ std::atomic<std::uint8_t> g_cursorMask = 0;
 std::unordered_set<std::uintptr_t> g_missing; // the holder's thread only
 constexpr unsigned long long kRecipesMs = 30000; // the recipes asked again after this
 constexpr unsigned long long kRecipesRetryMs = 5000; // or after this when they could not be asked yet
-constexpr std::uint32_t kMissingColor = 0xFF40D0FF; // gold
 constexpr double kStrideCm = 2500; // more in a second is a jump of the game's (fast travel, a teleport), not walked
 constexpr std::uint32_t kMarkerColor = 0xFFFFFFFF;
-constexpr std::uint32_t kBarBack = 0xC0101010, kBarFill = 0xFF4040E0;
 // The rarities' colors (0xAABBGGRR), from junk to mythic.
 constexpr std::uint32_t kQuestColor = 0xFF30E8FF; // yellow: a quest item, whatever its rarity's place
 constexpr std::array<std::uint32_t, 7> kRarityColors{0xFF9A9A9A, 0xFFF0F0F0, 0xFF5AD25A, 0xFFFFA04A, 0xFFF060C8, 0xFF30A0FF, 0xFF4040FF};
-constexpr std::uint32_t kTheft = 0xFF3030F0;
-constexpr float kTitleCm = 1500; // within this, every point shows its title; farther, only the closest of its line
 
 // Whether `object` passes a line's conditions.
 bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line);
@@ -312,7 +292,7 @@ std::optional<Point> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
             index = l;
             break;
         }
-    if (index == g_lines.size() || !std::atomic_ref(g_shown[index]).load())
+    if (index == g_lines.size() || !g_switches.lineShown(index))
         return std::nullopt;
     const xm::ManifestDetect& line = g_lines[index];
     const auto readAt = [&](const std::string& path, void* to, std::size_t size) {
@@ -396,7 +376,7 @@ std::vector<std::size_t> usedUp(const xm::unreal::Reader& ue, const std::vector<
         now.push_back({point.object, point.index, point.line});
     std::vector<std::size_t> done;
     for (const auto& [object, objectIndex, l] : before) {
-        if (std::ranges::contains(now, Seen{object, objectIndex, l}) || !std::atomic_ref(g_shown[l]).load() || !shown(ue, object, objectIndex))
+        if (std::ranges::contains(now, Seen{object, objectIndex, l}) || !g_switches.lineShown(l) || !shown(ue, object, objectIndex))
             continue; // still there, switched off, or freed (another object may be at its address)
         const xm::ManifestDetect& line = g_lines[l];
         if (!passes(ue, object, line) || (!line.barPath.empty() && numberAt(ue, object, line.barPath) <= 0))
@@ -466,7 +446,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     std::function<bool(std::uintptr_t)> hostile;
     bool hostileShown = false;
     for (std::size_t l = 0; l < g_lines.size(); ++l)
-        hostileShown |= g_lines[l].hostile && std::atomic_ref(g_shown[l]).load();
+        hostileShown |= g_lines[l].hostile && g_switches.lineShown(l);
     if (settled && hostileShown && g_sources.hostile)
         hostile = g_sources.hostile(ue, pawn);
     const unsigned long long hostileAt = GetTickCount64();
@@ -479,7 +459,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
             (*marker)[2] = (*here)[2];
     const unsigned long long markerAt = GetTickCount64();
     const float range = rangeCm();
-    const int minimum = minimumValue();
+    const int minimum = g_switches.minimumValue();
     std::vector<Point> points;
     float nearest = -1, enemy = -1;
     for (const Candidate& candidate : candidates)
@@ -621,222 +601,109 @@ std::optional<Eye> readEye(const View& camera)
     return eye;
 }
 
-// The radar, at the screen's left (shared with every engine's overlay): the points around the player seen from above,
-// the view's direction up, the page's range at its edge; the map's marker white, at the edge when farther.
-void drawRadar(PwCanvas* canvas, const std::vector<Point>& points, const std::array<double, 3>& here, double yaw, float range,
-               float height, float scale)
-{
-    std::vector<alerts::RadarDot> dots;
-    dots.reserve(points.size());
-    for (const Point& point : points) {
-        const bool isMarker = isMapMarker(point);
-        const std::uint32_t color = isMarker ? kMarkerColor : point.stolen ? kTheft : kColors[point.line % kColors.size()];
-        dots.push_back({point.x - here[0], point.y - here[1], color, isMarker});
-    }
-    alerts::drawRadar(*g_host, canvas, dots, yaw, range, height, scale);
-}
-
-void drawSummary(PwCanvas* canvas, const std::vector<int>& done, double walkedCm, float top, float scale)
-{
-    std::vector<alerts::SummaryLine> lines;
-    for (std::size_t l = 0; l < done.size() && l < g_lines.size(); ++l)
-        lines.push_back({g_lines[l].label, done[l], kColors[l % kColors.size()]});
-    alerts::drawSummary(*g_host, canvas, lines, walkedCm / 100.0, top, scale);
-}
-
 // A point's color on the screen: the map's marker, theft, a quest item, its rarity, else its line's.
 std::uint32_t colorOf(const Point& point)
 {
     if (isMapMarker(point))
         return kMarkerColor;
     if (point.stolen)
-        return kTheft;
+        return screen::kTheftColor;
     const xm::ManifestDetect& line = g_lines[point.line];
     if (point.rarity >= 0 && point.rarity == line.rarityQuest)
         return kQuestColor;
     if (point.rarity >= 0)
         return kRarityColors[static_cast<std::size_t>(std::clamp(point.rarity - line.rarityLowest, 0, static_cast<int>(kRarityColors.size()) - 1))];
-    return kColors[point.line % kColors.size()];
+    return screen::lineColor(point.line);
 }
 
-// The text under a point: near ones and the closest of each line (`closest`) say what they are, the others their
-// distance only; then its marks.
-std::string labelOf(const Point& point, bool closest)
-{
-    std::string text = std::format("{:.0f} m", point.distance / 100.0f);
-    if (closest || point.distance < kTitleCm) {
-        const std::string name = !point.title.empty() ? point.title : std::string(xm::tr(g_lines[point.line].label.c_str()));
-        text = point.value > 0 && !point.title.empty() ? std::format("{} · {}  {}", name, point.value, text) : std::format("{}  {}", name, text);
-    }
-    if (point.missing)
-        text += std::string("  ") + xm::tr("Missing");
-    if (point.stolen)
-        text += std::string("  ") + xm::tr("Theft");
-    if (point.locked)
-        text += std::string("  ") + xm::tr("Locked");
-    return text;
-}
-
-// A point out of view, at (x right, y up, z ahead) in the camera's frame: an arrow on an ellipse inside the screen,
-// pointing where to turn. Behind the camera, it points down (turn around) and keeps its side.
-void drawArrow(PwCanvas* canvas, double x, double y, double z, std::uint32_t color, float width, float height, float scale)
-{
-    const double ax = z > 1.0 ? x : (x == 0 ? 1.0 : x), ay = z > 1.0 ? y : -std::abs(y) - 1.0;
-    const double angle = std::atan2(-ay, ax);
-    const float rx = width / 2.0f - kArrowInsetPx * scale, ry = height / 2.0f - kArrowInsetPx * scale;
-    const float px = width / 2.0f + static_cast<float>(std::cos(angle)) * rx, py = height / 2.0f + static_cast<float>(std::sin(angle)) * ry;
-    const float s = 11.0f * scale, ca = static_cast<float>(std::cos(angle)), sa = static_cast<float>(std::sin(angle));
-    g_host->drawLine(canvas, px + ca * s, py + sa * s, px - ca * s - sa * s, py - sa * s + ca * s, color, 3.0f * scale);
-    g_host->drawLine(canvas, px + ca * s, py + sa * s, px - ca * s + sa * s, py - sa * s - ca * s, color, 3.0f * scale);
-}
-
-// A point in view, at (sx, sy) on the screen: its icon (smaller far away), with its ring, health bar and padlock when it
-// has them, and its label under it (`closest`: the closest of its line).
-void drawMarker(PwCanvas* canvas, const Point& point, float sx, float sy, std::uint32_t color, bool closest, float scale)
+// A point as the screen marks it, in metres: its item's title (and price) or its line's label, its colors and marks.
+screen::Mark markOf(const Point& point)
 {
     const bool isMarker = isMapMarker(point);
-    const std::string text = labelOf(point, closest);
-    const float r = std::clamp(14.0f * scale * (1.0f - point.distance / kShrinkCm), 8.0f * scale, 14.0f * scale);
-    icons::draw(*g_host, canvas, isMarker ? std::string("pin") : g_lines[point.line].icon, sx, sy, r, color, kShade, scale);
-    if (point.missing) // the herbalist's: a gold ring around it
-        g_host->drawCircle(canvas, sx, sy, r * 1.45f, kMissingColor, 2.0f * scale);
-    if (point.bar >= 0) { // a health bar over the marker
-        const float w = 40.0f * scale, h = 5.0f * scale, top = sy - r - 9.0f * scale;
-        g_host->drawRect(canvas, sx - w / 2, top, sx + w / 2, top + h, kBarBack, 2.0f * scale, 0.0f);
-        g_host->drawRect(canvas, sx - w / 2, top, sx - w / 2 + w * point.bar, top + h, kBarFill, 2.0f * scale, 0.0f);
-    }
-    if (point.locked) { // a small padlock at the icon's lower right
-        const float px = sx + r * 0.95f, py = sy + r * 0.75f, k = r * 0.45f;
-        g_host->drawRect(canvas, px - k, py - k * 0.2f, px + k, py + k, color, 1.0f * scale, 0.0f);
-        g_host->drawCircle(canvas, px, py - k * 0.35f, k * 0.6f, color, 1.5f * scale);
-    }
-    g_host->drawText(canvas, sx, sy + r * 1.15f + 4.0f * scale, text.c_str(), color, 15.0f * scale, 1);
+    screen::Mark mark;
+    mark.x = metres(point.x), mark.y = metres(point.y), mark.z = metres(point.z);
+    mark.line = point.line;
+    mark.color = colorOf(point);
+    mark.icon = isMarker ? std::string("pin") : g_lines[point.line].icon;
+    mark.name = !point.title.empty() ? point.title : std::string(xm::tr(g_lines[point.line].label.c_str()));
+    mark.value = point.title.empty() ? -1 : point.value; // a price is said with an item's own name
+    mark.stolen = point.stolen;
+    mark.locked = point.locked;
+    mark.missing = point.missing;
+    mark.pinned = isMarker;
+    mark.bar = point.bar;
+    return mark;
 }
 
-// Drawn at each frame the menu is closed: each point where the camera sees it, or an arrow at the edge.
+// The camera as the screen needs it, in metres: its axes from its pitch and yaw, and its focal length in pixels per unit
+// of tangent: the horizontal field of view fills the width, unless the vertical one is kept (it then fills the height
+// as it would at the camera's own aspect ratio).
+screen::Camera cameraOf(const Eye& eye, float width, float height)
+{
+    const auto& view = eye.view;
+    const double pitch = view[3] * kDegrees, yaw = view[4] * kDegrees;
+    const double cp = std::cos(pitch), sp = std::sin(pitch), cw = std::cos(yaw), sw = std::sin(yaw);
+    const double tanHalf = std::tan(eye.fov * kDegrees / 2.0);
+    const bool keepVertical = g_axis == 0 || (g_axis == 2 && width < height);
+    const double focal = keepVertical && eye.aspect > 0.1f ? (height / 2.0) / (tanHalf / eye.aspect) : (width / 2.0) / tanHalf;
+    return {{metres(view[0]), metres(view[1]), metres(view[2])},
+            {cp * cw, cp * sw, sp},
+            {-sp * cw, -sp * sw, cp},
+            focal,
+            true}; // Unreal's axes: y to the right of x
+}
+
+// Drawn at each frame the menu is closed: the camera read now, the points of the last look (overlay_screen).
 void draw(PwCanvas* canvas, void*)
 {
-    if (!std::atomic_ref(g_on).load(std::memory_order_relaxed) || stale() || cursorShown())
+    if (!g_switches.isOn() || stale() || cursorShown())
         return;
-    float width = 0, height = 0, scale = 1;
-    g_host->canvasInfo(canvas, &width, &height, &scale);
     Shared shared;
     {
         const std::lock_guard lock(g_lock);
         shared = g_shared;
     }
     auto& [points, camera, here, markerAt, done, walkedCm] = shared;
-    if (markerAt) { // the map's marker, a point of its own
-        Point marker{(*markerAt)[0], (*markerAt)[1], (*markerAt)[2] + kLiftCm, g_lines.size(), 0};
-        marker.title = xm::tr("Map marker");
-        points.push_back(std::move(marker));
-    }
     if (!camera.pov) // no camera found yet: nothing drawn, the radar and the summary included
         return;
     const auto eye = readEye(camera);
     if (!eye)
         return;
-    const auto& view = eye->view;
-    const float fov = eye->fov, aspect = eye->aspect;
-    // The radar and the summary, at the left.
-    const bool radar = std::atomic_ref(g_radar).load(std::memory_order_relaxed);
-    if (radar)
-        drawRadar(canvas, points, here, view[4] * kDegrees, rangeCm(), height, scale);
-    if (std::atomic_ref(g_summary).load(std::memory_order_relaxed))
-        drawSummary(canvas, done, walkedCm, alerts::underRadar(radar, height, scale), scale);
-    // The threat alert, at the top middle: the closest enemy within 20 m.
-    if (const float enemy = g_enemyNear.load(); std::atomic_ref(g_threat).load(std::memory_order_relaxed) && enemy >= 0)
-        alerts::drawThreat(*g_host, canvas, enemy / 100.0f, width, height, scale);
-    const double pitch = view[3] * kDegrees, yaw = view[4] * kDegrees;
-    const double cp = std::cos(pitch), sp = std::sin(pitch), cw = std::cos(yaw), sw = std::sin(yaw);
-    const double forward[3] = {cp * cw, cp * sw, sp}, right[3] = {-sw, cw, 0}, up[3] = {-sp * cw, -sp * sw, cp};
-    // Pixels per unit of tangent: the horizontal field of view fills the width, unless the vertical one is kept (it
-    // then fills the height as it would at the camera's own aspect ratio).
-    const double tanHalf = std::tan(fov * kDegrees / 2.0);
-    const bool keepVertical = g_axis == 0 || (g_axis == 2 && width < height);
-    const double focal = keepVertical && aspect > 0.1f ? (height / 2.0) / (tanHalf / aspect) : (width / 2.0) / tanHalf;
-    // The marker's distance, from the camera (the player's place is not read here).
-    for (Point& point : points)
-        if (isMapMarker(point))
-            point.distance = static_cast<float>(std::hypot(point.x - view[0], point.y - view[1], point.z - view[2]));
-    std::sort(points.begin(), points.end(), [](const Point& a, const Point& b) { return a.distance > b.distance; }); // near on top
-    // Each point in the camera's frame (x right, y up, z ahead) and on the screen; seen if ahead and inside the edge.
-    struct Seen {
-        double x, y, z;
-        float sx, sy;
-        bool inView;
-    };
-    std::vector<Seen> seen;
-    seen.reserve(points.size());
-    for (const Point& point : points) {
-        const double d[3] = {point.x - view[0], point.y - view[1], point.z - view[2]};
-        const double x = d[0] * right[0] + d[1] * right[1] + d[2] * right[2];
-        const double y = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
-        const double z = d[0] * forward[0] + d[1] * forward[1] + d[2] * forward[2];
-        const float sx = static_cast<float>(width / 2.0 + x / std::max(z, 1.0) * focal);
-        const float sy = static_cast<float>(height / 2.0 - y / std::max(z, 1.0) * focal);
-        const float edge = kEdgePx * scale;
-        seen.push_back({x, y, z, sx, sy, z > 1.0 && sx > edge && sx < width - edge && sy > edge && sy < height - edge});
+    float width = 0, height = 0, scale = 1;
+    g_host->canvasInfo(canvas, &width, &height, &scale);
+    screen::Frame frame;
+    frame.camera = cameraOf(*eye, width, height);
+    for (std::size_t i = 0; i < 3; ++i)
+        frame.centre[i] = metres(here[i]);
+    if (markerAt) { // the map's marker, a point of its own
+        Point marker{(*markerAt)[0], (*markerAt)[1], (*markerAt)[2] + kLiftCm, g_lines.size(), 0};
+        marker.title = xm::tr("Map marker");
+        points.push_back(std::move(marker));
     }
-    // Per line: its closest point gets the label, its closest out of view the one arrow (more would hide the edge).
-    std::vector<const Point*> closest(g_lines.size() + 1, nullptr), closestHidden(g_lines.size() + 1, nullptr); // + the marker
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        auto& best = seen[i].inView ? closest[points[i].line] : closestHidden[points[i].line];
-        if (!best || points[i].distance < best->distance)
-            best = &points[i];
-    }
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        const Point& point = points[i];
-        const auto [x, y, z, sx, sy, inView] = seen[i];
-        if (!inView && closestHidden[point.line] != &point)
-            continue;
-        const bool isMarker = isMapMarker(point);
-        const std::uint32_t color = colorOf(point);
-        if (!inView && !isMarker && !std::atomic_ref(g_arrows).load(std::memory_order_relaxed))
-            continue; // the marker's arrow shows whatever the arrows switch says: where to go
-        if (inView)
-            drawMarker(canvas, point, sx, sy, color, closest[point.line] == &point, scale);
-        else
-            drawArrow(canvas, x, y, z, color, width, height, scale);
-    }
+    frame.marks.reserve(points.size());
+    for (const Point& point : points)
+        frame.marks.push_back(markOf(point));
+    for (std::size_t l = 0; l < done.size() && l < g_lines.size(); ++l)
+        frame.summary.push_back({g_lines[l].label, done[l], screen::lineColor(l)});
+    frame.walkedMetres = metres(walkedCm);
+    const float enemy = g_enemyNear.load();
+    frame.enemyMetres = enemy < 0 ? -1.0f : static_cast<float>(metres(enemy));
+    screen::draw(*g_host, canvas, g_switches, std::move(frame));
 }
 
-// The Overlay page: its switches and choices, each described, and one switch per detect line.
+// The Overlay page (overlay_screen's rows): one switch per detect line, then the map's marker and the herbalist.
 void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
 {
-    PwPage* page = host->page(host->root, "Overlay");
-    host->decorate(page, "radar", "Marks around you, menu closed"); // translated when drawn: follows a change of language
-    host->toggle(page, "Show the overlay", &g_on);
-    host->describe(page, "Markers over what is switched on below, while the menu is closed.");
-    host->choice(page, "Range", &g_range, kRanges.data(), static_cast<int>(kRanges.size()));
-    host->describe(page, "How far around you things are marked.");
-    host->choice(page, "Minimum value", &g_minimum, alerts::kMinimums.data(), static_cast<int>(alerts::kMinimums.size()));
-    host->describe(page, "Items worth less are not marked.");
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        g_shown[i] = true;
-        host->toggle(page, lines[i].label.c_str(), &g_shown[i]);
-        host->describe(page, descriptions::of(lines[i].label, "Marked when it is near."));
-    }
-    if (g_sources.marker) {
-        host->toggle(page, "Map marker", &g_marker);
-        host->describe(page, "The marker set on the game's map: its distance, and an arrow toward it when out of view.");
-    }
-    if (g_sources.missing) {
-        host->toggle(page, "Herbalist", &g_herbalist);
-        host->describe(page, "The plants and items your known recipes lack are circled in gold.");
-    }
-    if (std::ranges::any_of(lines, &xm::ManifestDetect::hostile)) {
-        host->toggle(page, "Threat alert", &g_threat);
-        host->describe(page, "An enemy within 20 m: two low beeps and a red warning at the top of the screen.");
-    }
-    host->toggle(page, "Radar", &g_radar);
-    host->describe(page, "A small map at the screen's left: what is around you, the view's direction up.");
-    host->toggle(page, "Session summary", &g_summary);
-    host->describe(page, "What you emptied, gathered and defeated while the overlay was on, and how far you walked.");
-    host->toggle(page, "Arrows at the screen's edge", &g_arrows);
-    host->describe(page, "What is out of view shows as an arrow, where to turn.");
-    host->toggle(page, "Treasure detector", &g_sound);
-    host->describe(page, "Beeps faster and higher as you near the closest treasure, within 30 m.");
+    screen::Page page;
+    for (const xm::ManifestDetect& line : lines)
+        page.lines.push_back({line.label, descriptions::of(line.label, "Marked when it is near.")});
+    if (g_sources.marker)
+        page.extras.push_back({"Map marker", "The marker set on the game's map: its distance, and an arrow toward it when out of view.",
+                               &g_marker});
+    if (g_sources.missing)
+        page.extras.push_back({"Herbalist", "The plants and items your known recipes lack are circled in gold.", &g_herbalist});
+    page.threat = std::ranges::any_of(lines, &xm::ManifestDetect::hostile);
+    screen::addPage(host, g_switches, page);
 }
 
 } // namespace
@@ -848,13 +715,12 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     g_host = host;
     g_sources = std::move(sources);
     g_lines = lines;
-    g_shown = std::make_unique<bool[]>(lines.size());
     addPage(host, lines);
     std::thread([&holder] {
         bool drawing = false;
         for (;; Sleep(1000)) {
             // The overlay only while switched on: while one is set, the menu draws at every frame of the game.
-            const bool on = std::atomic_ref(g_on).load();
+            const bool on = g_switches.isOn();
             if (on != drawing)
                 g_host->overlay(on ? draw : nullptr, nullptr);
             drawing = on;
@@ -868,8 +734,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         }
     }).detach();
     // The sounds: what each needs, read here (a distance from an old look is none).
-    alerts::startSounds(host, {[] { return std::atomic_ref(g_on).load() && std::atomic_ref(g_sound).load(); },
-                               [] { return std::atomic_ref(g_on).load() && std::atomic_ref(g_threat).load(); },
+    alerts::startSounds(host, {[] { return g_switches.detectorOn(); }, [] { return g_switches.threatOn(); },
                                [] { return stale() || g_nearest.load() < 0 ? -1.0f : g_nearest.load() / 100.0f; },
                                [] { return stale() || g_enemyNear.load() < 0 ? -1.0f : g_enemyNear.load() / 100.0f; }});
 }
