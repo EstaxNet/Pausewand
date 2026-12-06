@@ -24,6 +24,18 @@
 //                                       "EnableFreeCamera"), moved by the module from the keyboard and mouse through the
 //                                       object the place getter reads ("GetFreeCameraPosition"); the state getter's flag
 //                                       ("IsFreeCameraEnabled") tells when the game turned it off itself; with root
+//
+// The Overlay page (marks need the camera line):
+//     camera <world> <getter> <place> <angles> <fov>   the game's camera: the world object's path ("activeWorld"),
+//                                       its getter of the camera director ("GetCameraDirector"), and the director's
+//                                       offsets of its place, angles and field of view, in hexadecimal
+//     mark <label> <icon> <flags> <array>   one switch: the things an array property holds ("player.hostileEnemies"),
+//                                       marked where they stand; flags h (an enemy, red, the threat alert), t (a
+//                                       treasure, the detector) or -; icon as the CryEngine module's (chest, swords...)
+//     mark <label> <icon> <flags> <Class>[,<Class>...] [if|unless <condition>]   the stored entities of those classes
+//                                       (with storage), maybe only those meeting it: a bool property ("isEmpty"), or
+//                                       an inventory's path then "#*" (it holds something: "inv#*", with items)
+//     storage <member> <elements> <count> <size>   the game object's storage of gameplay entities (hexadecimal)
 //     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
 //                                       input.settings"): the free camera moves with them (else keys by position)
 //     gold <command>                    adds {count} money: the Player page's Gold to add ("addmoney({count})")
@@ -78,6 +90,29 @@ struct Creature {
     std::string group, nameKey, alias;
 };
 
+// The game's camera, through the world object's camera director: the world's path, the getter whose member is the
+// director, and where the director keeps its place (x, y, z), its angles (roll, pitch, yaw) and its field of view.
+struct CameraLayout {
+    std::string world, getter;
+    unsigned place = 0, angles = 0, fov = 0;
+};
+
+// The game object's storage of gameplay entities: its member, then in the storage the elements' pointer, their count
+// and an element's size (each starting with its entity).
+struct StorageLayout {
+    unsigned member = 0, elements = 0, count = 0, size = 0;
+};
+
+// One switch of the Overlay page: its label, icon, flags (h: an enemy, t: a treasure), and what it marks: an array's
+// things (a path, "player.hostileEnemies"), or the stored entities of classes (comma-separated), maybe only those
+// meeting a condition ("if inv#*", "unless isEmpty").
+struct MarkLine {
+    std::string label, icon, flags, array;
+    std::vector<std::string> classes;
+    std::string condition;
+    bool unless = false;
+};
+
 // An inventory's items, in the component's C++ part (no property names them): offsets, in bytes.
 struct ItemLayout {
     unsigned array = 0, size = 0, name = 0, quantity = 0;
@@ -91,6 +126,9 @@ struct Manifest {
     std::map<std::string, std::string> textLanguages, groups;
     std::vector<Line> calls, worldCalls, toggles, worldToggles, amounts, shows;
     ItemLayout items;
+    CameraLayout camera;
+    StorageLayout storage;
+    std::vector<MarkLine> marks;
     std::map<std::string, std::string> descriptions;
 
     bool catalog() const { return !itemBundles.empty() && !itemFiles.empty() && !texts.empty() && !give.empty(); }

@@ -54,4 +54,32 @@ std::optional<View> freeCamera(std::string_view getter);
 std::optional<bool> nativeFlag(std::string_view getter);
 bool placeFreeCamera(std::string_view getter, const View& view);
 
+// The game's camera, as it shows the world now: where it is and looks (View's angles), its field of view in degrees;
+// read through the world object's camera director (the camera line's layout). Nothing while it cannot be read.
+struct GameCamera {
+    View view;
+    float fov = 0;
+};
+std::optional<GameCamera> gameCamera(const CameraLayout& layout);
+
+// The things an array property holds (handles: "player.hostileEnemies"), each where it stands and its object's address
+// (the same thing from one read to the next). Nothing when the array cannot be read.
+struct Spot {
+    float x = 0, y = 0, z = 0;
+    std::uintptr_t object = 0;
+};
+std::optional<std::vector<Spot>> spots(std::string_view array);
+
+// The gameplay entities of these classes the game object's storage holds (the storage line's layout) within
+// `around.range` metres of `around`'s place, that meet the condition (empty: all), each where it stands.
+struct StoredCondition {
+    std::string path;    // a bool property ("isEmpty"), or an inventory's path then "#*" (it holds something)
+    bool negate = false; // an "unless" line's: the entity is kept when the condition does not hold
+};
+struct Near {
+    float x = 0, y = 0, z = 0, range = 0;
+};
+std::optional<std::vector<Spot>> stored(const StorageLayout& storage, const std::vector<std::string>& classes,
+                                        const StoredCondition& condition, const ItemLayout& items, const Near& around);
+
 } // namespace xm::red3::objects

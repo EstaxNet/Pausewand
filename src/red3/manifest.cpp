@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <initializer_list>
 #include <sstream>
 #include <utility>
 
@@ -38,6 +39,23 @@ constexpr PairKey kPairKeys[] = {
     {"group", &Manifest::groups, "group <category> <Group>"},
 };
 
+// A whole hexadecimal number ("54a0").
+bool hexNumber(const std::string& text, unsigned& number)
+{
+    const auto [end, problem] = std::from_chars(text.data(), text.data() + text.size(), number, 16);
+    return problem == std::errc{} && end == text.data() + text.size();
+}
+
+// The next words, one whole hexadecimal number each, into `numbers`, and nothing after them.
+bool hexWords(std::istringstream& words, std::initializer_list<unsigned*> numbers)
+{
+    std::string word;
+    for (unsigned* number : numbers)
+        if (!(words >> word) || !hexNumber(word, *number))
+            return false;
+    return !(words >> word);
+}
+
 // The first word, or a quoted text, then the rest after spaces; false when either is missing.
 bool splitFirst(const std::string& text, std::string& first, std::string& rest)
 {
@@ -55,6 +73,32 @@ bool splitFirst(const std::string& text, std::string& first, std::string& rest)
     const std::size_t at = end == std::string::npos ? std::string::npos : text.find_first_not_of(" \t", end);
     rest = at == std::string::npos ? "" : text.substr(at);
     return !first.empty() && !rest.empty();
+}
+
+// A mark line after its key: label, icon, flags, then an array's path, or classes (comma-separated) maybe with a condition.
+bool parseMark(const std::string& rest, MarkLine& mark)
+{
+    std::string after, target, word, more;
+    std::istringstream words;
+    if (splitFirst(rest, mark.label, after))
+        words.str(after);
+    bool read = static_cast<bool>(words >> mark.icon >> mark.flags >> target) &&
+                mark.flags.find_first_not_of("ht-") == std::string::npos;
+    if (read && words >> word) { // a condition: stored entities only
+        mark.unless = word == "unless";
+        read = (word == "if" || word == "unless") && (words >> mark.condition) && !(words >> more);
+    }
+    if (target.find('.') != std::string::npos) { // a path: an array's things, no condition
+        mark.array = target;
+        return read && mark.condition.empty();
+    }
+    for (std::size_t from = 0; read && from <= target.size();) {
+        const std::size_t comma = std::min(target.find(',', from), target.size());
+        mark.classes.push_back(target.substr(from, comma - from));
+        read = !mark.classes.back().empty();
+        from = comma + 1;
+    }
+    return read;
 }
 
 } // namespace
@@ -139,21 +183,26 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !splitFirst(getters, manifest.freeCameraGetter, manifest.freeCameraState) ||
                 manifest.freeCameraState.find(' ') != std::string::npos)
                 return bad("freecamera <method> <place getter> <state getter>");
+        } else if (key == "camera") {
+            std::istringstream words(rest);
+            CameraLayout& camera = manifest.camera;
+            if (!(words >> camera.world >> camera.getter) || !hexWords(words, {&camera.place, &camera.angles, &camera.fov}))
+                return bad("camera <world> <getter> <place> <angles> <fov>, the offsets in hexadecimal");
+        } else if (key == "mark") {
+            MarkLine mark;
+            if (!parseMark(rest, mark))
+                return bad("mark <label> <icon> <flags: h, t or -> <array, or classes [if|unless <condition>]>");
+            manifest.marks.push_back(std::move(mark));
+        } else if (key == "storage") {
+            std::istringstream words(rest);
+            StorageLayout& storage = manifest.storage;
+            if (!hexWords(words, {&storage.member, &storage.elements, &storage.count, &storage.size}) || storage.size == 0)
+                return bad("storage <member> <elements> <count> <size>, in hexadecimal");
         } else if (key == "items") {
             // Four hexadecimal numbers, each whole: the array's offset, an item's size, its name's and quantity's offsets.
             ItemLayout layout;
-            unsigned* const fields[] = {&layout.array, &layout.size, &layout.name, &layout.quantity};
-            const char* at = rest.data();
-            const char* const end = rest.data() + rest.size();
-            bool read = true;
-            for (unsigned* field : fields) {
-                while (at < end && (*at == ' ' || *at == '\t'))
-                    ++at;
-                const auto [next, problem] = std::from_chars(at, end, *field, 16);
-                read = read && problem == std::errc{} && (next == end || *next == ' ' || *next == '\t');
-                at = next;
-            }
-            if (!read || at != end || layout.size == 0)
+            std::istringstream words(rest);
+            if (!hexWords(words, {&layout.array, &layout.size, &layout.name, &layout.quantity}) || layout.size == 0)
                 return bad("items <array offset> <item size> <name offset> <quantity offset>, in hexadecimal");
             manifest.items = layout;
         } else if (key == "describe") {
@@ -196,6 +245,18 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     }
     if (!manifest.freeCamera.empty() && (manifest.root.empty() || manifest.freeCameraGetter.empty())) {
         error = "freecamera <method> <place getter> <state getter>, with the root line: the game's object holding the camera";
+        return std::nullopt;
+    }
+    if (!manifest.marks.empty() && (manifest.root.empty() || manifest.camera.world.empty())) {
+        error = "mark lines need the root and camera lines";
+        return std::nullopt;
+    }
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.classes.empty(); }) && manifest.storage.size == 0) {
+        error = "mark lines of classes need the storage line";
+        return std::nullopt;
+    }
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.condition.ends_with("#*"); }) && manifest.items.size == 0) {
+        error = "mark lines of an inventory's condition (#*) need the items line";
         return std::nullopt;
     }
     if (!manifest.shows.empty() && manifest.root.empty()) {

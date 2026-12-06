@@ -9,18 +9,23 @@
 #include "red3/image.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <vector>
 
 namespace xm::red3::objects {
 namespace {
 
 constexpr int kNativeWaitMs = 3000; // the engine ticks many times a second: paused longer, the call is dropped
+constexpr std::uintptr_t kClassNameAt = 0x2C;      // a class's CName
+constexpr std::uint32_t kMostStored = 1'000'000;   // a storage's elements: more is no count
+constexpr std::string_view kTransform = "transform"; // an entity's: a pointer to its x, y, z
 constexpr std::uintptr_t kLowestAddress = 0x10000; // below, Windows never maps anything
 constexpr std::uintptr_t kClassAt = 0x18, kScriptBlockAt = 0x20, kHandleObjectAt = 8;
 constexpr std::uintptr_t kPropertiesAt = 0xd8, kPropertyNameAt = 0x10, kPropertyPlaceAt = 0x20;
@@ -73,8 +78,13 @@ Value foundOnce(std::map<std::string, Value, std::less<>>& found, std::string_vi
     return known->second;
 }
 
-std::uintptr_t g_rootAt = 0;  // the global holding the game's object
-std::uintptr_t g_namesAt = 0; // the name pool's (entries, count): read each time, the pool grows
+// The caches below (names, slots, members) and the install: the module's worker, its free camera and its overlay call in
+// from their own threads. Taken at each entry point, never while waiting for a tick.
+std::mutex g_lock;
+
+// Set once by install, under g_lock; read without it by the free camera's writer.
+std::atomic<std::uintptr_t> g_rootAt{0};  // the global holding the game's object
+std::atomic<std::uintptr_t> g_namesAt{0}; // the name pool's (entries, count): read each time, the pool grows
 std::map<std::string, std::uint32_t, std::less<>> g_indices; // names already met
 
 // Whether install found where the game keeps its object and its names.
@@ -163,6 +173,12 @@ std::uintptr_t propertyAt(std::uintptr_t object, std::string_view name)
         return base ? base + static_cast<std::uint32_t>(place) : 0;
     }
     return 0;
+}
+
+// The x, y, z a transform points to (an entity's place), numbers each; false if not.
+bool xyzAt(std::uintptr_t transform, float (&xyz)[3])
+{
+    return transform && readAt(transform, xyz) && std::isfinite(xyz[0]) && std::isfinite(xyz[1]) && std::isfinite(xyz[2]);
 }
 
 // The object a property's value names: through its handle's data when it is one, else the pointer itself.
@@ -270,6 +286,7 @@ std::optional<long long> term(std::string_view text, const ItemLayout& items)
 
 std::string install(std::string_view rootClass)
 {
+    std::lock_guard lock(g_lock);
     if (installed())
         return {};
     const Image image = game();
@@ -303,6 +320,7 @@ std::string install(std::string_view rootClass)
 
 std::optional<std::vector<Carried>> carried(std::string_view inventory, const ItemLayout& items)
 {
+    std::lock_guard lock(g_lock);
     if (!installed())
         return std::nullopt;
     const std::uintptr_t object = objectAt(inventory);
@@ -318,14 +336,14 @@ std::optional<std::vector<Carried>> carried(std::string_view inventory, const It
 
 std::optional<Place> place(std::string_view position, std::string_view world)
 {
+    std::lock_guard lock(g_lock);
     if (!installed())
         return std::nullopt;
     const std::vector<std::string_view> names = split(position, ".");
     const std::uintptr_t object = walk(names, names.size() - 1);
-    const std::uintptr_t transform = object ? pointerAt(propertyAt(object, names.back())) : 0;
     Place found;
     float xyz[3];
-    if (!transform || !readAt(transform, xyz))
+    if (!object || !xyzAt(pointerAt(propertyAt(object, names.back())), xyz))
         return std::nullopt;
     found.x = xyz[0], found.y = xyz[1], found.z = xyz[2];
     // The world: its resource's file, that file's name ("<world>.w2w"), its extension left out.
@@ -334,21 +352,25 @@ std::optional<Place> place(std::string_view position, std::string_view world)
     found.world = file ? textAt(pointerAt(file + kFileNameAt), kLongestFileName) : "";
     if (const std::size_t dot = found.world.rfind('.'); dot != std::string::npos)
         found.world.resize(dot);
-    if (found.world.empty() || !std::isfinite(found.x) || !std::isfinite(found.y) || !std::isfinite(found.z))
+    if (found.world.empty())
         return std::nullopt;
     return found;
 }
 
 bool callNative(std::string_view method, bool on, std::string& why)
 {
-    if (!installed()) {
-        why = "the game's object was not found";
-        return false;
+    std::uintptr_t object = 0, function = 0;
+    {
+        std::lock_guard lock(g_lock);
+        if (!installed()) {
+            why = "the game's object was not found";
+            return false;
+        }
+        static std::map<std::string, std::optional<int>, std::less<>> slots;
+        const std::optional<int> slot = foundOnce(slots, method, [&] { return nativeSlot(game(), method); });
+        object = pointerAt(g_rootAt);
+        function = slot ? pointerAt(pointerAt(object) + 8 * std::uintptr_t(*slot)) : 0;
     }
-    static std::map<std::string, std::optional<int>, std::less<>> slots;
-    const std::optional<int> slot = foundOnce(slots, method, [&] { return nativeSlot(game(), method); });
-    const std::uintptr_t object = pointerAt(g_rootAt);
-    const std::uintptr_t function = slot ? pointerAt(pointerAt(object) + 8 * std::uintptr_t(*slot)) : 0;
     if (!function || !inCode(game(), reinterpret_cast<const std::uint8_t*>(function))) {
         why = std::string(method) + " was not found in the game's code";
         return false;
@@ -365,10 +387,19 @@ namespace {
 constexpr std::uintptr_t kViewPlaceAt = 0x10, kViewAnglesAt = 0x20, kViewCopyAfter = 0x20;
 
 // Where the game's object keeps what that native getter reads; 0 when not found.
+// The offset a native getter reads in its object, looked for once; its own lock, never g_lock: the first look reads the
+// executable for seconds, which the threads waiting on g_lock (the free camera's) need not wait for.
+std::optional<std::uint32_t> memberOffset(std::string_view getter)
+{
+    static std::mutex lock;
+    static std::map<std::string, std::optional<std::uint32_t>, std::less<>> members;
+    std::lock_guard guard(lock);
+    return foundOnce(members, getter, [&] { return nativeMember(game(), getter); });
+}
+
 std::uintptr_t memberAt(std::string_view getter)
 {
-    static std::map<std::string, std::optional<std::uint32_t>, std::less<>> members;
-    const std::optional<std::uint32_t> member = foundOnce(members, getter, [&] { return nativeMember(game(), getter); });
+    const std::optional<std::uint32_t> member = memberOffset(getter);
     const std::uintptr_t object = installed() && member ? pointerAt(g_rootAt) : 0;
     return object ? object + *member : 0;
 }
@@ -382,6 +413,7 @@ std::uintptr_t freeCameraObject(std::string_view getter)
 
 std::optional<View> freeCamera(std::string_view getter)
 {
+    std::lock_guard lock(g_lock);
     const std::uintptr_t camera = freeCameraObject(getter);
     float place[3], angles[3];
     if (!camera || !readAt(camera + kViewPlaceAt, place) || !readAt(camera + kViewAnglesAt, angles))
@@ -391,6 +423,7 @@ std::optional<View> freeCamera(std::string_view getter)
 
 std::optional<bool> nativeFlag(std::string_view getter)
 {
+    std::lock_guard lock(g_lock);
     std::uint8_t flag = 0;
     const std::uintptr_t at = memberAt(getter);
     if (!at || !readAt(at, flag))
@@ -400,6 +433,7 @@ std::optional<bool> nativeFlag(std::string_view getter)
 
 bool placeFreeCamera(std::string_view getter, const View& view)
 {
+    // No g_lock: 60 times a second, it must not wait for an overlay's walk of the game's storage.
     const std::uintptr_t camera = freeCameraObject(getter);
     const float place[3] = {view.x, view.y, view.z}, angles[3] = {view.roll, view.pitch, view.yaw};
     const auto write = [](std::uintptr_t at, const float (&values)[3]) {
@@ -410,8 +444,98 @@ bool placeFreeCamera(std::string_view getter, const View& view)
            write(camera + kViewPlaceAt + kViewCopyAfter, place) && write(camera + kViewAnglesAt + kViewCopyAfter, angles);
 }
 
+std::optional<GameCamera> gameCamera(const CameraLayout& layout)
+{
+    // The world's camera director (its getter's member), then where it keeps its place, angles and field of view.
+    const std::optional<std::uint32_t> member = installed() ? memberOffset(layout.getter) : std::nullopt;
+    std::lock_guard lock(g_lock);
+    const std::uintptr_t world = member ? objectAt(layout.world) : 0;
+    const std::uintptr_t director = world && member ? pointerAt(world + *member) : 0;
+    float place[3], angles[3], fov = 0;
+    if (!director || !readAt(director + layout.place, place) || !readAt(director + layout.angles, angles) ||
+        !readAt(director + layout.fov, fov) || !(fov > 0 && fov < 180))
+        return std::nullopt;
+    return GameCamera{{place[0], place[1], place[2], angles[0], angles[1], angles[2]}, fov};
+}
+
+std::optional<std::vector<Spot>> spots(std::string_view array)
+{
+    std::lock_guard lock(g_lock);
+    if (!installed())
+        return std::nullopt;
+    const std::vector<std::string_view> names = split(array, ".");
+    const std::uintptr_t object = walk(names, names.size() - 1);
+    const std::uintptr_t at = object ? propertyAt(object, names.back()) : 0;
+    const std::optional<Array> list = at ? arrayAt(at, kMostItems) : std::nullopt;
+    if (!list)
+        return std::nullopt;
+    std::vector<Spot> found;
+    for (std::uint32_t i = 0; i < list->count; ++i) {
+        // Each a handle, 8 bytes (measured: two enemies at +0 and +8); its object's place (its transform's x, y, z).
+        const std::uintptr_t thing = objectOf(pointerAt(list->items + 8 * std::uintptr_t{i}));
+        const std::uintptr_t transform = thing ? pointerAt(propertyAt(thing, kTransform)) : 0;
+        float xyz[3];
+        if (xyzAt(transform, xyz))
+            found.push_back({xyz[0], xyz[1], xyz[2], thing});
+    }
+    return found;
+}
+
+namespace {
+
+// Whether an entity meets a stored line's condition: a bool property ("isEmpty"), or with "#*" the inventory component
+// at that path holding something ("inv#*"); `negate` for an "unless" line.
+bool meets(std::uintptr_t entity, const StoredCondition& condition, const ItemLayout& items)
+{
+    if (condition.path.empty())
+        return true;
+    bool holds = false;
+    if (condition.path.ends_with("#*")) {
+        const std::string_view path = std::string_view(condition.path).substr(0, condition.path.size() - 2);
+        const std::uintptr_t inventory = objectOf(pointerAt(propertyAt(entity, path)));
+        eachItem(inventory, items, [&](std::uint32_t, std::int32_t quantity) { holds = holds || quantity > 0; });
+    } else {
+        std::uint8_t flag = 0;
+        const std::uintptr_t at = propertyAt(entity, condition.path);
+        holds = at && readAt(at, flag) && flag != 0;
+    }
+    return holds != condition.negate;
+}
+
+} // namespace
+
+std::optional<std::vector<Spot>> stored(const StorageLayout& storage, const std::vector<std::string>& classes,
+                                        const StoredCondition& condition, const ItemLayout& items, const Near& around)
+{
+    std::lock_guard lock(g_lock);
+    if (!installed())
+        return std::nullopt;
+    // The game object's storage of gameplay entities: a pool of elements, each starting with its entity.
+    const std::uintptr_t pool = pointerAt(pointerAt(g_rootAt) + storage.member);
+    const std::uintptr_t elements = pool ? pointerAt(pool + storage.elements) : 0;
+    std::uint32_t count = 0;
+    if (!elements || !readAt(pool + storage.count, count) || count > kMostStored)
+        return std::nullopt;
+    std::vector<Spot> found;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uintptr_t entity = pointerAt(elements + std::uintptr_t{i} * storage.size);
+        std::uint32_t name = 0;
+        if (!entity || !readAt(pointerAt(entity + kClassAt) + kClassNameAt, name) ||
+            std::ranges::none_of(classes, [&](const std::string& cls) { return named(name, cls); }))
+            continue;
+        const std::uintptr_t transform = pointerAt(propertyAt(entity, kTransform));
+        float xyz[3];
+        if (!xyzAt(transform, xyz) || std::hypot(xyz[0] - around.x, xyz[1] - around.y, xyz[2] - around.z) > around.range ||
+            !meets(entity, condition, items))
+            continue;
+        found.push_back({xyz[0], xyz[1], xyz[2], entity});
+    }
+    return found;
+}
+
 std::optional<long long> value(std::string_view expression, const ItemLayout& items)
 {
+    std::lock_guard lock(g_lock);
     if (!installed())
         return std::nullopt;
     long long total = 0;

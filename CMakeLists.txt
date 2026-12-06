@@ -141,11 +141,11 @@ target_link_libraries(xm_red3 PUBLIC xm_core)
 target_compile_definitions(xm_red3 PRIVATE NOMINMAX)
 
 # Player module for REDengine 3 games: the Player and World pages, from a manifest of console commands (src/red3).
-pausewand_player_module(red3_values modules/red3_values/red3_values.cpp)
+pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/common/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp)
 target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
-pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp)
+pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/common/overlay.cpp modules/unreal_values/overlay_icons.cpp modules/unreal_values/overlay_alerts.cpp)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
 
 # The Pausewand.pak next to the built ASI, with the example module only: what host_d3d12 --asi and host_d3d11 load.

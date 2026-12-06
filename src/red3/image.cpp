@@ -153,9 +153,11 @@ std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view n
     // ("movzx eax, byte ptr [rcx+disp32]").
     const std::uint8_t* stub = nativeStub(image, name);
     const auto accept = [](std::int32_t at) { return at >= 0; };
-    auto offset = stubOperand(stub, {0x48, 0x8B, 0x81}, accept);
+    auto offset = stubOperand(stub, {0x48, 0x8B, 0x81}, accept); // mov rax, [rcx+disp32]
     if (!offset)
-        offset = stubOperand(stub, {0x0F, 0xB6, 0x81}, accept);
+        offset = stubOperand(stub, {0x48, 0x8B, 0x89}, accept); // mov rcx, [rcx+disp32]
+    if (!offset)
+        offset = stubOperand(stub, {0x0F, 0xB6, 0x81}, accept); // movzx eax, byte ptr [rcx+disp32]
     return offset ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(*offset)) : std::nullopt;
 }
 

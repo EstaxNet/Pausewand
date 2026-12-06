@@ -13,6 +13,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/manifest_search.hpp"
+#include "../common/overlay.hpp"
 #include "../common/positions.hpp"
 
 #include <pausewand.h>
@@ -242,6 +243,8 @@ constexpr auto kShownEvery = std::chrono::seconds(1);
 
 // The game's objects found (objects::install): tried again 30 s after a failure, each try seconds of reading the
 // executable, said once. The worker's, for the shown values, the Inventory page and the positions alike.
+std::atomic<bool> g_objectsFound{false}; // objectsReady said so once: the overlay's threads may read them
+
 bool objectsReady()
 {
     static std::chrono::steady_clock::time_point nextTry;
@@ -255,6 +258,7 @@ bool objectsReady()
             say("the game's objects are not read: " + missing);
         return false;
     }
+    g_objectsFound = true;
     return true;
 }
 
@@ -309,6 +313,8 @@ void work()
         readShown();
         readCarried();
         applyFreeCamera();
+        if (!g_manifest->marks.empty() && !g_objectsFound) // the overlay waits on them, whatever else reads them
+            objectsReady();
     }
 }
 
@@ -460,17 +466,28 @@ Motion heldMotion(HWND window)
     return motion;
 }
 
+// A view's axes, from its angles in degrees: the engine's view looks along +y at yaw 0 and turns left as yaw grows.
+struct Axes {
+    float ahead[3], right[3], up[3]; // up = right x ahead
+};
+
+Axes axesOf(const xm::red3::objects::View& view)
+{
+    const float yaw = view.yaw * kRadiansPerDegree, pitch = view.pitch * kRadiansPerDegree;
+    const float sy = std::sin(yaw), cy = std::cos(yaw), sp = std::sin(pitch), cp = std::cos(pitch);
+    return {{-sy * cp, cy * cp, sp}, {cy, sy, 0}, {sy * sp, -cy * sp, cp}};
+}
+
 // The view turned by the arrows and the mouse (its counts dx, dy), then moved along it, for `seconds`.
 void moveView(xm::red3::objects::View& view, const Motion& motion, long dx, long dy, float seconds)
 {
     view.yaw += motion.turn * kCameraTurn * seconds - float(dx) * kMouseDegrees;
     view.pitch = std::clamp(view.pitch + motion.tilt * kCameraTurn * seconds - float(dy) * kMouseDegrees, -kMostPitch, kMostPitch);
     const float step = (motion.fast ? kCameraFastSpeed : kCameraSpeed) * seconds;
-    const float yaw = view.yaw * kRadiansPerDegree, pitch = view.pitch * kRadiansPerDegree;
-    // Looking along +y at yaw 0, turning left as it grows: ahead (-sin, cos), to the right (cos, sin).
-    view.x += (motion.forward * -std::sin(yaw) * std::cos(pitch) + motion.side * std::cos(yaw)) * step;
-    view.y += (motion.forward * std::cos(yaw) * std::cos(pitch) + motion.side * std::sin(yaw)) * step;
-    view.z += (motion.forward * std::sin(pitch) + motion.up) * step;
+    const Axes axes = axesOf(view);
+    view.x += (motion.forward * axes.ahead[0] + motion.side * axes.right[0]) * step;
+    view.y += (motion.forward * axes.ahead[1] + motion.side * axes.right[1]) * step;
+    view.z += (motion.forward * axes.ahead[2] + motion.up) * step;
 }
 
 void driveFreeCamera()
@@ -493,6 +510,69 @@ void driveFreeCamera()
         moveView(g_view, motion, dx, dy, seconds);
         xm::red3::objects::placeFreeCamera(g_manifest->freeCameraGetter, g_view);
     }
+}
+
+// ---- Overlay (common/overlay): the camera line's view and the mark lines' things, read from the game's objects by the
+// overlay's own threads. Its axes are right-handed with z up, as CryEngine's.
+
+constexpr auto kViewEvery = std::chrono::milliseconds(8); // the view read again: about once a frame
+
+std::optional<overlay::View> overlayView(std::string& error)
+{
+    // A plain memory read, not a call waiting for the game's tick as CryEngine's: paced here, else the view's thread spins.
+    std::this_thread::sleep_for(kViewEvery);
+    const auto camera = xm::red3::objects::gameCamera(g_manifest->camera);
+    if (!camera) {
+        error = "camera line: the game's camera could not be read";
+        return std::nullopt;
+    }
+    const Axes axes = axesOf(camera->view);
+    return overlay::View{{camera->view.x, camera->view.y, camera->view.z},
+                         {axes.ahead[0], axes.ahead[1], axes.ahead[2]},
+                         {axes.up[0], axes.up[1], axes.up[2]},
+                         camera->fov * kRadiansPerDegree};
+}
+
+bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
+{
+    const xm::red3::MarkLine& mark = g_manifest->marks[line];
+    const auto camera = xm::red3::objects::gameCamera(g_manifest->camera);
+    if (!camera) {
+        error = "the game's camera could not be read";
+        return false;
+    }
+    const xm::red3::objects::Near around{camera->view.x, camera->view.y, camera->view.z, static_cast<float>(range)};
+    const auto found = mark.classes.empty()
+                           ? xm::red3::objects::spots(mark.array)
+                           : xm::red3::objects::stored(g_manifest->storage, mark.classes, {mark.condition, mark.unless},
+                                                       g_manifest->items, around);
+    if (!found) {
+        error = mark.classes.empty() ? mark.array + " could not be read" : "the game's storage could not be read";
+        return false;
+    }
+    for (const xm::red3::objects::Spot& spot : *found) {
+        if (std::hypot(spot.x - camera->view.x, spot.y - camera->view.y, spot.z - camera->view.z) > range)
+            continue;
+        overlay::Point point{spot.x, spot.y, spot.z};
+        point.id = std::format("{:x}", spot.object);
+        point.line = line;
+        point.hostile = mark.flags.find('h') != std::string::npos;
+        point.treasure = mark.flags.find('t') != std::string::npos;
+        points.push_back(std::move(point));
+    }
+    return true;
+}
+
+void addOverlay(const PwHost* host)
+{
+    overlay::Source source;
+    for (const xm::red3::MarkLine& mark : g_manifest->marks)
+        source.marks.push_back({mark.label, mark.icon, false});
+    source.view = overlayView;
+    source.points = overlayPoints;
+    source.ready = [] { return g_objectsFound.load(); };
+    source.say = say;
+    overlay::start(host, std::move(source));
 }
 
 // ---- Pages
@@ -932,6 +1012,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         addCatalog(host);
     if (!g_manifest->summon.empty() && !g_manifest->creatures.empty() && !g_manifest->texts.empty())
         addSummons(host);
+    if (!g_manifest->marks.empty())
+        addOverlay(host);
     std::thread(work).detach();
     if (!g_manifest->freeCamera.empty())
         std::thread(driveFreeCamera).detach();

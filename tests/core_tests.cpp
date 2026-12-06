@@ -2266,6 +2266,38 @@ static void red3Manifest()
     CHECK(!xm::red3::parseBindings("[Empty]\r\n").found());
     const auto bound = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nbindings My Game/input.settings\n", error);
     CHECK(bound && bound->bindings == "My Game/input.settings");
+    // The Overlay page: the game's camera through the world's director (offsets in hexadecimal), and an array's things.
+    const auto marked = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera activeWorld GetCameraDirector 70 80 a0\n"
+                                                "mark Enemies swords h player.hostileEnemies\nmark \"Loot bags\" bag - world.bags\n", error);
+    CHECK(marked && marked->camera.world == "activeWorld" && marked->camera.getter == "GetCameraDirector" &&
+          marked->camera.place == 0x70 && marked->camera.angles == 0x80 && marked->camera.fov == 0xA0);
+    CHECK(marked && marked->marks.size() == 2 && marked->marks[0].icon == "swords" && marked->marks[0].flags == "h" &&
+          marked->marks[0].array == "player.hostileEnemies" && marked->marks[1].label == "Loot bags");
+    for (const char* lines : {"camera activeWorld GetCameraDirector 70 80\n", "camera activeWorld GetCameraDirector 70 80 zz\n"})
+        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + lines, error) &&
+              error.find("camera <world>") != std::string::npos);
+    // Stored entities of classes, maybe with a condition; the storage's layout in hexadecimal.
+    const auto stored = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera w GetCameraDirector 70 80 a0\n"
+                                                "items 1 2 3 4\nstorage 10040 18 14 20\nmark Chests chest t W3AnimatedContainer,W3Container if inv#*\n"
+                                                "mark Herbs leaf - W3Herb unless isEmpty\n", error);
+    CHECK(stored && stored->storage.member == 0x10040 && stored->storage.elements == 0x18 && stored->storage.count == 0x14 &&
+          stored->storage.size == 0x20 && stored->marks.size() == 2);
+    CHECK(stored && (stored->marks[0].classes == std::vector<std::string>{"W3AnimatedContainer", "W3Container"}) &&
+          stored->marks[0].condition == "inv#*" && !stored->marks[0].unless && stored->marks[0].array.empty() &&
+          (stored->marks[1].classes == std::vector<std::string>{"W3Herb"}) && stored->marks[1].unless);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera w g 70 80 a0\nmark Herbs leaf - W3Herb\n", error) &&
+          error.find("need the storage line") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\ncamera w g 70 80 a0\nstorage 1 2 3 4\n"
+                                   "mark Chests chest t W3Container if inv#*\n", error) &&
+          error.find("need the items line") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nmark Foes swords h player.hostileEnemies if alive\n", error) &&
+          error.find("mark <label>") != std::string::npos); // an array's path takes no condition
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nmark Herbs leaf - W3Herb when isEmpty\n", error) &&
+          error.find("mark <label>") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nmark Enemies swords x player.a\n", error) &&
+          error.find("mark <label>") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nmark Enemies swords h player.a\n", error) &&
+          error.find("root and camera lines") != std::string::npos);
     // The Inventory page: the inventory's path, read with the items layout and named by the catalog (refused without).
     CHECK(manifest->inventory == "player.inv");
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nitems 1 2 3 4\ninventory player.inv\n", error) &&

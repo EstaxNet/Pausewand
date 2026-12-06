@@ -1,6 +1,6 @@
 #pragma once
 
-// The Overlay page of a CryEngine game: markers over what the manifest's mark lines find around the player, an arrow at
+// The Overlay page of a CryEngine game (common/overlay): markers over what the manifest's mark lines find around the player, an arrow at
 // the screen's edge for the closest out of view. Drawn by the menu's overlay (SDK 1.2) while the menu is closed; the
 // points and the camera read through the game's Lua (the mark and camera lines).
 

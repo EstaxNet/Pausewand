@@ -11,6 +11,13 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 3 games' Overlay page (`camera` and `mark` lines): markers over what an array of the game's objects holds
+  (the enemies the player fights), with the arrows, the radar, the threat alert and the session summary of the
+  CryEngine one: the game's camera read through its world's camera director. The Overlay's drawing is now shared by
+  both engines (modules/common/overlay); the reflection reader takes a lock for the threads that call it. A mark line
+  may also name classes of the game's gameplay storage (`storage` line), kept by a condition: a bool property false
+  (`unless isEmpty`) or an inventory holding something (`if inv#*`).
+
 - REDengine 3 games' free camera (`freecamera` line): the engine's own, turned on by the game's object's native method
   (its virtual function found from the method's registration and stub, no address written) on the game's thread, then
   moved by the module from the keyboard and mouse, the game getting neither meanwhile, as in an Unreal game. With the
