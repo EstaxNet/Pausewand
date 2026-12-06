@@ -50,6 +50,9 @@ struct View {
 };
 std::optional<View> freeCamera(std::string_view getter);
 
+// A bool property at that path from the game's object ("isDialogOrCutscenePlaying"); nothing if it cannot be read.
+std::optional<bool> flag(std::string_view path);
+
 // The bool a native getter of the game's object reads ("IsFreeCameraEnabled"), read in place; nothing if not found.
 std::optional<bool> nativeFlag(std::string_view getter);
 bool placeFreeCamera(std::string_view getter, const View& view);

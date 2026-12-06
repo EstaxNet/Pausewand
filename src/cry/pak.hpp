@@ -35,4 +35,11 @@ private:
 // 8-bit RGBA/BGRA (`error` says which).
 std::vector<std::uint8_t> decodeDds(std::string_view dds, int& width, int& height, std::string& error);
 
+// The kinds of pixels read: 8-bit RGBA or BGRA, as they are; BC1, BC2, BC3, BC7 in 4 x 4 blocks.
+enum class PixelKind { Rgba, Bgra, Bc1, Bc2, Bc3, Bc7 };
+
+// `pixels` of that kind, `width` x `height` (4096 at most each way), as 8-bit RGBA, rows packed; empty with `error` when
+// they are cut short. Shared with the other engines' textures (REDengine 3's texture cache).
+std::vector<std::uint8_t> decodePixels(PixelKind kind, std::string_view pixels, int width, int height, std::string& error);
+
 } // namespace xm::cry

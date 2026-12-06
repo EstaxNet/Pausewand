@@ -8,7 +8,7 @@
 //     engine redengine3
 //     version 1.0.0 | theme <file> | translations <file> | build <exeBuild> | requires <menu version>
 //
-//     call <label> <command>            a button on the Player page
+//     call <label> <command>            a button on the Player page (several commands: separated by "; ", one frame)
 //     worldcall <label> <command>       a button on the World page
 //     toggle <label> <command>          a switch on the Player page; the command runs at each change: a game's own
 //                                       on/off command ("god()"), one given {on} as true or false ("ShowAllFT({on})"),
@@ -36,12 +36,15 @@
 //                                       (with storage), maybe only those meeting it: a bool property ("isEmpty"), or
 //                                       an inventory's path then "#*" (it holds something: "inv#*", with items)
 //     storage <member> <elements> <count> <size>   the game object's storage of gameplay entities (hexadecimal)
+//     overlayhide <flag>                nothing drawn while it is true (several lines: any): a native getter of the game's
+//                                       object, "GetPhotomodeEnabled()", or a bool property's path, "isDialogOrCutscenePlaying"
 //     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
 //                                       input.settings"): the free camera moves with them (else keys by position)
 //     gold <command>                    adds {count} money: the Player page's Gold to add ("addmoney({count})")
 //     speed <command>                   sets the game's speed to {speed}: the World page's Game speed ("slow({speed})")
 //     summon <command>                  brings {count} of the creature {alias}: the Summon page ("spawn('{alias}',{count})")
-//     creature <group> <name key> <alias>   a creature the Summon page offers, its name in the game's texts (with texts)
+//     creature <group> <name key> <alias> [picture]   a creature the Summon page offers, its name in the game's texts
+//                                       (with texts), its picture in the texture cache (with icons: "textures\journal\...")
 //     amount <label> <default> <command>   an amount typed on the Player page, run with {count} at each Enter
 //
 // Values read from the game's objects (red3/objects), shown at the top of the Player page:
@@ -66,8 +69,13 @@
 //     texts <path>                      the texts file, {language} replaced by the menu's language (or its textlanguage)
 //     textlanguage <menu> <file>        the texts file's name for a menu language ("ja jp")
 //     group <category> <Group>          the page's group of a category of items; others go to Miscellaneous
+//     icons <cache> <part>              the items' pictures: the texture cache (from the executable's folder) holding
+//                                       them, each under its item's icon path after <part> ("gui_new\")
 //     hide <tag>                        the items with this tag are not offered (quest items...)
 //     give <command>                    adds {count} of the item {key} ("additem('{key}',{count})")
+//     remove <command>                  takes away the item {key} on the Inventory page (with inventory): {count} at
+//                                       once, or one each time when it has no {count} ("removeitem('{key}')", run as
+//                                       many times, in the same frame; several commands separated by "; "); never more than is carried
 //
 // A label with spaces is quoted. Lines starting with # are comments.
 
@@ -88,6 +96,7 @@ struct Line {
 // A creature the Summon page offers: its group there, the key of its name in the game's texts, its resource alias.
 struct Creature {
     std::string group, nameKey, alias;
+    std::string picture; // in the texture cache, as the icons line indexes it; "" without
 };
 
 // The game's camera, through the world object's camera director: the world's path, the getter whose member is the
@@ -122,12 +131,14 @@ struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;
     std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;
-    std::string texts, give;
+    std::string texts, give, remove;
+    std::string iconCache, iconPart; // the icons line: the texture cache, the part of its names an icon path follows
     std::map<std::string, std::string> textLanguages, groups;
     std::vector<Line> calls, worldCalls, toggles, worldToggles, amounts, shows;
     ItemLayout items;
     CameraLayout camera;
     StorageLayout storage;
+    std::vector<std::string> overlayHides;
     std::vector<MarkLine> marks;
     std::map<std::string, std::string> descriptions;
 

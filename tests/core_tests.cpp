@@ -2298,6 +2298,22 @@ static void red3Manifest()
           error.find("mark <label>") != std::string::npos);
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nmark Enemies swords h player.a\n", error) &&
           error.find("root and camera lines") != std::string::npos);
+    // The Overlay hidden by native getters or bool properties.
+    const auto hidden = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\n"
+                                                "overlayhide GetPhotomodeEnabled()\noverlayhide isDialogOrCutscenePlaying\n", error);
+    CHECK(hidden && hidden->overlayHides.size() == 2 && hidden->overlayHides[0] == "GetPhotomodeEnabled()" &&
+          hidden->overlayHides[1] == "isDialogOrCutscenePlaying");
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\noverlayhide a b\n", error) &&
+          error.find("overlayhide <getter()>") != std::string::npos);
+    // The icons line: the texture cache and the part of its names the icon paths follow, both needed.
+    const auto pictured = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nicons ../t.cache gui_new\\\n", error);
+    CHECK(pictured && pictured->iconCache == "../t.cache" && pictured->iconPart == "gui_new\\");
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nicons ../t.cache\n", error) &&
+          error.find("icons <texture cache>") != std::string::npos);
+    // The Inventory page's Remove: its command, on the Inventory page only.
+    CHECK(manifest->remove.empty());
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nremove removeitem('{key}')\n", error) &&
+          error.find("needs the inventory line") != std::string::npos);
     // The Inventory page: the inventory's path, read with the items layout and named by the catalog (refused without).
     CHECK(manifest->inventory == "player.inv");
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nitems 1 2 3 4\ninventory player.inv\n", error) &&
@@ -2312,9 +2328,14 @@ static void red3Manifest()
         CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + lines, error) &&
               error.find("summon, creature and texts") != std::string::npos);
     // A creature line without its alias, or an alias a command could not quote: refused.
-    for (const char* line : {"creature Beasts wolf\n", "creature Beasts wolf it's\n"})
+    for (const char* line : {"creature Beasts wolf\n", "creature Beasts wolf it's\n", "creature Beasts wolf wolf a b\n"})
         CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
               error.find("creature <group>") != std::string::npos);
+    // A creature's picture, after its alias.
+    const auto summoned = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\ntexts t\nsummon spawn('{alias}')\n"
+                                                  "creature Beasts wolf wolf_lvl1 textures\\bestiary_wolf.png\n", error);
+    CHECK(summoned && summoned->creatures.size() == 1 && summoned->creatures[0].alias == "wolf_lvl1" &&
+          summoned->creatures[0].picture == "textures\\bestiary_wolf.png");
     CHECK(manifest->amounts.size() == 1 && manifest->amounts[0].label == "Experience to add" && manifest->amounts[0].amount == "1000" &&
           manifest->amounts[0].command == "addexp({count})");
     CHECK(manifest->toggles.size() == 1 && manifest->toggles[0].label == "Invincible" && manifest->toggles[0].command == "god()");
@@ -2373,6 +2394,21 @@ static void red3Files()
     CHECK(definitions.size() == 2 && definitions[0].titleKey == "item_name_light_armor_01" && definitions[0].icon == "icons/a.png");
     CHECK(definitions.size() == 2 && (definitions[0].tags == std::vector<std::string>{"Autogen", "Armor", "LightArmor"}));
     CHECK(definitions.size() == 2 && definitions[1].name == "Second" && definitions[1].tags.empty());
+    CHECK(definitions.size() == 2 && definitions[0].abilities == std::vector<std::string>{"x"} && definitions[0].price.empty());
+    // An item's price and base abilities (not its variants'), and each ability's weight: its <weight> only, not a longer
+    // name, nor one in a comment.
+    const auto priced = xm::red3::itemDefinitions(
+        "<item name=\"Sword\" price=\"88\">\n<base_abilities>\t<a>Default _Stats</a>\n\t\t<a>Sword _Stats</a>\n</base_abilities>\n"
+        "<variants><variant><base_abilities><a>Other</a></base_abilities></variant></variants></item>");
+    CHECK(priced.size() == 1 && priced[0].price == "88" &&
+          (priced[0].abilities == std::vector<std::string>{"Default _Stats", "Sword _Stats"}));
+    const auto weights = xm::red3::abilityWeights(
+        "<abilities>\n<ability name=\"First\"><weight type=\"base\" min=\"4\" /></ability>\n"
+        "<ability name=\"Default _Stats\"></ability>\n<ability name=\"Sword _Stats\">\n"
+        "\t<weight_bonus type=\"add\" min=\"9\" />\n\t<weight\ttype=\"base\" min=\"2.5\" />\n</ability>\n"
+        "<!-- <ability name=\"Old\"><weight min=\"1\" /></ability> -->\n<ability name=\"Empty\" />\n</abilities>");
+    CHECK(weights.size() == 2 && weights.count("Sword _Stats") && weights.at("Sword _Stats") == "2.5" &&
+          weights.count("First") && weights.at("First") == "4"); // the first one, right after <abilities>, too
     // A texts file of the later languages (not masked), its strings block counted on four bytes, as the game's own are
     // (a count limited to three bytes read the strings from the wrong place).
     {

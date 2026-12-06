@@ -21,6 +21,23 @@ namespace xm::red3 {
 std::vector<std::pair<std::string, std::string>> bundleFiles(const std::filesystem::path& bundle, std::string_view part,
                                                              std::string_view suffix);
 
+// A texture of the texture cache (content/texture.cache): where its first level lies, its size and format.
+struct Texture {
+    std::uint64_t offset = 0;      // of its data in the cache
+    std::uint32_t packedSize = 0;  // the data's bytes
+    std::uint32_t size = 0;        // unpacked
+    int width = 0, height = 0;
+    std::uint16_t format = 0;      // 0x408 BC3, 0x40D BC2, 0x3FD 8-bit RGBA; others not read
+};
+
+// The textures of a texture cache whose name contains `part`, each by the rest of its name after it, lowercase, with
+// backslashes ("gui_new\" gives "icons\inventory\armors\armor-01.png"); empty when the cache cannot be read. The first
+// of two of the same rest kept.
+std::unordered_map<std::string, Texture> textureIndex(const std::filesystem::path& cache, std::string_view part);
+
+// A texture's first level as 8-bit RGBA, rows packed; empty with `error` when it cannot be read or its format is not.
+std::vector<std::uint8_t> texturePixels(const std::filesystem::path& cache, const Texture& texture, std::string& error);
+
 // A key name's hash, as the texts file indexes it: 31 * h + c over its lowercase UTF-16.
 std::uint32_t keyHash(std::string_view key);
 
@@ -34,9 +51,15 @@ struct ItemDefinition {
     std::string descriptionKey; // localisation_key_description
     std::string icon;           // icon_path
     std::vector<std::string> tags;
+    std::string price;                  // what a merchant pays, its price attribute ("" without)
+    std::vector<std::string> abilities; // its base abilities, by name: its weight is one of theirs (abilityWeights)
 };
 
 // The items an item definitions file (XML) defines.
 std::vector<ItemDefinition> itemDefinitions(std::string_view xml);
+
+// The weight each ability of an item definitions file gives ("Light armor 01 _Stats" -> "1.5"), the abilities without
+// one left out.
+std::unordered_map<std::string, std::string> abilityWeights(std::string_view xml);
 
 } // namespace xm::red3

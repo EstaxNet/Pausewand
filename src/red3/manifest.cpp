@@ -15,7 +15,7 @@ namespace {
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"game", &Manifest::game},       {"exe", &Manifest::exe},     {"engine", &Manifest::engine},
     {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme}, {"translations", &Manifest::translations},
-    {"build", &Manifest::build},     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},       {"summon", &Manifest::summon},         {"root", &Manifest::root},         {"position", &Manifest::position}, {"world", &Manifest::world}, {"teleport", &Manifest::teleport}, {"inventory", &Manifest::inventory}, {"bindings", &Manifest::bindings},         {"texts", &Manifest::texts},     {"give", &Manifest::give},
+    {"build", &Manifest::build},     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},       {"summon", &Manifest::summon},         {"root", &Manifest::root},         {"position", &Manifest::position}, {"world", &Manifest::world}, {"teleport", &Manifest::teleport}, {"inventory", &Manifest::inventory}, {"bindings", &Manifest::bindings},         {"texts", &Manifest::texts},     {"give", &Manifest::give}, {"remove", &Manifest::remove},
 };
 
 constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
@@ -171,11 +171,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(pair->usage);
             (manifest.*(pair->field))[first] = second;
         } else if (key == "creature") {
+            constexpr const char* usage = "creature <group> <name key> <alias> [picture]";
             Creature creature;
-            std::string after;
-            if (!splitFirst(rest, creature.group, after) || !splitFirst(after, creature.nameKey, creature.alias) ||
-                creature.alias.find_first_of(" '\"") != std::string::npos)
-                return bad("creature <group> <name key> <alias>");
+            std::string after, aliasAndPicture;
+            if (!splitFirst(rest, creature.group, after) || !splitFirst(after, creature.nameKey, aliasAndPicture))
+                return bad(usage);
+            if (!splitFirst(aliasAndPicture, creature.alias, creature.picture))
+                creature.alias = aliasAndPicture; // no picture
+            if (creature.alias.empty() || creature.alias.find_first_of("'\"") != std::string::npos ||
+                creature.picture.find(' ') != std::string::npos)
+                return bad(usage);
             manifest.creatures.push_back(std::move(creature));
         } else if (key == "freecamera") {
             std::string getters;
@@ -183,6 +188,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !splitFirst(getters, manifest.freeCameraGetter, manifest.freeCameraState) ||
                 manifest.freeCameraState.find(' ') != std::string::npos)
                 return bad("freecamera <method> <place getter> <state getter>");
+        } else if (key == "icons") {
+            if (!splitFirst(rest, manifest.iconCache, manifest.iconPart) || manifest.iconPart.find(' ') != std::string::npos)
+                return bad("icons <texture cache> <part of its names>");
         } else if (key == "camera") {
             std::istringstream words(rest);
             CameraLayout& camera = manifest.camera;
@@ -193,6 +201,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!parseMark(rest, mark))
                 return bad("mark <label> <icon> <flags: h, t or -> <array, or classes [if|unless <condition>]>");
             manifest.marks.push_back(std::move(mark));
+        } else if (key == "overlayhide") {
+            if (rest.empty() || rest.find(' ') != std::string::npos)
+                return bad("overlayhide <getter()> or <property path>");
+            manifest.overlayHides.push_back(rest);
         } else if (key == "storage") {
             std::istringstream words(rest);
             StorageLayout& storage = manifest.storage;
@@ -230,6 +242,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     }
     // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
+    if (!manifest.remove.empty() && manifest.inventory.empty()) {
+        error = "the remove line needs the inventory line: it acts on the Inventory page";
+        return std::nullopt;
+    }
     if (!manifest.inventory.empty() && (manifest.root.empty() || manifest.items.size == 0 || !manifest.catalog())) {
         error = "the inventory line needs the root and items lines, and the Add items lines (its names)";
         return std::nullopt;

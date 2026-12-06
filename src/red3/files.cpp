@@ -4,12 +4,21 @@
 // 0x130 bytes per file: its name (0x100), a hash (16), then its offset (u64: the big bundles pass 4 GB), size, packed
 // size, a timestamp and the packing (0 stored, 1 zlib, others not read here).
 //
+// The texture cache: from its end, a footer of 32 bytes: a CRC (u64), pages used, entries, the names' block size and the
+// levels' table count (u32 each), "HCXT", version 7. Before it, the levels' table (u32 each), the names (zero-ended),
+// then one entry of 52 bytes per texture: hash, name's offset, page (its data at page * 4096), packed and unpacked size,
+// alignment (u32 each), width, height, levels, slices (u16 each), levels' index and count (u32 each), a timestamp (u64),
+// format (0x408 BC3, 0x40D BC2, 0x3FD 8-bit RGBA) and cube (u16 each). A texture's data: its packed size and size (u32
+// each), a byte, then zlib.
+//
 // A texts file: "RTSW", its version (u32), key1 (u16); key2 (u16) is the file's last two bytes, (key1 << 16 | key2)
 // naming the language, whose magic unmasks the ids. Then three blocks, each after a packed count: per string, its id ^
 // magic, offset and length (u32 each); per key, the key name's hash and the id ^ magic; then the strings, each unit XORed
 // with a key that starts at (magic >> 8) and turns left by one bit per unit, times (length + 1): UTF-16 units up to
 // version 162, from 164 UTF-8 bytes masked by the key's low byte.
 #include "red3/files.hpp"
+
+#include "cry/pak.hpp" // its decoder of pixels
 
 #define STBI_ONLY_PNG // only its zlib reader is used
 #define STBI_NO_STDIO
@@ -21,6 +30,7 @@
 
 #include <cstring>
 #include <fstream>
+#include <format>
 #include <algorithm>
 #include <cctype>
 
@@ -102,6 +112,32 @@ std::optional<std::string> unpacked(const std::filesystem::path& bundle, const B
     return out;
 }
 
+constexpr std::size_t kCacheFooter = 32;
+constexpr std::size_t kFooterCount = 12, kFooterNames = 16, kFooterLevels = 20, kFooterMagic = 24; // in the footer
+constexpr std::size_t kCacheEntry = 52;
+constexpr std::size_t kEntryName = 4, kEntryPage = 8, kEntryPacked = 12, kEntrySize = 16, kEntryWidth = 24,
+                      kEntryHeight = 26, kEntryFormat = 48; // in an entry
+constexpr std::uint64_t kCachePage = 4096;
+constexpr std::size_t kTextureHead = 9;              // a texture's data before its zlib stream
+constexpr std::uint32_t kMostCacheEntries = 1'000'000;
+constexpr std::uint32_t kMostCacheBlock = 64u << 20; // the names, the levels' table: larger is no cache
+constexpr std::uint16_t kTextureBc3 = 0x408, kTextureBc2 = 0x40D, kTextureRgba = 0x3FD;
+
+std::uint16_t u16(const std::string& bytes, std::size_t at)
+{
+    std::uint16_t value = 0;
+    std::memcpy(&value, bytes.data() + at, 2);
+    return value;
+}
+
+std::string lowercase(std::string_view text)
+{
+    std::string out(text);
+    for (char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
 // A count as the texts file packs it: 6 bits first, then 7 per byte; from the third byte, one under 128 ends it.
 std::uint32_t packedCount(const std::string& data, std::size_t& at)
 {
@@ -178,6 +214,81 @@ std::vector<std::pair<std::string, std::string>> bundleFiles(const std::filesyst
     return files;
 }
 
+std::unordered_map<std::string, Texture> textureIndex(const std::filesystem::path& cache, std::string_view part)
+{
+    std::unordered_map<std::string, Texture> textures;
+    std::error_code failed;
+    const std::uint64_t length = std::filesystem::file_size(cache, failed);
+    if (failed || length < kCacheFooter)
+        return textures;
+    const auto footer = fileBytes(cache, length - kCacheFooter, kCacheFooter);
+    if (!footer || footer->compare(kFooterMagic, 4, "HCXT") != 0)
+        return textures;
+    const std::uint32_t count = u32(*footer, kFooterCount), namesSize = u32(*footer, kFooterNames),
+                        levels = u32(*footer, kFooterLevels);
+    if (count > kMostCacheEntries || namesSize > kMostCacheBlock || levels > kMostCacheBlock / 4)
+        return textures;
+    const std::uint64_t entriesSize = std::uint64_t{count} * kCacheEntry;
+    if (entriesSize + namesSize + std::uint64_t{levels} * 4 > length - kCacheFooter)
+        return textures;
+    const std::uint64_t entriesAt = length - kCacheFooter - entriesSize;
+    const auto names = fileBytes(cache, entriesAt - namesSize, namesSize);
+    const auto entries = fileBytes(cache, entriesAt, entriesSize);
+    if (!names || !entries)
+        return textures;
+    const std::string wanted = lowercase(part);
+    for (std::size_t at = 0; at < entries->size(); at += kCacheEntry) {
+        const std::uint32_t nameAt = u32(*entries, at + kEntryName);
+        if (nameAt >= names->size())
+            continue;
+        const char* text = names->data() + nameAt;
+        const std::string name = lowercase(std::string_view(text, strnlen(text, names->size() - nameAt)));
+        const std::size_t found = name.find(wanted);
+        if (found == std::string::npos)
+            continue;
+        textures.try_emplace(name.substr(found + wanted.size()),
+                             Texture{u32(*entries, at + kEntryPage) * kCachePage, u32(*entries, at + kEntryPacked),
+                                     u32(*entries, at + kEntrySize), u16(*entries, at + kEntryWidth),
+                                     u16(*entries, at + kEntryHeight), u16(*entries, at + kEntryFormat)});
+    }
+    return textures;
+}
+
+// The decoder's kind for a texture format of the cache; none for the others.
+std::optional<xm::cry::PixelKind> pixelKind(std::uint16_t format)
+{
+    switch (format) {
+    case kTextureBc3: return xm::cry::PixelKind::Bc3;
+    case kTextureBc2: return xm::cry::PixelKind::Bc2;
+    case kTextureRgba: return xm::cry::PixelKind::Rgba;
+    default: return std::nullopt;
+    }
+}
+
+std::vector<std::uint8_t> texturePixels(const std::filesystem::path& cache, const Texture& texture, std::string& error)
+{
+    const auto kind = pixelKind(texture.format);
+    if (!kind) {
+        error = std::format("texture format 0x{:X} not read", texture.format);
+        return {};
+    }
+    const bool bounded = texture.size <= kMostFile && texture.packedSize <= kMostFile;
+    const auto data = bounded ? fileBytes(cache, texture.offset, texture.packedSize) : std::nullopt;
+    if (!data || data->size() <= kTextureHead) {
+        error = "texture data not read";
+        return {};
+    }
+    std::string pixels(texture.size, '\0');
+    const int made = stbi_zlib_decode_buffer(pixels.data(), static_cast<int>(pixels.size()), data->data() + kTextureHead,
+                                             static_cast<int>(data->size() - kTextureHead));
+    if (made < 0) {
+        error = "texture data not unpacked";
+        return {};
+    }
+    pixels.resize(static_cast<std::size_t>(made));
+    return xm::cry::decodePixels(*kind, pixels, texture.width, texture.height, error);
+}
+
 std::uint32_t keyHash(std::string_view key)
 {
     std::uint32_t hash = 0;
@@ -237,25 +348,31 @@ std::unordered_map<std::uint32_t, std::string> readTexts(const std::filesystem::
     return texts;
 }
 
-std::vector<ItemDefinition> itemDefinitions(std::string_view xml)
+// Item definitions files, scanned by hand: MSVC's std::regex recurses on long matches, and an item's body runs to kilobytes.
+namespace {
+
+// An attribute's value in an element's head ("name" in ` name = "x" `), "" without it.
+std::string attribute(std::string_view head, std::string_view key)
 {
-    // Scanned by hand: MSVC's std::regex recurses on long matches, and an item's body runs to kilobytes.
-    const auto attribute = [](std::string_view head, std::string_view key) -> std::string {
-        for (std::size_t at = head.find(key); at != std::string_view::npos; at = head.find(key, at + 1)) {
-            const bool word = (at == 0 || !std::isalnum(static_cast<unsigned char>(head[at - 1])) && head[at - 1] != '_');
-            std::size_t after = at + key.size();
-            while (after < head.size() && std::isspace(static_cast<unsigned char>(head[after])))
-                ++after;
-            if (!word || after >= head.size() || head[after] != '=')
-                continue;
-            const std::size_t open = head.find('"', after);
-            const std::size_t close = open == std::string_view::npos ? open : head.find('"', open + 1);
-            if (close != std::string_view::npos)
-                return std::string(head.substr(open + 1, close - open - 1));
-        }
-        return {};
-    };
-    // The comments blanked first (their length kept): the game's files keep old definitions in them, items it does not have.
+    for (std::size_t at = head.find(key); at != std::string_view::npos; at = head.find(key, at + 1)) {
+        const bool word = (at == 0 || !std::isalnum(static_cast<unsigned char>(head[at - 1])) && head[at - 1] != '_');
+        std::size_t after = at + key.size();
+        while (after < head.size() && std::isspace(static_cast<unsigned char>(head[after])))
+            ++after;
+        if (!word || after >= head.size() || head[after] != '=')
+            continue;
+        const std::size_t open = head.find('"', after);
+        const std::size_t close = open == std::string_view::npos ? open : head.find('"', open + 1);
+        if (close != std::string_view::npos)
+            return std::string(head.substr(open + 1, close - open - 1));
+    }
+    return {};
+}
+
+// The text with its comments blanked (their length kept): the game's files keep old definitions in them, items it does
+// not have.
+std::string withoutComments(std::string_view xml)
+{
     std::string text(xml);
     for (std::size_t open = text.find("<!--"); open != std::string::npos; open = text.find("<!--", open)) {
         const std::size_t close = text.find("-->", open + 4);
@@ -263,10 +380,56 @@ std::vector<ItemDefinition> itemDefinitions(std::string_view xml)
         std::fill(text.begin() + static_cast<std::ptrdiff_t>(open), text.begin() + static_cast<std::ptrdiff_t>(end), ' ');
         open = end;
     }
+    return text;
+}
+
+// Whether an element named `tag` starts at `at` ("<item " or "<item>", not "<items>" nor "<item_x"): `text` holds "<"
+// and the tag there.
+bool elementAt(std::string_view text, std::size_t at, std::string_view tag)
+{
+    const std::size_t after = at + 1 + tag.size();
+    return after < text.size() && (std::isspace(static_cast<unsigned char>(text[after])) || text[after] == '>');
+}
+
+// The head of the element named `tag` starting at `at`: what lies between its name and `end` (its '>').
+std::string_view headOf(std::string_view text, std::size_t at, std::string_view tag, std::size_t end)
+{
+    const std::size_t head = at + 1 + tag.size();
+    return text.substr(head, end == std::string_view::npos || end < head ? 0 : end - head);
+}
+
+// What a list element of a body holds between its tags ("<base_abilities>" ... "</base_abilities>"), split on `split`,
+// each trimmed; only before `before` (an item's variants have elements of their own).
+std::vector<std::string> listIn(std::string_view body, std::string_view tag, std::string_view split, std::string_view before)
+{
+    std::vector<std::string> values;
+    const std::string open = std::format("<{}>", tag), close = std::format("</{}>", tag);
+    const std::size_t at = body.find(open);
+    if (at == std::string_view::npos || at > body.find(before))
+        return values;
+    const std::size_t end = body.find(close, at);
+    const std::string_view list = body.substr(at + open.size(), end == std::string_view::npos ? 0 : end - at - open.size());
+    for (std::size_t from = 0; from < list.size();) {
+        const std::size_t cut = std::min(list.find(split, from), list.size());
+        std::string value(list.substr(from, cut - from));
+        value.erase(0, value.find_first_not_of(" \t\r\n"));
+        value.erase(value.find_last_not_of(" \t\r\n") + 1);
+        if (!value.empty())
+            values.push_back(std::move(value));
+        from = cut + split.size();
+    }
+    return values;
+}
+
+} // namespace
+
+std::vector<ItemDefinition> itemDefinitions(std::string_view xml)
+{
+    const std::string text = withoutComments(xml);
     xml = text;
     std::vector<ItemDefinition> items;
     for (std::size_t at = xml.find("<item"); at != std::string_view::npos; at = xml.find("<item", at + 1)) {
-        if (at + 5 >= xml.size() || !std::isspace(static_cast<unsigned char>(xml[at + 5])))
+        if (!elementAt(xml, at, "item"))
             continue; // <items>
         const std::size_t headEnd = xml.find('>', at);
         if (headEnd == std::string_view::npos)
@@ -278,29 +441,55 @@ std::vector<ItemDefinition> itemDefinitions(std::string_view xml)
         const std::size_t end = xml.find("</item>", headEnd);
         if (end == std::string_view::npos)
             break;
-        const std::string_view head = xml.substr(at + 5, headEnd - at - 5), body = xml.substr(headEnd + 1, end - headEnd - 1);
+        const std::string_view head = headOf(xml, at, "item", headEnd), body = xml.substr(headEnd + 1, end - headEnd - 1);
         ItemDefinition definition{attribute(head, "name"), attribute(head, "category"), attribute(head, "localisation_key_name"),
-                                  attribute(head, "localisation_key_description"), attribute(head, "icon_path"), {}};
-        // The item's own tags: before its variants, whose elements may hold tags of their own.
-        const std::size_t open = body.find("<tags>");
-        if (open != std::string_view::npos && open < body.find("<variant")) {
-            const std::size_t close = body.find("</tags>", open);
-            const std::string_view list = body.substr(open + 6, close == std::string_view::npos ? 0 : close - open - 6);
-            for (std::size_t from = 0; from < list.size();) {
-                const std::size_t comma = std::min(list.find(',', from), list.size());
-                std::string tag(list.substr(from, comma - from));
-                tag.erase(0, tag.find_first_not_of(" \t\r\n"));
-                tag.erase(tag.find_last_not_of(" \t\r\n") + 1);
-                if (!tag.empty())
-                    definition.tags.push_back(std::move(tag));
-                from = comma + 1;
-            }
-        }
+                                  attribute(head, "localisation_key_description"), attribute(head, "icon_path"), {},
+                                  attribute(head, "price"), {}};
+        // The item's own tags and abilities ("<a>name</a>" each): before its variants.
+        definition.tags = listIn(body, "tags", ",", "<variant");
+        for (std::string& ability : listIn(body, "base_abilities", "</a>", "<variant"))
+            if (ability.starts_with("<a>"))
+                definition.abilities.push_back(ability.substr(3));
         if (!definition.name.empty())
             items.push_back(std::move(definition));
         at = end;
     }
     return items;
+}
+
+namespace {
+
+// The weight an ability's body gives: its first <weight> element's min ("<weight type="base" min="1.5" />", not a
+// longer name: weight_bonus...); "" without.
+std::string weightIn(std::string_view body)
+{
+    for (std::size_t at = body.find("<weight"); at != std::string_view::npos; at = body.find("<weight", at + 1))
+        if (elementAt(body, at, "weight"))
+            return attribute(headOf(body, at, "weight", body.find('>', at)), "min");
+    return {};
+}
+
+} // namespace
+
+std::unordered_map<std::string, std::string> abilityWeights(std::string_view xml)
+{
+    const std::string text = withoutComments(xml);
+    std::unordered_map<std::string, std::string> weights;
+    for (std::size_t at = text.find("<ability"); at != std::string::npos; at = text.find("<ability", at + 1)) {
+        const std::size_t headEnd = text.find('>', at);
+        if (headEnd == std::string::npos)
+            break;
+        // "<ability" itself, not "<abilities" (their list) nor a longer name; nor one closed in its head.
+        if (!elementAt(text, at, "ability") || text[headEnd - 1] == '/')
+            continue;
+        const std::size_t end = text.find("</ability>", headEnd);
+        if (end == std::string::npos)
+            break;
+        if (std::string weight = weightIn(std::string_view(text).substr(headEnd + 1, end - headEnd - 1)); !weight.empty())
+            weights.emplace(attribute(headOf(text, at, "ability", headEnd), "name"), std::move(weight));
+        at = end;
+    }
+    return weights;
 }
 
 } // namespace xm::red3

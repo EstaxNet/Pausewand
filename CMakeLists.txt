@@ -137,7 +137,7 @@ target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
 add_library(xm_red3 STATIC src/red3/bindings.cpp src/red3/console.cpp src/red3/image.cpp src/red3/objects.cpp src/red3/manifest.cpp src/red3/files.cpp)
 target_include_directories(xm_red3 SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_include_directories(xm_red3 PUBLIC src)
-target_link_libraries(xm_red3 PUBLIC xm_core)
+target_link_libraries(xm_red3 PUBLIC xm_core PRIVATE xm_cry) # xm_cry: its decoder of pixels, for the texture cache
 target_compile_definitions(xm_red3 PRIVATE NOMINMAX)
 
 # Player module for REDengine 3 games: the Player and World pages, from a manifest of console commands (src/red3).

@@ -11,12 +11,25 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 3 games' pictures (`icons` line, and a picture after a `creature` line's alias): the items' and creatures'
+  pictures on the Add items, Inventory and Summon pages, read from the game's texture cache (its index at its end,
+  zlib, BC2, BC3 or 8-bit RGBA). The decoding of pixels is shared with the CryEngine kit (`decodePixels`), and the
+  handing of pictures to the menu with its module (modules/common/pictures). The items' weight and value beside them,
+  from their definitions (price) and their base abilities (weight), in the same text as the CryEngine module's
+  (modules/common/item_details).
+
+- REDengine 3 games' buttons may run several console commands, separated by "; ", in the same frame.
+
+- REDengine 3 games' Remove on the Inventory page (`remove` line), as in the other engines: the items picked taken
+  away, never more than is carried; a command without {count} run once per item, all in the same frame.
+
 - REDengine 3 games' Overlay page (`camera` and `mark` lines): markers over what an array of the game's objects holds
   (the enemies the player fights), with the arrows, the radar, the threat alert and the session summary of the
   CryEngine one: the game's camera read through its world's camera director. The Overlay's drawing is now shared by
   both engines (modules/common/overlay); the reflection reader takes a lock for the threads that call it. A mark line
   may also name classes of the game's gameplay storage (`storage` line), kept by a condition: a bool property false
-  (`unless isEmpty`) or an inventory holding something (`if inv#*`).
+  (`unless isEmpty`) or an inventory holding something (`if inv#*`). The `overlayhide` line hides it while a flag of
+  the game holds: a native getter's (`GetPhotomodeEnabled()`) or a bool property's.
 
 - REDengine 3 games' free camera (`freecamera` line): the engine's own, turned on by the game's object's native method
   (its virtual function found from the method's registration and stub, no address written) on the game's thread, then

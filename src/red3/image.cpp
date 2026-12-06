@@ -149,16 +149,24 @@ std::optional<int> nativeSlot(const Image& image, std::string_view name)
 
 std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view name)
 {
-    // A getter's stub: the member it reads from the object first, a pointer ("mov rax, [rcx+disp32]") or a bool
-    // ("movzx eax, byte ptr [rcx+disp32]").
+    // A getter's stub: the first member it reads from the object (rcx), into any register, a pointer ("mov rax,
+    // [rcx+disp32]", "mov r10, [rcx+disp32]": REX.W, 8B, ModRM of mod 10 and r/m rcx) or a bool ("movzx eax, byte ptr
+    // [rcx+disp32]").
+    constexpr std::uint8_t kRexW = 0x48, kRexWR = 0x4C;           // 64-bit operand; and a register r8 to r15
+    constexpr std::uint8_t kMovLoad = 0x8B;                       // mov reg, r/m
+    constexpr std::uint8_t kTwoBytes = 0x0F, kMovzxByte = 0xB6;   // movzx reg, byte r/m
+    constexpr std::uint8_t kModRmRcxDisp32 = 0x81, kModRmNoReg = 0xC7; // ModRM [rcx+disp32]; its mask without the register
+    constexpr std::size_t kDisp32At = 3, kInstructionBytes = 7;
     const std::uint8_t* stub = nativeStub(image, name);
-    const auto accept = [](std::int32_t at) { return at >= 0; };
-    auto offset = stubOperand(stub, {0x48, 0x8B, 0x81}, accept); // mov rax, [rcx+disp32]
-    if (!offset)
-        offset = stubOperand(stub, {0x48, 0x8B, 0x89}, accept); // mov rcx, [rcx+disp32]
-    if (!offset)
-        offset = stubOperand(stub, {0x0F, 0xB6, 0x81}, accept); // movzx eax, byte ptr [rcx+disp32]
-    return offset ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(*offset)) : std::nullopt;
+    for (const std::uint8_t* p = stub; p && p + kInstructionBytes <= stub + kStubBytes; ++p) {
+        const bool load = (p[0] == kRexW || p[0] == kRexWR) && p[1] == kMovLoad && (p[2] & kModRmNoReg) == kModRmRcxDisp32;
+        const bool flag = p[0] == kTwoBytes && p[1] == kMovzxByte && p[2] == kModRmRcxDisp32;
+        std::int32_t offset;
+        std::memcpy(&offset, p + kDisp32At, sizeof offset);
+        if ((load || flag) && offset >= 0)
+            return static_cast<std::uint32_t>(offset);
+    }
+    return std::nullopt;
 }
 
 } // namespace xm::red3

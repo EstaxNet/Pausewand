@@ -136,58 +136,69 @@ std::vector<std::uint8_t> decodeDds(std::string_view dds, int& width, int& heigh
     const auto bits = at<std::uint32_t>(dds, 88), redMask = at<std::uint32_t>(dds, 92);
     const auto code = [](const char* text) { return static_cast<std::uint32_t>(text[0] | text[1] << 8 | text[2] << 16 | text[3] << 24); };
     std::size_t start = 128;
-    // The kinds read: 8-bit RGBA or BGRA, as they are; BC1, BC3, BC7 in 4 x 4 blocks.
-    enum Kind { Rgba, Bgra, Bc1, Bc3, Bc7, None } kind = None;
+    std::optional<PixelKind> kind;
     if (fourCc == code("DX10")) {
         start = 148;
         switch (at<std::uint32_t>(dds, 128)) {
-        case 28: case 29: kind = Rgba; break;   // R8G8B8A8_UNORM(_SRGB)
-        case 87: case 91: kind = Bgra; break;   // B8G8R8A8_UNORM(_SRGB)
-        case 71: case 72: kind = Bc1; break;
-        case 77: case 78: kind = Bc3; break;
-        case 98: case 99: kind = Bc7; break;
+        case 28: case 29: kind = PixelKind::Rgba; break; // R8G8B8A8_UNORM(_SRGB)
+        case 87: case 91: kind = PixelKind::Bgra; break; // B8G8R8A8_UNORM(_SRGB)
+        case 71: case 72: kind = PixelKind::Bc1; break;
+        case 77: case 78: kind = PixelKind::Bc3; break;
+        case 98: case 99: kind = PixelKind::Bc7; break;
         default: break;
         }
     } else if (fourCc == code("DXT1")) {
-        kind = Bc1;
+        kind = PixelKind::Bc1;
     } else if (fourCc == code("DXT5")) {
-        kind = Bc3;
+        kind = PixelKind::Bc3;
     } else if (fourCc == 0 && bits == 32) {
-        kind = redMask == 0xFF ? Rgba : Bgra;
+        kind = redMask == 0xFF ? PixelKind::Rgba : PixelKind::Bgra;
     }
-    if (kind == None) {
+    if (!kind) {
         error = std::format("DDS format not read (four CC 0x{:08X})", fourCc);
         return {};
     }
-    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-        error = std::format("DDS of {}x{} pixels", width, height);
+    std::vector<std::uint8_t> rgba = decodePixels(*kind, dds.substr(start), width, height, error);
+    if (rgba.empty())
+        error = "DDS: " + error;
+    return rgba;
+}
+
+constexpr int kLargestPixels = 4096; // each way: larger is a damaged size, not a picture
+
+std::vector<std::uint8_t> decodePixels(PixelKind kind, std::string_view pixels, int width, int height, std::string& error)
+{
+    if (width <= 0 || height <= 0 || width > kLargestPixels || height > kLargestPixels) {
+        error = std::format("{}x{} pixels", width, height);
         return {};
     }
     const auto w = static_cast<std::size_t>(width), h = static_cast<std::size_t>(height);
     std::vector<std::uint8_t> rgba(w * h * 4);
-    if (kind == Rgba || kind == Bgra) {
-        if (dds.size() < start + rgba.size()) {
-            error = "DDS cut short";
+    if (kind == PixelKind::Rgba || kind == PixelKind::Bgra) {
+        if (pixels.size() < rgba.size()) {
+            error = "cut short";
             return {};
         }
-        std::memcpy(rgba.data(), dds.data() + start, rgba.size());
-        if (kind == Bgra)
+        std::memcpy(rgba.data(), pixels.data(), rgba.size());
+        if (kind == PixelKind::Bgra)
             for (std::size_t i = 0; i < rgba.size(); i += 4)
                 std::swap(rgba[i], rgba[i + 2]);
         return rgba;
     }
-    const std::size_t blockBytes = kind == Bc1 ? 8 : 16, across = (w + 3) / 4, down = (h + 3) / 4;
-    if (dds.size() < start + across * down * blockBytes) {
-        error = "DDS cut short";
+    const std::size_t blockBytes = kind == PixelKind::Bc1 ? 8 : 16, across = (w + 3) / 4, down = (h + 3) / 4;
+    if (pixels.size() < across * down * blockBytes) {
+        error = "cut short";
         return {};
     }
     std::uint8_t block[4 * 4 * 4];
     for (std::size_t by = 0; by < down; ++by)
         for (std::size_t bx = 0; bx < across; ++bx) {
-            const char* source = dds.data() + start + (by * across + bx) * blockBytes;
-            if (kind == Bc1)
+            const char* source = pixels.data() + (by * across + bx) * blockBytes;
+            if (kind == PixelKind::Bc1)
                 bcdec_bc1(source, block, 16);
-            else if (kind == Bc3)
+            else if (kind == PixelKind::Bc2)
+                bcdec_bc2(source, block, 16);
+            else if (kind == PixelKind::Bc3)
                 bcdec_bc3(source, block, 16);
             else
                 bcdec_bc7(source, block, 16);

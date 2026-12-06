@@ -11,7 +11,10 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/fov.hpp"
+#include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 
 #include <pausewand.h>
@@ -486,22 +489,19 @@ void addWorldPage(const PwHost* host)
             addSwitch(host, world, i);
 }
 
-// ---- The Pausewand page's Field of view (the manifest's fov and setfov lines): degrees added to the game's own view.
-// A view the game changes itself (a zoom, its own setting) becomes the one the degrees are added to.
+// ---- The Pausewand page's Field of view (the manifest's fov and setfov lines, common/fov): degrees added to the game's
+// own view.
 
-constexpr const char* kFovNames[] = {"-10°", "-5°", "+0°", "+5°", "+10°", "+15°", "+20°", "+25°", "+30°"};
-constexpr double kFovDegrees[] = {-10, -5, 0, 5, 10, 15, 20, 25, 30};
-constexpr int kFovNone = 2;       // +0°
-int g_fovChoice = kFovNone;       // the menu keeps the player's choice
-constexpr double kFovSame = 0.01; // degrees: a view read back as written
-constexpr double kFovLeast = 0, kFovMost = 180; // degrees: a view outside (both excluded) is not one the game has made
+int g_fovChoice = xm::modules::fov::kNone; // the menu keeps the player's choice
 
 // The fov line's answer, a view in degrees; nullopt for anything else (nil while the camera is not made yet).
 std::optional<double> viewDegrees(const std::string& text)
 {
     double degrees = 0;
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), degrees);
-    if (error != std::errc() || end != text.data() + text.size() || !std::isfinite(degrees) || degrees <= kFovLeast || degrees >= kFovMost)
+    namespace fov = xm::modules::fov;
+    if (error != std::errc() || end != text.data() + text.size() || !std::isfinite(degrees) || degrees <= fov::kLeast ||
+        degrees >= fov::kMost)
         return std::nullopt;
     return degrees;
 }
@@ -511,44 +511,39 @@ void addFieldOfView(const PwHost* host)
     if (g_manifest->fov.empty())
         return;
     PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, as in an Unreal game
-    host->choice(own, "Field of view", &g_fovChoice, kFovNames, static_cast<int>(std::size(kFovNames)));
+    namespace fov = xm::modules::fov;
+    host->choice(own, "Field of view", &g_fovChoice, fov::kNames, static_cast<int>(std::size(fov::kNames)));
     host->describe(own, describedOr("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
 }
 
 // On the worker, at each pass. Nothing is written while the choice is +0° and nothing was added before.
 void holdFieldOfView(const xm::cry::Manifest& manifest)
 {
-    static std::optional<double> written; // what was last given to the game
-    static double base = 0;               // the game's own view
+    static xm::modules::fov::Holder holder;
     static std::string lastError;
-    const int choice = std::atomic_ref(g_fovChoice).load();
-    const double degrees = choice >= 0 && choice < static_cast<int>(std::size(kFovDegrees)) ? kFovDegrees[choice] : 0;
-    if (manifest.fov.empty() || (degrees == 0 && !written))
+    if (manifest.fov.empty())
         return;
-    std::string out;
-    if (!lua(manifest.fov, out)) {
-        sayChanged(lastError, "fov line: " + out);
-        return;
-    }
-    const auto now = viewDegrees(out);
-    if (!now) {
-        sayChanged(lastError, "fov line: not a view in degrees: " + out); // nothing added to a camera not made yet
-        return;
-    }
-    if (!written || std::abs(*now - *written) > kFovSame)
-        base = *now; // the game's own, changed since
-    const double wanted = base + degrees;
-    const auto kept = degrees == 0 ? std::nullopt : std::optional(wanted); // back at the game's own: let go
-    if (std::abs(*now - wanted) <= kFovSame) {
-        written = kept;
-        return;
-    }
-    if (lua(xm::cry::fill(manifest.setFov, {{"degrees", std::format("{:.4f}", wanted)}}), out)) {
-        written = kept;
-        sayChanged(lastError, "");
-    } else {
-        sayChanged(lastError, "setfov line: " + out);
-    }
+    const std::string error = holder.hold(
+        std::atomic_ref(g_fovChoice).load(),
+        [&](std::string& why) -> std::optional<double> {
+            std::string out;
+            if (!lua(manifest.fov, out)) {
+                why = "fov line: " + out;
+                return std::nullopt;
+            }
+            const auto degrees = viewDegrees(out);
+            if (!degrees)
+                why = "fov line: not a view in degrees: " + out;
+            return degrees;
+        },
+        [&](double degrees, std::string& why) {
+            std::string out;
+            const bool done = lua(xm::cry::fill(manifest.setFov, {{"degrees", std::format("{:.4f}", degrees)}}), out);
+            if (!done)
+                why = "setfov line: " + out;
+            return done;
+        });
+    sayChanged(lastError, error);
 }
 
 // ---- Inventory
@@ -593,49 +588,9 @@ std::vector<Item> parseItems(const std::string& text)
     return items;
 }
 
-// The items' pictures, from the game's pak (the manifest's icons line), decoded on the worker. Each is handed to the
-// menu once, which keeps it by its icon name; the module's copy is then freed.
-struct Pictures {
-    std::mutex lock;
-    struct Decoded {
-        std::vector<std::uint8_t> rgba;
-        int width = 0, height = 0;
-    };
-    // Decoded, not handed yet, RGBA at the file's size. shortcut: kept whole (a first game's are 64 x 64, 57 MB for all); scale
-    // them down to the tile's size if a game ships larger ones.
-    std::unordered_map<std::string, Decoded> waiting;
-    std::unordered_set<std::string> handed;
-    std::size_t wanted = 0, done = 0;
-} g_pictures;
-
-constexpr int kLargestPicture = 1024; // each way: what the SDK's pixels takes
-
-// The last tile's picture, by its key (an item's icon, a summon's picture path): handed to the menu the first time.
-void picture(PwPage* page, const std::string& key)
-{
-    if (key.empty() || !PW_HAS(g_host, pixels))
-        return;
-    std::lock_guard lock(g_pictures.lock);
-    if (g_pictures.handed.contains(key)) {
-        g_host->pixels(page, key.c_str(), nullptr, 0, 0);
-    } else if (const auto found = g_pictures.waiting.find(key); found != g_pictures.waiting.end()) {
-        g_host->pixels(page, key.c_str(), found->second.rgba.data(), found->second.width, found->second.height);
-        g_pictures.handed.insert(key);
-        g_pictures.waiting.erase(found);
-    }
-}
-
-void picture(PwPage* page, const Item& item)
-{
-    picture(page, item.icon);
-}
-
-void picturesLoading(PwPage* page)
-{
-    std::lock_guard lock(g_pictures.lock);
-    if (g_pictures.done < g_pictures.wanted)
-        g_host->loading(page, xm::later("Loading pictures {}/{}", g_pictures.done, g_pictures.wanted).c_str());
-}
+// The items' and summons' pictures, from the game's pak (the manifest's icons line), decoded on the worker, by their
+// icon names or picture paths.
+xm::modules::pictures::Store g_pictures;
 
 // Every picture the items name, read and decoded once: the catalog's (which holds what is carried).
 void loadPicturesFrom(const std::vector<Item>& items);
@@ -664,19 +619,13 @@ bool openIcons(xm::cry::Pak& pak)
     return true;
 }
 
-// The picture at `path` in the pak, decoded; empty with `error` when not (missing, too large).
+// The picture at `path` in the pak, decoded; empty with `error` when not (missing, not read).
 std::vector<std::uint8_t> readPicture(xm::cry::Pak& pak, const std::string& path, int& width, int& height, std::string& error)
 {
-    std::vector<std::uint8_t> rgba;
     if (const auto file = pak.read(path))
-        rgba = xm::cry::decodeDds(*file, width, height, error);
-    else
-        error = "not in the pak";
-    if (!rgba.empty() && (width > kLargestPicture || height > kLargestPicture)) {
-        error = std::format("{}x{} pixels, {} at most", width, height, kLargestPicture);
-        rgba.clear();
-    }
-    return rgba;
+        return xm::cry::decodeDds(*file, width, height, error);
+    error = "not in the pak";
+    return {};
 }
 
 void loadPicturesFrom(const std::vector<Item>& items)
@@ -693,26 +642,14 @@ void loadPicturesFrom(const std::vector<Item>& items)
             if (!item.icon.empty() && seen.insert(item.icon).second)
                 names.push_back(item.icon);
     }
-    {
-        std::lock_guard lock(g_pictures.lock);
-        g_pictures.wanted = names.size();
-    }
-    std::size_t refused = 0;
-    std::string firstRefusal;
+    g_pictures.expect(names.size());
     for (const std::string& name : names) {
         int width = 0, height = 0;
         error.clear();
         std::vector<std::uint8_t> rgba = readPicture(pak, icons.prefix + name + icons.suffix, width, height, error);
-        std::lock_guard lock(g_pictures.lock);
-        ++g_pictures.done;
-        if (rgba.empty()) {
-            if (refused++ == 0)
-                firstRefusal = name + ": " + error;
-            continue;
-        }
-        g_pictures.waiting[name] = {std::move(rgba), width, height};
+        g_pictures.add(name, std::move(rgba), width, height, error);
     }
-    say(std::format("pictures: {} of {} read{}", names.size() - refused, names.size(), refused ? " (first missing: " + firstRefusal + ")" : ""));
+    say("pictures: " + g_pictures.tally());
 }
 
 // Items sharing a title (an armor's variants) told apart: "Title (2)", numbered in the order of their keys, the same in
@@ -748,12 +685,7 @@ std::vector<Item> labelled(std::vector<Item> items)
 // The text beside a tile: weight and value, then the game's description.
 std::string described(const Item& item)
 {
-    std::string details;
-    if (!item.weight.empty())
-        details += std::format("{}: {}", xm::tr("Weight"), item.weight);
-    if (!item.price.empty())
-        details += std::format("{}{}: {}", details.empty() ? "" : "\n", xm::tr("Value"), item.price);
-    return details.empty() || item.description.empty() ? details + item.description : details + "\n\n" + item.description;
+    return xm::modules::itemDetails(item.weight, item.price, item.description);
 }
 
 void fillCarried(PwPage* page, void*)
@@ -771,10 +703,10 @@ void fillCarried(PwPage* page, void*)
     g_host->decorate(page, "inventory", xm::later("Items carried: {}", g_carriedShown.size()).c_str());
     for (const Item& item : g_carriedShown) {
         g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()), std::format("x {}", item.count).c_str(), "", false);
-        picture(page, item);
+        g_pictures.show(g_host, page, item.icon);
         g_host->describe(page, described(item).c_str());
     }
-    picturesLoading(page);
+    g_pictures.loading(g_host, page);
 }
 
 void fillCatalog(PwPage* page, void*)
@@ -798,10 +730,10 @@ void fillCatalog(PwPage* page, void*)
         const auto found = carried.find(item.key);
         g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()),
                      found == carried.end() ? "" : std::format("x {}", found->second).c_str(), "", false);
-        picture(page, item);
+        g_pictures.show(g_host, page, item.icon);
         g_host->describe(page, described(item).c_str());
     }
-    picturesLoading(page);
+    g_pictures.loading(g_host, page);
 }
 
 // The give or remove line, on the items picked; the carried list read again right after. `done` says one done ("Added
@@ -992,7 +924,7 @@ void fillSummons(PwPage* page, void*)
         const std::size_t made = g_summoned[i].size();
         alive += made;
         g_host->tile(page, xm::tr(what.title.c_str()), xm::tr(what.group.c_str()), made ? std::format("x {}", made).c_str() : "", "", false);
-        picture(page, what.picture);
+        g_pictures.show(g_host, page, what.picture);
         g_host->describe(page, xm::tr(describedOr(what.title, "Comes where you look, made as the game's own creatures are: their own behavior.")));
     }
     g_host->decorate(page, "summon", xm::later("Creatures summoned: {}", alive).c_str());
@@ -1011,12 +943,8 @@ void loadSummonPictures()
             int width = 0, height = 0;
             std::string error;
             std::vector<std::uint8_t> rgba = readPicture(pak, what.picture, width, height, error);
-            if (rgba.empty()) {
+            if (!g_pictures.keep(what.picture, std::move(rgba), width, height, error))
                 say(std::format("summon {}: picture {}: {}", what.title, what.picture, error));
-                continue;
-            }
-            std::lock_guard lock(g_pictures.lock);
-            g_pictures.waiting[what.picture] = {std::move(rgba), width, height};
         }
     } catch (const std::exception& error) {
         say(std::string("summon pictures not read: ") + error.what());

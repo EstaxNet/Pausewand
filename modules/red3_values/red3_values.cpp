@@ -13,7 +13,9 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/manifest_search.hpp"
+#include "../common/item_details.hpp"
 #include "../common/overlay.hpp"
+#include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 
 #include <pausewand.h>
@@ -37,6 +39,7 @@
 #include <fstream>
 #include <format>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -90,7 +93,7 @@ void runCommand(const std::string& command, const std::string& what, const std::
 {
     later([command, what, done] {
         std::string out;
-        if (!xm::red3::run(command, out, kCommandWaitMs)) {
+        if (!xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs)) { // "a(); b()": one after the other, one frame
             say(std::format("{}: {} refused{}", what, command, out.empty() ? "" : ": " + out));
             g_host->notify(xm::trf("{}: the game refused it", xm::tr(what.c_str())).c_str());
             return;
@@ -571,6 +574,15 @@ void addOverlay(const PwHost* host)
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = [] { return g_objectsFound.load(); };
+    if (!g_manifest->overlayHides.empty())
+        source.hides = [] { // the game's photo mode, its dialogues and scenes: nothing over them
+            return std::ranges::any_of(g_manifest->overlayHides, [](const std::string& line) {
+                const bool getter = line.ends_with("()");
+                const auto on = getter ? xm::red3::objects::nativeFlag(line.substr(0, line.size() - 2))
+                                       : xm::red3::objects::flag(line);
+                return on == true;
+            });
+        };
     source.say = say;
     overlay::start(host, std::move(source));
 }
@@ -635,6 +647,7 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red3::Line& line, con
 
 struct Item {
     std::string key, title, group, description;
+    std::string icon; // its picture in the texture cache, as the icons line indexes it ("icons\inventory\...png")
 };
 std::mutex g_itemsLock;
 using Catalog = std::shared_ptr<const std::vector<Item>>; // shared, never changed once made: a page takes it whole
@@ -667,6 +680,79 @@ bool offered(const xm::red3::Manifest& manifest, const xm::red3::ItemDefinition&
     return !hidden && item.name.find_first_of("'\"") == std::string::npos;
 }
 
+// The text beside a tile: weight (its first base ability's that has one), value (a price of 0 is none), then the game's
+// description.
+std::string described(const xm::red3::ItemDefinition& item, const std::unordered_map<std::string, std::string>& weights,
+                      const std::string& description)
+{
+    const auto weighed =
+        std::ranges::find_if(item.abilities, [&](const std::string& ability) { return weights.contains(ability); });
+    return xm::modules::itemDetails(weighed == item.abilities.end() ? "" : weights.at(*weighed),
+                                    item.price == "0" ? "" : item.price, description);
+}
+
+// An item's icon path as the texture cache names it: lowercase, with backslashes.
+std::string iconKey(std::string path)
+{
+    for (char& c : path)
+        c = c == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return path;
+}
+
+// The items' pictures (the icons line), read once from the texture cache, on a thread of their own: a long read that
+// the worker's other work does not wait on; whatever happens there, the game goes on without pictures.
+xm::modules::pictures::Store g_pictures;
+std::atomic<bool> g_picturesStarted{false};
+
+void loadPictures(std::vector<std::string> icons)
+{
+    try {
+        const std::filesystem::path cache = besideGame(g_manifest->iconCache);
+        g_pictures.expect(icons.size()); // said loading while the index is read too
+        const auto textures = xm::red3::textureIndex(cache, g_manifest->iconPart);
+        for (const std::string& icon : icons) {
+            const auto found = textures.find(icon);
+            if (found == textures.end()) {
+                g_pictures.add(icon, {}, 0, 0, "not in the texture cache");
+                continue;
+            }
+            std::string error;
+            std::vector<std::uint8_t> rgba = xm::red3::texturePixels(cache, found->second, error);
+            g_pictures.add(icon, std::move(rgba), found->second.width, found->second.height, error);
+        }
+        say(std::format("pictures: {}, {} textures indexed", g_pictures.tally(), textures.size()));
+    } catch (const std::exception& error) {
+        say(std::string("pictures not read: ") + error.what());
+    }
+}
+
+// Every picture the catalog and the creatures name, read once whatever the language.
+void startPictures(const std::vector<Item>& items, const std::vector<Item>& creatures)
+{
+    if (g_manifest->iconCache.empty() || g_picturesStarted)
+        return;
+    std::vector<std::string> icons;
+    std::unordered_set<std::string> seen;
+    for (const std::vector<Item>* list : {&items, &creatures})
+        for (const Item& item : *list)
+            if (!item.icon.empty() && seen.insert(item.icon).second)
+                icons.push_back(item.icon);
+    if (icons.empty() || g_picturesStarted.exchange(true)) // none yet (the texts not read): asked again at the next reading
+        return;
+    std::thread(loadPictures, std::move(icons)).detach();
+}
+
+// The item definitions files' texts, in the order of the itemfiles lines, then of the bundles.
+std::vector<std::string> definitionFiles(const xm::red3::Manifest& manifest)
+{
+    std::vector<std::string> files;
+    for (const std::string& part : manifest.itemFiles)
+        for (const std::string& bundle : manifest.itemBundles)
+            for (auto& [name, xml] : xm::red3::bundleFiles(besideGame(bundle), part, ".xml"))
+                files.push_back(std::move(xml));
+    return files;
+}
+
 std::vector<Item> catalogIn(const std::unordered_map<std::uint32_t, std::string>& texts)
 {
     const xm::red3::Manifest& manifest = *g_manifest;
@@ -674,19 +760,21 @@ std::vector<Item> catalogIn(const std::unordered_map<std::uint32_t, std::string>
         const auto found = key.empty() ? texts.end() : texts.find(xm::red3::keyHash(key));
         return found == texts.end() ? std::string() : found->second;
     };
+    const std::vector<std::string> files = definitionFiles(manifest); // read once: an item's weight may be in another's
+    std::unordered_map<std::string, std::string> weights;
+    for (const std::string& xml : files)
+        weights.merge(xm::red3::abilityWeights(xml)); // an ability defined again: the first kept
     std::vector<Item> items;
     std::unordered_set<std::string> seen; // an item defined again: the definition of the first itemfiles line kept
-    for (const std::string& files : manifest.itemFiles)
-        for (const std::string& bundle : manifest.itemBundles)
-            for (const auto& [name, xml] : xm::red3::bundleFiles(besideGame(bundle), files, ".xml"))
-                for (const xm::red3::ItemDefinition& item : xm::red3::itemDefinitions(xml)) {
-                    std::string title = text(item.titleKey);
-                    if (title.empty() || !offered(manifest, item) || !seen.insert(item.name).second)
-                        continue;
-                    const auto group = manifest.groups.find(item.category);
-                    items.push_back({item.name, std::move(title), group != manifest.groups.end() ? group->second : "Miscellaneous",
-                                     text(item.descriptionKey)});
-                }
+    for (const std::string& xml : files)
+        for (const xm::red3::ItemDefinition& item : xm::red3::itemDefinitions(xml)) {
+            std::string title = text(item.titleKey);
+            if (title.empty() || !offered(manifest, item) || !seen.insert(item.name).second)
+                continue;
+            const auto group = manifest.groups.find(item.category);
+            items.push_back({item.name, std::move(title), group != manifest.groups.end() ? group->second : "Miscellaneous",
+                             described(item, weights, text(item.descriptionKey)), iconKey(item.icon)});
+        }
     std::ranges::sort(items, [](const Item& a, const Item& b) { return std::tie(a.group, a.title) < std::tie(b.group, b.title); });
     return items;
 }
@@ -699,7 +787,7 @@ std::vector<Item> creaturesIn(const std::unordered_map<std::uint32_t, std::strin
     std::vector<Item> creatures;
     for (const xm::red3::Creature& creature : g_manifest->creatures)
         if (const auto name = texts.find(xm::red3::keyHash(creature.nameKey)); name != texts.end())
-            creatures.push_back({creature.alias, name->second, creature.group, ""});
+            creatures.push_back({creature.alias, name->second, creature.group, "", iconKey(creature.picture)});
         else
             say(std::format("summon: no text {} for {}", creature.nameKey, creature.alias));
     return creatures;
@@ -719,6 +807,7 @@ void readCatalog(const std::string& language)
             say(std::format("catalog: {} items, in {}", items.size(), language));
         }
         creatures = creaturesIn(texts);
+        startPictures(items, creatures);
     } catch (const std::exception& error) {
         say(std::format("catalog: not read ({})", error.what()));
     }
@@ -756,7 +845,9 @@ void fillCatalog(PwPage* page, void*)
         g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()), "", "", false);
         if (!item.description.empty())
             g_host->describe(page, item.description.c_str());
+        g_pictures.show(g_host, page, item.icon);
     }
+    g_pictures.loading(g_host, page);
 }
 
 // n of an item, through the give line; said on screen once the game has them.
@@ -856,7 +947,9 @@ void fillCarried(PwPage* page, void*)
         g_host->tile(page, held.item.title.c_str(), xm::tr(held.item.group.c_str()), std::format("x {}", held.count).c_str(), "", false);
         if (!held.item.description.empty())
             g_host->describe(page, held.item.description.c_str());
+        g_pictures.show(g_host, page, held.item.icon);
     }
+    g_pictures.loading(g_host, page);
 }
 
 void giveCarried(const size_t* tiles, size_t count, int quantity)
@@ -867,10 +960,45 @@ void giveCarried(const size_t* tiles, size_t count, int quantity)
             give(g_carriedShown[tiles[i]].item, n);
 }
 
+// The remove line on the items picked, never more than is carried: once with {count}, else once per item, in one frame.
+void removeCarried(const size_t* tiles, size_t count, int quantity)
+{
+    const std::string& line = g_manifest->remove;
+    for (size_t i = 0; i < count; ++i) {
+        if (tiles[i] >= g_carriedShown.size())
+            continue;
+        const Held& held = g_carriedShown[tiles[i]];
+        if (held.count < 1) // none to take: std::clamp's bounds would be reversed
+            continue;
+        const long long n = std::clamp<long long>(quantity, 1, held.count);
+        const std::map<std::string, std::string> values{{"key", held.item.key}, {"count", std::to_string(n)}};
+        const bool counted = line.find("{count}") != std::string::npos;
+        // The line's own commands ("a(); b()"), repeated n times when it has no {count}.
+        const std::vector<std::string> once = xm::red3::commands(xm::red3::fill(line, values));
+        std::vector<std::string> commands;
+        for (std::size_t time = 0; time < (counted ? 1 : static_cast<std::size_t>(n)); ++time)
+            commands.insert(commands.end(), once.begin(), once.end());
+        const std::string done = xm::trf("Removed {}", n > 1 ? std::format("{} x{}", held.item.title, n) : held.item.title);
+        later([commands, done] {
+            std::string out;
+            if (!xm::red3::run(commands, out, kCommandWaitMs)) {
+                say(std::format("Remove: {} refused{}", commands.front(), out.empty() ? "" : ": " + out));
+                g_host->notify(xm::trf("{}: the game refused it", xm::tr("Remove")).c_str());
+                return;
+            }
+            g_host->notify(done.c_str());
+        });
+    }
+}
+
 void addInventory(const PwHost* host)
 {
     PwPage* page = host->grid(host->root, "Inventory", "Add", fillCarried,
                               [](void*, const size_t* tiles, size_t count, int quantity) { giveCarried(tiles, count, quantity); }, nullptr);
+    if (!g_manifest->remove.empty())
+        host->alternate(page, "Remove",
+                        [](void*, const size_t* tiles, size_t count, int quantity) { removeCarried(tiles, count, quantity); },
+                        nullptr);
     host->decorate(page, "inventory", "");
 }
 
@@ -893,8 +1021,10 @@ void fillCreatures(PwPage* page, void*)
     g_host->decorate(page, "summon", "");
     for (const Item& creature : *g_creaturesShown) {
         g_host->tile(page, creature.title.c_str(), xm::tr(creature.group.c_str()), "", "", false);
+        g_pictures.show(g_host, page, creature.icon);
         g_host->describe(page, xm::tr(describedOr("Summon", "Comes where you look, hostile. Kill nearby enemies takes it away.")));
     }
+    g_pictures.loading(g_host, page);
 }
 
 void summonCreatures(const size_t* tiles, size_t count, int quantity)

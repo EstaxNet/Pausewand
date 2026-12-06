@@ -413,6 +413,7 @@ std::uintptr_t freeCameraObject(std::string_view getter)
 
 std::optional<View> freeCamera(std::string_view getter)
 {
+    memberOffset(getter); // as nativeFlag: its first look before g_lock
     std::lock_guard lock(g_lock);
     const std::uintptr_t camera = freeCameraObject(getter);
     float place[3], angles[3];
@@ -421,8 +422,23 @@ std::optional<View> freeCamera(std::string_view getter)
     return View{place[0], place[1], place[2], angles[0], angles[1], angles[2]};
 }
 
+std::optional<bool> flag(std::string_view path)
+{
+    std::lock_guard lock(g_lock);
+    if (!installed())
+        return std::nullopt;
+    const std::vector<std::string_view> names = split(path, ".");
+    const std::uintptr_t object = walk(names, names.size() - 1);
+    const std::uintptr_t at = object ? propertyAt(object, names.back()) : 0;
+    std::uint8_t value = 0;
+    if (!at || !readAt(at, value))
+        return std::nullopt;
+    return value != 0;
+}
+
 std::optional<bool> nativeFlag(std::string_view getter)
 {
+    memberOffset(getter); // its first look (seconds) before g_lock: the overlay asks this, the free camera waits on g_lock
     std::lock_guard lock(g_lock);
     std::uint8_t flag = 0;
     const std::uintptr_t at = memberAt(getter);
