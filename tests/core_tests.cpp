@@ -2210,7 +2210,11 @@ static void red3Manifest()
         "# a comment\ngame Some Game\nexe Game.exe\nengine redengine3\nversion 1.0.0\n"
         "call \"Restore vitality\" healme()\ndescribe \"Restore vitality\" Vitality back to its maximum.\n"
         "gold addmoney({count})\namount \"Experience to add\" 1000 addexp({count})\n"
-        "toggle Invincible god()\nworldcall Fog changeweather('WT_Fog')\nworldtoggle \"Fast travel\" AllowFT({on})\n",
+        "toggle Invincible god()\nworldcall Fog changeweather('WT_Fog')\nworldtoggle \"Fast travel\" AllowFT({on})\n"
+        "speed slow({speed})\nsummon spawn('{alias}',{count})\ncreature \"Cursed ones\" werewolf werewolf_lvl2\n"
+        "itembundle content/items.bundle\nitemfiles def_item\ntexts {language}.w3strings\ngive additem('{key}',{count})\n"
+        "root CR4Game\nshow Level player.levelManager.level\nshow Crowns player.inv#Crowns\nitems 140 68 58 54\n"
+        "position player.transform\nworld activeWorld\nteleport tptopos({x},{y},{z})\ninventory player.inv\n",
         error);
     CHECK(manifest);
     if (!manifest)
@@ -2218,7 +2222,42 @@ static void red3Manifest()
     CHECK(manifest->game == "Some Game" && manifest->exe == "Game.exe" && manifest->supportVersion == "1.0.0");
     CHECK(manifest->calls.size() == 1 && manifest->calls[0].label == "Restore vitality" && manifest->calls[0].command == "healme()");
     CHECK(manifest->descriptions.at("Restore vitality") == "Vitality back to its maximum.");
-    CHECK(manifest->gold == "addmoney({count})");
+    CHECK(manifest->gold == "addmoney({count})" && manifest->speed == "slow({speed})");
+    CHECK(manifest->summon == "spawn('{alias}',{count})" && manifest->creatures.size() == 1 &&
+          manifest->creatures[0].group == "Cursed ones" && manifest->creatures[0].nameKey == "werewolf" &&
+          manifest->creatures[0].alias == "werewolf_lvl2");
+    // Values read from the game's objects: where they start, each path, an inventory's items layout in hexadecimal.
+    CHECK(manifest->root == "CR4Game" && manifest->shows.size() == 2 && manifest->shows[1].label == "Crowns" &&
+          manifest->shows[1].command == "player.inv#Crowns");
+    CHECK(manifest->items.array == 0x140 && manifest->items.size == 0x68 && manifest->items.name == 0x58 &&
+          manifest->items.quantity == 0x54);
+    // An items line short of a number, with one not hexadecimal, or an item size of 0; show lines without root: refused.
+    for (const char* line : {"items 140 68 58\n", "items 140 68 58 5g\n", "items 140 0 58 54\n"})
+        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
+              error.find("items <array offset>") != std::string::npos);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nshow Level player.level\n", error) &&
+          error.find("root line") != std::string::npos);
+    // Saved positions: where the character stands, its world, and the command that moves it, together only.
+    CHECK(manifest->position == "player.transform" && manifest->world == "activeWorld" && manifest->teleport == "tptopos({x},{y},{z})");
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nposition player.transform\n", error) &&
+          error.find("position, world and teleport together") != std::string::npos);
+    // The Inventory page: the inventory's path, read with the items layout and named by the catalog (refused without).
+    CHECK(manifest->inventory == "player.inv");
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nitems 1 2 3 4\ninventory player.inv\n", error) &&
+          error.find("the Add items lines") != std::string::npos);
+    // An items line's numbers may be split by tabs too; an item counted without it, a Summon page short of its lines:
+    // refused rather than shown empty.
+    const auto tabbed = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nitems 140\t98\t58\t54\n", error);
+    CHECK(tabbed && tabbed->items.size == 0x98 && tabbed->items.quantity == 0x54);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nroot R\nshow Crowns player.inv#Crowns\n", error) &&
+          error.find("needs the items line") != std::string::npos);
+    for (const char* lines : {"summon spawn('{alias}')\n", "creature Beasts wolf wolf\n", "summon spawn('{alias}')\ncreature Beasts wolf wolf\n"})
+        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + lines, error) &&
+              error.find("summon, creature and texts") != std::string::npos);
+    // A creature line without its alias, or an alias a command could not quote: refused.
+    for (const char* line : {"creature Beasts wolf\n", "creature Beasts wolf it's\n"})
+        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
+              error.find("creature <group>") != std::string::npos);
     CHECK(manifest->amounts.size() == 1 && manifest->amounts[0].label == "Experience to add" && manifest->amounts[0].amount == "1000" &&
           manifest->amounts[0].command == "addexp({count})");
     CHECK(manifest->toggles.size() == 1 && manifest->toggles[0].label == "Invincible" && manifest->toggles[0].command == "god()");

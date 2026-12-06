@@ -1,0 +1,344 @@
+// Layout found in a REDengine 3 game's memory (2026-12-06): an object holds its class at +0x18 and its scripts'
+// block at +0x20, its handle's data at +8 (whose +8 holds the object again); a class all its properties, its bases' too,
+// as a (pointer, count) array at +0xd8; a property its name index at +0x10 and at +0x20 its offset (low half) and flags
+// (high half, 0x20: kept in the scripts' block). The name pool: an array of entries, each starting with a pointer to its
+// text (0x18 further for a name made while the game runs, in the executable for the engine's first ones).
+#include "red3/objects.hpp"
+
+#include "red3/image.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <vector>
+
+namespace xm::red3::objects {
+namespace {
+
+constexpr std::uintptr_t kLowestAddress = 0x10000; // below, Windows never maps anything
+constexpr std::uintptr_t kClassAt = 0x18, kScriptBlockAt = 0x20, kHandleObjectAt = 8;
+constexpr std::uintptr_t kPropertiesAt = 0xd8, kPropertyNameAt = 0x10, kPropertyPlaceAt = 0x20;
+constexpr std::uint32_t kScriptProperty = 0x20;
+constexpr std::uintptr_t kNamesChecked = 8;
+constexpr std::uintptr_t kResourceFileAt = 0x58, kFileNameAt = 0x18; // a resource's file; its name's text
+constexpr std::size_t kLongestFileName = 260;
+constexpr std::size_t kLongestName = 256, kNamePiece = 16, kPage = 4096;
+constexpr std::size_t kLongestCheckedName = 64;
+constexpr std::uint32_t kMostProperties = 10000, kMostItems = 100000;
+constexpr std::uint32_t kFewestNames = 1000, kMostNames = 50'000'000;
+
+template <class T>
+bool readAt(std::uintptr_t at, T& out)
+{
+    SIZE_T got = 0;
+    return at >= kLowestAddress && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), &out, sizeof out, &got) &&
+           got == sizeof out;
+}
+
+std::uintptr_t pointerAt(std::uintptr_t at)
+{
+    std::uintptr_t value = 0;
+    return readAt(at, value) ? value : 0;
+}
+
+// The engine's dynamic array: a pointer to its items, then their count. Nothing when unreadable or above `most`.
+struct Array {
+    std::uintptr_t items = 0;
+    std::uint32_t count = 0;
+};
+constexpr std::uintptr_t kArrayCountAt = 8;
+
+std::optional<Array> arrayAt(std::uintptr_t at, std::uint32_t most)
+{
+    Array array;
+    if (!readAt(at, array.items) || !readAt(at + kArrayCountAt, array.count) || array.count > most ||
+        (array.count && !array.items))
+        return std::nullopt;
+    return array;
+}
+
+std::uintptr_t g_rootAt = 0;  // the global holding the game's object
+std::uintptr_t g_namesAt = 0; // the name pool's (entries, count): read each time, the pool grows
+std::map<std::string, std::uint32_t, std::less<>> g_indices; // names already met
+
+// Whether install found where the game keeps its object and its names.
+bool installed()
+{
+    return g_rootAt && g_namesAt;
+}
+
+
+// The text there, "" if it cannot be read or is longer than `longest`: read in pieces that never cross a page's end,
+// so that a short text just before memory that is not there still reads.
+std::string textAt(std::uintptr_t text, std::size_t longest)
+{
+    std::string found;
+    for (std::uintptr_t at = text; at && found.size() <= longest;) {
+        const std::size_t size = std::min<std::size_t>(kNamePiece, kPage - at % kPage);
+        char piece[kNamePiece];
+        SIZE_T got = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), piece, size, &got) || got != size)
+            return {};
+        const std::size_t end = std::string_view(piece, size).find('\0');
+        found.append(piece, end == std::string_view::npos ? size : end);
+        if (end != std::string_view::npos)
+            return found.size() <= longest ? found : std::string();
+        at += size;
+    }
+    return {};
+}
+
+// A name's text, "" if it cannot be read; kept once read (an index names the same text while the game runs).
+const std::string& textOf(std::uint32_t index)
+{
+    static std::map<std::uint32_t, std::string> texts;
+    static const std::string unread;
+    if (const auto known = texts.find(index); known != texts.end())
+        return known->second;
+    const std::optional<Array> entries = arrayAt(g_namesAt, kMostNames);
+    if (!entries || index >= entries->count)
+        return unread;
+    std::string text = textAt(pointerAt(pointerAt(entries->items + 8 * std::uintptr_t{index})), kLongestName);
+    return text.empty() ? unread : texts.emplace(index, std::move(text)).first->second;
+}
+
+bool named(std::uint32_t index, std::string_view name)
+{
+    if (const auto known = g_indices.find(name); known != g_indices.end())
+        return known->second == index;
+    if (textOf(index) != name)
+        return false;
+    g_indices.emplace(std::string(name), index);
+    return true;
+}
+
+
+// Whether a name's text is there: letters, digits and underscores, then its zero (names of the engine's start are in
+// the executable, the others just after their entry: only the text is checked).
+bool isName(std::uintptr_t text)
+{
+    const std::string name = textAt(text, kLongestCheckedName);
+    return !name.empty() && std::ranges::all_of(name, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+}
+
+// Whether these are the name pool's entries: each first word points to its text, a name (the first few checked).
+bool isNamePool(std::uintptr_t entries)
+{
+    for (std::uintptr_t k = 1; k <= kNamesChecked; ++k)
+        if (!isName(pointerAt(pointerAt(entries + 8 * k))))
+            return false;
+    return true;
+}
+
+// Where an object keeps that property, 0 if its class has none.
+std::uintptr_t propertyAt(std::uintptr_t object, std::string_view name)
+{
+    const std::uintptr_t cls = pointerAt(object + kClassAt);
+    const std::optional<Array> properties = cls ? arrayAt(cls + kPropertiesAt, kMostProperties) : std::nullopt;
+    if (!properties)
+        return 0;
+    for (std::uint32_t i = 0; i < properties->count; ++i) {
+        const std::uintptr_t property = pointerAt(properties->items + 8 * std::uintptr_t{i});
+        std::uint32_t index = 0;
+        std::uint64_t place = 0;
+        if (!readAt(property + kPropertyNameAt, index) || !named(index, name) || !readAt(property + kPropertyPlaceAt, place))
+            continue;
+        const std::uintptr_t base = (place >> 32) & kScriptProperty ? pointerAt(object + kScriptBlockAt) : object;
+        return base ? base + static_cast<std::uint32_t>(place) : 0;
+    }
+    return 0;
+}
+
+// The object a property's value names: through its handle's data when it is one, else the pointer itself.
+std::uintptr_t objectOf(std::uintptr_t value)
+{
+    const std::uintptr_t target = pointerAt(value + kHandleObjectAt);
+    return target && pointerAt(target + kHandleObjectAt) == value ? target : value;
+}
+
+std::vector<std::string_view> split(std::string_view text, std::string_view separator)
+{
+    std::vector<std::string_view> parts;
+    for (std::size_t at; (at = text.find(separator)) != std::string_view::npos; text.remove_prefix(at + separator.size()))
+        parts.push_back(text.substr(0, at));
+    parts.push_back(text);
+    return parts;
+}
+
+// The object reached by the path's first `walked` names from the game's object; 0 when a step is missing.
+std::uintptr_t walk(const std::vector<std::string_view>& names, std::size_t walked)
+{
+    std::uintptr_t object = pointerAt(g_rootAt);
+    for (std::size_t i = 0; i < walked && object; ++i)
+        object = objectOf(pointerAt(propertyAt(object, names[i])));
+    return object;
+}
+
+// The object a whole path names ("player.inv"); 0 when a step is missing.
+std::uintptr_t objectAt(std::string_view path)
+{
+    const std::vector<std::string_view> names = split(path, ".");
+    return walk(names, names.size());
+}
+
+// Each item of the inventory component `object`, its name's index and its quantity; false if its array cannot be read.
+template <class Each>
+bool eachItem(std::uintptr_t object, const ItemLayout& items, Each each)
+{
+    const std::optional<Array> array = items.size ? arrayAt(object + items.array, kMostItems) : std::nullopt;
+    if (!array)
+        return false;
+    for (std::uint32_t i = 0; i < array->count; ++i) {
+        const std::uintptr_t at = array->items + std::uintptr_t{i} * items.size;
+        std::uint32_t index = 0;
+        std::int32_t quantity = 0;
+        if (readAt(at + items.name, index) && readAt(at + items.quantity, quantity))
+            each(index, quantity);
+    }
+    return true;
+}
+
+
+// The quantity of an item in the inventory component `object`, its stacks added.
+std::optional<long long> itemCount(std::uintptr_t object, std::string_view item, const ItemLayout& items)
+{
+    long long total = 0;
+    if (!eachItem(object, items, [&](std::uint32_t index, std::int32_t quantity) {
+            if (named(index, item))
+                total += quantity;
+        }))
+        return std::nullopt;
+    return total;
+}
+
+// The int an object's property holds; with "name:<hex>", the int at that offset in the (non-empty) array it holds. Its
+// items' size is not known here: the offset is the manifest's, made for it.
+std::optional<long long> intOf(std::uintptr_t object, std::string_view name)
+{
+    std::uintptr_t offset = 0;
+    bool inArray = false;
+    if (const std::size_t colon = name.find(':'); colon != std::string_view::npos) {
+        const std::string_view hex = name.substr(colon + 1);
+        if (std::from_chars(hex.data(), hex.data() + hex.size(), offset, 16).ec != std::errc{})
+            return std::nullopt;
+        name = name.substr(0, colon);
+        inArray = true;
+    }
+    std::uintptr_t at = propertyAt(object, name);
+    if (at && inArray) {
+        const std::optional<Array> array = arrayAt(at, kMostItems);
+        at = array && array->count > 0 ? array->items + offset : 0;
+    }
+    std::int32_t number = 0;
+    if (!at || !readAt(at, number))
+        return std::nullopt;
+    return number;
+}
+
+std::optional<long long> term(std::string_view text, const ItemLayout& items)
+{
+    std::string_view item;
+    if (const std::size_t hash = text.find('#'); hash != std::string_view::npos) {
+        item = text.substr(hash + 1);
+        text = text.substr(0, hash);
+    }
+    const std::vector<std::string_view> names = split(text, ".");
+    // The last name read as a value, unless the path names an inventory.
+    const std::uintptr_t object = walk(names, item.empty() ? names.size() - 1 : names.size());
+    if (!object)
+        return std::nullopt;
+    return item.empty() ? intOf(object, names.back()) : itemCount(object, item, items);
+}
+
+} // namespace
+
+std::string install(std::string_view rootClass)
+{
+    if (installed())
+        return {};
+    const Image image = game();
+    void** const table = vtableOf(image, ".?AV" + std::string(rootClass) + "@@");
+    if (!table)
+        return std::string(rootClass) + "'s virtual table was not found";
+    const auto inImage = [&](std::uintptr_t at) {
+        return at >= reinterpret_cast<std::uintptr_t>(image.base) && at < reinterpret_cast<std::uintptr_t>(image.base) + image.size;
+    };
+    for (const Span& data : sections(image, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE))
+        for (std::size_t i = 0; i + 16 <= data.size && !installed(); i += 8) {
+            std::uintptr_t value;
+            std::uint32_t count;
+            std::memcpy(&value, data.from + i, 8);
+            std::memcpy(&count, data.from + i + 8, 4);
+            if (value < kLowestAddress || value % 8 || inImage(value))
+                continue;
+            const auto at = reinterpret_cast<std::uintptr_t>(data.from + i);
+            // The game's object: its first word the class's virtual table.
+            if (!g_rootAt && pointerAt(value) == reinterpret_cast<std::uintptr_t>(table))
+                g_rootAt = at;
+            if (!g_namesAt && count >= kFewestNames && count <= kMostNames && isNamePool(value))
+                g_namesAt = at;
+        }
+    if (!g_rootAt)
+        return "no global holds the game's " + std::string(rootClass);
+    if (!g_namesAt)
+        return "the name pool was not found";
+    return {};
+}
+
+std::optional<std::vector<Carried>> carried(std::string_view inventory, const ItemLayout& items)
+{
+    if (!installed())
+        return std::nullopt;
+    const std::uintptr_t object = objectAt(inventory);
+    std::map<std::uint32_t, long long> counts; // by name: an item kept in several stacks counted once
+    if (!object || !eachItem(object, items, [&](std::uint32_t index, std::int32_t quantity) { counts[index] += quantity; }))
+        return std::nullopt;
+    std::vector<Carried> found;
+    for (const auto& [index, count] : counts)
+        if (const std::string& text = textOf(index); !text.empty() && count > 0)
+            found.push_back({text, count});
+    return found;
+}
+
+std::optional<Place> place(std::string_view position, std::string_view world)
+{
+    if (!installed())
+        return std::nullopt;
+    const std::vector<std::string_view> names = split(position, ".");
+    const std::uintptr_t object = walk(names, names.size() - 1);
+    const std::uintptr_t transform = object ? pointerAt(propertyAt(object, names.back())) : 0;
+    Place found;
+    float xyz[3];
+    if (!transform || !readAt(transform, xyz))
+        return std::nullopt;
+    found.x = xyz[0], found.y = xyz[1], found.z = xyz[2];
+    // The world: its resource's file, that file's name ("<world>.w2w"), its extension left out.
+    const std::uintptr_t worldObject = objectAt(world);
+    const std::uintptr_t file = worldObject ? pointerAt(worldObject + kResourceFileAt) : 0;
+    found.world = file ? textAt(pointerAt(file + kFileNameAt), kLongestFileName) : "";
+    if (const std::size_t dot = found.world.rfind('.'); dot != std::string::npos)
+        found.world.resize(dot);
+    if (found.world.empty() || !std::isfinite(found.x) || !std::isfinite(found.y) || !std::isfinite(found.z))
+        return std::nullopt;
+    return found;
+}
+
+std::optional<long long> value(std::string_view expression, const ItemLayout& items)
+{
+    if (!installed())
+        return std::nullopt;
+    long long total = 0;
+    for (std::string_view text : split(expression, " + ")) {
+        const std::optional<long long> part = term(text, items);
+        if (!part)
+            return std::nullopt;
+        total += *part;
+    }
+    return total;
+}
+
+} // namespace xm::red3::objects

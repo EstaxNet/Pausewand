@@ -17,6 +17,23 @@ date; until then, everything is under "Unreleased".
   grid has fewer columns (5, 4, 4, 3). The pinned options and the overlays drawn in game grow with it. The controls'
   hints go one per line when two columns do not fit the side.
 
+- REDengine 3 games' values read from the game's objects through its own reflection (`root`, `show` and `items`
+  lines), shown at the top of the Player page and read again each second: a property's path from the game's object
+  (handles followed), an int in an array it holds, or an item's quantity in an inventory. Read without ever faulting.
+
+- REDengine 3 games' Inventory page (`inventory` line): what the character carries, read from the game's objects while
+  the page is open, named and grouped as on Add items (an item the catalog does not name is left out, said once in
+  the log); Add gives more of the items checked.
+
+- REDengine 3 games' saved positions on the World page (`position`, `world` and `teleport` lines), as in the other
+  engines: save this position, back to the last point, saved positions named, gone to, renamed, forgotten; each kept
+  with its map (the world's file name), the character's place read from the game's objects, moved by its own command.
+
+- REDengine 3 games' Summon page (`summon` and `creature` lines): the creatures a manifest names, each by its
+  resource alias and the key of its name in the game's texts, shown in the player's language and brought by the
+  game's own command, a press's quantity at most 10.
+- REDengine 3 games' `speed` line: the World page's Game speed, x0.25 to x4, as in other engines' games, given again
+  after each load.
 - REDengine 3 games' `toggle` lines may give a command for on and one for off (`addfact('x') / removefact('x')`):
   the game is given the menu's state once the menu has given back the last session's, off too, and again 3 s and 10 s
   after the engine stalled (a load, which stops it for seconds), and the switches of a page after one of the

@@ -7,10 +7,12 @@
 #include "red3/console.hpp"
 #include "red3/files.hpp"
 #include "red3/manifest.hpp"
+#include "red3/objects.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/manifest_search.hpp"
+#include "../common/positions.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -20,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -33,6 +36,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -84,6 +88,46 @@ void runCommand(const std::string& command, const std::string& what, const std::
         }
         g_host->notify(done.c_str());
     });
+}
+
+// ---- The game's speed (the manifest's speed line): the same choice, texts and values as other engines' World page.
+
+constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
+constexpr const char* kSpeedValues[] = {"0.25", "0.5", "1", "2", "4"};
+constexpr int kSpeedNormal = 2;    // x1
+int g_speed = kSpeedNormal;        // the menu's (read through atomic_ref), kept between sessions
+int g_speedSet = -1;               // the choice last given to the game; -1: give it again (worker only)
+bool g_speedGiven = false;         // a speed other than x1 is in the game: x1 is then given back too (worker only)
+std::chrono::steady_clock::time_point g_speedRetry; // a refused speed is tried again from then (worker only)
+constexpr auto kSpeedRetry = std::chrono::seconds(5);
+
+// Given to the game when it changes, and again after a load (the engine stalled for it). x1 is not given while nothing
+// else was: the game's own time scale (a slowed scene) is left alone.
+void applySpeed()
+{
+    const int speed = std::atomic_ref(g_speed).load();
+    if (g_manifest->speed.empty() || speed == g_speedSet || speed < 0 || speed >= static_cast<int>(std::size(kSpeedValues)))
+        return;
+    if (speed == kSpeedNormal && !g_speedGiven) {
+        g_speedSet = speed;
+        return;
+    }
+    // A refusal (the game paused, or in its own menu) waits a while: each try can hold the worker for kCommandWaitMs.
+    const auto now = std::chrono::steady_clock::now();
+    if (now < g_speedRetry)
+        return;
+    std::string out;
+    const std::string command = xm::red3::fill(g_manifest->speed, {{"speed", kSpeedValues[speed]}});
+    if (xm::red3::run(command, out, kCommandWaitMs)) {
+        g_speedSet = speed;
+        g_speedGiven = speed != kSpeedNormal; // x1 given back once: the game's own time scale is its again
+    } else {
+        g_speedRetry = now + kSpeedRetry;
+        if (g_speedSet != -2) { // said once until it works
+            g_speedSet = -2;
+            say(std::format("Game speed: {} refused{}", command, out.empty() ? "" : ": " + out));
+        }
+    }
 }
 
 // ---- Switches: the host flips each bool; the worker runs the line's command when one differs from what it last gave.
@@ -152,6 +196,8 @@ void applyToggles()
     }
     if (stalledAt && givings < kAfterStall.size() && now - *stalledAt >= kAfterStall[givings]) {
         ++givings;
+        if (g_speedGiven) // the game's speed too: a load gives back the game's own
+            g_speedSet = -1;
         if (const int given = giveAgain(); given && givings == 1) // said once per stall, in the log file only
             g_host->log(g_host, std::format("the engine stalled (a load, a save or a pause): the switches give the game their state again ({})", given).c_str());
     }
@@ -181,6 +227,60 @@ void applyToggles()
     }
 }
 
+// ---- Shown values: the show lines, read from the game's objects by the worker once a second
+
+constexpr auto kObjectsRetry = std::chrono::seconds(30);
+constexpr auto kShownEvery = std::chrono::seconds(1);
+
+// The game's objects found (objects::install): tried again 30 s after a failure, each try seconds of reading the
+// executable, said once. The worker's, for the shown values, the Inventory page and the positions alike.
+bool objectsReady()
+{
+    static std::chrono::steady_clock::time_point nextTry;
+    static bool said = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextTry)
+        return false;
+    if (const std::string missing = xm::red3::objects::install(g_manifest->root); !missing.empty()) {
+        nextTry = now + kObjectsRetry;
+        if (!std::exchange(said, true))
+            say("the game's objects are not read: " + missing);
+        return false;
+    }
+    return true;
+}
+
+std::mutex g_shownLock;
+std::vector<std::string> g_shown; // one per show line, as the Player page shows it: "" while unread
+std::chrono::steady_clock::time_point g_nextRead;
+
+void readShown()
+{
+    const xm::red3::Manifest& manifest = *g_manifest;
+    const auto now = std::chrono::steady_clock::now();
+    if (manifest.shows.empty() || now < g_nextRead)
+        return;
+    g_nextRead = now + kShownEvery;
+    if (!objectsReady())
+        return;
+    std::vector<std::string> values;
+    for (const xm::red3::Line& show : manifest.shows) {
+        const std::optional<long long> value = xm::red3::objects::value(show.command, manifest.items);
+        values.push_back(value ? std::to_string(*value) : "");
+    }
+    std::lock_guard lock(g_shownLock);
+    g_shown = std::move(values);
+}
+
+void shownValue(void* user, char* buffer, std::size_t size)
+{
+    std::lock_guard lock(g_shownLock);
+    const auto i = reinterpret_cast<std::size_t>(user);
+    std::snprintf(buffer, size, "%s", i < g_shown.size() ? g_shown[i].c_str() : "");
+}
+
+void readCarried(); // the Inventory page's, below
+
 void work()
 {
     for (;;) {
@@ -196,7 +296,28 @@ void work()
         if (job)
             job();
         applyToggles();
+        applySpeed();
+        readShown();
+        readCarried();
     }
+}
+
+// ---- Saved positions (common/positions): the character's place read from the game's objects, set by its teleport line.
+// Both the worker's.
+
+std::optional<xm::modules::positions::Place> characterPlace()
+{
+    if (!objectsReady())
+        return std::nullopt;
+    const auto place = xm::red3::objects::place(g_manifest->position, g_manifest->world);
+    if (!place)
+        return std::nullopt;
+    return xm::modules::positions::Place{place->world, place->x, place->y, place->z};
+}
+
+bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
+{
+    return xm::red3::run(xm::red3::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why, kCommandWaitMs);
 }
 
 // ---- Pages
@@ -266,6 +387,9 @@ Catalog g_catalog;                // sorted by group then title (under g_itemsLo
 std::string g_catalogLanguage;    // the language its texts were read in, "" before (under g_itemsLock)
 bool g_catalogQueued = false;     // a reading waits on the worker (under g_itemsLock)
 Catalog g_catalogShown;           // what the page shows, in tile order (the render thread, as the grid's fill and run)
+// The Summon page's creatures, named from the same texts: an Item whose key is the creature's alias.
+Catalog g_creatures;              // in the manifest's order (under g_itemsLock)
+Catalog g_creaturesShown;         // what the page shows (the render thread)
 
 std::filesystem::path besideGame(const std::string& relative)
 {
@@ -288,14 +412,9 @@ bool offered(const xm::red3::Manifest& manifest, const xm::red3::ItemDefinition&
     return !hidden && item.name.find_first_of("'\"") == std::string::npos;
 }
 
-std::vector<Item> catalogIn(const std::string& language)
+std::vector<Item> catalogIn(const std::unordered_map<std::uint32_t, std::string>& texts)
 {
     const xm::red3::Manifest& manifest = *g_manifest;
-    auto texts = textsIn(language);
-    if (texts.empty() && language != "en") {
-        say(std::format("catalog: no texts in {}, the English ones instead", language));
-        texts = textsIn("en");
-    }
     const auto text = [&](const std::string& key) {
         const auto found = key.empty() ? texts.end() : texts.find(xm::red3::keyHash(key));
         return found == texts.end() ? std::string() : found->second;
@@ -319,31 +438,58 @@ std::vector<Item> catalogIn(const std::string& language)
 
 // On the worker. Whatever the game's files hold, it ends: a damaged file (an allocation it asks for, a read that fails)
 // leaves the page empty rather than ending the game, and the page asks again only when the language changes.
+// The creatures the manifest offers, by their names in the texts (one the texts lack is left out, said).
+std::vector<Item> creaturesIn(const std::unordered_map<std::uint32_t, std::string>& texts)
+{
+    std::vector<Item> creatures;
+    for (const xm::red3::Creature& creature : g_manifest->creatures)
+        if (const auto name = texts.find(xm::red3::keyHash(creature.nameKey)); name != texts.end())
+            creatures.push_back({creature.alias, name->second, creature.group, ""});
+        else
+            say(std::format("summon: no text {} for {}", creature.nameKey, creature.alias));
+    return creatures;
+}
+
 void readCatalog(const std::string& language)
 {
-    std::vector<Item> items;
+    std::vector<Item> items, creatures;
     try {
-        items = catalogIn(language);
-        say(std::format("catalog: {} items, in {}", items.size(), language));
+        auto texts = textsIn(language);
+        if (texts.empty() && language != "en") {
+            say(std::format("catalog: no texts in {}, the English ones instead", language));
+            texts = textsIn("en");
+        }
+        if (g_manifest->catalog()) {
+            items = catalogIn(texts);
+            say(std::format("catalog: {} items, in {}", items.size(), language));
+        }
+        creatures = creaturesIn(texts);
     } catch (const std::exception& error) {
         say(std::format("catalog: not read ({})", error.what()));
     }
     std::lock_guard lock(g_itemsLock);
     g_catalog = std::make_shared<const std::vector<Item>>(std::move(items));
+    g_creatures = std::make_shared<const std::vector<Item>>(std::move(creatures));
     g_catalogLanguage = language;
     g_catalogQueued = false;
 }
 
-void fillCatalog(PwPage* page, void*)
+// The texts read in the menu's language, asked for when they are not (under g_itemsLock); false while they are read.
+bool textsReady()
 {
     const std::string language = g_host->language();
+    if (g_catalogLanguage != language && !g_catalogQueued) { // read again in a language changed meanwhile
+        g_catalogQueued = true;
+        later([language] { readCatalog(language); });
+    }
+    return !g_catalogLanguage.empty();
+}
+
+void fillCatalog(PwPage* page, void*)
+{
     {
         std::lock_guard lock(g_itemsLock);
-        if (g_catalogLanguage != language && !g_catalogQueued) { // read again in a language changed meanwhile
-            g_catalogQueued = true;
-            later([language] { readCatalog(language); });
-        }
-        if (g_catalogLanguage.empty()) {
+        if (!textsReady()) {
             g_host->decorate(page, "add", "");
             g_host->loading(page, "Reading the catalog");
             return;
@@ -358,15 +504,161 @@ void fillCatalog(PwPage* page, void*)
     }
 }
 
+// n of an item, through the give line; said on screen once the game has them.
+void give(const Item& item, int n)
+{
+    runCommand(xm::red3::fill(g_manifest->give, {{"key", item.key}, {"count", std::to_string(n)}}), "Add",
+               xm::trf("Added {}", n > 1 ? std::format("{} x{}", item.title, n) : item.title));
+}
+
 void giveItems(const size_t* tiles, size_t count, int quantity)
 {
     const int n = std::max(quantity, 1);
     for (size_t i = 0; i < count; ++i)
-        if (g_catalogShown && tiles[i] < g_catalogShown->size()) {
-            const Item& item = (*g_catalogShown)[tiles[i]];
-            runCommand(xm::red3::fill(g_manifest->give, {{"key", item.key}, {"count", std::to_string(n)}}), "Add",
-                       xm::trf("Added {}", n > 1 ? std::format("{} x{}", item.title, n) : item.title));
+        if (g_catalogShown && tiles[i] < g_catalogShown->size())
+            give((*g_catalogShown)[tiles[i]], n);
+}
+
+// ---- Inventory: what the character carries (the inventory line), read from the game's objects by the worker while the
+// page is open, named from the catalog (an item it has not, quest items and the game's own, left out), more of each
+// given through the give line.
+
+struct Held {
+    Item item;
+    long long count = 0;
+};
+std::vector<Held> g_carried;            // as last read, in the catalog's order (under g_itemsLock)
+bool g_carriedRead = false;             // read once at least (under g_itemsLock)
+std::vector<Held> g_carriedShown;       // what the page shows, in tile order (the render thread)
+std::atomic<long long> g_carriedWanted{-1}; // when the page last asked (ms since start): read while it is open
+constexpr long long kCarriedOpenMs = 2000, kCarriedEveryMs = 1000;
+
+long long sinceStartMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_started).count();
+}
+
+// The items carried that the catalog names, in its order (the page's); those it does not (quest items, the game's
+// own) said once in the log, for the manifest's maker.
+std::vector<Held> inCatalog(const std::vector<xm::red3::objects::Carried>& carried, const std::vector<Item>& catalog)
+{
+    std::unordered_map<std::string_view, long long> counts;
+    for (const xm::red3::objects::Carried& item : carried)
+        counts[item.name] = item.count;
+    std::vector<Held> held;
+    for (const Item& item : catalog)
+        if (const auto found = counts.find(item.key); found != counts.end()) {
+            held.push_back({item, found->second});
+            counts.erase(found);
         }
+    static bool said = false;
+    if (!counts.empty() && !std::exchange(said, true)) {
+        std::string names;
+        for (const auto& [name, count] : counts)
+            names += std::format(" {}", name);
+        say(std::format("inventory: {} items not in the catalog, left out:{}", counts.size(), names));
+    }
+    return held;
+}
+
+void readCarried()
+{
+    static long long nextRead = 0;
+    const long long now = sinceStartMs();
+    const long long wanted = g_carriedWanted.load();
+    if (g_manifest->inventory.empty() || wanted < 0 || now - wanted > kCarriedOpenMs || now < nextRead)
+        return;
+    nextRead = now + kCarriedEveryMs;
+    if (!objectsReady())
+        return;
+    const auto carried = xm::red3::objects::carried(g_manifest->inventory, g_manifest->items);
+    Catalog catalog;
+    {
+        std::lock_guard lock(g_itemsLock);
+        catalog = g_catalog;
+    }
+    std::vector<Held> held = carried && catalog ? inCatalog(*carried, *catalog) : std::vector<Held>{};
+    std::lock_guard lock(g_itemsLock);
+    g_carried = std::move(held);
+    g_carriedRead = carried.has_value() && catalog;
+}
+
+void fillCarried(PwPage* page, void*)
+{
+    g_carriedWanted = sinceStartMs();
+    {
+        std::lock_guard lock(g_itemsLock);
+        textsReady(); // the names come from the catalog
+        if (!g_carriedRead) {
+            g_host->decorate(page, "inventory", "");
+            g_host->loading(page, "Reading the items carried");
+            return;
+        }
+        g_carriedShown = g_carried;
+    }
+    g_host->decorate(page, "inventory", xm::later("Items carried: {}", g_carriedShown.size()).c_str());
+    for (const Held& held : g_carriedShown) {
+        g_host->tile(page, held.item.title.c_str(), xm::tr(held.item.group.c_str()), std::format("x {}", held.count).c_str(), "", false);
+        if (!held.item.description.empty())
+            g_host->describe(page, held.item.description.c_str());
+    }
+}
+
+void giveCarried(const size_t* tiles, size_t count, int quantity)
+{
+    const int n = std::max(quantity, 1);
+    for (size_t i = 0; i < count; ++i)
+        if (tiles[i] < g_carriedShown.size())
+            give(g_carriedShown[tiles[i]].item, n);
+}
+
+void addInventory(const PwHost* host)
+{
+    PwPage* page = host->grid(host->root, "Inventory", "Add", fillCarried,
+                              [](void*, const size_t* tiles, size_t count, int quantity) { giveCarried(tiles, count, quantity); }, nullptr);
+    host->decorate(page, "inventory", "");
+}
+
+// ---- Summon: the creatures of the manifest's creature lines, named in the menu's language, brought by its summon
+// line (where the player looks, hostile: Kill nearby enemies takes them away, the game having no command for it).
+
+constexpr int kMostSummonedAtOnce = 10; // a quantity of 999 would bring 999 creatures
+
+void fillCreatures(PwPage* page, void*)
+{
+    {
+        std::lock_guard lock(g_itemsLock);
+        if (!textsReady()) {
+            g_host->decorate(page, "summon", "");
+            g_host->loading(page, "Reading the catalog");
+            return;
+        }
+        g_creaturesShown = g_creatures; // shared, not copied
+    }
+    g_host->decorate(page, "summon", "");
+    for (const Item& creature : *g_creaturesShown) {
+        g_host->tile(page, creature.title.c_str(), xm::tr(creature.group.c_str()), "", "", false);
+        g_host->describe(page, xm::tr(describedOr("Summon", "Comes where you look, hostile. Kill nearby enemies takes it away.")));
+    }
+}
+
+void summonCreatures(const size_t* tiles, size_t count, int quantity)
+{
+    const int n = std::clamp(quantity, 1, kMostSummonedAtOnce);
+    for (size_t i = 0; i < count; ++i)
+        if (g_creaturesShown && tiles[i] < g_creaturesShown->size()) {
+            const Item& creature = (*g_creaturesShown)[tiles[i]];
+            runCommand(xm::red3::fill(g_manifest->summon, {{"alias", creature.key}, {"count", std::to_string(n)}}), "Summon",
+                       xm::trf("Summoned: {}", n > 1 ? std::format("{} x{}", creature.title, n) : creature.title));
+        }
+}
+
+void addSummons(const PwHost* host)
+{
+    PwPage* page = host->grid(host->root, "Summon", "Summon", fillCreatures,
+                              [](void*, const size_t* tiles, size_t count, int quantity) { summonCreatures(tiles, count, quantity); },
+                              nullptr);
+    host->decorate(page, "summon", "");
 }
 
 void addCatalog(const PwHost* host)
@@ -381,6 +673,8 @@ void addPages(const PwHost* host)
     const xm::red3::Manifest& manifest = *g_manifest;
     PwPage* player = host->page(host->root, "Player");
     host->decorate(player, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
+    for (std::size_t i = 0; i < manifest.shows.size(); ++i)
+        host->info(player, manifest.shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
     // What is done once above the switches, as in the other engines' pages.
     addCalls(host, player, manifest.calls);
     static xm::red3::Line gold;
@@ -391,9 +685,17 @@ void addPages(const PwHost* host)
     for (const xm::red3::Line& amount : manifest.amounts)
         addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
     addToggles(host, player, manifest.toggles);
-    if (manifest.worldCalls.empty() && manifest.worldToggles.empty())
+    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.speed.empty() && manifest.position.empty())
         return;
     PwPage* world = host->page(host->root, "World");
+    if (!manifest.speed.empty()) {
+        host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
+        host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
+    }
+    if (!manifest.position.empty()) {
+        xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
+                                    {characterPlace, moveCharacter, [](std::function<void()> job) { later(std::move(job)); }});
+    }
     addCalls(host, world, manifest.worldCalls);
     addToggles(host, world, manifest.worldToggles);
 }
@@ -444,8 +746,12 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (const std::string error = xm::red3::install(); !error.empty())
         say("console: " + error);
     addPages(host);
+    if (g_manifest->catalog() && !g_manifest->inventory.empty())
+        addInventory(host);
     if (g_manifest->catalog())
         addCatalog(host);
+    if (!g_manifest->summon.empty() && !g_manifest->creatures.empty() && !g_manifest->texts.empty())
+        addSummons(host);
     std::thread(work).detach();
     return true;
 }

@@ -2,6 +2,8 @@
 
 #include "core/manifest.hpp" // versionNumbers
 
+#include <algorithm>
+#include <charconv>
 #include <format>
 #include <sstream>
 #include <utility>
@@ -12,12 +14,12 @@ namespace {
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"game", &Manifest::game},       {"exe", &Manifest::exe},     {"engine", &Manifest::engine},
     {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme}, {"translations", &Manifest::translations},
-    {"build", &Manifest::build},     {"gold", &Manifest::gold},         {"texts", &Manifest::texts},     {"give", &Manifest::give},
+    {"build", &Manifest::build},     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},       {"summon", &Manifest::summon},         {"root", &Manifest::root},         {"position", &Manifest::position}, {"world", &Manifest::world}, {"teleport", &Manifest::teleport}, {"inventory", &Manifest::inventory},         {"texts", &Manifest::texts},     {"give", &Manifest::give},
 };
 
 constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kLabelledKeys[] = {
     {"call", &Manifest::calls},     {"worldcall", &Manifest::worldCalls},
-    {"toggle", &Manifest::toggles}, {"worldtoggle", &Manifest::worldToggles},
+    {"toggle", &Manifest::toggles}, {"worldtoggle", &Manifest::worldToggles}, {"show", &Manifest::shows},
 };
 
 // The keys a line may repeat, each value added to its list.
@@ -124,6 +126,30 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!splitFirst(rest, first, second))
                 return bad(pair->usage);
             (manifest.*(pair->field))[first] = second;
+        } else if (key == "creature") {
+            Creature creature;
+            std::string after;
+            if (!splitFirst(rest, creature.group, after) || !splitFirst(after, creature.nameKey, creature.alias) ||
+                creature.alias.find_first_of(" '\"") != std::string::npos)
+                return bad("creature <group> <name key> <alias>");
+            manifest.creatures.push_back(std::move(creature));
+        } else if (key == "items") {
+            // Four hexadecimal numbers, each whole: the array's offset, an item's size, its name's and quantity's offsets.
+            ItemLayout layout;
+            unsigned* const fields[] = {&layout.array, &layout.size, &layout.name, &layout.quantity};
+            const char* at = rest.data();
+            const char* const end = rest.data() + rest.size();
+            bool read = true;
+            for (unsigned* field : fields) {
+                while (at < end && (*at == ' ' || *at == '\t'))
+                    ++at;
+                const auto [next, problem] = std::from_chars(at, end, *field, 16);
+                read = read && problem == std::errc{} && (next == end || *next == ' ' || *next == '\t');
+                at = next;
+            }
+            if (!read || at != end || layout.size == 0)
+                return bad("items <array offset> <item size> <name offset> <quantity offset>, in hexadecimal");
+            manifest.items = layout;
         } else if (key == "describe") {
             std::string row, said;
             if (!splitFirst(rest, row, said))
@@ -143,7 +169,31 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         error = "a REDengine 3 manifest needs game, exe and engine redengine3";
         return std::nullopt;
     }
-    const bool anyCatalog = !manifest.itemBundles.empty() || !manifest.itemFiles.empty() || !manifest.texts.empty() || !manifest.give.empty();
+    const int placeLines = !manifest.position.empty() + !manifest.world.empty() + !manifest.teleport.empty();
+    if (placeLines != 0 && (placeLines != 3 || manifest.root.empty())) {
+        error = "saved positions need position, world and teleport together, and the root line";
+        return std::nullopt;
+    }
+    // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
+    if (!manifest.inventory.empty() && (manifest.root.empty() || manifest.items.size == 0 || !manifest.catalog())) {
+        error = "the inventory line needs the root and items lines, and the Add items lines (its names)";
+        return std::nullopt;
+    }
+    if (manifest.items.size == 0 &&
+        std::ranges::any_of(manifest.shows, [](const Line& show) { return show.command.find('#') != std::string::npos; })) {
+        error = "a show line counting an item (#) needs the items line";
+        return std::nullopt;
+    }
+    if (manifest.summon.empty() != manifest.creatures.empty() || (!manifest.summon.empty() && manifest.texts.empty())) {
+        error = "the Summon page needs summon, creature and texts lines together";
+        return std::nullopt;
+    }
+    if (!manifest.shows.empty() && manifest.root.empty()) {
+        error = "show lines need the root line: the game's object their paths start from";
+        return std::nullopt;
+    }
+    // The texts alone serve the Summon page too.
+    const bool anyCatalog = !manifest.itemBundles.empty() || !manifest.itemFiles.empty() || !manifest.give.empty();
     if (anyCatalog && !manifest.catalog()) {
         error = "the Add items page needs itembundle, itemfiles, texts and give together";
         return std::nullopt;

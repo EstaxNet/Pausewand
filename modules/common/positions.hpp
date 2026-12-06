@@ -1,0 +1,268 @@
+#pragma once
+
+// Saved positions for a player module whose engine reads and sets the character's place as x, y, z on a map: the World
+// page's Save this position, Back to the last point and Saved positions (each named, gone to, renamed, forgotten), kept
+// in the player's files (teleport/<game>.txt, one "map<TAB>name<TAB>x y z" line each, as the CryEngine module's).
+// Header only: one module includes it once.
+
+#include "stored.hpp"
+
+#include "core/i18n.hpp"
+
+#include <pausewand.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <format>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace xm::modules::positions {
+
+struct Place {
+    std::string map;
+    double x = 0, y = 0, z = 0;
+};
+
+// A place's x, y and z as a teleport line's {x}, {y} and {z}: a millimetre's precision.
+inline std::map<std::string, std::string> coordinates(const Place& place)
+{
+    return {{"x", std::format("{:.3f}", place.x)}, {"y", std::format("{:.3f}", place.y)}, {"z", std::format("{:.3f}", place.z)}};
+}
+
+// What the engine does, each called on the module's worker (through `onWorker`).
+struct Engine {
+    std::function<std::optional<Place>()> here;               // where the character stands; none if unknown
+    std::function<bool(const Place&, std::string& why)> go;   // moves it there (same map); false and why if not
+    std::function<void(std::function<void()>)> onWorker;     // runs a job on the module's worker
+};
+
+namespace detail {
+
+struct Position {
+    Place place;
+    std::string name;
+    std::uint32_t id = 0; // while the game runs: names change, ids do not
+};
+
+// A position as its page shows it: the name being edited, and the position it belongs to.
+struct Row {
+    std::uint32_t id;
+    char name[64];
+};
+
+constexpr std::size_t kKept = 20;
+constexpr std::string_view kNamed = "Position "; // a position's name until the player gives it another
+inline const PwHost* g_host = nullptr;
+inline Engine g_engine;
+inline std::mutex g_lock;
+inline std::vector<Position> g_positions;    // newest last
+inline std::optional<Place> g_lastPoint;     // where the character was before the last teleport
+inline std::uint32_t g_nextId = 1;
+inline std::string g_file;
+inline std::deque<Row> g_rows;               // what the Saved positions page shows, at stable addresses for its pages
+
+inline void say(const std::string& text)
+{
+    g_host->log(g_host, text.c_str());
+}
+
+inline void save() // under g_lock
+{
+    std::string text;
+    for (const Position& p : g_positions)
+        text += std::format("{}\t{}\t{:.3f} {:.3f} {:.3f}\n", p.place.map, p.name, p.place.x, p.place.y, p.place.z);
+    g_host->fileWrite(g_file.c_str(), text.data(), text.size());
+}
+
+inline void load()
+{
+    std::istringstream file(stored(g_host, g_file).value_or(""));
+    for (std::string line; std::getline(file, line);) {
+        const auto a = line.find('\t'), b = line.find('\t', a + 1);
+        if (a == std::string::npos || b == std::string::npos)
+            continue;
+        // A file edited by hand may hold anything: a line that does not read is left out.
+        Place place{line.substr(0, a)};
+        std::istringstream words(line.substr(b + 1));
+        std::string rest;
+        if (place.map.empty() || !(words >> place.x >> place.y >> place.z) || (words >> rest))
+            continue;
+        g_positions.push_back({place, line.substr(a + 1, b - a - 1), g_nextId++});
+    }
+}
+
+inline void savePosition(void*)
+{
+    g_engine.onWorker([] {
+        const std::optional<Place> place = g_engine.here();
+        if (!place) {
+            g_host->notify(xm::tr("The position could not be read"));
+            return;
+        }
+        const std::lock_guard lock(g_lock);
+        // Named "Position <n>", n one more than the highest such name kept.
+        int number = 1;
+        for (const Position& position : g_positions)
+            if (position.name.starts_with(kNamed))
+                number = std::max(number, std::atoi(position.name.c_str() + kNamed.size()) + 1);
+        g_positions.push_back({*place, std::format("{}{}", kNamed, number), g_nextId++});
+        if (g_positions.size() > kKept)
+            g_positions.erase(g_positions.begin());
+        save();
+        say("teleport: " + g_positions.back().name + " saved in " + place->map);
+        g_host->notify(xm::trf("Position saved: {}", g_positions.back().name).c_str());
+    });
+}
+
+// Moves the character to `target` (named `name`), keeping where it was as the last point.
+inline void teleport(Place target, std::string name)
+{
+    g_engine.onWorker([target, name] {
+        const std::optional<Place> from = g_engine.here();
+        if (!from) { // the map unknown: maybe another one, whose coordinates mean nothing here
+            g_host->notify(xm::tr("The position could not be read"));
+            return;
+        }
+        if (from->map != target.map) {
+            g_host->notify(xm::trf("{} is on another map ({})", name, target.map).c_str());
+            return;
+        }
+        std::string why;
+        if (!g_engine.go(target, why)) {
+            say("teleport to " + name + ": " + why);
+            g_host->notify(xm::trf("Could not go to {}", name).c_str());
+            return;
+        }
+        const std::lock_guard lock(g_lock);
+        g_lastPoint = from;
+        g_host->notify(xm::trf("Teleported: {}", xm::tr(name.c_str())).c_str());
+    });
+}
+
+inline void backToLastPoint(void*)
+{
+    std::optional<Place> last;
+    {
+        const std::lock_guard lock(g_lock);
+        last = g_lastPoint;
+    }
+    if (last)
+        teleport(*last, "Last point");
+    else
+        g_host->notify(xm::tr("No last point yet: it is kept at each teleport"));
+}
+
+inline Position* positionOf(const Row& row) // under g_lock
+{
+    const auto found = std::ranges::find(g_positions, row.id, &Position::id);
+    return found == g_positions.end() ? nullptr : &*found;
+}
+
+inline void goTo(void* user)
+{
+    std::optional<Position> found;
+    {
+        const std::lock_guard lock(g_lock);
+        if (const Position* position = positionOf(*static_cast<Row*>(user)))
+            found = *position;
+    }
+    if (found)
+        teleport(found->place, found->name);
+}
+
+// The name typed on the position's page: kept, or the old one back if it was emptied.
+inline void rename(void* user)
+{
+    auto& row = *static_cast<Row*>(user);
+    const std::lock_guard lock(g_lock);
+    Position* position = positionOf(row);
+    if (!position)
+        return;
+    std::string name = row.name;
+    while (!name.empty() && name.back() == ' ')
+        name.pop_back();
+    if (name.empty() || name.find('\t') != std::string::npos) {
+        std::snprintf(row.name, sizeof(row.name), "%s", position->name.c_str());
+        return;
+    }
+    position->name = name;
+    save();
+}
+
+inline void forget(void* user)
+{
+    const std::lock_guard lock(g_lock);
+    const auto& row = *static_cast<Row*>(user);
+    std::erase_if(g_positions, [&](const Position& position) { return position.id == row.id; });
+    save();
+    g_host->notify(xm::trf("Forgotten: {}", row.name).c_str());
+}
+
+inline void forgetAll(void*)
+{
+    const std::lock_guard lock(g_lock);
+    g_positions.clear();
+    save();
+    g_host->notify(xm::tr("Saved positions forgotten"));
+}
+
+// One position's page: go there, its name, forget it.
+inline void fillPosition(PwPage* page, void* user)
+{
+    auto& row = *static_cast<Row*>(user);
+    const std::lock_guard lock(g_lock);
+    const Position* position = positionOf(row);
+    if (!position) {
+        g_host->decorate(page, "world", "This position was forgotten.");
+        return;
+    }
+    g_host->decorate(page, "world", position->place.map.c_str());
+    g_host->action(page, "Go there", goTo, &row);
+    g_host->text(page, "Name", row.name, sizeof(row.name), rename, &row);
+    g_host->action(page, "Forget this position", forget, &row);
+}
+
+inline void fillPositions(PwPage* page, void*)
+{
+    const std::lock_guard lock(g_lock);
+    g_rows.clear();
+    g_host->decorate(page, "world", xm::later("Saved positions: {}", g_positions.size()).c_str());
+    for (auto position = g_positions.rbegin(); position != g_positions.rend(); ++position) {
+        Row& row = g_rows.emplace_back(Row{position->id, {}});
+        std::snprintf(row.name, sizeof(row.name), "%s", position->name.c_str());
+        g_host->dynamic(page, position->name.c_str(), fillPosition, &row);
+        g_host->describe(page, position->place.map.c_str());
+    }
+    if (!g_positions.empty()) {
+        g_host->action(page, "Forget every saved position", forgetAll, nullptr);
+        g_host->describe(page, "Of every map, in this game.");
+    }
+}
+
+} // namespace detail
+
+// Adds the rows to the World page and reads the positions kept in `file`. `host` lives as long as the game.
+inline void add(const PwHost& host, PwPage* world, std::string file, Engine engine)
+{
+    detail::g_host = &host;
+    detail::g_engine = std::move(engine);
+    detail::g_file = std::move(file);
+    detail::load();
+    host.action(world, "Save this position", detail::savePosition, nullptr);
+    host.describe(world, "Where the character stands, kept for this game and its map.");
+    host.action(world, "Back to the last point", detail::backToLastPoint, nullptr);
+    host.describe(world, "Where the character was before the last teleport.");
+    host.dynamic(world, "Saved positions", detail::fillPositions, nullptr);
+}
+
+} // namespace xm::modules::positions

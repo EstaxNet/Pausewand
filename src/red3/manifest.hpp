@@ -20,7 +20,24 @@
 //                                       always separates two commands, even in quotes
 //     worldtoggle <label> <command>     a toggle line's switch, on the World page
 //     gold <command>                    adds {count} money: the Player page's Gold to add ("addmoney({count})")
+//     speed <command>                   sets the game's speed to {speed}: the World page's Game speed ("slow({speed})")
+//     summon <command>                  brings {count} of the creature {alias}: the Summon page ("spawn('{alias}',{count})")
+//     creature <group> <name key> <alias>   a creature the Summon page offers, its name in the game's texts (with texts)
 //     amount <label> <default> <command>   an amount typed on the Player page, run with {count} at each Enter
+//
+// Values read from the game's objects (red3/objects), shown at the top of the Player page:
+//     root <C++ class>                  the game's object, where each path starts ("CR4Game")
+//     show <label> <path>[ + <path>]    a value: property names from it ("player.levelManager.level"), the last one
+//                                       maybe "<name>:<hex>" (the int at that offset in its array), or the path of an
+//                                       inventory then "#<item>" (that item's quantity in it)
+//     items <array> <size> <name> <quantity>   an inventory's items (hexadecimal): the (pointer, count) array's offset
+//                                       in the component, an item's size, its name's and quantity's offsets in it
+//     inventory <path>                  the Inventory page: what the inventory component there holds (with items),
+//                                       named from the Add items catalog, more of each given by the give line
+//     position <path>                   where the character stands: a property holding a pointer to its x, y, z floats
+//     world <path>                      the world object, a resource: its file's name tells the map of a position
+//     teleport <command>                moves the character to {x} {y} {z} ("tptopos({x},{y},{z})"); the three lines
+//                                       together give the World page's saved positions
 //     describe <row text> <line>        an explanation under that row
 //
 // The Add items page (itembundle, itemfiles, texts and give together), read from the game's own files at start:
@@ -49,12 +66,24 @@ struct Line {
     std::string amount; // an amount line's default
 };
 
+// A creature the Summon page offers: its group there, the key of its name in the game's texts, its resource alias.
+struct Creature {
+    std::string group, nameKey, alias;
+};
+
+// An inventory's items, in the component's C++ part (no property names them): offsets, in bytes.
+struct ItemLayout {
+    unsigned array = 0, size = 0, name = 0, quantity = 0;
+};
+
 struct Manifest {
-    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold;
+    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory;
+    std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;
     std::string texts, give;
     std::map<std::string, std::string> textLanguages, groups;
-    std::vector<Line> calls, worldCalls, toggles, worldToggles, amounts;
+    std::vector<Line> calls, worldCalls, toggles, worldToggles, amounts, shows;
+    ItemLayout items;
     std::map<std::string, std::string> descriptions;
 
     bool catalog() const { return !itemBundles.empty() && !itemFiles.empty() && !texts.empty() && !give.empty(); }
