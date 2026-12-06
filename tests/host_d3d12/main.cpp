@@ -11,6 +11,7 @@
 //                                                  motif, radii, case; fonts at the next start), errors in the console
 //
 // --script letters: u up, d down, l left, r right, s select, b back.
+// --text-size N: the menu drawn at xm::kTextSizes[N] (0 to 3); --text-size-later N: changed to it after a few frames.
 // --pointer X,Y: the mouse pointer there for a --shot (what is under it outlined, a tile's description shown).
 
 #include "core/menu.hpp"
@@ -59,6 +60,8 @@ struct Options {
     std::string language; // a menu language ("ja")
     std::string unavailable; // labels greyed out, comma separated ("Remove,Infinite stamina")
     POINT pointer{-1, -1};   // --pointer, for a shot
+    int textSize = 0;        // --text-size, an index into xm::kTextSizes
+    int textSizeLater = -1;  // --text-size-later: given after a few frames at the menu's own (as a player changes it)
 };
 
 struct Gpu {
@@ -301,13 +304,13 @@ bool renderFrame(const xm::Menu& menu, const xm::Fonts& font, const std::string&
     ImGui::NewFrame();
 
     static const std::string activity[] = {"Added: Healing Potion x 3", "Unlimited Carry: on"};
+    const xm::Frame frame = xm::frameFor(static_cast<float>(g.width), static_cast<float>(g.height), menu.zoom()); // as in a game
     if (menu.isOpen())
-        xm::drawMenu(*ImGui::GetForegroundDrawList(), font, menu,
-                     xm::frameFor(static_cast<float>(g.width), static_cast<float>(g.height)), {"D3D12 host", 1, activity, "Added: Healing Potion x 3", {}, &g_theme, nullptr, g_artwork, g_logo,
+        xm::drawMenu(*ImGui::GetForegroundDrawList(), font, menu, frame, {"D3D12 host", 1, activity, "Added: Healing Potion x 3", {}, &g_theme, nullptr, g_artwork, g_logo,
                       static_cast<float>(g_pointer.x), static_cast<float>(g_pointer.y), PAUSEWAND_VERSION, "1.2.0"}, &g_spots);
     if (menu.isOpen() && g_pointer.x >= 0) {
-        const float x = static_cast<float>(g_pointer.x), y = static_cast<float>(g_pointer.y), scale = static_cast<float>(g.height) / 1080.0f;
-        xm::drawPointer(*ImGui::GetForegroundDrawList(), font, menu, g_spots, x, y, scale);
+        const float x = static_cast<float>(g_pointer.x), y = static_cast<float>(g_pointer.y);
+        xm::drawPointer(*ImGui::GetForegroundDrawList(), font, menu, g_spots, x, y, frame.scale);
     }
     ImGui::Render();
 
@@ -398,6 +401,10 @@ Options parse(int argc, char** argv)
             options.theme = value;
         } else if (name == "--language") {
             options.language = value;
+        } else if (name == "--text-size-later") {
+            options.textSizeLater = std::atoi(value.c_str());
+        } else if (name == "--text-size") {
+            options.textSize = std::atoi(value.c_str());
         } else if (name == "--unavailable") {
             options.unavailable = value;
         } else if (name == "--pointer") {
@@ -490,6 +497,7 @@ int main(int argc, char** argv)
 
     xm::DemoState state;
     xm::Menu menu("Pausewand");
+    menu.textSize() = options.textSize;
     xm::fillDemo(menu, state);
     std::map<std::string, std::string> greyed;
     for (std::size_t at = 0; at < options.unavailable.size();) {
@@ -503,6 +511,12 @@ int main(int argc, char** argv)
     if (const char unknown = menu.play(options.script)) {
         std::fprintf(stderr, "unknown script letter: %c\n", unknown);
         return 2;
+    }
+
+    if (options.textSizeLater >= 0) { // a few frames first, the fonts' atlas built for them, then the size changed
+        for (int i = 0; i < 3; ++i)
+            renderFrame(menu, font, "", injected);
+        menu.textSize() = options.textSizeLater;
     }
 
     xm::NavInput input;

@@ -13,6 +13,8 @@
 
 #include <windows.h>
 
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -156,7 +158,7 @@ struct Request {
     std::string out;
     bool ok = false;
     bool done = false;
-    bool cancelled = false; // its caller stopped waiting: it is not run, and the tick frees it
+    bool* groupFailed = nullptr; // its caller's, for commands run as one: one failed, the others after it are not run
 };
 
 std::mutex g_mutex;
@@ -177,26 +179,38 @@ bool executeGuarded(const TString* command, TString* out)
     }
 }
 
+constexpr auto kStall = std::chrono::seconds(2); // no tick for this long: the game was loading (or paused)
+std::atomic<unsigned> g_stalls = 0;
+
 void tick(void* engine, float seconds)
 {
+    static std::chrono::steady_clock::time_point last;
+    const auto now = std::chrono::steady_clock::now();
+    if (last != std::chrono::steady_clock::time_point{} && now - last > kStall)
+        ++g_stalls;
+    last = now;
     std::deque<Request*> batch;
     {
         std::lock_guard lock(g_mutex);
-        batch.swap(g_pending); // a cancelled request is taken out of it by its caller, never left here
+        batch.swap(g_pending); // its callers wait for each request taken, and free it
     }
     for (Request* request : batch) {
         std::string text = request->command;
         TString command{text.data(), static_cast<std::uint32_t>(text.size() + 1)};
+        if (request->groupFailed && *request->groupFailed) { // an earlier one of its caller's failed
+            std::lock_guard lock(g_mutex);
+            request->out = "not run: the command before it failed";
+            request->done = true;
+            continue;
+        }
         TString out{nullptr, 0};
         const bool ok = executeGuarded(&command, &out);
+        if (!ok && request->groupFailed)
+            *request->groupFailed = true;
         std::string printed = out.data && out.size ? std::string(out.data, strnlen(out.data, out.size)) : "";
         if (out.data)
             g_free(out.data);
         std::lock_guard lock(g_mutex);
-        if (request->cancelled) { // its caller gave up while it ran: nobody reads it
-            delete request;
-            continue;
-        }
         request->ok = ok;
         request->out = std::move(printed);
         request->done = true;
@@ -248,31 +262,57 @@ std::string install()
     return g_installError;
 }
 
-bool run(const std::string& command, std::string& out, int timeoutMs)
+unsigned stalls()
 {
+    return g_stalls.load();
+}
+
+bool run(const std::vector<std::string>& commands, std::string& out, int timeoutMs)
+{
+    if (commands.empty()) { // a switch's on or off part left empty: nothing run is no success
+        out = "no command given";
+        return false;
+    }
     if (const std::string error = install(); !error.empty()) {
         out = error;
         return false;
     }
-    auto request = new Request{command}; // freed by this caller once done, or by the tick when cancelled while running
+    // Queued together: the tick takes them all in one batch, run one after the other within the same frame.
+    std::vector<Request*> requests; // freed by this caller once done
+    bool groupFailed = false;       // lives until they are all done: waited for below
+    for (const std::string& command : commands)
+        requests.push_back(new Request{.command = command, .groupFailed = &groupFailed});
     std::unique_lock lock(g_mutex);
-    g_pending.push_back(request);
-    if (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return request->done; })) {
-        out = "no engine tick within the time given (the game paused, or still loading)";
-        // Not run later: what the player was told failed must not happen afterwards. Still queued, it is taken out;
-        // running now, the tick frees it when it ends.
-        if (const auto queued = std::find(g_pending.begin(), g_pending.end(), request); queued != g_pending.end()) {
-            g_pending.erase(queued);
-            delete request;
-        } else {
-            request->cancelled = true;
+    g_pending.insert(g_pending.end(), requests.begin(), requests.end());
+    const auto allDone = [&] { return std::ranges::all_of(requests, [](const Request* r) { return r->done; }); };
+    if (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), allDone)) {
+        // Still queued (the tick takes a whole batch, so all of them are): taken out, never run later, since the caller
+        // is told it failed. Taken by the tick already: they run now, waited for, so that the caller is told what ran.
+        if (std::ranges::find(g_pending, requests.front()) != g_pending.end()) {
+            for (Request* request : requests) {
+                g_pending.erase(std::ranges::find(g_pending, request));
+                delete request;
+            }
+            out = "no engine tick within the time given (the game paused, or still loading)";
+            return false;
         }
-        return false;
+        g_doneSignal.wait(lock, allDone);
     }
-    out = request->out;
-    const bool ok = request->ok;
-    delete request;
+    bool ok = true;
+    out.clear();
+    for (Request* request : requests) {
+        if (ok) { // what the first one that failed printed, or the last one's
+            out = request->out;
+            ok = request->ok;
+        }
+        delete request;
+    }
     return ok;
+}
+
+bool run(const std::string& command, std::string& out, int timeoutMs)
+{
+    return run(std::vector<std::string>{command}, out, timeoutMs);
 }
 
 } // namespace xm::red3

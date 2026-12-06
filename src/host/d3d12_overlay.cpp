@@ -830,7 +830,7 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
     io.DeltaTime = frame.delta;
     ImGui::NewFrame();
     useTheme(&g.theme); // the pinned options and banners too, before the menu is ever opened
-    const Frame area = frameFor(static_cast<float>(width), static_cast<float>(height));
+    const Frame area = frameFor(static_cast<float>(width), static_cast<float>(height), frame.menu->zoom());
     if (!frame.menu->isOpen() && g_anyOverlay)
         drawOverlays(static_cast<float>(width), static_cast<float>(height), area.scale);
     if (frame.menu->isOpen())

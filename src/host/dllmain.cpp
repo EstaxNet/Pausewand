@@ -9,10 +9,13 @@
 #include <windows.h>
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -102,6 +105,11 @@ void addOwnSettings(xm::Menu& menu)
     own.describe("The menu's language. Automatic follows Windows.");
     own.toggle("Pinned options in game", &menu.showPinned());
     own.describe("The options pinned with P, at the top left while playing.");
+    std::vector<std::string> sizes;
+    for (const float size : xm::kTextSizes)
+        sizes.push_back(std::format("{}%", std::lround(size * 100.0f)));
+    own.choice("Text size", &menu.textSize(), sizes);
+    own.describe("Everything in the menu larger: the sections become icons, fewer rows show at once.");
 }
 
 // A bug told from the menu: the player may say what happened, sees what goes with it, and one button opens the ticket,

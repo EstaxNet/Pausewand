@@ -444,7 +444,7 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
     g_manifest = &manifest;
     g_calls = std::move(calls);
     PwPage* page = host->page(host->root, "Overlay");
-    host->decorate(page, "radar", xm::tr("Marks around you, menu closed"));
+    host->decorate(page, "radar", "Marks around you, menu closed"); // translated when drawn: follows a change of language
     host->toggle(page, "Show the overlay", &g_on);
     host->describe(page, "Markers over what is switched on below, while the menu is closed.");
     host->choice(page, "Range", &g_range, kRanges.data(), static_cast<int>(kRanges.size()));

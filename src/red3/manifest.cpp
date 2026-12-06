@@ -104,6 +104,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             Line entry;
             if (!splitFirst(rest, entry.label, entry.command))
                 return bad(key + " <label> <command>");
+            // An on / off line with one part left out: the trimmed line keeps only its " /" or "/ " (never a command).
+            const bool aSwitch = key == "toggle" || key == "worldtoggle";
+            if (aSwitch && (entry.command.ends_with(" /") || entry.command.starts_with("/ ") || entry.command == "/"))
+                return bad(key + " <label> <on command> / <off command>: both parts needed");
             labelled->push_back(std::move(entry));
         } else if (key == "amount") {
             Line entry;
@@ -153,6 +157,39 @@ std::string fill(std::string command, const std::map<std::string, std::string>& 
         for (std::size_t at; (at = command.find("{" + name + "}")) != std::string::npos;)
             command.replace(at, name.size() + 2, value);
     return command;
+}
+
+namespace {
+constexpr std::string_view kOnOff = " / "; // "addfact('x') / removefact('x')"
+}
+
+// A command given {on} is never split: a " / " in it is the game's (a division).
+std::string toggleCommand(const std::string& command, bool on)
+{
+    if (command.find("{on}") != std::string::npos)
+        return fill(command, {{"on", on ? "true" : "false"}});
+    if (const std::size_t split = command.rfind(kOnOff); split != std::string::npos) // the last: the on part may divide
+        return on ? command.substr(0, split) : command.substr(split + kOnOff.size());
+    return command;
+}
+
+std::vector<std::string> commands(const std::string& text)
+{
+    constexpr std::string_view kThen = "; ";
+    std::vector<std::string> out;
+    for (std::size_t start = 0;;) {
+        const std::size_t end = text.find(kThen, start);
+        if (std::string one = text.substr(start, end - start); !one.empty())
+            out.push_back(std::move(one));
+        if (end == std::string::npos)
+            return out;
+        start = end + kThen.size();
+    }
+}
+
+bool setsState(const std::string& command)
+{
+    return command.find("{on}") != std::string::npos || command.find(kOnOff) != std::string::npos;
 }
 
 } // namespace xm::red3

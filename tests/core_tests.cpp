@@ -563,6 +563,10 @@ static void selectDoesNotRepeat()
 static void layoutAnchoring()
 {
     // 16:9: the screen's height less a 24-pixel margin, 1.55 times as wide, centered.
+    // A larger text size: the same frame, drawn larger; the grid's columns fewer as the text grows.
+    const Frame zoomed = frameFor(1920.0f, 1080.0f, 1.5f), plain = frameFor(1920.0f, 1080.0f);
+    CHECK(zoomed.width == plain.width && zoomed.height == plain.height && zoomed.scale == plain.scale * 1.5f);
+    CHECK(gridColumns(1.0f) == 5 && gridColumns(1.15f) == 4 && gridColumns(1.3f) == 4 && gridColumns(1.5f) == 3);
     const Frame full = frameFor(1920.0f, 1080.0f);
     CHECK(near(full.scale, 1.0f) && near(full.y, 24.0f) && near(full.height, 1032.0f));
     CHECK(near(full.width, 1032.0f * kFrameAspect) && near(full.x, (1920.0f - full.width) / 2.0f));
@@ -2222,6 +2226,19 @@ static void red3Manifest()
     CHECK(manifest->worldToggles.size() == 1 && manifest->worldToggles[0].label == "Fast travel");
     CHECK(xm::red3::fill(manifest->worldToggles[0].command, {{"on", "true"}}) == "AllowFT(true)");
     CHECK(xm::red3::fill("addmoney({count}) {count}", {{"count", "5"}}) == "addmoney(5) 5");
+    // A switch's command for on and for off; one given {on}; a game's own on/off command, run as it is either way.
+    CHECK(xm::red3::toggleCommand("addfact('x') / removefact('x')", true) == "addfact('x')");
+    CHECK(xm::red3::toggleCommand("addfact('x') / removefact('x')", false) == "removefact('x')");
+    CHECK(xm::red3::toggleCommand("AllowFT({on})", false) == "AllowFT(false)" && xm::red3::toggleCommand("god()", false) == "god()");
+    CHECK(xm::red3::setsState("a() / b()") && xm::red3::setsState("AllowFT({on})") && !xm::red3::setsState("god()"));
+    CHECK(xm::red3::toggleCommand("SetTimeScale({on} / 2)", true) == "SetTimeScale(true / 2)"); // a division, not on / off
+    CHECK(xm::red3::toggleCommand("SetTimeScale(1 / 2) / SetTimeScale(1)", true) == "SetTimeScale(1 / 2)"); // split at the last
+    CHECK((xm::red3::commands("removefact('x'); addfact('x')") == std::vector<std::string>{"removefact('x')", "addfact('x')"}));
+    CHECK((xm::red3::commands("god()") == std::vector<std::string>{"god()"}) && xm::red3::commands("").empty());
+    // An on / off switch line with one part left out: refused.
+    for (const char* line : {"toggle X addfact('x') /\n", "toggle X / removefact('x')\n", "worldtoggle X a() / \n"})
+        CHECK(!xm::red3::parseManifest(std::string("game G\nexe G.exe\nengine redengine3\n") + line, error) &&
+              error.find("both parts needed") != std::string::npos);
 
     // Another engine, an unknown line, a label without its command, an amount without its default: refused, said why.
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine cryengine\n", error) && error.find("redengine3") != std::string::npos);

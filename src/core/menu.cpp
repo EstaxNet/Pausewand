@@ -3,6 +3,7 @@
 #include "core/i18n.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 #include <unordered_set>
 #include <format>
@@ -241,18 +242,18 @@ void Page::rebuild(bool keepState)
             selected_ = i;
 }
 
-void Page::handleGrid(Nav nav)
+void Page::handleGrid(Nav nav, std::size_t columns)
 {
     const std::size_t count = visible_.size();
     switch (nav) {
     case Nav::Up:
-        if (selected_ >= kGridColumns)
-            selected_ -= kGridColumns;
+        if (selected_ >= columns)
+            selected_ -= columns;
         break;
     case Nav::Down:
-        if (selected_ + kGridColumns < count)
-            selected_ += kGridColumns;
-        else if (count > 0 && selected_ / kGridColumns < (count - 1) / kGridColumns)
+        if (selected_ + columns < count)
+            selected_ += columns;
+        else if (count > 0 && selected_ / columns < (count - 1) / columns)
             selected_ = count - 1; // the last row is short: its last tile
         break;
     case Nav::Left:
@@ -675,7 +676,7 @@ void Menu::handle(Nav nav)
     if (page.isGrid()) {
         if ((nav == Nav::Select && unavailable(page.verb_)) || (nav == Nav::Alternate && unavailable(page.verb2_)))
             return;
-        page.handleGrid(nav);
+        page.handleGrid(nav, gridColumns());
         return;
     }
     if (nav != Nav::Up && nav != Nav::Down && nav != Nav::Left && nav != Nav::Right && nav != Nav::Select)
@@ -914,20 +915,30 @@ std::optional<Nav> Repeater::update(std::optional<Nav> held, double now)
     return std::nullopt;
 }
 
-Frame frameFor(float screenWidth, float screenHeight)
+std::size_t gridColumns(float zoom)
+{
+    return static_cast<std::size_t>(std::max(2.0f, std::floor(static_cast<float>(kGridColumns) / zoom + 0.25f)));
+}
+
+float Menu::zoom() const
+{
+    return kTextSizes[static_cast<std::size_t>(std::clamp(textSize_, 0, static_cast<int>(kTextSizes.size()) - 1))];
+}
+
+Frame frameFor(float screenWidth, float screenHeight, float zoom)
 {
     // Drawn for 1080 pixels of height, at most 1.55 times as wide as high (wider, the rows' cards would only grow
     // longer, with nothing more in them): the scale is the one at which that shape fills the screen's height, or its
     // width on a narrower screen (4:3), less a 24-pixel margin; centered.
-    const float scale = std::min(screenHeight / 1080.0f, screenWidth / (1080.0f * kFrameAspect));
-    const float margin = 24.0f * scale;
-    const float height = 1080.0f * scale - margin * 2.0f, width = height * kFrameAspect;
+    const float scale = std::min(screenHeight / kDesignHeight, screenWidth / (kDesignHeight * kFrameAspect));
+    const float margin = kFrameMargin * scale;
+    const float height = kDesignHeight * scale - margin * 2.0f, width = height * kFrameAspect;
     return {
         .x = (screenWidth - width) / 2.0f,
         .y = (screenHeight - height) / 2.0f,
         .width = width,
         .height = height,
-        .scale = scale,
+        .scale = scale * zoom,
     };
 }
 

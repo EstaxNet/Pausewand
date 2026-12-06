@@ -90,38 +90,90 @@ void runCommand(const std::string& command, const std::string& what, const std::
 
 struct Toggle {
     const xm::red3::Line* line;
+    PwPage* page;          // the page it is on: a game's own on/off command touches what its page's switches set
     bool shown = false;    // the menu's: written by the menu's thread (read through atomic_ref)
-    bool given = false;    // what the game was last given (worker only)
+    std::optional<bool> given; // what the game was last given, none yet (worker only)
     bool failing = false;  // its last command failed: said once, tried again (worker only)
 };
 std::vector<std::unique_ptr<Toggle>> g_toggles;
 
-// The menu gives back each switch's state from the last session once the modules have started. A line given {on} sets
-// the game's state: given again then. One of the game's own on/off commands flips what the save holds: run only when the
-// player switches it, never to match the menu's memory (it would undo a save that has it already). So for a while after
-// the start, such a switch only follows what the menu says.
+// The menu gives back each switch's state from the last session once the modules have started. A line that sets the
+// game's state ({on}, or an on and an off command) is given it at once, off too: the game then holds what the menu shows.
+// One of the game's own on/off commands flips what the save holds: run only when the player switches it, never to match
+// the menu's memory (it would undo a save that has it already). So for a while after the start, such a switch only
+// follows what the menu says.
 constexpr auto kSettingsSettle = std::chrono::seconds(5);
 const auto g_started = std::chrono::steady_clock::now();
 
 bool pureToggle(const Toggle& toggle)
 {
-    return toggle.line->command.find("{on}") == std::string::npos;
+    return !xm::red3::setsState(toggle.line->command);
+}
+
+// After a load (the engine stalled for it), the save holds its own state. Once the game has run for a while again (the
+// first ticks may still be the loading screen's, before the save's facts are back), the switches that set a state give
+// it to the game again, on or off: the menu's switch is what the game holds (a stall is also a save or the game paused:
+// given again then too, which changes nothing).
+// Given at each of these after the stall: a loading screen that kept ticking a while is past by the second.
+constexpr std::array<std::chrono::seconds, 2> kAfterStall{std::chrono::seconds(3), std::chrono::seconds(10)};
+
+// Runs a switch's command for that state: its commands separated by "; " one after the other, in the same frame
+// ("removefact('x'); addfact('x')": a fact set once, not added again at each giving). False, `out` saying why.
+bool runToggle(const Toggle& toggle, bool on, std::string& command, std::string& out)
+{
+    command = xm::red3::toggleCommand(toggle.line->command, on);
+    return xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs);
+}
+
+// The switches that set the game's state (all, or a page's) give it again at the next pass; how many. Their failing is
+// kept: a command still refused is not said again each time.
+int giveAgain(const PwPage* page = nullptr)
+{
+    int given = 0;
+    for (const auto& toggle : g_toggles)
+        if (!pureToggle(*toggle) && (!page || toggle->page == page)) {
+            toggle->given.reset();
+            ++given;
+        }
+    return given;
 }
 
 void applyToggles()
 {
-    const bool settling = std::chrono::steady_clock::now() - g_started < kSettingsSettle;
+    const auto now = std::chrono::steady_clock::now();
+    const bool settling = now - g_started < kSettingsSettle;
+    static unsigned stalls = 0;
+    static std::optional<std::chrono::steady_clock::time_point> stalledAt;
+    static std::size_t givings = 0; // of kAfterStall, done since the last stall
+    if (const unsigned count = xm::red3::stalls(); count != stalls) {
+        stalls = count;
+        stalledAt = now; // counted again from the last stall
+        givings = 0;
+    }
+    if (stalledAt && givings < kAfterStall.size() && now - *stalledAt >= kAfterStall[givings]) {
+        ++givings;
+        if (const int given = giveAgain(); given && givings == 1) // said once per stall, in the log file only
+            g_host->log(g_host, std::format("the engine stalled (a load, a save or a pause): the switches give the game their state again ({})", given).c_str());
+    }
     for (const auto& toggle : g_toggles) {
         const bool on = std::atomic_ref<bool>(toggle->shown).load();
-        if (settling && pureToggle(*toggle))
+        // A game's own on/off command follows what the menu shows until the player switches it: never run to match it.
+        if (pureToggle(*toggle) && (settling || !toggle->given))
             toggle->given = on;
-        if (on == toggle->given)
+        if (settling) // the menu's own state not given back yet: nothing is sent before it is
             continue;
-        std::string out;
-        const std::string command = xm::red3::fill(toggle->line->command, {{"on", on ? "true" : "false"}});
-        if (xm::red3::run(command, out, kCommandWaitMs)) {
+        if (toggle->given == on) { // matches what the game was last given: a later refusal is said again
+            toggle->failing = false;
+            continue;
+        }
+        std::string command, out;
+        if (runToggle(*toggle, on, command, out)) {
             toggle->given = on;
             toggle->failing = false;
+            // A game's own on/off command may also change what another switch of its page sets (its god mode takes the
+            // infinite stamina away with it): those switches give the game their state again.
+            if (pureToggle(*toggle))
+                giveAgain(toggle->page);
         } else if (!toggle->failing) { // tried again at the next pass (the game paused, or loading), said once
             toggle->failing = true;
             say(std::format("{}: {} refused{}", toggle->line->label, command, out.empty() ? "" : ": " + out));
@@ -163,7 +215,7 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red3::Line
 void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red3::Line>& lines)
 {
     for (const xm::red3::Line& line : lines) {
-        g_toggles.push_back(std::make_unique<Toggle>(Toggle{&line}));
+        g_toggles.push_back(std::make_unique<Toggle>(Toggle{&line, page}));
         host->toggle(page, line.label.c_str(), &g_toggles.back()->shown);
         host->describe(page, describedOr(line.label, kThroughConsole));
     }

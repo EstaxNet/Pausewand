@@ -9,6 +9,25 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+### Added
+
+- Text size, on the Pausewand page: 100% (the menu's own), 115%, 130% or 150% (a player's request). Everything the
+  menu draws grows in the same frame, fewer rows showing at once: the sections become a rail of icons (as beside an
+  item grid) and the side panels keep their share of the frame, so the page in the middle keeps its room; an item
+  grid has fewer columns (5, 4, 4, 3). The pinned options and the overlays drawn in game grow with it. The controls'
+  hints go one per line when two columns do not fit the side.
+
+- REDengine 3 games' `toggle` lines may give a command for on and one for off (`addfact('x') / removefact('x')`):
+  the game is given the menu's state once the menu has given back the last session's, off too, and again 3 s and 10 s
+  after the engine stalled (a load, which stops it for seconds), and the switches of a page after one of the
+  game's own on/off commands there, which may change them. Each part may be several commands separated by "; ".
+
+### Fixed
+
+- A focused card's border on a theme with near-square corners spiked across the whole card when it was as thick
+  as the corners' radius (seen at 150% text on a 1440-pixel screen): such a border is drawn square.
+- The Overlay page's subtitle stayed in the language the menu had at the game's start after a change of language.
+
 ## [0.3.1] - 2026-12-05
 
 A third engine: REDengine 3, with a first game, an open-world RPG.

@@ -148,7 +148,9 @@ void spot(const Box& box, Spot what, std::size_t index)
 void card(ImDrawList& draw, const Box& box, float radius, ImU32 fill, ImU32 border, float thickness)
 {
     draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, fill, radius);
-    draw.AddRect({box.x0, box.y0}, {box.x1, box.y1}, border, radius, 0, thickness);
+    // A border as thick as its corners' radius, or thicker, is drawn square: ImGui's stroke of so small an arc spikes across the
+    // whole box (a theme with near-square corners, 2, at 150% text on a 1440-pixel screen: a 6 px border on 4 px corners).
+    draw.AddRect({box.x0, box.y0}, {box.x1, box.y1}, border, radius <= thickness ? 0.0f : radius, 0, thickness);
 }
 
 // A soft halo around a box: the theme's glow, fading out in a few steps.
@@ -334,10 +336,13 @@ float pill(ImDrawList& draw, const Pen& pen, float x, float y, const std::string
 }
 
 // A key cap followed by what it does; returns the x after it.
+// A key hint's spacing, in parts of its pen's size: inside its cap, after it, and after the hint.
+constexpr float kHintPad = 0.55f, kHintGap = 1.5f;
+
 float keyHint(ImDrawList& draw, const Pen& pen, float x, float y, float height, const std::string& rawKey, const std::string& rawWhat)
 {
     const std::string key = tr(rawKey.c_str()), what = tr(rawWhat.c_str());
-    const float pad = pen.size * 0.55f;
+    const float pad = pen.size * kHintPad;
     const float capHeight = pen.size * 1.9f;
     const float capWidth = pen.width(key) + pad * 2.0f;
     const float capY = y + (height - capHeight) / 2.0f;
@@ -345,7 +350,7 @@ float keyHint(ImDrawList& draw, const Pen& pen, float x, float y, float height, 
     pen.center(x, x + capWidth, y, height, th().text, key);
     x += capWidth + pad;
     pen.left(x, y, height, th().muted, what);
-    return x + pen.width(what) + pen.size * 1.5f;
+    return x + pen.width(what) + pen.size * kHintGap;
 }
 
 // The value at the right of a row's card; returns the width it takes.
@@ -608,12 +613,15 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
 
 // The page's header card in `head`: its icon, its title and subtitle, and the section above the title when deeper than
 // one page. `shown` is the page shown (null on the home page with nothing selected).
-void pageHeader(ImDrawList& draw, const Fonts& fonts, const Box& head, float headHeight, const Menu& menu, const Page* shown, float s)
+// `action`: at home, the section selected when it is no page (an action), shown by its icon and name, which a rail of
+// icons does not show.
+void pageHeader(ImDrawList& draw, const Fonts& fonts, const Box& head, float headHeight, const Menu& menu, const Page* shown,
+                const Row* action, float s)
 {
     card(draw, head, th().radiusCard * s, th().card, th().border, 1.0f);
     const float cx = head.x0 + 44.0f * s, cy = head.y0 + headHeight / 2.0f;
     draw.AddCircle({cx, cy}, 24.0f * s, th().focus, 0, 2.0f * s);
-    icon(draw, shown && !shown->icon().empty() ? shown->icon() : "chevron", cx, cy, 22.0f * s, th().text);
+    icon(draw, shown && !shown->icon().empty() ? shown->icon() : action ? kindIcon(*action) : "chevron", cx, cy, 22.0f * s, th().text);
     const Pen title{draw, fonts.display, 26.0f * s, true};
     const Pen sub{draw, fonts.regular, 14.0f * s};
     const float tx = head.x0 + 84.0f * s;
@@ -628,6 +636,8 @@ void pageHeader(ImDrawList& draw, const Fonts& fonts, const Box& head, float hea
         title.at(tx, ty, th().title, fitted(title, tr(shown->title().c_str()), room));
         if (!shown->subtitle().empty())
             sub.at(tx, ty + title.size + 2.0f * s, th().muted, fitted(sub, xm::shown(shown->subtitle()).c_str(), room));
+    } else if (action) {
+        title.at(tx, cy - title.size / 2.0f, th().title, fitted(title, tr(action->label.c_str()), room));
     }
 }
 
@@ -635,15 +645,18 @@ void page(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
 {
     const bool atHome = menu.path().size() == 1;
     const Page* shown = &menu.current();
+    const Row* action = nullptr; // at home, the section selected when it is no page
     if (atHome) {
         const auto rows = shown->rows();
-        const Link* link = rows.empty() ? nullptr : std::get_if<Link>(&rows[shown->selected()].kind);
+        const Row* selected = rows.empty() ? nullptr : &rows[shown->selected()];
+        const Link* link = selected ? std::get_if<Link>(&selected->kind) : nullptr;
         shown = link ? link->page.get() : nullptr;
+        action = link ? nullptr : selected;
     }
 
     const float headHeight = 72.0f * s;
     const Box head{box.x0, box.y0, box.x1, box.y0 + headHeight};
-    pageHeader(draw, fonts, head, headHeight, menu, shown, s);
+    pageHeader(draw, fonts, head, headHeight, menu, shown, action, s);
 
     const Box list{box.x0, head.y1 + 10.0f * s, box.x1, box.y1};
     const Pen label{draw, fonts.regular, 18.0f * s};
@@ -770,20 +783,64 @@ float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& 
 }
 
 // A list page's controls: the keys and what they do.
+constexpr std::array<std::array<const char*, 4>, 3> kListHints{{
+    {"Enter", "Select", "Esc", "Back"}, {"Up / Down", "Move", "Left / Right", "Adjust"}, {"K", "Shortcut", "P", "Pin"}}};
+
+// What keyHint takes for one hint with that pen, its trailing gap included.
+float hintWidth(const Pen& pen, const char* keyText, const char* what)
+{
+    return pen.width(tr(keyText)) + pen.size * kHintPad * 3.0f + pen.width(tr(what)) + pen.size * kHintGap;
+}
+
+// The list controls' hints laid out in a card that wide: the widest of each column, and whether both columns fit side
+// by side (else one hint per line: a narrow side at a larger text size).
+struct HintColumns {
+    float first = 0.0f, second = 0.0f;
+    bool two = true;
+};
+// Inside the controls' card, at the menu's own size: its side padding, where the first hint starts, a line of hints.
+constexpr float kControlsPad = 18.0f, kHintsTop = 34.0f, kHintLine = 29.0f;
+
+HintColumns hintColumns(const Pen& pen, float width, float s)
+{
+    HintColumns columns;
+    for (const auto& hint : kListHints) {
+        columns.first = std::max(columns.first, hintWidth(pen, hint[0], hint[1]));
+        columns.second = std::max(columns.second, hintWidth(pen, hint[2], hint[3]));
+    }
+    columns.two = columns.first + columns.second <= width - kControlsPad * 2.0f * s;
+    return columns;
+}
+
+// The controls' height in a panel that wide: taller when the hints go one per line.
+float listControlsHeight(ImDrawList& draw, const Fonts& fonts, float width, float s)
+{
+    const bool two = hintColumns(Pen{draw, fonts.regular, 13.0f * s}, width, s).two;
+    const float lines = static_cast<float>(kListHints.size() * (two ? 1 : 2));
+    return (kHintsTop + kHintLine * lines + (two ? 5.0f : 8.0f)) * s;
+}
+
 void listControls(ImDrawList& draw, const Fonts& fonts, const Box& controls, float s)
 {
-    const float pad = 18.0f * s;
+    const float pad = kControlsPad * s;
     const Pen heading{draw, fonts.semibold, 14.0f * s};
     card(draw, controls, th().radiusCard * s, th().card, th().border, 1.0f);
     heading.at(controls.x0 + pad, controls.y0 + 12.0f * s, th().text, tr("CONTROLS"));
     const Pen key{draw, fonts.regular, 13.0f * s};
-    const float half = controls.x0 + controls.width() / 2.0f;
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 34.0f * s, 28.0f * s, "Enter", "Select");
-    keyHint(draw, key, half, controls.y0 + 34.0f * s, 28.0f * s, "Esc", "Back");
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 63.0f * s, 28.0f * s, "Up / Down", "Move");
-    keyHint(draw, key, half, controls.y0 + 63.0f * s, 28.0f * s, "Left / Right", "Adjust");
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 92.0f * s, 28.0f * s, "K", "Shortcut");
-    keyHint(draw, key, half, controls.y0 + 92.0f * s, 28.0f * s, "P", "Pin");
+    const auto [first, second, two] = hintColumns(key, controls.width(), s);
+    // The second column at the middle, or nearer when the second would not fit after it, never over the first.
+    const float column = std::max(controls.x0 + pad + first, std::min(controls.x0 + controls.width() / 2.0f, controls.x1 - pad - second));
+    float y = controls.y0 + kHintsTop * s;
+    for (const auto& hint : kListHints) {
+        keyHint(draw, key, controls.x0 + pad, y, 28.0f * s, hint[0], hint[1]);
+        if (two) {
+            keyHint(draw, key, column, y, 28.0f * s, hint[2], hint[3]);
+        } else {
+            y += kHintLine * s;
+            keyHint(draw, key, controls.x0 + pad, y, 28.0f * s, hint[2], hint[3]);
+        }
+        y += kHintLine * s;
+    }
 }
 
 // The latest banners in `activity`, the newest brightest.
@@ -818,7 +875,7 @@ void side(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
     const Pen pillPen{draw, fonts.bold, 12.0f * s};
 
     // Controls, at the bottom.
-    const float controlsHeight = 126.0f * s;
+    const float controlsHeight = listControlsHeight(draw, fonts, box.width(), s);
     const Box controls{box.x0, box.y1 - controlsHeight, box.x1, box.y1};
     listControls(draw, fonts, controls, s);
 
@@ -887,24 +944,40 @@ void footer(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
 // ---- Item grids.
 
 // The sections as icons, for grid pages.
+constexpr float kRailWidth = 76.0f; // the sections as a rail of icons, at the menu's own size
+
+// A side panel `width` wide at the menu's own text size, at most the share of the frame it takes there: a larger text
+// size leaves the page in the middle its room.
+float keptShare(float width, const Frame& frame)
+{
+    constexpr float kFrameWidth = (kDesignHeight - kFrameMargin * 2.0f) * kFrameAspect; // at the menu's own size
+    return std::min(width * frame.scale, width * frame.width / kFrameWidth);
+}
+
 void rail(ImDrawList& draw, const Box& box, const Menu& menu, float s)
 {
     card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
     const Page& root = *menu.path().front();
-    const Page* open = menu.path()[1];
-    const float side = 54.0f * s;
+    const bool atHome = menu.path().size() == 1;
+    const Page* open = atHome ? nullptr : menu.path()[1];
+    const float side = 54.0f * s, gap = 10.0f * s;
+    // More sections than the rail holds (a larger text size): it scrolls as the sections' list does, keeping the
+    // selected one in view (the one open, inside a page).
+    const auto rows = root.rows();
+    const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (box.height() - 24.0f * s + gap) / (side + gap)));
+    const std::size_t first = firstVisible(root.selected(), rows.size(), capacity);
     float y = box.y0 + 12.0f * s;
-    for (const Row& row : root.rows()) {
-        if (y + side > box.y1 - 12.0f * s)
-            break;
+    for (std::size_t index = first; index < std::min(rows.size(), first + capacity); ++index) {
+        const Row& row = rows[index];
         const Link* link = std::get_if<Link>(&row.kind);
         const bool isOpen = link && link->page.get() == open;
+        const bool focused = atHome && index == root.selected(); // at home, the section the arrows are on
         const float x = (box.x0 + box.x1 - side) / 2.0f;
-        spot({x, y, x + side, y + side}, Spot::Section, static_cast<std::size_t>(&row - root.rows().data()));
-        if (isOpen)
-            card(draw, {x, y, x + side, y + side}, th().radiusChip * s, th().chip, th().focus, 2.0f * s);
-        icon(draw, kindIcon(row), x + side / 2.0f, y + side / 2.0f, 24.0f * s, isOpen ? th().text : th().muted);
-        y += side + 10.0f * s;
+        spot({x, y, x + side, y + side}, Spot::Section, index);
+        if (isOpen || focused)
+            card(draw, {x, y, x + side, y + side}, th().radiusChip * s, th().chip, th().focus, (focused ? 3.0f : 2.0f) * s);
+        icon(draw, kindIcon(row), x + side / 2.0f, y + side / 2.0f, 24.0f * s, isOpen || focused ? th().text : th().muted);
+        y += side + gap;
     }
 }
 
@@ -1104,7 +1177,7 @@ float gridHeader(const Pen& heading, const Pen& small, const Box& box, float pad
     return right;
 }
 
-void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& page, float s)
+void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& page, std::size_t columns, float s)
 {
     card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
     const float pad = 14.0f * s;
@@ -1135,19 +1208,19 @@ void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& pag
         return;
     }
     const float gap = 12.0f * s;
-    const float width = (area.width() - gap * static_cast<float>(kGridColumns - 1)) / static_cast<float>(kGridColumns);
+    const float width = (area.width() - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
     const float height = width * 0.72f + 44.0f * s;
-    const std::size_t rows = (page.visible().size() + kGridColumns - 1) / kGridColumns;
+    const std::size_t rows = (page.visible().size() + columns - 1) / columns;
     const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (area.height() + gap) / (height + gap)));
     // More rows than the area holds: the gap between them wider, the last one down to the area's bottom (the tiles
     // keep their shape).
     const float rowGap = rows > capacity && capacity > 1 ? (area.height() - height * static_cast<float>(capacity)) / static_cast<float>(capacity - 1) : gap;
-    const std::size_t firstRow = firstVisible(page.selected() / kGridColumns, rows, capacity);
-    for (std::size_t i = firstRow * kGridColumns; i < std::min(page.visible().size(), (firstRow + capacity) * kGridColumns); ++i) {
+    const std::size_t firstRow = firstVisible(page.selected() / columns, rows, capacity);
+    for (std::size_t i = firstRow * columns; i < std::min(page.visible().size(), (firstRow + capacity) * columns); ++i) {
         const std::size_t index = page.visible()[i];
         const Tile& tile = page.tiles()[index];
-        const float x = area.x0 + static_cast<float>(i % kGridColumns) * (width + gap);
-        const float y = area.y0 + static_cast<float>(i / kGridColumns - firstRow) * (height + rowGap);
+        const float x = area.x0 + static_cast<float>(i % columns) * (width + gap);
+        const float y = area.y0 + static_cast<float>(i / columns - firstRow) * (height + rowGap);
         const bool focused = i == page.selected(), checked = page.checked(index);
         const Box cell{x, y, x + width, y + height};
         spot(cell, Spot::Tile, i);
@@ -1496,21 +1569,28 @@ void drawMenu(ImDrawList& draw, const Fonts& given, const Menu& menu, const Fram
     const float top = all.y0 + headerHeight + pad, bottom = all.y1 - footerHeight - pad;
     if (menu.path().size() > 1 && menu.current().isGrid()) {
         // Item grid: the sections shrink to a rail of icons, the page's groups take their place.
-        const float railWidth = 76.0f * s, groupsWidth = 300.0f * s, sideWidth = 400.0f * s;
+        const float railWidth = kRailWidth * s;
+        const float groupsWidth = keptShare(300.0f, frame), sideWidth = keptShare(400.0f, frame);
         const Box railBox{all.x0 + pad, top, all.x0 + pad + railWidth, bottom};
         const Box groupsBox{railBox.x1 + pad, top, railBox.x1 + pad + groupsWidth, bottom};
         const Box sideBox{all.x1 - pad - sideWidth, top, all.x1 - pad, bottom};
         rail(draw, railBox, menu, s);
         groups(draw, fonts, groupsBox, menu.current(), s);
-        tiles(draw, fonts, {groupsBox.x1 + pad, top, sideBox.x0 - pad - 10.0f * s, bottom}, menu.current(), s);
+        tiles(draw, fonts, {groupsBox.x1 + pad, top, sideBox.x0 - pad - 10.0f * s, bottom}, menu.current(), menu.gridColumns(), s);
         tileSide(draw, fonts, sideBox, menu, s);
         return;
     }
-    const float navWidth = 250.0f * s, sideWidth = 340.0f * s;
+    // A larger text size: the sections shrink to a rail of icons, as beside an item grid.
+    const bool larger = menu.zoom() > 1.0f;
+    const float navWidth = (larger ? kRailWidth : 250.0f) * s;
+    const float sideWidth = keptShare(340.0f, frame);
     const Box nav{all.x0 + pad, top, all.x0 + pad + navWidth, bottom};
     const Box detail{all.x1 - pad - sideWidth, top, all.x1 - pad, bottom};
     const Box middle{nav.x1 + pad, top, detail.x0 - pad - 10.0f * s, bottom};
-    sections(draw, fonts, nav, menu, s);
+    if (larger)
+        rail(draw, nav, menu, s);
+    else
+        sections(draw, fonts, nav, menu, s);
     page(draw, fonts, middle, menu, s);
     side(draw, fonts, detail, menu, chrome, s);
 }

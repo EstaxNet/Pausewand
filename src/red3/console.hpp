@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace xm::red3 {
 
@@ -9,7 +10,15 @@ namespace xm::red3 {
 std::string install();
 
 // Runs one console command ("addmoney(1000)") at the engine's next tick; `out` gets what the console printed, or why it
-// could not run. False when it did not run within `timeoutMs`, or the console said it failed.
+// could not run. False when no tick took it within `timeoutMs` (then it never runs), or the console said it failed.
+// Once a tick has taken it, it is waited for to its end, however long it runs.
 bool run(const std::string& command, std::string& out, int timeoutMs);
+// Several commands run one after the other at the same tick, the same frame ("removefact(x)" then "addfact(x)": no
+// frame sees neither); false at the first the console said failed, `out` what it printed.
+bool run(const std::vector<std::string>& commands, std::string& out, int timeoutMs);
+
+// How many times the engine stopped ticking for a while since the hook: a save or a world loading (the game's thread
+// busy with it, 14 s for a save, seen 2026-12-05), or the game paused. What the game holds may have changed since.
+unsigned stalls();
 
 } // namespace xm::red3

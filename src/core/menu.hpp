@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -83,7 +84,10 @@ struct Tile {
 // What the grid's main command does, on tiles given by their index in fill order.
 using GridRun = std::function<void(const std::vector<std::size_t>& tiles, int quantity)>;
 
-inline constexpr std::size_t kGridColumns = 5;
+inline constexpr std::size_t kGridColumns = 5; // at the menu's own text size
+// The grid's columns at a text size's factor: fewer as the text grows, so that a tile keeps about its width, its name
+// readable (5 at 100%, 4 at 115% and 130%, 3 at 150%).
+std::size_t gridColumns(float zoom);
 // Between the titles of a grid's favorites and recent items, in the settings.
 inline constexpr std::string_view kTitleSeparator = " | ";
 inline constexpr std::size_t kKeptRecent = 12; // tiles acted on, per grid
@@ -165,7 +169,7 @@ private:
     void countGroups();
     void sortVisible(bool recent);
     std::ptrdiff_t recentRank(const Tile& tile) const;
-    void handleGrid(Nav nav);
+    void handleGrid(Nav nav, std::size_t columns = kGridColumns);
     void rebuild(bool keepState);
     void command(const GridRun& run); // on the checked tiles, or the focused one
 
@@ -245,6 +249,10 @@ public:
     // Whether the bar is drawn while the menu is closed: the player's switch, in the menu's own page.
     bool& showPinned() { return showPinned_; }
     bool showPinned() const { return showPinned_; }
+    // The text size the player chose, an index into kTextSizes (for a TV across the room), and its factor.
+    int& textSize() { return textSize_; }
+    float zoom() const;
+    std::size_t gridColumns() const { return xm::gridColumns(zoom()); }
     // Rebuilds the page shown, if it has a fill, keeping the focus, checks, group and search: for lists that
     // change while open (items carried, a level). Not while a text is typed or a shortcut given.
     void refill();
@@ -297,6 +305,7 @@ private:
     bool editing_ = false;
     std::string draft_;
     bool showPinned_ = true;
+    int textSize_ = 0;
     std::map<std::string, std::string> unavailable_;
 };
 
@@ -321,7 +330,12 @@ struct Frame {
 // The menu's frame: the centered 16:9 area of the screen, so it stays readable on ultrawide screens, less a margin.
 // The menu's widest shape (width over height).
 constexpr float kFrameAspect = 1.55f;
-Frame frameFor(float screenWidth, float screenHeight);
+// The menu is drawn for this many pixels of height, a margin around its frame, at the menu's own text size.
+constexpr float kDesignHeight = 1080.0f, kFrameMargin = 24.0f;
+// The text sizes offered, the menu's own first: what is drawn grows by that much in the same frame, fewer rows showing.
+constexpr std::array<float, 4> kTextSizes{1.0f, 1.15f, 1.3f, 1.5f};
+// `zoom` makes what is drawn larger by that factor, the frame staying the same.
+Frame frameFor(float screenWidth, float screenHeight, float zoom = 1.0f);
 
 // First row to show so the selection stays visible.
 std::size_t firstVisible(std::size_t selected, std::size_t count, std::size_t capacity);
