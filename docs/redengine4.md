@@ -53,8 +53,10 @@ describe "Full health" Back to full health at once.
 | `button [world] <label> <call>` | A button on the Player page, or the World page. Several calls separated by `; ` run one after the other. |
 | `switch [world] <label> <on calls> / <off calls>` | A switch on the Player page, or the World page: its on calls at each turn on, and again after a load or a pause (the game may have remade what they changed); its off calls at each turn off. |
 | `hold [world] <label> [every=<ms>] <calls> [/ <off calls>]` | A switch on the Player page, or the World page, whose calls run again and again while it is on (twice a second, or every `<ms>`, 50 at least): what they set is kept, "Infinite health" keeping the health pool at its most. Its off calls, if any, run once when it is turned off. Its calls wait while the game is paused (the menu open over it). |
+| `show <label> <calls>` | A value at the top of the Player page: the last call's result, a number, read once a second. |
+| `speed <calls>` | The World page's Game speed: `{speed}` is the factor chosen, x0.25 to x4. |
 | `gold <call>` | The Player page's Gold to add: the call run with `{count}`, the amount typed. |
-| `amount <label> default=<amount> <call>` | An amount typed on the Player page, run with `{count}` at each Enter. |
+| `amount [world] <label> default=<amount> <calls>` | An amount typed on the Player page, or the World page, run with `{count}` at each Enter. |
 | `describe <row text> <line>` | An explanation under that row. |
 
 Rows follow the grammar every engine shares: `<kind> [world] <label> [options] <call>`. A label with spaces is quoted.
@@ -64,8 +66,10 @@ Lines starting with `#` are comments; one starting with a space continues the li
 
 A call is `[<receiver>.]<Function>(<argument>, ...)`:
 
-- **receiver**: none for a global function; `player` for the character; any other name is a game system's class
-  (`gameTransactionSystem`), its instance asked of the game.
+- **receiver**: none for a global function; `player` for the character; `weather` for the world's weather
+  (`weather.Set(<state>, <blend seconds>, <priority>)`, `weather.Reset(<blend seconds>)`: the engine's own weather
+  functions, from the address file); any other name is a game system's class (`gameTransactionSystem`), its instance
+  asked of the game, or a class whose static function is called.
 - **arguments**, read by their parameter's type: `true` or `false`, whole numbers, decimals, names and texts (quoted or
   not; quoted when they hold a comma), a TweakDB record's name (`Items.money`) for a `TweakDBID` or a stackable item's `gameItemID`, an enum's value by
   its name (`Health`) or its number, and a whole number for any other type. `player` gives the character's handle, `playerid` its entity id, `game` the game
@@ -78,6 +82,11 @@ A row's calls run one after the other within one frame, and a call's result can 
 `$w = gameTransactionSystem.GetItemInSlot(player, AttachmentSlots.WeaponRight)` keeps the weapon in hand, then
 `$w.StartReload(0)` calls a function on it, or `F($w)` passes it. A call on a kept result that holds no object (no weapon
 in hand) does nothing.
+
+A switch's and a hold's kept results stay from one run to the next: `$m = ...` in the on calls is still there for the off
+calls, holding the object alive until it is replaced or the switch is turned off. `$x ?= <call>` runs only while `$x`
+holds nothing (kept once), and a call whose argument names nothing kept yet is not run. `?<call>` does not refuse the
+row when it returns false (a removal that may find nothing to remove).
 
 A call may carry a condition: `<call> if <getter call> <op> <number>` runs the call only when the getter's result (a
 number, or a Bool as 1 or 0) compares so with the number (`<`, `<=`, `>`, `>=`, `==`, `!=`). A hold that tops something up

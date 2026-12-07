@@ -31,10 +31,17 @@ namespace {
 constexpr std::uintptr_t kClassParent = 0x10;      // a class: its parent class
 constexpr std::uintptr_t kClassFuncs = 0x48;       // its functions (array pointer)
 constexpr std::uintptr_t kClassFuncCount = 0x54;   // and their count (u32)
+constexpr std::uintptr_t kClassStatics = 0x58;     // its static functions (array pointer)
+constexpr std::uintptr_t kClassStaticCount = 0x64; // and their count (u32)
+constexpr std::uintptr_t kWeatherSystem = 0x40;    // the weather's script interface: the world's weather system
+constexpr std::uintptr_t kWeatherCycle = 0x8C;     // the weather system: it cycles its weathers itself (bool)
 constexpr std::uintptr_t kFuncShortName = 0x10;    // a function object: its short name ("GetPlayer")
 constexpr std::uintptr_t kFuncReturn = 0x18;       // its return value's property (none: no return)
 constexpr std::uintptr_t kFuncParams = 0x28;       // its parameters (array of properties)
 constexpr std::uintptr_t kFuncParamCount = 0x34;   // and their count (u32)
+constexpr std::uintptr_t kFuncFlags = 0xA8;        // its flags (u32): RED4ext's CBaseFunction::Flags
+constexpr std::uint32_t kFlagNative = 1 << 0;      // native: run by ExecuteNative, else by ExecuteScripted
+constexpr std::uint32_t kFlagStatic = 1 << 1;      // static: called without an object
 constexpr std::uintptr_t kInstanceClass = 0x30;    // an instance (IScriptable): its class
 constexpr std::size_t kTypeGetSize = 0x10;         // a type (rtti::IType): GetSize()
 constexpr std::size_t kTypeDestruct = 0x40;        // Destruct(void* value)
@@ -55,8 +62,19 @@ constexpr std::size_t kResultSize = 0x1000;        // a result's room: a larger 
 // The address file's ids (RED4ext.SDK's AddressHashes.hpp) of the engine's functions used here.
 struct Addresses {
     std::uintptr_t stackVtable = 0, executeNative = 0, executeScripted = 0, registry = 0, engine = 0, stringCtor = 0, onTick = 0;
+    std::uintptr_t weatherByName = 0, weatherByIndex = 0; // the world's weather system's own: none, no weather rows
 };
 Addresses g_at;
+
+// Their ids in the address file: RED4ext.SDK's AddressHashes.hpp, Codeware's AddressLib for the weather's.
+constexpr std::uint32_t kIdStackVtable = 0x349A0EE1;     // CStack_vtbl
+constexpr std::uint32_t kIdExecuteNative = 0xE1321AEB;   // CBaseFunction_ExecuteNative
+constexpr std::uint32_t kIdExecuteScripted = 0xE1F920D6; // CBaseFunction_ExecuteScripted
+constexpr std::uint32_t kIdRegistry = 0x4A610F64;        // CRTTISystem_Get
+constexpr std::uint32_t kIdGameEngine = 0x97F209D6;      // CGameEngine
+constexpr std::uint32_t kIdStringCtor = 0xC81F0AAB;      // CString_ctor_str
+constexpr std::uint32_t kIdWeatherByName = 2334794340;   // RuntimeSystemWeather_SetWeatherByName
+constexpr std::uint32_t kIdWeatherByIndex = 2987664085;  // RuntimeSystemWeather_SetWeatherByIndex
 
 std::pair<std::uintptr_t, std::uintptr_t> image()
 {
@@ -157,14 +175,12 @@ struct Stack {
 };
 static_assert(sizeof(Stack) == 0x58);
 
-// A function run as the engine's Execute does: a native one by ExecuteNative(function, stack), a scripted one by
+// A function run as RED4ext's CBaseFunction::Execute does, by its native flag: ExecuteNative(function, stack), or
 // ExecuteScripted(function, stack, null). False when it faulted.
 bool execute(std::uintptr_t function, Stack* stack, bool& ok)
 {
-    // shortcut: native told by the function object's place (the executable's static data), as every native seen so far;
-    // a native registered at runtime (on the heap) would go to ExecuteScripted: read its native flag once found.
-    const bool native = inImage(function);
     __try {
+        const bool native = *reinterpret_cast<const std::uint32_t*>(function + kFuncFlags) & kFlagNative;
         ok = native ? reinterpret_cast<bool (*)(std::uintptr_t, Stack*)>(g_at.executeNative)(function, stack)
                     : reinterpret_cast<bool (*)(std::uintptr_t, Stack*, void*)>(g_at.executeScripted)(function, stack, nullptr);
         return true;
@@ -306,8 +322,9 @@ std::uintptr_t withShortName(const std::vector<std::uintptr_t>& functions, std::
 std::uintptr_t classFunction(std::uintptr_t klass, std::uint64_t name)
 {
     for (int depth = 0; klass && depth < 64; ++depth, klass = word(klass + kClassParent))
-        if (const std::uintptr_t f = withShortName(pointers(word(klass + kClassFuncs), half(klass + kClassFuncCount)), name))
-            return f;
+        for (const auto [array, count] : {std::pair{kClassFuncs, kClassFuncCount}, std::pair{kClassStatics, kClassStaticCount}})
+            if (const std::uintptr_t f = withShortName(pointers(word(klass + array), half(klass + count)), name))
+                return f;
     return 0;
 }
 
@@ -336,13 +353,32 @@ std::uintptr_t typeNamed(std::uintptr_t rtti, std::string_view name)
 }
 
 using Value = std::array<std::uint8_t, kValueSize>;
+
+std::uintptr_t gameInstance();
+
+// A ScriptGameInstance argument: the game instance, then 1 (0x18 bytes).
+void putGameInstance(Value& value)
+{
+    const std::uintptr_t instance = gameInstance();
+    std::memcpy(value.data(), &instance, sizeof(instance));
+    value[8] = 1;
+}
 using Bytes = std::array<std::uint8_t, 16>; // a result's first bytes, a handle (object, reference count)
+
+// The arguments made here (`owned`: Strings) among the first `count` destroyed by their parameters' types.
+void destroyOwned(const std::vector<std::uintptr_t>& params, std::vector<Value>& values, const std::vector<bool>& owned,
+                  std::size_t count)
+{
+    for (std::size_t i = 0; i < count && i < owned.size() && i < params.size(); ++i)
+        if (owned[i])
+            callVirtual(word(params[i]), kTypeDestruct, reinterpret_cast<std::uint64_t>(values[i].data()));
+}
 
 // Calls `function` on `object` (0: a global function) with the arguments' values; its result's first bytes in `result`.
 // The result is then destroyed by its type (a handle's reference given back, a string freed), and so are the arguments
 // `owned` marks (made here: a String); the others are the caller's bytes, a handle copied without its reference.
 bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object, std::vector<Value>& values,
-            Bytes& result, std::string& error, const std::vector<bool>& owned = {})
+            Bytes& result, std::string& error, const std::vector<bool>& owned = {}, bool* held = nullptr)
 {
     const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), half(function + kFuncParamCount));
     std::vector<StackType> args(params.size());
@@ -366,11 +402,13 @@ bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object,
     bool ok = false;
     const bool ran = execute(function, &stack, ok);
     std::memcpy(result.data(), out.get(), result.size());
-    if (returnType)
+    // Kept by the caller (`held`): a result that fits in `result` keeps its reference there, given back later by its type.
+    const bool hold = held && returnType && callVirtual(returnType, kTypeGetSize, 0) <= result.size();
+    if (held)
+        *held = hold;
+    if (returnType && !hold)
         callVirtual(returnType, kTypeDestruct, reinterpret_cast<std::uint64_t>(out.get()));
-    for (std::size_t i = 0; i < owned.size() && i < params.size(); ++i)
-        if (owned[i])
-            callVirtual(args[i].type, kTypeDestruct, reinterpret_cast<std::uint64_t>(values[i].data()));
+    destroyOwned(params, values, owned, params.size());
     if (!ran) {
         error = "the call faulted";
         return false;
@@ -394,7 +432,7 @@ bool nativeGetter(std::uintptr_t rtti, std::uintptr_t klass, std::uintptr_t syst
                   std::string& error)
 {
     const std::uintptr_t get = system ? classFunction(klass, nameHash(name)) : 0;
-    if (!get || !inImage(get) || half(get + kFuncParamCount) != 0) {
+    if (!get || !(half(get + kFuncFlags) & kFlagNative) || half(get + kFuncParamCount) != 0) {
         error = std::format("no native {} without arguments", name);
         return false;
     }
@@ -460,8 +498,7 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             }
             std::memcpy(value.data(), id.data(), 8);
         } else if (text == "game" || is("ScriptGameInstance")) {
-            put(gameInstance());
-            value[8] = 1;
+            putGameInstance(value);
         } else if (is("Bool")) {
             value[0] = text == "true" || text == "1";
         } else if (is("Int8") || is("Uint8") || is("Int16") || is("Uint16") || is("Int32") || is("Uint32")) {
@@ -505,10 +542,41 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
 struct Answer {
     Bytes bytes{};
     std::uintptr_t type = 0;
+    bool held = false; // its reference held in `bytes` (asked by a kept call): to give back by `type`
 };
 
 // A row's kept results, by name ("$w"): a handle's bytes, or any result's first ones.
-using Variables = std::map<std::string, Bytes>;
+using Variables = Kept;
+
+// A kept value's reference given back (by its type), and the value emptied.
+void giveBack(KeptValue& value);
+
+// Every kept value given back.
+void giveBackAll(Kept& kept)
+{
+    for (auto& [name, value] : kept)
+        giveBack(value);
+}
+
+// A kept value's reference given back (by its type), and the value emptied.
+void giveBack(KeptValue& value)
+{
+    if (value.type)
+        callVirtual(value.type, kTypeDestruct, reinterpret_cast<std::uint64_t>(value.bytes.data()));
+    value = {};
+}
+
+// A kept name holding nothing: not run, or skipped (a kept 0 still has its type).
+bool holdsNothing(const KeptValue& value)
+{
+    return !value.type && value.bytes == Bytes{};
+}
+
+// A function of an object's class (or its parents), by its short name.
+std::uintptr_t methodOf(std::uintptr_t object, const std::string& name)
+{
+    return classFunction(word(object + kInstanceClass), nameHash(name));
+}
 
 // A call's object and function: a global one (no object), the character's, a kept result's (none held: `skipped`), or
 // a game system's.
@@ -519,34 +587,112 @@ bool receiverOf(std::uintptr_t rtti, const Call& call, const std::optional<Bytes
         function = globalFunction(rtti, nameHash(call.function));
     } else if (call.receiver == "player") {
         std::memcpy(&object, player->data(), 8);
-        function = classFunction(word(object + kInstanceClass), nameHash(call.function));
+        function = methodOf(object, call.function);
     } else if (call.receiver.starts_with('$')) {
-        const auto kept = variables.find(call.receiver);
-        if (kept == variables.end()) {
-            error = call.receiver + " was not kept before";
-            return false;
-        }
-        std::memcpy(&object, kept->second.data(), 8);
+        // Not kept yet (a switch's first run, its results released) is nothing held, as for an argument.
+        if (const auto kept = variables.find(call.receiver); kept != variables.end())
+            std::memcpy(&object, kept->second.bytes.data(), 8);
         if (!object) {
             skipped = true; // nothing held (no weapon in hand): nothing to do
             return true;
         }
-        function = classFunction(word(object + kInstanceClass), nameHash(call.function));
+        function = methodOf(object, call.function);
     } else {
         std::uintptr_t klass = 0;
-        object = systemNamed(rtti, call.receiver, klass);
-        if (!object) {
-            error = "no system " + call.receiver;
+        object = systemNamed(rtti, call.receiver, klass); // a game system; else a class's static function, no object
+        if (!klass) {
+            error = "no system or class " + call.receiver;
             return false;
         }
         function = classFunction(klass, nameHash(call.function));
+        if (!object && function && !(half(function + kFuncFlags) & kFlagStatic)) {
+            error = "no system " + call.receiver + " in the game now";
+            return false;
+        }
     }
     return true;
 }
 
+// The world's weather system's own functions (no script one sets the weather: Codeware's way). False when it faulted.
+// (system, weather state, source, blend seconds, unknown 0, priority), as Codeware calls them.
+using SetWeatherByName = bool (*)(std::uintptr_t, std::uint64_t, std::uint64_t, float, std::uint32_t, std::uint32_t);
+// (system, weather index, source, blend seconds, unknown 0, priority, notify).
+using SetWeatherByIndex = bool (*)(std::uintptr_t, std::uint32_t, std::uint64_t, float, std::uint32_t, std::uint32_t, bool);
+
+bool weatherByName(std::uintptr_t system, std::uint64_t weather, float blend, std::uint32_t priority)
+{
+    __try {
+        const bool done = reinterpret_cast<SetWeatherByName>(g_at.weatherByName)(system, weather, 0, blend, 0, priority);
+        if (done)
+            *reinterpret_cast<bool*>(system + kWeatherCycle) = false; // kept: the world no longer cycles it away
+        return done;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool weatherReset(std::uintptr_t system, float blend)
+{
+    __try {
+        *reinterpret_cast<bool*>(system + kWeatherCycle) = true;
+        return reinterpret_cast<SetWeatherByIndex>(g_at.weatherByIndex)(system, 0, 0, blend, 0, 0, true);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The world's weather system: the game's ScriptGameInstance.GetWeatherSystem (a static function) gives its script
+// interface, which holds it; 0, with `error`, when there is none.
+std::uintptr_t weatherSystem(std::uintptr_t rtti, std::string& error)
+{
+    const std::uintptr_t klass = callVirtual(rtti, kRegistryGetClass, nameHash("ScriptGameInstance"));
+    const std::uintptr_t get = klass ? classFunction(klass, nameHash("GetWeatherSystem")) : 0;
+    const std::uintptr_t instance = gameInstance();
+    if (!get || !instance || half(get + kFuncParamCount) != 1) {
+        error = "no ScriptGameInstance.GetWeatherSystem";
+        return 0;
+    }
+    std::vector<Value> values(1);
+    putGameInstance(values[0]);
+    Bytes handle{};
+    if (!invoke(rtti, get, 0, values, handle, error))
+        return 0;
+    std::uintptr_t face = 0;
+    std::memcpy(&face, handle.data(), sizeof(face));
+    const std::uintptr_t system = face ? word(face + kWeatherSystem) : 0;
+    if (!system)
+        error = "no weather system in the world";
+    return system;
+}
+
+// weather.Set(<weather state>, <blend seconds>, <priority>) and weather.Reset(<blend seconds>): the world's weather
+// system, from the game's ScriptGameInstance.GetWeatherSystem, its script interface holding it.
+bool performWeather(std::uintptr_t rtti, const Call& call, std::string& error)
+{
+    const bool set = call.function == "Set" && call.arguments.size() == 3;
+    if ((!set && !(call.function == "Reset" && call.arguments.size() == 1)) || !g_at.weatherByName || !g_at.weatherByIndex) {
+        error = "weather.Set(<state>, <blend>, <priority>) or weather.Reset(<blend>), with the engine's weather functions";
+        return false;
+    }
+    const std::uintptr_t system = weatherSystem(rtti, error);
+    if (!system)
+        return false;
+    try {
+        const float blend = std::stof(call.arguments[set ? 1 : 0]);
+        const bool done = set ? weatherByName(system, nameHash(call.arguments[0]), blend, static_cast<std::uint32_t>(std::stoul(call.arguments[2])))
+                              : weatherReset(system, blend);
+        if (!done)
+            error = "the weather system refused it";
+        return done;
+    } catch (const std::exception&) {
+        error = "not a number in " + call.function;
+        return false;
+    }
+}
+
 // A call resolved and run; on the game's thread. A Bool result false refuses it. A call on a kept result that holds
 // no object is not run: `skipped`, and true.
-bool perform(const Call& call, std::string& error, Answer& answer, const Variables& variables, bool& skipped)
+bool perform(const Call& call, std::string& error, Answer& answer, const Variables& variables, bool& skipped, bool keep = false)
 {
     skipped = false;
     const std::uintptr_t rtti = registry();
@@ -554,6 +700,8 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
         error = "no registry";
         return false;
     }
+    if (call.receiver == "weather")
+        return performWeather(rtti, call, error);
     std::string playerError;
     std::optional<Bytes> player;
     const bool wantsPlayer = call.receiver == "player" || std::ranges::any_of(call.arguments, [](const std::string& argument) {
@@ -570,11 +718,10 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
         error = "no function " + call.function;
         return false;
     }
-    // A scripted function (its object on the heap, not the executable's) is not run: one called this way read 0x0 and ended
-    // the game (2026-12-07), the engine's own handler stopping it before any guard here.
-    // shortcut: natives only; run scripted ones once their call is made the engine's way (CBaseFunction_InternalExecute)
-    if (!inImage(function)) {
-        error = call.function + " is a scripted function: not called (natives only)";
+    // A method is never called without its object: one was (a global's name, not static), read 0x0 and ended the game,
+    // the engine's own handler stopping it before any guard here (2026-12-07).
+    if (!object && !(half(function + kFuncFlags) & kFlagStatic)) {
+        error = call.function + " is no static function: it needs its object";
         return false;
     }
     const std::uint32_t count = half(function + kFuncParamCount);
@@ -585,16 +732,33 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
     const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), count);
     std::vector<Value> values(count);
     std::vector<bool> owned(count);
+    // The Strings made for the arguments before `i` destroyed: the call is not made.
+    const auto dropMade = [&](std::size_t i) { destroyOwned(params, values, owned, i); };
     for (std::size_t i = 0; i < count; ++i)
-        if (const auto kept = variables.find(call.arguments[i]); kept != variables.end())
-            std::memcpy(values[i].data(), kept->second.data(), kept->second.size());
+        if (call.arguments[i].starts_with('$')) {
+            const auto kept = variables.find(call.arguments[i]);
+            if (kept == variables.end() || holdsNothing(kept->second)) {
+                dropMade(i);
+                skipped = true; // nothing kept under that name (a first run, a call not run): nothing to do with it
+                return true;
+            }
+            std::memcpy(values[i].data(), kept->second.bytes.data(), kept->second.bytes.size());
+        }
         else if (owned[i] = word(params[i]) == typeNamed(rtti, "String");
                  !argumentValue(rtti, word(params[i]), call.arguments[i], values[i], player, error)) {
+            dropMade(i);
             error = std::format("argument {}: {}", i + 1, error);
             return false;
         }
-    if (!invoke(rtti, function, object, values, answer.bytes, error, owned) || !error.empty())
+    if (!invoke(rtti, function, object, values, answer.bytes, error, owned, keep ? &answer.held : nullptr) || !error.empty()) {
+        if (answer.held) {
+            KeptValue unused{answer.bytes, word(word(function + kFuncReturn))};
+            giveBack(unused);
+            answer.held = false;
+            answer.bytes = {}; // its reference given back: nothing left to keep
+        }
         return false;
+    }
     const std::uintptr_t returned = word(function + kFuncReturn);
     answer.type = returned ? word(returned) : 0;
     if (answer.type && answer.type == typeNamed(rtti, "Bool") && answer.bytes[0] == 0) {
@@ -637,13 +801,21 @@ std::optional<double> number(const Answer& answer)
 }
 
 // A call run when its condition holds (its getter run first, the same tick), its result kept when it is named.
-bool performGuarded(const Guarded& guarded, std::string& error, Variables& variables)
+bool performGuarded(const Guarded& guarded, std::string& error, Variables& variables, std::optional<double>* last = nullptr)
 {
     bool skipped = false;
+    if (last)
+        last->reset();
+    // "$x ?= ...": kept already, nothing to do.
+    if (guarded.once) {
+        const auto kept = variables.find(guarded.name);
+        if (kept != variables.end() && !holdsNothing(kept->second))
+            return true;
+    }
     // Not run: its name still kept, holding nothing, so that a call on it is skipped rather than refused.
     const auto notRun = [&] {
         if (!guarded.name.empty())
-            variables[guarded.name] = {};
+            giveBack(variables[guarded.name]);
         return true;
     };
     if (guarded.condition) {
@@ -663,10 +835,20 @@ bool performGuarded(const Guarded& guarded, std::string& error, Variables& varia
             return notRun();
     }
     Answer answer;
-    if (!perform(guarded.call, error, answer, variables, skipped))
-        return false;
-    if (!guarded.name.empty())
-        variables[guarded.name] = skipped ? Bytes{} : answer.bytes;
+    if (!perform(guarded.call, error, answer, variables, skipped, !guarded.name.empty())) {
+        // Only a Bool result false (its type set): not "the function returned false", the call itself failing.
+        if (!(guarded.ignoreFalse && answer.type && error.ends_with("returned false")))
+            return false;
+        error.clear();
+    }
+    if (!guarded.name.empty()) {
+        KeptValue& kept = variables[guarded.name];
+        giveBack(kept); // what it held before
+        if (!skipped)
+            kept = {answer.bytes, answer.held ? answer.type : 0};
+    }
+    if (last && !skipped)
+        *last = number(answer);
     return true;
 }
 
@@ -695,8 +877,10 @@ std::string install(const std::filesystem::path& addresses)
     all << file.rdbuf();
     const std::string text = std::move(all).str(); // 150 MB, read once and let go
     const auto id = [&](std::uint32_t hash) { return entryAddress(text, std::format("\"hash\": \"{}\"", hash)); };
-    g_at = {id(0x349A0EE1), id(0xE1321AEB), id(0xE1F920D6), id(0x4A610F64), id(0x97F209D6), id(0xC81F0AAB),
+    g_at = {id(kIdStackVtable), id(kIdExecuteNative), id(kIdExecuteScripted), id(kIdRegistry), id(kIdGameEngine), id(kIdStringCtor),
             entryAddress(text, "\"symbol\": \"red::GameAppRunningState::OnTick\"")};
+    g_at.weatherByName = id(kIdWeatherByName);
+    g_at.weatherByIndex = id(kIdWeatherByIndex);
     if (!g_at.stackVtable || !g_at.executeNative || !g_at.executeScripted || !g_at.registry || !g_at.engine || !g_at.stringCtor ||
         !g_at.onTick)
         return "the address file lacks an engine function (another game version?)";
@@ -717,11 +901,46 @@ bool gamePaused(int timeoutMs)
     return !askGame(check, timeoutMs) || paused;
 }
 
+// The character's object last seen, and how many times it changed: another save loaded (a pause keeps it).
+std::uintptr_t g_character = 0;   // the game's thread only
+std::atomic<unsigned> g_worlds{0};
+
 bool characterReady(int timeoutMs)
 {
     bool ready = false;
     std::string why;
-    return askGame([&](std::uintptr_t rtti) { ready = playerHandle(rtti, why).has_value(); }, timeoutMs) && ready;
+    return askGame([&](std::uintptr_t rtti) {
+        const std::optional<Bytes> handle = playerHandle(rtti, why);
+        ready = handle.has_value();
+        std::uintptr_t object = 0;
+        if (handle)
+            std::memcpy(&object, handle->data(), sizeof(object));
+        if (object && object != g_character) {
+            if (g_character)
+                ++g_worlds;
+            g_character = object;
+        }
+    }, timeoutMs) && ready;
+}
+
+unsigned worlds()
+{
+    return g_worlds.load();
+}
+
+void release(Kept& kept, int timeoutMs)
+{
+    std::string error;
+    if (g_tick && onGameThread([&] {
+            giveBackAll(kept);
+        }, std::chrono::milliseconds(timeoutMs), error))
+        kept.clear();
+}
+
+bool ticking()
+{
+    const std::lock_guard guard(g_workLock);
+    return g_ticks && std::chrono::steady_clock::now() - g_lastTick < kStall;
 }
 
 unsigned stalls()
@@ -729,7 +948,7 @@ unsigned stalls()
     return g_stalls.load();
 }
 
-bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs)
+bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs, Kept* kept, std::optional<double>* last)
 {
     std::vector<Guarded> calls;
     for (const std::string& text : texts) {
@@ -746,11 +965,13 @@ bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs)
     std::string error;
     // One tick for them all, one after the other: what one keeps the next ones use; the first refused stops them.
     const auto all = [&] {
-        Variables variables;
+        Variables own;
+        Variables& variables = kept ? *kept : own;
         done = true;
         for (std::size_t i = 0; i < calls.size() && done; ++i)
-            if (!(done = performGuarded(calls[i], error, variables)))
+            if (!(done = performGuarded(calls[i], error, variables, i + 1 == calls.size() ? last : nullptr)))
                 error = texts[i] + ": " + error;
+        giveBackAll(own);
     };
     if (!onGameThread(all, std::chrono::milliseconds(timeoutMs), out))
         return false;

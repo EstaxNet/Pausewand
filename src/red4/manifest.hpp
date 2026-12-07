@@ -10,13 +10,16 @@
 //     version 1.0.0 | theme <file> | translations <file> | build <exeBuild> | requires <menu version>
 //
 // A call: [<receiver>.]<Function>(<argument>, ...) [if <getter call> <op> <number>]
+//     ?<call>         its Bool result false does not refuse the row (a removal that may find nothing)
+//     $name ?= <call> as below, run only while the name holds nothing (kept from a row's earlier run)
 //     $name = <call>  the call's result kept under that name for the row's next calls: a receiver ("$w.StartReload(0)",
 //                an object's handle: nothing done when it holds none) or an argument ("F($w)")
 //     the condition: the call runs only when the getter's result (a number or a Bool: 1, 0) compares so with the
 //                number (<, <=, >, >=, ==, !=): "GiveItemByTDBID(player, Ammo.X, 999) if GetItemQuantity(player,
 //                Ammo.X) < 999" gives only what is missing, and the game says nothing while the ammo is full
-//     receiver   none: a global function; `player`: the character; any other: a game system's class
-//                ("gameTransactionSystem"), its instance asked of the game
+//     receiver   none: a global function; `player`: the character; `weather`: the world's weather (Set(<state>,
+//                <blend seconds>, <priority>), Reset(<blend seconds>)); any other: a game system's class
+//                ("gameTransactionSystem"), its instance asked of the game, or a class's static function
 //     arguments  read by their parameter's type: Bool (true, false), the integers, Float, CName and String (quoted or
 //                not), TweakDBID (a record's name, "Items.money"), gameItemID (a record's name: a stackable item), an enum's value by its name or number, any
 //                other type a whole number;
@@ -35,8 +38,12 @@
 //                                            what they set is kept; its off calls (after " / ", if any) once
 //                                            at its turning off
 //                                            ("Infinite health": the health pool set to its most)
+//     show <label> <calls>                   a value at the top of the Player page: the last call's result (a number),
+//                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
+//     speed <calls>                          the World page's Game speed, {speed} the factor chosen (0.25 to 4)
 //     gold <call>                            adds {count} money: the Player page's Gold to add
-//     amount <label> default=<amount> <call> an amount typed on the Player page, run with {count} at each Enter
+//     amount [world] <label> default=<amount> <calls>   an amount typed on the Player page, or the World page, run
+//                                            with {count} at each Enter
 //     describe <row text> <line>             an explanation under that row
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
@@ -59,10 +66,11 @@ struct Line {
 };
 
 struct Manifest {
-    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold;
-    std::vector<Line> calls, worldCalls, amounts;
+    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed;
+    std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> holds, worldHolds; // call: the calls run while on
+    std::vector<Line> shows;             // call: the calls whose last result is shown
     std::map<std::string, std::string> descriptions;
 };
 
@@ -87,7 +95,9 @@ struct Condition {
     bool holds(double result) const;
 };
 struct Guarded {
-    std::string name; // "$w = <call>": its result kept as "$w"; "" when not kept
+    std::string name;        // "$w = <call>": its result kept as "$w"; "" when not kept
+    bool once = false;       // "$w ?= <call>": run only while "$w" holds nothing
+    bool ignoreFalse = false; // "?<call>": its Bool result false does not refuse the row
     Call call;
     std::optional<Condition> condition;
 };

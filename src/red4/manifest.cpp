@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 #include <charconv>
 #include <sstream>
 #include <utility>
@@ -17,10 +18,24 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"engine", &Manifest::engine},   {"version", &Manifest::supportVersion},
     {"theme", &Manifest::theme},     {"translations", &Manifest::translations},
     {"build", &Manifest::build},     {"addresses", &Manifest::addresses},
-    {"gold", &Manifest::gold},
+    {"gold", &Manifest::gold},       {"speed", &Manifest::speed},
 };
 
 constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a few frames
+
+// The Player page's list or the World page's, by the row's page.
+std::vector<Line>& onPage(const syntax::Row& row, std::vector<Line>& player, std::vector<Line>& world)
+{
+    return row.page == syntax::Page::World ? world : player;
+}
+
+// A hold's every= in milliseconds (none: 0): a whole number, kMinEvery at least.
+bool periodOf(const std::string& text, int& every)
+{
+    every = 0;
+    return text.empty() ||
+           (std::from_chars(text.data(), text.data() + text.size(), every).ptr == text.data() + text.size() && every >= kMinEvery);
+}
 
 // A switch's or a hold's calls before " / " and after it ("" when there is no " / ").
 std::pair<std::string, std::string> onOff(const std::string& payload)
@@ -33,17 +48,60 @@ std::pair<std::string, std::string> onOff(const std::string& payload)
 }
 
 // Every call of a row read, so that a manifest's mistake is said when it is read rather than when the row is used.
-bool callsRead(const std::string& text, std::string& error)
+// Every call of a row read; each $name it uses kept before by one of its calls (or by the row's on calls, in `known`,
+// for its off calls): a mistyped name is said here rather than making a call do nothing in the game.
+bool callsRead(const std::string& text, std::string& error, std::set<std::string>& known)
 {
     const std::vector<std::string> all = calls(text);
     if (all.empty()) {
         error = "no call";
         return false;
     }
-    for (const std::string& one : all)
-        if (!parseGuarded(one, error))
+    for (const std::string& one : all) {
+        const std::optional<Guarded> guarded = parseGuarded(one, error);
+        if (!guarded)
             return false;
+        std::vector<std::string> used = guarded->call.arguments;
+        used.push_back(guarded->call.receiver);
+        if (guarded->condition) {
+            used.insert(used.end(), guarded->condition->getter.arguments.begin(), guarded->condition->getter.arguments.end());
+            used.push_back(guarded->condition->getter.receiver);
+        }
+        for (const std::string& name : used)
+            if (name.starts_with('$') && !known.contains(name)) {
+                error = name + " is not kept before it is used: " + one;
+                return false;
+            }
+        if (!guarded->name.empty())
+            known.insert(guarded->name);
+    }
     return true;
+}
+
+bool callsRead(const std::string& text, std::string& error)
+{
+    std::set<std::string> known;
+    return callsRead(text, error, known);
+}
+
+// The names a switch's or a hold's calls keep: kept between its runs, each known to all its calls from the first (an on
+// call may give back what an earlier run kept: "?S.RemoveModifier(playerid, $m); $m = ...").
+std::set<std::string> keptByRow(const std::string& text)
+{
+    std::set<std::string> names;
+    std::string unused;
+    for (const std::string& one : calls(text))
+        if (const std::optional<Guarded> guarded = parseGuarded(one, unused); guarded && !guarded->name.empty())
+            names.insert(guarded->name);
+    return names;
+}
+
+// A row's calls and its off calls (maybe none) read; a switch's or a hold's (`keptBetweenRuns`) names known to all
+// its calls from the first (what an earlier run kept), a button's only in their order.
+bool onOffRead(const std::string& calls, const std::string& off, bool keptBetweenRuns, std::string& why)
+{
+    std::set<std::string> known = keptBetweenRuns ? keptByRow(calls) : std::set<std::string>();
+    return callsRead(calls, why, known) && (off.empty() || callsRead(off, why, known));
 }
 
 std::string trimmed(std::string_view text)
@@ -88,35 +146,37 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
-            if (key == "gold" && !callsRead(rest, why))
-                return said("gold <call>");
+            if ((key == "gold" || key == "speed") && !callsRead(rest, why))
+                return said(key + " <calls>");
             *single = rest;
         } else if (key == "button" || key == "hold") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             int every = 0;
-            const std::string period = row ? row->option("every") : "";
-            const bool periodRead = period.empty() || (std::from_chars(period.data(), period.data() + period.size(), every).ptr ==
-                                                           period.data() + period.size() && every >= kMinEvery);
+            const bool periodRead = !row || periodOf(row->option("every"), every);
             // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
             const auto [calls, off] = row && key == "hold" ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
-            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : ""}, {}, why) || !periodRead || !callsRead(calls, why) ||
-                (!off.empty() && !callsRead(off, why)))
+            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : ""}, {}, why) || !periodRead ||
+                !onOffRead(calls, off, key == "hold", why))
                 return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] <calls> [/ <off calls>]" : "button [world] <label> <calls>");
-            const bool world = row->page == syntax::Page::World;
-            auto& lines = key == "button" ? (world ? manifest.worldCalls : manifest.calls) : (world ? manifest.worldHolds : manifest.holds);
+            auto& lines = key == "button" ? onPage(*row, manifest.calls, manifest.worldCalls) : onPage(*row, manifest.holds, manifest.worldHolds);
             lines.push_back({row->label, calls, {}, off, every});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || off.empty() || !callsRead(on, why) || !callsRead(off, why))
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || off.empty() || !onOffRead(on, off, true, why))
                 return said("switch [world] <label> <on calls> / <off calls>");
-            (row->page == syntax::Page::World ? manifest.worldToggles : manifest.toggles).push_back({row->label, on, {}, off});
-        } else if (key == "amount") {
+            onPage(*row, manifest.toggles, manifest.worldToggles).push_back({row->label, on, {}, off});
+        } else if (key == "show") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !callsRead(row->payload, why))
+                return said("show <label> <calls>");
+            manifest.shows.push_back({row->label, row->payload, {}});
+        } else if (key == "amount") {
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             if (!row || !syntax::onlyKnown(*row, {"default"}, {}, why) || row->option("default").empty() ||
                 !callsRead(row->payload, why))
-                return said("amount <label> default=<amount> <call>");
-            manifest.amounts.push_back({row->label, row->payload, row->option("default")});
+                return said("amount [world] <label> default=<amount> <calls>");
+            onPage(*row, manifest.amounts, manifest.worldAmounts).push_back({row->label, row->payload, row->option("default")});
         } else if (key == "describe") {
             std::string row, explanation;
             if (!syntax::firstWord(rest, row, explanation) || explanation.empty())
@@ -206,14 +266,25 @@ std::optional<Call> parseCall(std::string_view text, std::string& error)
 std::optional<Guarded> parseGuarded(std::string_view text, std::string& error)
 {
     // "$name = <call>": the name taken off first.
-    // Only when what comes before the first '=' is a $name and that '=' is no "==" (a condition's).
+    // "?<call>": its false result ignored.
+    if (const std::string whole = trimmed(text); whole.starts_with('?')) {
+        std::optional<Guarded> rest = parseGuarded(std::string_view(whole).substr(1), error);
+        if (rest)
+            rest->ignoreFalse = true;
+        return rest;
+    }
+    // Only when what comes before the first '=' (or "?=") is a $name and that '=' is no "==" (a condition's).
     if (const std::string whole = trimmed(text); whole.starts_with('$')) {
         const std::size_t equals = whole.find('=');
-        const std::string name = equals == std::string::npos ? "" : trimmed(std::string_view(whole).substr(0, equals));
+        const bool once = equals != std::string::npos && equals > 0 && whole[equals - 1] == '?';
+        const std::string name =
+            equals == std::string::npos ? "" : trimmed(std::string_view(whole).substr(0, once ? equals - 1 : equals));
         if (name.size() >= 2 && identifier(std::string_view(name).substr(1)) && whole.substr(equals, 2) != "==") {
             std::optional<Guarded> rest = parseGuarded(std::string_view(whole).substr(equals + 1), error);
-            if (rest)
+            if (rest) {
                 rest->name = name;
+                rest->once = once;
+            }
             return rest;
         }
     }

@@ -1,7 +1,11 @@
 // REDengine 4: the game's own functions, found through the engine's registry and run on the game's thread.
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,15 +21,33 @@ std::string install(const std::filesystem::path& addresses);
 // `timeoutMs` (the game not running: its main menu, a load; then it never runs), it was refused or it faulted.
 // Several calls (a row's) run one after the other at the same tick, what one keeps ("$w = ...") given to the next ones;
 // false at the first refused, `out` saying which and why.
-bool run(const std::vector<std::string>& calls, std::string& out, int timeoutMs);
+// `kept`, when given, is the row's own between its runs (a switch's on then off calls, a hold's passes): what its calls
+// keep stays there, holding its references (a modifier kept alive to be removed later) until replaced or released;
+// without it, what they keep is given back at the end of the run. `last`, when given, gets the last call's result as a
+// number (a show row's value), none when it returns none.
+struct KeptValue {
+    std::array<std::uint8_t, 16> bytes{}; // a handle (object, reference count), or a result's first bytes
+    std::uintptr_t type = 0;              // its type, when the reference is held here (given back by it); 0: none held
+};
+using Kept = std::map<std::string, KeptValue>;
+bool run(const std::vector<std::string>& calls, std::string& out, int timeoutMs, Kept* kept = nullptr,
+         std::optional<double>* last = nullptr);
+// What `kept` holds given back, at the game's next tick (the module's, when a switch is turned off); emptied.
+void release(Kept& kept, int timeoutMs);
 
 // How many times the game stopped ticking for a while since the hook: a load, a menu, a pause. What the game holds
 // (a switch's state) may have been remade since.
 unsigned stalls();
+// Whether the game ticked lately (not its start, a load): asked without waiting. It keeps ticking while paused (calls ran
+// with its menu open, 2026-12-07), so a stall is a load.
+bool ticking();
 
 // Whether the game has its character (a save loaded, not its menus or a load): asked at the game's next tick, false when
 // none came within `timeoutMs`. Nothing is run before: a call at the game's start once closed it.
 bool characterReady(int timeoutMs);
+// How many times the character's object changed since it was first seen (characterReady): another save loaded, its world
+// remade; what a row kept from before belongs to the old one.
+unsigned worlds();
 
 // Whether the game's time stands still (its pause menu, the menu open over it: gameTimeSystem.IsPausedState); true when
 // it cannot tell. What the game updates as it runs (a status effect being applied) waits while it is.

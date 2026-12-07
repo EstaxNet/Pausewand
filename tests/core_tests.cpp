@@ -2317,6 +2317,18 @@ static void red4Manifest()
     CHECK(fast && fast->holds[0].every == 100 && fast->holds[0].off.empty());
     const auto undone = red4Lines("hold Ammo T.Apply(playerid) / T.Remove(playerid)\n");
     CHECK(undone && undone->holds[0].call == "T.Apply(playerid)" && undone->holds[0].off == "T.Remove(playerid)");
+    const auto shown = red4Lines("show Level $s = C.Get(PlayerDevelopmentSystem); $s.GetProficiencyLevel(player, Level)\n"
+                                 "speed T.SetTimeDilation(Pausewand, {speed}, 0, none, none, none)\n");
+    CHECK(shown && shown->shows.size() == 1 && shown->shows[0].label == "Level" && !shown->speed.empty());
+    const auto ignored = xm::red4::parseGuarded("?S.RemoveModifier(playerid, $m)", error);
+    CHECK(ignored && ignored->ignoreFalse && !ignored->once && ignored->call.function == "RemoveModifier");
+    CHECK(!red4Lines("button Typo $m = S.Make(); S.Use($mod)\n") && error.find("$mod is not kept") != std::string::npos);
+    CHECK(red4Lines("switch Kept $m = S.Make(); S.Add($m) / ?S.Remove($m)\n").has_value());
+    CHECK(!red4Lines("switch Unkept S.Add(1) / ?S.Remove($m)\n"));
+    CHECK(red4Lines("switch Again ?S.Remove($m); $m = S.Make(); S.Add($m) / ?S.Remove($m)\n").has_value());
+    CHECK(!red4Lines("button Order ?S.Remove($m); $m = S.Make()\n"));
+    const auto once = xm::red4::parseGuarded("$t ?= T.GetGameTime()", error);
+    CHECK(once && once->once && once->name == "$t" && !once->ignoreFalse);
     CHECK(!red4Lines("hold Fast every=10 T.F()\n") && !red4Lines("button Fast every=100 T.F()\n"));
 
     CHECK(xm::red4::tweakDbId("Items.money") == 0x0BF5E188ECull); // seen in the game 2026-12-07: EC88E1F50B000000

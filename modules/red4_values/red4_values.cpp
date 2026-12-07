@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -40,6 +41,8 @@ void say(const std::string& text)
 }
 
 constexpr const char* kThroughGame = "Done through the game's own functions.";
+constexpr const char* kAddsAmount = "Enter, then Enter again, adds this amount; another one typed is kept.";   // Gold to add
+constexpr const char* kGivesAmount = "Enter, then Enter again, gives this amount; another one typed is kept."; // amount rows
 
 const char* describedOr(const std::string& row, const char* fallback)
 {
@@ -70,11 +73,12 @@ void sayRefused(const std::string& label)
 
 constexpr int kCallWaitMs = 3000; // the game ticks many times a second; paused for longer, the call is dropped
 
-// The calls of a row, one after the other at one tick; false at the first refused, said in the log.
-bool callsRun(const std::string& text, const std::string& what)
+// The calls of a row, one after the other at one tick (with what the row keeps between its runs, if any); false at the
+// first refused, said in the log.
+bool callsRun(const std::string& text, const std::string& what, xm::red4::Kept* kept = nullptr)
 {
     std::string out;
-    if (xm::red4::run(xm::red4::calls(text), out, kCallWaitMs))
+    if (xm::red4::run(xm::red4::calls(text), out, kCallWaitMs, kept))
         return true;
     if (!what.empty()) // "": refused already said
         say(std::format("{}: refused{}", what, out.empty() ? "" : ": " + out));
@@ -86,26 +90,156 @@ bool callsRun(const std::string& text, const std::string& what)
 
 constexpr auto kTogglesEvery = std::chrono::milliseconds(500); // the switches looked at, the holds run (unless every=)
 
+// ---- Shown values (show lines): each row's last result, read once a second while the game has its character.
+
+constexpr auto kShownEvery = std::chrono::seconds(1);
+std::mutex g_shownLock;
+std::vector<std::string> g_shown; // one per show line, as the Player page shows it: "" while unread
+
+// A shown value: whole when it is, else one decimal ("296.8").
+std::string numberText(double value)
+{
+    constexpr double kWholeAtMost = 1e15; // within long long's range: an infinite or huge float would not convert
+    return std::abs(value) < kWholeAtMost && value == std::floor(value) ? std::format("{}", static_cast<long long>(value)) : std::format("{:.1f}", value);
+}
+
+void readShown()
+{
+    static std::chrono::steady_clock::time_point next;
+    const auto now = std::chrono::steady_clock::now();
+    if (g_manifest->shows.empty() || now < next)
+        return;
+    next = now + kShownEvery;
+    std::vector<std::string> values;
+    for (const xm::red4::Line& show : g_manifest->shows) {
+        std::string out;
+        std::optional<double> last;
+        const bool read = xm::red4::run(xm::red4::calls(show.call), out, kCallWaitMs, nullptr, &last);
+        values.push_back(read && last ? numberText(*last) : "");
+    }
+    std::lock_guard lock(g_shownLock);
+    g_shown = std::move(values);
+}
+
+void shownValue(void* user, char* buffer, std::size_t size)
+{
+    std::lock_guard lock(g_shownLock);
+    const auto i = reinterpret_cast<std::size_t>(user);
+    std::snprintf(buffer, size, "%s", i < g_shown.size() ? g_shown[i].c_str() : "");
+}
+
+// ---- The game's speed (the speed line): the same choice, texts and values as the other engines' World page.
+
+constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
+constexpr const char* kSpeedValues[] = {"0.25", "0.5", "1", "2", "4"};
+constexpr int kSpeedNormal = 2; // x1
+int g_speed = kSpeedNormal;     // the menu's (read through atomic_ref), kept between sessions
+int g_speedSet = kSpeedNormal;  // the choice last given to the game (worker only); x1 never given before another
+unsigned g_speedStalls = 0;     // the stalls seen when it was given: a load undoes it (worker only)
+
+void applySpeed()
+{
+    const int speed = std::atomic_ref(g_speed).load();
+    const unsigned stalls = xm::red4::stalls();
+    if (g_manifest->speed.empty() || speed < 0 || speed >= static_cast<int>(std::size(kSpeedValues)) ||
+        (speed == g_speedSet && (speed == kSpeedNormal || stalls == g_speedStalls)))
+        return;
+    if (callsRun(xm::red4::fill(g_manifest->speed, {{"speed", kSpeedValues[speed]}}), g_speedSet == -1 ? "" : "Game speed")) {
+        g_speedSet = speed;
+        g_speedStalls = stalls;
+    } else {
+        if (g_speedSet != -1)
+            sayRefused("Game speed");
+        g_speedSet = -1; // refused: said once, tried again at the next passes
+    }
+}
+
 struct Toggle {
     const xm::red4::Line* line;
     bool held = false;    // a hold row: its calls run at every pass while on (or every line->every ms), none when off
     std::chrono::steady_clock::time_point due; // a hold's next run (worker only)
+    xm::red4::Kept kept;  // what its calls keep between runs, released when it is turned off (worker only)
+    unsigned world = 0;   // the world its kept results belong to (xm::red4::worlds) (worker only)
     bool shown = false;   // the menu's (read through atomic_ref)
     bool given = false;   // the state last given to the game (worker only)
-    unsigned stalls = 0;  // the stalls seen when it was given; a hold's: 1 while it runs (worker only)
+    unsigned stalls = 0;  // the stalls seen when it was given (worker only)
+    bool ran = false;     // a hold: it ran since it was turned on, its off calls due (worker only)
 };
 std::vector<std::unique_ptr<Toggle>> g_toggles;
 std::chrono::milliseconds g_pass = kTogglesEvery; // the worker's pass: the shortest hold's every, if shorter
 
-void applyToggles()
+// Another save loaded: what the rows kept belongs to the old world ("Freeze time of day"'s time): given back. A load is
+// seen as a stall of the game's ticks (it ticks on while paused), or as another character's object (the same address
+// may come back, hence both).
+void releaseOldWorld()
+{
+    const unsigned world = xm::red4::worlds() + xm::red4::stalls();
+    for (const auto& toggle : g_toggles)
+        if (toggle->world != world) {
+            xm::red4::release(toggle->kept, kCallWaitMs);
+            toggle->world = world;
+        }
+}
+
+// Whether a switch or a hold has something to do: on, or given, or its off calls due.
+bool anyToggleActive()
+{
+    return std::ranges::any_of(g_toggles, [](const auto& toggle) {
+        return std::atomic_ref(toggle->shown).load() || toggle->given || toggle->ran;
+    });
+}
+
+// A hold at a pass: its calls run when due (not while the game is paused), its off calls once when turned off.
+void applyHold(Toggle& toggle, bool wanted, bool paused)
+{
+    if (!wanted) {
+        if (toggle.ran) { // its off calls, once
+            toggle.ran = false;
+            if (!toggle.line->off.empty())
+                callsRun(toggle.line->off, toggle.line->label, &toggle.kept);
+            xm::red4::release(toggle.kept, kCallWaitMs);
+        }
+        toggle.given = false;
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (paused || now < toggle.due)
+        return;
+    toggle.ran = true;
+    toggle.due = now + (toggle.line->every ? std::chrono::milliseconds(toggle.line->every) : kTogglesEvery);
+    // Said once when its calls start being refused, not at every pass.
+    const bool ran = callsRun(toggle.line->call, toggle.given ? "" : toggle.line->label, &toggle.kept);
+    if (!ran && !toggle.given)
+        sayRefused(toggle.line->label);
+    toggle.given = !ran; // here: refused already said
+}
+
+// A switch at a pass: its on or off calls when the menu's state differs from what it gave, its on calls again after a
+// stall; refused, the switch shows the game's state again.
+void applySwitch(Toggle& toggle, bool wanted, unsigned stalls)
+{
+    if (wanted == toggle.given && (!wanted || stalls == toggle.stalls))
+        return;
+    if (callsRun(wanted ? toggle.line->call : toggle.line->off, toggle.line->label, &toggle.kept)) {
+        toggle.given = wanted;
+        toggle.stalls = stalls;
+        if (!wanted)
+            xm::red4::release(toggle.kept, kCallWaitMs);
+    } else if (wanted != toggle.given) {
+        std::atomic_ref(toggle.shown).store(toggle.given); // refused: the switch shows what the game has
+        sayRefused(toggle.line->label);
+    } else {
+        toggle.stalls = stalls; // given again after a load and refused: not tried at every pass
+    }
+}
+
+void applyToggles(bool ready)
 {
     // Nothing given before the game has its character (its menus, a load): the switches wait, as they show.
-    const bool anyOn = std::ranges::any_of(g_toggles, [](const auto& toggle) {
-        return std::atomic_ref(toggle->shown).load() || toggle->given || (toggle->held && toggle->stalls);
-    });
-    if (!anyOn || !xm::red4::characterReady(kCallWaitMs))
+    if (!ready)
         return;
     const unsigned stalls = xm::red4::stalls();
+    releaseOldWorld();
     // Holds wait while the game is paused (the menu open over it): what they check is only updated as it runs, and they
     // would give it again and again meanwhile (a status effect stacked a hundred times, 2026-12-07).
     const bool anyHeld = std::ranges::any_of(g_toggles, [](const auto& toggle) { return toggle->held && std::atomic_ref(toggle->shown).load(); });
@@ -113,39 +247,25 @@ void applyToggles()
     for (const auto& toggle : g_toggles) {
         const bool wanted = std::atomic_ref(toggle->shown).load();
         if (toggle->held) {
-            if (!wanted) {
-                if (toggle->stalls) { // it ran: its off calls, once
-                    toggle->stalls = 0;
-                    if (!toggle->line->off.empty())
-                        callsRun(toggle->line->off, toggle->line->label);
-                }
-                toggle->given = false;
-                continue;
-            }
-            const auto now = std::chrono::steady_clock::now();
-            if (paused || now < toggle->due)
-                continue;
-            toggle->stalls = 1; // here: it ran since it was turned on
-            toggle->due = now + (toggle->line->every ? std::chrono::milliseconds(toggle->line->every) : kTogglesEvery);
-            // Said once when its calls start being refused, not at every pass.
-            const bool ran = wanted && callsRun(toggle->line->call, toggle->given ? "" : toggle->line->label);
-            if (wanted && !ran && !toggle->given)
-                sayRefused(toggle->line->label);
-            toggle->given = wanted && !ran; // here: refused already said
+            applyHold(*toggle, wanted, paused);
             continue;
         }
-        if (wanted == toggle->given && (!wanted || stalls == toggle->stalls))
-            continue;
-        if (callsRun(wanted ? toggle->line->call : toggle->line->off, toggle->line->label)) {
-            toggle->given = wanted;
-            toggle->stalls = stalls;
-        } else if (wanted != toggle->given) {
-            std::atomic_ref(toggle->shown).store(toggle->given); // refused: the switch shows what the game has
-            sayRefused(toggle->line->label);
-        } else {
-            toggle->stalls = stalls; // given again after a load and refused: not tried at every pass
-        }
+        applySwitch(*toggle, wanted, stalls);
     }
+}
+
+// What the worker does at each pass, after a queued job: the speed and the shown values (once the game has its
+// character), the switches and holds.
+void pass()
+{
+    // The game asked once, and only while it ticks: at its start or in a load, each question would wait kCallWaitMs.
+    const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive();
+    const bool ready = wanted && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
+    if (ready) {
+        applySpeed();
+        readShown();
+    }
+    applyToggles(ready);
 }
 
 void work()
@@ -161,7 +281,7 @@ void work()
         }
         if (job)
             job();
-        applyToggles();
+        pass();
     }
 }
 
@@ -198,6 +318,13 @@ void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red4::Li
         host->toggle(page, line.label.c_str(), &g_toggles.back()->shown);
         host->describe(page, describedOr(line.label, kThroughGame));
     }
+}
+
+// A page's holds, then its switches.
+void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& holds, const std::vector<xm::red4::Line>& toggles)
+{
+    addToggles(host, page, holds, true);
+    addToggles(host, page, toggles);
 }
 
 // An amount typed on the Player page, run with {count} at each Enter, the one typed kept for the next times.
@@ -237,22 +364,29 @@ void addPages(const PwHost* host)
     const xm::red4::Manifest& manifest = *g_manifest;
     PwPage* player = host->page(host->root, "Player");
     host->decorate(player, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
+    for (std::size_t i = 0; i < manifest.shows.size(); ++i)
+        host->info(player, manifest.shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
     addCalls(host, player, manifest.calls);
     static xm::red4::Line gold;
     if (!manifest.gold.empty()) {
         gold = {"Gold to add", manifest.gold, "1000"};
-        addAmount(host, player, gold, "Enter, then Enter again, adds this amount; another one typed is kept.");
+        addAmount(host, player, gold, kAddsAmount);
     }
     for (const xm::red4::Line& amount : manifest.amounts)
-        addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
-    addToggles(host, player, manifest.holds, true);
-    addToggles(host, player, manifest.toggles);
-    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty())
+        addAmount(host, player, amount, kGivesAmount);
+    addSwitches(host, player, manifest.holds, manifest.toggles);
+    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty() && manifest.speed.empty() &&
+        manifest.worldAmounts.empty())
         return;
     PwPage* world = host->page(host->root, "World");
+    if (!manifest.speed.empty()) {
+        host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
+        host->describe(world, describedOr("Game speed", "Slows the whole game down or speeds it up. Set again after each load."));
+    }
     addCalls(host, world, manifest.worldCalls);
-    addToggles(host, world, manifest.worldHolds, true);
-    addToggles(host, world, manifest.worldToggles);
+    for (const xm::red4::Line& amount : manifest.worldAmounts)
+        addAmount(host, world, amount, kGivesAmount);
+    addSwitches(host, world, manifest.worldHolds, manifest.worldToggles);
 }
 
 } // namespace
