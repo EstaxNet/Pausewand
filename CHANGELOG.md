@@ -22,6 +22,8 @@ date; until then, everything is under "Unreleased".
   order. A call may keep its result for the next ones (`$x = ...`), run only when a condition holds
   (`if <getter> < 100`), or ignore a false result (`?`); the game's scripted functions, classes' static functions and
   enums by name are called as the engine calls them; the kit's own `set` writes an object's property.
+- `pwcheck`, a tool that reads a game's manifest and translations file as its kit does, without the game. The build
+  treats every compiler warning as an error.
 - The free cameras' controls shared by the kits that drive one (`modules/common/free_camera.hpp`): the same keys, mouse
   and speeds everywhere.
 - Menu texts the REDengine 4 module shows, and those games now share (the weather, Infinite stamina, Freeze time, Fast

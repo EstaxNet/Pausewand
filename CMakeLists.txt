@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Static CRT: the player may not have the MSVC redistributable installed.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_compile_options(/utf-8 /W4)
+add_compile_options(/utf-8 /W4 /WX) # no warning stays: each is fixed when it appears
 
 include(FetchContent)
 FetchContent_Declare(imgui
@@ -167,6 +167,10 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak
 add_custom_target(test_pak ALL DEPENDS ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.pak)
 
 enable_testing()
+
+# A game's manifest and translations read as the kits read them, without the game (tools/pwcheck).
+add_executable(pwcheck tools/pwcheck/pwcheck.cpp)
+target_link_libraries(pwcheck PRIVATE xm_core xm_cry xm_red3 xm_red4)
 
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_red3 xm_red4 xm_pack xm_store)
