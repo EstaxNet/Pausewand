@@ -2329,6 +2329,12 @@ static void red4Manifest()
     CHECK(view && view->fov == "$c = player.GetFPPCameraComponent(); $c.GetFOV()" && !view->setFov.empty());
     CHECK(!red4Lines("setfov player.SetFOV({degrees})\n") && error.find("fov and setfov together") != std::string::npos);
     CHECK(!red4Lines("fov $c.GetFOV()\nsetfov player.SetFOV({degrees})\n")); // $c never kept
+    const auto catalog = red4Lines("give gameTransactionSystem.GiveItemByTDBID(player, {key}, {count})\n"
+                                   "group Wea_AssaultRifle Weapons\ngroup Con_Edible Food and drinks\n");
+    CHECK(catalog && !catalog->give.empty() && catalog->groups.at("Con_Edible") == "Food and drinks");
+    CHECK(!red4Lines("group Wea_AssaultRifle\n") && error.find("group <item type> <group>") != std::string::npos);
+    CHECK(!red4Lines("remove S.RemoveItem(player, {item}, {count})\n") && error.find("give and group") != std::string::npos);
+    CHECK(!red4Lines("give S.Give(player, {key}, {count})\n")); // no group line: no Add items page
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A
     CHECK(mixed && mixed->toggles[0].order < mixed->holds[0].order);
     const auto ignored = xm::red4::parseGuarded("?S.RemoveModifier(playerid, $m)", error);

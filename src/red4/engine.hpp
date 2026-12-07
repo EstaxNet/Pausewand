@@ -55,4 +55,32 @@ unsigned worlds();
 // it cannot tell. What the game updates as it runs (a status effect being applied) waits while it is.
 bool gamePaused(int timeoutMs);
 
+// An item of the game's TweakDB, for the Add items page.
+struct Item {
+    std::uint64_t id = 0;   // its record's TweakDBID
+    std::string name;       // in the game's language, "" when it has none (an internal record)
+    std::string description; // in the game's language too, "" when none
+    std::string kind;        // its item type, in the game's language ("Assault rifle"), "" when none
+    std::uint64_t type = 0; // its gamedataItemType value's name, hashed (nameHash("Wea_AssaultRifle")), 0 when none
+    int quality = -1;       // its quality record's Value (higher is better), -1 when none
+    std::uint64_t qualityName = 0; // its quality's gamedataQuality name, hashed (nameHash("EpicPlus")), 0 when none
+};
+// Every item record of TweakDB (gamedataItem_Record and its subclasses), read at the game's ticks a few hundred at a time;
+// false and `error` when the game did not answer or has no TweakDB to read.
+bool readItems(std::vector<Item>& items, std::string& error);
+
+// An item the character carries: its id (gameItemID's bytes: the record's TweakDBID, then the one item's own seed), how
+// many.
+struct Carried {
+    Bytes id{};
+    int quantity = 0;
+    // Its own stats (gameItemData.GetStatValueByType), each -1 when it has none: its weight, its value, a weapon's damage
+    // per second, a garment's armor, its quality (0 Common to 4 Legendary), above 0 when it is a quality's "+".
+    float weight = -1, price = -1, dps = -1, armor = -1, quality = -1, plus = -1;
+    std::uint64_t record() const; // its record's TweakDBID
+};
+// What the character carries (gameTransactionSystem.GetItemList), at the game's next tick; false and `error` when the
+// game did not answer or has no character.
+bool readCarried(std::vector<Carried>& carried, std::string& error);
+
 } // namespace xm::red4

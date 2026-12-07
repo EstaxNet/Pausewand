@@ -29,6 +29,7 @@ namespace {
 // ---- The engine's layout (REDengine 4, as RED4ext.SDK describes it) -------------------------------------------------
 
 constexpr std::uintptr_t kClassParent = 0x10;      // a class: its parent class
+constexpr int kMostParents = 64;                   // a deeper class chain: not one (a wrong pointer)
 constexpr std::uintptr_t kClassProps = 0x28;       // its properties (array pointer)
 constexpr std::uintptr_t kClassPropCount = 0x34;   // and their count (u32)
 constexpr std::uintptr_t kClassFuncs = 0x48;       // its functions (array pointer)
@@ -76,6 +77,7 @@ constexpr std::size_t kResultSize = 0x1000;        // a result's room: a larger 
 struct Addresses {
     std::uintptr_t stackVtable = 0, executeNative = 0, executeScripted = 0, registry = 0, engine = 0, stringCtor = 0, onTick = 0;
     std::uintptr_t weatherByName = 0, weatherByIndex = 0; // the world's weather system's own: none, no weather rows
+    std::uintptr_t tweakDb = 0; // game::data::GetTweakDB: none, no catalog
 };
 Addresses g_at;
 
@@ -303,6 +305,27 @@ bool onGameThread(std::function<void()> job, std::chrono::milliseconds timeout, 
 
 // ---- Calls (on the game's thread only) ------------------------------------------------------------------------------
 
+constexpr std::size_t kStringLength = 0x14;       // a String (CString): its length (u32), its text inline before it
+constexpr std::uint32_t kStringOnHeap = 0x40000000; // the length's flag: the text is at the pointer the String opens with
+constexpr std::uint32_t kStringLengthMask = 0x3FFFFFFF;
+constexpr std::uint32_t kMostText = 4096;           // a longer text is no name: not read
+
+// A String's text, as UTF-8.
+std::string stringText(const void* string)
+{
+    const auto* bytes = static_cast<const std::uint8_t*>(string);
+    std::uint32_t length = 0;
+    std::memcpy(&length, bytes + kStringLength, sizeof(length));
+    const std::uint32_t size = length & kStringLengthMask;
+    if (size == 0 || size > kMostText)
+        return {};
+    if (!(length & kStringOnHeap))
+        return std::string(reinterpret_cast<const char*>(bytes), std::min<std::uint32_t>(size, kStringLength));
+    const char* heap = nullptr;
+    std::memcpy(&heap, bytes, sizeof(heap));
+    return heap ? std::string(heap, size) : std::string();
+}
+
 std::uintptr_t registry()
 {
     return callPointer(g_at.registry);
@@ -334,7 +357,7 @@ std::uintptr_t withShortName(const std::vector<std::uintptr_t>& functions, std::
 // A function of a class or its parents.
 std::uintptr_t classFunction(std::uintptr_t klass, std::uint64_t name)
 {
-    for (int depth = 0; klass && depth < 64; ++depth, klass = word(klass + kClassParent))
+    for (int depth = 0; klass && depth < kMostParents; ++depth, klass = word(klass + kClassParent))
         for (const auto [array, count] : {std::pair{kClassFuncs, kClassFuncCount}, std::pair{kClassStatics, kClassStaticCount}})
             if (const std::uintptr_t f = withShortName(pointers(word(klass + array), half(klass + count)), name))
                 return f;
@@ -389,8 +412,9 @@ void destroyOwned(const std::vector<std::uintptr_t>& params, std::vector<Value>&
 // Calls `function` on `object` (0: a global function) with the arguments' values; its result's first bytes in `result`.
 // The result is then destroyed by its type (a handle's reference given back, a string freed), and so are the arguments
 // `owned` marks (made here: a String); the others are the caller's bytes, a handle copied without its reference.
+// `text`, when given, gets a String result's text (read before the String is destroyed).
 bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object, std::vector<Value>& values,
-            Bytes& result, std::string& error, const std::vector<bool>& owned = {}, bool* held = nullptr)
+            Bytes& result, std::string& error, const std::vector<bool>& owned = {}, bool* held = nullptr, std::string* text = nullptr)
 {
     const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), half(function + kFuncParamCount));
     std::vector<StackType> args(params.size());
@@ -414,6 +438,8 @@ bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object,
     bool ok = false;
     const bool ran = execute(function, &stack, ok);
     std::memcpy(result.data(), out.get(), result.size());
+    if (text && ran && returnType && returnType == typeNamed(rtti, "String"))
+        *text = stringText(out.get());
     // Kept by the caller (`held`): a result that fits in `result` keeps its reference there, given back later by its type.
     const bool hold = held && returnType && callVirtual(returnType, kTypeGetSize, 0) <= result.size();
     if (held)
@@ -539,7 +565,12 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
         } else if (is("CName")) {
             put(nameHash(text));
         } else if (is("TweakDBID")) {
-            put(tweakDbId(text));
+            // A record's name ("Items.money"), or its id itself in hex ("0x0B00000012345678", an Add items tile's).
+            put(text.starts_with("0x") ? std::stoull(text, nullptr, 16) : tweakDbId(text));
+        } else if (is("gameItemID") && text.starts_with("0x") && text.size() == 2 + 2 * sizeof(Bytes)) {
+            // One carried item's own id, its bytes in memory order (an Inventory tile's).
+            for (std::size_t i = 0; i < sizeof(Bytes); ++i)
+                value[i] = static_cast<std::uint8_t>(std::stoul(text.substr(2 + 2 * i, 2), nullptr, 16));
         } else if (is("gameItemID")) {
             // A stackable item's id: its record, then the seed 2 every one seen carries (money, ammo; read 2026-12-07).
             put(tweakDbId(text));
@@ -659,6 +690,174 @@ bool setProperty(std::uintptr_t rtti, std::uintptr_t object, const Call& call, c
     }
     std::memcpy(reinterpret_cast<void*>(holder + half(property + kPropOffset)), value.data(), size);
     return true;
+}
+
+// ---- The catalog: TweakDB's item records (game::data::GetTweakDB's recordsByType, RED4ext's TweakDB layout) --------
+
+constexpr std::uintptr_t kTweakDbByType = 0x88;   // TweakDB: its records by type (HashMap<IType*, DynArray<Handle>>)
+constexpr std::uintptr_t kMapIndexTable = 0x00;   // a HashMap: its buckets (u32 node index each, -1 none)
+constexpr std::uintptr_t kMapCapacity = 0x0C;     // their count (u32)
+constexpr std::uintptr_t kMapNodes = 0x10;        // its nodes
+constexpr std::uintptr_t kMapNodeStride = 0x1C;   // a node's size (u32)
+constexpr std::uintptr_t kNodeNext = 0x00;        // a node: the next one in its bucket (u32)
+constexpr std::uintptr_t kNodeKey = 0x08;         // its key, then its value at +0x10
+constexpr std::uintptr_t kNodeValue = 0x10;
+constexpr std::uintptr_t kArrayCount = 0x0C;      // a DynArray: its entries (pointer at 0), their count (u32)
+constexpr std::size_t kHandleSize = 16;           // a Handle: the object, then its reference count
+constexpr std::size_t kArraySize = 16;            // a DynArray: entries, capacity, count
+constexpr std::uint32_t kNoNode = 0xFFFFFFFF;
+constexpr std::uint32_t kMostBuckets = 1 << 20;   // more: not TweakDB's map
+constexpr std::uint32_t kMostRecords = 1 << 20;
+constexpr auto kReadWait = std::chrono::milliseconds(3000); // a read's tick waited for this long
+constexpr std::size_t kRecordsPerTick = 200;      // each record a few calls: the game's frame barely longer
+
+// Whether `klass` is `wanted` or one of its subclasses.
+bool derivesFrom(std::uintptr_t klass, std::uintptr_t wanted)
+{
+    for (int depth = 0; klass && depth < kMostParents; ++depth, klass = word(klass + kClassParent))
+        if (klass == wanted)
+            return true;
+    return false;
+}
+
+// Every record of TweakDB's of class `wanted` or a subclass: the record objects (TweakDB keeps them for the session).
+std::vector<std::uintptr_t> tweakDbRecords(std::uintptr_t wanted)
+{
+    std::vector<std::uintptr_t> records;
+    const std::uintptr_t tweakDb = g_at.tweakDb ? reinterpret_cast<std::uintptr_t (*)()>(g_at.tweakDb)() : 0;
+    if (!tweakDb)
+        return records;
+    const std::uintptr_t map = tweakDb + kTweakDbByType, buckets = word(map + kMapIndexTable), nodes = word(map + kMapNodes);
+    const std::uint32_t capacity = half(map + kMapCapacity), stride = half(map + kMapNodeStride);
+    if (!buckets || !nodes || capacity > kMostBuckets || stride < kNodeValue + kArraySize)
+        return records;
+    for (std::uint32_t bucket = 0; bucket < capacity; ++bucket)
+        for (std::uint32_t index = half(buckets + bucket * sizeof(std::uint32_t)), seen = 0; index != kNoNode && seen < kMostBuckets; ++seen) {
+            const std::uintptr_t node = nodes + std::uintptr_t{index} * stride;
+            if (derivesFrom(word(node + kNodeKey), wanted)) {
+                const std::uintptr_t entries = word(node + kNodeValue);
+                const std::uint32_t count = std::min(half(node + kNodeValue + kArrayCount), kMostRecords);
+                for (std::uint32_t i = 0; entries && i < count; ++i)
+                    if (const std::uintptr_t record = word(entries + i * kHandleSize))
+                        records.push_back(record);
+            }
+            index = half(node + kNodeNext);
+        }
+    return records;
+}
+
+// A function of the object's class, without arguments, its result's first bytes in `result` (`text` a String's).
+bool callBare(std::uintptr_t rtti, std::uintptr_t object, const char* function, Bytes& result, std::string* text = nullptr)
+{
+    const std::uintptr_t found = methodOf(object, function);
+    std::vector<Value> none;
+    std::string error;
+    return found && half(found + kFuncParamCount) == 0 && invoke(rtti, found, object, none, result, error, {}, nullptr, text) &&
+           error.empty();
+}
+
+// An enum's value's name (its CName's hash), 0 when not one of its values.
+std::uint64_t enumName(std::uintptr_t type, std::int64_t value)
+{
+    const std::uint32_t count = half(type + kEnumCount);
+    const std::uintptr_t names = word(type + kEnumNames), values = word(type + kEnumValues);
+    for (std::uint32_t i = 0; names && values && count <= kMaxEnumValues && i < count; ++i)
+        if (static_cast<std::int64_t>(word(values + i * 8)) == value)
+            return word(names + i * 8);
+    return 0;
+}
+
+// A carried item's stat (gameItemData.GetStatValueByType, `value` its gamedataStatType), -1 when it has none.
+float statOf(std::uintptr_t rtti, std::uintptr_t data, std::optional<std::int64_t> value)
+{
+    const std::uintptr_t has = methodOf(data, "HasStatData"), get = methodOf(data, "GetStatValueByType");
+    if (!has || !get || !value || half(has + kFuncParamCount) != 1 || half(get + kFuncParamCount) != 1)
+        return -1;
+    std::vector<Value> values(1);
+    std::memcpy(values[0].data(), &*value, sizeof(*value));
+    Bytes result{};
+    std::string error;
+    if (!invoke(rtti, has, data, values, result, error) || !error.empty() || !result[0])
+        return -1;
+    if (!invoke(rtti, get, data, values, result, error) || !error.empty())
+        return -1;
+    float number = 0;
+    std::memcpy(&number, result.data(), sizeof(number));
+    return number;
+}
+
+// A result that is a handle: its object.
+std::uintptr_t objectOf(const Bytes& handle)
+{
+    std::uintptr_t object = 0;
+    std::memcpy(&object, handle.data(), sizeof(object));
+    return object;
+}
+
+// A CName's text in the game's language (GetLocalizedTextByKey, `localize`); "" when none.
+std::string localized(std::uintptr_t rtti, std::uintptr_t localize, const Bytes& key)
+{
+    std::string text;
+    if (!localize || !objectOf(key))
+        return text;
+    std::vector<Value> values(1);
+    std::memcpy(values[0].data(), key.data(), sizeof(std::uint64_t));
+    Bytes unused{};
+    std::string error;
+    invoke(rtti, localize, 0, values, unused, error, {}, nullptr, &text);
+    return text;
+}
+
+// An object's enum getter ("Type"): its value's name, hashed; 0 when none. The enums read are four bytes.
+std::uint64_t enumGetter(std::uintptr_t rtti, std::uintptr_t object, const char* getter)
+{
+    const std::uintptr_t function = object ? methodOf(object, getter) : 0;
+    const std::uintptr_t returned = function ? word(function + kFuncReturn) : 0;
+    Bytes result{};
+    if (!returned || !callBare(rtti, object, getter, result))
+        return 0;
+    std::int32_t value = 0;
+    std::memcpy(&value, result.data(), sizeof(value));
+    return enumName(word(returned), value);
+}
+
+// An item record's quality: its Value (higher is better) and its gamedataQuality's name (its values in its names'
+// order, not a scale).
+void readQuality(std::uintptr_t rtti, std::uintptr_t record, Item& item)
+{
+    Bytes quality{}, value{};
+    if (!callBare(rtti, record, "Quality", quality) || !objectOf(quality))
+        return;
+    if (callBare(rtti, objectOf(quality), "Value", value))
+        std::memcpy(&item.quality, value.data(), sizeof(item.quality));
+    item.qualityName = enumGetter(rtti, objectOf(quality), "Type");
+}
+
+// An item record's type: in the game's language, and its gamedataItemType's name.
+void readType(std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localize, Item& item)
+{
+    Bytes type{}, typeName{};
+    if (!callBare(rtti, record, "ItemType", type) || !objectOf(type))
+        return;
+    if (callBare(rtti, objectOf(type), "LocalizedType", typeName))
+        item.kind = localized(rtti, localize, typeName);
+    item.type = enumGetter(rtti, objectOf(type), "Type");
+}
+
+// An item record's id, name and description in the game's language, quality and type.
+std::optional<Item> itemOf(std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localize)
+{
+    Item item;
+    Bytes id{}, key{}, about{};
+    if (!callBare(rtti, record, "GetID", id) || !callBare(rtti, record, "DisplayName", key))
+        return std::nullopt;
+    std::memcpy(&item.id, id.data(), sizeof(item.id));
+    item.name = localized(rtti, localize, key);
+    if (!item.name.empty() && callBare(rtti, record, "LocalizedDescription", about))
+        item.description = localized(rtti, localize, about);
+    readQuality(rtti, record, item);
+    readType(rtti, record, localize, item);
+    return item;
 }
 
 // A call's object and function: a global one (no object), the character's, a kept result's (none held: `skipped`), or
@@ -952,6 +1151,109 @@ bool askGame(const std::function<void(std::uintptr_t rtti)>& question, int timeo
 
 } // namespace
 
+std::uint64_t Carried::record() const
+{
+    std::uint64_t record = 0;
+    std::memcpy(&record, id.data(), sizeof(record));
+    return record;
+}
+
+// The stats read from each carried item, by their gamedataStatType names.
+constexpr std::pair<const char*, float Carried::*> kCarriedStats[] = {
+    {"Weight", &Carried::weight}, {"Price", &Carried::price},     {"EffectiveDPS", &Carried::dps},
+    {"Armor", &Carried::armor},   {"Quality", &Carried::quality}, {"IsItemPlus", &Carried::plus}};
+
+// One carried item (a gameItemData): its id, quantity and stats (`stats`, kCarriedStats' values); none when unreadable.
+std::optional<Carried> carriedOf(std::uintptr_t rtti, std::uintptr_t data, const std::vector<std::optional<std::int64_t>>& stats)
+{
+    Carried item;
+    Bytes quantity{};
+    if (!data || !callBare(rtti, data, "GetID", item.id) || !callBare(rtti, data, "GetQuantity", quantity))
+        return std::nullopt;
+    std::memcpy(&item.quantity, quantity.data(), sizeof(item.quantity));
+    for (std::size_t i = 0; i < std::size(kCarriedStats); ++i)
+        item.*kCarriedStats[i].second = statOf(rtti, data, stats[i]);
+    return item;
+}
+
+// Whether the kit's hook is in the game (install worked); `error` says it is not.
+bool installed(std::string& error)
+{
+    if (!g_tick)
+        error = "not installed";
+    return g_tick != nullptr;
+}
+
+bool readCarried(std::vector<Carried>& carried, std::string& error)
+{
+    if (!installed(error))
+        return false;
+    bool done = false;
+    const bool ran = onGameThread([&] {
+        const std::uintptr_t rtti = registry();
+        std::uintptr_t klass = 0;
+        const std::uintptr_t system = rtti ? systemNamed(rtti, "gameTransactionSystem", klass) : 0;
+        const std::uintptr_t list = klass ? classFunction(klass, nameHash("GetItemList")) : 0;
+        const std::optional<Bytes> player = system ? playerHandle(rtti, error) : std::nullopt;
+        if (!list || !player || half(list + kFuncParamCount) != 2) {
+            if (error.empty())
+                error = "no gameTransactionSystem.GetItemList";
+            return;
+        }
+        // The list given to be filled (an out parameter): an empty DynArray, destroyed by its type once read.
+        std::vector<Value> values(2);
+        std::memcpy(values[0].data(), player->data(), player->size());
+        Bytes answer{};
+        const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[1].data());
+        const std::uintptr_t listType = word(pointers(word(list + kFuncParams), 2)[1]);
+        const bool listed = invoke(rtti, list, system, values, answer, error) && error.empty();
+        const std::uintptr_t entries = listed ? word(array) : 0;
+        const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
+        // The stats' gamedataStatType values, looked up once (the enum has thousands of names).
+        const std::uintptr_t statType = typeNamed(rtti, "gamedataStatType");
+        std::vector<std::optional<std::int64_t>> stats;
+        for (const auto& [name, field] : kCarriedStats)
+            stats.push_back(enumValue(statType, name));
+        carried.clear();
+        for (std::uint32_t i = 0; entries && i < count; ++i)
+            if (std::optional<Carried> item = carriedOf(rtti, word(entries + i * kHandleSize), stats))
+                carried.push_back(*item);
+        callVirtual(listType, kTypeDestruct, array); // filled even when the call then failed: freed either way
+        done = listed;
+    }, kReadWait, error);
+    return ran && done;
+}
+
+bool readItems(std::vector<Item>& items, std::string& error)
+{
+    std::vector<std::uintptr_t> records;
+    std::uintptr_t localize = 0;
+    if (!installed(error))
+        return false;
+    if (!onGameThread([&] {
+            if (const std::uintptr_t rtti = registry()) {
+                localize = globalFunction(rtti, nameHash("GetLocalizedTextByKey"));
+                if (localize && half(localize + kFuncParamCount) != 1)
+                    localize = 0; // itemOf gives it one argument: another signature, no names
+                records = tweakDbRecords(callVirtual(rtti, kRegistryGetClass, nameHash("gamedataItem_Record")));
+            }
+        }, kReadWait, error))
+        return false;
+    if (records.empty())
+        return error = g_at.tweakDb ? "TweakDB holds no item record" : "no game::data::GetTweakDB in the address file", false;
+    items.clear();
+    items.reserve(records.size());
+    for (std::size_t start = 0; start < records.size(); start += kRecordsPerTick)
+        if (!onGameThread([&] {
+                const std::uintptr_t rtti = registry();
+                for (std::size_t i = start; rtti && i < std::min(records.size(), start + kRecordsPerTick); ++i)
+                    if (std::optional<Item> item = itemOf(rtti, records[i], localize))
+                        items.push_back(std::move(*item));
+            }, kReadWait, error))
+            return false;
+    return true;
+}
+
 std::string install(const std::filesystem::path& addresses)
 {
     static std::mutex lock;
@@ -969,6 +1271,7 @@ std::string install(const std::filesystem::path& addresses)
             entryAddress(text, "\"symbol\": \"red::GameAppRunningState::OnTick\"")};
     g_at.weatherByName = id(kIdWeatherByName);
     g_at.weatherByIndex = id(kIdWeatherByIndex);
+    g_at.tweakDb = entryAddress(text, "\"symbol\": \"game::data::GetTweakDB\"");
     if (!g_at.stackVtable || !g_at.executeNative || !g_at.executeScripted || !g_at.registry || !g_at.engine || !g_at.stringCtor ||
         !g_at.onTick)
         return "the address file lacks an engine function (another game version?)";

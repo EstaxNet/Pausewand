@@ -52,6 +52,13 @@
 //     fov <calls>                            the view's degrees now: the last call's result, a float
 //                                            ("$camera = player.GetFPPCameraComponent(); $camera.GetFOV()")
 //     setfov <calls>                         sets them to {degrees}; with fov, the Pausewand page's Field of view
+//     give <calls>                           gives {count} of the item {key} (its record's TweakDBID, 0x...); with
+//                                            group lines, the Add items page: TweakDB's item records, named in the
+//                                            game's language
+//     remove <calls>                         takes {count} of the carried item {item} (its gameItemID, 0x...): with
+//                                            give, the Inventory page, what the character carries
+//     group <item type> <group>              the items of a gamedataItemType ("Wea_AssaultRifle") filed under
+//                                            <group> on the Add items page; an item of a type no line names is left out
 //     gold <call>                            adds {count} money: the Player page's Gold to add
 //     amount [world] <label> default=<amount> <calls>   an amount typed on the Player page, or the World page, run
 //                                            with {count} at each Enter
@@ -79,12 +86,13 @@ struct Line {
 
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
-        fov, setFov;
+        fov, setFov, give, remove;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> holds, worldHolds; // call: the calls run while on
     std::vector<Line> shows;             // call: the calls whose last result is shown
     std::map<std::string, std::string> descriptions;
+    std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group
 };
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);

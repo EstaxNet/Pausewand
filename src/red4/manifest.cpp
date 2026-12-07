@@ -22,10 +22,11 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},
     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},
+    {"give", &Manifest::give},       {"remove", &Manifest::remove},
 };
 
 // The single keys whose value is calls, checked as the rows' are.
-constexpr std::string_view kCallKeys[] = {"gold", "speed", "position", "teleport", "fov", "setfov"};
+constexpr std::string_view kCallKeys[] = {"gold", "speed", "position", "teleport", "fov", "setfov", "give", "remove"};
 
 // The keys that only work as a pair, and what the pair is for.
 constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::string_view> kPairs[] = {
@@ -191,6 +192,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !callsRead(row->payload, why))
                 return said("amount [world] <label> default=<amount> <calls>");
             onPage(*row, manifest.amounts, manifest.worldAmounts).push_back({row->label, row->payload, row->option("default")});
+        } else if (key == "group") {
+            std::string type, group;
+            if (!syntax::firstWord(rest, type, group) || group.empty() || !identifier(type))
+                return bad("group <item type> <group>");
+            manifest.groups[type] = group;
         } else if (key == "describe") {
             std::string row, explanation;
             if (!syntax::firstWord(rest, row, explanation) || explanation.empty())
@@ -211,6 +217,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             error = why;
             return std::nullopt;
         }
+    if (manifest.give.empty() != manifest.groups.empty() || (manifest.give.empty() && !manifest.remove.empty())) {
+        error = "the Add items page needs give and group lines together, and the Inventory's remove needs them too";
+        return std::nullopt;
+    }
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine4" || manifest.addresses.empty()) {
         error = "a REDengine 4 manifest needs game, exe, engine redengine4 and addresses";
         return std::nullopt;

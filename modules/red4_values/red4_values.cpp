@@ -9,6 +9,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/fov.hpp"
+#include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/positions.hpp"
 
@@ -28,10 +29,12 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -315,18 +318,320 @@ void addFieldOfView(const PwHost* host)
     host->describe(own, describedOr("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
 }
 
+// ---- Add items and Inventory (the manifest's give, remove and group lines): TweakDB's item records, named and described
+// in the game's language, filed by their item type; what the character carries.
+
+void runCalls(const std::string& text, const std::string& what, const std::string& done);
+
+struct CatalogItem {
+    std::string key, title, group, description; // key: the record's TweakDBID, "0x..." (the give line's {key})
+    std::string kind;                           // its type in the game's language, for a carried one's details
+};
+
+// The qualities, in the Quality stat's order (Common 0 to Legendary 4); gamedataQuality's names too.
+constexpr const char* kQualities[] = {"Common", "Uncommon", "Rare", "Epic", "Legendary"};
+
+// A carried item's quality (its Quality stat, "+" by its IsItemPlus stat), "" when none.
+std::string qualityOf(const xm::red4::Carried& item)
+{
+    if (!(item.quality >= 0 && item.quality < static_cast<float>(std::size(kQualities))))
+        return {};
+    return std::string(xm::tr(kQualities[static_cast<int>(item.quality)])) + (item.plus > 0 ? "+" : "");
+}
+
+// An item record's quality (its gamedataQuality's name), "" when none or Random (the loot's own roll).
+std::string qualityOf(const xm::red4::Item& item)
+{
+    std::vector<const char*> names(std::begin(kQualities), std::end(kQualities));
+    names.push_back("Iconic");
+    for (const char* name : names) {
+        if (item.qualityName == xm::red4::nameHash(name))
+            return xm::tr(name);
+        if (item.qualityName == xm::red4::nameHash(std::string(name) + "Plus"))
+            return std::string(xm::tr(name)) + "+";
+    }
+    return item.qualityName == xm::red4::nameHash("LegendaryPlusPlus") ? std::string(xm::tr("Legendary")) + "++" : "";
+}
+
+// A carried weapon's damage per second, a garment's armor, a line each; "" for neither.
+std::string combatText(const xm::red4::Carried* stats)
+{
+    std::string text;
+    if (stats && stats->dps > 0)
+        text = std::format("{}: {:.0f}", xm::tr("Damage"), stats->dps);
+    if (stats && stats->armor > 0)
+        text += std::format("{}{}: {:.0f}", text.empty() ? "" : "\n", xm::tr("Armor"), stats->armor);
+    return text;
+}
+
+// The text beside a tile: its type and quality, a carried item's stats (each when known: -1 none), then the game's
+// description.
+std::string details(const std::string& kind, const std::string& quality, const xm::red4::Carried* stats,
+                    const std::string& description)
+{
+    std::string text = kind;
+    if (!quality.empty())
+        text += (text.empty() ? "" : " · ") + quality;
+    const std::string weight = stats && stats->weight >= 0 ? std::format("{:.1f}", stats->weight) : "";
+    const std::string value = stats && stats->price > 0 ? std::format("{:.0f}", stats->price) : "";
+    for (const std::string& part : {combatText(stats), xm::modules::itemDetails(weight, value, description)})
+        if (!part.empty())
+            text += (text.empty() ? "" : "\n") + part;
+    return text;
+}
+
+// A carried item as the Inventory grid shows it.
+struct CarriedItem {
+    std::string id, title, group, description; // id: its gameItemID's bytes, "0x..." (the remove line's {item})
+    std::string key;                            // its catalog tile's key (the give line's {key})
+    int quantity = 0;
+};
+
+std::mutex g_catalogLock;
+std::vector<CatalogItem> g_catalog;                         // under g_catalogLock
+std::map<std::uint64_t, CatalogItem> g_named;               // every named item of a group, by record (under g_catalogLock)
+bool g_catalogRead = false;                                 // under g_catalogLock
+std::vector<CarriedItem> g_carried;                         // as last read (under g_catalogLock)
+std::map<std::string, int> g_carriedByKey;                  // a catalog tile's key -> how many carried (under g_catalogLock)
+bool g_carriedRead = false;                                 // under g_catalogLock
+std::vector<CatalogItem> g_catalogShown;                    // what each grid's tiles were filled from (render thread)
+std::vector<CarriedItem> g_carriedShown;
+std::atomic<long long> g_carriedWanted = 0;                 // when a grid last asked (ms since the clock's epoch)
+constexpr long long kCarriedWantedMs = 3000;                // a grid asked this lately: what is carried read again
+constexpr long long kCarriedEveryMs = 1000;                 // read again at most this often (each read: one game frame)
+long long g_carriedReadMs = 0;                              // when it was last read (worker only)
+constexpr long long kCatalogRetryMs = 10000;                // a read the game did not answer, tried again
+long long g_catalogTriedMs = -kCatalogRetryMs;              // worker only
+
+// A record's TweakDBID as the give line takes it: "0x0B00000012345678".
+std::string recordKey(std::uint64_t id)
+{
+    return std::format("0x{:016X}", id);
+}
+
+// A carried item's gameItemID as the remove line takes it: its bytes in memory order, "0x...".
+std::string itemKey(const xm::red4::Bytes& id)
+{
+    std::string text = "0x";
+    for (const std::uint8_t byte : id)
+        text += std::format("{:02X}", byte);
+    return text;
+}
+
+long long nowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// The manifest makes the item pages: give and group lines (remove too, for the Inventory).
+bool itemPages()
+{
+    return !g_manifest->give.empty() && !g_manifest->groups.empty();
+}
+
+bool catalogWanted()
+{
+    if (!itemPages())
+        return false;
+    const std::lock_guard lock(g_catalogLock);
+    return !g_catalogRead && nowMs() - g_catalogTriedMs >= kCatalogRetryMs;
+}
+
+bool carriedWanted()
+{
+    const long long now = nowMs();
+    return !g_manifest->remove.empty() && now - g_carriedWanted.load() < kCarriedWantedMs && now - g_carriedReadMs >= kCarriedEveryMs;
+}
+
+// On the worker, once the character is there: every named item of a type a group line names.
+void readCatalog()
+{
+    g_catalogTriedMs = nowMs();
+    std::vector<xm::red4::Item> items;
+    std::string error;
+    if (!xm::red4::readItems(items, error)) {
+        say("catalog: " + error);
+        return;
+    }
+    std::map<std::uint64_t, const std::string*> groups;
+    for (const auto& [type, group] : g_manifest->groups)
+        groups.emplace(xm::red4::nameHash(type), &group);
+    // One tile per name in a group: an item's records (its qualities, the presets its wearers carry) share one, the best
+    // quality given (the lowest id among equals: the same from one session to the next).
+    std::map<std::pair<std::string, std::string>, const xm::red4::Item*> best;
+    std::map<std::uint64_t, CatalogItem> named;
+    for (const xm::red4::Item& item : items)
+        if (const auto group = groups.find(item.type); group != groups.end() && !item.name.empty()) {
+            const xm::red4::Item*& kept = best[{*group->second, item.name}];
+            if (!kept || item.quality > kept->quality || (item.quality == kept->quality && item.id < kept->id))
+                kept = &item;
+            named[item.id] = {"", item.name, *group->second, item.description, item.kind};
+        }
+    std::vector<CatalogItem> catalog;
+    for (const auto& [shown, item] : best)
+        catalog.push_back({recordKey(item->id), shown.second, shown.first,
+                           details(item->kind, qualityOf(*item), nullptr, item->description)});
+    // A carried record's tile: the one shown under its name, whichever record it is.
+    for (auto& [id, item] : named)
+        item.key = recordKey(best.at({item.group, item.title})->id);
+    say(std::format("catalog: {} item records, {} shown", items.size(), catalog.size()));
+    const std::lock_guard lock(g_catalogLock);
+    g_catalog = std::move(catalog);
+    g_named = std::move(named);
+    g_catalogRead = true;
+}
+
+// On the worker, while a grid is open: what the character carries, the items the catalog names.
+void readCarried()
+{
+    g_carriedReadMs = nowMs();
+    std::vector<xm::red4::Carried> carried;
+    std::string error;
+    static std::string lastError; // worker only: said once, not at each read
+    if (!xm::red4::readCarried(carried, error)) {
+        if (error != lastError)
+            say("carried: " + error);
+        lastError = error;
+        return;
+    }
+    lastError.clear();
+    const std::lock_guard lock(g_catalogLock);
+    g_carried.clear();
+    g_carriedByKey.clear();
+    for (const xm::red4::Carried& item : carried) {
+        const auto named = g_named.find(item.record());
+        if (named == g_named.end() || item.quantity <= 0)
+            continue; // an item no group names: a quest's, a shard
+        g_carried.push_back({itemKey(item.id), named->second.title, named->second.group,
+                             details(named->second.kind, qualityOf(item), &item, named->second.description), named->second.key,
+                             item.quantity});
+        g_carriedByKey[named->second.key] += item.quantity;
+    }
+    std::ranges::sort(g_carried, {}, [](const CarriedItem& item) { return std::tie(item.group, item.title, item.id); });
+    g_carriedRead = true;
+}
+
+void fillCatalog(PwPage* page, void*)
+{
+    g_carriedWanted = nowMs(); // the quantities carried, beside the tiles
+    std::map<std::string, int> carried;
+    {
+        const std::lock_guard lock(g_catalogLock);
+        if (!g_catalogRead) {
+            g_host->decorate(page, "add", "");
+            g_host->loading(page, "Reading the catalog");
+            return;
+        }
+        if (g_catalogShown.size() != g_catalog.size())
+            g_catalogShown = g_catalog;
+        carried = g_carriedByKey;
+    }
+    g_host->decorate(page, "add", xm::later("Items in the catalog: {}", g_catalogShown.size()).c_str());
+    for (const CatalogItem& item : g_catalogShown) {
+        const auto found = carried.find(item.key);
+        g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()),
+                     found == carried.end() ? "" : std::format("x {}", found->second).c_str(), "", false);
+        g_host->describe(page, item.description.c_str());
+    }
+}
+
+void fillCarried(PwPage* page, void*)
+{
+    g_carriedWanted = nowMs();
+    {
+        const std::lock_guard lock(g_catalogLock);
+        if (!g_catalogRead || !g_carriedRead) {
+            g_host->decorate(page, "inventory", "");
+            g_host->loading(page, g_catalogRead ? "Reading the items carried" : "Reading the catalog");
+            return;
+        }
+        g_carriedShown = g_carried;
+    }
+    g_host->decorate(page, "inventory", xm::later("Items carried: {}", g_carriedShown.size()).c_str());
+    for (const CarriedItem& item : g_carriedShown) {
+        g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()), std::format("x {}", item.quantity).c_str(), "", false);
+        g_host->describe(page, item.description.c_str());
+    }
+}
+
+// What a banner names: "Overture", or "Overture x3" for more than one.
+std::string counted(const std::string& title, int count)
+{
+    return count > 1 ? std::format("{} x{}", title, count) : title;
+}
+
+// The give line with an item's record, `n` of it.
+void giveItem(const std::string& key, const std::string& title, int n)
+{
+    runCalls(xm::red4::fill(g_manifest->give, {{"key", key}, {"count", std::to_string(n)}}), "Add items",
+             xm::trf("Added {}", counted(title, n)));
+}
+
+// The give line on a grid's tiles picked, each its own run: one the game refuses leaves the others given.
+template <typename Tile>
+void giveTiles(const std::vector<Tile>& shown, const size_t* tiles, size_t count, int quantity)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (tiles[i] < shown.size())
+            giveItem(shown[tiles[i]].key, shown[tiles[i]].title, std::max(quantity, 1));
+    g_carriedWanted = nowMs();
+}
+
+void giveItems(void*, const size_t* tiles, size_t count, int quantity)
+{
+    giveTiles(g_catalogShown, tiles, count, quantity);
+}
+
+// The Inventory's Enter, as in the other kits: more of the carried items picked.
+void giveCarried(void*, const size_t* tiles, size_t count, int quantity)
+{
+    giveTiles(g_carriedShown, tiles, count, quantity);
+}
+
+// The remove line on the tiles picked: as many as chosen, never more than carried.
+void removeItems(void*, const size_t* tiles, size_t count, int quantity)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (tiles[i] < g_carriedShown.size()) {
+            const CarriedItem& item = g_carriedShown[tiles[i]];
+            const int n = std::clamp(quantity, 1, item.quantity);
+            runCalls(xm::red4::fill(g_manifest->remove, {{"item", item.id}, {"count", std::to_string(n)}}), "Inventory",
+                     xm::trf("Removed {}", counted(item.title, n)));
+        }
+    g_carriedWanted = nowMs();
+}
+
+void addItemPages(const PwHost* host)
+{
+    if (!itemPages())
+        return;
+    if (!g_manifest->remove.empty()) {
+        PwPage* inventory = host->grid(host->root, "Inventory", "Add", fillCarried, giveCarried, nullptr);
+        host->alternate(inventory, "Remove", removeItems, nullptr);
+        host->decorate(inventory, "inventory", "");
+    }
+    PwPage* catalog = host->grid(host->root, "Add items", "Add", fillCatalog, giveItems, nullptr);
+    host->decorate(catalog, "add", "");
+}
+
 // What the worker does at each pass, after a queued job: the speed and the shown values (once the game has its
-// character), the switches and holds.
+// character), the switches and holds; the catalog, once; what is carried, while a grid shows it.
 void pass()
 {
     // The game asked once, and only while it ticks: at its start or in a load, each question would wait kCallWaitMs.
-    const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted();
+    const bool wanted =
+        !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted() || catalogWanted() ||
+        carriedWanted();
     const bool ready = wanted && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
     if (ready) {
         applySpeed();
         readShown();
         if (fieldOfViewWanted())
             holdFieldOfView();
+        if (catalogWanted())
+            readCatalog();
+        if (carriedWanted())
+            readCarried();
     }
     applyToggles(ready);
 }
@@ -457,6 +762,7 @@ void addPages(const PwHost* host)
     for (const xm::red4::Line& amount : manifest.amounts)
         addAmount(host, player, amount, kGivesAmount);
     addSwitches(host, player, manifest.holds, manifest.toggles);
+    addItemPages(host);
     if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty() && manifest.speed.empty() &&
         manifest.worldAmounts.empty() && manifest.position.empty())
         return;
