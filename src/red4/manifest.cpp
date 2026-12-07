@@ -8,6 +8,7 @@
 #include <set>
 #include <charconv>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace xm::red4 {
@@ -19,6 +20,17 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"theme", &Manifest::theme},     {"translations", &Manifest::translations},
     {"build", &Manifest::build},     {"addresses", &Manifest::addresses},
     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},
+    {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
+    {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},
+};
+
+// The single keys whose value is calls, checked as the rows' are.
+constexpr std::string_view kCallKeys[] = {"gold", "speed", "position", "teleport", "fov", "setfov"};
+
+// The keys that only work as a pair, and what the pair is for.
+constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::string_view> kPairs[] = {
+    {&Manifest::position, &Manifest::teleport, "saved positions need position and teleport together"},
+    {&Manifest::fov, &Manifest::setFov, "the field of view needs fov and setfov together"},
 };
 
 constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a few frames
@@ -130,7 +142,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     if (!read)
         return std::nullopt;
     Manifest manifest;
+    int order = 0;
     for (const syntax::Line& line : *read) {
+        ++order;
         const std::string& key = line.kind;
         const std::string& rest = line.rest;
         const auto bad = [&](std::string_view usage) {
@@ -146,7 +160,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
-            if ((key == "gold" || key == "speed") && !callsRead(rest, why))
+            if (std::ranges::find(kCallKeys, key) != std::end(kCallKeys) && !callsRead(rest, why))
                 return said(key + " <calls>");
             *single = rest;
         } else if (key == "button" || key == "hold") {
@@ -159,13 +173,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !onOffRead(calls, off, key == "hold", why))
                 return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] <calls> [/ <off calls>]" : "button [world] <label> <calls>");
             auto& lines = key == "button" ? onPage(*row, manifest.calls, manifest.worldCalls) : onPage(*row, manifest.holds, manifest.worldHolds);
-            lines.push_back({row->label, calls, {}, off, every});
+            lines.push_back({row->label, calls, {}, off, every, order});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();
             if (!row || !syntax::onlyKnown(*row, {}, {}, why) || off.empty() || !onOffRead(on, off, true, why))
                 return said("switch [world] <label> <on calls> / <off calls>");
-            onPage(*row, manifest.toggles, manifest.worldToggles).push_back({row->label, on, {}, off});
+            onPage(*row, manifest.toggles, manifest.worldToggles).push_back({row->label, on, {}, off, 0, order});
         } else if (key == "show") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !callsRead(row->payload, why))
@@ -192,6 +206,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return bad("unknown line " + key);
         }
     }
+    for (const auto& [first, second, why] : kPairs)
+        if ((manifest.*first).empty() != (manifest.*second).empty()) {
+            error = why;
+            return std::nullopt;
+        }
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine4" || manifest.addresses.empty()) {
         error = "a REDengine 4 manifest needs game, exe, engine redengine4 and addresses";
         return std::nullopt;

@@ -20,9 +20,13 @@
 //     receiver   none: a global function; `player`: the character; `weather`: the world's weather (Set(<state>,
 //                <blend seconds>, <priority>), Reset(<blend seconds>)); any other: a game system's class
 //                ("gameTransactionSystem"), its instance asked of the game, or a class's static function
+//     set        the kit's own <object>.set(<property>, <value>): a property of the object written (its class's or a
+//                parent's, a script's private one too, by its registry name: no m_), when it holds a plain value
+//                (Bool, number, CName, enum)
 //     arguments  read by their parameter's type: Bool (true, false), the integers, Float, CName and String (quoted or
 //                not), TweakDBID (a record's name, "Items.money"), gameItemID (a record's name: a stackable item), an enum's value by its name or number, any
 //                other type a whole number;
+//                numbers separated by spaces a struct's floats in order ("{x} {y} {z} 1" a Vector4);
 //                `player` the character's handle, `playerid` its EntityID, `game` the game instance, `none` zeros,
 //                whatever the type
 //
@@ -41,6 +45,13 @@
 //     show <label> <calls>                   a value at the top of the Player page: the last call's result (a number),
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
 //     speed <calls>                          the World page's Game speed, {speed} the factor chosen (0.25 to 4)
+//     position <calls>                       where the character stands: the last call's result, x, y and z floats
+//                                            first ("player.GetWorldPosition()")
+//     teleport <calls>                       moves the character to {x} {y} {z}; with position, the World page's
+//                                            saved positions
+//     fov <calls>                            the view's degrees now: the last call's result, a float
+//                                            ("$camera = player.GetFPPCameraComponent(); $camera.GetFOV()")
+//     setfov <calls>                         sets them to {degrees}; with fov, the Pausewand page's Field of view
 //     gold <call>                            adds {count} money: the Player page's Gold to add
 //     amount [world] <label> default=<amount> <calls>   an amount typed on the Player page, or the World page, run
 //                                            with {count} at each Enter
@@ -63,10 +74,12 @@ struct Line {
     std::string amount; // an amount line's default
     std::string off;    // a switch's off calls (its call: the on ones), a hold's at its turning off
     int every = 0;      // a hold's period in milliseconds (0: the module's own)
+    int order = 0;      // its line in the manifest: a page's holds and switches shown in the manifest's order
 };
 
 struct Manifest {
-    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed;
+    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
+        fov, setFov;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> holds, worldHolds; // call: the calls run while on

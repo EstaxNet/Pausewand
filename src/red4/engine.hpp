@@ -25,13 +25,15 @@ std::string install(const std::filesystem::path& addresses);
 // keep stays there, holding its references (a modifier kept alive to be removed later) until replaced or released;
 // without it, what they keep is given back at the end of the run. `last`, when given, gets the last call's result as a
 // number (a show row's value), none when it returns none.
+using Bytes = std::array<std::uint8_t, 16>; // a result's first bytes, a handle (object, reference count)
 struct KeptValue {
-    std::array<std::uint8_t, 16> bytes{}; // a handle (object, reference count), or a result's first bytes
-    std::uintptr_t type = 0;              // its type, when the reference is held here (given back by it); 0: none held
+    Bytes bytes{};           // a handle (object, reference count), or a result's first bytes
+    std::uintptr_t type = 0; // its type, when the reference is held here (given back by it); 0: none held
 };
 using Kept = std::map<std::string, KeptValue>;
+// `lastBytes`, when given, gets its first 16 bytes (a Vector4's x, y, z, w).
 bool run(const std::vector<std::string>& calls, std::string& out, int timeoutMs, Kept* kept = nullptr,
-         std::optional<double>* last = nullptr);
+         std::optional<double>* last = nullptr, Bytes* lastBytes = nullptr);
 // What `kept` holds given back, at the game's next tick (the module's, when a switch is turned off); emptied.
 void release(Kept& kept, int timeoutMs);
 

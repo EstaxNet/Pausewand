@@ -1644,7 +1644,10 @@ void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, c
     const ImVec2 screen = draw.GetClipRectMax();
     const float x1 = screen.x - 32.0f * s, y0 = screen.y - 32.0f * s - height;
     const Box box{x1 - width, y0, x1, y0 + height};
-    card(draw, box, th().radiusChip * s, withAlpha(th().card, 250), th().borderStrong, 1.0f);
+    // Over the game, not over the menu's panel: the panel's color, opaque, under the card's own (a card is a veil, often
+    // white and nearly clear, #FFFFFF08: made opaque it was white under white text).
+    draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, withAlpha(th().panel, 250), th().radiusChip * s);
+    card(draw, box, th().radiusChip * s, th().card, th().borderStrong, 1.0f);
     draw.AddCircleFilled({box.x0 + 22.0f * s, y0 + height / 2.0f}, 5.0f * s, th().on);
     draw.PushClipRect({box.x0, box.y0}, {box.x1 - 16.0f * s, box.y1}, true);
     body.left(box.x0 + 40.0f * s, y0, height, th().text, fitted(body, text, width - 16.0f * s - 40.0f * s));

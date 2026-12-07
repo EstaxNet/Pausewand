@@ -4,6 +4,7 @@
 // degrees added to the game's own view; a view the game changes itself (a zoom, its own setting) becomes the one they
 // are added to. Header only.
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -33,11 +34,15 @@ public:
         const std::optional<double> now = read(error);
         if (!now || !(*now > kLeast && *now < kMost))
             return now ? "not a view in degrees" : error; // nothing added to a camera not made yet
-        if (!written_ || std::abs(*now - *written_) > kSame)
+        const bool ours = blending(*now) || (written_ && std::abs(*now - *written_) <= kSame);
+        last_ = *now;
+        if (!ours)
             base_ = *now; // the game's own, changed since
         const double wanted = base_ + degrees;
         const auto kept = degrees == 0 ? std::nullopt : std::optional(wanted); // back at the game's own: let go
-        if (std::abs(*now - wanted) <= kSame) {
+        // There already, or on its way there (a blend toward what was written): nothing to write.
+        const bool onItsWay = ours && std::abs(*written_ - wanted) <= kSame;
+        if (std::abs(*now - wanted) <= kSame || onItsWay) {
             written_ = kept;
             return {};
         }
@@ -48,7 +53,17 @@ public:
     }
 
 private:
+    // A camera that blends toward what it is given (REDengine 4's): a view closer to the one written than the last one
+    // read, on the same side, is that blend on its way, not the game's own view changed. One that stopped short is the
+    // game's (a load in the blend's middle). Any step counts: an easing blend's last steps are smaller than kSame.
+    bool blending(double now) const
+    {
+        return written_ && last_ && (now - *written_) * (*last_ - *written_) >= 0 &&
+               std::abs(now - *written_) < std::abs(*last_ - *written_);
+    }
+
     std::optional<double> written_; // what was last given to the game
+    std::optional<double> last_;    // the view read at the last pass
     double base_ = 0;               // the game's own view
 };
 

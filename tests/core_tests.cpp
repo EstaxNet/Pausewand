@@ -20,6 +20,7 @@
 #include "red3/bindings.hpp"
 #include "red3/manifest.hpp"
 #include "red4/manifest.hpp"
+#include "../modules/common/fov.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
 #include "unreal/map_entry.hpp"
@@ -2320,6 +2321,16 @@ static void red4Manifest()
     const auto shown = red4Lines("show Level $s = C.Get(PlayerDevelopmentSystem); $s.GetProficiencyLevel(player, Level)\n"
                                  "speed T.SetTimeDilation(Pausewand, {speed}, 0, none, none, none)\n");
     CHECK(shown && shown->shows.size() == 1 && shown->shows[0].label == "Level" && !shown->speed.empty());
+    const auto places = red4Lines("position player.GetWorldPosition()\nteleport T.Teleport(player, {x} {y} {z} 1, 0 0 0)\n");
+    CHECK(places && places->position == "player.GetWorldPosition()" && !places->teleport.empty());
+    CHECK(!red4Lines("position player.GetWorldPosition()\n") && error.find("together") != std::string::npos);
+    const auto view = red4Lines("fov $c = player.GetFPPCameraComponent(); $c.GetFOV()\n"
+                                "setfov $c = player.GetFPPCameraComponent(); $c.SetFOV({degrees})\n");
+    CHECK(view && view->fov == "$c = player.GetFPPCameraComponent(); $c.GetFOV()" && !view->setFov.empty());
+    CHECK(!red4Lines("setfov player.SetFOV({degrees})\n") && error.find("fov and setfov together") != std::string::npos);
+    CHECK(!red4Lines("fov $c.GetFOV()\nsetfov player.SetFOV({degrees})\n")); // $c never kept
+    const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A
+    CHECK(mixed && mixed->toggles[0].order < mixed->holds[0].order);
     const auto ignored = xm::red4::parseGuarded("?S.RemoveModifier(playerid, $m)", error);
     CHECK(ignored && ignored->ignoreFalse && !ignored->once && ignored->call.function == "RemoveModifier");
     CHECK(!red4Lines("button Typo $m = S.Make(); S.Use($mod)\n") && error.find("$mod is not kept") != std::string::npos);
@@ -2836,8 +2847,47 @@ void weighing()
     CHECK(near(xm::reweigh({0, 0}, 2.0, {}), {0, 0})); // a row of nothing stays so
 }
 
+// The field of view held over a camera that blends toward what it is given (REDengine 4's SetFOV, 2026-12-07): the
+// blend's steps are not the game's own view changing; a load's camera, or the game's own change, is.
+void fieldOfViewBlend()
+{
+    namespace fov = xm::modules::fov;
+    double view = 60, target = 60; // the camera's view now, and where it blends to
+    const auto read = [&](std::string&) -> std::optional<double> { return view; };
+    const auto write = [&](double degrees, std::string&) { target = degrees; return true; };
+    const auto blend = [&] { view += std::clamp(target - view, -1.0, 1.0); };
+    // The module's passes: each holds the choice, then the camera blends one step.
+    const auto passes = [&](fov::Holder& holder, int choice, int count) {
+        for (int pass = 0; pass < count; ++pass) {
+            CHECK(holder.hold(choice, read, write).empty());
+            blend();
+        }
+    };
+    fov::Holder holder;
+    const int plus20 = 6;
+    passes(holder, plus20, 40);
+    CHECK(std::abs(view - 80) < 0.01 && std::abs(target - 80) < 0.01); // no runaway: 60 + 20
+    view = target = 60; // a load: a new camera at the same game's own 60, given its 80 again
+    CHECK(holder.hold(plus20, read, write).empty() && std::abs(target - 80) < 0.01);
+    for (int pass = 0; pass < 40; ++pass)
+        blend();
+    view = target = 70; // a load: a new camera, the game's own 70
+    passes(holder, plus20, 40);
+    CHECK(std::abs(view - 90) < 0.01);
+    passes(holder, fov::kNone, 40); // back at +0°: the game's own given back once
+    CHECK(std::abs(view - 70) < 0.01);
+    // An easing blend (a third of the way each pass): its last steps, under kSame, are still the blend.
+    fov::Holder eased;
+    for (int pass = 0; pass < 60; ++pass) {
+        CHECK(eased.hold(plus20, read, write).empty());
+        view += (target - view) / 3;
+    }
+    CHECK(std::abs(view - 90) < 0.01 && std::abs(target - 90) < 0.01); // no runaway: 70 + 20
+}
+
 int main()
 {
+    fieldOfViewBlend();
     sdkFieldsAdded();
     manifestSyntax();
     red3Manifest();

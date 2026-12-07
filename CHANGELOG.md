@@ -13,7 +13,20 @@ date; until then, everything is under "Unreleased".
 
 - Player module for REDengine 4 games (`red4_values`): Player and World pages from a manifest of calls of the
   game's own functions, found through the engine's registry and run on the game's thread ([REDengine 4 manifests](docs/redengine4.md)).
-  Buttons, switches (given again after a load), Gold to add and amounts.
+  Buttons, switches (given again after a load), holds (calls run again and again while on, every= their period), Gold
+  to add and amounts on both pages, values shown at the top of the Player page, the World page's Game speed and saved
+  positions, the world's weather, and the Pausewand page's Field of view. Switches and holds show in the manifest's
+  order. A call may keep its result for the next ones (`$x = ...`), run only when a condition holds
+  (`if <getter> < 100`), or ignore a false result (`?`); the game's scripted functions, classes' static functions and
+  enums by name are called as the engine calls them; the kit's own `set` writes an object's property.
+- Menu texts the REDengine 4 module shows, and those games now share (the weather, Infinite stamina, Freeze time, Fast
+  travel from anywhere, Always critical hits), in every language.
+
+### Fixed
+
+- The Field of view no longer drifts on a camera that blends toward the view it is given.
+- A notice is readable over a light theme's card: drawn on the panel's color.
+- The Spanish, Polish, Russian, Japanese, Korean and Chinese text of "Other characters die from the first hit."
 
 ## [0.5.0] - 2026-12-06
 

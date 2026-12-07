@@ -8,12 +8,15 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/fov.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/positions.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -26,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -254,16 +258,75 @@ void applyToggles(bool ready)
     }
 }
 
+// The last call's result read as `count` floats from its start (a Float, a Vector4's x, y, z); false and `why` when a
+// call failed.
+bool resultFloats(const std::string& text, float* out, std::size_t count, std::string& why)
+{
+    xm::red4::Bytes bytes{};
+    if (!xm::red4::run(xm::red4::calls(text), why, kCallWaitMs, nullptr, nullptr, &bytes))
+        return false;
+    std::memcpy(out, bytes.data(), count * sizeof(float));
+    return true;
+}
+
+// ---- The Pausewand page's Field of view (the manifest's fov and setfov lines, common/fov): degrees added to the game's
+// own view.
+
+int g_fovChoice = xm::modules::fov::kNone; // the menu's (read through atomic_ref)
+int g_fovHeld = xm::modules::fov::kNone;   // the choice last held (worker only): back at +0°, one more pass gives the view back
+
+// On the worker, at each pass where the character is there.
+void holdFieldOfView()
+{
+    static xm::modules::fov::Holder holder;
+    static std::string lastError;
+    const int choice = std::atomic_ref(g_fovChoice).load();
+    const std::string error = holder.hold(
+        choice,
+        [](std::string& why) -> std::optional<double> {
+            float degrees = 0;
+            return resultFloats(g_manifest->fov, &degrees, 1, why) ? std::optional<double>(degrees) : std::nullopt;
+        },
+        [](double degrees, std::string& why) {
+            return xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->setFov, {{"degrees", std::format("{:.4f}", degrees)}})), why,
+                                 kCallWaitMs);
+        });
+    if (error.empty())
+        g_fovHeld = choice;
+    if (error != lastError && !error.empty())
+        say("Field of view: " + error);
+    lastError = error;
+}
+
+// Held while a choice is made, and once more back at +0°: the game's own view given back.
+bool fieldOfViewWanted()
+{
+    namespace fov = xm::modules::fov;
+    return !g_manifest->fov.empty() && (std::atomic_ref(g_fovChoice).load() != fov::kNone || g_fovHeld != fov::kNone);
+}
+
+void addFieldOfView(const PwHost* host)
+{
+    if (g_manifest->fov.empty())
+        return;
+    PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, as in the other kits
+    namespace fov = xm::modules::fov;
+    host->choice(own, "Field of view", &g_fovChoice, fov::kNames, static_cast<int>(std::size(fov::kNames)));
+    host->describe(own, describedOr("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
+}
+
 // What the worker does at each pass, after a queued job: the speed and the shown values (once the game has its
 // character), the switches and holds.
 void pass()
 {
     // The game asked once, and only while it ticks: at its start or in a load, each question would wait kCallWaitMs.
-    const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive();
+    const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted();
     const bool ready = wanted && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
     if (ready) {
         applySpeed();
         readShown();
+        if (fieldOfViewWanted())
+            holdFieldOfView();
     }
     applyToggles(ready);
 }
@@ -296,6 +359,23 @@ void runCalls(const std::string& text, const std::string& what, const std::strin
     });
 }
 
+// ---- Saved positions (common/positions): the character's place from the position line, set by its teleport line.
+
+std::optional<xm::modules::positions::Place> characterPlace()
+{
+    std::string out;
+    float xyz[3] = {};
+    if (!resultFloats(g_manifest->position, xyz, std::size(xyz), out))
+        return std::nullopt;
+    return xm::modules::positions::Place{g_manifest->game, xyz[0], xyz[1], xyz[2]}; // one world: the game's name
+}
+
+bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
+{
+    return xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->teleport, xm::modules::positions::coordinates(place))), why,
+                         kCallWaitMs);
+}
+
 // ---- Pages
 
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& calls)
@@ -309,22 +389,23 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line
     }
 }
 
-void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& lines, bool held = false)
-{
-    for (const xm::red4::Line& line : lines) {
-        g_toggles.push_back(std::make_unique<Toggle>(Toggle{&line, held}));
-        if (held && line.every)
-            g_pass = std::min(g_pass, std::chrono::milliseconds(line.every));
-        host->toggle(page, line.label.c_str(), &g_toggles.back()->shown);
-        host->describe(page, describedOr(line.label, kThroughGame));
-    }
-}
-
-// A page's holds, then its switches.
+// A page's holds and switches, in the manifest's order: the creator groups them (survival, combat, moving), whatever kind
+// each is.
 void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& holds, const std::vector<xm::red4::Line>& toggles)
 {
-    addToggles(host, page, holds, true);
-    addToggles(host, page, toggles);
+    std::vector<std::pair<const xm::red4::Line*, bool>> rows; // a line, held
+    for (const xm::red4::Line& line : holds)
+        rows.emplace_back(&line, true);
+    for (const xm::red4::Line& line : toggles)
+        rows.emplace_back(&line, false);
+    std::ranges::stable_sort(rows, {}, [](const auto& row) { return row.first->order; });
+    for (const auto& [line, held] : rows) {
+        g_toggles.push_back(std::make_unique<Toggle>(Toggle{line, held}));
+        if (held && line->every)
+            g_pass = std::min(g_pass, std::chrono::milliseconds(line->every));
+        host->toggle(page, line->label.c_str(), &g_toggles.back()->shown);
+        host->describe(page, describedOr(line->label, kThroughGame));
+    }
 }
 
 // An amount typed on the Player page, run with {count} at each Enter, the one typed kept for the next times.
@@ -362,6 +443,7 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red4::Line& line, con
 void addPages(const PwHost* host)
 {
     const xm::red4::Manifest& manifest = *g_manifest;
+    addFieldOfView(host);
     PwPage* player = host->page(host->root, "Player");
     host->decorate(player, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
     for (std::size_t i = 0; i < manifest.shows.size(); ++i)
@@ -376,12 +458,17 @@ void addPages(const PwHost* host)
         addAmount(host, player, amount, kGivesAmount);
     addSwitches(host, player, manifest.holds, manifest.toggles);
     if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty() && manifest.speed.empty() &&
-        manifest.worldAmounts.empty())
+        manifest.worldAmounts.empty() && manifest.position.empty())
         return;
     PwPage* world = host->page(host->root, "World");
+    // Game speed first, as in the other kits.
     if (!manifest.speed.empty()) {
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
         host->describe(world, describedOr("Game speed", "Slows the whole game down or speeds it up. Set again after each load."));
+    }
+    if (!manifest.position.empty()) {
+        xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
+                                    {characterPlace, moveCharacter, [](std::function<void()> job) { later(std::move(job)); }});
     }
     addCalls(host, world, manifest.worldCalls);
     for (const xm::red4::Line& amount : manifest.worldAmounts)

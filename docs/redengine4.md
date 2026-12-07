@@ -55,6 +55,8 @@ describe "Full health" Back to full health at once.
 | `hold [world] <label> [every=<ms>] <calls> [/ <off calls>]` | A switch on the Player page, or the World page, whose calls run again and again while it is on (twice a second, or every `<ms>`, 50 at least): what they set is kept, "Infinite health" keeping the health pool at its most. Its off calls, if any, run once when it is turned off. Its calls wait while the game is paused (the menu open over it). |
 | `show <label> <calls>` | A value at the top of the Player page: the last call's result, a number, read once a second. |
 | `speed <calls>` | The World page's Game speed: `{speed}` is the factor chosen, x0.25 to x4. |
+| `fov <calls>`, `setfov <calls>` | Together, the Pausewand page's Field of view, degrees added to the game's own view (as in the other kits): `fov`'s last call gives the view's degrees (a float), `setfov` sets them to `{degrees}`. |
+| `position <calls>`, `teleport <calls>` | Together, the World page's saved positions: `position`'s last call gives where the character stands (a Vector4's x, y, z), `teleport` moves it to `{x} {y} {z}`. |
 | `gold <call>` | The Player page's Gold to add: the call run with `{count}`, the amount typed. |
 | `amount [world] <label> default=<amount> <calls>` | An amount typed on the Player page, or the World page, run with `{count}` at each Enter. |
 | `describe <row text> <line>` | An explanation under that row. |
@@ -70,9 +72,13 @@ A call is `[<receiver>.]<Function>(<argument>, ...)`:
   (`weather.Set(<state>, <blend seconds>, <priority>)`, `weather.Reset(<blend seconds>)`: the engine's own weather
   functions, from the address file); any other name is a game system's class (`gameTransactionSystem`), its instance
   asked of the game, or a class whose static function is called.
+- **`set`**: the kit's own `<object>.set(<property>, <value>)` writes one of the object's properties, its class's or a
+  parent's, a script's private one too, named as the registry has it, without the decompiled scripts' m_ (`$travel.set(isFastTravelEnabledOnMap, true)`), when it holds a plain value:
+  `true` or `false`, a number, a name, an enum's value.
 - **arguments**, read by their parameter's type: `true` or `false`, whole numbers, decimals, names and texts (quoted or
   not; quoted when they hold a comma), a TweakDB record's name (`Items.money`) for a `TweakDBID` or a stackable item's `gameItemID`, an enum's value by
-  its name (`Health`) or its number, and a whole number for any other type. `player` gives the character's handle, `playerid` its entity id, `game` the game
+  its name (`Health`) or its number, numbers separated by spaces for a struct of floats, its fields in order
+  (`{x} {y} {z} 1` a `Vector4`, `0 0 0` an `EulerAngles`), and a whole number for any other type. `player` gives the character's handle, `playerid` its entity id, `game` the game
   instance and `none` zeros (an id or a direction left empty), whatever the type.
 
 A function that returns a Bool false refuses the row: a switch's calls that may find nothing to undo are best ones that
