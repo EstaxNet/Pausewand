@@ -645,9 +645,9 @@ void removeItems(void*, const size_t* tiles, size_t count, int quantity)
     g_carriedWanted = nowMs();
 }
 
-// ---- Summon (the summon and summoncharacter lines): the garage's vehicles, named in the game's language, one summoned
-// the way the game's own call key does (it comes from the nearest road); the game's named characters, filed by faction,
-// brought a few metres ahead.
+// ---- Summon (the summon, summoncharacter and summonrow lines): the garage's vehicles, named in the game's language, one
+// summoned the way the game's own call key does (it comes from the nearest road); the game's named characters, filed by
+// faction, brought a few metres behind; the manifest's own tiles.
 
 struct SummonTile {
     std::string key, title, group; // key: the record's TweakDBID, "0x..." (the summon line's {key})
@@ -655,10 +655,13 @@ struct SummonTile {
     bool groupShown = false;       // its group already in the game's language (a faction's), else the menu's word
 };
 constexpr int kCharacter = -1;                 // a tile's type: a character, brought by the summoncharacter line
+constexpr int kOwnRow = -2;                    // a tile's type: a summonrow line's, its index in the key
 constexpr int kBike = 0;                       // gamedataVehicleType's Bike: filed as a motorcycle, any other as a car
 constexpr const char* kCharactersGroup = "Characters"; // the group of a character with no faction (the menu's word)
 constexpr int kMostSummonedAtOnce = 10;        // characters per tile and press
-constexpr float kSummonAhead = 3;              // metres ahead of the character
+// Metres behind the character: the game's spawner (the police's) brings no one where the camera looks, so in front
+// they came only once the player looked away; behind, at once.
+constexpr float kSummonBehind = 3;
 constexpr float kSummonSpacing = 1.5f;         // metres between characters brought together
 std::mutex g_summonsLock;
 std::vector<SummonTile> g_characters;         // the game's named characters, read once (under g_summonsLock)
@@ -731,29 +734,52 @@ void loadGarage()
     g_vehiclesRead = true;
 }
 
+// A summonrow tile's line (its key: the line's index).
+const xm::red4::Line& ownRow(const SummonTile& tile)
+{
+    return g_manifest->summonRows[std::stoul(tile.key)];
+}
+
+// The text beside a tile: a summonrow's own describe line, a character's, a vehicle's.
+const char* summonDescription(const SummonTile& tile)
+{
+    if (tile.type == kOwnRow)
+        return xm::tr(describedOr(ownRow(tile).label, kThroughGame));
+    if (tile.type == kCharacter)
+        return xm::tr(describedOr("Summon a character", "Comes a few metres behind you."));
+    return xm::tr(describedOr("Summon", "Comes to you from the nearest road, as with the game's own call key."));
+}
+
+// Whether the page has catalogs to read (the garage, the characters), not only the manifest's own tiles.
+bool summonCatalogs()
+{
+    return !g_manifest->summon.empty() || !g_manifest->summonCharacter.empty();
+}
+
 void fillSummons(PwPage* page, void*)
 {
     g_vehiclesWanted = nowMs();
     {
         const std::lock_guard lock(g_summonsLock);
-        if (!g_vehiclesRead && !g_charactersRead) {
+        // Loading only while a catalog is still to come: a manifest with summonrow lines alone has none to wait for.
+        if (summonCatalogs() && !g_vehiclesRead && !g_charactersRead) {
             g_host->decorate(page, "summon", "");
             g_host->loading(page, "Reading the garage");
             return;
         }
         g_summonsShown = g_vehicles;
         g_summonsShown.insert(g_summonsShown.end(), g_characters.begin(), g_characters.end());
+        for (std::size_t i = 0; i < g_manifest->summonRows.size(); ++i) // the manifest's own, groups and labels its texts
+            g_summonsShown.push_back({std::to_string(i), xm::tr(g_manifest->summonRows[i].label.c_str()), g_manifest->summonRows[i].group, kOwnRow});
     }
     g_host->decorate(page, "summon", "");
     for (const SummonTile& tile : g_summonsShown) {
-        const bool character = tile.type == kCharacter;
         g_host->tile(page, tile.title.c_str(), tile.groupShown ? tile.group.c_str() : xm::tr(tile.group.c_str()), "", "", false);
-        g_host->describe(page, character ? xm::tr(describedOr("Summon a character", "Comes a few metres ahead of you."))
-                                         : xm::tr(describedOr("Summon", "Comes to you from the nearest road, as with the game's own call key.")));
+        g_host->describe(page, summonDescription(tile));
     }
 }
 
-// A character brought `n` times, side by side a few metres ahead of the character (where it stands and faces, read on
+// A character brought `n` times, side by side a few metres behind the character (where it stands and faces, read on
 // the worker).
 void summonCharacter(const SummonTile& tile, int n)
 {
@@ -769,8 +795,8 @@ void summonCharacter(const SummonTile& tile, int n)
         groundAxes(facing, ahead, right);
         for (int i = 0; i < n; ++i) {
             const float side = (static_cast<float>(i) - static_cast<float>(n - 1) / 2) * kSummonSpacing;
-            auto at = placeValues(place[0] + ahead[0] * kSummonAhead + right[0] * side,
-                                  place[1] + ahead[1] * kSummonAhead + right[1] * side, place[2]);
+            auto at = placeValues(place[0] - ahead[0] * kSummonBehind + right[0] * side,
+                                  place[1] - ahead[1] * kSummonBehind + right[1] * side, place[2]);
             at["key"] = tile.key;
             if (!callsRun(xm::red4::fill(g_manifest->summonCharacter, at), "Summon")) {
                 sayRefused("Summon");
@@ -781,24 +807,32 @@ void summonCharacter(const SummonTile& tile, int n)
     });
 }
 
+// A vehicle of the garage, by the summon line: it comes from the nearest road.
+void summonVehicle(const SummonTile& tile)
+{
+    runCalls(xm::red4::fill(g_manifest->summon, {{"key", tile.key}, {"type", std::to_string(tile.type)}}), "Summon",
+             xm::trf("Summoned: {}", tile.title));
+}
+
 // The tiles picked: a vehicle by the summon line (the game brings one at a time, the last one asked), a character by
-// the summoncharacter line, as many as chosen.
+// the summoncharacter line, as many as chosen; a summonrow's tile by its own calls, once.
 void summonTiles(void*, const size_t* tiles, size_t count, int quantity)
 {
     for (size_t i = 0; i < count; ++i)
         if (tiles[i] < g_summonsShown.size()) {
             const SummonTile& tile = g_summonsShown[tiles[i]];
-            if (tile.type == kCharacter)
+            if (tile.type == kOwnRow)
+                runCalls(ownRow(tile).call, ownRow(tile).label, xm::trf("Summoned: {}", xm::tr(ownRow(tile).label.c_str())));
+            else if (tile.type == kCharacter)
                 summonCharacter(tile, std::clamp(quantity, 1, kMostSummonedAtOnce));
             else
-                runCalls(xm::red4::fill(g_manifest->summon, {{"key", tile.key}, {"type", std::to_string(tile.type)}}), "Summon",
-                         xm::trf("Summoned: {}", tile.title));
+                summonVehicle(tile);
         }
 }
 
 void addSummonPage(const PwHost* host)
 {
-    if (g_manifest->summon.empty() && g_manifest->summonCharacter.empty())
+    if (!summonCatalogs() && g_manifest->summonRows.empty())
         return;
     PwPage* page = host->grid(host->root, "Summon", "Summon", fillSummons, summonTiles, nullptr);
     host->decorate(page, "summon", "");

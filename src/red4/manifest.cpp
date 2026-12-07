@@ -202,6 +202,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !callsRead(row->payload, why))
                 return said("amount [world] <label> default=<amount> <calls>");
             onPage(*row, manifest.amounts, manifest.worldAmounts).push_back({row->label, row->payload, row->option("default")});
+        } else if (key == "summonrow") {
+            std::string group, row;
+            const auto tile = syntax::firstWord(rest, group, row) ? syntax::row(row, syntax::Pages::Player, why) : std::nullopt;
+            if (!tile || group.empty() || !syntax::onlyKnown(*tile, {}, {}, why) || !callsRead(tile->payload, why))
+                return said("summonrow <group> <label> <calls>");
+            manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "group") {
             std::string type, group;
             if (!syntax::firstWord(rest, type, group) || group.empty() || !identifier(type))

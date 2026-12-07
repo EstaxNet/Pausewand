@@ -2386,6 +2386,11 @@ static void red4Manifest()
     CHECK(!red4Lines("position player.GetWorldPosition()\nteleport T.Teleport(player, {x} {y} {z} 1, 0 0 0)\n"
                      "summoncharacter S.RequestUnitSpawn({key}, {x} {y} {z})\n") &&
           error.find("summoncharacter needs the position and facing lines") != std::string::npos);
+    const auto rows = red4Lines("summonrow Companions Flathead C.SpawnSubcharacter(Character.spiderbot_new, 3, 0 1 0)\n"
+                                "summonrow \"Police AV\" \"MaxTac AV\" S.RequestAVSpawn(Vehicle.max_tac_av, 20 40, false)\n");
+    CHECK(rows && rows->summonRows.size() == 2 && rows->summonRows[0].group == "Companions" &&
+          rows->summonRows[1].label == "MaxTac AV" && rows->summonRows[1].group == "Police AV");
+    CHECK(!red4Lines("summonrow Companions\n") && error.find("summonrow <group> <label> <calls>") != std::string::npos);
     const auto summoning = red4Lines("summon $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
     CHECK(summoning && summoning->summon.ends_with("SummonVehicle(true, {type}, {key}, false)"));
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A

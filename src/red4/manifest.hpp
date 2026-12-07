@@ -66,7 +66,9 @@
 //                                            record {key} (0x...) and its type {type} (Bike 0, Car 1)
 //     summoncharacter <calls>                the Summon page's characters (TweakDB's named ones, filed by their
 //                                            affiliation): these calls bring the record {key} (0x...) to {x} {y} {z}, a
-//                                            few metres ahead of the character
+//                                            few metres behind the character
+//     summonrow <group> <label> <calls>      a tile of its own on the Summon page, filed under <group>: these calls run
+//                                            when it is picked (a companion, a vehicle the garage does not hold)
 //     bindings <file>                        the player's keys, the free camera's: their user settings file under
 //                                            %LOCALAPPDATA% ("<studio>\<game>\UserSettings.json")
 //     give <calls>                           gives {count} of the item {key} (its record's TweakDBID, 0x...); with
@@ -99,6 +101,7 @@ struct Line {
     std::string off;    // a switch's off calls (its call: the on ones), a hold's at its turning off
     int every = 0;      // a hold's period in milliseconds (0: the module's own)
     int order = 0;      // its line in the manifest: a page's holds and switches shown in the manifest's order
+    std::string group;  // a summonrow's group on the Summon page
 };
 
 struct Manifest {
@@ -108,6 +111,7 @@ struct Manifest {
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> holds, worldHolds; // call: the calls run while on
     std::vector<Line> shows;             // call: the calls whose last result is shown
+    std::vector<Line> summonRows;        // the Summon page's own tiles (summonrow lines)
     std::map<std::string, std::string> descriptions;
     std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group
 };

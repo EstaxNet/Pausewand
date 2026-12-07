@@ -18,7 +18,8 @@ date; until then, everything is under "Unreleased".
   positions, the World page's Free camera and Fly (moved with the player's own keys, read from the game's settings), the
   world's weather, the Pausewand page's Field of view, and the Add items and Inventory pages (the game's
   item records, named and described in its language, filed by the manifest's groups), and the Summon page (the garage's
-  vehicles, and the game's named characters brought a few metres ahead). Switches and holds show in the manifest's
+  vehicles, the game's named characters brought a few metres behind, and the manifest's own tiles: `summonrow`).
+  Switches and holds show in the manifest's
   order. A call may keep its result for the next ones (`$x = ...`), run only when a condition holds
   (`if <getter> < 100`), or ignore a false result (`?`); the game's scripted functions, classes' static functions and
   enums by name are called as the engine calls them; the kit's own `set` writes an object's property.
