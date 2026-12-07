@@ -13,6 +13,7 @@ date; until then, everything is under "Unreleased".
 
 - Player module for REDengine 4 games (`red4_values`): Player and World pages from a manifest of calls of the
   game's own functions, found through the engine's registry and run on the game's thread ([REDengine 4 manifests](docs/redengine4.md)).
+  Buttons, switches (given again after a load), Gold to add and amounts.
 
 ## [0.5.0] - 2026-12-06
 

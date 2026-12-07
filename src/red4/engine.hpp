@@ -15,4 +15,8 @@ std::string install(const std::filesystem::path& addresses);
 // `timeoutMs` (the game not running: its main menu, a load; then it never runs), it was refused or it faulted.
 bool run(const std::string& call, std::string& out, int timeoutMs);
 
+// How many times the game stopped ticking for a while since the hook: a load, a menu, a pause. What the game holds
+// (a switch's state) may have been remade since.
+unsigned stalls();
+
 } // namespace xm::red4

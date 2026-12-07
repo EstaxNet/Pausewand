@@ -5,9 +5,12 @@
 #include <windows.h>
 
 #include <array>
+#include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <cwchar>
 #include <deque>
 #include <format>
 #include <fstream>
@@ -170,6 +173,9 @@ std::mutex g_workLock;
 std::condition_variable g_workDone;
 std::deque<std::function<void()>> g_work;
 std::uint64_t g_ticks = 0; // ticks since the hook: none, the game is not running yet
+std::chrono::steady_clock::time_point g_lastTick; // under g_workLock
+std::atomic<unsigned> g_stalls{0};
+constexpr auto kStall = std::chrono::seconds(2); // no tick for this long: a load, a menu, the game paused
 using Tick = bool (*)(void*, void*);
 Tick g_tick = nullptr;
 
@@ -179,6 +185,10 @@ bool tick(void* state, void* app)
     std::deque<std::function<void()>> work;
     {
         const std::lock_guard guard(g_workLock);
+        const auto now = std::chrono::steady_clock::now();
+        if (g_ticks && now - g_lastTick > kStall)
+            ++g_stalls;
+        g_lastTick = now;
         ++g_ticks;
         work.swap(g_work);
     }
@@ -208,6 +218,10 @@ std::string hookTick()
                 break;
             }
     }
+    // Another module hooked it first (the entry no longer points at OnTick): the entry it noted, chained after it.
+    wchar_t noted[32] = {};
+    if (!slot && GetEnvironmentVariableW(L"PAUSEWAND_RED4_TICK_SLOT", noted, 32))
+        slot = reinterpret_cast<std::uintptr_t*>(std::wcstoull(noted, nullptr, 16));
     if (!slot)
         return "no vtable entry points at the running state's OnTick";
     DWORD protection = 0;
@@ -216,6 +230,7 @@ std::string hookTick()
     g_tick = reinterpret_cast<Tick>(*slot);
     *slot = reinterpret_cast<std::uintptr_t>(&tick);
     VirtualProtect(slot, 8, protection, &protection);
+    SetEnvironmentVariableW(L"PAUSEWAND_RED4_TICK_SLOT", std::format(L"{:X}", reinterpret_cast<std::uintptr_t>(slot)).c_str());
     return "";
 }
 
@@ -364,10 +379,23 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
     const auto is = [&](std::string_view name) { return type == typeNamed(rtti, name); };
     const auto put = [&](const auto& number) { std::memcpy(value.data(), &number, sizeof(number)); };
     try {
-        if (text == "player") {
+        if (text == "player" || text == "playerid") {
             if (!player)
                 return false;
-            std::memcpy(value.data(), player->data(), player->size());
+            if (text == "player") {
+                std::memcpy(value.data(), player->data(), player->size());
+                return true;
+            }
+            std::uintptr_t object = 0;
+            std::memcpy(&object, player->data(), 8);
+            const std::uintptr_t getId = classFunction(word(object + kInstanceClass), nameHash("GetEntityID"));
+            std::vector<Value> none;
+            std::array<std::uint8_t, 16> id{};
+            if (!getId || half(getId + kFuncParamCount) != 0 || !invoke(rtti, getId, object, none, id, error)) {
+                error = "the character's EntityID: " + (error.empty() ? std::string("no GetEntityID") : error);
+                return false;
+            }
+            std::memcpy(value.data(), id.data(), 8);
         } else if (text == "game" || is("ScriptGameInstance")) {
             put(gameInstance());
             value[8] = 1;
@@ -391,8 +419,10 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
                 error = "the String was not made";
                 return false;
             }
+        } else if (long long number = 0; std::from_chars(text.data(), text.data() + text.size(), number).ptr == text.data() + text.size()) {
+            put(number); // an enum's value, an id: a whole number, little-endian (the engine reads its own size)
         } else {
-            error = "a parameter of a type not handled";
+            error = "a parameter of a type not handled (a whole number is given as is): " + text;
             return false;
         }
     } catch (const std::exception&) {
@@ -412,7 +442,8 @@ bool perform(const Call& call, std::string& error)
     }
     std::string playerError;
     std::optional<std::array<std::uint8_t, 16>> player;
-    const bool wantsPlayer = call.receiver == "player" || std::ranges::find(call.arguments, "player") != call.arguments.end();
+    const bool wantsPlayer = call.receiver == "player" || std::ranges::find(call.arguments, "player") != call.arguments.end() ||
+                             std::ranges::find(call.arguments, "playerid") != call.arguments.end();
     if (wantsPlayer && !(player = playerHandle(rtti, playerError))) {
         error = "the character: " + playerError;
         return false;
@@ -474,6 +505,11 @@ std::string install(const std::filesystem::path& addresses)
         !g_at.onTick)
         return "the address file lacks an engine function (another game version?)";
     return hookTick();
+}
+
+unsigned stalls()
+{
+    return g_stalls.load();
 }
 
 bool run(const std::string& text, std::string& out, int timeoutMs)

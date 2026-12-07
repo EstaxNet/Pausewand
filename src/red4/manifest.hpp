@@ -13,13 +13,16 @@
 //     receiver   none: a global function; `player`: the character; any other: a game system's class
 //                ("gameTransactionSystem"), its instance asked of the game
 //     arguments  read by their parameter's type: Bool (true, false), the integers, Float, CName and String (quoted or
-//                not), TweakDBID (a record's name, "Items.money"); `player` the character's handle, `game` the game
-//                instance, whatever the type
+//                not), TweakDBID (a record's name, "Items.money"), any other type a whole number (an enum's value);
+//                `player` the character's handle, `playerid` its EntityID, `game` the game instance, whatever the type
 //
 // Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <call>.
 //
 //     button [world] <label> <call>          a button on the Player page, or the World page (several calls: separated
 //                                            by "; ", one frame)
+//     switch [world] <label> <on> / <off>    a switch on the Player page, or the World page: its on calls at each
+//                                            turn on, and again after a load (the game remade what they changed);
+//                                            its off calls at each turn off
 //     gold <call>                            adds {count} money: the Player page's Gold to add
 //     amount <label> default=<amount> <call> an amount typed on the Player page, run with {count} at each Enter
 //     describe <row text> <line>             an explanation under that row
@@ -39,11 +42,13 @@ struct Line {
     std::string label;
     std::string call;
     std::string amount; // an amount line's default
+    std::string off;    // a switch's off calls (its call: the on ones)
 };
 
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold;
     std::vector<Line> calls, worldCalls, amounts;
+    std::vector<Line> toggles, worldToggles;
     std::map<std::string, std::string> descriptions;
 };
 

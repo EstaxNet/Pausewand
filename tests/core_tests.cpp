@@ -2281,6 +2281,12 @@ static void red4Manifest()
     CHECK(!red4Lines("button Broken player.Heal\n") && error.find("line 5") != std::string::npos);
     CHECK(!red4Lines("gold Give(1,,2)\n") && error.find("empty argument") != std::string::npos);
     CHECK(!red4Lines("button X a.b.C()\n"));
+    const auto switches = red4Lines("switch Invincible G.Add(playerid, 0, Pausewand) / G.Remove(playerid, 0, Pausewand)\n"
+                                    "switch world Night T.On(); T.Hold() / T.Off()\n");
+    CHECK(switches && switches->toggles.size() == 1 && switches->toggles[0].call == "G.Add(playerid, 0, Pausewand)" &&
+          switches->toggles[0].off == "G.Remove(playerid, 0, Pausewand)" && switches->worldToggles.size() == 1);
+    CHECK(!red4Lines("switch Half G.Add(1)\n") && error.find("<on calls> / <off calls>") != std::string::npos);
+    CHECK(!red4Lines("switch Broken G.Add(1) / G.Remove\n"));
 
     const auto call = xm::red4::parseCall(" gameTransactionSystem.GiveItemByTDBID( player , Items.money, 1000 ) ", error);
     CHECK(call && call->receiver == "gameTransactionSystem" && call->function == "GiveItemByTDBID" &&

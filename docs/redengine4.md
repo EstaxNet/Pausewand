@@ -38,6 +38,7 @@ version 1.0.0
 gold gameTransactionSystem.GiveItemByTDBID(player, Items.money, {count})
 button "Full health" player.Heal(100)
 button world Midnight SetTime(0, 0)
+switch Invincible gameGodSystem.Add(playerid, 0, Pausewand) / gameGodSystem.Clear(playerid, Pausewand)
 amount Bullets default=100 gameTransactionSystem.GiveItemByTDBID(player, Ammo.HandgunAmmo, {count})
 describe "Full health" Back to full health at once.
 ```
@@ -50,6 +51,7 @@ describe "Full health" Back to full health at once.
 | `addresses <file>` | The game's address file, beside its executable: the engine's functions, by id. |
 | `version`, `theme`, `translations`, `build`, `requires` | As in every manifest ([Unreal manifests](manifest.md)). |
 | `button [world] <label> <call>` | A button on the Player page, or the World page. Several calls separated by `; ` run one after the other. |
+| `switch [world] <label> <on calls> / <off calls>` | A switch on the Player page, or the World page: its on calls at each turn on, and again after a load or a pause (the game may have remade what they changed); its off calls at each turn off. |
 | `gold <call>` | The Player page's Gold to add: the call run with `{count}`, the amount typed. |
 | `amount <label> default=<amount> <call>` | An amount typed on the Player page, run with `{count}` at each Enter. |
 | `describe <row text> <line>` | An explanation under that row. |
@@ -64,8 +66,12 @@ A call is `[<receiver>.]<Function>(<argument>, ...)`:
 - **receiver**: none for a global function; `player` for the character; any other name is a game system's class
   (`gameTransactionSystem`), its instance asked of the game.
 - **arguments**, read by their parameter's type: `true` or `false`, whole numbers, decimals, names and texts (quoted or
-  not; quoted when they hold a comma), and a TweakDB record's name (`Items.money`) for a `TweakDBID`. `player` gives the
-  character's handle and `game` the game instance, whatever the type.
+  not; quoted when they hold a comma), a TweakDB record's name (`Items.money`) for a `TweakDBID`, and a whole number
+  for any other type (an enum's value). `player` gives the character's handle, `playerid` its entity id and `game` the
+  game instance, whatever the type.
+
+A function that returns false refuses the row: a switch's calls that may find nothing to undo are best ones that return
+nothing.
 
 A call that cannot run is refused with its reason in the log: no such system or function, a wrong number of arguments,
 a type not handled, or the game not running (its main menu, a load).

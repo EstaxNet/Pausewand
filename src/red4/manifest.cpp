@@ -82,6 +82,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !callsRead(row->payload, why))
                 return said("button [world] <label> <call>");
             (row->page == syntax::Page::World ? manifest.worldCalls : manifest.calls).push_back({row->label, row->payload, {}});
+        } else if (key == "switch") {
+            constexpr std::string_view kOnOff = " / ";
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
+            const std::size_t split = row ? row->payload.find(kOnOff) : std::string::npos;
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || split == std::string::npos ||
+                !callsRead(row->payload.substr(0, split), why) || !callsRead(row->payload.substr(split + kOnOff.size()), why))
+                return said("switch [world] <label> <on calls> / <off calls>");
+            (row->page == syntax::Page::World ? manifest.worldToggles : manifest.toggles)
+                .push_back({row->label, row->payload.substr(0, split), {}, row->payload.substr(split + kOnOff.size())});
         } else if (key == "amount") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {"default"}, {}, why) || row->option("default").empty() ||
