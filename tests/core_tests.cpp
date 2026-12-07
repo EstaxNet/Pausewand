@@ -2287,6 +2287,8 @@ static void red4Manifest()
           switches->toggles[0].off == "G.Remove(playerid, 0, Pausewand)" && switches->worldToggles.size() == 1);
     CHECK(!red4Lines("switch Half G.Add(1)\n") && error.find("<on calls> / <off calls>") != std::string::npos);
     CHECK(!red4Lines("switch Broken G.Add(1) / G.Remove\n"));
+    const auto holds = red4Lines("hold \"Infinite health\" P.Max(playerid, Health, player)\nhold world Day T.Set(12, 0, 0, P)\n");
+    CHECK(holds && holds->holds.size() == 1 && holds->holds[0].call == "P.Max(playerid, Health, player)" && holds->worldHolds.size() == 1);
 
     const auto call = xm::red4::parseCall(" gameTransactionSystem.GiveItemByTDBID( player , Items.money, 1000 ) ", error);
     CHECK(call && call->receiver == "gameTransactionSystem" && call->function == "GiveItemByTDBID" &&
@@ -2298,6 +2300,24 @@ static void red4Manifest()
     CHECK(!xm::red4::parseCall("Say(\"a\" b)", error));
     CHECK(xm::red4::calls("A(\"x; y\"); B()\n  C()") == std::vector<std::string>({"A(\"x; y\")", "B()", "C()"}));
     CHECK(xm::red4::fill("G({count})", {{"count", "5"}}) == "G(5)");
+    const auto guarded = xm::red4::parseGuarded("T.Give(player, Ammo.X, 999) if T.Count(player, Ammo.X) < 999", error);
+    CHECK(guarded && guarded->call.function == "Give" && guarded->condition && guarded->condition->getter.function == "Count" &&
+          guarded->condition->op == "<" && guarded->condition->value == 999 && guarded->condition->holds(998) &&
+          !guarded->condition->holds(999));
+    CHECK(xm::red4::parseGuarded("Say(\"a if b\")", error) && !xm::red4::parseGuarded("Say(\"a if b\")", error)->condition);
+    CHECK(!xm::red4::parseGuarded("T.Give(1) if T.Count() ~ 3", error) && error.find("condition") != std::string::npos);
+    CHECK(!xm::red4::parseGuarded("T.Give(1) if T.Count() < 3 more", error));
+    CHECK(!red4Lines("hold Bad T.Give(1) if T.Count < 3\n"));
+    const auto kept = xm::red4::parseGuarded(" $w = T.GetItemInSlot(player, Slots.Right) ", error);
+    CHECK(kept && kept->name == "$w" && kept->call.function == "GetItemInSlot");
+    const auto onKept = xm::red4::parseGuarded("$w.StartReload(0) if T.Has($w) == 1", error);
+    CHECK(onKept && onKept->name.empty() && onKept->call.receiver == "$w" && onKept->condition);
+    CHECK(!xm::red4::parseGuarded("$ = T.F()", error) && !xm::red4::parseGuarded("$w == T.F()", error));
+    const auto fast = red4Lines("hold \"Infinite ammo\" every=100 $w = T.Get(player); $w.Reload(0)\n");
+    CHECK(fast && fast->holds[0].every == 100 && fast->holds[0].off.empty());
+    const auto undone = red4Lines("hold Ammo T.Apply(playerid) / T.Remove(playerid)\n");
+    CHECK(undone && undone->holds[0].call == "T.Apply(playerid)" && undone->holds[0].off == "T.Remove(playerid)");
+    CHECK(!red4Lines("hold Fast every=10 T.F()\n") && !red4Lines("button Fast every=100 T.F()\n"));
 
     CHECK(xm::red4::tweakDbId("Items.money") == 0x0BF5E188ECull); // seen in the game 2026-12-07: EC88E1F50B000000
     CHECK(xm::red4::nameHash("") == 0xCBF29CE484222325ull && xm::red4::nameHash("a") == 0xAF63DC4C8601EC8Cull);

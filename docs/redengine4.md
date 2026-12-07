@@ -52,6 +52,7 @@ describe "Full health" Back to full health at once.
 | `version`, `theme`, `translations`, `build`, `requires` | As in every manifest ([Unreal manifests](manifest.md)). |
 | `button [world] <label> <call>` | A button on the Player page, or the World page. Several calls separated by `; ` run one after the other. |
 | `switch [world] <label> <on calls> / <off calls>` | A switch on the Player page, or the World page: its on calls at each turn on, and again after a load or a pause (the game may have remade what they changed); its off calls at each turn off. |
+| `hold [world] <label> [every=<ms>] <calls> [/ <off calls>]` | A switch on the Player page, or the World page, whose calls run again and again while it is on (twice a second, or every `<ms>`, 50 at least): what they set is kept, "Infinite health" keeping the health pool at its most. Its off calls, if any, run once when it is turned off. Its calls wait while the game is paused (the menu open over it). |
 | `gold <call>` | The Player page's Gold to add: the call run with `{count}`, the amount typed. |
 | `amount <label> default=<amount> <call>` | An amount typed on the Player page, run with `{count}` at each Enter. |
 | `describe <row text> <line>` | An explanation under that row. |
@@ -66,12 +67,22 @@ A call is `[<receiver>.]<Function>(<argument>, ...)`:
 - **receiver**: none for a global function; `player` for the character; any other name is a game system's class
   (`gameTransactionSystem`), its instance asked of the game.
 - **arguments**, read by their parameter's type: `true` or `false`, whole numbers, decimals, names and texts (quoted or
-  not; quoted when they hold a comma), a TweakDB record's name (`Items.money`) for a `TweakDBID`, and a whole number
-  for any other type (an enum's value). `player` gives the character's handle, `playerid` its entity id and `game` the
-  game instance, whatever the type.
+  not; quoted when they hold a comma), a TweakDB record's name (`Items.money`) for a `TweakDBID` or a stackable item's `gameItemID`, an enum's value by
+  its name (`Health`) or its number, and a whole number for any other type. `player` gives the character's handle, `playerid` its entity id, `game` the game
+  instance and `none` zeros (an id or a direction left empty), whatever the type.
 
-A function that returns false refuses the row: a switch's calls that may find nothing to undo are best ones that return
-nothing.
+A function that returns a Bool false refuses the row: a switch's calls that may find nothing to undo are best ones that
+return nothing.
+
+A row's calls run one after the other within one frame, and a call's result can be kept for the next ones:
+`$w = gameTransactionSystem.GetItemInSlot(player, AttachmentSlots.WeaponRight)` keeps the weapon in hand, then
+`$w.StartReload(0)` calls a function on it, or `F($w)` passes it. A call on a kept result that holds no object (no weapon
+in hand) does nothing.
+
+A call may carry a condition: `<call> if <getter call> <op> <number>` runs the call only when the getter's result (a
+number, or a Bool as 1 or 0) compares so with the number (`<`, `<=`, `>`, `>=`, `==`, `!=`). A hold that tops something up
+gives only what is missing that way, and the game shows nothing while it is full:
+`hold "Infinite ammo" T.GiveItemByTDBID(player, Ammo.X, 999) if T.GetItemQuantity(player, Ammo.X) < 999`.
 
 A call that cannot run is refused with its reason in the log: no such system or function, a wrong number of arguments,
 a type not handled, or the game not running (its main menu, a load).

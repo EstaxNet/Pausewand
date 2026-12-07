@@ -3,7 +3,9 @@
 #include "core/manifest.hpp" // versionNumbers, newerMenuNeeded
 #include "core/manifest_syntax.hpp"
 
+#include <algorithm>
 #include <array>
+#include <charconv>
 #include <sstream>
 #include <utility>
 
@@ -18,6 +20,18 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"gold", &Manifest::gold},
 };
 
+constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a few frames
+
+// A switch's or a hold's calls before " / " and after it ("" when there is no " / ").
+std::pair<std::string, std::string> onOff(const std::string& payload)
+{
+    constexpr std::string_view kOnOff = " / ";
+    const std::size_t split = payload.find(kOnOff);
+    if (split == std::string::npos)
+        return {payload, ""};
+    return {payload.substr(0, split), payload.substr(split + kOnOff.size())};
+}
+
 // Every call of a row read, so that a manifest's mistake is said when it is read rather than when the row is used.
 bool callsRead(const std::string& text, std::string& error)
 {
@@ -27,7 +41,7 @@ bool callsRead(const std::string& text, std::string& error)
         return false;
     }
     for (const std::string& one : all)
-        if (!parseCall(one, error))
+        if (!parseGuarded(one, error))
             return false;
     return true;
 }
@@ -77,20 +91,26 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (key == "gold" && !callsRead(rest, why))
                 return said("gold <call>");
             *single = rest;
-        } else if (key == "button") {
+        } else if (key == "button" || key == "hold") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !callsRead(row->payload, why))
-                return said("button [world] <label> <call>");
-            (row->page == syntax::Page::World ? manifest.worldCalls : manifest.calls).push_back({row->label, row->payload, {}});
+            int every = 0;
+            const std::string period = row ? row->option("every") : "";
+            const bool periodRead = period.empty() || (std::from_chars(period.data(), period.data() + period.size(), every).ptr ==
+                                                           period.data() + period.size() && every >= kMinEvery);
+            // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
+            const auto [calls, off] = row && key == "hold" ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
+            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : ""}, {}, why) || !periodRead || !callsRead(calls, why) ||
+                (!off.empty() && !callsRead(off, why)))
+                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] <calls> [/ <off calls>]" : "button [world] <label> <calls>");
+            const bool world = row->page == syntax::Page::World;
+            auto& lines = key == "button" ? (world ? manifest.worldCalls : manifest.calls) : (world ? manifest.worldHolds : manifest.holds);
+            lines.push_back({row->label, calls, {}, off, every});
         } else if (key == "switch") {
-            constexpr std::string_view kOnOff = " / ";
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            const std::size_t split = row ? row->payload.find(kOnOff) : std::string::npos;
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || split == std::string::npos ||
-                !callsRead(row->payload.substr(0, split), why) || !callsRead(row->payload.substr(split + kOnOff.size()), why))
+            const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || off.empty() || !callsRead(on, why) || !callsRead(off, why))
                 return said("switch [world] <label> <on calls> / <off calls>");
-            (row->page == syntax::Page::World ? manifest.worldToggles : manifest.toggles)
-                .push_back({row->label, row->payload.substr(0, split), {}, row->payload.substr(split + kOnOff.size())});
+            (row->page == syntax::Page::World ? manifest.worldToggles : manifest.toggles).push_back({row->label, on, {}, off});
         } else if (key == "amount") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {"default"}, {}, why) || row->option("default").empty() ||
@@ -132,7 +152,8 @@ std::optional<Call> parseCall(std::string_view text, std::string& error)
     const std::size_t dot = target.rfind('.');
     out.function = dot == std::string::npos ? target : target.substr(dot + 1);
     out.receiver = dot == std::string::npos ? "" : target.substr(0, dot);
-    if (!identifier(out.function) || (dot != std::string::npos && !identifier(out.receiver))) {
+    const bool variable = out.receiver.starts_with('$');
+    if (!identifier(out.function) || (dot != std::string::npos && !identifier(variable ? out.receiver.substr(1) : out.receiver))) {
         error = "a call's receiver and function are names: " + call;
         return std::nullopt;
     }
@@ -180,6 +201,73 @@ std::optional<Call> parseCall(std::string_view text, std::string& error)
         return std::nullopt;
     }
     return out;
+}
+
+std::optional<Guarded> parseGuarded(std::string_view text, std::string& error)
+{
+    // "$name = <call>": the name taken off first.
+    // Only when what comes before the first '=' is a $name and that '=' is no "==" (a condition's).
+    if (const std::string whole = trimmed(text); whole.starts_with('$')) {
+        const std::size_t equals = whole.find('=');
+        const std::string name = equals == std::string::npos ? "" : trimmed(std::string_view(whole).substr(0, equals));
+        if (name.size() >= 2 && identifier(std::string_view(name).substr(1)) && whole.substr(equals, 2) != "==") {
+            std::optional<Guarded> rest = parseGuarded(std::string_view(whole).substr(equals + 1), error);
+            if (rest)
+                rest->name = name;
+            return rest;
+        }
+    }
+    // The condition starts at the first " if " outside quotes and parentheses.
+    std::size_t split = std::string_view::npos;
+    bool quoted = false;
+    int depth = 0;
+    for (std::size_t i = 0; i < text.size() && split == std::string_view::npos; ++i) {
+        const char c = text[i];
+        if (c == '"')
+            quoted = !quoted;
+        else if (!quoted && c == '(')
+            ++depth;
+        else if (!quoted && c == ')')
+            --depth;
+        else if (!quoted && depth == 0 && text.substr(i).starts_with(" if "))
+            split = i;
+    }
+    Guarded out;
+    const std::optional<Call> call = parseCall(text.substr(0, split), error);
+    if (!call)
+        return std::nullopt;
+    out.call = *call;
+    if (split == std::string_view::npos)
+        return out;
+    const std::string condition = trimmed(text.substr(split + 4));
+    const std::size_t close = condition.rfind(')');
+    std::istringstream rest(close == std::string::npos ? "" : condition.substr(close + 1));
+    Condition parsed;
+    std::string more;
+    const std::optional<Call> getter = close == std::string::npos ? std::nullopt : parseCall(condition.substr(0, close + 1), error);
+    constexpr std::string_view kOps[] = {"<", "<=", ">", ">=", "==", "!="};
+    if (!getter || !(rest >> parsed.op >> parsed.value) || (rest >> more) || std::ranges::find(kOps, parsed.op) == std::end(kOps)) {
+        error = "a condition is if <getter call> <op> <number> (op: < <= > >= == !=): " + std::string(text);
+        return std::nullopt;
+    }
+    parsed.getter = *getter;
+    out.condition = std::move(parsed);
+    return out;
+}
+
+bool Condition::holds(double result) const
+{
+    if (op == "<")
+        return result < value;
+    if (op == "<=")
+        return result <= value;
+    if (op == ">")
+        return result > value;
+    if (op == ">=")
+        return result >= value;
+    if (op == "==")
+        return result == value;
+    return result != value;
 }
 
 std::vector<std::string> calls(const std::string& text)

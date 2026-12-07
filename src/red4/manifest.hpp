@@ -9,12 +9,19 @@
 //     addresses <file>       the game's address file, beside its executable (the engine's functions, by id)
 //     version 1.0.0 | theme <file> | translations <file> | build <exeBuild> | requires <menu version>
 //
-// A call: [<receiver>.]<Function>(<argument>, ...)
+// A call: [<receiver>.]<Function>(<argument>, ...) [if <getter call> <op> <number>]
+//     $name = <call>  the call's result kept under that name for the row's next calls: a receiver ("$w.StartReload(0)",
+//                an object's handle: nothing done when it holds none) or an argument ("F($w)")
+//     the condition: the call runs only when the getter's result (a number or a Bool: 1, 0) compares so with the
+//                number (<, <=, >, >=, ==, !=): "GiveItemByTDBID(player, Ammo.X, 999) if GetItemQuantity(player,
+//                Ammo.X) < 999" gives only what is missing, and the game says nothing while the ammo is full
 //     receiver   none: a global function; `player`: the character; any other: a game system's class
 //                ("gameTransactionSystem"), its instance asked of the game
 //     arguments  read by their parameter's type: Bool (true, false), the integers, Float, CName and String (quoted or
-//                not), TweakDBID (a record's name, "Items.money"), any other type a whole number (an enum's value);
-//                `player` the character's handle, `playerid` its EntityID, `game` the game instance, whatever the type
+//                not), TweakDBID (a record's name, "Items.money"), gameItemID (a record's name: a stackable item), an enum's value by its name or number, any
+//                other type a whole number;
+//                `player` the character's handle, `playerid` its EntityID, `game` the game instance, `none` zeros,
+//                whatever the type
 //
 // Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <call>.
 //
@@ -23,6 +30,11 @@
 //     switch [world] <label> <on> / <off>    a switch on the Player page, or the World page: its on calls at each
 //                                            turn on, and again after a load (the game remade what they changed);
 //                                            its off calls at each turn off
+//     hold [world] <label> [every=<ms>] <calls> [/ <off>]   a switch on the Player page, or the World page, whose calls run again
+//                                            and again while it is on (twice a second, or every <ms>: 50 at least):
+//                                            what they set is kept; its off calls (after " / ", if any) once
+//                                            at its turning off
+//                                            ("Infinite health": the health pool set to its most)
 //     gold <call>                            adds {count} money: the Player page's Gold to add
 //     amount <label> default=<amount> <call> an amount typed on the Player page, run with {count} at each Enter
 //     describe <row text> <line>             an explanation under that row
@@ -42,13 +54,15 @@ struct Line {
     std::string label;
     std::string call;
     std::string amount; // an amount line's default
-    std::string off;    // a switch's off calls (its call: the on ones)
+    std::string off;    // a switch's off calls (its call: the on ones), a hold's at its turning off
+    int every = 0;      // a hold's period in milliseconds (0: the module's own)
 };
 
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold;
     std::vector<Line> calls, worldCalls, amounts;
     std::vector<Line> toggles, worldToggles;
+    std::vector<Line> holds, worldHolds; // call: the calls run while on
     std::map<std::string, std::string> descriptions;
 };
 
@@ -63,6 +77,23 @@ struct Call {
 
 // A call's parts; none, with `error`, when it is not <receiver>.<Function>(<arguments>) or <Function>(<arguments>).
 std::optional<Call> parseCall(std::string_view text, std::string& error);
+
+// A call's condition: the getter's result compared with a number.
+struct Condition {
+    Call getter;
+    std::string op; // <, <=, >, >=, ==, !=
+    double value = 0;
+
+    bool holds(double result) const;
+};
+struct Guarded {
+    std::string name; // "$w = <call>": its result kept as "$w"; "" when not kept
+    Call call;
+    std::optional<Condition> condition;
+};
+// A call maybe kept ("$w = <call>") and maybe followed by " if <getter> <op> <number>"; none, with `error`, when a part
+// is wrong.
+std::optional<Guarded> parseGuarded(std::string_view text, std::string& error);
 // The calls of a row, separated by "; " (outside quotes) or on continuation lines.
 std::vector<std::string> calls(const std::string& text);
 

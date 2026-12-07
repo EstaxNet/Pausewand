@@ -15,6 +15,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -35,6 +36,12 @@ constexpr std::uintptr_t kFuncReturn = 0x18;       // its return value's propert
 constexpr std::uintptr_t kFuncParams = 0x28;       // its parameters (array of properties)
 constexpr std::uintptr_t kFuncParamCount = 0x34;   // and their count (u32)
 constexpr std::uintptr_t kInstanceClass = 0x30;    // an instance (IScriptable): its class
+constexpr std::size_t kTypeGetSize = 0x10;         // a type (rtti::IType): GetSize()
+constexpr std::size_t kTypeDestruct = 0x40;        // Destruct(void* value)
+constexpr std::uintptr_t kEnumNames = 0x28;        // an enum (CEnum): its values' names (array pointer)
+constexpr std::uintptr_t kEnumCount = 0x34;        // their count (u32)
+constexpr std::uintptr_t kEnumValues = 0x38;       // their values (int64 each)
+constexpr std::uint32_t kMaxEnumValues = 4096;     // more than this: not an enum
 constexpr std::size_t kRegistryGetType = 0x00;     // the registry (CRTTISystem): GetType(CName)
 constexpr std::size_t kRegistryGetClass = 0x10;    // GetClass(CName)
 constexpr std::size_t kRegistryGlobals = 0x48;     // GetGlobalFunctions(DynArray&)
@@ -43,8 +50,7 @@ constexpr std::uintptr_t kEngineFramework = 0x348; // the game engine: its frame
 constexpr std::uintptr_t kFrameworkInstance = 0x10; // the framework: the game instance
 constexpr std::uint32_t kMaxParams = 32;           // more parameters than this: no function's (a wrong object)
 constexpr std::size_t kValueSize = 64;             // an argument's room
-constexpr std::size_t kResultSize = 0x1000;        // a result's room (shortcut: its type's size not read; read it if a
-                                                   // bigger one comes)
+constexpr std::size_t kResultSize = 0x1000;        // a result's room: a larger type (its GetSize) is refused
 
 // The address file's ids (RED4ext.SDK's AddressHashes.hpp) of the engine's functions used here.
 struct Addresses {
@@ -199,6 +205,9 @@ bool tick(void* state, void* app)
     return result;
 }
 
+// Where the hooked tick's vtable entry is noted for the process (hexadecimal), so that another module chains after it.
+constexpr const wchar_t* kTickSlotVariable = L"PAUSEWAND_RED4_TICK_SLOT";
+
 std::string hookTick()
 {
     const auto [first, last] = image();
@@ -220,7 +229,7 @@ std::string hookTick()
     }
     // Another module hooked it first (the entry no longer points at OnTick): the entry it noted, chained after it.
     wchar_t noted[32] = {};
-    if (!slot && GetEnvironmentVariableW(L"PAUSEWAND_RED4_TICK_SLOT", noted, 32))
+    if (!slot && GetEnvironmentVariableW(kTickSlotVariable, noted, 32))
         slot = reinterpret_cast<std::uintptr_t*>(std::wcstoull(noted, nullptr, 16));
     if (!slot)
         return "no vtable entry points at the running state's OnTick";
@@ -230,7 +239,7 @@ std::string hookTick()
     g_tick = reinterpret_cast<Tick>(*slot);
     *slot = reinterpret_cast<std::uintptr_t>(&tick);
     VirtualProtect(slot, 8, protection, &protection);
-    SetEnvironmentVariableW(L"PAUSEWAND_RED4_TICK_SLOT", std::format(L"{:X}", reinterpret_cast<std::uintptr_t>(slot)).c_str());
+    SetEnvironmentVariableW(kTickSlotVariable, std::format(L"{:X}", reinterpret_cast<std::uintptr_t>(slot)).c_str());
     return "";
 }
 
@@ -316,22 +325,37 @@ std::uintptr_t globalFunction(std::uintptr_t rtti, std::uint64_t name)
 // A type's object by its name, through the registry (the same object a parameter's property points at).
 std::uintptr_t typeNamed(std::uintptr_t rtti, std::string_view name)
 {
-    return callVirtual(rtti, kRegistryGetType, nameHash(name));
+    static std::unordered_map<std::uint64_t, std::uintptr_t> known; // the game's thread only
+    const std::uint64_t hash = nameHash(name);
+    if (const auto it = known.find(hash); it != known.end())
+        return it->second;
+    const std::uintptr_t type = callVirtual(rtti, kRegistryGetType, hash);
+    if (type)
+        known.emplace(hash, type);
+    return type;
 }
 
 using Value = std::array<std::uint8_t, kValueSize>;
+using Bytes = std::array<std::uint8_t, 16>; // a result's first bytes, a handle (object, reference count)
 
 // Calls `function` on `object` (0: a global function) with the arguments' values; its result's first bytes in `result`.
+// The result is then destroyed by its type (a handle's reference given back, a string freed), and so are the arguments
+// `owned` marks (made here: a String); the others are the caller's bytes, a handle copied without its reference.
 bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object, std::vector<Value>& values,
-            std::array<std::uint8_t, 16>& result, std::string& error)
+            Bytes& result, std::string& error, const std::vector<bool>& owned = {})
 {
     const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), half(function + kFuncParamCount));
     std::vector<StackType> args(params.size());
     for (std::size_t i = 0; i < params.size(); ++i)
         args[i] = {word(params[i]), values[i].data()};
-    auto out = std::make_unique<std::uint8_t[]>(kResultSize);
     const std::uintptr_t returned = word(function + kFuncReturn);
-    StackType answer{returned ? word(returned) : 0, out.get()};
+    const std::uintptr_t returnType = returned ? word(returned) : 0;
+    if (returnType && callVirtual(returnType, kTypeGetSize, 0) > kResultSize) {
+        error = "its result is larger than the room for it";
+        return false;
+    }
+    auto out = std::make_unique<std::uint8_t[]>(kResultSize);
+    StackType answer{returnType, out.get()};
     Stack stack;
     stack.vtable = g_at.stackVtable;
     stack.context18 = stack.context20 = object;
@@ -340,30 +364,52 @@ bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object,
     stack.argsCount = static_cast<std::uint32_t>(args.size());
     stack.result = returned ? &answer : nullptr;
     bool ok = false;
-    if (!execute(function, &stack, ok)) {
+    const bool ran = execute(function, &stack, ok);
+    std::memcpy(result.data(), out.get(), result.size());
+    if (returnType)
+        callVirtual(returnType, kTypeDestruct, reinterpret_cast<std::uint64_t>(out.get()));
+    for (std::size_t i = 0; i < owned.size() && i < params.size(); ++i)
+        if (owned[i])
+            callVirtual(args[i].type, kTypeDestruct, reinterpret_cast<std::uint64_t>(values[i].data()));
+    if (!ran) {
         error = "the call faulted";
         return false;
     }
-    std::memcpy(result.data(), out.get(), result.size());
     if (!ok)
         error = "the function returned false";
     return true;
 }
 
-// The character's handle: the global GetPlayer(game).
-std::optional<std::array<std::uint8_t, 16>> playerHandle(std::uintptr_t rtti, std::string& error)
+// A game system by its class's name ("gameTimeSystem"): its instance, its class in `klass`; 0 when the game has none.
+std::uintptr_t systemNamed(std::uintptr_t rtti, std::string_view name, std::uintptr_t& klass)
 {
-    const std::uintptr_t getPlayer = globalFunction(rtti, nameHash("GetPlayer"));
+    klass = callVirtual(rtti, kRegistryGetClass, nameHash(name));
     const std::uintptr_t instance = gameInstance();
-    if (!getPlayer || !instance) {
-        error = "no GetPlayer or no game instance";
-        return std::nullopt;
+    return klass && instance ? callVirtual(instance, kInstanceGetSystem, klass) : 0;
+}
+
+// A native function without arguments of a system's class, called on it (the kit's own reads: the player, the pause);
+// false, with `error`, when it is missing, scripted or takes arguments.
+bool nativeGetter(std::uintptr_t rtti, std::uintptr_t klass, std::uintptr_t system, std::string_view name, Bytes& result,
+                  std::string& error)
+{
+    const std::uintptr_t get = system ? classFunction(klass, nameHash(name)) : 0;
+    if (!get || !inImage(get) || half(get + kFuncParamCount) != 0) {
+        error = std::format("no native {} without arguments", name);
+        return false;
     }
-    std::vector<Value> values(1);
-    std::memcpy(values[0].data(), &instance, 8);
-    values[0][8] = 1;
-    std::array<std::uint8_t, 16> handle{};
-    if (half(getPlayer + kFuncParamCount) != 1 || !invoke(rtti, getPlayer, 0, values, handle, error))
+    std::vector<Value> none;
+    return invoke(rtti, get, system, none, result, error);
+}
+
+// The character's handle: the player system's native GetLocalPlayerMainGameObject (what the scripts' GetPlayer calls;
+// GetPlayer itself, a scripted function, was called at the game's start and the game closed, 2026-12-07).
+std::optional<Bytes> playerHandle(std::uintptr_t rtti, std::string& error)
+{
+    std::uintptr_t klass = 0;
+    const std::uintptr_t system = systemNamed(rtti, "cpPlayerSystem", klass);
+    Bytes handle{};
+    if (!nativeGetter(rtti, klass, system, "GetLocalPlayerMainGameObject", handle, error))
         return std::nullopt;
     if (!word(reinterpret_cast<std::uintptr_t>(handle.data()))) {
         error = "no character yet";
@@ -372,13 +418,30 @@ std::optional<std::array<std::uint8_t, 16>> playerHandle(std::uintptr_t rtti, st
     return handle;
 }
 
+// An enum's value by its name ("Health"), the parameter's type being that enum; none when the type is no enum or has
+// no such name.
+std::optional<std::int64_t> enumValue(std::uintptr_t type, const std::string& name)
+{
+    const std::uint32_t count = half(type + kEnumCount);
+    if (count == 0 || count > kMaxEnumValues)
+        return std::nullopt;
+    const std::uintptr_t names = word(type + kEnumNames), values = word(type + kEnumValues);
+    for (std::uint32_t i = 0; names && values && i < count; ++i)
+        if (word(names + i * 8) == nameHash(name))
+            return static_cast<std::int64_t>(word(values + i * 8));
+    return std::nullopt;
+}
+
 // One argument's value by its parameter's type.
 bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& text, Value& value,
-                   const std::optional<std::array<std::uint8_t, 16>>& player, std::string& error)
+                   const std::optional<Bytes>& player, std::string& error)
 {
     const auto is = [&](std::string_view name) { return type == typeNamed(rtti, name); };
     const auto put = [&](const auto& number) { std::memcpy(value.data(), &number, sizeof(number)); };
     try {
+        if (text == "none") {
+            return true; // zeros, whatever the type: an id or a direction left empty
+        }
         if (text == "player" || text == "playerid") {
             if (!player)
                 return false;
@@ -390,7 +453,7 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             std::memcpy(&object, player->data(), 8);
             const std::uintptr_t getId = classFunction(word(object + kInstanceClass), nameHash("GetEntityID"));
             std::vector<Value> none;
-            std::array<std::uint8_t, 16> id{};
+            Bytes id{};
             if (!getId || half(getId + kFuncParamCount) != 0 || !invoke(rtti, getId, object, none, id, error)) {
                 error = "the character's EntityID: " + (error.empty() ? std::string("no GetEntityID") : error);
                 return false;
@@ -413,16 +476,22 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             put(nameHash(text));
         } else if (is("TweakDBID")) {
             put(tweakDbId(text));
+        } else if (is("gameItemID")) {
+            // A stackable item's id: its record, then the seed 2 every one seen carries (money, ammo; read 2026-12-07).
+            put(tweakDbId(text));
+            value[8] = 2;
         } else if (is("String")) {
-            // shortcut: the string is never freed (its destructor not called), a few bytes per call
+            // Destroyed after the call (invoke's owned): the engine's string freed.
             if (!makeString(value.data(), text.c_str())) {
                 error = "the String was not made";
                 return false;
             }
         } else if (long long number = 0; std::from_chars(text.data(), text.data() + text.size(), number).ptr == text.data() + text.size()) {
             put(number); // an enum's value, an id: a whole number, little-endian (the engine reads its own size)
+        } else if (const std::optional<std::int64_t> named = enumValue(type, text)) {
+            put(*named);
         } else {
-            error = "a parameter of a type not handled (a whole number is given as is): " + text;
+            error = "a parameter of a type not handled (a whole number or an enum's name is given): " + text;
             return false;
         }
     } catch (const std::exception&) {
@@ -432,40 +501,80 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
     return true;
 }
 
-// A call resolved and run; on the game's thread.
-bool perform(const Call& call, std::string& error)
+// What a call returned: its first bytes, and its type's object (0: nothing returned).
+struct Answer {
+    Bytes bytes{};
+    std::uintptr_t type = 0;
+};
+
+// A row's kept results, by name ("$w"): a handle's bytes, or any result's first ones.
+using Variables = std::map<std::string, Bytes>;
+
+// A call's object and function: a global one (no object), the character's, a kept result's (none held: `skipped`), or
+// a game system's.
+bool receiverOf(std::uintptr_t rtti, const Call& call, const std::optional<Bytes>& player, const Variables& variables,
+                std::uintptr_t& object, std::uintptr_t& function, bool& skipped, std::string& error)
 {
-    const std::uintptr_t rtti = registry();
-    if (!rtti) {
-        error = "no registry";
-        return false;
-    }
-    std::string playerError;
-    std::optional<std::array<std::uint8_t, 16>> player;
-    const bool wantsPlayer = call.receiver == "player" || std::ranges::find(call.arguments, "player") != call.arguments.end() ||
-                             std::ranges::find(call.arguments, "playerid") != call.arguments.end();
-    if (wantsPlayer && !(player = playerHandle(rtti, playerError))) {
-        error = "the character: " + playerError;
-        return false;
-    }
-    std::uintptr_t object = 0, function = 0;
     if (call.receiver.empty()) {
         function = globalFunction(rtti, nameHash(call.function));
     } else if (call.receiver == "player") {
         std::memcpy(&object, player->data(), 8);
         function = classFunction(word(object + kInstanceClass), nameHash(call.function));
+    } else if (call.receiver.starts_with('$')) {
+        const auto kept = variables.find(call.receiver);
+        if (kept == variables.end()) {
+            error = call.receiver + " was not kept before";
+            return false;
+        }
+        std::memcpy(&object, kept->second.data(), 8);
+        if (!object) {
+            skipped = true; // nothing held (no weapon in hand): nothing to do
+            return true;
+        }
+        function = classFunction(word(object + kInstanceClass), nameHash(call.function));
     } else {
-        const std::uintptr_t klass = callVirtual(rtti, kRegistryGetClass, nameHash(call.receiver));
-        const std::uintptr_t instance = gameInstance();
-        object = klass && instance ? callVirtual(instance, kInstanceGetSystem, klass) : 0;
+        std::uintptr_t klass = 0;
+        object = systemNamed(rtti, call.receiver, klass);
         if (!object) {
             error = "no system " + call.receiver;
             return false;
         }
         function = classFunction(klass, nameHash(call.function));
     }
+    return true;
+}
+
+// A call resolved and run; on the game's thread. A Bool result false refuses it. A call on a kept result that holds
+// no object is not run: `skipped`, and true.
+bool perform(const Call& call, std::string& error, Answer& answer, const Variables& variables, bool& skipped)
+{
+    skipped = false;
+    const std::uintptr_t rtti = registry();
+    if (!rtti) {
+        error = "no registry";
+        return false;
+    }
+    std::string playerError;
+    std::optional<Bytes> player;
+    const bool wantsPlayer = call.receiver == "player" || std::ranges::any_of(call.arguments, [](const std::string& argument) {
+                                 return argument == "player" || argument == "playerid";
+                             });
+    if (wantsPlayer && !(player = playerHandle(rtti, playerError))) {
+        error = "the character: " + playerError;
+        return false;
+    }
+    std::uintptr_t object = 0, function = 0;
+    if (!receiverOf(rtti, call, player, variables, object, function, skipped, error) || skipped)
+        return skipped; // nothing held: done, nothing run
     if (!function) {
         error = "no function " + call.function;
+        return false;
+    }
+    // A scripted function (its object on the heap, not the executable's) is not run: one called this way read 0x0 and ended
+    // the game (2026-12-07), the engine's own handler stopping it before any guard here.
+    // shortcut: natives only; run scripted ones once their call is made the engine's way (CBaseFunction_InternalExecute)
+    if (!inImage(function)) {
+        error = call.function + " is a scripted function: not called (natives only)";
         return false;
     }
     const std::uint32_t count = half(function + kFuncParamCount);
@@ -475,13 +584,100 @@ bool perform(const Call& call, std::string& error)
     }
     const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), count);
     std::vector<Value> values(count);
+    std::vector<bool> owned(count);
     for (std::size_t i = 0; i < count; ++i)
-        if (!argumentValue(rtti, word(params[i]), call.arguments[i], values[i], player, error)) {
+        if (const auto kept = variables.find(call.arguments[i]); kept != variables.end())
+            std::memcpy(values[i].data(), kept->second.data(), kept->second.size());
+        else if (owned[i] = word(params[i]) == typeNamed(rtti, "String");
+                 !argumentValue(rtti, word(params[i]), call.arguments[i], values[i], player, error)) {
             error = std::format("argument {}: {}", i + 1, error);
             return false;
         }
-    std::array<std::uint8_t, 16> result{};
-    return invoke(rtti, function, object, values, result, error) && error.empty();
+    if (!invoke(rtti, function, object, values, answer.bytes, error, owned) || !error.empty())
+        return false;
+    const std::uintptr_t returned = word(function + kFuncReturn);
+    answer.type = returned ? word(returned) : 0;
+    if (answer.type && answer.type == typeNamed(rtti, "Bool") && answer.bytes[0] == 0) {
+        error = call.function + " returned false";
+        return false;
+    }
+    return true;
+}
+
+// A getter's result as a number, by its type: the integers, Float, Bool (1, 0); none for another type.
+std::optional<double> number(const Answer& answer)
+{
+    const std::uintptr_t rtti = registry();
+    const auto is = [&](std::string_view name) { return answer.type == typeNamed(rtti, name); };
+    const auto read = [&](auto kind) {
+        std::memcpy(&kind, answer.bytes.data(), sizeof(kind));
+        return static_cast<double>(kind);
+    };
+    if (is("Int32"))
+        return read(std::int32_t{});
+    if (is("Uint32"))
+        return read(std::uint32_t{});
+    if (is("Int64"))
+        return read(std::int64_t{});
+    if (is("Uint64"))
+        return read(std::uint64_t{});
+    if (is("Int16"))
+        return read(std::int16_t{});
+    if (is("Uint16"))
+        return read(std::uint16_t{});
+    if (is("Int8"))
+        return read(std::int8_t{});
+    if (is("Uint8") || is("Bool"))
+        return read(std::uint8_t{});
+    if (is("Float"))
+        return read(float{});
+    if (is("Double"))
+        return read(double{});
+    return std::nullopt;
+}
+
+// A call run when its condition holds (its getter run first, the same tick), its result kept when it is named.
+bool performGuarded(const Guarded& guarded, std::string& error, Variables& variables)
+{
+    bool skipped = false;
+    // Not run: its name still kept, holding nothing, so that a call on it is skipped rather than refused.
+    const auto notRun = [&] {
+        if (!guarded.name.empty())
+            variables[guarded.name] = {};
+        return true;
+    };
+    if (guarded.condition) {
+        Answer got;
+        // The getter's Bool false is a result here, not a refusal.
+        if (!perform(guarded.condition->getter, error, got, variables, skipped) && !(got.type && error.ends_with("returned false")))
+            return false;
+        if (skipped)
+            return notRun();
+        error.clear();
+        const std::optional<double> value = number(got);
+        if (!value) {
+            error = guarded.condition->getter.function + " returns no number to compare";
+            return false;
+        }
+        if (!guarded.condition->holds(*value))
+            return notRun();
+    }
+    Answer answer;
+    if (!perform(guarded.call, error, answer, variables, skipped))
+        return false;
+    if (!guarded.name.empty())
+        variables[guarded.name] = skipped ? Bytes{} : answer.bytes;
+    return true;
+}
+
+// `question` answered at the game's next tick with the registry (none: not asked); false when no tick took it.
+bool askGame(const std::function<void(std::uintptr_t rtti)>& question, int timeoutMs)
+{
+    std::string error;
+    return g_tick && onGameThread([&] {
+        if (const std::uintptr_t rtti = registry())
+            question(rtti);
+    }, std::chrono::milliseconds(timeoutMs), error);
 }
 
 } // namespace
@@ -507,23 +703,56 @@ std::string install(const std::filesystem::path& addresses)
     return hookTick();
 }
 
+bool gamePaused(int timeoutMs)
+{
+    bool paused = true;
+    const auto check = [&](std::uintptr_t rtti) {
+        std::uintptr_t klass = 0;
+        const std::uintptr_t system = systemNamed(rtti, "gameTimeSystem", klass);
+        Bytes answer{};
+        std::string why;
+        if (nativeGetter(rtti, klass, system, "IsPausedState", answer, why))
+            paused = answer[0] != 0;
+    };
+    return !askGame(check, timeoutMs) || paused;
+}
+
+bool characterReady(int timeoutMs)
+{
+    bool ready = false;
+    std::string why;
+    return askGame([&](std::uintptr_t rtti) { ready = playerHandle(rtti, why).has_value(); }, timeoutMs) && ready;
+}
+
 unsigned stalls()
 {
     return g_stalls.load();
 }
 
-bool run(const std::string& text, std::string& out, int timeoutMs)
+bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs)
 {
-    const std::optional<Call> call = parseCall(text, out);
-    if (!call)
-        return false;
+    std::vector<Guarded> calls;
+    for (const std::string& text : texts) {
+        std::optional<Guarded> call = parseGuarded(text, out);
+        if (!call)
+            return false;
+        calls.push_back(std::move(*call));
+    }
     if (!g_tick) {
         out = "not installed";
         return false;
     }
     bool done = false;
     std::string error;
-    if (!onGameThread([&] { done = perform(*call, error); }, std::chrono::milliseconds(timeoutMs), out))
+    // One tick for them all, one after the other: what one keeps the next ones use; the first refused stops them.
+    const auto all = [&] {
+        Variables variables;
+        done = true;
+        for (std::size_t i = 0; i < calls.size() && done; ++i)
+            if (!(done = performGuarded(calls[i], error, variables)))
+                error = texts[i] + ": " + error;
+    };
+    if (!onGameThread(all, std::chrono::milliseconds(timeoutMs), out))
         return false;
     out = error;
     return done;

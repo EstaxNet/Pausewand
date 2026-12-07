@@ -13,6 +13,7 @@
 #include <pausewand.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -61,37 +62,78 @@ void later(std::function<void()> work)
     g_workSignal.notify_one();
 }
 
+// A row the game refused, said on screen (the log has why).
+void sayRefused(const std::string& label)
+{
+    g_host->notify(xm::trf("{}: the game refused it", xm::tr(label.c_str())).c_str());
+}
+
 constexpr int kCallWaitMs = 3000; // the game ticks many times a second; paused for longer, the call is dropped
 
-// The calls of a row, one after the other; false at the first refused, said in the log.
+// The calls of a row, one after the other at one tick; false at the first refused, said in the log.
 bool callsRun(const std::string& text, const std::string& what)
 {
-    for (const std::string& call : xm::red4::calls(text)) {
-        std::string out;
-        if (!xm::red4::run(call, out, kCallWaitMs)) {
-            say(std::format("{}: {} refused{}", what, call, out.empty() ? "" : ": " + out));
-            return false;
-        }
-    }
-    return true;
+    std::string out;
+    if (xm::red4::run(xm::red4::calls(text), out, kCallWaitMs))
+        return true;
+    if (!what.empty()) // "": refused already said
+        say(std::format("{}: refused{}", what, out.empty() ? "" : ": " + out));
+    return false;
 }
 
 // ---- Switches: the host flips each bool; the worker runs the row's on or off calls when it differs from what it last
 // gave, and the on calls again after a stall (a load remakes what they changed).
 
+constexpr auto kTogglesEvery = std::chrono::milliseconds(500); // the switches looked at, the holds run (unless every=)
+
 struct Toggle {
     const xm::red4::Line* line;
+    bool held = false;    // a hold row: its calls run at every pass while on (or every line->every ms), none when off
+    std::chrono::steady_clock::time_point due; // a hold's next run (worker only)
     bool shown = false;   // the menu's (read through atomic_ref)
     bool given = false;   // the state last given to the game (worker only)
-    unsigned stalls = 0;  // the stalls seen when it was given (worker only)
+    unsigned stalls = 0;  // the stalls seen when it was given; a hold's: 1 while it runs (worker only)
 };
 std::vector<std::unique_ptr<Toggle>> g_toggles;
+std::chrono::milliseconds g_pass = kTogglesEvery; // the worker's pass: the shortest hold's every, if shorter
 
 void applyToggles()
 {
+    // Nothing given before the game has its character (its menus, a load): the switches wait, as they show.
+    const bool anyOn = std::ranges::any_of(g_toggles, [](const auto& toggle) {
+        return std::atomic_ref(toggle->shown).load() || toggle->given || (toggle->held && toggle->stalls);
+    });
+    if (!anyOn || !xm::red4::characterReady(kCallWaitMs))
+        return;
     const unsigned stalls = xm::red4::stalls();
+    // Holds wait while the game is paused (the menu open over it): what they check is only updated as it runs, and they
+    // would give it again and again meanwhile (a status effect stacked a hundred times, 2026-12-07).
+    const bool anyHeld = std::ranges::any_of(g_toggles, [](const auto& toggle) { return toggle->held && std::atomic_ref(toggle->shown).load(); });
+    const bool paused = anyHeld && xm::red4::gamePaused(kCallWaitMs);
     for (const auto& toggle : g_toggles) {
         const bool wanted = std::atomic_ref(toggle->shown).load();
+        if (toggle->held) {
+            if (!wanted) {
+                if (toggle->stalls) { // it ran: its off calls, once
+                    toggle->stalls = 0;
+                    if (!toggle->line->off.empty())
+                        callsRun(toggle->line->off, toggle->line->label);
+                }
+                toggle->given = false;
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (paused || now < toggle->due)
+                continue;
+            toggle->stalls = 1; // here: it ran since it was turned on
+            toggle->due = now + (toggle->line->every ? std::chrono::milliseconds(toggle->line->every) : kTogglesEvery);
+            // Said once when its calls start being refused, not at every pass.
+            const bool ran = wanted && callsRun(toggle->line->call, toggle->given ? "" : toggle->line->label);
+            if (wanted && !ran && !toggle->given)
+                sayRefused(toggle->line->label);
+            toggle->given = wanted && !ran; // here: refused already said
+            continue;
+        }
         if (wanted == toggle->given && (!wanted || stalls == toggle->stalls))
             continue;
         if (callsRun(wanted ? toggle->line->call : toggle->line->off, toggle->line->label)) {
@@ -99,14 +141,12 @@ void applyToggles()
             toggle->stalls = stalls;
         } else if (wanted != toggle->given) {
             std::atomic_ref(toggle->shown).store(toggle->given); // refused: the switch shows what the game has
-            g_host->notify(xm::trf("{}: the game refused it", xm::tr(toggle->line->label.c_str())).c_str());
+            sayRefused(toggle->line->label);
         } else {
             toggle->stalls = stalls; // given again after a load and refused: not tried at every pass
         }
     }
 }
-
-constexpr auto kTogglesEvery = std::chrono::milliseconds(500);
 
 void work()
 {
@@ -114,7 +154,7 @@ void work()
         std::function<void()> job;
         {
             std::unique_lock lock(g_workLock);
-            if (g_workSignal.wait_for(lock, kTogglesEvery, [] { return !g_work.empty(); })) {
+            if (g_workSignal.wait_for(lock, g_pass, [] { return !g_work.empty(); })) {
                 job = std::move(g_work.front());
                 g_work.pop_front();
             }
@@ -129,7 +169,10 @@ void work()
 void runCalls(const std::string& text, const std::string& what, const std::string& done)
 {
     later([text, what, done] {
-        g_host->notify(callsRun(text, what) ? done.c_str() : xm::trf("{}: the game refused it", xm::tr(what.c_str())).c_str());
+        if (callsRun(text, what))
+            g_host->notify(done.c_str());
+        else
+            sayRefused(what);
     });
 }
 
@@ -146,10 +189,12 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line
     }
 }
 
-void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& lines)
+void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& lines, bool held = false)
 {
     for (const xm::red4::Line& line : lines) {
-        g_toggles.push_back(std::make_unique<Toggle>(Toggle{&line}));
+        g_toggles.push_back(std::make_unique<Toggle>(Toggle{&line, held}));
+        if (held && line.every)
+            g_pass = std::min(g_pass, std::chrono::milliseconds(line.every));
         host->toggle(page, line.label.c_str(), &g_toggles.back()->shown);
         host->describe(page, describedOr(line.label, kThroughGame));
     }
@@ -200,11 +245,13 @@ void addPages(const PwHost* host)
     }
     for (const xm::red4::Line& amount : manifest.amounts)
         addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
+    addToggles(host, player, manifest.holds, true);
     addToggles(host, player, manifest.toggles);
-    if (manifest.worldCalls.empty() && manifest.worldToggles.empty())
+    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty())
         return;
     PwPage* world = host->page(host->root, "World");
     addCalls(host, world, manifest.worldCalls);
+    addToggles(host, world, manifest.worldHolds, true);
     addToggles(host, world, manifest.worldToggles);
 }
 
