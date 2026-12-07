@@ -19,6 +19,7 @@
 #include "red3/files.hpp"
 #include "red3/bindings.hpp"
 #include "red3/manifest.hpp"
+#include "red4/manifest.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
 #include "unreal/map_entry.hpp"
@@ -2263,6 +2264,39 @@ static void manifestSyntax()
     CHECK(xm::syntax::at(12, "no value") == "line 12: no value");
 }
 
+// REDengine 4: a manifest of function calls, each call's parts, the engine's hashes.
+static void red4Manifest()
+{
+    std::string error;
+    const auto red4Lines = [&](const std::string& lines) {
+        return xm::red4::parseManifest("game G\nexe G.exe\nengine redengine4\naddresses g.json\n" + lines, error);
+    };
+    const auto manifest = red4Lines("gold gameTransactionSystem.GiveItemByTDBID(player, Items.money, {count})\n"
+                                    "button \"Heal\" player.Heal(100)\nbutton world Night SetTime(22, \"a b, c\")\n"
+                                    "amount Bullets default=50 :: T.Give(player, Ammo.x, {count}); T.Done()\n"
+                                    "describe Heal Back to full health.\n");
+    CHECK(manifest && manifest->addresses == "g.json" && manifest->calls.size() == 1 && manifest->worldCalls.size() == 1 &&
+          manifest->amounts.size() == 1 && manifest->amounts[0].amount == "50" && manifest->descriptions.at("Heal") == "Back to full health.");
+    CHECK(!xm::red4::parseManifest("game G\nexe G.exe\nengine redengine4\n", error) && error.find("addresses") != std::string::npos);
+    CHECK(!red4Lines("button Broken player.Heal\n") && error.find("line 5") != std::string::npos);
+    CHECK(!red4Lines("gold Give(1,,2)\n") && error.find("empty argument") != std::string::npos);
+    CHECK(!red4Lines("button X a.b.C()\n"));
+
+    const auto call = xm::red4::parseCall(" gameTransactionSystem.GiveItemByTDBID( player , Items.money, 1000 ) ", error);
+    CHECK(call && call->receiver == "gameTransactionSystem" && call->function == "GiveItemByTDBID" &&
+          call->arguments == std::vector<std::string>({"player", "Items.money", "1000"}));
+    const auto global = xm::red4::parseCall("Say(\"a, b\", \"\")", error);
+    CHECK(global && global->receiver.empty() && global->arguments == std::vector<std::string>({"a, b", ""}));
+    CHECK(xm::red4::parseCall("GetPlayer()", error)->arguments.empty());
+    CHECK(!xm::red4::parseCall("Say(\"open)", error) && error.find("quote") != std::string::npos);
+    CHECK(!xm::red4::parseCall("Say(\"a\" b)", error));
+    CHECK(xm::red4::calls("A(\"x; y\"); B()\n  C()") == std::vector<std::string>({"A(\"x; y\")", "B()", "C()"}));
+    CHECK(xm::red4::fill("G({count})", {{"count", "5"}}) == "G(5)");
+
+    CHECK(xm::red4::tweakDbId("Items.money") == 0x0BF5E188ECull); // seen in the game 2026-12-07: EC88E1F50B000000
+    CHECK(xm::red4::nameHash("") == 0xCBF29CE484222325ull && xm::red4::nameHash("a") == 0xAF63DC4C8601EC8Cull);
+}
+
 static void red3Manifest()
 {
     std::string error;
@@ -2769,6 +2803,7 @@ int main()
     sdkFieldsAdded();
     manifestSyntax();
     red3Manifest();
+    red4Manifest();
     red3Files();
     weighing();
     sharedPageMovedLast();

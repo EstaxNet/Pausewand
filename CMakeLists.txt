@@ -144,6 +144,16 @@ target_compile_definitions(xm_red3 PRIVATE NOMINMAX)
 pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
+# REDengine 4 kit: the game's own functions, through the engine's registry, run on its thread (src/red4).
+add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/manifest.cpp)
+target_include_directories(xm_red4 PUBLIC src)
+target_link_libraries(xm_red4 PUBLIC xm_core)
+target_compile_definitions(xm_red4 PRIVATE NOMINMAX)
+
+# Player module for REDengine 4 games: the Player and World pages, from a manifest of the game's function calls.
+pausewand_player_module(red4_values modules/red4_values/red4_values.cpp)
+target_link_libraries(red4_values PRIVATE xm_core xm_red4 xm_pack)
+
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
 pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
@@ -159,7 +169,7 @@ add_custom_target(test_pak ALL DEPENDS ${CMAKE_BINARY_DIR}/$<CONFIG>/Pausewand.p
 enable_testing()
 
 add_executable(core_tests tests/core_tests.cpp)
-target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_red3 xm_pack xm_store)
+target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_red3 xm_red4 xm_pack xm_store)
 target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)
 

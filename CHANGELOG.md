@@ -9,6 +9,11 @@ date; until then, everything is under "Unreleased".
 
 ## Unreleased
 
+### Added
+
+- Player module for REDengine 4 games (`red4_values`): Player and World pages from a manifest of calls of the
+  game's own functions, found through the engine's registry and run on the game's thread ([REDengine 4 manifests](docs/redengine4.md)).
+
 ## [0.5.0] - 2026-12-06
 
 One manifest syntax for every engine: the rows of an Unreal, CryEngine or REDengine 3 manifest are written the same way.

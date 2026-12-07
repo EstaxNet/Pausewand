@@ -1,0 +1,71 @@
+# REDengine 4 manifests
+
+A REDengine 4 game describes its own classes and functions to its engine: a registry holds every class, every global
+function and the game's systems (its transactions, its time, its quests...). The generic module `red4_values` builds a
+game's menu from a **manifest** whose lines are calls of those functions, found by their names through the registry and
+run on the game's own thread, between two frames. No code to build: a text file, sealed with the game's theme like an
+[Unreal manifest](manifest.md).
+
+The engine's own functions (how to call a function, the registry, the game's thread) are found through the address file
+the game ships beside its executable: the manifest names it.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant P as Player
+    participant M as red4_values (its thread)
+    participant G as Game's thread
+    P->>M: Enter on a row
+    M->>G: the row's call, queued for the next frame
+    G->>G: the receiver found (a system, the character), the function and its parameters read from the registry
+    G->>G: the arguments made by their parameters' types, the function run
+    G-->>M: worked, or why not
+    M-->>P: a notification
+```
+
+## A manifest
+
+The systems, functions and records below are examples: each game has its own, listed by its engine's registry.
+
+```text
+game My Game
+exe MyGame.exe
+engine redengine4
+addresses mygame_addresses.json
+version 1.0.0
+
+gold gameTransactionSystem.GiveItemByTDBID(player, Items.money, {count})
+button "Full health" player.Heal(100)
+button world Midnight SetTime(0, 0)
+amount Bullets default=100 gameTransactionSystem.GiveItemByTDBID(player, Ammo.HandgunAmmo, {count})
+describe "Full health" Back to full health at once.
+```
+
+## Lines
+
+| Line | What it does |
+|---|---|
+| `game`, `exe`, `engine redengine4` | The game, its executable, and this format. |
+| `addresses <file>` | The game's address file, beside its executable: the engine's functions, by id. |
+| `version`, `theme`, `translations`, `build`, `requires` | As in every manifest ([Unreal manifests](manifest.md)). |
+| `button [world] <label> <call>` | A button on the Player page, or the World page. Several calls separated by `; ` run one after the other. |
+| `gold <call>` | The Player page's Gold to add: the call run with `{count}`, the amount typed. |
+| `amount <label> default=<amount> <call>` | An amount typed on the Player page, run with `{count}` at each Enter. |
+| `describe <row text> <line>` | An explanation under that row. |
+
+Rows follow the grammar every engine shares: `<kind> [world] <label> [options] <call>`. A label with spaces is quoted.
+Lines starting with `#` are comments; one starting with a space continues the line before.
+
+## Calls
+
+A call is `[<receiver>.]<Function>(<argument>, ...)`:
+
+- **receiver**: none for a global function; `player` for the character; any other name is a game system's class
+  (`gameTransactionSystem`), its instance asked of the game.
+- **arguments**, read by their parameter's type: `true` or `false`, whole numbers, decimals, names and texts (quoted or
+  not; quoted when they hold a comma), and a TweakDB record's name (`Items.money`) for a `TweakDBID`. `player` gives the
+  character's handle and `game` the game instance, whatever the type.
+
+A call that cannot run is refused with its reason in the log: no such system or function, a wrong number of arguments,
+a type not handled, or the game not running (its main menu, a load).
