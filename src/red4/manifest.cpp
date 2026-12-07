@@ -23,10 +23,11 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},
     {"give", &Manifest::give},       {"remove", &Manifest::remove},
+    {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings},
 };
 
 // The single keys whose value is calls, checked as the rows' are.
-constexpr std::string_view kCallKeys[] = {"gold", "speed", "position", "teleport", "fov", "setfov", "give", "remove"};
+constexpr std::string_view kCallKeys[] = {"gold", "speed", "position", "teleport", "fov", "setfov", "give", "remove", "freecamera"};
 
 // The keys that only work as a pair, and what the pair is for.
 constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::string_view> kPairs[] = {
@@ -163,6 +164,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(key + " needs a value");
             if (std::ranges::find(kCallKeys, key) != std::end(kCallKeys) && !callsRead(rest, why))
                 return said(key + " <calls>");
+            if (key == "freecamera" && !keptByRow(rest).contains("$camera")) // the module moves $camera
+                return bad("freecamera <calls keeping $camera, the camera component>");
             *single = rest;
         } else if (key == "button" || key == "hold") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);

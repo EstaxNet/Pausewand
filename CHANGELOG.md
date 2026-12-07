@@ -15,11 +15,14 @@ date; until then, everything is under "Unreleased".
   game's own functions, found through the engine's registry and run on the game's thread ([REDengine 4 manifests](docs/redengine4.md)).
   Buttons, switches (given again after a load), holds (calls run again and again while on, every= their period), Gold
   to add and amounts on both pages, values shown at the top of the Player page, the World page's Game speed and saved
-  positions, the world's weather, the Pausewand page's Field of view, and the Add items and Inventory pages (the game's
+  positions, the World page's Free camera (moved with the player's own keys, read from the game's settings), the
+  world's weather, the Pausewand page's Field of view, and the Add items and Inventory pages (the game's
   item records, named and described in its language, filed by the manifest's groups). Switches and holds show in the manifest's
   order. A call may keep its result for the next ones (`$x = ...`), run only when a condition holds
   (`if <getter> < 100`), or ignore a false result (`?`); the game's scripted functions, classes' static functions and
   enums by name are called as the engine calls them; the kit's own `set` writes an object's property.
+- The free cameras' controls shared by the kits that drive one (`modules/common/free_camera.hpp`): the same keys, mouse
+  and speeds everywhere.
 - Menu texts the REDengine 4 module shows, and those games now share (the weather, Infinite stamina, Freeze time, Fast
   travel from anywhere, Always critical hits), in every language.
 

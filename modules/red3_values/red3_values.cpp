@@ -12,6 +12,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/free_camera.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/item_details.hpp"
 #include "../common/overlay.hpp"
@@ -399,18 +400,11 @@ bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 bool g_freeCamera = false;              // the menu's switch (read through atomic_ref)
 bool g_cameraGiven = false;             // the engine's camera on, as last given (worker only)
 std::atomic<bool> g_cameraActive{false}; // the camera driven: set by the worker once on, the view read
-xm::red3::Bindings g_bindings;          // the player's keys, read before the camera is first driven (then read only)
 std::mutex g_viewLock;
 xm::red3::objects::View g_view;         // where it is and looks (under g_viewLock)
-constexpr auto kCameraFrame = std::chrono::milliseconds(16);
-constexpr float kCameraSpeed = 6, kCameraFastSpeed = 24; // metres a second
-constexpr float kCameraTurn = 90;                         // degrees a second, by the arrows
-constexpr float kMouseDegrees = 0.07f;                    // degrees per Raw Input count
-constexpr float kMostPitch = 89;                          // degrees, up or down
-constexpr float kRadiansPerDegree = 3.14159265f / 180;
-// Keys by position (scan codes), without the player's bindings: W S A D on QWERTY (Z S Q D on AZERTY), E up; down always
-// by position (the game has no crouch): Q on QWERTY, A on AZERTY.
-constexpr UINT kForwardScan = 0x11, kBackScan = 0x1F, kLeftScan = 0x1E, kRightScan = 0x20, kUpScan = 0x12, kDownScan = 0x10;
+namespace freecam = xm::modules::freecam; // the controls, shared with the other kits' free cameras
+using freecam::kRadiansPerDegree;
+freecam::Keys g_cameraKeys; // the player's keys, read before the camera is first driven (none: by position; then read only)
 
 // The player's keys, from the bindings line's file under their Documents folder; said once in the log.
 void readBindings()
@@ -422,9 +416,11 @@ void readBindings()
     CoTaskMemFree(documents);
     std::ifstream in(file, std::ios::binary);
     const std::string text{std::istreambuf_iterator<char>(in), {}};
-    g_bindings = xm::red3::parseBindings(text);
-    say(g_bindings.found() ? std::format("free camera: the player's keys ({} forward, {} up)", g_bindings.forward.size(), g_bindings.up.size())
-                           : "free camera: no movement keys in " + file.string() + ", keys by position instead");
+    const xm::red3::Bindings own = xm::red3::parseBindings(text);
+    if (own.found()) // the controls' keys; down always by position (the game has no crouch)
+        g_cameraKeys = {own.forward, own.back, own.left, own.right, own.up, {}, own.fast};
+    say(own.found() ? std::format("free camera: the player's keys ({} forward, {} up)", own.forward.size(), own.up.size())
+                    : "free camera: no movement keys in " + file.string() + ", keys by position instead");
 }
 
 // The keyboard and mouse given back to the game, the camera no longer driven; the timer's precision given back too.
@@ -495,60 +491,11 @@ void applyFreeCamera()
     g_cameraActive = true;
 }
 
-// What the keys held ask of the camera: along the view, to the side and up (each -1, 0 or 1), turn and tilt by the
-// arrows, faster.
-struct Motion {
-    float forward = 0, side = 0, up = 0, turn = 0, tilt = 0;
-    bool fast = false;
-};
-
-Motion heldMotion(HWND window)
-{
-    const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window, nullptr));
-    const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
-    const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
-    const auto held = [&](const std::vector<int>& keys) { return float(std::ranges::any_of(keys, key)); };
-    const xm::red3::Bindings& own = g_bindings;
-    const bool bound = own.found();
-    Motion motion;
-    motion.forward = bound ? held(own.forward) - held(own.back) : float(at(kForwardScan)) - float(at(kBackScan));
-    motion.side = bound ? held(own.right) - held(own.left) : float(at(kRightScan)) - float(at(kLeftScan));
-    motion.up = (bound && !own.up.empty() ? held(own.up) : float(at(kUpScan))) - float(at(kDownScan));
-    motion.fast = bound && !own.fast.empty() ? held(own.fast) != 0 : key(VK_SHIFT);
-    motion.turn = float(key(VK_LEFT)) - float(key(VK_RIGHT));
-    motion.tilt = float(key(VK_UP)) - float(key(VK_DOWN));
-    return motion;
-}
-
-// A view's axes, from its angles in degrees: the engine's view looks along +y at yaw 0 and turns left as yaw grows.
-struct Axes {
-    float ahead[3], right[3], up[3]; // up = right x ahead
-};
-
-Axes axesOf(const xm::red3::objects::View& view)
-{
-    const float yaw = view.yaw * kRadiansPerDegree, pitch = view.pitch * kRadiansPerDegree;
-    const float sy = std::sin(yaw), cy = std::cos(yaw), sp = std::sin(pitch), cp = std::cos(pitch);
-    return {{-sy * cp, cy * cp, sp}, {cy, sy, 0}, {sy * sp, -cy * sp, cp}};
-}
-
-// The view turned by the arrows and the mouse (its counts dx, dy), then moved along it, for `seconds`.
-void moveView(xm::red3::objects::View& view, const Motion& motion, long dx, long dy, float seconds)
-{
-    view.yaw += motion.turn * kCameraTurn * seconds - float(dx) * kMouseDegrees;
-    view.pitch = std::clamp(view.pitch + motion.tilt * kCameraTurn * seconds - float(dy) * kMouseDegrees, -kMostPitch, kMostPitch);
-    const float step = (motion.fast ? kCameraFastSpeed : kCameraSpeed) * seconds;
-    const Axes axes = axesOf(view);
-    view.x += (motion.forward * axes.ahead[0] + motion.side * axes.right[0]) * step;
-    view.y += (motion.forward * axes.ahead[1] + motion.side * axes.right[1]) * step;
-    view.z += (motion.forward * axes.ahead[2] + motion.up) * step;
-}
-
 void driveFreeCamera()
 {
     auto last = std::chrono::steady_clock::now();
     for (;;) {
-        std::this_thread::sleep_for(kCameraFrame);
+        std::this_thread::sleep_for(freecam::kFrame);
         const auto now = std::chrono::steady_clock::now();
         const float seconds = std::chrono::duration<float>(now - last).count();
         last = now;
@@ -557,11 +504,11 @@ void driveFreeCamera()
         const auto window = static_cast<HWND>(g_host->window());
         if (!g_cameraActive || g_host->menuOpen() || GetForegroundWindow() != window)
             continue;
-        const Motion motion = heldMotion(window);
-        if (!motion.forward && !motion.side && !motion.up && !motion.turn && !motion.tilt && !dx && !dy)
+        const freecam::Motion motion = freecam::heldMotion(window, g_cameraKeys);
+        if (!motion.any(dx, dy))
             continue;
         std::lock_guard lock(g_viewLock);
-        moveView(g_view, motion, dx, dy, seconds);
+        freecam::moveView(g_view, motion, dx, dy, seconds);
         xm::red3::objects::placeFreeCamera(g_manifest->freeCameraGetter, g_view);
     }
 }
@@ -580,7 +527,7 @@ std::optional<overlay::View> overlayView(std::string& error)
         error = "camera line: the game's camera could not be read";
         return std::nullopt;
     }
-    const Axes axes = axesOf(camera->view);
+    const freecam::Axes axes = freecam::axesOf(camera->view.yaw, camera->view.pitch);
     return overlay::View{{camera->view.x, camera->view.y, camera->view.z},
                          {axes.ahead[0], axes.ahead[1], axes.ahead[2]},
                          {axes.up[0], axes.up[1], axes.up[2]},

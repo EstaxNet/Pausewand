@@ -19,6 +19,7 @@
 #include "red3/files.hpp"
 #include "red3/bindings.hpp"
 #include "red3/manifest.hpp"
+#include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
 #include "../modules/common/fov.hpp"
 #include "unreal/details.hpp"
@@ -2265,6 +2266,40 @@ static void manifestSyntax()
     CHECK(xm::syntax::at(12, "no value") == "line 12: no value");
 }
 
+// REDengine 4: the player's movement keys, from UserSettings.json as the game writes it (a player on E S D F, Q to jump).
+static void red4Bindings()
+{
+    const std::string json = R"({
+  "data": [
+    {
+      "group_name": "/key_bindings/SettingsGeneral",
+      "options": [ { "name": "forward", "type": "name", "value": "IK_Z", "default_value": "IK_Z" } ]
+    },
+    {
+      "group_name": "/key_bindings/SettingsLocomotion",
+      "options": [
+        { "name": "forward", "type": "name", "value": "IK_E", "default_value": "IK_W" },
+        { "name": "back", "type": "name", "value": "IK_D", "default_value": "IK_S" },
+        { "name": "left", "type": "name", "default_value": "IK_A" },
+        { "name": "right", "type": "name", "value": "IK_F", "default_value": "IK_D" },
+        { "name": "jump", "type": "name", "value": "IK_Q", "default_value": "IK_Space" },
+        { "name": "sprintHold", "type": "name", "value": "IK_RShift", "default_value": "IK_RShift" },
+        { "name": "crouchHold", "type": "name", "value": "IK_RControl", "default_value": "IK_RControl" },
+        { "name": "crouchToggle", "type": "name", "value": "IK_C", "default_value": "IK_C" }
+      ]
+    },
+    { "group_name": "/key_bindings/SettingsVehicle", "options": [ { "name": "jump", "type": "name", "value": "IK_X" } ] }
+  ]
+})";
+    const xm::red4::Bindings keys = xm::red4::parseBindings(json);
+    CHECK(keys.found() && keys.forward == std::vector<int>{'E'} && keys.back == std::vector<int>{'D'});
+    CHECK(keys.left == std::vector<int>{'A'}); // no value: its default
+    CHECK(keys.right == std::vector<int>{'F'} && keys.up == std::vector<int>{'Q'});
+    CHECK(keys.down == (std::vector<int>{xm::red3::virtualKey("IK_RControl"), 'C'}) &&
+          keys.fast == std::vector<int>{xm::red3::virtualKey("IK_RShift")} && keys.fast[0] != 0);
+    CHECK(!xm::red4::parseBindings("{}").found());
+}
+
 // REDengine 4: a manifest of function calls, each call's parts, the engine's hashes.
 static void red4Manifest()
 {
@@ -2335,6 +2370,9 @@ static void red4Manifest()
     CHECK(!red4Lines("group Wea_AssaultRifle\n") && error.find("group <item type> <group>") != std::string::npos);
     CHECK(!red4Lines("remove S.RemoveItem(player, {item}, {count})\n") && error.find("give and group") != std::string::npos);
     CHECK(!red4Lines("give S.Give(player, {key}, {count})\n")); // no group line: no Add items page
+    const auto camera = red4Lines("freecamera $camera = player.GetFPPCameraComponent()\n");
+    CHECK(camera && camera->freeCamera == "$camera = player.GetFPPCameraComponent()");
+    CHECK(!red4Lines("freecamera $cam = player.GetFPPCameraComponent()\n") && error.find("$camera") != std::string::npos);
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A
     CHECK(mixed && mixed->toggles[0].order < mixed->holds[0].order);
     const auto ignored = xm::red4::parseGuarded("?S.RemoveModifier(playerid, $m)", error);
@@ -2897,6 +2935,7 @@ int main()
     sdkFieldsAdded();
     manifestSyntax();
     red3Manifest();
+    red4Bindings();
     red4Manifest();
     red3Files();
     weighing();

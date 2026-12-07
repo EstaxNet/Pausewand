@@ -3,18 +3,22 @@
 
 #include "core/build.hpp"
 #include "core/i18n.hpp"
+#include "red4/bindings.hpp"
 #include "red4/engine.hpp"
 #include "red4/manifest.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/fov.hpp"
+#include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/positions.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib") // timeBeginPeriod
 
 #include <algorithm>
 #include <array>
@@ -27,6 +31,7 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <map>
@@ -175,12 +180,17 @@ struct Toggle {
 std::vector<std::unique_ptr<Toggle>> g_toggles;
 std::chrono::milliseconds g_pass = kTogglesEvery; // the worker's pass: the shortest hold's every, if shorter
 
-// Another save loaded: what the rows kept belongs to the old world ("Freeze time of day"'s time): given back. A load is
-// seen as a stall of the game's ticks (it ticks on while paused), or as another character's object (the same address
-// may come back, hence both).
+// Which world the game is in: it changes at a load, seen as a stall of the game's ticks (it ticks on while paused) or as
+// another character's object (the same address may come back, hence both).
+unsigned worldNow()
+{
+    return xm::red4::worlds() + xm::red4::stalls();
+}
+
+// Another save loaded: what the rows kept belongs to the old world ("Freeze time of day"'s time): given back.
 void releaseOldWorld()
 {
-    const unsigned world = xm::red4::worlds() + xm::red4::stalls();
+    const unsigned world = worldNow();
     for (const auto& toggle : g_toggles)
         if (toggle->world != world) {
             xm::red4::release(toggle->kept, kCallWaitMs);
@@ -614,14 +624,191 @@ void addItemPages(const PwHost* host)
     host->decorate(catalog, "add", "");
 }
 
+// ---- Free camera (the freecamera line, whose calls keep $camera: the character's camera component): the camera moved
+// away from the character by its local transform (SetLocalTransform), as Freefly-style mods do; back where it was when
+// turned off. Moved from its own thread about 60 times a second while the game is in front and the menu closed: the
+// player's own movement keys (the bindings line: forward, back, left, right, jump up, crouch down, sprint faster), else
+// keys by position (W S A D on QWERTY, Z S Q D on AZERTY, E up, Q down, A on AZERTY, Shift faster); the mouse or the
+// arrows to turn. The game gets neither keyboard nor mouse meanwhile. A load turns it off.
+
+bool g_freeCamera = false;               // the menu's switch (read through atomic_ref)
+std::atomic<bool> g_cameraActive{false}; // the camera driven: set by the worker once its place is read
+std::atomic<unsigned> g_cameraWorld{0};  // worlds() + stalls() when turned on: another, a load (the driver waits)
+unsigned g_cameraCharacter = 0;          // worlds() when turned on (worker only): another, another camera
+std::mutex g_placeLock;                  // one placing at a time: no move of the driver's lands after the put-back
+namespace freecam = xm::modules::freecam; // the controls, shared with the other kits' free cameras
+using freecam::kRadiansPerDegree;
+freecam::Keys g_cameraKeys; // the player's keys, read as the camera is turned on (read only while it is driven)
+
+// The player's keys, from the bindings line's file under %LOCALAPPDATA%; which ones said in the log.
+void readBindings()
+{
+    g_cameraKeys = {};
+    wchar_t folder[MAX_PATH] = {}; // wide: a user's folder named outside the ANSI code page is found too
+    const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
+    if (g_manifest->bindings.empty() || size == 0 || size >= MAX_PATH)
+        return;
+    std::ifstream in(std::filesystem::path(folder) / g_manifest->bindings, std::ios::binary);
+    const xm::red4::Bindings own = xm::red4::parseBindings(std::string{std::istreambuf_iterator<char>(in), {}});
+    if (own.found())
+        g_cameraKeys = {own.forward, own.back, own.left, own.right, own.up, own.down, own.fast};
+    say(own.found() ? std::format("free camera: the player's keys ({} forward, {} up)", own.forward.size(), own.up.size())
+                    : "free camera: no movement keys in %LOCALAPPDATA%\\" + g_manifest->bindings + ", keys by position instead");
+}
+
+// Where the camera is, in the character's frame (x right, y ahead, z up), and where it looks.
+struct CameraView {
+    float x = 0, y = 0, z = 0, yaw = 0, pitch = 0; // metres; degrees, yaw turning left
+};
+
+// A camera's local transform: a position (x y z w) and an orientation quaternion (i j k r).
+struct Transform {
+    float position[4] = {0, 0, 0, 1}, orientation[4] = {0, 0, 0, 1};
+};
+
+std::mutex g_cameraLock;
+CameraView g_cameraView; // under g_cameraLock
+Transform g_cameraHome;  // the camera's own when turned on: where it is put back
+
+bool placeCamera(const Transform& at, std::string& why)
+{
+    const float* p = at.position;
+    const float* q = at.orientation;
+    const std::string text = std::format("{}; $camera.SetLocalTransform({} {} {} {}, {} {} {} {})", g_manifest->freeCamera, p[0], p[1],
+                                         p[2], p[3], q[0], q[1], q[2], q[3]);
+    return xm::red4::run(xm::red4::calls(text), why, kCallWaitMs);
+}
+
+// A view's transform: at its place, turned by its yaw about z, then tilted by its pitch about x.
+Transform transformOf(const CameraView& view)
+{
+    const float halfYaw = view.yaw * kRadiansPerDegree / 2, halfPitch = view.pitch * kRadiansPerDegree / 2;
+    const float sz = std::sin(halfYaw), cz = std::cos(halfYaw), sx = std::sin(halfPitch), cx = std::cos(halfPitch);
+    return {{view.x, view.y, view.z, 1}, {cz * sx, sz * sx, sz * cx, cz * cx}};
+}
+
+// The view a transform starts from: its place, its tilt (a rotation about x only: the character's own turn is its
+// body's). q and -q are the same turn: read with r >= 0, else the tilt reads near 360 degrees and jumps to the clamp.
+CameraView viewOf(const Transform& at)
+{
+    const float* q = at.orientation;
+    const float i = q[3] < 0 ? -q[0] : q[0];
+    return {at.position[0], at.position[1], at.position[2], 0, 2 * std::atan2(i, std::abs(q[3])) / kRadiansPerDegree};
+}
+
+// The keyboard and mouse given back to the game, the camera put back where it was (unless it is another one); the
+// timer's precision given back too.
+void releaseFreeCamera(bool putBack = true)
+{
+    const std::lock_guard place(g_placeLock);
+    if (!g_cameraActive.exchange(false))
+        return;
+    g_host->holdInput(false);
+    timeEndPeriod(1);
+    std::string why;
+    if (putBack && !placeCamera(g_cameraHome, why))
+        say("free camera: not put back: " + why);
+}
+
+void dropFreeCamera(const std::string& why, const char* said)
+{
+    releaseFreeCamera();
+    std::atomic_ref(g_freeCamera).store(false);
+    say("Free camera off: " + why);
+    g_host->notify(xm::tr(said));
+}
+
+// Asked of the worker while the switch and the camera disagree, or while it is driven (a load to notice).
+bool freeCameraWanted()
+{
+    return !g_manifest->freeCamera.empty() && (std::atomic_ref(g_freeCamera).load() || g_cameraActive);
+}
+
+// The camera taken: its own transform kept to be put back, the player's keys read, the keyboard and mouse held.
+void takeFreeCamera(unsigned world)
+{
+    std::string why;
+    if (!resultFloats(g_manifest->freeCamera + "; $camera.GetLocalPosition()", g_cameraHome.position, 4, why) ||
+        !resultFloats(g_manifest->freeCamera + "; $camera.GetLocalOrientation()", g_cameraHome.orientation, 4, why)) {
+        dropFreeCamera(why, "Free camera not available in this game");
+        return;
+    }
+    {
+        const std::lock_guard lock(g_cameraLock);
+        g_cameraView = viewOf(g_cameraHome);
+    }
+    g_cameraWorld = world;
+    g_cameraCharacter = xm::red4::worlds();
+    readBindings(); // each time: the player may have changed them since
+    timeBeginPeriod(1); // the driver's 16 ms sleeps, not Windows' 15.6 ms ticks rounded up
+    g_host->holdInput(true);
+    g_cameraActive = true;
+}
+
+// The worker's, the character there: the camera taken or given back as the switch says.
+void applyFreeCamera()
+{
+    if (g_manifest->freeCamera.empty())
+        return;
+    const unsigned world = worldNow();
+    if (g_cameraActive && world != g_cameraWorld) {
+        // Another character, another camera: nothing to put back; the same one (a stall without a new save): put back.
+        releaseFreeCamera(xm::red4::worlds() == g_cameraCharacter);
+        std::atomic_ref(g_freeCamera).store(false);
+        g_host->notify(xm::tr("Free camera turned off: the game took its view back"));
+        return;
+    }
+    const bool wanted = std::atomic_ref(g_freeCamera).load();
+    if (wanted == g_cameraActive)
+        return;
+    if (wanted)
+        takeFreeCamera(world);
+    else
+        releaseFreeCamera();
+}
+
+// A load since the camera was taken (no tick, or a stall): not moved, the worker turns it off at its next pass.
+bool cameraWorldChanged()
+{
+    return !xm::red4::ticking() || worldNow() != g_cameraWorld;
+}
+
+void driveFreeCamera()
+{
+    auto last = std::chrono::steady_clock::now();
+    for (;;) {
+        std::this_thread::sleep_for(freecam::kFrame);
+        const auto now = std::chrono::steady_clock::now();
+        const float seconds = std::chrono::duration<float>(now - last).count();
+        last = now;
+        long dx = 0, dy = 0;
+        g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
+        const auto window = static_cast<HWND>(g_host->window());
+        if (!g_cameraActive || g_host->menuOpen() || GetForegroundWindow() != window || cameraWorldChanged())
+            continue;
+        const freecam::Motion motion = freecam::heldMotion(window, g_cameraKeys);
+        if (!motion.any(dx, dy))
+            continue;
+        Transform moved;
+        {
+            const std::lock_guard lock(g_cameraLock);
+            freecam::moveView(g_cameraView, motion, dx, dy, seconds);
+            moved = transformOf(g_cameraView);
+        }
+        std::string why;
+        const std::lock_guard place(g_placeLock);
+        if (g_cameraActive && !cameraWorldChanged() && !placeCamera(moved, why))
+            say("free camera: " + why);
+    }
+}
+
 // What the worker does at each pass, after a queued job: the speed and the shown values (once the game has its
 // character), the switches and holds; the catalog, once; what is carried, while a grid shows it.
 void pass()
 {
     // The game asked once, and only while it ticks: at its start or in a load, each question would wait kCallWaitMs.
-    const bool wanted =
-        !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted() || catalogWanted() ||
-        carriedWanted();
+    const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted() ||
+                        catalogWanted() || carriedWanted() || freeCameraWanted();
     const bool ready = wanted && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
     if (ready) {
         applySpeed();
@@ -632,6 +819,7 @@ void pass()
             readCatalog();
         if (carriedWanted())
             readCarried();
+        applyFreeCamera();
     }
     applyToggles(ready);
 }
@@ -764,13 +952,19 @@ void addPages(const PwHost* host)
     addSwitches(host, player, manifest.holds, manifest.toggles);
     addItemPages(host);
     if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty() && manifest.speed.empty() &&
-        manifest.worldAmounts.empty() && manifest.position.empty())
+        manifest.worldAmounts.empty() && manifest.position.empty() && manifest.freeCamera.empty())
         return;
     PwPage* world = host->page(host->root, "World");
     // Game speed first, as in the other kits.
     if (!manifest.speed.empty()) {
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
         host->describe(world, describedOr("Game speed", "Slows the whole game down or speeds it up. Set again after each load."));
+    }
+    if (!manifest.freeCamera.empty()) {
+        host->toggle(world, "Free camera", &g_freeCamera);
+        host->describe(world, describedOr("Free camera", "The view leaves the character, the game gets no keys: mouse or arrows turn, "
+                                                         "your movement keys move (jump up, crouch down, sprint faster). A load takes "
+                                                         "the view back."));
     }
     if (!manifest.position.empty()) {
         xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
@@ -832,5 +1026,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
             say("engine: " + error);
         work();
     }).detach();
+    if (!g_manifest->freeCamera.empty())
+        std::thread(driveFreeCamera).detach();
     return true;
 }

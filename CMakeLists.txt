@@ -145,9 +145,9 @@ pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/
 target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
 # REDengine 4 kit: the game's own functions, through the engine's registry, run on its thread (src/red4).
-add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/manifest.cpp)
+add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/manifest.cpp src/red4/bindings.cpp)
 target_include_directories(xm_red4 PUBLIC src)
-target_link_libraries(xm_red4 PUBLIC xm_core)
+target_link_libraries(xm_red4 PUBLIC xm_core PRIVATE xm_red3) # xm_red3: the engine's key names
 target_compile_definitions(xm_red4 PRIVATE NOMINMAX)
 
 # Player module for REDengine 4 games: the Player and World pages, from a manifest of the game's function calls.

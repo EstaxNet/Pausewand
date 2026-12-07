@@ -52,6 +52,11 @@
 //     fov <calls>                            the view's degrees now: the last call's result, a float
 //                                            ("$camera = player.GetFPPCameraComponent(); $camera.GetFOV()")
 //     setfov <calls>                         sets them to {degrees}; with fov, the Pausewand page's Field of view
+//     freecamera <calls>                     the World page's Free camera: its calls keep $camera, the character's
+//                                            camera component ("$camera = player.GetFPPCameraComponent()"), moved by
+//                                            its local transform, put back when turned off
+//     bindings <file>                        the player's keys, the free camera's: their user settings file under
+//                                            %LOCALAPPDATA% ("<studio>\<game>\UserSettings.json")
 //     give <calls>                           gives {count} of the item {key} (its record's TweakDBID, 0x...); with
 //                                            group lines, the Add items page: TweakDB's item records, named in the
 //                                            game's language
@@ -86,7 +91,7 @@ struct Line {
 
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
-        fov, setFov, give, remove;
+        fov, setFov, give, remove, freeCamera, bindings;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> holds, worldHolds; // call: the calls run while on
