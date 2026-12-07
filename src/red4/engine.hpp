@@ -69,6 +69,26 @@ struct Item {
 // false and `error` when the game did not answer or has no TweakDB to read.
 bool readItems(std::vector<Item>& items, std::string& error);
 
+// A vehicle of the player's garage (gameVehicleSystem.GetPlayerVehicles), for the Summon page.
+struct Vehicle {
+    std::uint64_t id = 0; // its record's TweakDBID
+    std::string name;     // in the game's language, "" when it has none
+    int type = 0;         // its gamedataVehicleType (Bike 0, Car 1)
+};
+// The garage's vehicles, named from TweakDB's vehicle records (gamedataVehicle_Record's DisplayName), at the game's
+// ticks; false and `error` when the game did not answer.
+bool readVehicles(std::vector<Vehicle>& vehicles, std::string& error);
+
+// A character of the game's TweakDB (gamedataCharacter_Record), for the Summon page.
+struct Character {
+    std::uint64_t id = 0; // its record's TweakDBID
+    std::string name;     // its DisplayName in the game's language
+    std::string group;    // its affiliation's LocalizedName in the game's language, "" when none
+};
+// The game's named characters, at the game's ticks a few hundred at a time; false and `error` when the game did not
+// answer or has no TweakDB to read.
+bool readCharacters(std::vector<Character>& characters, std::string& error);
+
 // An item the character carries: its id (gameItemID's bytes: the record's TweakDBID, then the one item's own seed), how
 // many.
 struct Carried {

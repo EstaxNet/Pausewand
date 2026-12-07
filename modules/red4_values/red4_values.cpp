@@ -433,6 +433,40 @@ long long nowMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// The seconds since `last`, which becomes now: a driver's frame.
+float nextFrame(std::chrono::steady_clock::time_point& last)
+{
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - last).count();
+    last = now;
+    return seconds;
+}
+
+// The game in front and the menu closed: the keys are the drivers'.
+bool keysForDriver(HWND window)
+{
+    return !g_host->menuOpen() && GetForegroundWindow() == window;
+}
+
+// A place as a line's {x} {y} {z}.
+std::map<std::string, std::string> placeValues(float x, float y, float z)
+{
+    return {{"x", std::format("{}", x)}, {"y", std::format("{}", y)}, {"z", std::format("{}", z)}};
+}
+
+// Where the character faces, on the ground: `ahead` and `right` (each a unit x y); the facing's own length on the ground
+// (near 0: looking straight up or down, the axes then meaningless).
+float groundAxes(const float facing[3], float ahead[2], float right[2])
+{
+    const float length = std::hypot(facing[0], facing[1]);
+    const float divisor = std::max(length, 0.01f);
+    ahead[0] = facing[0] / divisor;
+    ahead[1] = facing[1] / divisor;
+    right[0] = ahead[1];
+    right[1] = -ahead[0];
+    return length;
+}
+
 // The manifest makes the item pages: give and group lines (remove too, for the Inventory).
 bool itemPages()
 {
@@ -611,6 +645,165 @@ void removeItems(void*, const size_t* tiles, size_t count, int quantity)
     g_carriedWanted = nowMs();
 }
 
+// ---- Summon (the summon and summoncharacter lines): the garage's vehicles, named in the game's language, one summoned
+// the way the game's own call key does (it comes from the nearest road); the game's named characters, filed by faction,
+// brought a few metres ahead.
+
+struct SummonTile {
+    std::string key, title, group; // key: the record's TweakDBID, "0x..." (the summon line's {key})
+    int type = 0;                  // gamedataVehicleType (the line's {type}); kCharacter: a character's
+    bool groupShown = false;       // its group already in the game's language (a faction's), else the menu's word
+};
+constexpr int kCharacter = -1;                 // a tile's type: a character, brought by the summoncharacter line
+constexpr int kBike = 0;                       // gamedataVehicleType's Bike: filed as a motorcycle, any other as a car
+constexpr const char* kCharactersGroup = "Characters"; // the group of a character with no faction (the menu's word)
+constexpr int kMostSummonedAtOnce = 10;        // characters per tile and press
+constexpr float kSummonAhead = 3;              // metres ahead of the character
+constexpr float kSummonSpacing = 1.5f;         // metres between characters brought together
+std::mutex g_summonsLock;
+std::vector<SummonTile> g_characters;         // the game's named characters, read once (under g_summonsLock)
+bool g_charactersRead = false;                 // under g_summonsLock
+long long g_charactersTriedMs = -kCatalogRetryMs; // worker only
+std::vector<SummonTile> g_vehicles;    // under g_summonsLock
+bool g_vehiclesRead = false;            // under g_summonsLock
+std::vector<SummonTile> g_summonsShown; // what the grid's tiles were filled from (render thread)
+std::atomic<long long> g_vehiclesWanted = 0; // when the grid last asked (ms): the garage read again (one unlocked since)
+constexpr long long kVehiclesEveryMs = 5000;  // read again at most this often while the grid is open
+long long g_vehiclesReadMs = -kVehiclesEveryMs; // worker only
+
+bool vehiclesWanted()
+{
+    const long long now = nowMs();
+    return !g_manifest->summon.empty() && now - g_vehiclesWanted.load() < kCarriedWantedMs && now - g_vehiclesReadMs >= kVehiclesEveryMs;
+}
+
+bool charactersWanted()
+{
+    if (g_manifest->summonCharacter.empty() || nowMs() - g_charactersTriedMs < kCatalogRetryMs)
+        return false;
+    const std::lock_guard lock(g_summonsLock);
+    return !g_charactersRead;
+}
+
+// On the worker, once: the game's named characters, one tile per name in a faction (the lowest id: the same from one
+// session to the next).
+void loadCharacters()
+{
+    g_charactersTriedMs = nowMs();
+    std::vector<xm::red4::Character> characters;
+    std::string error;
+    if (!xm::red4::readCharacters(characters, error)) {
+        say("characters: " + error);
+        return;
+    }
+    std::map<std::pair<std::string, std::string>, std::uint64_t> best;
+    for (const xm::red4::Character& character : characters) {
+        auto [kept, added] = best.try_emplace({character.group, character.name}, character.id);
+        if (!added && character.id < kept->second)
+            kept->second = character.id;
+    }
+    std::vector<SummonTile> tiles;
+    for (const auto& [shown, id] : best)
+        tiles.push_back({recordKey(id), shown.second, shown.first.empty() ? kCharactersGroup : shown.first, kCharacter, !shown.first.empty()});
+    say(std::format("characters: {} records, {} shown", characters.size(), tiles.size()));
+    const std::lock_guard lock(g_summonsLock);
+    g_characters = std::move(tiles);
+    g_charactersRead = true;
+}
+
+// On the worker, while the grid is open: the garage, named.
+void loadGarage()
+{
+    g_vehiclesReadMs = nowMs();
+    std::vector<xm::red4::Vehicle> vehicles;
+    std::string error;
+    if (!xm::red4::readVehicles(vehicles, error)) {
+        say("garage: " + error);
+        return;
+    }
+    std::vector<SummonTile> tiles;
+    for (const xm::red4::Vehicle& vehicle : vehicles)
+        if (!vehicle.name.empty())
+            tiles.push_back({recordKey(vehicle.id), vehicle.name, vehicle.type == kBike ? "Motorcycles" : "Cars", vehicle.type});
+    std::ranges::sort(tiles, {}, [](const SummonTile& tile) { return std::tie(tile.group, tile.title, tile.key); });
+    const std::lock_guard lock(g_summonsLock);
+    g_vehicles = std::move(tiles);
+    g_vehiclesRead = true;
+}
+
+void fillSummons(PwPage* page, void*)
+{
+    g_vehiclesWanted = nowMs();
+    {
+        const std::lock_guard lock(g_summonsLock);
+        if (!g_vehiclesRead && !g_charactersRead) {
+            g_host->decorate(page, "summon", "");
+            g_host->loading(page, "Reading the garage");
+            return;
+        }
+        g_summonsShown = g_vehicles;
+        g_summonsShown.insert(g_summonsShown.end(), g_characters.begin(), g_characters.end());
+    }
+    g_host->decorate(page, "summon", "");
+    for (const SummonTile& tile : g_summonsShown) {
+        const bool character = tile.type == kCharacter;
+        g_host->tile(page, tile.title.c_str(), tile.groupShown ? tile.group.c_str() : xm::tr(tile.group.c_str()), "", "", false);
+        g_host->describe(page, character ? xm::tr(describedOr("Summon a character", "Comes a few metres ahead of you."))
+                                         : xm::tr(describedOr("Summon", "Comes to you from the nearest road, as with the game's own call key.")));
+    }
+}
+
+// A character brought `n` times, side by side a few metres ahead of the character (where it stands and faces, read on
+// the worker).
+void summonCharacter(const SummonTile& tile, int n)
+{
+    later([tile, n] {
+        float place[3] = {}, facing[3] = {};
+        std::string why;
+        if (!resultFloats(g_manifest->position, place, 3, why) || !resultFloats(g_manifest->facing, facing, 3, why)) {
+            say("summon: " + why);
+            sayRefused("Summon");
+            return;
+        }
+        float ahead[2], right[2];
+        groundAxes(facing, ahead, right);
+        for (int i = 0; i < n; ++i) {
+            const float side = (static_cast<float>(i) - static_cast<float>(n - 1) / 2) * kSummonSpacing;
+            auto at = placeValues(place[0] + ahead[0] * kSummonAhead + right[0] * side,
+                                  place[1] + ahead[1] * kSummonAhead + right[1] * side, place[2]);
+            at["key"] = tile.key;
+            if (!callsRun(xm::red4::fill(g_manifest->summonCharacter, at), "Summon")) {
+                sayRefused("Summon");
+                return;
+            }
+        }
+        g_host->notify(xm::trf("Summoned: {}", counted(tile.title, n)).c_str());
+    });
+}
+
+// The tiles picked: a vehicle by the summon line (the game brings one at a time, the last one asked), a character by
+// the summoncharacter line, as many as chosen.
+void summonTiles(void*, const size_t* tiles, size_t count, int quantity)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (tiles[i] < g_summonsShown.size()) {
+            const SummonTile& tile = g_summonsShown[tiles[i]];
+            if (tile.type == kCharacter)
+                summonCharacter(tile, std::clamp(quantity, 1, kMostSummonedAtOnce));
+            else
+                runCalls(xm::red4::fill(g_manifest->summon, {{"key", tile.key}, {"type", std::to_string(tile.type)}}), "Summon",
+                         xm::trf("Summoned: {}", tile.title));
+        }
+}
+
+void addSummonPage(const PwHost* host)
+{
+    if (g_manifest->summon.empty() && g_manifest->summonCharacter.empty())
+        return;
+    PwPage* page = host->grid(host->root, "Summon", "Summon", fillSummons, summonTiles, nullptr);
+    host->decorate(page, "summon", "");
+}
+
 void addItemPages(const PwHost* host)
 {
     if (!itemPages())
@@ -638,22 +831,31 @@ unsigned g_cameraCharacter = 0;          // worlds() when turned on (worker only
 std::mutex g_placeLock;                  // one placing at a time: no move of the driver's lands after the put-back
 namespace freecam = xm::modules::freecam; // the controls, shared with the other kits' free cameras
 using freecam::kRadiansPerDegree;
-freecam::Keys g_cameraKeys; // the player's keys, read as the camera is turned on (read only while it is driven)
+std::mutex g_keysLock;      // the free camera's and Fly's drivers read the keys while the worker reads them again
+freecam::Keys g_cameraKeys; // the player's keys, read as the camera or Fly is turned on (under g_keysLock)
 
 // The player's keys, from the bindings line's file under %LOCALAPPDATA%; which ones said in the log.
 void readBindings()
 {
-    g_cameraKeys = {};
+    freecam::Keys keys;
     wchar_t folder[MAX_PATH] = {}; // wide: a user's folder named outside the ANSI code page is found too
     const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
-    if (g_manifest->bindings.empty() || size == 0 || size >= MAX_PATH)
-        return;
-    std::ifstream in(std::filesystem::path(folder) / g_manifest->bindings, std::ios::binary);
-    const xm::red4::Bindings own = xm::red4::parseBindings(std::string{std::istreambuf_iterator<char>(in), {}});
-    if (own.found())
-        g_cameraKeys = {own.forward, own.back, own.left, own.right, own.up, own.down, own.fast};
-    say(own.found() ? std::format("free camera: the player's keys ({} forward, {} up)", own.forward.size(), own.up.size())
-                    : "free camera: no movement keys in %LOCALAPPDATA%\\" + g_manifest->bindings + ", keys by position instead");
+    if (!g_manifest->bindings.empty() && size != 0 && size < MAX_PATH) {
+        std::ifstream in(std::filesystem::path(folder) / g_manifest->bindings, std::ios::binary);
+        const xm::red4::Bindings own = xm::red4::parseBindings(std::string{std::istreambuf_iterator<char>(in), {}});
+        if (own.found())
+            keys = {own.forward, own.back, own.left, own.right, own.up, own.down, own.fast};
+        say(own.found() ? std::format("free camera: the player's keys ({} forward, {} up)", own.forward.size(), own.up.size())
+                        : "free camera: no movement keys in %LOCALAPPDATA%\\" + g_manifest->bindings + ", keys by position instead");
+    }
+    const std::lock_guard lock(g_keysLock);
+    g_cameraKeys = std::move(keys);
+}
+
+freecam::Motion heldKeys(HWND window)
+{
+    const std::lock_guard lock(g_keysLock);
+    return freecam::heldMotion(window, g_cameraKeys);
 }
 
 // Where the camera is, in the character's frame (x right, y ahead, z up), and where it looks.
@@ -724,7 +926,11 @@ bool freeCameraWanted()
     return !g_manifest->freeCamera.empty() && (std::atomic_ref(g_freeCamera).load() || g_cameraActive);
 }
 
-// The camera taken: its own transform kept to be put back, the player's keys read, the keyboard and mouse held.
+bool g_fly = false;                      // Fly's switch (read through atomic_ref), below
+std::atomic<bool> g_flying{false};       // the character held in the air, below
+
+// The camera taken: its own transform kept to be put back, the player's keys read, the keyboard and mouse held. Flying
+// stops: the two exclude each other.
 void takeFreeCamera(unsigned world)
 {
     std::string why;
@@ -732,6 +938,11 @@ void takeFreeCamera(unsigned world)
         !resultFloats(g_manifest->freeCamera + "; $camera.GetLocalOrientation()", g_cameraHome.orientation, 4, why)) {
         dropFreeCamera(why, "Free camera not available in this game");
         return;
+    }
+    if (std::atomic_ref(g_fly).load()) { // only once the camera can be taken: a refused one leaves flying on
+        std::atomic_ref(g_fly).store(false);
+        g_flying = false;
+        g_host->notify(xm::tr("Fly turned off: the free camera is on"));
     }
     {
         const std::lock_guard lock(g_cameraLock);
@@ -767,10 +978,10 @@ void applyFreeCamera()
         releaseFreeCamera();
 }
 
-// A load since the camera was taken (no tick, or a stall): not moved, the worker turns it off at its next pass.
-bool cameraWorldChanged()
+// A load since `world` (no tick, or a stall): nothing moved, the worker turns it off at its next pass.
+bool worldChangedSince(unsigned world)
 {
-    return !xm::red4::ticking() || worldNow() != g_cameraWorld;
+    return !xm::red4::ticking() || worldNow() != world;
 }
 
 void driveFreeCamera()
@@ -778,15 +989,13 @@ void driveFreeCamera()
     auto last = std::chrono::steady_clock::now();
     for (;;) {
         std::this_thread::sleep_for(freecam::kFrame);
-        const auto now = std::chrono::steady_clock::now();
-        const float seconds = std::chrono::duration<float>(now - last).count();
-        last = now;
+        const float seconds = nextFrame(last);
         long dx = 0, dy = 0;
         g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
         const auto window = static_cast<HWND>(g_host->window());
-        if (!g_cameraActive || g_host->menuOpen() || GetForegroundWindow() != window || cameraWorldChanged())
+        if (!g_cameraActive || !keysForDriver(window) || worldChangedSince(g_cameraWorld))
             continue;
-        const freecam::Motion motion = freecam::heldMotion(window, g_cameraKeys);
+        const freecam::Motion motion = heldKeys(window);
         if (!motion.any(dx, dy))
             continue;
         Transform moved;
@@ -797,8 +1006,119 @@ void driveFreeCamera()
         }
         std::string why;
         const std::lock_guard place(g_placeLock);
-        if (g_cameraActive && !cameraWorldChanged() && !placeCamera(moved, why))
+        if (g_cameraActive && !worldChangedSince(g_cameraWorld) && !placeCamera(moved, why))
             say("free camera: " + why);
+    }
+}
+
+// ---- Fly (the fly line: where the character faces / its move, with the position line): the character held in the air
+// and moved from its own thread about 60 times a second where the player's keys take it: its movement keys along where it
+// faces, jump up, crouch down, sprint faster (keys by position without them). The mouse stays the game's: the move keeps
+// the character's orientation in the same tick, so a turn is never undone. The free camera and flying exclude each other.
+
+std::atomic<unsigned> g_flyWorld{0};    // worldNow() when it took off: another, a load
+std::mutex g_flyLock;
+float g_flyPlace[3] = {};                // where it is held (under g_flyLock)
+constexpr float kLongestFlyStep = 0.1f;  // seconds: a frame longer than this moves the character this much at most
+constexpr float kLeastGroundFacing = 0.01f; // a facing shorter on the ground: straight up or down
+
+// The character put at `place` by the fly line's move, which keeps its orientation in the same tick.
+bool flyTo(const float place[3], std::string& why)
+{
+    return xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->fly, placeValues(place[0], place[1], place[2]))), why,
+                         kCallWaitMs);
+}
+
+// Asked of the worker while the switch and the flight disagree, or while it flies (a load to notice).
+bool flyWanted()
+{
+    return !g_manifest->fly.empty() && (std::atomic_ref(g_fly).load() || g_flying);
+}
+
+// The character taken up: the free camera given back first (the two exclude each other), held where it stands, the
+// player's keys read.
+void takeOff()
+{
+    if (std::atomic_ref(g_freeCamera).load()) {
+        std::atomic_ref(g_freeCamera).store(false); // applyFreeCamera gives the camera back at this pass
+        g_host->notify(xm::tr("Free camera turned off: flying is on"));
+        applyFreeCamera();
+    }
+    std::string why;
+    float place[3] = {};
+    if (!resultFloats(g_manifest->position, place, 3, why)) {
+        std::atomic_ref(g_fly).store(false);
+        say("fly: its place could not be read: " + why);
+        return;
+    }
+    {
+        const std::lock_guard lock(g_flyLock);
+        std::copy(std::begin(place), std::end(place), g_flyPlace);
+    }
+    g_flyWorld = worldNow();
+    readBindings(); // each time: the player may have changed them since
+    g_flying = true;
+}
+
+// The worker's, the character there: flying started or stopped as the switch says; the free camera's switch turned off
+// when both are wanted (the one turned on last wins), a load stops it.
+void applyFly()
+{
+    if (g_manifest->fly.empty())
+        return;
+    if (g_flying && worldNow() != g_flyWorld) {
+        g_flying = false;
+        std::atomic_ref(g_fly).store(false);
+        return;
+    }
+    const bool wanted = std::atomic_ref(g_fly).load();
+    if (wanted == g_flying)
+        return;
+    if (wanted)
+        takeOff();
+    else
+        g_flying = false;
+}
+
+void driveFly()
+{
+    auto last = std::chrono::steady_clock::now();
+    std::string said; // a refusal said once, not at each frame
+    const auto sayOnce = [&said](const std::string& why) {
+        if (why != said)
+            say("fly: " + why);
+        said = why;
+    };
+    for (;;) {
+        std::this_thread::sleep_for(freecam::kFrame);
+        const float seconds = std::min(nextFrame(last), kLongestFlyStep); // a long wait: no leap
+        const auto window = static_cast<HWND>(g_host->window());
+        if (!g_flying || !keysForDriver(window) || worldChangedSince(g_flyWorld))
+            continue;
+        float facing[3] = {};
+        std::string why;
+        if (!resultFloats(g_manifest->facing, facing, 3, why)) {
+            sayOnce(why);
+            continue;
+        }
+        float ahead[2], right[2];
+        if (groundAxes(facing, ahead, right) < kLeastGroundFacing)
+            continue; // looking straight up or down: no way along the ground
+        const freecam::Motion motion = heldKeys(window);
+        const float step = (motion.fast ? freecam::kFastSpeed : freecam::kSpeed) * seconds;
+        float place[3];
+        {
+            const std::lock_guard lock(g_flyLock);
+            g_flyPlace[0] += (motion.forward * ahead[0] + motion.side * right[0]) * step;
+            g_flyPlace[1] += (motion.forward * ahead[1] + motion.side * right[1]) * step;
+            g_flyPlace[2] += motion.up * step;
+            std::copy(std::begin(g_flyPlace), std::end(g_flyPlace), place);
+        }
+        // Held there even without a key: gravity would take it down between two frames otherwise.
+        if (g_flying && !flyTo(place, why))
+            sayOnce(why);
+        else
+            said.clear();
     }
 }
 
@@ -808,7 +1128,8 @@ void pass()
 {
     // The game asked once, and only while it ticks: at its start or in a load, each question would wait kCallWaitMs.
     const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted() ||
-                        catalogWanted() || carriedWanted() || freeCameraWanted();
+                        catalogWanted() || carriedWanted() || freeCameraWanted() || flyWanted() || vehiclesWanted() ||
+                        charactersWanted();
     const bool ready = wanted && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
     if (ready) {
         applySpeed();
@@ -819,7 +1140,12 @@ void pass()
             readCatalog();
         if (carriedWanted())
             readCarried();
+        if (vehiclesWanted())
+            loadGarage();
+        if (charactersWanted())
+            loadCharacters();
         applyFreeCamera();
+        applyFly();
     }
     applyToggles(ready);
 }
@@ -865,8 +1191,15 @@ std::optional<xm::modules::positions::Place> characterPlace()
 
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
-    return xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->teleport, xm::modules::positions::coordinates(place))), why,
-                         kCallWaitMs);
+    if (!xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->teleport, xm::modules::positions::coordinates(place))), why,
+                       kCallWaitMs))
+        return false;
+    // Flying: held at the new place, else Fly's next move takes the character back.
+    const std::lock_guard lock(g_flyLock);
+    g_flyPlace[0] = static_cast<float>(place.x);
+    g_flyPlace[1] = static_cast<float>(place.y);
+    g_flyPlace[2] = static_cast<float>(place.z);
+    return true;
 }
 
 // ---- Pages
@@ -951,6 +1284,7 @@ void addPages(const PwHost* host)
         addAmount(host, player, amount, kGivesAmount);
     addSwitches(host, player, manifest.holds, manifest.toggles);
     addItemPages(host);
+    addSummonPage(host);
     if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty() && manifest.speed.empty() &&
         manifest.worldAmounts.empty() && manifest.position.empty() && manifest.freeCamera.empty())
         return;
@@ -965,6 +1299,11 @@ void addPages(const PwHost* host)
         host->describe(world, describedOr("Free camera", "The view leaves the character, the game gets no keys: mouse or arrows turn, "
                                                          "your movement keys move (jump up, crouch down, sprint faster). A load takes "
                                                          "the view back."));
+    }
+    if (!manifest.fly.empty()) {
+        host->toggle(world, "Fly", &g_fly);
+        host->describe(world, describedOr("Fly", "The character flies with the game's own keys: moving along the view, jump (or E) up, "
+                                                 "crouch (or Q) down, sprint faster."));
     }
     if (!manifest.position.empty()) {
         xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
@@ -1028,5 +1367,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     }).detach();
     if (!g_manifest->freeCamera.empty())
         std::thread(driveFreeCamera).detach();
+    if (!g_manifest->fly.empty())
+        std::thread(driveFly).detach();
     return true;
 }

@@ -55,6 +55,18 @@
 //     freecamera <calls>                     the World page's Free camera: its calls keep $camera, the character's
 //                                            camera component ("$camera = player.GetFPPCameraComponent()"), moved by
 //                                            its local transform, put back when turned off
+//     facing <calls>                         where the character faces: the last call's result, a Vector4
+//                                            ("player.GetWorldForward()"); with position, what fly and summoncharacter
+//                                            start from
+//     fly <calls>                            the World page's Fly: these calls move the character to {x} {y} {z},
+//                                            keeping its orientation in the same tick (read then given back: a mouse
+//                                            turn is never undone)
+//     summon <calls>                         the Summon page: the garage's vehicles (the vehicle system's
+//                                            GetPlayerVehicles, named from TweakDB), one summoned by these calls, its
+//                                            record {key} (0x...) and its type {type} (Bike 0, Car 1)
+//     summoncharacter <calls>                the Summon page's characters (TweakDB's named ones, filed by their
+//                                            affiliation): these calls bring the record {key} (0x...) to {x} {y} {z}, a
+//                                            few metres ahead of the character
 //     bindings <file>                        the player's keys, the free camera's: their user settings file under
 //                                            %LOCALAPPDATA% ("<studio>\<game>\UserSettings.json")
 //     give <calls>                           gives {count} of the item {key} (its record's TweakDBID, 0x...); with
@@ -91,7 +103,7 @@ struct Line {
 
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
-        fov, setFov, give, remove, freeCamera, bindings;
+        fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> holds, worldHolds; // call: the calls run while on

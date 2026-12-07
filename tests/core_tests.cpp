@@ -807,9 +807,11 @@ static void languagesAndTranslations()
     CHECK(std::string_view(language()) == "zh" && std::string_view(tr("Inventory")) == "物品栏");
     setLanguage("ru");
     CHECK(trf("Removed {}", "Зелье") == "Убрано: Зелье");
-    // English shows the key, or its English wording when the key is a game's name ("CarryWeight").
+    // English shows the key, or a game's English wording when its key is a name of the game's ("TestWeight"): its .lang's
+    // "en" line.
+    addTranslations("Infinite TestWeight\n  en Unlimited test weight\n  fr Poids de test illimité\n");
     setLanguage("en");
-    CHECK(std::string_view(tr("Add items")) == "Add items" && std::string_view(tr("Infinite CarryWeight")) == "Unlimited carry weight");
+    CHECK(std::string_view(tr("Add items")) == "Add items" && std::string_view(tr("Infinite TestWeight")) == "Unlimited test weight");
     // A translation left out falls back to English.
     setLanguage("pl");
     CHECK(std::string_view(tr("Enter")) == "Enter");
@@ -2373,6 +2375,19 @@ static void red4Manifest()
     const auto camera = red4Lines("freecamera $camera = player.GetFPPCameraComponent()\n");
     CHECK(camera && camera->freeCamera == "$camera = player.GetFPPCameraComponent()");
     CHECK(!red4Lines("freecamera $cam = player.GetFPPCameraComponent()\n") && error.find("$camera") != std::string::npos);
+    CHECK(!red4Lines("fly T.Teleport(player, {x} {y} {z} 1, 0 0 0)\n") &&
+          error.find("fly needs the position and facing lines") != std::string::npos);
+    const std::string flyPlaces = "position player.GetWorldPosition()\nteleport T.Teleport(player, {x} {y} {z} 1, 0 0 0)\n"
+                                  "facing player.GetWorldForward()\n";
+    const auto flying = red4Lines(flyPlaces + "fly $q = player.GetWorldOrientation(); T.Teleport(player, {x} {y} {z} 1, $q)\n"
+                                              "summoncharacter S.RequestUnitSpawn({key}, {x} {y} {z})\n");
+    CHECK(flying && flying->facing == "player.GetWorldForward()" && flying->fly.starts_with("$q = ") &&
+          flying->summonCharacter == "S.RequestUnitSpawn({key}, {x} {y} {z})");
+    CHECK(!red4Lines("position player.GetWorldPosition()\nteleport T.Teleport(player, {x} {y} {z} 1, 0 0 0)\n"
+                     "summoncharacter S.RequestUnitSpawn({key}, {x} {y} {z})\n") &&
+          error.find("summoncharacter needs the position and facing lines") != std::string::npos);
+    const auto summoning = red4Lines("summon $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
+    CHECK(summoning && summoning->summon.ends_with("SummonVehicle(true, {type}, {key}, false)"));
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A
     CHECK(mixed && mixed->toggles[0].order < mixed->holds[0].order);
     const auto ignored = xm::red4::parseGuarded("?S.RemoveModifier(playerid, $m)", error);

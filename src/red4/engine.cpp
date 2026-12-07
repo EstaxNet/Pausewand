@@ -4,10 +4,12 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <cwchar>
@@ -70,6 +72,8 @@ constexpr std::size_t kInstanceGetSystem = 0x08;   // the game instance: GetSyst
 constexpr std::uintptr_t kEngineFramework = 0x348; // the game engine: its framework
 constexpr std::uintptr_t kFrameworkInstance = 0x10; // the framework: the game instance
 constexpr std::uint32_t kMaxParams = 32;           // more parameters than this: no function's (a wrong object)
+constexpr float kFixedPointOne = 131072;           // a WorldPosition's coordinate: its metres times this, whole
+constexpr std::size_t kTransformOrientation = 0x10; // a WorldTransform: its orientation after its position
 constexpr std::size_t kValueSize = 64;             // an argument's room
 constexpr std::size_t kResultSize = 0x1000;        // a result's room: a larger type (its GetSize) is refused
 
@@ -564,6 +568,21 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             put(std::stod(text));
         } else if (is("CName")) {
             put(nameHash(text));
+        } else if (is("WorldTransform")) {
+            // A place in the world: x y z as the engine's fixed point (WorldPosition: 17 bits of fraction), turned no
+            // way (its orientation's quaternion 0 0 0 1, at +0x10). Never the float structs' memcpy below: not floats.
+            const std::vector<float> place = floatsOf(text);
+            constexpr float kFixedPointMost = 16383; // metres: beyond, the fixed point's 32 bits overflow
+            if (place.size() != 3 || std::ranges::any_of(place, [](float at) { return !(std::abs(at) <= kFixedPointMost); })) {
+                error = "a WorldTransform takes x y z, within 16 km: " + text;
+                return false;
+            }
+            for (std::size_t i = 0; i < 3; ++i) {
+                const auto fixed = static_cast<std::int32_t>(std::lround(place[i] * kFixedPointOne));
+                std::memcpy(value.data() + i * sizeof(fixed), &fixed, sizeof(fixed));
+            }
+            constexpr float kUnturned[4] = {0, 0, 0, 1};
+            std::memcpy(value.data() + kTransformOrientation, kUnturned, sizeof(kUnturned));
         } else if (is("TweakDBID")) {
             // A record's name ("Items.money"), or its id itself in hex ("0x0B00000012345678", an Add items tile's).
             put(text.starts_with("0x") ? std::stoull(text, nullptr, 16) : tweakDbId(text));
@@ -1224,7 +1243,11 @@ bool readCarried(std::vector<Carried>& carried, std::string& error)
     return ran && done;
 }
 
-bool readItems(std::vector<Item>& items, std::string& error)
+// TweakDB's records of a class (and its subclasses), each given to `read` at the game's ticks, a few hundred at a time,
+// with GetLocalizedTextByKey (0 when it is missing or takes another signature: then no names). `what` names them in the
+// error ("item").
+static bool eachRecord(const char* className, const char* what, std::string& error,
+                const std::function<void(std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localize)>& read)
 {
     std::vector<std::uintptr_t> records;
     std::uintptr_t localize = 0;
@@ -1234,24 +1257,118 @@ bool readItems(std::vector<Item>& items, std::string& error)
             if (const std::uintptr_t rtti = registry()) {
                 localize = globalFunction(rtti, nameHash("GetLocalizedTextByKey"));
                 if (localize && half(localize + kFuncParamCount) != 1)
-                    localize = 0; // itemOf gives it one argument: another signature, no names
-                records = tweakDbRecords(callVirtual(rtti, kRegistryGetClass, nameHash("gamedataItem_Record")));
+                    localize = 0; // given one argument: another signature, no names
+                records = tweakDbRecords(callVirtual(rtti, kRegistryGetClass, nameHash(className)));
             }
         }, kReadWait, error))
         return false;
     if (records.empty())
-        return error = g_at.tweakDb ? "TweakDB holds no item record" : "no game::data::GetTweakDB in the address file", false;
-    items.clear();
-    items.reserve(records.size());
+        return error = g_at.tweakDb ? std::format("TweakDB holds no {} record", what) : "no game::data::GetTweakDB in the address file",
+               false;
     for (std::size_t start = 0; start < records.size(); start += kRecordsPerTick)
         if (!onGameThread([&] {
                 const std::uintptr_t rtti = registry();
                 for (std::size_t i = start; rtti && i < std::min(records.size(), start + kRecordsPerTick); ++i)
-                    if (std::optional<Item> item = itemOf(rtti, records[i], localize))
-                        items.push_back(std::move(*item));
+                    read(rtti, records[i], localize);
             }, kReadWait, error))
             return false;
     return true;
+}
+
+// The garage's entries (vehiclePlayerVehicle: its name, its record's TweakDBID at +8, its type at +16), read from the
+// vehicle system's GetPlayerVehicles into an out array, destroyed by its type once read.
+constexpr std::uintptr_t kGarageRecord = 0x08, kGarageType = 0x10;
+
+// The garage's entries, read on the game's thread into `garage` (unnamed); `error` set when it could not be read.
+static void garageOf(std::vector<Vehicle>& garage, std::string& error)
+{
+    const std::uintptr_t rtti = registry();
+    const std::uintptr_t gameClass = rtti ? callVirtual(rtti, kRegistryGetClass, nameHash("ScriptGameInstance")) : 0;
+    const std::uintptr_t getSystem = gameClass ? classFunction(gameClass, nameHash("GetVehicleSystem")) : 0;
+    const std::uintptr_t entryType = rtti ? typeNamed(rtti, "vehiclePlayerVehicle") : 0;
+    if (!getSystem || !entryType || half(getSystem + kFuncParamCount) != 1) {
+        error = "no ScriptGameInstance.GetVehicleSystem";
+        return;
+    }
+    std::vector<Value> game(1);
+    putGameInstance(game[0]);
+    Bytes handle{};
+    if (!invoke(rtti, getSystem, 0, game, handle, error) || !objectOf(handle))
+        return;
+    const std::uintptr_t system = objectOf(handle);
+    const std::uintptr_t list = methodOf(system, "GetPlayerVehicles");
+    if (!list || half(list + kFuncParamCount) != 1) {
+        error = "no gameVehicleSystem.GetPlayerVehicles";
+        return;
+    }
+    std::vector<Value> out(1);
+    Bytes unused{};
+    const bool listed = invoke(rtti, list, system, out, unused, error) && error.empty();
+    const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(out[0].data());
+    const std::uintptr_t entries = listed ? word(array) : 0;
+    const std::uint64_t size = callVirtual(entryType, kTypeGetSize, 0);
+    for (std::uint32_t i = 0; entries && size >= kGarageType + 4 && i < std::min(half(array + kArrayCount), kMostRecords); ++i) {
+        const std::uintptr_t entry = entries + i * size;
+        garage.push_back({word(entry + kGarageRecord), "", static_cast<int>(half(entry + kGarageType))});
+    }
+    callVirtual(word(pointers(word(list + kFuncParams), 1)[0]), kTypeDestruct, array); // freed either way
+}
+
+bool readVehicles(std::vector<Vehicle>& vehicles, std::string& error)
+{
+    if (!installed(error))
+        return false;
+    std::vector<Vehicle> garage;
+    std::map<std::uint64_t, std::string> names;
+    const bool ran = onGameThread([&] { garageOf(garage, error); }, kReadWait, error);
+    if (!ran || !error.empty())
+        return false;
+    // Their names: TweakDB's vehicle records, each by its id.
+    const bool named = eachRecord("gamedataVehicle_Record", "vehicle", error, [&](std::uintptr_t rtti, std::uintptr_t record,
+                                                                                std::uintptr_t localize) {
+        Bytes id{}, key{};
+        if (callBare(rtti, record, "GetID", id) && callBare(rtti, record, "DisplayName", key))
+            names[objectOf(id)] = localized(rtti, localize, key);
+    });
+    if (!named)
+        return false;
+    for (Vehicle& vehicle : garage)
+        if (const auto name = names.find(vehicle.id); name != names.end())
+            vehicle.name = name->second;
+    vehicles = std::move(garage);
+    return true;
+}
+
+bool readCharacters(std::vector<Character>& characters, std::string& error)
+{
+    characters.clear();
+    bool named = true;
+    const bool read = eachRecord("gamedataCharacter_Record", "character", error, [&](std::uintptr_t rtti, std::uintptr_t record,
+                                                                                    std::uintptr_t localize) {
+        named = localize != 0;
+        Bytes id{}, key{}, affiliation{}, group{};
+        if (!localize || !callBare(rtti, record, "GetID", id) || !callBare(rtti, record, "DisplayName", key))
+            return;
+        Character character{objectOf(id), localized(rtti, localize, key), ""};
+        if (character.name.empty())
+            return; // a crowd's, a part: no name to show
+        if (callBare(rtti, record, "Affiliation", affiliation) && objectOf(affiliation) &&
+            callBare(rtti, objectOf(affiliation), "LocalizedName", group))
+            character.group = localized(rtti, localize, group);
+        characters.push_back(std::move(character));
+    });
+    if (read && !named)
+        return error = "no GetLocalizedTextByKey", false; // a character is shown by its name only
+    return read;
+}
+
+bool readItems(std::vector<Item>& items, std::string& error)
+{
+    items.clear();
+    return eachRecord("gamedataItem_Record", "item", error, [&](std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localize) {
+        if (std::optional<Item> item = itemOf(rtti, record, localize))
+            items.push_back(std::move(*item));
+    });
 }
 
 std::string install(const std::filesystem::path& addresses)

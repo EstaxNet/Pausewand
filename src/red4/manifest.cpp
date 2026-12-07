@@ -23,17 +23,24 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},
     {"give", &Manifest::give},       {"remove", &Manifest::remove},
-    {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings},
+    {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings}, {"fly", &Manifest::fly},
+    {"facing", &Manifest::facing},   {"summoncharacter", &Manifest::summonCharacter},
+    {"summon", &Manifest::summon},
 };
 
 // The single keys whose value is calls, checked as the rows' are.
-constexpr std::string_view kCallKeys[] = {"gold", "speed", "position", "teleport", "fov", "setfov", "give", "remove", "freecamera"};
+constexpr std::string_view kCallKeys[] = {"gold",   "speed",      "position", "teleport", "fov",    "setfov",         "give",
+                                          "remove", "freecamera", "summon",   "fly",      "facing", "summoncharacter"};
 
 // The keys that only work as a pair, and what the pair is for.
 constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::string_view> kPairs[] = {
     {&Manifest::position, &Manifest::teleport, "saved positions need position and teleport together"},
     {&Manifest::fov, &Manifest::setFov, "the field of view needs fov and setfov together"},
 };
+
+// The lines that start from where the character stands and faces: they need the position and facing lines.
+constexpr std::pair<std::string Manifest::*, std::string_view> kFromTheCharacter[] = {
+    {&Manifest::fly, "fly"}, {&Manifest::summonCharacter, "summoncharacter"}};
 
 constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a few frames
 
@@ -215,6 +222,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return bad("unknown line " + key);
         }
     }
+    for (const auto& [line, key] : kFromTheCharacter)
+        if (!(manifest.*line).empty() && (manifest.position.empty() || manifest.facing.empty())) {
+            error = std::string(key) + " needs the position and facing lines (where the character stands and faces)";
+            return std::nullopt;
+        }
     for (const auto& [first, second, why] : kPairs)
         if ((manifest.*first).empty() != (manifest.*second).empty()) {
             error = why;
