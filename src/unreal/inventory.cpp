@@ -1523,8 +1523,45 @@ std::uintptr_t Inventory::icon(std::uintptr_t definition) const
 // field is a soft reference (a load blocks the game thread a moment: two per pass); kept from garbage collection
 // (RootSet internal flag); then the manifest's offsets down to the Direct3D texture, which the render thread creates
 // a little after the load: retried.
-// Tries per picture: a pass is 50 ms apart while pictures load, and the render thread may take seconds with many queued.
+// Loads per picture whose texture the game freed before it was handed (loaded again each time).
 constexpr int kIconTries = 200;
+// How long the render thread may take to make a loaded picture's Direct3D texture: a time, not a count of tries, since
+// the last pictures of the queue come back at every pass (50 ms), and the game makes them at its own pace (seconds,
+// more while it streams a world).
+constexpr std::chrono::minutes kRenderPatience{2};
+
+bool Inventory::loadTexture(Reader& ue, IconJob& job)
+{
+    std::vector<std::uint8_t> returned;
+    if (!iconSoft_)
+        access_.read(job.source, &job.texture, 8);
+    else if (systemLibrary_ && call(ue, systemLibrary_, {{}, "LoadAsset_Blocking", {"copy:" + hex(job.source)}}, {}, &returned).empty() &&
+             returned.size() >= 8)
+        std::memcpy(&job.texture, returned.data(), 8);
+    if (!job.texture) {
+        access_.log(std::format("inventory: no picture loaded for {}", hex(job.definition)));
+        return false;
+    }
+    job.name = ue.nameOf(job.texture);
+    job.loaded = std::chrono::steady_clock::now();
+    if (calls::keep(ue, job.texture))
+        ++iconsKept_;
+    else
+        ++iconsUnkept_;
+    return true;
+}
+
+bool Inventory::sameTexture(const Reader& ue, const IconJob& job) const
+{
+    return ue.itemOf(job.texture) && ue.nameOf(job.texture) == job.name;
+}
+
+void Inventory::reloadFreed(IconJob& job)
+{
+    ++job.tries;
+    job.texture = job.native = 0;
+    iconQueue_.push_front(job);
+}
 
 void Inventory::loadIcons(Reader& ue)
 {
@@ -1550,31 +1587,20 @@ void Inventory::loadIcons(Reader& ue)
     for (int n = 0; n < 2 && !iconQueue_.empty(); ++n) {
         IconJob job = iconQueue_.front();
         iconQueue_.pop_front();
-        if (!job.texture) {
-            std::vector<std::uint8_t> returned;
-            if (!iconSoft_)
-                access_.read(job.source, &job.texture, 8);
-            else if (systemLibrary_ && call(ue, systemLibrary_, {{}, "LoadAsset_Blocking", {"copy:" + hex(job.source)}}, {}, &returned).empty() &&
-                     returned.size() >= 8)
-                std::memcpy(&job.texture, returned.data(), 8);
-            if (!job.texture) {
-                access_.log(std::format("inventory: no picture loaded for {}", hex(job.definition)));
-                continue;
-            }
-            job.name = ue.nameOf(job.texture);
-            if (calls::keep(ue, job.texture))
-                ++iconsKept_;
-            else
-                ++iconsUnkept_;
-        }
-        if (const std::uintptr_t native = followIcon(job.texture)) {
+        if (!job.texture && !loadTexture(ue, job))
+            continue;
+        const bool alive = sameTexture(ue, job);
+        if (const std::uintptr_t native = alive ? followIcon(job.texture) : 0) {
             job.native = native;
             job.seen = std::chrono::steady_clock::now();
             settling_.push_back(std::move(job));
-        } else if (++job.tries < kIconTries) {
+        } else if (!alive && job.tries + 1 < kIconTries) {
+            reloadFreed(job); // freed before the render thread made it (the game frees despite RootSet)
+        } else if (alive && std::chrono::steady_clock::now() - job.loaded < kRenderPatience) {
             iconQueue_.push_back(job); // the render thread has not made it yet
         } else {
-            access_.log(std::format("inventory: picture {} never made by the render thread", job.name));
+            access_.log(std::format("inventory: picture {} {}", job.name,
+                                    alive ? "never made by the render thread" : "freed by the game at each load"));
         }
     }
     settleIcons(ue);
@@ -1612,15 +1638,13 @@ void Inventory::settleIcons(Reader& ue)
             waiting.push_back(std::move(job));
             continue;
         }
-        const bool alive = ue.itemOf(job.texture) && ue.nameOf(job.texture) == job.name && followIcon(job.texture) == job.native;
-        if (alive) {
+        if (sameTexture(ue, job) && followIcon(job.texture) == job.native) {
             if (iconReady_)
                 iconReady_(job.native); // copied at the next frame
             const std::lock_guard guard(lock_);
             icons_[job.definition] = job.native;
-        } else if (++job.tries < kIconTries) {
-            job.texture = job.native = 0;
-            iconQueue_.push_front(job); // freed meanwhile: loaded again, first
+        } else if (job.tries + 1 < kIconTries) {
+            reloadFreed(job); // freed meanwhile
         }
     }
     settling_ = std::move(waiting);

@@ -225,7 +225,11 @@ private:
         std::uintptr_t native = 0;                  // the Direct3D texture, once there
         std::string name;                           // the texture object's name, to tell it is still the same object
         std::chrono::steady_clock::time_point seen; // when native was found
+        std::chrono::steady_clock::time_point loaded; // when the texture object was loaded, the render thread's to make
     };
+    bool loadTexture(Reader& ue, IconJob& job);              // its texture object loaded and kept; false (logged) if none
+    bool sameTexture(const Reader& ue, const IconJob& job) const; // its texture object still alive and still that one
+    void reloadFreed(IconJob& job);                           // a texture the game freed: loaded again first, kIconTries at most
     std::vector<IconJob> settling_; // native found, waiting for the engine to fill it
     std::unordered_map<std::uintptr_t, std::uintptr_t> icons_; // definition -> Direct3D texture
     std::deque<IconJob> iconQueue_;
