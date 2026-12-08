@@ -16,6 +16,7 @@
 #include "host/nav_input.hpp"
 #include "view/menu_view.hpp"
 
+#include "core/i18n.hpp"
 #include "core/pixels.hpp"
 #include "core/theme.hpp"
 
@@ -146,6 +147,8 @@ struct Renderer {
     bool loggedFirstFrame = false;
     bool debugLayer = false;          // Direct3D 12's debug layer on: its messages go to the log
     bool compositeTest = false;       // diagnostics: a red veil composited instead of the menu
+    bool clearTest = false;           // diagnostics: the menu's picture cleared to a faint magenta (enableClearTest)
+    int clearTestFrames = 0;          // frames drawn with it: its picture read back once, after a few
     ComPtr<ID3D12InfoQueue> debugMessages;
     int debugMessagesLogged = 0;
 
@@ -185,6 +188,8 @@ struct Renderer {
     std::mutex versionLock;
     std::string gameVersion; // a module's, else the executable's when short and readable (see setGameVersion)
     std::string supportVersion; // the game's manifest's, from its module (see setSupportVersion)
+    std::atomic<bool> atTitle = false; // the game at its title screen, as its module says (setAtTitle): the logo shown
+    std::atomic<bool> drawingHeld = false; // a module's holdDrawing: nothing drawn, the menu shut, its keys ignored
     int modules = 0;
 
     // D3D11: the menu draws in its own context state, swapped in and out around it, so the game's bindings
@@ -617,10 +622,22 @@ void saveSettings(const Menu& menu, Clock::time_point now)
 void applyInput(Menu& menu, HWND window, Clock::time_point now)
 {
     const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), GetForegroundWindow() == window, menu.editing());
-    if (nav.toggle)
+    if (g.drawingHeld) // a module holds the drawing (holdDrawing): its keys and shortcuts not taken (shut by prepareFrame)
+        return;
+    // At the game's title screen (its module says so: atTitle), menu closed, the menu does not open and the rows'
+    // shortcuts do nothing: nothing of a game is there yet. Asked again after a toggle, which may have closed it.
+    const auto waiting = [&] { return g.atTitle && !menu.isOpen(); };
+    if (nav.toggle && waiting())
+        notify(tr("Load a save first"));
+    else if (nav.toggle)
         menu.toggleOpen();
-    if (const std::string done = menu.press(nav.shortcut); !done.empty())
+    // A shortcut given to a row says why instead.
+    if (waiting()) {
+        if (nav.shortcut && std::ranges::any_of(menu.shortcuts(), [&](const auto& given) { return given.shortcut == nav.shortcut; }))
+            notify(tr("Load a save first"));
+    } else if (const std::string done = menu.press(nav.shortcut); !done.empty()) {
         notify(done);
+    }
     if (nav.nav)
         menu.handle(*nav.nav);
     for (const Nav pressed : nav.pressed)
@@ -730,9 +747,16 @@ std::optional<FrameUi> prepareFrame(HWND window)
     FrameUi frame{menu, {}, {}, std::max(std::chrono::duration<float>(now - g.last).count(), 1e-4f)};
     g.last = now;
     takeNews(*menu, frame, now);
+    if (g.drawingHeld) { // a module holds the drawing (holdDrawing): nothing at all, the menu shut (a script's letters too)
+        if (menu->isOpen())
+            menu->toggleOpen();
+        g.menuOpen = false;
+        return std::nullopt;
+    }
     g.menuOpen = menu->isOpen();
-    // Menu closed: drawn only for a banner, the pinned options or a module's overlay.
-    if (!menu->isOpen() && frame.notice.empty() && !(menu->showPinned() && !menu->pinned().empty()) && !g_anyOverlay)
+    // Menu closed: drawn only for a banner, the pinned options, a module's overlay or the title screen's logo.
+    if (!menu->isOpen() && frame.notice.empty() && !(menu->showPinned() && !menu->pinned().empty()) && !g_anyOverlay &&
+        !titleLogoDrawn())
         return std::nullopt;
     return frame;
 }
@@ -783,6 +807,23 @@ std::string supportVersion()
 {
     const std::lock_guard lock(g.versionLock);
     return g.supportVersion;
+}
+
+// Pausewand's logo, built into the ASI (CMakeLists: docs/logo/pausewand-logo.png), made a texture the first time it is
+// shown; null if it cannot be (said once in the log). Render thread.
+ImTextureData* titleLogo()
+{
+    static const unsigned char kLogo[] = {
+#include "pausewand_logo.inc"
+    };
+    static ImTextureData* const logo = [] {
+        std::string failed;
+        ImTextureData* texture = loadImage("pausewand-logo.png", std::string(reinterpret_cast<const char*>(kLogo), sizeof kLogo), failed);
+        if (!texture)
+            log("Pausewand's logo not loaded: {}", failed);
+        return texture;
+    }();
+    return logo;
 }
 
 // The menu and banner as ImGui draw data, after the backend's NewFrame.
@@ -842,6 +883,9 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
         drawPinned(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area);
     if (!frame.notice.empty() && !frame.menu->isOpen()) // open: in the menu's footer
         drawNotice(*ImGui::GetForegroundDrawList(), g.fonts, frame.notice, area);
+    if (titleLogoDrawn() && !frame.menu->isOpen())
+        if (ImTextureData* logo = titleLogo())
+            drawTitleLogo(*ImGui::GetForegroundDrawList(), *logo, area);
     g.screenWidth = static_cast<float>(width);
     g.screenHeight = static_cast<float>(height);
     if (frame.menu->isOpen() && g.pointerX >= 0)
@@ -869,6 +913,78 @@ void logDebugMessages()
         }
     }
     g.debugMessages->ClearStoredMessages();
+}
+
+// A texture copied back to the CPU on the game's queue, the game waiting for it: `use` reads its first subresource's bytes
+// (rows `RowPitch` apart). `state` is the texture's state, given back after. False when any step failed (logged).
+bool copyBack(ID3D12Resource* texture, D3D12_RESOURCE_STATES state, ID3D12CommandQueue* queue, const char* what,
+              const std::function<void(const std::uint8_t*, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT&)>& use)
+{
+    const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT64 total = 0;
+    g.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = total;
+    buffer.Height = 1;
+    buffer.DepthOrArraySize = 1;
+    buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> readback;
+    if (!ok(g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                              IID_PPV_ARGS(&readback)), what))
+        return false;
+    if (queue != g.lastQueue) {
+        if (!waitIdle())
+            return false;
+        g.lastQueue = queue;
+    }
+    const auto slot = beginList();
+    if (!slot)
+        return false;
+    const auto toCopy = transition(texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    g.list->ResourceBarrier(1, &toCopy);
+    D3D12_TEXTURE_COPY_LOCATION source{};
+    source.pResource = texture;
+    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION destination{};
+    destination.pResource = readback.Get();
+    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    destination.PlacedFootprint = footprint;
+    g.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    const auto back = transition(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+    g.list->ResourceBarrier(1, &back);
+    if (!submitList(queue, *slot))
+        return false;
+    if (!waitFor(kLatest)) {
+        readback.Detach(); // the copy into it may still run: left alive on purpose
+        return false;
+    }
+    void* mapped = nullptr;
+    if (!ok(readback->Map(0, nullptr, &mapped), "Map"))
+        return false;
+    use(static_cast<const std::uint8_t*>(mapped), footprint);
+    readback->Unmap(0, nullptr);
+    return true;
+}
+
+// Diagnostics (clear test): the menu's own picture copied back once and its middle pixel said in the log, to tell whether
+// what is drawn into it is there when the composite reads it. The game waits for the copy (once).
+void logOffscreenPixel(ID3D12CommandQueue* queue)
+{
+    constexpr UINT64 kPixelBytes = 4; // the menu's picture: RGBA8
+    const D3D12_RESOURCE_DESC desc = g.offscreen->GetDesc();
+    copyBack(g.offscreen.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, queue, "clear test buffer",
+             [&](const std::uint8_t* bytes, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint) {
+                 const std::uint8_t* pixel = bytes + static_cast<UINT64>(desc.Height / 2) * footprint.Footprint.RowPitch +
+                                             (desc.Width / 2) * kPixelBytes;
+                 log("clear test: the menu's picture read back, its middle pixel {} {} {} {} (rgba; a faint magenta is "
+                     "76 0 76 76)", pixel[0], pixel[1], pixel[2], pixel[3]);
+             });
 }
 
 // Returns true if GPU work was submitted.
@@ -931,9 +1047,9 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
 
     const auto toDraw = transition(g.offscreen.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     list->ResourceBarrier(1, &toDraw);
-    const float transparent[4] = {};
+    constexpr float kTransparent[4] = {}, kClearTest[4] = {0.3f, 0.0f, 0.3f, 0.3f}; // premultiplied: a faint magenta
     const auto menuView = rtv(0);
-    list->ClearRenderTargetView(menuView, transparent, 0, nullptr);
+    list->ClearRenderTargetView(menuView, g.clearTest ? kClearTest : kTransparent, 0, nullptr);
     list->OMSetRenderTargets(1, &menuView, FALSE, nullptr);
     ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
     list->SetDescriptorHeaps(1, heaps);
@@ -961,7 +1077,11 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
     list->DrawInstanced(3, 1, 0, 0);
     const auto toPresent = transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     list->ResourceBarrier(1, &toPresent);
-    return submitList(queue, *slot);
+    const bool submitted = submitList(queue, *slot);
+    constexpr int kClearTestAfter = 120; // frames: the menu drawn for a while first
+    if (submitted && g.clearTest && ++g.clearTestFrames == kClearTestAfter)
+        logOffscreenPixel(queue);
+    return submitted;
 }
 
 // How a back buffer format is read for a capture.
@@ -1023,57 +1143,11 @@ void captureIfAsked(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, DXGI_
         return;
     }
 
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    UINT64 total = 0;
-    g.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    D3D12_HEAP_PROPERTIES heap{};
-    heap.Type = D3D12_HEAP_TYPE_READBACK;
-    D3D12_RESOURCE_DESC buffer{};
-    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    buffer.Width = total;
-    buffer.Height = 1;
-    buffer.DepthOrArraySize = 1;
-    buffer.MipLevels = 1;
-    buffer.SampleDesc.Count = 1;
-    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    ComPtr<ID3D12Resource> readback;
-    if (!ok(g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST,
-                                              nullptr, IID_PPV_ARGS(&readback)), "capture buffer"))
-        return;
-
-    if (queue != g.lastQueue) {
-        if (!waitIdle())
-            return;
-        g.lastQueue = queue;
-    }
-    const auto slot = beginList();
-    if (!slot)
-        return;
-    const auto toCopy = transition(target.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    g.list->ResourceBarrier(1, &toCopy);
-    D3D12_TEXTURE_COPY_LOCATION source{};
-    source.pResource = target.Get();
-    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    D3D12_TEXTURE_COPY_LOCATION destination{};
-    destination.pResource = readback.Get();
-    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    destination.PlacedFootprint = footprint;
-    g.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
-    const auto toPresent = transition(target.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
-    g.list->ResourceBarrier(1, &toPresent);
-    if (!submitList(queue, *slot))
-        return;
-    if (!waitFor(kLatest)) {
-        readback.Detach(); // the copy into it may still run: left alive on purpose
-        return;
-    }
-
-    void* mapped = nullptr;
-    if (!ok(readback->Map(0, nullptr, &mapped), "Map"))
-        return;
-    fillCapture(request, static_cast<const std::uint8_t*>(mapped), static_cast<UINT>(desc.Width), desc.Height,
-                footprint.Footprint.RowPitch, layout, mode);
-    readback->Unmap(0, nullptr);
+    copyBack(target.Get(), D3D12_RESOURCE_STATE_PRESENT, queue, "capture buffer",
+             [&](const std::uint8_t* bytes, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint) {
+                 fillCapture(request, bytes, static_cast<UINT>(desc.Width), desc.Height, footprint.Footprint.RowPitch,
+                             layout, mode);
+             });
 }
 
 // The device the menu was made on, or none made yet: a game that made a new one (renderer restart) is not drawn on, and
@@ -2009,6 +2083,34 @@ void setGameVersion(std::string text)
     g.gameVersion = std::move(text);
 }
 
+void holdDrawing(bool hold)
+{
+    g.drawingHeld = hold;
+}
+
+bool drawingHeld()
+{
+    return g.drawingHeld;
+}
+
+// Whether Pausewand's logo is drawn now: the game at its title screen and the player's switch on (the menu closed: its
+// callers' own test).
+bool titleLogoDrawn()
+{
+    return g.atTitle && titleLogoShown();
+}
+
+bool& titleLogoShown()
+{
+    static bool shown = true; // the menu's switch, read on the render thread where the menu runs
+    return shown;
+}
+
+void setAtTitle(bool atTitle)
+{
+    g.atTitle = atTitle;
+}
+
 void setSupportVersion(std::string text)
 {
     const std::lock_guard lock(g.versionLock);
@@ -2084,13 +2186,19 @@ bool captureFrame(const std::wstring& path, int step)
     return written;
 }
 
+void enableClearTest()
+{
+    g.clearTest = true;
+    log("clear test on: the menu's picture cleared to a faint magenta, under what the menu draws");
+}
+
 void enableCompositeTest()
 {
     g.compositeTest = true;
     log("composite test on: red where the composite reads the menu's picture, a faint veil elsewhere");
 }
 
-void enableD3D12DebugLayer()
+void enableD3D12DebugLayer(bool gpuValidation)
 {
     ComPtr<ID3D12Debug> debug;
     if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
@@ -2099,6 +2207,11 @@ void enableD3D12DebugLayer()
     }
     debug->EnableDebugLayer();
     g.debugLayer = true;
+    // GPU-based validation: what each shader reads checked on the GPU (a descriptor, a resource's state or residency).
+    if (ComPtr<ID3D12Debug1> gpu; gpuValidation && SUCCEEDED(debug.As(&gpu))) {
+        gpu->SetEnableGPUBasedValidation(TRUE);
+        log("D3D12 GPU-based validation on: much slower");
+    }
     // Microsoft: a device made before the layer is turned on is removed. The ASI loads before the game's first frame in
     // the games tried; a proxy that loads it later would make the game lose its device.
     log("D3D12 debug layer on: the game is slower, its messages go to this log; a device made before now is removed");

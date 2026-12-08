@@ -22,6 +22,7 @@
 #include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
 #include "red4/resources.hpp"
+#include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
@@ -157,7 +158,8 @@ static void sliderClamped()
     CHECK(near(value, 0.0f));
 }
 
-static void choiceWraps()
+// A choice row: Left and Right stop at its ends (as a slider's), Enter goes round.
+static void choiceEnds()
 {
     Menu menu("Root");
     int index = 0;
@@ -165,11 +167,19 @@ static void choiceWraps()
     menu.toggleOpen();
 
     menu.handle(Nav::Left);
-    CHECK(index == 2);
-    menu.handle(Nav::Right);
     CHECK(index == 0);
+    for (int i = 0; i < 4; ++i)
+        menu.handle(Nav::Right);
+    CHECK(index == 2);
     menu.handle(Nav::Select);
-    CHECK(index == 1);
+    CHECK(index == 0);
+    // A click goes round as Enter does; a right click steps back and stops at the first.
+    menu.click(Spot::Row, 0, false);
+    menu.click(Spot::Row, 0, false);
+    menu.click(Spot::Row, 0, false);
+    CHECK(index == 0);
+    menu.click(Spot::Row, 0, true);
+    CHECK(index == 0);
 }
 
 static void choiceWithoutOptions()
@@ -315,6 +325,31 @@ static void shortcuts()
     build(again, god2, heals2, speed2);
     again.applySettings(saved);
     CHECK(again.press(0x70) == "Heal" && heals2 == 1);
+}
+
+// A slider become a choice of factors: the number its settings kept matches no option and is left out (the choice keeps
+// ×1); a factor saved since is put back.
+static void sliderSettingsOnChoice()
+{
+    Menu menu("Root");
+    int chosen = 0;
+    menu.page("Player").choice("Damage dealt", &chosen, {"×1", "×2", "×3"});
+    CHECK(menu.applySettings("Player/Damage dealt\t2.5\n") == 0 && chosen == 0);
+    CHECK(menu.applySettings("Player/Damage dealt\t×2\n") == 1 && chosen == 1);
+}
+
+// A scale's range as a choice's factors: every step from lowest to highest, ×1 the one chosen at first.
+static void rangeFactorsChoice()
+{
+    const std::vector<float> factors = xm::modules::rangeFactors(0, 20, 0.25);
+    CHECK(factors.size() == 81 && factors[4] == 1.0f && factors.back() == 20.0f);
+    CHECK(xm::modules::rangeFactors(0.1, 2, 0.1)[9] == 1.0f);
+    PwHost host{};
+    host.choice = [](PwPage*, const char*, int*, const char* const*, int) {};
+    xm::modules::FactorChoice row;
+    int chosen = -1;
+    row.add(&host, nullptr, "Damage dealt", &chosen, factors);
+    CHECK(chosen == 4 && row.factor(chosen) == 1.0f && row.factor(99) == 20.0f && row.factor(-1) == 0.0f);
 }
 
 // Pins: P on a row, kMaxPinned at most, never a page's entry, kept in the settings.
@@ -1311,6 +1346,11 @@ static void manifestParsing()
     CHECK(!parseManifest("weights X A B other 1\n", error));
     CHECK(!parseManifest("weights X A B unlock 4=0.1 4=0.2\n", error)); // a key twice
     CHECK(!parseManifest("weights X A B tilt 1 3 0.5\nweights Y A B tilt 1 2 0.5\n", error)); // two sliders, one table
+    // A title line: the title screen's world, written back as such; one word only.
+    const auto titled = parseManifest("title MainMenu\n", error);
+    CHECK(titled && titled->titleWorld == "MainMenu" && parseManifest(toText(*titled), error) &&
+          parseManifest(toText(*titled), error)->titleWorld == "MainMenu");
+    CHECK(!parseManifest("title\n", error) && !parseManifest("title Main Menu\n", error));
     // A tablescale line: a slider over a field of a DataTable's rows; lines of one label share it.
     const auto tabled = parseManifest("tablescale \"Experience multiplier\" /Game/DT_Combat.DT_Combat XP 1 10 0.5\n"
                                       "tablescale \"Experience multiplier\" /Game/DT_Quests.DT_Quests Normal 1 10 0.5\n", error);
@@ -1345,6 +1385,23 @@ static void manifestParsing()
           timesScale->values[0].scale->offset == 0);
     CHECK(timesScale && parseManifest(toText(*timesScale), error) && parseManifest(toText(*timesScale), error)->values[0].scale->times);
     CHECK(!parseManifest("scale A B C gas 1 20 1 times more\n", error) && error.starts_with("line 1:"));
+    // `slider` last: a slider rather than a choice, after an offset or alone; written back.
+    const auto slid = parseManifest("scale \"Damage dealt\" Set Amp gas 0 20 0.25 -1 slider\nscale Taken Set Red gas 0 5 0.25 slider\n", error);
+    CHECK(slid && slid->values.size() == 2 && slid->values[0].scale->slider && slid->values[0].scale->offset == -1 &&
+          slid->values[1].scale->slider && slid->values[1].scale->offset == 0);
+    CHECK(slid && parseManifest(toText(*slid), error) && parseManifest(toText(*slid), error)->values[1].scale->slider);
+    CHECK(!parseManifest("scale A B C gas 0 5 1 slider -1\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("scale X B C gas 0 5 1 slider\nscale X B D gas 0 5 1\n", error)); // one label, a slider and a choice
+    // A choice of factors has at most kMostFactors options; a slider has no such limit.
+    CHECK(parseManifest("scale A B C gas 1 100 1\n", error) && !parseManifest("scale A B C gas 1 101 1\n", error));
+    CHECK(parseManifest("scale A B C gas 0 100 0.25 slider\n", error));
+    CHECK(!parseManifest("tablescale X /Game/T.T XP 1 200 1\n", error) && error.find("at most 100") != std::string::npos);
+    CHECK(!parseManifest("weights X A B tilt 1 200 1\n", error));
+    CHECK(!parseManifest("scale A B C gas 0 2 1e-300\n", error)); // more steps than a long long counts
+    std::string many = "1";
+    for (int i = 2; i <= 101; ++i)
+        many += "," + std::to_string(i);
+    CHECK(!xm::syntax::factors(many) && xm::syntax::factors(many.substr(0, many.rfind(','))));
     CHECK(!parseManifest("scale X B C gas 0 20 0.25\nscale X B D gas 0 5 0.25\n", error));                 // two ranges
     CHECK(!parseManifest("scale \"Infinite Health\" B C gas 0 5 0.25\nhold Health B D gas Max\n", error)); // a switch's text
 
@@ -2477,6 +2534,10 @@ static void red4Manifest()
                                     "describe Heal Back to full health.\n");
     CHECK(manifest && manifest->addresses == "g.json" && manifest->calls.size() == 1 && manifest->worldCalls.size() == 1 &&
           manifest->amounts.size() == 1 && manifest->amounts[0].amount == "50" && manifest->descriptions.at("Heal") == "Back to full health.");
+    // A title line: its calls, as written.
+    const auto titled = red4Lines("title $h = inkMenuScenario.GetSystemRequestsHandler(); $h.IsPreGame()\n");
+    CHECK(titled && titled->title == "$h = inkMenuScenario.GetSystemRequestsHandler(); $h.IsPreGame()");
+    CHECK(!red4Lines("title Give(1,,2)\n") && error.find("empty argument") != std::string::npos); // checked as calls
     CHECK(!xm::red4::parseManifest("game G\nexe G.exe\nengine redengine4\n", error) && error.find("addresses") != std::string::npos);
     CHECK(!red4Lines("button Broken player.Heal\n") && error.find("line 5") != std::string::npos);
     CHECK(!red4Lines("gold Give(1,,2)\n") && error.find("empty argument") != std::string::npos);
@@ -2706,6 +2767,15 @@ static void red3Manifest()
     CHECK(numbers && numbers->heldFlags.size() == 2 && numbers->heldFlags[0].size == 4 &&
           numbers->heldFlags[0].value == 0xFFFFFFFEu && numbers->heldFlags[1].size == 4 &&
           numbers->heldFlags[1].value == std::bit_cast<std::uint32_t>(three));
+    // A title line: conditions, a getter or a path, "!" to negate one.
+    const auto titled = red3Lines("title !IsActive() !IsLoadingScreenVideoPlaying() player.x\n");
+    CHECK(titled && (titled->titleConditions == std::vector<std::string>{"!IsActive()", "!IsLoadingScreenVideoPlaying()", "player.x"}));
+    const auto byClass = red3Lines("title GetGuiManager().GetRootMenu()=CR4CommonMainMenu*\n");
+    CHECK(byClass && byClass->titleConditions.size() == 1 &&
+          byClass->titleConditions[0] == "GetGuiManager().GetRootMenu()=CR4CommonMainMenu*");
+    for (const char* line : {"title\n", "title !\n", "title !()\n", "title GetRootMenu()=\n", "title =CR4Menu\n",
+                             "title GetGuiManager.GetRootMenu()=CR4Menu\n", "title GetGuiManager()..GetRootMenu()=CR4Menu\n"})
+        CHECK(!red3Lines(line) && error.find("title <getter()>") != std::string::npos);
     // A multiplier line: a choice of factors, the first 1, over float properties.
     const auto scaled = red3Lines("root R\nmultiplier \"Experience multiplier\" 1,2,3,5,10 expA expB\n");
     CHECK(scaled && scaled->multipliers.size() == 1 && scaled->multipliers[0].label == "Experience multiplier" &&
@@ -2958,6 +3028,14 @@ static void cryManifest()
           params->paramSwitches[0].values[1].second == 9999999.0f);
     CHECK(!cryLines("paramswitch Carry BaseInventoryCapacity\n"));
     CHECK(!cryLines("paramswitch Carry =5\n"));
+    // A title line: its Lua, as written.
+    const auto titled = cryLines("title return not CryAction.IsGameStarted()\n");
+    CHECK(titled && titled->title == "return not CryAction.IsGameStarted()");
+    // A holddrawing line: "playing" only, with the playing line.
+    CHECK(cryLines("playing return true\nholddrawing playing\n") &&
+          cryLines("playing return true\nholddrawing playing\n")->holdDrawing == "playing");
+    CHECK(!cryLines("holddrawing playing\n") && error.find("holddrawing playing") != std::string::npos);
+    CHECK(!cryLines("playing return true\nholddrawing ready\n"));
     // A parammultiplier line: a choice of factors over parameters, a "/" key divided.
     const auto multiplied = cryLines("parammultiplier \"Experience multiplier\" 1,2,5 SkillXPKill /AthleticXPAwardDistance\n");
     CHECK(multiplied && multiplied->paramMultipliers.size() == 1 &&
@@ -3210,12 +3288,14 @@ int main()
     emptyPage();
     subMenusAndBack();
     sliderClamped();
-    choiceWraps();
+    choiceEnds();
     choiceWithoutOptions();
     action();
     unavailableDoesNothing();
     shortcuts();
     pins();
+    sliderSettingsOnChoice();
+    rangeFactorsChoice();
     favoritesAndRecent();
     textRows();
     gridSort();

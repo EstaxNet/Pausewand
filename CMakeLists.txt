@@ -50,6 +50,14 @@ target_include_directories(Pausewand PRIVATE sdk)
 set_target_properties(Pausewand PROPERTIES SUFFIX ".asi")
 target_compile_definitions(Pausewand PRIVATE NOMINMAX PAUSEWAND_VERSION="${PROJECT_VERSION}")
 target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput dxguid ole32 shell32 advapi32 windowscodecs version xaudio2)
+# Pausewand's logo (docs/logo, its background transparent), shown at a game's title screen: its bytes built into the
+# ASI, as a C array included by d3d12_overlay.cpp.
+set(PAUSEWAND_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/docs/logo/pausewand-logo.png")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PAUSEWAND_LOGO}")
+file(READ "${PAUSEWAND_LOGO}" PAUSEWAND_LOGO_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," PAUSEWAND_LOGO_BYTES "${PAUSEWAND_LOGO_HEX}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/pausewand_logo.inc" "${PAUSEWAND_LOGO_BYTES}")
+target_include_directories(Pausewand PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 # Example module; built into modules\, then installed into the test Pausewand.pak (below).
 add_library(example_module SHARED examples/example_module/example_module.cpp)
@@ -129,7 +137,7 @@ function(pausewand_player_module name)
 endfunction()
 
 # Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/tables.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
+pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/tables.cpp modules/unreal_values/factor_rows.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
             modules/unreal_values/positions.cpp)
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
 

@@ -12,6 +12,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/factor_choice.hpp"
+#include "../common/title_state.hpp"
 #include "../common/fov.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
@@ -105,6 +106,7 @@ void later(std::function<void()> work)
 }
 
 std::atomic<bool> g_ready = false; // a save is loaded (the ready line said so)
+xm::modules::TitleState g_title;   // the title screen (the title line) told to the menu, for its logo (worker only)
 std::atomic<bool> g_playing = false; // and its loading is over (the playing line said so, or ready without one)
 
 // Work for a button, run on the worker. Without a save, nothing to act on: refused now rather than run on whatever save
@@ -177,7 +179,7 @@ std::vector<std::vector<float>> g_paramOwn; // each line's parameters as the gam
 // The parammultiplier lines: the engine's RPG parameters at their own values times the factor chosen (read when first
 // changed), given back at the first factor, 1. Kept for the session by the game, as the paramswitch lines' values.
 std::unique_ptr<int[]> g_multiplierChosen;      // one per line, the menu's choice
-std::vector<int> g_multiplierSet;               // the factor each was last given, -1 never (worker only)
+std::vector<float> g_multiplierSet;             // the factor each was last given, 1 (the game's own) at first (worker only)
 std::vector<std::vector<float>> g_multiplierOwn; // each line's parameters as the game had them (worker only)
 std::unique_ptr<xm::modules::FactorChoice[]> g_multiplierRows; // each line's choice, its options kept for the host
 
@@ -239,10 +241,8 @@ void applyParamMultipliers(const xm::cry::Manifest& manifest)
     static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.paramMultipliers.size());
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
-        const int chosen = std::clamp(std::atomic_ref(g_multiplierChosen[i]).load(), 0,
-                                      static_cast<int>(line.factors.size()) - 1);
-        if (chosen == g_multiplierSet[i] || (chosen == 0 && g_multiplierSet[i] < 0) ||
-            std::chrono::steady_clock::now() < nextTry[i])
+        const float factor = g_multiplierRows[i].factor(std::atomic_ref(g_multiplierChosen[i]).load());
+        if (factor == g_multiplierSet[i] || std::chrono::steady_clock::now() < nextTry[i])
             continue;
         const std::vector<float*> where = rpgParams(line.keys, line.label, lastError[i], nextTry[i]);
         if (where.empty())
@@ -251,10 +251,9 @@ void applyParamMultipliers(const xm::cry::Manifest& manifest)
         if (own.empty())
             for (const float* found : where)
                 own.push_back(*found);
-        const float factor = line.factors[chosen];
         for (std::size_t k = 0; k < where.size(); ++k)
             *where[k] = line.keys[k].second ? own[k] / factor : own[k] * factor;
-        g_multiplierSet[i] = chosen;
+        g_multiplierSet[i] = factor;
     }
 }
 
@@ -1044,6 +1043,18 @@ constexpr long long kCarriedEveryMs = 1000;  // the items carried, read again wh
 constexpr long long kCarriedWantedMs = 3000; // a grid filled within this long still wants them
 constexpr long long kCatalogRetryMs = 10000; // a catalog line the game refused (after an update), tried again
 
+// The holddrawing line: nothing of the menu drawn until a save is loaded and its playing line true (said to the host
+// when it changes).
+void holdUntilPlaying(const xm::cry::Manifest& manifest)
+{
+    static int told = -1; // what the host was last told: 1 held, 0 not, -1 nothing yet (start, then the worker only)
+    if (manifest.holdDrawing.empty() || !PW_HAS(g_host, holdDrawing))
+        return;
+    const int held = g_ready && g_playing ? 0 : 1;
+    if (held != told)
+        g_host->holdDrawing((told = held) != 0);
+}
+
 // Whether the save's loading is over, by the playing line (ready alone without one). No answer: as it was.
 void checkPlaying(const xm::cry::Manifest& manifest)
 {
@@ -1187,6 +1198,9 @@ void work()
     long long lastShown = 0, lastCarried = 0, catalogTried = -kCatalogRetryMs;
     for (;; std::this_thread::sleep_for(kPass)) {
         ensureDefined(manifest.define);
+        if (std::string title; !manifest.title.empty() && lua(manifest.title, title)) // no answer (a long frame): as it was
+            g_title.tell(g_host, title == "true");
+        holdUntilPlaying(manifest);
         if (checkReady(manifest) != true)
             continue;
         checkPlaying(manifest);
@@ -1268,11 +1282,12 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     }
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
+    holdUntilPlaying(*g_manifest); // held from the start: the menu then offers no title screen's logo (worker not started)
     g_paramSwitches = std::make_unique<bool[]>(g_manifest->paramSwitches.size());
     g_paramSet.assign(g_manifest->paramSwitches.size(), -1);
     g_paramOwn.assign(g_manifest->paramSwitches.size(), {});
     g_multiplierChosen = std::make_unique<int[]>(g_manifest->paramMultipliers.size());
-    g_multiplierSet.assign(g_manifest->paramMultipliers.size(), -1);
+    g_multiplierSet.assign(g_manifest->paramMultipliers.size(), 1.0f);
     g_multiplierOwn.assign(g_manifest->paramMultipliers.size(), {});
     g_multiplierRows = std::make_unique<xm::modules::FactorChoice[]>(g_manifest->paramMultipliers.size());
     g_switches = std::make_unique<bool[]>(g_manifest->switches.size()); // shown on the Player and World pages

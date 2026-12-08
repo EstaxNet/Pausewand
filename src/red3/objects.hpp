@@ -60,6 +60,10 @@ bool setValue(std::string_view path, std::uint32_t value, std::uint8_t size);
 
 // The bool a native getter of the game's object reads ("IsFreeCameraEnabled"), read in place; nothing if not found.
 std::optional<bool> nativeFlag(std::string_view getter);
+// The class of the object a chain of native getters from the game's object reaches ("GetGuiManager().GetRootMenu()":
+// each getter's member read in the object before): "CR4CommonMainMenu"; "" when a step holds nothing, nothing when a
+// getter is not found.
+std::optional<std::string> classThrough(std::string_view chain, std::string* why = nullptr);
 bool placeFreeCamera(std::string_view getter, const View& view);
 
 // The game's camera, as it shows the world now: where it is and looks (View's angles), its field of view in degrees;

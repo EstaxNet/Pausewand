@@ -11,14 +11,43 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
-- Unreal manifests: `tablescale` lines, a slider multiplying an int or float field of every row of a DataTable (the
-  experience its rows give); lines of one label share the slider.
+- SDK 1.6: `holdDrawing`, through which a module keeps the menu from drawing anything (and from opening) for a while.
+  CryEngine manifests: `holddrawing playing`, nothing drawn until the save's `playing` line is true, for a game where
+  Pausewand's first drawing before then leaves it unseen for the session (the known issue below); such a game shows
+  no logo at its title screen, and the Pausewand page no "Logo at the title screen".
+- Diagnostics: Pausewand.ini's `[debug] clear=1` (the menu's picture cleared to a faint magenta, and read back once in
+  the log) and `[debug] d3d12=2` (D3D12's debug layer with GPU-based validation).
+- At a game's title screen, menu closed, Pausewand's logo shows in the screen's top right corner, so that the player
+  sees the menu is there before loading a game (the Pausewand page's "Logo at the title screen" hides it); the menu
+  does not open there, nor do the rows' shortcuts work (a notice says to load a save first).
+  SDK 1.6: `atTitle`, through which a module says the game is at its title screen. Unreal manifests: `title <world>`,
+  the title screen's map, read from the engine's game viewport; REDengine 3 manifests: `title <condition>...`;
+  REDengine 4 manifests: `title <calls>` (a native function of a class that is no game system, such as
+  `inkMenuScenario.GetSystemRequestsHandler`, runs on a stand-in object, as Cyber Engine Tweaks does); CryEngine
+  manifests: `title <Lua>`.
+- Unreal manifests: `tablescale` lines, a choice of factors multiplying an int or float field of every row of a
+  DataTable (the experience its rows give); lines of one label share the choice.
 - REDengine 3 manifests: a `hold` line holds an int (`int:<n>`) or a float (`float:<x>`) too, and several properties
   under one switch; `multiplier` lines, a choice of factors multiplying float properties.
 - CryEngine manifests: `parammultiplier` lines, a choice of factors multiplying the engine's RPG parameters (a `/` key
   divided).
-- Unreal manifests: a `scale` line ending in `times` holds its field at the game's own value times the slider, so that
+- Unreal manifests: a `scale` line ending in `times` holds its field at the game's own value times the factor chosen, so that
   a multiplier the character's skills raise keeps their bonus.
+
+### Changed
+
+- Unreal manifests: scale and tilt lines show a choice of factors ("×1", "×2"...), as the other kits'
+  multipliers do, instead of a slider, among the page's switches; a scale line ending in `slider` keeps its slider.
+- A choice row stops at its first and last option with Left and Right, as a slider does (a held key no longer jumps
+  from ×1 to ×20); Enter and a click still go round through every option, a right click steps back.
+- A manifest's choice of factors has at most 100 options: a longer one is refused when the manifest is read (a
+  `slider` scale line has no such limit).
+
+### Fixed
+
+- Unreal games: going back to the title screen while the item pictures were still loading (the first minute of a
+  game) could freeze the game. The pictures, and every asset the menu loads, now wait for the world to stay the same
+  for a few seconds.
 
 ## [0.6.2] - 2026-12-08
 

@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 5
+#define PW_SDK_VERSION_MINOR 6
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
@@ -222,6 +222,16 @@ typedef struct PwHost {
      * 1024 at most each way. The menu keeps one picture per `key` and copies the pixels the first time; later calls with
      * that key may pass null pixels. Made into a texture only when shown. In a grid's fill (render thread). */
     void (*pixels)(PwPage* page, const char* key, const void* rgba, int width, int height);
+    /* since 1.6 (PW_HAS(host, atTitle) first): whether the game shows its title screen (no game played: no character
+     * there yet) or a game is played. The menu shows Pausewand's logo in the screen's top right corner, menu closed,
+     * while the game is at its title screen, so that the player sees the menu is there. Said when it changes; nothing
+     * is shown until a module says it. Any thread. */
+    void (*atTitle)(bool atTitle);
+    /* since 1.6 (PW_HAS(host, holdDrawing) first): while held, the menu draws nothing (no menu, logo, banner nor
+     * overlay), does not open and its shortcuts do nothing, all without a word: for a game where Pausewand's first
+     * drawing before the game runs leaves it unseen for the session. Held from pw_module_start: the Pausewand page offers
+     * no title screen's logo either. Any thread. */
+    void (*holdDrawing)(bool hold);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

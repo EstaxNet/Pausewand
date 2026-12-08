@@ -14,6 +14,7 @@
 //   (and is dropped), for a payload that would start like one.
 // - payload: the rest of the line, as written.
 
+#include <cmath>
 #include <cstddef>
 #include <initializer_list>
 #include <map>
@@ -69,8 +70,18 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
 // The first word or quoted phrase of `text`, and what follows it (trimmed); false when there is none.
 bool firstWord(std::string_view text, std::string& word, std::string& after);
 
-// A multiplier line's factors, comma-separated, the first 1 (the game's own values) and each positive and different
-// from the ones before ("1,2,3,5,10"); none for anything else.
+// The most options a choice of factors has: more is no row to go through one press at a time.
+inline constexpr std::size_t kMostFactors = 100;
+
+// How many factors a range from `lowest` to `highest` by `step` holds, ends included (in double: a tiny step's count can
+// pass any integer's range).
+inline double rangeCount(double lowest, double highest, double step)
+{
+    return std::round((highest - lowest) / step) + 1;
+}
+
+// A multiplier line's factors (at most kMostFactors), comma-separated, the first 1 (the game's own values) and each
+// positive and different from the ones before ("1,2,3,5,10"); none for anything else.
 std::optional<std::vector<float>> factors(std::string_view text);
 // A factor as its choice shows it: "×2", "×0.5".
 std::string factorName(float factor);

@@ -54,6 +54,7 @@ describe "Full health" Back to full health at once.
 | `switch [world] <label> <on calls> / <off calls>` | A switch on the Player page, or the World page: its on calls at each turn on, and again after a load or a pause (the game may have remade what they changed); its off calls at each turn off. |
 | `hold [world] <label> [every=<ms>] <calls> [/ <off calls>]` | A switch on the Player page, or the World page, whose calls run again and again while it is on (twice a second, or every `<ms>`, 50 at least): what they set is kept, "Infinite health" keeping the health pool at its most. Its off calls, if any, run once when it is turned off. Its calls wait while the game is paused (the menu open over it). |
 | `show <label> <calls>` | A value at the top of the Player page: the last call's result, a number, read once a second. |
+| `title <calls>` | True (its last value not 0) while the game shows its title screen (`$h = inkMenuScenario.GetSystemRequestsHandler(); ?$h.IsPreGame()`), asked once a second. There, menu closed, Pausewand's logo shows in the screen's top right corner, and neither the menu nor the rows' shortcuts work. |
 | `speed <calls>` | The World page's Game speed: `{speed}` is the factor chosen, x0.25 to x4. |
 | `freecamera <calls>` | The World page's Free camera: its calls keep `$camera`, the character's camera component (`$camera = player.GetFPPCameraComponent()`); the module moves it by its local transform (`SetLocalTransform`) from the keyboard and mouse, the game getting neither, and puts it back when turned off. A load turns it off. |
 | `facing <calls>` | Where the character faces: the last call's result, a Vector4 (`player.GetWorldForward()`); with `position`, what `fly` and `summoncharacter` start from. |
@@ -81,7 +82,9 @@ A call is `[<receiver>.]<Function>(<argument>, ...)`:
 - **receiver**: none for a global function; `player` for the character; `weather` for the world's weather
   (`weather.Set(<state>, <blend seconds>, <priority>)`, `weather.Reset(<blend seconds>)`: the engine's own weather
   functions, from the address file); any other name is a game system's class (`gameTransactionSystem`), its instance
-  asked of the game, or a class whose static function is called.
+  asked of the game, or a class whose static function is called; a native function of a class that is no system
+  (`inkMenuScenario.GetSystemRequestsHandler()`) runs on a stand-in (the time system), as Cyber Engine Tweaks runs its
+  aliases on a dummy entity: for a native that ignores its object only.
 - **`set`**: the kit's own `<object>.set(<property>, <value>)` writes one of the object's properties, its class's or a
   parent's, a script's private one too, named as the registry has it, without the decompiled scripts' m_ (`$travel.set(isFastTravelEnabledOnMap, true)`), when it holds a plain value:
   `true` or `false`, a number, a name, an enum's value.

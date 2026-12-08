@@ -980,8 +980,21 @@ std::optional<Item> itemOf(std::uintptr_t rtti, std::uintptr_t record, std::uint
     return item;
 }
 
-// A call's object and function: a global one (no object), the character's, a kept result's (none held: `skipped`), or
-// a game system's.
+constexpr std::string_view kStandIn = "gameTimeSystem"; // the object a native function of no system's class runs on
+constexpr std::string_view kSystemBase = "gameIGameSystem"; // every game system's class derives from it
+
+// Whether a class is a game system's (derives from kSystemBase); unknown (no such base): taken as one.
+bool systemClass(std::uintptr_t rtti, std::uintptr_t klass)
+{
+    const std::uintptr_t base = callVirtual(rtti, kRegistryGetClass, nameHash(kSystemBase));
+    for (int depth = 0; klass && depth < kMostParents; ++depth, klass = word(klass + kClassParent))
+        if (!base || klass == base)
+            return true;
+    return false;
+}
+
+// A call's object and function: a global one (no object), the character's, a kept result's (none held: `skipped`), a
+// game system's, or the stand-in's (a native function of a class that is no system).
 bool receiverOf(std::uintptr_t rtti, const Call& call, const std::optional<Bytes>& player, const Variables& variables,
                 std::uintptr_t& object, std::uintptr_t& function, bool& skipped, std::string& error)
 {
@@ -1007,7 +1020,15 @@ bool receiverOf(std::uintptr_t rtti, const Call& call, const std::optional<Bytes
             return false;
         }
         function = classFunction(klass, nameHash(call.function));
-        if (!object && function && !(half(function + kFuncFlags) & kFlagStatic)) {
+        const std::uint32_t flags = function ? half(function + kFuncFlags) : 0;
+        if (!object && function && !(flags & kFlagStatic) && (flags & kFlagNative) && !systemClass(rtti, klass)) {
+            // A native function of no system's class (inkMenuScenario.GetSystemRequestsHandler): run on a stand-in, the
+            // time system (always there, the main menu too), as CET runs its aliases on a dummy entEntity (the native
+            // ignores its object). A system merely absent now (a load) is refused below, never run on another object.
+            std::uintptr_t standInClass = 0;
+            object = systemNamed(rtti, kStandIn, standInClass);
+        }
+        if (!object && function && !(flags & kFlagStatic)) {
             error = "no system " + call.receiver + " in the game now";
             return false;
         }

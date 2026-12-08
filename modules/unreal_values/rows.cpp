@@ -1,5 +1,5 @@
 // The Player page's rows, from every part of the module (values, calls, sets, blocks, enemies), given to the menu in one
-// order: the character's values, then what is done once (buttons, an amount to type), then the switches and sliders;
+// order: the character's values, then what is done once (buttons, an amount to type), then the switches and factors;
 // within each, as the manifest's order lines say, the rows they do not name after in the order they came.
 
 #include "rows.hpp"
@@ -11,6 +11,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rows {
@@ -30,6 +31,7 @@ const PwHost* g_real = nullptr;
 PwHost g_recorder{};
 std::vector<Row> g_rows;
 std::vector<Row> g_world; // the ones the manifest's world lines send to the World page, in the same order
+std::unordered_set<std::string> g_switchChoices; // the choices that go with the switches (asSwitch)
 
 // A row, with its line, on `page` of the real host.
 void add(const Row& row, PwPage* page)
@@ -66,8 +68,8 @@ const PwHost* recorder(const PwHost* real)
                               h.slider(p, label.c_str(), value, min, max, step);
                           }});
     };
-    g_recorder.choice = [](PwPage*, const char* label, int* value, const char* const* names, int count) { // a choice line's
-        g_rows.push_back({kOnce, label, [label = std::string(label), value, names, count](const PwHost& h, PwPage* p) {
+    g_recorder.choice = [](PwPage*, const char* label, int* value, const char* const* names, int count) { // a choice line's, or a factor's
+        g_rows.push_back({g_switchChoices.contains(label) ? kSwitch : kOnce, label, [label = std::string(label), value, names, count](const PwHost& h, PwPage* p) {
                               h.choice(p, label.c_str(), value, names, count);
                           }});
     };
@@ -76,6 +78,11 @@ const PwHost* recorder(const PwHost* real)
             g_rows.back().description = text;
     };
     return &g_recorder;
+}
+
+void asSwitch(const std::string& label)
+{
+    g_switchChoices.insert(label);
 }
 
 // The rows kept, on `page` of the real host; those named by `world` kept for the World page.

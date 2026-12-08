@@ -130,6 +130,7 @@ would look like one). Lines starting with `#` are comments; a line starting with
 | `mark <label> icon=<icon> [flags] <Class>[,<Class>...] [if\|unless <condition>]` | One switch: the stored entities of those classes (with `storage`), maybe only those meeting a condition: a bool property (`unless isEmpty`), or an inventory's path then `#*` (it holds something: `if inv#*`). |
 | `storage <member> <elements> <count> <size>` | The game object's storage of gameplay entities (hexadecimal). |
 | `health <manager> <stats> <kind> <size> <current> <most> <kind at>` | The enemies' health bars over their markers (the `+hostile` lines' things): their manager's path, its array of stats, the property naming the health's kind, the stats' size and offsets (hexadecimal). An enemy with none left is not marked. |
+| `title <condition>...` | The game's title screen: every condition true, each a native getter of the game's object (`IsActive()`), a bool property's path, or a chain of native getters and the class of the object it reaches (`GetGuiManager().GetRootMenu()=<Class>`, `*` after a name's beginning); `!` before one negates it. There, menu closed, Pausewand's logo shows in the screen's top right corner, and neither the menu nor the rows' shortcuts work. |
 | `overlayhide <flag>` | Nothing drawn while it is true (several lines: any): a native getter of the game's object (`IsPaused()`, `GetPhotomodeEnabled()`), or a bool property's path. |
 
 The page itself (range, minimum value, radar, arrows, threat alert, treasure detector, session summary) is the one every

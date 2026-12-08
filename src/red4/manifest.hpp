@@ -44,6 +44,8 @@
 //                                            ("Infinite health": the health pool set to its most)
 //     show <label> <calls>                   a value at the top of the Player page: the last call's result (a number),
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
+//     title <calls>                          true (not 0) while the game shows its title screen: Pausewand's logo
+//                                            shown there, the menu and its shortcuts waiting for a game
 //     speed <calls>                          the World page's Game speed, {speed} the factor chosen (0.25 to 4)
 //     position <calls>                       where the character stands: the last call's result, x, y and z floats
 //                                            first ("player.GetWorldPosition()")
@@ -120,6 +122,7 @@ struct MarkLine {
 };
 
 struct Manifest {
+    std::string title; // the title line's calls
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
         fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;

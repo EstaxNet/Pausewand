@@ -1,12 +1,12 @@
 // The manifest's weights lines. Every second, on the holder's thread (memory only, a few hundred rows), the chances each
-// group reaches are written from the game's own values, kept the first time each is seen: reweighed while a slider is
-// off 1 or a switch on, given back once when neither is.
+// group reaches are written from the game's own values, kept the first time each is seen: reweighed while a factor is
+// off ×1 or a switch on, given back once when neither is.
 
 #include "weights.hpp"
 
-#include "core/i18n.hpp"
 #include "core/weights.hpp"
 #include "descriptions.hpp"
+#include "factor_rows.hpp"
 #include "objects.hpp"
 
 #include <pausewand.h>
@@ -33,7 +33,7 @@ Object g_object;
 struct Group {
     std::string owner, path;
     std::vector<std::string> steps; // the path's fields
-    float* factor = nullptr;        // a tilt line's slider (x1: the game's own), none without one
+    float* factor = nullptr;        // a tilt line's factor (×1: the game's own), none without one
     float step = 0;
     bool* unlocked = nullptr;       // an unlock line's switch, none without one
     std::map<int, double> seeds;    // its chances by key
@@ -46,7 +46,7 @@ struct Group {
 };
 
 std::deque<Group> g_groups;
-std::deque<float> g_factors; // sliders and switches: the menu points to them
+std::deque<float> g_factors; // the tilt lines' factors (factor_rows writes them)
 std::deque<bool> g_switches;
 
 bool active(const Group& group)
@@ -228,9 +228,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         if (line.tilt) {
             group->factor = &g_factors.emplace_back(1.0f);
             group->step = static_cast<float>(line.step);
-            host->slider(page, line.label.c_str(), group->factor, static_cast<float>(line.lowest), static_cast<float>(line.highest),
-                         static_cast<float>(line.step));
-            host->describe(page, descriptions::of(line.label, xm::later("At 1, the game's own; the game keeps the number set.").c_str()));
+            factor_rows::add(host, page, line.label, group->factor, line.lowest, line.highest, line.step);
         } else {
             group->unlocked = &g_switches.emplace_back(false);
             for (const auto& [key, chance] : line.seeds)

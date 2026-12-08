@@ -485,8 +485,15 @@ void Menu::click(Spot spot, std::size_t index, bool alternate)
         if (!page.isGrid() && index < page.rows_.size()) {
             page.selected_ = index;
             const auto& kind = page.rows_[index].kind;
-            const bool steps = std::holds_alternative<Slider>(kind) || std::holds_alternative<Choice>(kind);
-            handle(steps ? (alternate ? Nav::Left : Nav::Right) : Nav::Select);
+            // On a slider or a choice a right click steps back; a left click steps a slider on, and takes a choice round
+            // as Enter does (Right stops at its last option). Any other row: Enter.
+            const bool slider = std::holds_alternative<Slider>(kind), choice = std::holds_alternative<Choice>(kind);
+            if ((slider || choice) && alternate)
+                handle(Nav::Left);
+            else if (slider)
+                handle(Nav::Right);
+            else
+                handle(Nav::Select);
         }
         break;
     case Spot::Group:
@@ -575,9 +582,11 @@ void Menu::activate(Page& page, Nav nav)
                 *slider.value = std::clamp(*slider.value + direction * slider.step, slider.min, slider.max);
         },
         [&](Choice& choice) {
+            // Left and Right stop at the ends, as a slider's do (a held key does not jump from the least to the most);
+            // Enter goes round, through every option.
             const int size = static_cast<int>(choice.options.size());
             if (size > 0)
-                *choice.index = (*choice.index + direction + size) % size;
+                *choice.index = nav == Nav::Select ? (*choice.index + 1) % size : std::clamp(*choice.index + direction, 0, size - 1);
         },
         [&](Action& action) {
             // shortcut: action runs on the calling thread, route it through the game tick queue in phase 4.

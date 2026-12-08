@@ -262,6 +262,30 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             CameraLayout& camera = manifest.camera;
             if (!(words >> camera.world >> camera.getter) || !hexWords(words, {&camera.place, &camera.angles, &camera.fov}))
                 return bad("camera <world> <getter> <place> <angles> <fov>, the offsets in hexadecimal");
+        } else if (key == "title") {
+            // title <condition>...: each a native getter "IsActive()" or a bool property's path, "!" before it to negate
+            std::istringstream words(rest);
+            for (std::string word; words >> word;)
+                manifest.titleConditions.push_back(word);
+            const auto bare = [](const std::string& word) { return word.starts_with('!') ? word.substr(1) : word; };
+            // "Getter().Getter()=Class": each step a getter with a name, a class after the "=" (objects::classThrough)
+            const auto badChain = [](const std::string& word) {
+                const std::size_t equal = word.find('=');
+                if (equal == std::string::npos)
+                    return false;
+                if (equal + 1 == word.size() || word.substr(equal + 1) == "*")
+                    return true;
+                std::istringstream steps(word.substr(0, equal));
+                bool any = false;
+                for (std::string step; std::getline(steps, step, '.'); any = true)
+                    if (step.size() <= 2 || !step.ends_with("()"))
+                        return true;
+                return !any;
+            };
+            if (manifest.titleConditions.empty() || std::ranges::any_of(manifest.titleConditions, [&](const std::string& word) {
+                    return bare(word).empty() || bare(word) == "()" || badChain(bare(word));
+                }))
+                return bad("title <getter()> or <property path>, \"!\" before one to negate, all of them true at the title screen");
         } else if (key == "overlayhide") {
             if (rest.empty() || rest.find(' ') != std::string::npos)
                 return bad("overlayhide <getter()> or <property path>");

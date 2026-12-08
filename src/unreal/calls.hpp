@@ -140,4 +140,9 @@ std::vector<Event> takeEvents();
 // entry in the object table.
 bool keep(const xm::unreal::Reader& ue, std::uintptr_t object);
 
+// Whether the world the game shows (Reader::viewportWorld) has stayed the same for a few seconds. A blocking load
+// (LoadAsset_Blocking) is asked only then: one asked while the game tears a world down (a travel, back to the title
+// screen) waited for it forever, the game frozen (2026-12-08). Any thread.
+bool worldSettled(const xm::unreal::Reader& ue);
+
 } // namespace calls

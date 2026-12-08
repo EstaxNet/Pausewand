@@ -286,13 +286,19 @@ std::optional<ManifestCommand> parseCommand(const std::string& key, const std::s
     return command;
 }
 
-// Whether 1 (the game's own) lies in [lowest, highest] and is whole steps from either end: a slider clamped at an end
-// comes back to it.
+// Whether 1 (the game's own) lies in [lowest, highest] and is whole steps from either end: its factors (from
+// the lowest by step) hold 1.
 bool oneInSteps(double lowest, double highest, double step)
 {
     constexpr double kRounding = 1e-6; // of a step: what decimal steps (0.1) leave of a whole count
     const auto whole = [&](double span) { return std::abs(span / step - std::round(span / step)) < kRounding; };
     return step > 0 && lowest <= 1 && highest >= 1 && whole(1 - lowest) && whole(highest - 1);
+}
+
+// Whether a range shown as a choice of its factors has at most syntax::kMostFactors of them.
+bool fewFactors(double lowest, double highest, double step)
+{
+    return syntax::rangeCount(lowest, highest, step) <= static_cast<double>(syntax::kMostFactors);
 }
 
 // weights <label> <owner> <path> tilt <lowest> <highest> <step> | unlock <key>=<chance>...; nullopt and `error` set if
@@ -314,6 +320,8 @@ std::optional<ManifestWeights> parseWeights(const std::string& rest, int number,
         weights.tilt = true;
         if (!(parts >> weights.lowest >> weights.highest >> weights.step) || !oneInSteps(weights.lowest, weights.highest, weights.step))
             return bad("1 within its range, whole steps from either end");
+        if (!fewFactors(weights.lowest, weights.highest, weights.step))
+            return bad(std::format("at most {} factors", syntax::kMostFactors));
     } else if (mode == "unlock") {
         for (std::string word; parts >> word;) {
             const std::size_t equal = word.find('=');
@@ -384,7 +392,7 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
     return value;
 }
 
-// scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset]: a value held at a slider's number.
+// scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset]: a value held at a factor chosen.
 std::optional<ManifestValue> parseScale(const std::string& rest, int number, std::string& error)
 {
     ManifestValue value;
@@ -392,25 +400,39 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
     std::string kind;
     ManifestValue::Scale scale;
     if (!readValueHead(rest, value, kind, parts) || !(parts >> scale.lowest >> scale.highest >> scale.step)) {
-        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> [offset | times], 1 within", number);
+        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> [offset | times] [slider], 1 within", number);
         return std::nullopt;
     }
     if (!oneInSteps(scale.lowest, scale.highest, scale.step)) {
         error = std::format("line {}: a scale's 1 must lie within it, whole steps from its lowest and its highest", number);
         return std::nullopt;
     }
-    if (std::string word; parts >> word && word == "times") {
+    // What may follow the range: an offset or `times`, then `slider` (shown as a slider rather than a choice).
+    std::vector<std::string> words;
+    for (std::string word; parts >> word;)
+        words.push_back(word);
+    if (!words.empty() && words.back() == "slider") {
+        scale.slider = true;
+        words.pop_back();
+    }
+    if (words.size() > 1) {
+        error = std::format("line {}: a scale ends with an offset or times, then slider, not {}", number, words[1]);
+        return std::nullopt;
+    }
+    if (!words.empty() && words[0] == "times") {
         scale.times = true;
-        if (parts >> word) {
-            error = std::format("line {}: a times scale has nothing after times, not {}", number, word);
-            return std::nullopt;
-        }
-    } else if (!word.empty()) {
+    } else if (!words.empty()) {
+        const std::string& word = words[0];
         const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), scale.offset);
-        if (failure != std::errc{} || end != word.data() + word.size() || parts >> word) {
+        if (failure != std::errc{} || end != word.data() + word.size()) {
             error = std::format("line {}: a scale's offset is one number, not {}", number, word);
             return std::nullopt;
         }
+    }
+    if (!scale.slider && !fewFactors(scale.lowest, scale.highest, scale.step)) {
+        error = std::format("line {}: a scale's choice has at most {} factors (a slider, ending in slider, has no limit)", number,
+                            syntax::kMostFactors);
+        return std::nullopt;
     }
     if (kind != "float" && kind != "gas") {
         error = std::format("line {}: a scale's kind is float or gas, not {}", number, kind);
@@ -757,8 +779,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::istringstream parts{std::string(remaining)};
             std::string extra;
             if (!(quoted || parts >> scale.label) || !(parts >> scale.table >> scale.field >> scale.lowest >> scale.highest >> scale.step) ||
-                !oneInSteps(scale.lowest, scale.highest, scale.step) || parts >> extra) {
-                error = std::format("line {}: tablescale <label> <table path> <field> <lowest> <highest> <step>, 1 within its range", number);
+                !oneInSteps(scale.lowest, scale.highest, scale.step) || !fewFactors(scale.lowest, scale.highest, scale.step) ||
+                parts >> extra) {
+                error = std::format("line {}: tablescale <label> <table path> <field> <lowest> <highest> <step>, 1 within its range, at most {} factors", number, syntax::kMostFactors);
                 return std::nullopt;
             }
             manifest.tableScales.push_back(std::move(scale));
@@ -901,6 +924,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 marker.isSetArgs.assign(fields.begin() + 4, fields.end());
             }
             manifest.marker = std::move(marker);
+        } else if (key == "title") {
+            std::istringstream parts(rest);
+            std::string extra;
+            if (!(parts >> manifest.titleWorld) || parts >> extra) {
+                error = std::format("line {}: title <the title screen's world name>", number);
+                return std::nullopt;
+            }
         } else if (key == "gameversion") {
             std::istringstream parts(rest);
             std::string objectClass, field, extra;
@@ -979,14 +1009,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return std::nullopt;
         }
     }
-    // Weights lines of one owner and path work on the same chances: one slider (tilt) and one switch (unlock) at most.
+    // Weights lines of one owner and path work on the same chances: one choice of factors (tilt) and one switch (unlock) at most.
     for (std::size_t i = 0; i < manifest.weights.size(); ++i)
         for (std::size_t j = 0; j < i; ++j)
             if (const ManifestWeights &a = manifest.weights[i], &b = manifest.weights[j]; a.owner == b.owner && a.path == b.path && a.tilt == b.tilt) {
                 error = std::format("weights {}: a second {} line for {} {}", a.label, a.tilt ? "tilt" : "unlock", a.owner, a.path);
                 return std::nullopt;
             }
-    // Tablescale lines of one label share one slider: one range. Two on one table's field would each read the other's
+    // Tablescale lines of one label share one choice: one range. Two on one table's field would each read the other's
     // writes as the game's own, rewriting them at each pass.
     for (std::size_t i = 0; i < manifest.tableScales.size(); ++i)
         for (std::size_t j = 0; j < i; ++j) {
@@ -1007,9 +1037,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             continue;
         for (const ManifestValue& other : manifest.values)
             if (other.scale ? other.label == scaled.label && (other.scale->lowest != scaled.scale->lowest || other.scale->highest != scaled.scale->highest ||
-                                                                other.scale->step != scaled.scale->step)
+                                                                other.scale->step != scaled.scale->step || other.scale->slider != scaled.scale->slider)
                             : other.switchText() == scaled.label) {
-                error = std::format("scale {}: {}", scaled.label, other.scale ? "its lines give different ranges" : "a switch has the same text");
+                error = std::format("scale {}: {}", scaled.label, other.scale ? "its lines give different ranges, or not all end in slider" : "a switch has the same text");
                 return std::nullopt;
             }
         for (const ManifestEffect& effect : manifest.effects)
@@ -1062,10 +1092,12 @@ std::string toLine(const ManifestValue& value)
     static constexpr const char* kKinds[] = {"float", "int32", "gas"};
     std::string line = std::format("{} {} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,
                                    value.owner, value.field, kKinds[static_cast<int>(value.kind)]);
-    if (value.scale)
+    if (value.scale) {
         line += value.scale->times ? std::format(" {} {} {} times", value.scale->lowest, value.scale->highest, value.scale->step)
                                    : std::format(" {} {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step, value.scale->offset);
-    else if (value.constant)
+        if (value.scale->slider)
+            line += " slider";
+    } else if (value.constant)
         line += std::format(" ={}", *value.constant);
     else if (!value.maxField.empty())
         line += " " + value.maxField;
@@ -1295,6 +1327,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += "overlayhide cursor\n";
     if (manifest.gameVersion)
         text += std::format("gameversion {} {}\n", manifest.gameVersion->first, manifest.gameVersion->second);
+    if (!manifest.titleWorld.empty())
+        text += std::format("title {}\n", manifest.titleWorld);
     if (manifest.artwork)
         text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
     if (manifest.enemies) {

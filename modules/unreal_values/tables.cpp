@@ -1,11 +1,10 @@
 // The manifest's tablescale lines. Every second, on the holder's thread (memory only, a few rows per table), each row's
-// field is written from the game's own value, kept the first time it is seen: times the slider's factor while it is
-// off 1, given back once when it comes back to 1.
+// field is written from the game's own value, kept the first time it is seen: times the factor chosen while it is
+// off ×1, given back once when it comes back to ×1.
 
 #include "tables.hpp"
 
-#include "core/i18n.hpp"
-#include "descriptions.hpp"
+#include "factor_rows.hpp"
 #include "objects.hpp"
 
 #include <pausewand.h>
@@ -27,7 +26,7 @@ namespace {
 const PwHost* g_host = nullptr;
 constexpr std::size_t kFieldSize = 4;         // an IntProperty's or a FloatProperty's bytes
 
-// One line: its table and field, and the slider it follows (shared by the lines of its label).
+// One line: its table and field, and the factor it follows (shared by the lines of its label).
 struct Table {
     xm::ManifestTableScale line; // a copy: the manifest is not kept
     float* factor = nullptr;
@@ -40,7 +39,7 @@ struct Table {
 };
 
 std::deque<Table> g_tables;
-std::deque<float> g_factors; // the sliders: the menu points to them
+std::deque<float> g_factors; // the factors chosen (factor_rows writes them)
 
 void say(Table& table, std::string text)
 {
@@ -115,16 +114,14 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     if (lines.empty())
         return;
     g_host = host;
-    std::unordered_map<std::string, float*> sliders; // by label: lines of one label share it
+    std::unordered_map<std::string, float*> factors; // by label: lines of one label share it
     for (const xm::ManifestTableScale& line : lines) {
-        auto [slider, added] = sliders.try_emplace(line.label, nullptr);
+        auto [factor, added] = factors.try_emplace(line.label, nullptr);
         if (added) {
-            slider->second = &g_factors.emplace_back(1.0f);
-            host->slider(page, line.label.c_str(), slider->second, static_cast<float>(line.lowest), static_cast<float>(line.highest),
-                         static_cast<float>(line.step));
-            host->describe(page, descriptions::of(line.label, xm::later("At 1, the game's own; the game keeps the number set.").c_str()));
+            factor->second = &g_factors.emplace_back(1.0f);
+            factor_rows::add(host, page, line.label, factor->second, line.lowest, line.highest, line.step);
         }
-        g_tables.push_back({.line = line, .factor = slider->second});
+        g_tables.push_back({.line = line, .factor = factor->second});
     }
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t) {
         for (Table& table : g_tables)

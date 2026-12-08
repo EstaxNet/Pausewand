@@ -375,6 +375,8 @@ PwHost hostApi(Menu& menu)
             log("translations: {} texts added{}{}", added, problems.empty() ? "" : ", refused: ", problems);
         },
         .pixels = setPixels,
+        .atTitle = setAtTitle,
+        .holdDrawing = holdDrawing,
     };
 }
 

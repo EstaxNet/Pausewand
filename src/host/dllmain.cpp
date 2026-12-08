@@ -138,6 +138,10 @@ void addBugPage(xm::Page& own, xm::Menu& menu, const std::filesystem::path& dir)
 void addOwnTools(xm::Menu& menu, const std::filesystem::path& dir)
 {
     xm::Page& own = menu.page("Pausewand");
+    if (!xm::drawingHeld()) { // a module that holds the drawing from its start (KCD2) shows no logo: nothing to hide
+        own.toggle("Logo at the title screen", &xm::titleLogoShown());
+        own.describe("Pausewand's logo at the top right of the game's title screen, before a save is loaded.");
+    }
     addShortcutsPage(own, menu);
     own.action("Clear the cache", [] {
         xm::clearCache();
@@ -176,10 +180,12 @@ DWORD WINAPI start(LPVOID module)
     xm::log("Pausewand loaded in {}", xm::utf8(std::filesystem::path(exe).filename()));
 
     // Before the game makes its Direct3D 12 device: the debug layer applies to devices made after it is on.
-    if (GetPrivateProfileIntW(L"debug", L"d3d12", 0, (dir / L"Pausewand.ini").wstring().c_str()))
-        xm::enableD3D12DebugLayer();
+    if (const UINT debugLayer = GetPrivateProfileIntW(L"debug", L"d3d12", 0, (dir / L"Pausewand.ini").wstring().c_str()))
+        xm::enableD3D12DebugLayer(debugLayer >= 2); // 2: GPU-based validation too
     if (GetPrivateProfileIntW(L"debug", L"composite", 0, (dir / L"Pausewand.ini").wstring().c_str()))
         xm::enableCompositeTest();
+    if (GetPrivateProfileIntW(L"debug", L"clear", 0, (dir / L"Pausewand.ini").wstring().c_str()))
+        xm::enableClearTest();
     if (!xm::installD3D12Overlay())
         return 0;
     // The ASI is also loaded by processes that render nothing (crashpad_handler.exe, launch

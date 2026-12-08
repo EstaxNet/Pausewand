@@ -48,6 +48,11 @@
 //     multiplier <label> <factors> <path>...   a choice on the Player page (factors "1,2,3,5,10", the first 1)
 //                                       multiplying float properties by the one chosen: the game's own values times
 //                                       it, given again after a load; 1 gives them back (with root)
+//     title <condition>...              the game's title screen: every condition true (a native getter of the game's
+//                                       object "IsActive()", a bool property's path, or a chain of native getters and
+//                                       the class there "GetGuiManager().GetRootMenu()=CR4CommonMainMenu*", "*" a
+//                                       name's beginning; "!" before one to negate);
+//                                       Pausewand's logo is shown there, the menu and its shortcuts wait for a game
 //     overlayhide <flag>               nothing drawn while it is true (several lines: any): a native getter of the game's
 //                                       object, "GetPhotomodeEnabled()", or a bool property's path, "isDialogOrCutscenePlaying"
 //     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
@@ -180,6 +185,7 @@ struct Manifest {
     StorageLayout storage;
     HealthLayout health;
     std::vector<std::string> overlayHides;
+    std::vector<std::string> titleConditions; // the title line's: each "Getter()" or a path, "!" to negate
     std::vector<HeldFlag> heldFlags;
     std::vector<MultiplierLine> multipliers;
     std::vector<MarkLine> marks;

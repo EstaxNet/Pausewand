@@ -46,6 +46,8 @@ void look(const xm::unreal::Reader& ue)
     State& s = g_state;
     if (!s.texture) {
         s.texture = findLoaded(ue);
+        if (!s.texture && !calls::worldSettled(ue))
+            return; // loadAsset would refuse it (a travel maybe under way): tried again in a second
         if (!s.texture)
             s.texture = objects::loadAsset(ue, *g_host, g_line.path, false);
         if (!s.texture) {

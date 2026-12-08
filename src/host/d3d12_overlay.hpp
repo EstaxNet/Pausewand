@@ -16,11 +16,14 @@ namespace xm {
 bool installD3D12Overlay();
 // Diagnostics (Pausewand.ini [debug] d3d12=1): Direct3D 12's debug layer turned on, before the game makes its device;
 // what it reports (errors, warnings) then goes to the log, 200 messages at most. Slows the game down.
-void enableD3D12DebugLayer();
+void enableD3D12DebugLayer(bool gpuValidation); // GPU-based validation too: Pausewand.ini [debug] d3d12=2
 // Diagnostics (Pausewand.ini [debug] composite=1): instead of the menu, red where the composite reads something in the
 // menu's own picture and a faint red veil elsewhere: tells whether the composite reaches the frame shown (the veil) and
 // whether it reads the menu's picture (the red).
 void enableCompositeTest();
+// Diagnostics (Pausewand.ini [debug] clear=1): the menu's own picture cleared to a faint magenta rather than to nothing,
+// under what the menu draws: tells whether that picture reaches the frame shown when the menu draws nothing seen.
+void enableClearTest();
 // The menu is only read and drawn after this call: modules fill it before.
 // `settings`: the name in Pausewand.pak of what the player sets ("settings/LanternKeeper.txt"), written when it changes.
 void showMenu(Menu& menu, int modules, std::string settings = {});
@@ -36,6 +39,11 @@ void setArtwork(void* texture);
 // The game's version for the menu's bottom right corner, as the game shows it ("1.2.0"); replaces the executable's.
 void setGameVersion(std::string text);
 void setSupportVersion(std::string text); // the game's support (its manifest), beside it
+void setAtTitle(bool atTitle);            // the game at its title screen: Pausewand's logo shown, menu closed
+bool& titleLogoShown();                   // the player's choice (Pausewand page): the logo shown there, on by default
+bool titleLogoDrawn();                    // the logo drawn now: at the title screen with the player's switch on
+void holdDrawing(bool hold);              // a module's: nothing drawn, the menu shut and its keys ignored while held
+bool drawingHeld();                       // held now (a module's holdDrawing)
 // What the menu's bottom line shows of the game: its window's title, its version and its support's (empty if unknown).
 struct GameShown {
     std::string title, version, support;

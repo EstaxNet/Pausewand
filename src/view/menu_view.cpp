@@ -1654,4 +1654,30 @@ void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, c
     draw.PopClipRect();
 }
 
+void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame)
+{
+    if (logo.Width <= 0 || logo.Height <= 0)
+        return;
+    const float s = frame.scale;
+    constexpr float kWidth = 280.0f, kMargin = 32.0f, kTop = 28.0f; // at 1080 pixels high, as on the store page's header
+    const float width = kWidth * s, height = width * static_cast<float>(logo.Height) / static_cast<float>(logo.Width);
+    const ImVec2 screen = draw.GetClipRectMax();
+    const ImVec2 at{screen.x - kMargin * s - width, kTop * s};
+    ImTextureRef ref;
+    ref._TexData = &logo;
+    // A soft shadow under it, readable over any title screen: its shape darkened, drawn around it a few times.
+    constexpr int kShadowCopies = 12;        // copies in a ring around the logo
+    constexpr float kShadowSpread = 6.0f;    // the ring's radius
+    constexpr float kShadowDrop = 2.0f;      // the ring moved down: light from above
+    constexpr int kShadowAlpha = 40;         // each copy's darkness; the copies overlap into a soft edge
+    constexpr float kFullTurn = 6.2831853f;  // 2 pi radians
+    for (int i = 0; i < kShadowCopies; ++i) {
+        const float angle = kFullTurn * static_cast<float>(i) / kShadowCopies;
+        const ImVec2 shift{std::cos(angle) * kShadowSpread * s, std::sin(angle) * kShadowSpread * s + kShadowDrop * s};
+        draw.AddImage(ref, {at.x + shift.x, at.y + shift.y}, {at.x + shift.x + width, at.y + shift.y + height}, {0, 0}, {1, 1},
+                      IM_COL32(0, 0, 0, kShadowAlpha));
+    }
+    draw.AddImage(ref, at, {at.x + width, at.y + height});
+}
+
 } // namespace xm

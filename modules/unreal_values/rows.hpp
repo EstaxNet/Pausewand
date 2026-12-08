@@ -14,6 +14,8 @@ namespace rows {
 
 // A host like `real` (which outlives the module), whose Player page rows are kept for show(); anything else goes through.
 const PwHost* recorder(const PwHost* real);
+// A choice row of that label goes with the switches rather than with the buttons (a factor, as a slider did).
+void asSwitch(const std::string& label);
 // The rows kept, on `page` of the real host; those named by `world` kept for showWorld().
 void show(PwPage* page, const std::vector<std::string>& order, const std::vector<std::string>& world);
 // The rows the world lines named, on the World page: the values shown (`values`, at its top), or the others.

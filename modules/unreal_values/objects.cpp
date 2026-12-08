@@ -241,6 +241,8 @@ std::uintptr_t loadAsset(const xm::unreal::Reader& ue, const PwHost& host, const
 
 std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const PwHost& host, const void* soft, bool isClass)
 {
+    if (!calls::worldSettled(ue))
+        return 0; // a travel maybe under way: a blocking load then waits for it forever (calls::worldSettled)
     const auto [object, load] = library(ue, host, isClass ? "LoadClassAsset_Blocking" : "LoadAsset_Blocking");
     const std::vector<std::uint8_t> asset = load ? callWith(ue, host, object, load, soft) : std::vector<std::uint8_t>{};
     std::uintptr_t loaded = 0;

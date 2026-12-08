@@ -89,15 +89,16 @@ struct ManifestValue {
     std::string maxField;           // the field to copy, empty if none
     std::optional<double> constant; // or the number to keep
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
-    // A scale line: the number held follows a slider, its row's, from lowest to highest by step, plus offset (a damage
+    // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step, plus offset (a damage
     // amplification is the factor less 1), or with `times` the field's own value times it (a multiplier skills already
     // raise). At 1 the game keeps its own: nothing is held.
     struct Scale {
         double lowest = 0, highest = 0, step = 0, offset = 0;
         bool times = false;
+        bool slider = false; // shown as a slider (any number in the range) rather than a choice of its factors
     };
     std::optional<Scale> scale;
-    const float* source = nullptr; // the slider a scale line follows: given by the module before the holder gets it
+    const float* source = nullptr; // the factor a scale line follows: given by the module before the holder gets it
 
     // The text of the switch that holds it: the quoted label as it is, else "Infinite <label>". Lines with the same text
     // share one switch ("Super damage": melee, claws and magic).
@@ -414,7 +415,7 @@ struct ManifestRefresh {
 
 // Chances kept in maps of ranked keys (a loot table's rarities, Common to Unique), reached from an object by a path of
 // fields: "Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities", where {} is each value of a map and []
-// each element of an array, the last a map of byte or int keys to floats. A tilt line is a slider (x1: the game's own)
+// each element of an array, the last a map of byte or int keys to floats. A tilt line is a choice of factors (×1: the game's own)
 // that weighs each chance by the factor to the power of its rank, the lowest key ranked 0; an unlock line is a switch
 // giving its chances to the keys a row leaves at 0 (gated by level). Lines of one object and path work together.
 //     weights "Rarer loot" LootRarityPoolsDataAsset <path> tilt 1 3 0.25
@@ -429,7 +430,7 @@ struct ManifestWeights {
     std::vector<std::pair<int, double>> seeds; // unlock: key, chance
 };
 
-// Whether a slider (a scale's, a tilt's, a tablescale's) at `value` has left its 1, the game's own: by half a step or
+// Whether a factor (a scale's, a tilt's, a tablescale's) at `value` has left its 1, the game's own: by half a step or
 // more, so that its 1 read back with a float's rounding still counts as 1.
 inline bool offOne(float value, double step)
 {
@@ -437,8 +438,8 @@ inline bool offOne(float value, double step)
 }
 
 // A field of every row of a DataTable (an int or a float: the experience a reward gives) at the game's own value times a
-// slider's factor (x1: the game's own, given back), the table loaded by its path. Lines with the same label share one
-// slider: the experience of the quests' table and of the combats' at once.
+// factor chosen (×1: the game's own, given back), the table loaded by its path. Lines with the same label share one
+// choice: the experience of the quests' table and of the combats' at once.
 //     tablescale "Experience multiplier" /Game/Combat/DT_CombatRewards.DT_CombatRewards XP 1 10 0.5
 struct ManifestTableScale {
     std::string label;
@@ -478,6 +479,9 @@ struct Manifest {
     // Where the game shows its version, when its project's version is left as made ("1.0.0.0"): a text or string field
     // of an object, "Class:ObjectName" and the field ("gameversion TextBlock:VersionLabel Text"); its last word with a digit.
     std::optional<std::pair<std::string, std::string>> gameVersion;
+    // title <world>: the game's title screen is the world (map) of that name, the one the engine's game viewport shows
+    // there ("MainMenu"): Pausewand's logo is shown meanwhile. Empty: the module never says it.
+    std::string titleWorld;
     // This game's support (the manifest, its theme and pack), apart from the menu's version and the game's: "version
     // 1.2.0", in the game's changelog and at the bottom right of the menu. And the menu's oldest version it works with
     // ("requires 0.2.0"): an older menu refuses it, saying so, rather than stopping at a line it does not know.

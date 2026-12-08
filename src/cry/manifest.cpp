@@ -15,7 +15,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"game", &Manifest::game},       {"exe", &Manifest::exe},         {"engine", &Manifest::engine},
     {"script", &Manifest::script},   {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme},
     {"translations", &Manifest::translations}, {"build", &Manifest::build}, {"define", &Manifest::define},
-    {"ready", &Manifest::ready},     {"playing", &Manifest::playing}, {"gold", &Manifest::gold},       {"carried", &Manifest::carried},
+    {"ready", &Manifest::ready},     {"playing", &Manifest::playing}, {"title", &Manifest::title}, {"holddrawing", &Manifest::holdDrawing}, {"gold", &Manifest::gold},       {"carried", &Manifest::carried},
     {"catalog", &Manifest::catalog}, {"give", &Manifest::give},       {"remove", &Manifest::remove},
     {"speed", &Manifest::speed},     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},   {"camera", &Manifest::camera},
@@ -170,6 +170,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     }
     if (manifest.engine != "cryengine") {
         error = "not a CryEngine manifest (engine " + manifest.engine + ")";
+        return std::nullopt;
+    }
+    if (!manifest.holdDrawing.empty() && (manifest.holdDrawing != "playing" || manifest.playing.empty())) {
+        error = "holddrawing playing: the only value, and it needs the playing line";
         return std::nullopt;
     }
     if (manifest.exe.empty()) {

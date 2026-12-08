@@ -10,6 +10,10 @@
 //
 //     define <Lua>                      run before each line below, once per Lua state: the helpers they share
 //     ready <Lua>                       true once a save is loaded (the lines below run only then)
+//     title <Lua>                       true while the game shows its title screen (no game started, none loading):
+//                                       Pausewand's logo shown there, the menu and its shortcuts waiting for a game
+//     holddrawing playing               nothing of the menu drawn (it does not open either) until the playing line is
+//                                       true: for a game where a first drawing before then leaves it unseen
 //     playing <Lua>                     true once the save's loading is over and the world runs: the overlay waits for
 //                                       it (without it, ready is enough)
 // Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <Lua>.
@@ -122,7 +126,8 @@ struct Icons {
 struct Manifest {
     std::string game, exe, engine, script;
     std::string supportVersion, requiredMenu, theme, translations, build;
-    std::string define, ready, playing;
+    std::string define, ready, playing, title;
+    std::string holdDrawing; // "playing": the menu draws nothing until the playing line is true
     std::vector<Line> holds, calls, shows, switches, worldCalls, commands, levels;
     int levelMost = 0;
     std::string levelPage;

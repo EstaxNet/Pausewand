@@ -89,5 +89,8 @@ void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Fr
 void useTheme(const Theme* theme);
 // A banner in the screen's bottom right corner with the menu closed (open, the menu shows it in its footer).
 void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, const Frame& frame);
+// Pausewand's logo (the picture of docs/logo, its background transparent) in the screen's top right corner, menu closed,
+// while the game shows its title screen: the player sees the menu is there before a game is loaded.
+void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame);
 
 } // namespace xm

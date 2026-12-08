@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -369,19 +370,32 @@ std::optional<Place> place(std::string_view position, std::string_view world)
     return found;
 }
 
+namespace {
+
+// The virtual function slot a native method's code calls in its object ("call [rax+disp32]"), looked for once; its own
+// lock, never g_lock: the first look reads the executable for seconds.
+std::optional<int> slotOf(std::string_view method)
+{
+    static std::mutex lock;
+    static std::map<std::string, std::optional<int>, std::less<>> slots;
+    std::lock_guard guard(lock);
+    return foundOnce(slots, method, [&] { return nativeSlot(game(), method); });
+}
+
+} // namespace
+
 bool callNative(std::string_view method, bool on, std::string& why)
 {
     std::uintptr_t object = 0, function = 0;
+    const std::optional<int> slot = slotOf(method); // its first look before g_lock (seconds)
     {
         std::lock_guard lock(g_lock);
         if (!installed()) {
             why = "the game's object was not found";
             return false;
         }
-        static std::map<std::string, std::optional<int>, std::less<>> slots;
-        const std::optional<int> slot = foundOnce(slots, method, [&] { return nativeSlot(game(), method); });
         object = pointerAt(g_rootAt);
-        function = slot ? pointerAt(pointerAt(object) + 8 * std::uintptr_t(*slot)) : 0;
+        function = slot ? pointerAt(pointerAt(object) + sizeof(std::uintptr_t) * std::uintptr_t(*slot)) : 0;
     }
     if (!function || !inCode(game(), reinterpret_cast<const std::uint8_t*>(function))) {
         why = std::string(method) + " was not found in the game's code";
@@ -482,6 +496,81 @@ std::optional<bool> nativeFlag(std::string_view getter)
     if (!at || !readAt(at, flag))
         return std::nullopt;
     return flag != 0;
+}
+
+namespace {
+
+// The member a small virtual function returns ("mov rax, [rcx+disp32]; ret": a getter of the object's), read in the
+// game's own code; nothing for any other.
+std::optional<std::uint32_t> virtualMember(std::uintptr_t function)
+{
+    constexpr std::uint8_t kMovRaxRcxDisp32[] = {0x48, 0x8B, 0x81}; // mov rax, [rcx+disp32]
+    constexpr std::uint8_t kRet = 0xC3;
+    std::uint8_t code[8] = {};
+    if (!function || !inCode(game(), reinterpret_cast<const std::uint8_t*>(function)) || !readBytes(function, code, sizeof code) ||
+        !std::equal(std::begin(kMovRaxRcxDisp32), std::end(kMovRaxRcxDisp32), code) || code[7] != kRet)
+        return std::nullopt;
+    std::int32_t member = 0;
+    std::memcpy(&member, code + 3, sizeof member);
+    return member >= 0 ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(member)) : std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::string> classThrough(std::string_view chain, std::string* why)
+{
+    const auto failed = [&](std::string text) -> std::optional<std::string> {
+        if (why)
+            *why = std::move(text);
+        return std::nullopt;
+    };
+    // Each getter's member found first, before g_lock (its first look reads the executable for seconds).
+    std::vector<std::string> getters;
+    for (const std::string_view step : split(chain, "."))
+        if (step.ends_with("()"))
+            getters.emplace_back(step.substr(0, step.size() - 2));
+        else
+            return failed(std::string(step) + " is no getter");
+    // Where each getter's object is: the member its native code reads in the object (memberOffset), or, when that
+    // code calls one of the object's virtual functions instead ("call [rax+disp32]": GetGuiManager), the member that
+    // function reads, found in the object's own table at the walk.
+    struct Step {
+        std::optional<std::uint32_t> member;
+        std::optional<int> slot;
+    };
+    std::vector<Step> steps;
+    for (const std::string& getter : getters) {
+        Step step{memberOffset(getter), std::nullopt};
+        if (!step.member) {
+            step.slot = slotOf(getter);
+            if (!step.slot)
+                return failed(getter + ": its native code reads no member and calls no virtual function");
+        }
+        steps.push_back(step);
+    }
+    std::lock_guard lock(g_lock);
+    std::uintptr_t object = installed() ? pointerAt(g_rootAt) : 0;
+    for (std::size_t i = 0; i < steps.size() && object; ++i) {
+        std::optional<std::uint32_t> member = steps[i].member;
+        if (!member) {
+            const std::uintptr_t function = pointerAt(pointerAt(object) + static_cast<std::uintptr_t>(*steps[i].slot) * sizeof(std::uintptr_t));
+            member = virtualMember(function);
+            if (!member)
+                return failed(std::format("{}: its virtual function at {:#x} reads no member", getters[i], function));
+        }
+        object = pointerAt(object + *member); // the object itself, not a script property's handle (objectOf)
+        if (!object && why) // what held nothing, for the log (no look in the executable here: g_lock is held)
+            *why = getters[i] + ": nothing there now";
+    }
+    std::uint32_t name = 0;
+    if (!object)
+        return std::string(); // a step holds nothing: no such object now
+    if (!readAt(pointerAt(object + kClassAt) + kClassNameAt, name))
+        return failed(std::format("the object at {:#x} has no class read", object));
+    const std::string& className = textOf(name);
+    if (className.empty()) // not an object of the scripts' kind
+        return failed(std::format("{} gave {:#x}, its class unnamed", getters.back(), object));
+    return className;
 }
 
 bool placeFreeCamera(std::string_view getter, const View& view)

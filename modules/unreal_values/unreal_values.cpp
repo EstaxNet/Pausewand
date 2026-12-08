@@ -7,6 +7,7 @@
 #include "descriptions.hpp"
 #include "eaches.hpp"
 #include "sets.hpp"
+#include "factor_rows.hpp"
 #include "tables.hpp"
 #include "weights.hpp"
 #include "fov.hpp"
@@ -24,6 +25,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/title_state.hpp"
 #include "../common/manifest_search.hpp"
 #include "camera.hpp"
 #include "positions.hpp"
@@ -814,15 +816,15 @@ std::unordered_map<std::string, std::string> g_switchTextOf;
 // Switches without a row of their own, and the switch they follow: values grouped under one text ("Super damage").
 std::vector<std::pair<bool*, bool*>> g_followers;
 
-// Scale lines' switches, and the slider each follows: on while it is off 1 (at 1 the game keeps its own number).
+// Scale lines' switches, and the factor each follows: on while it is off ×1 (at ×1 the game keeps its own number).
 struct Scaled {
-    float* slider;
+    float* factor; // its choice's (factor_rows)
     bool* follower;
-    float step; // the slider's: how far off 1 counts as off it (xm::offOne)
+    float step; // the range's: how far off 1 counts as off it (xm::offOne)
 };
 std::vector<Scaled> g_scaled;
 
-// Keeps each grouped switch as its row's switch, and each scale's as its slider says, ten times a second, on a thread
+// Keeps each grouped switch as its row's switch, and each scale's as its factor says, ten times a second, on a thread
 // of its own.
 void followSwitches()
 {
@@ -832,8 +834,31 @@ void followSwitches()
         for (;; Sleep(100)) {
             for (const auto& [leader, follower] : g_followers)
                 std::atomic_ref(*follower).store(std::atomic_ref(*leader).load());
-            for (const auto& [slider, follower, step] : g_scaled)
-                std::atomic_ref(*follower).store(xm::offOne(std::atomic_ref(*slider).load(), step));
+            for (const auto& [factor, follower, step] : g_scaled)
+                std::atomic_ref(*follower).store(xm::offOne(std::atomic_ref(*factor).load(), step));
+        }
+    }).detach();
+}
+
+// The world the engine's game viewport shows, read from memory once a second on a thread of its own (no game function
+// called, the holder left alone: Reader::viewportWorld): told to calls::worldSettled, so that a load is seen when it
+// happens and not at the next blocking load's ask; and, with a title world ("MainMenu"), the title screen told to the
+// menu for its logo.
+void watchWorld(std::string titleWorld)
+{
+    std::thread([titleWorld = std::move(titleWorld)] {
+        constexpr DWORD kLookEveryMs = 1000;
+        constexpr DWORD kNoTableYetMs = 5000; // the object table not made yet: looked for again after this
+        std::optional<xm::unreal::Reader> ue;
+        xm::modules::TitleState title;
+        for (;; Sleep(kLookEveryMs)) {
+            if (!ue && !(ue = xm::unreal::attach(readGame, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr))))) {
+                Sleep(kNoTableYetMs);
+                continue;
+            }
+            calls::worldSettled(*ue);
+            if (const std::uintptr_t world = ue->viewportWorld(); world && !titleWorld.empty()) // none yet: nothing said
+                title.tell(g_host, ue->nameOf(world) == titleWorld);
         }
     }).detach();
 }
@@ -1096,15 +1121,15 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
 {
     // Only what can be held: a value with a maximum or a number, an effect to remove.
     std::vector<xm::ManifestValue> values;
-    static std::deque<float> sliders; // one per scale label, at 1 (the game's own) at first: the values point to them
-    std::unordered_map<std::string, float*> sliderOf;
+    static std::deque<float> factors; // one per scale label, at 1 (the game's own) at first: the values point to them
+    std::unordered_map<std::string, float*> factorOf;
     for (const xm::ManifestValue& value : manifest.values)
         if (!value.maxField.empty() || value.constant) {
             values.push_back(value);
             if (value.scale) {
-                auto [at, made] = sliderOf.emplace(value.label, nullptr);
+                auto [at, made] = factorOf.emplace(value.label, nullptr);
                 if (made)
-                    at->second = &sliders.emplace_back(1.0f);
+                    at->second = &factors.emplace_back(1.0f);
                 values.back().source = at->second;
             }
         }
@@ -1147,19 +1172,18 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
         host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
     }
     std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
-    std::unordered_set<const float*> sliderShown;
+    std::unordered_set<const float*> factorShown;
     for (std::size_t i = 0; i < switches.size(); ++i) {
         const bool value = i < values.size();
-        if (value && values[i].scale) { // a slider's row, once per label; its switch follows it
-            float* slider = const_cast<float*>(values[i].source);
+        if (value && values[i].scale) { // a factor's row, once per label; its switch follows it
+            float* factor = const_cast<float*>(values[i].source);
             const xm::ManifestValue::Scale& scale = *values[i].scale;
-            g_scaled.push_back({slider, switches[i], static_cast<float>(scale.step)});
-            g_switchTextOf[values[i].label] = values[i].label; // a field missing: its slider's row is greyed out
-            if (sliderShown.insert(slider).second) {
-                host->slider(page, values[i].label.c_str(), slider, static_cast<float>(scale.lowest), static_cast<float>(scale.highest),
-                             static_cast<float>(scale.step));
-                host->describe(page, descriptions::of(values[i].label, xm::later("At 1, the game's own; the game keeps the number set.").c_str()));
-            }
+            g_scaled.push_back({factor, switches[i], static_cast<float>(scale.step)});
+            g_switchTextOf[values[i].label] = values[i].label; // a field missing: its factor's row is greyed out
+            if (!factorShown.insert(factor).second)
+                continue;
+            (scale.slider ? factor_rows::addSlider : factor_rows::add)(host, page, values[i].label, factor, scale.lowest,
+                                                                      scale.highest, scale.step);
             continue;
         }
         const std::string& label = value ? values[i].label : effects[i - values.size()].label;
@@ -1436,6 +1460,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         host->supportVersion(manifest->supportVersion.c_str());
     g_holder->start();
     watchConditions();
+    watchWorld(manifest->titleWorld);
     if (manifest->processEventSlot >= 0) { // the holder runs requests only where game functions can be called
         if (!versionGiven)
             tellGameVersion(host);

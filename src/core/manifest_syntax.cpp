@@ -173,7 +173,7 @@ std::optional<std::vector<float>> factors(std::string_view text)
             break;
         start = comma + 1;
     }
-    if (found.size() < 2 || found.front() != 1.0f)
+    if (found.size() < 2 || found.size() > kMostFactors || found.front() != 1.0f)
         return std::nullopt;
     return found;
 }

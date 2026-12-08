@@ -1,4 +1,4 @@
-# Writing a module (SDK 1.5)
+# Writing a module (SDK 1.6)
 
 A module adds pages to a game's Pausewand menu. It is a Windows x64 DLL that includes one file, `sdk/pausewand.h`,
 and exports one function. This guide builds a first module step by step, explains the few rules a module lives by,
@@ -138,7 +138,7 @@ page, until it is rebuilt. Globals, or objects you never free, are the simple wa
 
 `host->version` is the runtime's `PW_SDK_VERSION`, major version in the high 16 bits. Refuse to start if the major
 version differs. Every 1.x keeps the fields of `PwHost` as they are and only adds new ones at the end. A function
-added after 1.0 is marked "since 1.1" to "since 1.5" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
+added after 1.0 is marked "since 1.1" to "since 1.6" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
 module also starts on an older runtime, without that function.
 
 ```cpp
@@ -239,6 +239,7 @@ no longer show.
 | `theme(text, folder)` | The menu's look for this game: see [Themes](themes.md). |
 | `artwork(texture)` | Since 1.1 (`PW_HAS`): a game texture at the top of the right panel, given to `keep` first. A theme's own `artwork` image comes first. |
 | `gameVersion(text)` | Since 1.1 (`PW_HAS`): the game's version as the game shows it ("1.2.0"), at the bottom right of the menu beside the menu's own. Without it, the executable's version, when it is short and readable. |
+| `atTitle(atTitle)` | Since 1.6 (`PW_HAS`): whether the game shows its title screen (no game played: no character yet) or a game is played. While at the title screen, menu closed, the menu shows Pausewand's logo in the screen's top right corner, so that the player sees it is there. Say it when it changes; nothing is shown until a module says it. Any thread. |
 | `supportVersion(text)` | Since 1.3 (`PW_HAS`): the version of what makes the menu work with this game (its manifest, theme and pack: "1.2.0"), apart from the menu's and the game's, at the bottom right of the menu. |
 
 ### Keeping files and reading input

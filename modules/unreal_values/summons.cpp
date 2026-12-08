@@ -552,8 +552,8 @@ std::uintptr_t loadTable(const xm::unreal::Reader& ue)
     static unsigned long long lastTry = 0;
     static int failures = 0;
     const unsigned long long now = GetTickCount64();
-    if (now - lastTry < kTableTryMs)
-        return 0;
+    if (now - lastTry < kTableTryMs || !calls::worldSettled(ue))
+        return 0; // not settled: loadSoft would refuse it, not counted as a failure
     lastTry = now;
     const std::uintptr_t loaded = objects::loadAsset(ue, *g_host, g_pictures.table->path, false);
     if (!loaded && ++failures >= kTableTries) {
@@ -617,8 +617,8 @@ bool advance(const xm::unreal::Reader& ue, std::size_t line, bool mayLoad)
 {
     Look& look = g_looks[line];
     if (!look.texture) {
-        if (!mayLoad)
-            return true; // at a next pass
+        if (!mayLoad || !calls::worldSettled(ue))
+            return true; // at a next pass (loadSoft refuses a load while the world is not settled)
         look.texture = objects::loadSoft(ue, *g_host, look.soft.data(), false);
         if (!look.texture) {
             look.tries = 0; // no picture for this one

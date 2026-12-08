@@ -1014,4 +1014,19 @@ bool keep(const xm::unreal::Reader& ue, std::uintptr_t object)
     return flags != 0;
 }
 
+bool worldSettled(const xm::unreal::Reader& ue)
+{
+    constexpr auto kSettled = std::chrono::seconds(5); // the same world this long: no travel under way
+    static std::mutex lock; // guards both
+    static std::uintptr_t world = 0;
+    static std::chrono::steady_clock::time_point since;
+    const std::uintptr_t now = ue.viewportWorld();
+    const std::lock_guard guard(lock);
+    if (now != world) {
+        world = now;
+        since = std::chrono::steady_clock::now();
+    }
+    return world && std::chrono::steady_clock::now() - since >= kSettled;
+}
+
 } // namespace calls

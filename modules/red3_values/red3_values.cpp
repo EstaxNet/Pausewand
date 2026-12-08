@@ -13,6 +13,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/factor_choice.hpp"
+#include "../common/title_state.hpp"
 #include "../common/free_camera.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/item_details.hpp"
@@ -301,6 +302,50 @@ void readCarried();     // the Inventory page's, below
 void applyFreeCamera(); // the free camera's, below
 void applyHeldFlags();  // the hold lines', below
 void applyMultipliers(); // the multiplier lines', below
+xm::modules::TitleState g_title; // the title screen (the title line) told to the menu, for its logo (the worker's)
+
+// A flag of the game's object: a native getter's ("IsActive()", the member it reads) or a bool property's path; nothing
+// if it cannot be read. `seen` receives, for a class condition, the class there or why there is none (for the log).
+std::optional<bool> flagOf(const std::string& line, std::string* seen = nullptr)
+{
+    if (const std::size_t equal = line.find('='); equal != std::string::npos) { // "Getter().Getter()=Class": that class there
+        std::string why;
+        const std::optional<std::string> found = xm::red3::objects::classThrough(line.substr(0, equal), seen ? &why : nullptr);
+        if (seen)
+            *seen = found && !found->empty() ? *found : why;
+        std::string wanted = line.substr(equal + 1);
+        const bool prefix = wanted.ends_with('*'); // "CR4CommonMainMenu*": the name's beginning
+        if (prefix)
+            wanted.pop_back();
+        return found ? std::optional<bool>(prefix ? found->starts_with(wanted) : *found == wanted) : std::nullopt;
+    }
+    return line.ends_with("()") ? xm::red3::objects::nativeFlag(line.substr(0, line.size() - 2)) : xm::red3::objects::flag(line);
+}
+
+// Whether the game is at its title screen: every condition of the title line true ("!" negates one); nothing while one
+// cannot be read.
+std::optional<bool> atTitle()
+{
+    static std::string told; // the conditions' values last said in the log: said again when one changes
+    std::string values;
+    std::optional<bool> all = true;
+    for (const std::string& condition : g_manifest->titleConditions) {
+        const bool negated = condition.starts_with('!');
+        const std::string bare = negated ? condition.substr(1) : condition;
+        std::string seen; // a class condition's class there, or why none
+        const std::optional<bool> value = flagOf(bare, &seen);
+        values += std::format(" {}: {}", bare, value ? (*value ? "true" : "false") : "unread");
+        if (bare.find('=') != std::string::npos) // what was there, when it was not
+            values += " (" + seen + ")";
+        if (!value)
+            all = std::nullopt;
+        else if (all)
+            all = *all && *value != negated;
+    }
+    if (values != told)
+        say("title:" + (told = values));
+    return all;
+}
 
 void work()
 {
@@ -323,6 +368,9 @@ void work()
         applyFreeCamera();
         applyHeldFlags();
         applyMultipliers();
+        if (!g_manifest->titleConditions.empty())
+            if (const std::optional<bool> title = g_objectsFound || objectsReady() ? atTitle() : std::nullopt)
+                g_title.tell(g_host, *title);
         // The overlay, the held flags and the multipliers wait on them, whatever else reads them.
         if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty() || !g_manifest->multipliers.empty()) &&
             !g_objectsFound)
@@ -401,20 +449,20 @@ void applyMultipliers()
     for (std::size_t i = 0; i < g_manifest->multipliers.size() && g_objectsFound; ++i) {
         const xm::red3::MultiplierLine& line = g_manifest->multipliers[i];
         MultiplierState& state = g_multipliers[i];
-        const int chosen = std::clamp(std::atomic_ref(state.chosen).load(), 0, static_cast<int>(line.factors.size()) - 1);
+        const float factor = state.row.factor(std::atomic_ref(state.chosen).load());
         for (std::size_t k = 0; k < line.paths.size(); ++k) {
             const std::optional<std::uint32_t> now = xm::red3::objects::value(line.paths[k], kFloatSize);
             if (!now)
                 continue; // no game object yet (a load): written once it is there
             std::optional<std::uint32_t>& own = state.own[k];
-            if (chosen == 0) {
+            if (factor == 1.0f) { // the game's own
                 if (own && (*now == *own || xm::red3::objects::setValue(line.paths[k], *own, kFloatSize)))
                     own.reset(); // read again at the next choice: an older one would undo the game's own since
                 continue;
             }
             if (!own)
                 own = now;
-            const float wanted = std::bit_cast<float>(*own) * line.factors[chosen];
+            const float wanted = std::bit_cast<float>(*own) * factor;
             if (*now != std::bit_cast<std::uint32_t>(wanted))
                 xm::red3::objects::setValue(line.paths[k], std::bit_cast<std::uint32_t>(wanted), kFloatSize);
         }
@@ -639,12 +687,7 @@ void addOverlay(const PwHost* host)
     source.ready = [] { return g_objectsFound.load(); };
     if (!g_manifest->overlayHides.empty())
         source.hides = [] { // the game's photo mode, its dialogues and scenes: nothing over them
-            return std::ranges::any_of(g_manifest->overlayHides, [](const std::string& line) {
-                const bool getter = line.ends_with("()");
-                const auto on = getter ? xm::red3::objects::nativeFlag(line.substr(0, line.size() - 2))
-                                       : xm::red3::objects::flag(line);
-                return on == true;
-            });
+            return std::ranges::any_of(g_manifest->overlayHides, [](const std::string& line) { return flagOf(line) == true; });
         };
     source.say = say;
     overlay::start(host, std::move(source));

@@ -611,6 +611,24 @@ std::uintptr_t Reader::follow(std::uintptr_t start, std::string_view path, std::
     return ownedBy(object, path);
 }
 
+std::uintptr_t Reader::pointedBy(std::uintptr_t object, std::string_view field) const
+{
+    const std::int32_t offset = object ? offsetOf(classOf(object), field) : -1;
+    return offset >= 0 ? get<std::uint64_t>(object + static_cast<std::uintptr_t>(offset)) : 0;
+}
+
+std::uintptr_t Reader::viewportWorld() const
+{
+    if (!engine_ || !itemOf(engine_)) {
+        engine_ = 0;
+        for (std::size_t i = 0, count = objectCount(); i < count && !engine_; ++i)
+            if (const std::uintptr_t object = this->object(i);
+                object && isA(object, "GameEngine") && !nameOf(object).starts_with("Default__"))
+                engine_ = object;
+    }
+    return pointedBy(pointedBy(engine_, "GameViewport"), "World");
+}
+
 std::optional<Reader> attach(const Read& read, std::uintptr_t imageBase)
 {
     // PE headers: e_lfanew, then the section table after the optional header.

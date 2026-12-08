@@ -172,15 +172,16 @@ base and current values both held). `hold` is a field of the owner to copy (`Max
 (`=0`, for a "damage taken" counter).
 
 ```
-scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset | times]
+scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset | times] [slider]
 ```
 
-A **scale** is a value held at a slider's number rather than a fixed one: a slider on the Player page, from `lowest` to
-`highest` by `step`, at 1 at first, and the field held at its number plus `offset` (`float` or `gas`). At 1 nothing is
-held: the game keeps its own number, and gets back the one it had when the slider leaves 1. Lines with the same label
-share one slider: a damage factor over every kind of damage. With `times`, the field is held at its own value (read
-when the slider leaves 1) times the slider's number instead: a multiplier the character's skills already raise keeps
-their bonus. A damage amplification that is the factor less 1 takes `-1`:
+A **scale** is a value held at a factor chosen rather than a fixed one: a choice on the Player page, among the
+switches, of the factors from `lowest` to `highest` by `step` (shown "×2"), at ×1 at first, and the field held at the
+factor plus `offset` (`float` or `gas`). At ×1 nothing is held: the game keeps its own number, and gets back the one it
+had when the choice leaves ×1. Lines with the same label share one choice: a damage factor over every kind of damage.
+With `times`, the field is held at its own value (read when the choice leaves ×1) times the factor instead: a multiplier
+the character's skills already raise keeps their bonus. Ending with `slider`, the row is a slider instead, any number
+of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`:
 
 ```
 scale "Damage dealt" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1
@@ -396,9 +397,9 @@ character, as for a command. The path leads from it to the maps: its fields join
 each of its values, `[]` after an array's for each of its elements, the last a map of byte or int keys (an enum) to
 floats, a row; its keys are ranked from the lowest, 0.
 
-A **tilt** line is a slider, at 1 at first (the game's own): each chance a row allows is weighed by the factor to the
-power of its rank, the row's total kept. An **unlock** line is a switch: a key a row leaves at 0 (kept for higher levels)
-gets its chance, a share of the row's total, the others sharing what is left; together at most 95 % of the row. Lines of
+A **tilt** line is a choice of factors, as a scale's, at ×1 at first (the game's own): each chance a row allows is
+weighed by the factor to the power of its rank, the row's total kept. An **unlock** line is a switch: a key a row leaves
+at 0 (kept for higher levels) gets its chance, a share of the row's total, the others sharing what is left; together at most 95 % of the row. Lines of
 one owner and path work together, on the game's own values as first read:
 
 ```
@@ -412,9 +413,9 @@ weights "Locked rarities unlocked" LootRarityPoolsDataAsset Pools{}.RegionRarity
 tablescale <label> <table path> <field> <lowest> <highest> <step>
 ```
 
-A slider, at 1 at first (the game's own), multiplying an int or float field of every row of a DataTable, loaded by its
-path: each row's own value, read the first time, times the factor (an int rounded), given back at 1. Lines of one label
-share one slider, and give the same range; a table's field is named by one line at most:
+A choice of factors, as a scale's, at ×1 at first (the game's own), multiplying an int or float field of every row of a
+DataTable, loaded by its path: each row's own value, read the first time, times the factor (an int rounded), given back
+at ×1. Lines of one label share one choice, and give the same range; a table's field is named by one line at most:
 
 ```
 tablescale "Experience multiplier" /Game/Combat/DT_CombatRewards.DT_CombatRewards XP 1 10 0.5
@@ -848,6 +849,21 @@ every 3 s for two minutes after the game starts (a main menu's text is made a mo
 ```
 version 1.0.0
 gameversion TextBlock:VersionLabel Text
+```
+
+## The title screen
+
+```
+title <world name>
+```
+
+The game's title screen is the world (map) of that name, the one the engine's game viewport shows: its own map in
+most games ("MainMenu"), the save's map once one is loaded. There, menu closed, Pausewand's logo shows in the screen's
+top right corner, and neither the menu nor the rows' shortcuts work (a notice says to load a save first). The world's name is read in memory
+once a second (GameEngine, its GameViewport, its World), no game function called. Without the line, neither is done:
+
+```
+title MainMenu
 ```
 
 ## Artwork

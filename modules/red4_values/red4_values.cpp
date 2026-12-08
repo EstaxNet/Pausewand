@@ -10,6 +10,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/title_state.hpp"
 #include "../common/fov.hpp"
 #include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
@@ -1491,8 +1492,30 @@ void pass()
     applyToggles(ready);
 }
 
+// The title line's calls, once a second: their last value not 0 at the title screen; no answer (the game busy): as it
+// was.
+void tellTitle(xm::modules::TitleState& title)
+{
+    constexpr auto kAskEvery = std::chrono::seconds(1);
+    static std::chrono::steady_clock::time_point next;
+    if (g_manifest->title.empty() || std::chrono::steady_clock::now() < next)
+        return;
+    next = std::chrono::steady_clock::now() + kAskEvery;
+    std::string out;
+    std::optional<double> last;
+    static std::string lastError; // worker only: said once, not at each second
+    if (xm::red4::run(xm::red4::calls(g_manifest->title), out, kCallWaitMs, nullptr, &last) && last) {
+        lastError.clear();
+        title.tell(g_host, *last != 0);
+    } else if (const std::string error = out.empty() ? "no number returned" : out; error != lastError) {
+        say("title: " + error);
+        lastError = error;
+    }
+}
+
 void work()
 {
+    xm::modules::TitleState title; // the title screen (the title line) told to the menu, for its logo
     for (;;) {
         std::function<void()> job;
         {
@@ -1505,6 +1528,7 @@ void work()
         if (job)
             job();
         pass();
+        tellTitle(title);
     }
 }
 

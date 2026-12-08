@@ -131,6 +131,11 @@ public:
     // "Field/Field/Class": follows each object field from `start`, then takes the object of that class
     // owned by the last one. `parent` receives that last object. 0 if a step fails.
     std::uintptr_t follow(std::uintptr_t start, std::string_view path, std::uintptr_t* parent = nullptr) const;
+    // The object `object`'s field of that name points to (an object field, by reflection); 0 if none or unreadable.
+    std::uintptr_t pointedBy(std::uintptr_t object, std::string_view field) const;
+    // The world the engine's game viewport shows (GameEngine, its GameViewport, its World): the title screen's map, a
+    // save's, a new one after a travel. The engine looked for once; 0 before it is made.
+    std::uintptr_t viewportWorld() const;
 
 private:
     template <class T>
@@ -155,6 +160,7 @@ private:
     mutable std::size_t propertiesSize_ = 8; // UStruct::PropertiesSize after ChildProperties; the script 8 further
     mutable bool triedActor_ = false;
     mutable std::int32_t pawnOffset_ = -1; // the Pawn field of the player controller's class, -1 until found
+    mutable std::uintptr_t engine_ = 0;    // the GameEngine object, 0 until found (viewportWorld); one Reader per thread
 };
 
 // Finds the name pool and the object array in the writable data sections of the executable loaded at `imageBase`.

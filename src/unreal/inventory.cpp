@@ -1584,7 +1584,9 @@ void Inventory::loadIcons(Reader& ue)
         if (iconSoft_ && !systemLibrary_)
             systemLibrary_ = defaultObject(ue, "KismetSystemLibrary");
     }
-    for (int n = 0; n < 2 && !iconQueue_.empty(); ++n) {
+    // Loads wait for a settled world: a picture asked while the game leaves for another map froze it (calls::worldSettled).
+    const bool settled = !iconSoft_ || iconQueue_.empty() || calls::worldSettled(ue);
+    for (int n = 0; n < 2 && settled && !iconQueue_.empty(); ++n) {
         IconJob job = iconQueue_.front();
         iconQueue_.pop_front();
         if (!job.texture && !loadTexture(ue, job))

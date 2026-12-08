@@ -25,12 +25,13 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"give", &Manifest::give},       {"remove", &Manifest::remove},
     {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings}, {"fly", &Manifest::fly},
     {"facing", &Manifest::facing},   {"summoncharacter", &Manifest::summonCharacter},
-    {"summon", &Manifest::summon},
+    {"summon", &Manifest::summon},   {"title", &Manifest::title},
 };
 
 // The single keys whose value is calls, checked as the rows' are.
 constexpr std::string_view kCallKeys[] = {"gold",   "speed",      "position", "teleport", "fov",    "setfov",         "give",
-                                          "remove", "freecamera", "summon",   "fly",      "facing", "summoncharacter"};
+                                          "remove", "freecamera", "summon",   "fly",      "facing", "summoncharacter",
+                                          "title"};
 
 // The keys that only work as a pair, and what the pair is for.
 constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::string_view> kPairs[] = {
