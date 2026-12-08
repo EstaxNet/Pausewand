@@ -7,6 +7,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <thread>
+#include <memory>
+#include <atomic>
 #include <charconv>
 #include <tuple>
 #include <cstring>
@@ -352,6 +355,26 @@ std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const
     if (!host.read(address, f, 12))
         return std::nullopt;
     return std::array<double, 3>{f[0], f[1], f[2]};
+}
+
+void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal::Reader& ue, std::uintptr_t pawn)> pass)
+{
+    constexpr DWORD kPassEveryMs = 1000;
+    constexpr unsigned long long kGivenUpMs = 2000;
+    std::thread([&holder, pass = std::move(pass)] {
+        // When a pass was asked, 0 when none waits: shared with the pass, which may run after this loop asked again.
+        const auto queuedAt = std::make_shared<std::atomic<unsigned long long>>(0);
+        for (;; Sleep(kPassEveryMs)) {
+            const unsigned long long now = GetTickCount64();
+            if (const unsigned long long asked = *queuedAt; asked && now - asked < kGivenUpMs)
+                continue;
+            *queuedAt = now;
+            holder.run([&pass, queuedAt](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+                pass(ue, pawn);
+                *queuedAt = 0;
+            });
+        }
+    }).detach();
 }
 
 } // namespace objects

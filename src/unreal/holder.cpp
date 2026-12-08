@@ -68,6 +68,18 @@ constexpr int kTakeBackTries = 10;     // a grant's copy not taken back after th
 constexpr int kTakeBackSlowly = 8;     // then one pass in this many (every 2 s), until it is taken back or its owner gone
 constexpr int kGrantParamsMax = 1 << 16; // a grant call's parameter block, at most: larger is a misread function
 
+// A scale line's number for the slider at `factor`: the field's own value (`saved` before the first write: an attribute's
+// base then current value) times it for a "times" line, else the factor plus the line's offset.
+float scaled(const ManifestValue& value, float factor, const std::uint8_t* saved)
+{
+    if (!value.scale->times)
+        return factor + static_cast<float>(value.scale->offset);
+    const std::size_t at = value.kind == ValueKind::Gas ? kAttributeCurrentValue - kAttributeBaseValue : 0;
+    float own = 0;
+    std::memcpy(&own, saved + at, sizeof own);
+    return own * factor;
+}
+
 GrantCall grantCall(const Reader& ue, std::uintptr_t owner, std::uintptr_t effectClass, const char* name)
 {
     GrantCall out;
@@ -349,7 +361,7 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             access_.write(item->address, &held, 4);
             continue;
         }
-        const float held = value.source ? std::atomic_ref(const_cast<float&>(*value.source)).load() + static_cast<float>(value.scale->offset)
+        const float held = value.source ? scaled(value, std::atomic_ref(const_cast<float&>(*value.source)).load(), item->saved)
                            : value.constant ? static_cast<float>(*value.constant)
                                           : readFloat(item->max + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0));
         if (value.kind == ValueKind::Gas)

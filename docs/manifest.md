@@ -172,14 +172,15 @@ base and current values both held). `hold` is a field of the owner to copy (`Max
 (`=0`, for a "damage taken" counter).
 
 ```
-scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset]
+scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset | times]
 ```
 
 A **scale** is a value held at a slider's number rather than a fixed one: a slider on the Player page, from `lowest` to
 `highest` by `step`, at 1 at first, and the field held at its number plus `offset` (`float` or `gas`). At 1 nothing is
 held: the game keeps its own number, and gets back the one it had when the slider leaves 1. Lines with the same label
-share one slider: a damage factor over every kind of damage. A damage amplification that is the factor less 1 takes
-`-1`:
+share one slider: a damage factor over every kind of damage. With `times`, the field is held at its own value (read
+when the slider leaves 1) times the slider's number instead: a multiplier the character's skills already raise keeps
+their bonus. A damage amplification that is the factor less 1 takes `-1`:
 
 ```
 scale "Damage dealt" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1
@@ -403,6 +404,21 @@ one owner and path work together, on the game's own values as first read:
 ```
 weights "Rarer loot" LootRarityPoolsDataAsset Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities tilt 1 3 0.25
 weights "Locked rarities unlocked" LootRarityPoolsDataAsset Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities unlock 4=0.13 5=0.07 6=0.04
+```
+
+## Scaling a field of a table
+
+```
+tablescale <label> <table path> <field> <lowest> <highest> <step>
+```
+
+A slider, at 1 at first (the game's own), multiplying an int or float field of every row of a DataTable, loaded by its
+path: each row's own value, read the first time, times the factor (an int rounded), given back at 1. Lines of one label
+share one slider, and give the same range; a table's field is named by one line at most:
+
+```
+tablescale "Experience multiplier" /Game/Combat/DT_CombatRewards.DT_CombatRewards XP 1 10 0.5
+tablescale "Experience multiplier" /Game/Quests/DT_QuestRewards.DT_QuestRewards Normal 1 10 0.5
 ```
 
 ## The field of view of a camera mode

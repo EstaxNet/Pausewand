@@ -11,6 +11,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/factor_choice.hpp"
 #include "../common/fov.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
@@ -173,9 +174,39 @@ std::unique_ptr<bool[]> g_paramSwitches; // one per paramswitch line, the menu's
 std::vector<int> g_paramSet;              // what each was last given: 0 off, 1 on, -1 never (worker only)
 std::vector<std::vector<float>> g_paramOwn; // each line's parameters as the game had them (worker only)
 
+// The parammultiplier lines: the engine's RPG parameters at their own values times the factor chosen (read when first
+// changed), given back at the first factor, 1. Kept for the session by the game, as the paramswitch lines' values.
+std::unique_ptr<int[]> g_multiplierChosen;      // one per line, the menu's choice
+std::vector<int> g_multiplierSet;               // the factor each was last given, -1 never (worker only)
+std::vector<std::vector<float>> g_multiplierOwn; // each line's parameters as the game had them (worker only)
+std::unique_ptr<xm::modules::FactorChoice[]> g_multiplierRows; // each line's choice, its options kept for the host
+
+constexpr auto kParamRetryAfter = std::chrono::seconds(10); // a failed search reads the whole code: not at each pass
+
+// Where the engine keeps each RPG parameter of `keys` (key, anything pairs), all of them; none when one is not found,
+// said once in the log for `label` and looked for again kParamRetryAfter later (until `nextTry`).
+template <class Keys>
+std::vector<float*> rpgParams(const Keys& keys, const std::string& label, std::string& lastError,
+                              std::chrono::steady_clock::time_point& nextTry)
+{
+    for (const auto& pair : keys)
+        xm::cry::rpgParam(pair.first); // each name's offset first: the structure may be found only through a later one
+    std::vector<float*> where;
+    for (const auto& pair : keys) {
+        float* found = xm::cry::rpgParam(pair.first);
+        if (!found) {
+            sayChanged(lastError, std::format("{}: parameter {} not found", label, pair.first));
+            nextTry = std::chrono::steady_clock::now() + kParamRetryAfter;
+            return {};
+        }
+        where.push_back(found);
+    }
+    sayChanged(lastError, "");
+    return where;
+}
+
 void applyParamSwitches(const xm::cry::Manifest& manifest)
 {
-    constexpr auto kRetryAfter = std::chrono::seconds(10); // a failed search reads the whole code: not at each pass
     static std::vector<std::string> lastError(manifest.paramSwitches.size());
     static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.paramSwitches.size());
     for (std::size_t i = 0; i < manifest.paramSwitches.size(); ++i) {
@@ -183,20 +214,9 @@ void applyParamSwitches(const xm::cry::Manifest& manifest)
         if ((!on && g_paramSet[i] < 0) || on == g_paramSet[i] || std::chrono::steady_clock::now() < nextTry[i])
             continue;
         const xm::cry::ParamSwitch& line = manifest.paramSwitches[i];
-        for (const auto& [key, value] : line.values)
-            xm::cry::rpgParam(key); // each name's offset first: the structure may be found only through a later one
-        std::vector<float*> where;
-        for (const auto& [key, value] : line.values)
-            if (float* found = xm::cry::rpgParam(key))
-                where.push_back(found);
-            else
-                break;
-        if (where.size() != line.values.size()) {
-            // tried again later: the switch shows what the player chose, not what the game has
-            sayChanged(lastError[i], std::format("{}: parameter {} not found", line.label, line.values[where.size()].first));
-            nextTry[i] = std::chrono::steady_clock::now() + kRetryAfter;
-            continue;
-        }
+        const std::vector<float*> where = rpgParams(line.values, line.label, lastError[i], nextTry[i]);
+        if (where.empty())
+            continue; // tried again later: the switch shows what the player chose, not what the game has
         if (on) {
             if (g_paramOwn[i].empty())
                 for (const float* found : where)
@@ -208,7 +228,33 @@ void applyParamSwitches(const xm::cry::Manifest& manifest)
                 *where[k] = g_paramOwn[i][k];
         }
         g_paramSet[i] = on;
-        sayChanged(lastError[i], "");
+    }
+}
+
+// Each parammultiplier line given the factor chosen, once it changed: the parameters found as a paramswitch line's
+// are, their own values read before the first change.
+void applyParamMultipliers(const xm::cry::Manifest& manifest)
+{
+    static std::vector<std::string> lastError(manifest.paramMultipliers.size());
+    static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.paramMultipliers.size());
+    for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
+        const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
+        const int chosen = std::clamp(std::atomic_ref(g_multiplierChosen[i]).load(), 0,
+                                      static_cast<int>(line.factors.size()) - 1);
+        if (chosen == g_multiplierSet[i] || (chosen == 0 && g_multiplierSet[i] < 0) ||
+            std::chrono::steady_clock::now() < nextTry[i])
+            continue;
+        const std::vector<float*> where = rpgParams(line.keys, line.label, lastError[i], nextTry[i]);
+        if (where.empty())
+            continue;
+        std::vector<float>& own = g_multiplierOwn[i];
+        if (own.empty())
+            for (const float* found : where)
+                own.push_back(*found);
+        const float factor = line.factors[chosen];
+        for (std::size_t k = 0; k < where.size(); ++k)
+            *where[k] = line.keys[k].second ? own[k] / factor : own[k] * factor;
+        g_multiplierSet[i] = chosen;
     }
 }
 
@@ -358,6 +404,11 @@ void addPlayerPage(const PwHost* host)
         const std::string& label = manifest.paramSwitches[i].label;
         host->toggle(page, label.c_str(), &g_paramSwitches[i]);
         host->describe(page, describedOr(label, "The game's own parameters, as a mod of its tables sets them: given back when switched off."));
+    }
+    for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
+        const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
+        g_multiplierRows[i].add(host, page, line.label, &g_multiplierChosen[i], line.factors);
+        host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
 }
 
@@ -1143,6 +1194,7 @@ void work()
         applySpeed(manifest);
         applySwitches(manifest);
         applyParamSwitches(manifest);
+        applyParamMultipliers(manifest);
         holdFieldOfView(manifest);
         if (runQueued())
             lastCarried = 0; // what an action changed, read at once
@@ -1219,6 +1271,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     g_paramSwitches = std::make_unique<bool[]>(g_manifest->paramSwitches.size());
     g_paramSet.assign(g_manifest->paramSwitches.size(), -1);
     g_paramOwn.assign(g_manifest->paramSwitches.size(), {});
+    g_multiplierChosen = std::make_unique<int[]>(g_manifest->paramMultipliers.size());
+    g_multiplierSet.assign(g_manifest->paramMultipliers.size(), -1);
+    g_multiplierOwn.assign(g_manifest->paramMultipliers.size(), {});
+    g_multiplierRows = std::make_unique<xm::modules::FactorChoice[]>(g_manifest->paramMultipliers.size());
     g_switches = std::make_unique<bool[]>(g_manifest->switches.size()); // shown on the Player and World pages
     g_switchesSet.assign(g_manifest->switches.size(), -1);
     g_switchesAgain.assign(g_manifest->switches.size(), false);

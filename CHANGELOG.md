@@ -7,6 +7,19 @@ games repository, with the game version they were made on.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
 date; until then, everything is under "Unreleased".
 
+## [Unreleased]
+
+### Added
+
+- Unreal manifests: `tablescale` lines, a slider multiplying an int or float field of every row of a DataTable (the
+  experience its rows give); lines of one label share the slider.
+- REDengine 3 manifests: a `hold` line holds an int (`int:<n>`) or a float (`float:<x>`) too, and several properties
+  under one switch; `multiplier` lines, a choice of factors multiplying float properties.
+- CryEngine manifests: `parammultiplier` lines, a choice of factors multiplying the engine's RPG parameters (a `/` key
+  divided).
+- Unreal manifests: a `scale` line ending in `times` holds its field at the game's own value times the slider, so that
+  a multiplier the character's skills raise keeps their bonus.
+
 ## [0.6.2] - 2026-12-08
 
 ### Added

@@ -69,6 +69,12 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
 // The first word or quoted phrase of `text`, and what follows it (trimmed); false when there is none.
 bool firstWord(std::string_view text, std::string& word, std::string& after);
 
+// A multiplier line's factors, comma-separated, the first 1 (the game's own values) and each positive and different
+// from the ones before ("1,2,3,5,10"); none for anything else.
+std::optional<std::vector<float>> factors(std::string_view text);
+// A factor as its choice shows it: "×2", "×0.5".
+std::string factorName(float factor);
+
 // An error said with its line: "line 12: <text>".
 std::string at(int number, std::string_view text);
 

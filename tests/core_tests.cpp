@@ -1311,6 +1311,20 @@ static void manifestParsing()
     CHECK(!parseManifest("weights X A B other 1\n", error));
     CHECK(!parseManifest("weights X A B unlock 4=0.1 4=0.2\n", error)); // a key twice
     CHECK(!parseManifest("weights X A B tilt 1 3 0.5\nweights Y A B tilt 1 2 0.5\n", error)); // two sliders, one table
+    // A tablescale line: a slider over a field of a DataTable's rows; lines of one label share it.
+    const auto tabled = parseManifest("tablescale \"Experience multiplier\" /Game/DT_Combat.DT_Combat XP 1 10 0.5\n"
+                                      "tablescale \"Experience multiplier\" /Game/DT_Quests.DT_Quests Normal 1 10 0.5\n", error);
+    CHECK(tabled && tabled->tableScales.size() == 2 && tabled->tableScales[0].label == "Experience multiplier" &&
+          tabled->tableScales[0].table == "/Game/DT_Combat.DT_Combat" && tabled->tableScales[1].field == "Normal" &&
+          tabled->tableScales[0].highest == 10.0 && tabled->tableScales[0].step == 0.5);
+    CHECK(tabled && parseManifest(toText(*tabled), error) && parseManifest(toText(*tabled), error)->tableScales.size() == 2);
+    CHECK(!parseManifest("tablescale X /Game/T.T XP 2 10 0.5\n", error) && error.find("tablescale <label>") != std::string::npos);
+    CHECK(!parseManifest("tablescale X /Game/T.T XP 1 10\n", error));
+    CHECK(!parseManifest("tablescale X /Game/T.T XP 1 10 0.5 more\n", error));
+    CHECK(!parseManifest("tablescale X /Game/T.T XP 1 10 0.5\ntablescale X /Game/U.U XP 1 5 0.5\n", error) &&
+          error.find("different ranges") != std::string::npos);
+    CHECK(!parseManifest("tablescale X /Game/T.T XP 1 10 0.5\ntablescale Y /Game/T.T XP 1 10 0.5\n", error) &&
+          error.find("a second line") != std::string::npos);
     const auto tabbed = parseManifest("build 6B072F6D-485600760\t1.0304629\n", error);
     CHECK(tabbed && tabbed->build == "6B072F6D-485600760" && tabbed->buildVersion == "1.0304629");
 
@@ -1325,6 +1339,12 @@ static void manifestParsing()
     CHECK(!parseManifest("scale A B C gas 0.1 20 0.25\n", error) && error.starts_with("line 1:"));        // 1 off its steps
     CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1x\n", error) && error.starts_with("line 1:"));      // the offset
     CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1 more\n", error) && error.starts_with("line 1:"));
+    // A times scale: the field's own value times the slider, written back as such.
+    const auto timesScale = parseManifest("scale \"Damage multiplier\" PlayerSet Melee gas 1 20 1 times\n", error);
+    CHECK(timesScale && timesScale->values.size() == 1 && timesScale->values[0].scale && timesScale->values[0].scale->times &&
+          timesScale->values[0].scale->offset == 0);
+    CHECK(timesScale && parseManifest(toText(*timesScale), error) && parseManifest(toText(*timesScale), error)->values[0].scale->times);
+    CHECK(!parseManifest("scale A B C gas 1 20 1 times more\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("scale X B C gas 0 20 0.25\nscale X B D gas 0 5 0.25\n", error));                 // two ranges
     CHECK(!parseManifest("scale \"Infinite Health\" B C gas 0 5 0.25\nhold Health B D gas Max\n", error)); // a switch's text
 
@@ -2677,8 +2697,39 @@ static void red3Manifest()
     const auto held = red3Lines("root R\n"
                                               "hold Invisibility player.isGameplayVisible 0\n");
     CHECK(held && held->heldFlags.size() == 1 && held->heldFlags[0].label == "Invisibility" &&
-          held->heldFlags[0].path == "player.isGameplayVisible" && !held->heldFlags[0].value);
-    for (const char* line : {"root R\nhold Invisibility player.x\n", "root R\nhold Invisibility player.x 2\n"})
+          held->heldFlags[0].path == "player.isGameplayVisible" && held->heldFlags[0].value == 0 &&
+          held->heldFlags[0].size == 1);
+    // An int or a float property: its four bytes, the value's bits.
+    const auto numbers = red3Lines("root R\nhold Wear params.DURABILITY_ARMOR_LOSE_CHANCE int:-2\n"
+                                   "hold XP expGlobalMod_kills float:3\n");
+    const float three = 3.0f;
+    CHECK(numbers && numbers->heldFlags.size() == 2 && numbers->heldFlags[0].size == 4 &&
+          numbers->heldFlags[0].value == 0xFFFFFFFEu && numbers->heldFlags[1].size == 4 &&
+          numbers->heldFlags[1].value == std::bit_cast<std::uint32_t>(three));
+    // A multiplier line: a choice of factors, the first 1, over float properties.
+    const auto scaled = red3Lines("root R\nmultiplier \"Experience multiplier\" 1,2,3,5,10 expA expB\n");
+    CHECK(scaled && scaled->multipliers.size() == 1 && scaled->multipliers[0].label == "Experience multiplier" &&
+          (scaled->multipliers[0].factors == std::vector<float>{1, 2, 3, 5, 10}) &&
+          (scaled->multipliers[0].paths == std::vector<std::string>{"expA", "expB"}));
+    for (const char* line : {"root R\nmultiplier X 2,3 a\n", "root R\nmultiplier X 1 a\n", "root R\nmultiplier X 1,2,2 a\n",
+                             "root R\nmultiplier X 1,0 a\n", "root R\nmultiplier X 1,2, a\n", "root R\nmultiplier X 1,2\n",
+                             "root R\nmultiplier X 1,x a\n", "root R\nmultiplier X 1,inf a\n", "root R\nmultiplier X 1,nan a\n",
+                             "root R\nmultiplier X 1,2 a a\n", "root R\nmultiplier X 1,2 a\nmultiplier Y 1,3 a\n"})
+        CHECK(!red3Lines(line) && error.find("multiplier <label>") != std::string::npos);
+    CHECK(!red3Lines("multiplier X 1,2 a\n") && error.find("need the root line") != std::string::npos);
+    CHECK(xm::syntax::factorName(2) == "×2" && xm::syntax::factorName(0.5f) == "×0.5");
+    // Several properties on one line: one entry each, the line's label.
+    const auto pairs = red3Lines("root R\nhold \"No wear\" params.A int:0 params.B int:0 flag 1\n");
+    CHECK(pairs && pairs->heldFlags.size() == 3 && pairs->heldFlags[2].label == "No wear" &&
+          pairs->heldFlags[1].path == "params.B" && pairs->heldFlags[2].size == 1 && pairs->heldFlags[2].value == 1 &&
+          !pairs->heldFlags[0].sameSwitch && pairs->heldFlags[1].sameSwitch && pairs->heldFlags[2].sameSwitch);
+    const auto twice = red3Lines("root R\nhold X a 0\nhold X b 1\n"); // two lines of one label: two switches
+    CHECK(twice && twice->heldFlags.size() == 2 && !twice->heldFlags[1].sameSwitch);
+    CHECK(!red3Lines("root R\nhold X params.A int:0 params.B\n") && error.find("hold <label>") != std::string::npos);
+    for (const char* line : {"root R\nhold Invisibility player.x\n", "root R\nhold Invisibility player.x 2\n",
+                             "root R\nhold X player.x int:a\n", "root R\nhold X player.x float:\n",
+                             "root R\nhold X player.x int:1.5\n", "root R\nhold X player.x float:nan\n",
+                             "root R\nhold X player.x float:inf\n"})
         CHECK(!red3Lines(line) &&
               error.find("hold <label>") != std::string::npos);
     CHECK(!red3Lines("hold Invisibility player.x 0\n") &&
@@ -2907,6 +2958,17 @@ static void cryManifest()
           params->paramSwitches[0].values[1].second == 9999999.0f);
     CHECK(!cryLines("paramswitch Carry BaseInventoryCapacity\n"));
     CHECK(!cryLines("paramswitch Carry =5\n"));
+    // A parammultiplier line: a choice of factors over parameters, a "/" key divided.
+    const auto multiplied = cryLines("parammultiplier \"Experience multiplier\" 1,2,5 SkillXPKill /AthleticXPAwardDistance\n");
+    CHECK(multiplied && multiplied->paramMultipliers.size() == 1 &&
+          multiplied->paramMultipliers[0].label == "Experience multiplier" &&
+          (multiplied->paramMultipliers[0].factors == std::vector<float>{1, 2, 5}) &&
+          multiplied->paramMultipliers[0].keys.size() == 2 && !multiplied->paramMultipliers[0].keys[0].second &&
+          multiplied->paramMultipliers[0].keys[1].first == "AthleticXPAwardDistance" &&
+          multiplied->paramMultipliers[0].keys[1].second);
+    for (const char* line : {"parammultiplier X 2,3 Key\n", "parammultiplier X 1,2\n", "parammultiplier X 1,2 /\n",
+                             "parammultiplier X\n"})
+        CHECK(!cryLines(line) && error.find("parammultiplier <label>") != std::string::npos);
     CHECK(!cryLines("switch\n"));
     // A console command only as a World page button; a mark without its icon; an option a line does not know: refused.
     CHECK(!cryLines("button Map +console reveal\n") &&

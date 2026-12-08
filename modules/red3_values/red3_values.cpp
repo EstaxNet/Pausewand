@@ -12,6 +12,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/factor_choice.hpp"
 #include "../common/free_camera.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/item_details.hpp"
@@ -30,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -298,6 +300,7 @@ void shownValue(void* user, char* buffer, std::size_t size)
 void readCarried();     // the Inventory page's, below
 void applyFreeCamera(); // the free camera's, below
 void applyHeldFlags();  // the hold lines', below
+void applyMultipliers(); // the multiplier lines', below
 
 void work()
 {
@@ -319,20 +322,23 @@ void work()
         readCarried();
         applyFreeCamera();
         applyHeldFlags();
-        // The overlay and the held flags wait on them, whatever else reads them.
-        if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty()) && !g_objectsFound)
+        applyMultipliers();
+        // The overlay, the held flags and the multipliers wait on them, whatever else reads them.
+        if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty() || !g_manifest->multipliers.empty()) &&
+            !g_objectsFound)
             objectsReady();
     }
 }
 
-// ---- Held flags (hold lines): a bool property kept at a value while the switch is on, written again at each of the
-// worker's passes (a few times a second) where the game has another (a load remakes the object); the game's own given
-// back once when switched off.
+// ---- Held values (hold lines): a bool, int or float property kept at a value while the switch is on, written again
+// at each of the worker's passes (a few times a second) where the game has another (a load remakes the object); the
+// game's own given back once when switched off.
 
 struct HeldState {
-    bool on = false;            // the menu's switch (read through atomic_ref)
-    std::optional<bool> own;    // the game's own value, read before the first write (the worker's)
-    bool given = false;         // the line's value is in the game (the worker's)
+    bool on = false;                  // the menu's switch, on its label's first entry (read through atomic_ref)
+    std::size_t switchAt = 0;         // that first entry (a line holding several properties gives one entry each)
+    std::optional<std::uint32_t> own; // the game's own value, read before the first write (the worker's)
+    bool given = false;               // the line's value is in the game (the worker's)
 };
 std::unique_ptr<HeldState[]> g_heldFlags;
 
@@ -341,24 +347,24 @@ void applyHeldFlags()
     for (std::size_t i = 0; i < g_manifest->heldFlags.size() && g_objectsFound; ++i) {
         const xm::red3::HeldFlag& line = g_manifest->heldFlags[i];
         HeldState& held = g_heldFlags[i];
-        const bool on = std::atomic_ref(held.on).load();
+        const bool on = std::atomic_ref(g_heldFlags[held.switchAt].on).load();
         if (!on) {
             if (held.given && held.own) {
-                const bool givenBack = xm::red3::objects::setFlag(line.path, *held.own);
-                if (!givenBack && xm::red3::objects::flag(line.path))
+                const bool givenBack = xm::red3::objects::setValue(line.path, *held.own, line.size);
+                if (!givenBack && xm::red3::objects::value(line.path, line.size))
                     continue; // the character there, the write failed: tried again at the next pass
             }
             held.given = false;
             held.own.reset(); // read again at the next switching on: an older one would undo the game's own since
             continue;
         }
-        const std::optional<bool> now = xm::red3::objects::flag(line.path);
+        const std::optional<std::uint32_t> now = xm::red3::objects::value(line.path, line.size);
         if (!now)
             continue; // no character yet (a load): written once it is there
         if (!held.given && *now != line.value)
             held.own = now;
         if (*now != line.value)
-            xm::red3::objects::setFlag(line.path, line.value);
+            xm::red3::objects::setValue(line.path, line.value, line.size);
         held.given = true;
     }
 }
@@ -368,8 +374,62 @@ void addHeldFlags(const PwHost* host, PwPage* page)
     g_heldFlags = std::make_unique<HeldState[]>(g_manifest->heldFlags.size());
     for (std::size_t i = 0; i < g_manifest->heldFlags.size(); ++i) {
         const std::string& label = g_manifest->heldFlags[i].label;
+        if (i > 0 && g_manifest->heldFlags[i].sameSwitch) {
+            g_heldFlags[i].switchAt = g_heldFlags[i - 1].switchAt; // the same line's next property
+            continue;
+        }
+        g_heldFlags[i].switchAt = i;
         host->toggle(page, label.c_str(), &g_heldFlags[i].on);
         host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
+    }
+}
+
+// ---- Multipliers (multiplier lines): float properties at the game's own values times the factor chosen, written again
+// at each of the worker's passes where the game has another (a load gives its own back); the first factor, 1, gives
+// the game's own back once.
+
+struct MultiplierState {
+    int chosen = 0;                                // the menu's choice (read through atomic_ref)
+    std::vector<std::optional<std::uint32_t>> own; // per path, the game's own value, read before the first write (the worker's)
+    xm::modules::FactorChoice row;                 // the choice's options, kept for the host
+};
+std::unique_ptr<MultiplierState[]> g_multipliers;
+
+void applyMultipliers()
+{
+    constexpr std::uint8_t kFloatSize = 4;
+    for (std::size_t i = 0; i < g_manifest->multipliers.size() && g_objectsFound; ++i) {
+        const xm::red3::MultiplierLine& line = g_manifest->multipliers[i];
+        MultiplierState& state = g_multipliers[i];
+        const int chosen = std::clamp(std::atomic_ref(state.chosen).load(), 0, static_cast<int>(line.factors.size()) - 1);
+        for (std::size_t k = 0; k < line.paths.size(); ++k) {
+            const std::optional<std::uint32_t> now = xm::red3::objects::value(line.paths[k], kFloatSize);
+            if (!now)
+                continue; // no game object yet (a load): written once it is there
+            std::optional<std::uint32_t>& own = state.own[k];
+            if (chosen == 0) {
+                if (own && (*now == *own || xm::red3::objects::setValue(line.paths[k], *own, kFloatSize)))
+                    own.reset(); // read again at the next choice: an older one would undo the game's own since
+                continue;
+            }
+            if (!own)
+                own = now;
+            const float wanted = std::bit_cast<float>(*own) * line.factors[chosen];
+            if (*now != std::bit_cast<std::uint32_t>(wanted))
+                xm::red3::objects::setValue(line.paths[k], std::bit_cast<std::uint32_t>(wanted), kFloatSize);
+        }
+    }
+}
+
+void addMultipliers(const PwHost* host, PwPage* page)
+{
+    g_multipliers = std::make_unique<MultiplierState[]>(g_manifest->multipliers.size());
+    for (std::size_t i = 0; i < g_manifest->multipliers.size(); ++i) {
+        const xm::red3::MultiplierLine& line = g_manifest->multipliers[i];
+        MultiplierState& state = g_multipliers[i];
+        state.own.resize(line.paths.size());
+        state.row.add(host, page, line.label, &state.chosen, line.factors);
+        host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
 }
 
@@ -1074,6 +1134,7 @@ void addPages(const PwHost* host)
         addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
     addToggles(host, player, manifest.toggles);
     addHeldFlags(host, player);
+    addMultipliers(host, player);
     if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.speed.empty() && manifest.position.empty() &&
         manifest.freeCamera.empty())
         return;

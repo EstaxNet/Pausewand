@@ -4,9 +4,11 @@
 // fields, an actor's place.
 
 #include "core/unreal.hpp"
+#include "unreal/holder.hpp"
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -96,6 +98,10 @@ std::vector<TableRow> tableRows(const xm::unreal::Reader& ue, const PwHost& host
 
 // Whether the array of names (TArray<FName>) at `at` holds `name` ("Wolf_1": an FName's number as its suffix).
 bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name);
+
+// Runs `pass` on `holder`'s thread every second for the module's life, one pass at most waiting; one not done within 2 s
+// (the holder drops requests during loads) is asked again, so that a lost one does not stop it for the session.
+void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal::Reader& ue, std::uintptr_t pawn)> pass);
 
 // An actor's place: its RootComponent's RelativeLocation, doubles (UE5) or floats (UE4).
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);

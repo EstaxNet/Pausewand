@@ -20,6 +20,9 @@
 //     show <label> <Lua>                a value shown (and pinnable), read once a second
 //     paramswitch <label> <key>=<value>...   a switch giving the engine's RPG parameters (its rpg_param table's keys)
 //                                       these values while on, their own back when off
+//     parammultiplier <label> <factors> <key>|/<key>...   a choice (factors "1,2,3,5,10", the first 1) multiplying
+//                                       the engine's RPG parameters (a "/" key divided) by the one chosen: the game's
+//                                       own values times it; 1 gives them back
 //     levels <most> <page title>        a page of its own for the level lines, their sliders from 0 to <most>
 //     level <label> <Lua>               a slider on that page: the Lua runs with {level} nil to read, a number to set
 //                                       it, and answers the level after, "<level>" or "<level>\t<title>" (the row's
@@ -98,6 +101,14 @@ struct ParamSwitch {
     std::vector<std::pair<std::string, float>> values; // key, value
 };
 
+// A Player page choice multiplying the engine's RPG parameters by the factor chosen (the game's own values times it, or
+// divided by it: a distance between two awards), the first factor, 1, giving them back.
+struct ParamMultiplier {
+    std::string label;
+    std::vector<float> factors;
+    std::vector<std::pair<std::string, bool>> keys; // key, divided
+};
+
 // A creature the Summon page makes, as the engine's own spawners do: its group ("Beasts"), its title, its entity class
 // ("Wolf", "NPC"), its soul's GUID, and its picture (a DDS's path in the pictures line's pak; "" for none).
 struct Summon {
@@ -122,6 +133,7 @@ struct Manifest {
     std::vector<Mark> marks;
     std::vector<Summon> summons;
     std::vector<ParamSwitch> paramSwitches;
+    std::vector<ParamMultiplier> paramMultipliers;
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;
     std::map<std::string, std::string> descriptions; // row text -> its explanation

@@ -7,6 +7,7 @@
 #include "descriptions.hpp"
 #include "eaches.hpp"
 #include "sets.hpp"
+#include "tables.hpp"
 #include "weights.hpp"
 #include "fov.hpp"
 #include "literals.hpp"
@@ -817,7 +818,7 @@ std::vector<std::pair<bool*, bool*>> g_followers;
 struct Scaled {
     float* slider;
     bool* follower;
-    float step; // off 1 by half a step or more: the slider's 1 read with a float's rounding
+    float step; // the slider's: how far off 1 counts as off it (xm::offOne)
 };
 std::vector<Scaled> g_scaled;
 
@@ -832,7 +833,7 @@ void followSwitches()
             for (const auto& [leader, follower] : g_followers)
                 std::atomic_ref(*follower).store(std::atomic_ref(*leader).load());
             for (const auto& [slider, follower, step] : g_scaled)
-                std::atomic_ref(*follower).store(std::abs(std::atomic_ref(*slider).load() - 1.0f) >= step / 2);
+                std::atomic_ref(*follower).store(xm::offOne(std::atomic_ref(*slider).load(), step));
         }
     }).detach();
 }
@@ -1407,6 +1408,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         sets::add(gathering, manifest->sets, page);
         sets::addChoices(gathering, manifest->choices, manifest->refreshes, page);
         weights::start(gathering, *g_holder, manifest->weights, commandObject, page);
+        tables::start(gathering, *g_holder, manifest->tableScales, page);
         literals::start(gathering, *g_holder, manifest->literals, page);
         stops::start(gathering, *g_holder, manifest->stops, page);
         blocks::start(gathering, *g_holder, manifest->blocks, page);

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <format>
 #include <sstream>
 #include <utility>
@@ -153,6 +155,32 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
             return false;
         }
     return true;
+}
+
+std::optional<std::vector<float>> factors(std::string_view text)
+{
+    std::vector<float> found;
+    for (std::size_t start = 0;;) {
+        const std::size_t comma = text.find(',', start);
+        const std::string_view part = text.substr(start, comma - start); // empty for a comma ending the list: refused
+        float factor = 0;
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), factor);
+        if (error != std::errc{} || end != part.data() + part.size() || !std::isfinite(factor) || factor <= 0 ||
+            std::ranges::find(found, factor) != found.end())
+            return std::nullopt;
+        found.push_back(factor);
+        if (comma == std::string_view::npos)
+            break;
+        start = comma + 1;
+    }
+    if (found.size() < 2 || found.front() != 1.0f)
+        return std::nullopt;
+    return found;
+}
+
+std::string factorName(float factor)
+{
+    return std::format("×{}", factor);
 }
 
 std::string at(int number, std::string_view text)

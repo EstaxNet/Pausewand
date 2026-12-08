@@ -4,8 +4,13 @@
 #include "core/manifest_syntax.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <optional>
 #include <initializer_list>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -33,6 +38,27 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"give", &Manifest::give},
     {"remove", &Manifest::remove},
 };
+
+// A hold line's value: "0" or "1" (a bool's byte), "int:<n>" or "float:<x>" (four bytes, the value's bits); nothing
+// for anything else.
+std::optional<HeldFlag> heldValue(std::string_view text)
+{
+    if (text == "0" || text == "1")
+        return HeldFlag{.value = text == "1" ? 1u : 0u, .size = 1};
+    constexpr std::uint8_t kNumberSize = 4;
+    const auto number = [&](std::string_view prefix, auto parsed) -> std::optional<HeldFlag> {
+        if (!text.starts_with(prefix) || text.size() == prefix.size())
+            return std::nullopt;
+        const char* end = text.data() + text.size();
+        const auto [at, error] = std::from_chars(text.data() + prefix.size(), end, parsed);
+        if (error != std::errc{} || at != end || !std::isfinite(static_cast<double>(parsed))) // from_chars takes inf, nan
+            return std::nullopt;
+        return HeldFlag{.value = std::bit_cast<std::uint32_t>(parsed), .size = kNumberSize};
+    };
+    if (auto held = number("int:", std::int32_t{}))
+        return held;
+    return number("float:", 0.0f);
+}
 
 // The keys a line may repeat, each value added to its list.
 constexpr std::pair<std::string_view, std::vector<std::string> Manifest::*> kListKeys[] = {
@@ -148,11 +174,47 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.amounts.push_back({row->label, row->payload, row->option("default")});
         } else if (key == "hold") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            std::string path, value;
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !syntax::firstWord(row->payload, path, value) ||
-                (value != "0" && value != "1"))
-                return said("hold <label> <path> <0|1>");
-            manifest.heldFlags.push_back({row->label, path, value == "1"});
+            // One or more properties held by the same switch, each a path and its value: one entry each, its label.
+            constexpr const char* usage = "hold <label> <path> <0|1|int:<n>|float:<x>> [<path> <value>]...";
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+                return said(usage);
+            std::string pairs = row->payload, path, value;
+            bool first = true;
+            do {
+                std::string after;
+                if (!syntax::firstWord(pairs, path, after) || !syntax::firstWord(after, value, pairs))
+                    return said(usage);
+                std::optional<HeldFlag> held = heldValue(value);
+                if (!held)
+                    return said(usage);
+                held->label = row->label;
+                held->path = path;
+                held->sameSwitch = !first;
+                first = false;
+                manifest.heldFlags.push_back(std::move(*held));
+            } while (!pairs.empty());
+        } else if (key == "multiplier") {
+            constexpr const char* usage = "multiplier <label> <factors: 1,2,...> <path>...";
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            std::string factorList, paths;
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !syntax::firstWord(row->payload, factorList, paths))
+                return said(usage);
+            MultiplierLine multiplier{.label = row->label};
+            if (const auto factors = syntax::factors(factorList))
+                multiplier.factors = *factors;
+            std::istringstream words(paths);
+            for (std::string path; words >> path;)
+                multiplier.paths.push_back(path);
+            if (multiplier.factors.empty() || multiplier.paths.empty())
+                return bad(usage);
+            // A path multiplied twice would read the other's write as its own: both rewritten at each pass, without end.
+            std::set<std::string_view> named;
+            for (const MultiplierLine& other : manifest.multipliers)
+                named.insert(other.paths.begin(), other.paths.end());
+            for (const std::string& path : multiplier.paths)
+                if (!named.insert(path).second)
+                    return bad(std::string(usage) + ": " + path + " multiplied twice");
+            manifest.multipliers.push_back(std::move(multiplier));
         } else if (key == "mark") {
             constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <array, or classes [if|unless <condition>]>";
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
@@ -248,8 +310,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     }
     // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
-    if (!manifest.heldFlags.empty() && manifest.root.empty()) {
-        error = "hold lines need the root line: the game's object their paths start from";
+    if ((!manifest.heldFlags.empty() || !manifest.multipliers.empty()) && manifest.root.empty()) {
+        error = "hold and multiplier lines need the root line: the game's object their paths start from";
         return std::nullopt;
     }
     if (!manifest.remove.empty() && manifest.inventory.empty()) {

@@ -392,14 +392,20 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
     std::string kind;
     ManifestValue::Scale scale;
     if (!readValueHead(rest, value, kind, parts) || !(parts >> scale.lowest >> scale.highest >> scale.step)) {
-        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> [offset], 1 within", number);
+        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> [offset | times], 1 within", number);
         return std::nullopt;
     }
     if (!oneInSteps(scale.lowest, scale.highest, scale.step)) {
         error = std::format("line {}: a scale's 1 must lie within it, whole steps from its lowest and its highest", number);
         return std::nullopt;
     }
-    if (std::string word; parts >> word) {
+    if (std::string word; parts >> word && word == "times") {
+        scale.times = true;
+        if (parts >> word) {
+            error = std::format("line {}: a times scale has nothing after times, not {}", number, word);
+            return std::nullopt;
+        }
+    } else if (!word.empty()) {
         const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), scale.offset);
         if (failure != std::errc{} || end != word.data() + word.size() || parts >> word) {
             error = std::format("line {}: a scale's offset is one number, not {}", number, word);
@@ -743,6 +749,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!weights)
                 return std::nullopt;
             manifest.weights.push_back(std::move(*weights));
+        } else if (key == "tablescale") {
+            // tablescale <label> <table path> <field> <lowest> <highest> <step>
+            std::string_view remaining = rest;
+            ManifestTableScale scale;
+            const bool quoted = takeQuoted(remaining, scale.label);
+            std::istringstream parts{std::string(remaining)};
+            std::string extra;
+            if (!(quoted || parts >> scale.label) || !(parts >> scale.table >> scale.field >> scale.lowest >> scale.highest >> scale.step) ||
+                !oneInSteps(scale.lowest, scale.highest, scale.step) || parts >> extra) {
+                error = std::format("line {}: tablescale <label> <table path> <field> <lowest> <highest> <step>, 1 within its range", number);
+                return std::nullopt;
+            }
+            manifest.tableScales.push_back(std::move(scale));
         } else if (key == "set") {
             std::string_view remaining = rest;
             ManifestSet set;
@@ -967,6 +986,20 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 error = std::format("weights {}: a second {} line for {} {}", a.label, a.tilt ? "tilt" : "unlock", a.owner, a.path);
                 return std::nullopt;
             }
+    // Tablescale lines of one label share one slider: one range. Two on one table's field would each read the other's
+    // writes as the game's own, rewriting them at each pass.
+    for (std::size_t i = 0; i < manifest.tableScales.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j) {
+            const ManifestTableScale &a = manifest.tableScales[i], &b = manifest.tableScales[j];
+            if (a.label == b.label && (a.lowest != b.lowest || a.highest != b.highest || a.step != b.step)) {
+                error = std::format("tablescale {}: its lines give different ranges", a.label);
+                return std::nullopt;
+            }
+            if (a.table == b.table && a.field == b.field) {
+                error = std::format("tablescale {}: a second line for {} {}", a.label, a.table, a.field);
+                return std::nullopt;
+            }
+        }
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
     // be kept under one name).
     for (const ManifestValue& scaled : manifest.values) {
@@ -1030,7 +1063,8 @@ std::string toLine(const ManifestValue& value)
     std::string line = std::format("{} {} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,
                                    value.owner, value.field, kKinds[static_cast<int>(value.kind)]);
     if (value.scale)
-        line += std::format(" {} {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step, value.scale->offset);
+        line += value.scale->times ? std::format(" {} {} {} times", value.scale->lowest, value.scale->highest, value.scale->step)
+                                   : std::format(" {} {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step, value.scale->offset);
     else if (value.constant)
         line += std::format(" ={}", *value.constant);
     else if (!value.maxField.empty())
@@ -1225,6 +1259,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         }
         text += "\n";
     }
+    for (const ManifestTableScale& scale : manifest.tableScales)
+        text += std::format("tablescale {} {} {} {} {} {}\n", labelWord(scale.label), scale.table, scale.field, scale.lowest,
+                            scale.highest, scale.step);
     for (const ManifestSet& fov : manifest.fovs)
         text += std::format("fov {} {}\n", fov.objectClass, fov.field);
     for (const ManifestEach& each : manifest.eaches) {

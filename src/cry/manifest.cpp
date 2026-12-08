@@ -115,6 +115,27 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (param.values.empty())
                 return bad("paramswitch <label> <key>=<value>...");
             manifest.paramSwitches.push_back(std::move(param));
+        } else if (key == "parammultiplier") {
+            // parammultiplier <label> <factors> <key>|/<key>...: a label, then words that are no row's options.
+            constexpr const char* usage = "parammultiplier <label> <factors: 1,2,...> <key>|/<key>...";
+            ParamMultiplier multiplier;
+            std::string factorList, keys;
+            if (!syntax::firstWord(rest, multiplier.label, keys) || !syntax::firstWord(std::string(keys), factorList, keys))
+                return bad(usage);
+            if (const auto factors = syntax::factors(factorList))
+                multiplier.factors = *factors;
+            std::istringstream words(keys);
+            for (std::string word; words >> word;) {
+                const bool divided = word.starts_with('/');
+                if (divided)
+                    word.erase(0, 1);
+                if (word.empty())
+                    return bad(usage);
+                multiplier.keys.emplace_back(word, divided);
+            }
+            if (multiplier.factors.empty() || multiplier.keys.empty())
+                return bad(usage);
+            manifest.paramMultipliers.push_back(std::move(multiplier));
         } else if (key == "creature") {
             // creature <group> <title> [picture=<dds>] <class> <soul>
             constexpr const char* usage = "creature <group> <title> [picture=<dds>] <class> <soul GUID>";

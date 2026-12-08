@@ -21,7 +21,6 @@
 #include <format>
 #include <map>
 #include <span>
-#include <thread>
 #include <unordered_map>
 
 namespace weights {
@@ -52,7 +51,7 @@ std::deque<bool> g_switches;
 
 bool active(const Group& group)
 {
-    const bool tilted = group.factor && std::abs(std::atomic_ref(*group.factor).load() - 1.0f) >= group.step / 2;
+    const bool tilted = group.factor && xm::offOne(std::atomic_ref(*group.factor).load(), group.step);
     return tilted || (group.unlocked && std::atomic_ref(*group.unlocked).load());
 }
 
@@ -240,23 +239,10 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
         }
     }
-    // Every second, one pass at most waiting; one not done within 2 s (the holder drops requests during loads) is asked
-    // again, so that a lost one does not stop the chances for the session.
-    std::thread([&holder] {
-        constexpr unsigned long long kGivenUpMs = 2000;
-        static std::atomic<unsigned long long> queuedAt = 0; // when a pass was asked, 0 when none waits
-        for (;; Sleep(1000)) {
-            const unsigned long long now = GetTickCount64();
-            if (const unsigned long long asked = queuedAt; asked && now - asked < kGivenUpMs)
-                continue;
-            queuedAt = now;
-            holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
-                for (Group& group : g_groups)
-                    work(ue, pawn, group);
-                queuedAt = 0;
-            });
-        }
-    }).detach();
+    objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        for (Group& group : g_groups)
+            work(ue, pawn, group);
+    });
 }
 
 } // namespace weights

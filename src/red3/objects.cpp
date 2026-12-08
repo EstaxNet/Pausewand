@@ -38,12 +38,18 @@ constexpr std::size_t kLongestCheckedName = 64;
 constexpr std::uint32_t kMostProperties = 10000, kMostItems = 100000, kMostStats = 64;
 constexpr std::uint32_t kFewestNames = 1000, kMostNames = 50'000'000;
 
+// `size` bytes at `at` into `out`, all of them; false for an address below kLowestAddress or one that cannot be read.
+bool readBytes(std::uintptr_t at, void* out, std::size_t size)
+{
+    SIZE_T got = 0;
+    return at >= kLowestAddress && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), out, size, &got) &&
+           got == size;
+}
+
 template <class T>
 bool readAt(std::uintptr_t at, T& out)
 {
-    SIZE_T got = 0;
-    return at >= kLowestAddress && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), &out, sizeof out, &got) &&
-           got == sizeof out;
+    return readBytes(at, &out, sizeof out);
 }
 
 std::uintptr_t pointerAt(std::uintptr_t at)
@@ -428,33 +434,41 @@ std::optional<View> freeCamera(std::string_view getter)
     return View{place[0], place[1], place[2], angles[0], angles[1], angles[2]};
 }
 
-std::optional<bool> flag(std::string_view path)
+std::optional<std::uint32_t> value(std::string_view path, std::uint8_t size)
 {
     std::lock_guard lock(g_lock);
-    if (!installed())
+    if (!installed() || size > sizeof(std::uint32_t))
         return std::nullopt;
     const std::uintptr_t at = propertyAtPath(path);
-    std::uint8_t value = 0;
-    if (!at || !readAt(at, value))
+    std::uint32_t read = 0; // little-endian: a bool's one byte is its low byte
+    if (!readBytes(at, &read, size))
         return std::nullopt;
-    return value != 0;
+    return read;
 }
 
-bool setFlag(std::string_view path, bool value)
+std::optional<bool> flag(std::string_view path)
+{
+    const std::optional<std::uint32_t> byte = value(path, 1);
+    return byte ? std::optional<bool>(*byte != 0) : std::nullopt;
+}
+
+bool setValue(std::string_view path, std::uint32_t value, std::uint8_t size)
 {
     // Found and written on the game's thread, at its tick: a load (on that thread too) cannot free the object between
     // the walk and the write. No one holds g_lock while waiting for a tick (callNative lets it go first).
+    if (size > sizeof value)
+        return false;
     bool written = false;
     std::string out;
     const std::string where(path);
-    const bool ran = runNative([&written, &where, value] {
+    const bool ran = runNative([&written, &where, value, size] {
         std::lock_guard lock(g_lock);
         if (!installed())
             return;
         const std::uintptr_t at = propertyAtPath(where);
-        const std::uint8_t byte = value ? 1 : 0;
         SIZE_T done = 0;
-        written = at && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(at), &byte, 1, &done) && done == 1;
+        written = at && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(at), &value, size, &done) &&
+                  done == size;
     }, out, kNativeWaitMs);
     return ran && written;
 }

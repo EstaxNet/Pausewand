@@ -70,6 +70,7 @@
 // {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
 // of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
 
+#include <cmath>
 #include <map>
 #include <optional>
 #include <string>
@@ -89,9 +90,11 @@ struct ManifestValue {
     std::optional<double> constant; // or the number to keep
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
     // A scale line: the number held follows a slider, its row's, from lowest to highest by step, plus offset (a damage
-    // amplification is the factor less 1). At 1 the game keeps its own: nothing is held.
+    // amplification is the factor less 1), or with `times` the field's own value times it (a multiplier skills already
+    // raise). At 1 the game keeps its own: nothing is held.
     struct Scale {
         double lowest = 0, highest = 0, step = 0, offset = 0;
+        bool times = false;
     };
     std::optional<Scale> scale;
     const float* source = nullptr; // the slider a scale line follows: given by the module before the holder gets it
@@ -426,6 +429,24 @@ struct ManifestWeights {
     std::vector<std::pair<int, double>> seeds; // unlock: key, chance
 };
 
+// Whether a slider (a scale's, a tilt's, a tablescale's) at `value` has left its 1, the game's own: by half a step or
+// more, so that its 1 read back with a float's rounding still counts as 1.
+inline bool offOne(float value, double step)
+{
+    return std::abs(value - 1.0f) >= static_cast<float>(step) / 2;
+}
+
+// A field of every row of a DataTable (an int or a float: the experience a reward gives) at the game's own value times a
+// slider's factor (x1: the game's own, given back), the table loaded by its path. Lines with the same label share one
+// slider: the experience of the quests' table and of the combats' at once.
+//     tablescale "Experience multiplier" /Game/Combat/DT_CombatRewards.DT_CombatRewards XP 1 10 0.5
+struct ManifestTableScale {
+    std::string label;
+    std::string table; // the asset's path
+    std::string field;
+    double lowest = 1, highest = 1, step = 0;
+};
+
 // The line under a switch or a button of the player module, by the text the player reads in English ("Infinite Health"
 // for a hold line labelled Health); without one, the row keeps its default line. Translated by the menu when its
 // translations have the text.
@@ -475,6 +496,7 @@ struct Manifest {
     std::vector<ManifestChoice> choices;
     std::vector<ManifestRefresh> refreshes;
     std::vector<ManifestWeights> weights;
+    std::vector<ManifestTableScale> tableScales;
     // fov <class> <float field>: the field of view's degrees are added to that field of every object of the class (a
     // camera mode's own view, which the game moves towards), not to the view the camera manager gives. For a game whose
     // camera moves from the view of the frame before, which would take the degrees added there in again. Label and

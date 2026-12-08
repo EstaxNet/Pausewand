@@ -40,11 +40,15 @@
 //     health <manager> <stats> <kind> <size> <current> <most> <kind at>   the enemies' health bars over their markers
 //                                       (the +hostile lines' things): their manager's path, its array of stats and the property
 //                                       naming the health's kind; the stats' size and offsets, in hexadecimal
-//     hold <label> <path> <0|1>         a switch on the Player page keeping a bool property (only: one byte is
-//                                       written) at that value while on
+//     hold <label> <path> <0|1|int:<n>|float:<x>> [<path> <value>]...   a switch on the Player page keeping a bool
+//                                       property (one byte written), or an int or float one (four), at that value
+//                                       while on; several pairs: each property, one switch
 //                                       (written again a few times a second: a load remakes it); the game's own given
 //                                       back when off ("player.isGameplayVisible 0"; with root)
-//     overlayhide <flag>                nothing drawn while it is true (several lines: any): a native getter of the game's
+//     multiplier <label> <factors> <path>...   a choice on the Player page (factors "1,2,3,5,10", the first 1)
+//                                       multiplying float properties by the one chosen: the game's own values times
+//                                       it, given again after a load; 1 gives them back (with root)
+//     overlayhide <flag>               nothing drawn while it is true (several lines: any): a native getter of the game's
 //                                       object, "GetPhotomodeEnabled()", or a bool property's path, "isDialogOrCutscenePlaying"
 //     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
 //                                       input.settings"): the free camera moves with them (else keys by position)
@@ -129,11 +133,21 @@ struct HealthLayout {
     unsigned size = 0, current = 0, most = 0, kindAt = 0;
 };
 
-// A switch keeping a bool property of the game's objects at a value while on (written again at each pass: a load
-// remakes the objects), the game's own given back when off.
+// A switch keeping a property of the game's objects at a value while on (written again at each pass: a load remakes
+// the objects), the game's own given back when off: a bool's byte, or an int's or a float's four bytes.
 struct HeldFlag {
     std::string label, path;
-    bool value = false;
+    std::uint32_t value = 0; // the bytes written, little-endian (a float's bits)
+    std::uint8_t size = 1;   // 1 (a bool) or 4
+    bool sameSwitch = false; // a further pair of the line before's: held by its switch
+};
+
+// A choice on the Player page multiplying float properties by the factor chosen: the game's own values times it, given
+// again after a load; the first factor, 1, gives them back.
+struct MultiplierLine {
+    std::string label;
+    std::vector<float> factors;
+    std::vector<std::string> paths;
 };
 
 // One switch of the Overlay page: its label, icon, whether its things are enemies (+hostile: red, the threat alert) or
@@ -167,6 +181,7 @@ struct Manifest {
     HealthLayout health;
     std::vector<std::string> overlayHides;
     std::vector<HeldFlag> heldFlags;
+    std::vector<MultiplierLine> multipliers;
     std::vector<MarkLine> marks;
     std::map<std::string, std::string> descriptions;
 
