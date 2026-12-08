@@ -114,4 +114,25 @@ struct Carried {
 // game did not answer or has no character.
 bool readCarried(std::vector<Carried>& carried, std::string& error);
 
+// A thing the game's targeting system knows around the character (a character, a device, a container): its entity and
+// where it stands.
+struct Target {
+    float x = 0, y = 0, z = 0;
+    std::uintptr_t object = 0; // its entity, for telling one from another (an id, not to be followed)
+};
+// The things a search query finds (`query`, a TSQ_ function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) within `range` metres of
+// the character, seen or not; only those of `classes` (or their children) when some are given. At the game's next tick;
+// false and `error` when the game did not answer or has no targeting system.
+bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, std::vector<Target>& targets,
+                 std::string& error);
+
+// The active camera (gameCameraSystem): where it is, the directions it looks and its up (unit vectors, z up), its field
+// of view in degrees, as the game gives it.
+struct Camera {
+    float place[3]{}, ahead[3]{}, up[3]{};
+    float fov = 0;
+};
+// The camera at the game's next tick; false and `error` when the game did not answer or has no camera system.
+bool readCamera(Camera& camera, std::string& error);
+
 } // namespace xm::red4

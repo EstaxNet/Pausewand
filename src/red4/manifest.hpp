@@ -82,6 +82,11 @@
 //     amount [world] <label> default=<amount> <calls>   an amount typed on the Player page, or the World page, run
 //                                            with {count} at each Enter
 //     describe <row text> <line>             an explanation under that row
+//     mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...]   one switch of the Overlay page: what
+//                                            the targeting system's search query (a TSQ_ function: TSQ_EnemyNPC,
+//                                            TSQ_NPC, TSQ_ALL) finds around the character, seen or not, maybe only
+//                                            the entities of those classes or their children; +hostile an enemy,
+//                                            +treasure a treasure
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
 
@@ -104,6 +109,14 @@ struct Line {
     std::string group;  // a summonrow's group on the Summon page
 };
 
+// A mark line: one switch of the Overlay page.
+struct MarkLine {
+    std::string label, icon;
+    std::string query;                // a TSQ_ function giving the targeting system's search query
+    std::vector<std::string> classes; // only entities of these classes (or their children); none: all
+    bool hostile = false, treasure = false;
+};
+
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
         fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
@@ -112,6 +125,7 @@ struct Manifest {
     std::vector<Line> holds, worldHolds; // call: the calls run while on
     std::vector<Line> shows;             // call: the calls whose last result is shown
     std::vector<Line> summonRows;        // the Summon page's own tiles (summonrow lines)
+    std::vector<MarkLine> marks;         // the Overlay page's switches
     std::map<std::string, std::string> descriptions;
     std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group
 };

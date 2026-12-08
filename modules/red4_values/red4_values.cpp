@@ -14,6 +14,7 @@
 #include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/overlay.hpp"
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 
@@ -523,6 +524,71 @@ void loadPictures(std::vector<std::uint64_t> wanted)
         g_pictures.expect(0); // none more coming: the pages stop saying they are loading
         say(std::string("pictures not read: ") + error.what());
     }
+}
+
+// ---- The Overlay page: the mark lines' targets, seen through the game's active camera
+
+constexpr auto kReadyKept = std::chrono::seconds(1); // the character's presence asked again after this long
+
+std::optional<overlay::View> overlayView(std::string& error)
+{
+    xm::red4::Camera camera; // read at a tick of the game: paced by it
+    if (!xm::red4::readCamera(camera, error))
+        return std::nullopt;
+    overlay::View view{};
+    for (int i = 0; i < 3; ++i) {
+        view.place[i] = camera.place[i];
+        view.ahead[i] = camera.ahead[i];
+        view.up[i] = camera.up[i];
+    }
+    view.fov = camera.fov * xm::modules::freecam::kRadiansPerDegree;
+    return view;
+}
+
+bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
+{
+    const xm::red4::MarkLine& mark = g_manifest->marks[line];
+    std::vector<xm::red4::Target> targets;
+    if (!xm::red4::readTargets(mark.query, static_cast<float>(range), mark.classes, targets, error))
+        return false;
+    for (const xm::red4::Target& target : targets) {
+        overlay::Point point{target.x, target.y, target.z};
+        point.id = std::format("{:x}", target.object);
+        point.line = line;
+        point.hostile = mark.hostile;
+        point.treasure = mark.treasure;
+        points.push_back(std::move(point));
+    }
+    return true;
+}
+
+// A save in and not loading, asked of the game at most once a second: the overlay's threads ask before each read.
+bool overlayReady()
+{
+    static std::mutex lock; // guards both
+    static std::chrono::steady_clock::time_point asked;
+    static bool ready = false;
+    const std::lock_guard guard(lock);
+    if (const auto now = std::chrono::steady_clock::now(); now - asked > kReadyKept) {
+        ready = xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
+        asked = now;
+    }
+    return ready;
+}
+
+void startOverlay(const PwHost* host)
+{
+    if (g_manifest->marks.empty())
+        return;
+    overlay::Source source;
+    for (const xm::red4::MarkLine& mark : g_manifest->marks)
+        source.marks.push_back({mark.label, mark.icon, false});
+    source.view = overlayView;
+    source.points = overlayPoints;
+    source.ready = overlayReady;
+    source.hides = [] { return xm::red4::gamePaused(kCallWaitMs); }; // its menus: nothing over them
+    source.say = say;
+    overlay::start(host, std::move(source));
 }
 
 // A carried item's gameItemID as the remove line takes it: its bytes in memory order, "0x...".
@@ -1520,6 +1586,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
     addPages(host);
+    startOverlay(host);
     // The address file (150 MB) read on the worker: the game's start is not held up; calls wait for it there.
     std::thread([addresses = std::filesystem::path(exe).parent_path() / g_manifest->addresses] {
         if (const std::string error = xm::red4::install(addresses); !error.empty())

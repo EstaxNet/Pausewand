@@ -413,6 +413,40 @@ void destroyOwned(const std::vector<std::uintptr_t>& params, std::vector<Value>&
             callVirtual(word(params[i]), kTypeDestruct, reinterpret_cast<std::uint64_t>(values[i].data()));
 }
 
+// The function run with the arguments' values, its result written at `out` (room for its type's size); false when it
+// faulted, `ok` false when it returned false.
+bool runFunction(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object, std::vector<Value>& values, void* out,
+                 bool& ok)
+{
+    const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), half(function + kFuncParamCount));
+    std::vector<StackType> args(params.size());
+    for (std::size_t i = 0; i < params.size(); ++i)
+        args[i] = {word(params[i]), values[i].data()};
+    const std::uintptr_t returned = word(function + kFuncReturn);
+    StackType answer{returned ? word(returned) : 0, out};
+    Stack stack;
+    stack.vtable = g_at.stackVtable;
+    stack.context18 = stack.context20 = object;
+    stack.scriptable = callVirtual(rtti, kRegistryGetClass, nameHash("IScriptable"));
+    stack.args = args.empty() ? nullptr : args.data();
+    stack.argsCount = static_cast<std::uint32_t>(args.size());
+    stack.result = returned ? &answer : nullptr;
+    return execute(function, &stack, ok);
+}
+
+// A function without arguments whose whole result (a struct holding an array) is kept at `out` (kValueSize bytes), for
+// the caller to destroy by its type.
+bool keepingInvoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object, void* out, std::string& error)
+{
+    std::vector<Value> none;
+    bool ok = false;
+    if (!runFunction(rtti, function, object, none, out, ok)) {
+        error = "the call faulted";
+        return false;
+    }
+    return true;
+}
+
 // Calls `function` on `object` (0: a global function) with the arguments' values; its result's first bytes in `result`.
 // The result is then destroyed by its type (a handle's reference given back, a string freed), and so are the arguments
 // `owned` marks (made here: a String); the others are the caller's bytes, a handle copied without its reference.
@@ -421,9 +455,6 @@ bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object,
             Bytes& result, std::string& error, const std::vector<bool>& owned = {}, bool* held = nullptr, std::string* text = nullptr)
 {
     const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), half(function + kFuncParamCount));
-    std::vector<StackType> args(params.size());
-    for (std::size_t i = 0; i < params.size(); ++i)
-        args[i] = {word(params[i]), values[i].data()};
     const std::uintptr_t returned = word(function + kFuncReturn);
     const std::uintptr_t returnType = returned ? word(returned) : 0;
     if (returnType && callVirtual(returnType, kTypeGetSize, 0) > kResultSize) {
@@ -431,16 +462,8 @@ bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object,
         return false;
     }
     auto out = std::make_unique<std::uint8_t[]>(kResultSize);
-    StackType answer{returnType, out.get()};
-    Stack stack;
-    stack.vtable = g_at.stackVtable;
-    stack.context18 = stack.context20 = object;
-    stack.scriptable = callVirtual(rtti, kRegistryGetClass, nameHash("IScriptable"));
-    stack.args = args.empty() ? nullptr : args.data();
-    stack.argsCount = static_cast<std::uint32_t>(args.size());
-    stack.result = returned ? &answer : nullptr;
     bool ok = false;
-    const bool ran = execute(function, &stack, ok);
+    const bool ran = runFunction(rtti, function, object, values, out.get(), ok);
     std::memcpy(result.data(), out.get(), result.size());
     if (text && ran && returnType && returnType == typeNamed(rtti, "String"))
         *text = stringText(out.get());
@@ -666,15 +689,21 @@ std::uintptr_t methodOf(std::uintptr_t object, const std::string& name)
     return classFunction(classOf(object), nameHash(name));
 }
 
-// A property of an object's class or of a parent's, by its name in the registry; 0 when none.
-std::uintptr_t propertyOf(std::uintptr_t object, const std::string& name)
+// A property of a class (a struct's type too) or of a parent's, by its name in the registry; 0 when none.
+std::uintptr_t propertyIn(std::uintptr_t klass, const std::string& name)
 {
     const std::uint64_t hash = nameHash(name);
-    for (std::uintptr_t klass = classOf(object); klass; klass = word(klass + kClassParent))
+    for (int depth = 0; klass && depth < kMostParents; ++depth, klass = word(klass + kClassParent))
         for (const std::uintptr_t property : pointers(word(klass + kClassProps), half(klass + kClassPropCount)))
             if (word(property + kPropName) == hash)
                 return property;
     return 0;
+}
+
+// A property of an object's class or of a parent's; 0 when none.
+std::uintptr_t propertyOf(std::uintptr_t object, const std::string& name)
+{
+    return propertyIn(classOf(object), name);
 }
 
 // The kit's own set(<property>, <value>): an object's property written, found in its class or a parent's. Only a value
@@ -1269,6 +1298,168 @@ bool readCarried(std::vector<Carried>& carried, std::string& error)
                 carried.push_back(*item);
         callVirtual(listType, kTypeDestruct, array); // filled even when the call then failed: freed either way
         done = listed;
+    }, kReadWait, error);
+    return ran && done;
+}
+
+// A search query of the targeting system (a TSQ_ function's gameTargetSearchQuery) over the whole world around the
+// character, not only what the camera sees: its testedSet and maxDistance set.
+static bool targetQuery(std::uintptr_t rtti, const std::string& query, float range, Value& value, std::uintptr_t& type,
+                        std::string& error)
+{
+    const std::uintptr_t make = globalFunction(rtti, nameHash(query));
+    const std::uintptr_t returned = make ? word(make + kFuncReturn) : 0;
+    type = returned ? word(returned) : 0;
+    if (!type || half(make + kFuncParamCount) != 0 || callVirtual(type, kTypeGetSize, 0) > kValueSize) {
+        error = "no " + query + "() giving a search query";
+        return false;
+    }
+    if (!keepingInvoke(rtti, make, 0, value.data(), error))
+        return false;
+    const std::uintptr_t tested = propertyIn(type, "testedSet"), distance = propertyIn(type, "maxDistance");
+    const std::optional<std::int64_t> complete = tested ? enumValue(word(tested), "Complete") : std::nullopt;
+    if (!complete || !distance) {
+        callVirtual(type, kTypeDestruct, reinterpret_cast<std::uint64_t>(value.data()));
+        error = "the search query has no testedSet Complete or maxDistance";
+        return false;
+    }
+    // The enum written in its own size (little-endian: the value's low bytes first).
+    const std::size_t setSize = std::min<std::size_t>(callVirtual(word(tested), kTypeGetSize, 0), sizeof(*complete));
+    std::memcpy(value.data() + half(tested + kPropOffset), &*complete, setSize);
+    std::memcpy(value.data() + half(distance + kPropOffset), &range, sizeof(range));
+    return true;
+}
+
+// The registry's classes by these names; none, `error` naming the first unknown (dropped, it would leave none wanted:
+// every entity marked).
+static std::optional<std::vector<std::uintptr_t>> wantedClasses(std::uintptr_t rtti, const std::vector<std::string>& names,
+                                                                 std::string& error)
+{
+    std::vector<std::uintptr_t> classes;
+    for (const std::string& name : names) {
+        const std::uintptr_t found = callVirtual(rtti, kRegistryGetClass, nameHash(name));
+        if (!found) {
+            error = "no class " + name;
+            return std::nullopt;
+        }
+        classes.push_back(found);
+    }
+    return classes;
+}
+
+// A target part's entity (gametargetingTargetPartInfo.GetComponent, then its GetEntity), the part's `size` bytes at
+// `part`; 0 when none.
+static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent, std::uintptr_t part, std::uint64_t size)
+{
+    std::vector<Value> self(1);
+    std::memcpy(self[0].data(), reinterpret_cast<const void*>(part), size);
+    Bytes component{}, entity{};
+    std::string ignored;
+    if (!invoke(rtti, getComponent, 0, self, component, ignored) || !objectOf(component) ||
+        !callBare(rtti, objectOf(component), "GetEntity", entity))
+        return 0;
+    return objectOf(entity);
+}
+
+bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, std::vector<Target>& targets,
+                 std::string& error)
+{
+    if (!installed(error))
+        return false;
+    bool done = false;
+    const bool ran = onGameThread([&] {
+        const std::uintptr_t rtti = registry();
+        std::uintptr_t klass = 0;
+        const std::uintptr_t system = rtti ? systemNamed(rtti, "gametargetingTargetingSystem", klass) : 0;
+        const std::uintptr_t parts = system ? classFunction(klass, nameHash("GetTargetParts")) : 0;
+        const std::uintptr_t partClass = rtti ? callVirtual(rtti, kRegistryGetClass, nameHash("gametargetingTargetPartInfo")) : 0;
+        const std::uintptr_t component = partClass ? classFunction(partClass, nameHash("GetComponent")) : 0;
+        const std::optional<Bytes> player = parts ? playerHandle(rtti, error) : std::nullopt;
+        if (!parts || !component || !player || half(parts + kFuncParamCount) != 3 || half(component + kFuncParamCount) != 1) {
+            if (error.empty())
+                error = "no gametargetingTargetingSystem.GetTargetParts or gametargetingTargetPartInfo.GetComponent";
+            return;
+        }
+        const std::optional<std::vector<std::uintptr_t>> wanted = wantedClasses(rtti, classes, error);
+        std::vector<Value> values(3);
+        std::uintptr_t queryType = 0;
+        if (!wanted || !targetQuery(rtti, query, range, values[1], queryType, error))
+            return;
+        const auto dropQuery = [&] { callVirtual(queryType, kTypeDestruct, reinterpret_cast<std::uint64_t>(values[1].data())); };
+        std::memcpy(values[0].data(), player->data(), player->size());
+        const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[2].data());
+        const std::uintptr_t arrayType = word(pointers(word(parts + kFuncParams), 3)[2]);
+        const std::uintptr_t partType = word(pointers(word(component + kFuncParams), 1)[0]);
+        const std::uint64_t partSize = callVirtual(partType, kTypeGetSize, 0);
+        if (partSize == 0 || partSize > kValueSize) {
+            dropQuery();
+            error = "gametargetingTargetPartInfo is larger than an argument's room";
+            return;
+        }
+        Bytes unused{};
+        const bool listed = invoke(rtti, parts, system, values, unused, error) && error.empty();
+        const std::uintptr_t entries = listed ? word(array) : 0;
+        const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
+        targets.clear();
+        for (std::uint32_t i = 0; entries && i < count; ++i) {
+            const std::uintptr_t object = entityOf(rtti, component, entries + i * partSize, partSize);
+            Bytes place{};
+            if (!object || object == objectOf(*player))
+                continue; // the character itself, in every query
+            if (std::ranges::any_of(targets, [&](const Target& t) { return t.object == object; }))
+                continue; // another of its parts (a character has several): one mark per entity
+            if (!wanted->empty() && std::ranges::none_of(*wanted, [&](std::uintptr_t c) { return derivesFrom(classOf(object), c); }))
+                continue;
+            if (!callBare(rtti, object, "GetWorldPosition", place))
+                continue;
+            Target target;
+            std::memcpy(&target.x, place.data(), 3 * sizeof(float));
+            target.object = object;
+            targets.push_back(target);
+        }
+        callVirtual(arrayType, kTypeDestruct, array); // freed either way
+        dropQuery();
+        done = listed;
+    }, kReadWait, error);
+    return ran && done;
+}
+
+bool readCamera(Camera& camera, std::string& error)
+{
+    if (!installed(error))
+        return false;
+    bool done = false;
+    const bool ran = onGameThread([&] {
+        const std::uintptr_t rtti = registry();
+        std::uintptr_t klass = 0;
+        const std::uintptr_t system = rtti ? systemNamed(rtti, "gameCameraSystem", klass) : 0;
+        const auto function = [&](const char* name, std::uint32_t params) {
+            const std::uintptr_t found = system ? classFunction(klass, nameHash(name)) : 0;
+            return found && half(found + kFuncParamCount) == params ? found : 0;
+        };
+        const std::uintptr_t transform = function("GetActiveCameraWorldTransform", 1), forward = function("GetActiveCameraForward", 0),
+                             up = function("GetActiveCameraUp", 0), fov = function("GetActiveCameraFOV", 0);
+        if (!transform || !forward || !up || !fov) {
+            error = "no gameCameraSystem.GetActiveCameraWorldTransform, Forward, Up or FOV";
+            return;
+        }
+        std::vector<Value> place(1), none;
+        Bytes ahead{}, top{}, degrees{}, unused{};
+        // The Transform given to be filled (an out parameter): its position a Vector4 first.
+        // Its Bool false (no active camera) leaves the Transform empty: a camera at the world's origin, not one.
+        const bool hasCamera = invoke(rtti, transform, system, place, unused, error) && error.empty() &&
+                               (!word(transform + kFuncReturn) || unused[0]);
+        if (!hasCamera || !invoke(rtti, forward, system, none, ahead, error) || !invoke(rtti, up, system, none, top, error) ||
+            !invoke(rtti, fov, system, none, degrees, error) || !error.empty()) {
+            if (error.empty())
+                error = "no active camera";
+            return;
+        }
+        std::memcpy(camera.place, place[0].data(), sizeof(camera.place));
+        std::memcpy(camera.ahead, ahead.data(), sizeof(camera.ahead));
+        std::memcpy(camera.up, top.data(), sizeof(camera.up));
+        std::memcpy(&camera.fov, degrees.data(), sizeof(camera.fov));
+        done = true;
     }, kReadWait, error);
     return ran && done;
 }

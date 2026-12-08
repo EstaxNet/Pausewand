@@ -208,6 +208,26 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!tile || group.empty() || !syntax::onlyKnown(*tile, {}, {}, why) || !callsRead(tile->payload, why))
                 return said("summonrow <group> <label> <calls>");
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
+        } else if (key == "mark") {
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...]";
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, why) || row->option("icon").empty())
+                return said(usage);
+            MarkLine mark{.label = row->label, .icon = row->option("icon"), .hostile = row->flags.contains("hostile"),
+                          .treasure = row->flags.contains("treasure")};
+            std::string classes;
+            syntax::firstWord(row->payload, mark.query, classes);
+            if (!mark.query.starts_with("TSQ_") || !identifier(mark.query) || classes.find(' ') != std::string::npos)
+                return bad(usage);
+            for (std::size_t from = 0; !classes.empty() && from <= classes.size();) {
+                const std::size_t comma = std::min(classes.find(',', from), classes.size());
+                const std::string name = classes.substr(from, comma - from);
+                if (!identifier(name))
+                    return bad(usage);
+                mark.classes.push_back(name);
+                from = comma + 1;
+            }
+            manifest.marks.push_back(std::move(mark));
         } else if (key == "group") {
             std::string type, group;
             if (!syntax::firstWord(rest, type, group) || group.empty() || !identifier(type))

@@ -1,6 +1,6 @@
 #pragma once
 
-// The Overlay page for an engine whose axes are right-handed with z up (CryEngine, REDengine 3): markers over the points
+// The Overlay page for an engine whose axes are right-handed with z up (CryEngine, REDengine 3 and 4): markers over the points
 // its mark lines find around the player, an arrow at the screen's edge for the closest out of view, a radar, a threat
 // alert, a session summary, a treasure detector. Drawn by the menu's overlay (SDK 1.2) while the menu is closed; the
 // camera and the points read through the engine's own Source.

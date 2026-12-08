@@ -2526,6 +2526,16 @@ static void red4Manifest()
     CHECK(rows && rows->summonRows.size() == 2 && rows->summonRows[0].group == "Companions" &&
           rows->summonRows[1].label == "MaxTac AV" && rows->summonRows[1].group == "Police AV");
     CHECK(!red4Lines("summonrow Companions\n") && error.find("summonrow <group> <label> <calls>") != std::string::npos);
+    const auto marks = red4Lines("mark Enemies icon=swords +hostile TSQ_EnemyNPC\n"
+                                 "mark \"Loot containers\" icon=chest +treasure TSQ_ALL gameLootContainerBase,gameItemDropObject\n");
+    const std::vector<std::string> lootClasses{"gameLootContainerBase", "gameItemDropObject"};
+    CHECK(marks && marks->marks.size() == 2 && marks->marks[0].hostile && marks->marks[0].query == "TSQ_EnemyNPC" &&
+          marks->marks[0].classes.empty() && marks->marks[1].label == "Loot containers" && marks->marks[1].treasure &&
+          marks->marks[1].classes == lootClasses);
+    CHECK(!red4Lines("mark Enemies TSQ_EnemyNPC\n"));                              // no icon
+    CHECK(!red4Lines("mark Enemies icon=swords player.GetHostiles()\n"));          // not a TSQ_ query
+    CHECK(!red4Lines("mark Enemies icon=swords TSQ_ALL gameNPC, gameDevice\n"));   // a space in the classes
+    CHECK(!red4Lines("mark Enemies icon=swords +glowing TSQ_ALL\n"));              // an unknown flag
     const auto summoning = red4Lines("summon $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
     CHECK(summoning && summoning->summon.ends_with("SummonVehicle(true, {type}, {key}, false)"));
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A

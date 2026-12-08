@@ -151,7 +151,7 @@ target_link_libraries(xm_red4 PUBLIC xm_core PRIVATE xm_red3 xm_cry) # xm_red3: 
 target_compile_definitions(xm_red4 PRIVATE NOMINMAX)
 
 # Player module for REDengine 4 games: the Player and World pages, from a manifest of the game's function calls.
-pausewand_player_module(red4_values modules/red4_values/red4_values.cpp)
+pausewand_player_module(red4_values modules/red4_values/red4_values.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(red4_values PRIVATE xm_core xm_red4 xm_pack)
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).

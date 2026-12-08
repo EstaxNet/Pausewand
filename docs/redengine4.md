@@ -69,6 +69,7 @@ describe "Full health" Back to full health at once.
 | `gold <call>` | The Player page's Gold to add: the call run with `{count}`, the amount typed. |
 | `amount [world] <label> default=<amount> <calls>` | An amount typed on the Player page, or the World page, run with `{count}` at each Enter. |
 | `describe <row text> <line>` | An explanation under that row. |
+| `mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...]` | One switch of the Overlay page (markers over the game, an arrow at the screen's edge, a radar, a threat alert, a treasure detector, as in the other kits): what the game's targeting system finds within the page's range around the character, seen or not (`GetTargetParts` with a search query of the game's, a `TSQ_` function: `TSQ_EnemyNPC`, `TSQ_NPC`, `TSQ_ALL`), maybe only the entities of those classes or their children (`gameLootContainerBase`); seen through the game's active camera. `+hostile`: an enemy (red, the threat alert); `+treasure`: a treasure (the detector). |
 
 Rows follow the grammar every engine shares: `<kind> [world] <label> [options] <call>`. A label with spaces is quoted.
 Lines starting with `#` are comments; one starting with a space continues the line before.
