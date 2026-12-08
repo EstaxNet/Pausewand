@@ -109,8 +109,9 @@ public:
 
     // The sub-page of that title, made the first time: modules naming the same page share it (the menu's own).
     Page& page(std::string title);
-    // The row of that title, put last (the menu's own page, made before the modules' pages, after them).
-    void moveLast(const std::string& title);
+    // Its sub-pages in this order of titles, whenever they are added (the same in every game, whichever module makes
+    // them and when); a page not named stays first, in the order it came (a creator's tools).
+    void order(std::vector<std::string> titles);
     // Page rebuilt each time it opens, for long lists.
     Page& dynamic(std::string title, Fill fill);
     void toggle(std::string label, bool* value);
@@ -179,6 +180,7 @@ private:
     Fill fill_;
     std::vector<Row> rows_;
     std::size_t selected_ = 0;
+    std::vector<std::string> order_; // its sub-pages' titles in their order (order())
 
     std::string loading_;
     std::string verb_;

@@ -1078,6 +1078,7 @@ void addPages(const PwHost* host)
         manifest.freeCamera.empty())
         return;
     PwPage* world = host->page(host->root, "World");
+    host->decorate(world, "world", "");
     if (!manifest.speed.empty()) {
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
         host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");

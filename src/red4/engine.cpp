@@ -1347,6 +1347,18 @@ static std::optional<std::vector<std::uintptr_t>> wantedClasses(std::uintptr_t r
     return classes;
 }
 
+// What names a target: its GetDisplayName (not a localization key, "LocKey#...", which a container gives: its line's
+// label then), and an item lying on the ground's record (its GetItemObject's GetItemID), which the catalog names.
+static void nameTarget(std::uintptr_t rtti, std::uintptr_t object, Target& target)
+{
+    Bytes text{}, item{}, id{};
+    callBare(rtti, object, "GetDisplayName", text, &target.name);
+    if (target.name.starts_with("LocKey#"))
+        target.name.clear();
+    if (callBare(rtti, object, "GetItemObject", item) && objectOf(item) && callBare(rtti, objectOf(item), "GetItemID", id))
+        target.record = Carried{id}.record();
+}
+
 // A target part's entity (gametargetingTargetPartInfo.GetComponent, then its GetEntity), the part's `size` bytes at
 // `part`; 0 when none.
 static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent, std::uintptr_t part, std::uint64_t size)
@@ -1361,8 +1373,8 @@ static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent,
     return objectOf(entity);
 }
 
-bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, std::vector<Target>& targets,
-                 std::string& error)
+bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, const std::string& unless,
+                 std::vector<Target>& targets, std::string& error)
 {
     if (!installed(error))
         return false;
@@ -1401,6 +1413,7 @@ bool readTargets(const std::string& query, float range, const std::vector<std::s
         const std::uintptr_t entries = listed ? word(array) : 0;
         const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
         targets.clear();
+        bool unlessAsked = false, unlessAnswered = false; // the `unless` getter: asked of an entity, answered by one
         for (std::uint32_t i = 0; entries && i < count; ++i) {
             const std::uintptr_t object = entityOf(rtti, component, entries + i * partSize, partSize);
             Bytes place{};
@@ -1410,16 +1423,29 @@ bool readTargets(const std::string& query, float range, const std::vector<std::s
                 continue; // another of its parts (a character has several): one mark per entity
             if (!wanted->empty() && std::ranges::none_of(*wanted, [&](std::uintptr_t c) { return derivesFrom(classOf(object), c); }))
                 continue;
+            if (!unless.empty()) {
+                Bytes answer{};
+                const bool answered = callBare(rtti, object, unless.c_str(), answer);
+                unlessAsked = true;
+                unlessAnswered = unlessAnswered || answered;
+                if (answered && answer[0])
+                    continue; // its getter says to leave it out (a container emptied)
+            }
             if (!callBare(rtti, object, "GetWorldPosition", place))
                 continue;
             Target target;
             std::memcpy(&target.x, place.data(), 3 * sizeof(float));
             target.object = object;
+            nameTarget(rtti, object, target);
             targets.push_back(target);
         }
         callVirtual(arrayType, kTypeDestruct, array); // freed either way
         dropQuery();
         done = listed;
+        if (done && unlessAsked && !unlessAnswered) { // a mistaken getter name: said, not every entity kept silently
+            error = std::format("no {}() without arguments on what {} finds", unless, query);
+            done = false;
+        }
     }, kReadWait, error);
     return ran && done;
 }

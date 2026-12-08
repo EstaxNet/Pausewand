@@ -82,11 +82,12 @@
 //     amount [world] <label> default=<amount> <calls>   an amount typed on the Player page, or the World page, run
 //                                            with {count} at each Enter
 //     describe <row text> <line>             an explanation under that row
-//     mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...]   one switch of the Overlay page: what
-//                                            the targeting system's search query (a TSQ_ function: TSQ_EnemyNPC,
-//                                            TSQ_NPC, TSQ_ALL) finds around the character, seen or not, maybe only
-//                                            the entities of those classes or their children; +hostile an enemy,
-//                                            +treasure a treasure
+//     mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...] [unless <Getter>()]   one switch of the
+//                                            Overlay page: what the targeting system's search query (a TSQ_
+//                                            function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) finds around the character,
+//                                            seen or not, maybe only the entities of those classes or their children,
+//                                            and not those whose Bool getter answers true (IsEmpty()); +hostile an
+//                                            enemy, +treasure a treasure
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
 
@@ -114,6 +115,7 @@ struct MarkLine {
     std::string label, icon;
     std::string query;                // a TSQ_ function giving the targeting system's search query
     std::vector<std::string> classes; // only entities of these classes (or their children); none: all
+    std::string unless;               // a Bool getter without arguments ("IsEmpty"): an entity answering true is left out
     bool hostile = false, treasure = false;
 };
 

@@ -119,12 +119,15 @@ bool readCarried(std::vector<Carried>& carried, std::string& error);
 struct Target {
     float x = 0, y = 0, z = 0;
     std::uintptr_t object = 0; // its entity, for telling one from another (an id, not to be followed)
+    std::string name;          // its GetDisplayName in the game's language, "" when it has none
+    std::uint64_t record = 0;  // an item lying on the ground: its record's TweakDBID (named by the catalog); 0 otherwise
 };
 // The things a search query finds (`query`, a TSQ_ function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) within `range` metres of
-// the character, seen or not; only those of `classes` (or their children) when some are given. At the game's next tick;
-// false and `error` when the game did not answer or has no targeting system.
-bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, std::vector<Target>& targets,
-                 std::string& error);
+// the character, seen or not; only those of `classes` (or their children) when some are given, and not those whose Bool
+// getter `unless` ("IsEmpty") answers true. At the game's next tick; false and `error` when the game did not answer, has
+// no targeting system, or none of the entities found has that getter.
+bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, const std::string& unless,
+                 std::vector<Target>& targets, std::string& error);
 
 // The active camera (gameCameraSystem): where it is, the directions it looks and its up (unit vectors, z up), its field
 // of view in degrees, as the game gives it.

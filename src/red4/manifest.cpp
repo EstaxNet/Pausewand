@@ -143,6 +143,44 @@ bool identifier(std::string_view text)
     return !std::isdigit(static_cast<unsigned char>(text.front()));
 }
 
+// A mark line's target, after its label and options: "<TSQ_ query> [<Class>,...] [unless <Getter>()]", read word by
+// word into `mark`; false when it is not that.
+bool markTarget(std::string_view payload, MarkLine& mark)
+{
+    constexpr std::string_view kCall = "()"; // after the getter's name
+    std::istringstream words{std::string(payload)};
+    std::string word, classes;
+    if (!(words >> mark.query) || !mark.query.starts_with("TSQ_") || !identifier(mark.query))
+        return false;
+    if (words >> word && word != "unless") {
+        classes = word;
+        if (!(words >> word))
+            word.clear();
+    }
+    if (word == "unless") {
+        std::string getter;
+        if (!(words >> getter) || !getter.ends_with(kCall))
+            return false;
+        mark.unless = getter.substr(0, getter.size() - kCall.size());
+        if (!identifier(mark.unless))
+            return false;
+    } else if (!word.empty()) {
+        return false; // a word after the classes that is no condition (a space in the classes)
+    }
+    if (words >> word)
+        return false; // anything after the condition
+    for (std::size_t from = 0; !classes.empty() && from <= classes.size();) {
+        const std::size_t comma = std::min(classes.find(',', from), classes.size());
+        const std::string name = classes.substr(from, comma - from);
+        if (!identifier(name))
+            return false;
+        mark.classes.push_back(name);
+        from = comma + 1;
+    }
+    return true;
+}
+
+
 } // namespace
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
@@ -209,24 +247,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return said("summonrow <group> <label> <calls>");
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "mark") {
-            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...]";
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [unless <Getter>()]";
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, why) || row->option("icon").empty())
                 return said(usage);
             MarkLine mark{.label = row->label, .icon = row->option("icon"), .hostile = row->flags.contains("hostile"),
                           .treasure = row->flags.contains("treasure")};
-            std::string classes;
-            syntax::firstWord(row->payload, mark.query, classes);
-            if (!mark.query.starts_with("TSQ_") || !identifier(mark.query) || classes.find(' ') != std::string::npos)
+            if (!markTarget(row->payload, mark))
                 return bad(usage);
-            for (std::size_t from = 0; !classes.empty() && from <= classes.size();) {
-                const std::size_t comma = std::min(classes.find(',', from), classes.size());
-                const std::string name = classes.substr(from, comma - from);
-                if (!identifier(name))
-                    return bad(usage);
-                mark.classes.push_back(name);
-                from = comma + 1;
-            }
             manifest.marks.push_back(std::move(mark));
         } else if (key == "group") {
             std::string type, group;

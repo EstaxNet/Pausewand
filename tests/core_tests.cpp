@@ -117,19 +117,26 @@ static void subMenusAndBack()
     CHECK(!menu.isOpen());
 }
 
-// A module naming the menu's own page adds to it, and the menu puts that page back last.
-static void sharedPageMovedLast()
+// A module naming the menu's own page adds to it, and the pages follow the menu's order whenever they come: the menu's
+// own page made first, the modules' after, a page the order does not name (a creator's tool) first.
+static void sharedPageAndPageOrder()
 {
     Menu menu("Root");
     bool a = false, b = false;
     menu.page("Pausewand").toggle("Language", &a);
+    menu.root().order({"Player", "World", "Overlay", "Inventory", "Add items", "Summon", "Pausewand"});
+    menu.page("Summon");
+    menu.page("Inventory");
+    menu.page("Discovery");
+    menu.page("Overlay");
     menu.page("Player");
     menu.page("Pausewand").toggle("Remove black bars", &b);
-    menu.root().moveLast("Pausewand");
-    const auto rows = menu.root().rows();
-    CHECK(rows.size() == 2);
-    CHECK(rows.back().label == "Pausewand");
-    CHECK(std::get<Link>(rows.back().kind).page->rows().size() == 2);
+    std::vector<std::string> titles;
+    for (const auto& row : menu.root().rows())
+        titles.push_back(row.label);
+    const std::vector<std::string> wanted{"Discovery", "Player", "Overlay", "Inventory", "Summon", "Pausewand"};
+    CHECK(titles == wanted);
+    CHECK(std::get<Link>(menu.root().rows().back().kind).page->rows().size() == 2);
 }
 
 static void sliderClamped()
@@ -2536,6 +2543,12 @@ static void red4Manifest()
     CHECK(!red4Lines("mark Enemies icon=swords player.GetHostiles()\n"));          // not a TSQ_ query
     CHECK(!red4Lines("mark Enemies icon=swords TSQ_ALL gameNPC, gameDevice\n"));   // a space in the classes
     CHECK(!red4Lines("mark Enemies icon=swords +glowing TSQ_ALL\n"));              // an unknown flag
+    const auto unless = red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless IsEmpty()\n"
+                                  "mark Alive icon=swords TSQ_EnemyNPC unless IsDead()\n");
+    CHECK(unless && unless->marks[0].unless == "IsEmpty" && unless->marks[0].classes.size() == 1 &&
+          unless->marks[1].unless == "IsDead" && unless->marks[1].classes.empty());
+    CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless IsEmpty\n")); // not a call
+    CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL unless\n"));
     const auto summoning = red4Lines("summon $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
     CHECK(summoning && summoning->summon.ends_with("SummonVehicle(true, {type}, {key}, false)"));
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A
@@ -3105,7 +3118,7 @@ int main()
     red4Manifest();
     red3Files();
     weighing();
-    sharedPageMovedLast();
+    sharedPageAndPageOrder();
     byteOrderMark();
     wholeValueLabels();
     enemiesLine();

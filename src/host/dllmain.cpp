@@ -134,12 +134,10 @@ void addBugPage(xm::Page& own, xm::Menu& menu, const std::filesystem::path& dir)
     });
 }
 
-// The rest of the menu's own page, after the modules' rows, and the page put after theirs: what helps when something
-// goes wrong.
+// The rest of the menu's own page, after the modules' rows: what helps when something goes wrong.
 void addOwnTools(xm::Menu& menu, const std::filesystem::path& dir)
 {
     xm::Page& own = menu.page("Pausewand");
-    menu.root().moveLast("Pausewand");
     addShortcutsPage(own, menu);
     own.action("Clear the cache", [] {
         xm::clearCache();
@@ -205,6 +203,8 @@ DWORD WINAPI start(LPVOID module)
 
     // Lives until the process ends: nothing is destroyed during game shutdown.
     auto* menu = new xm::Menu("Pausewand");
+    // The pages in the same order in every game.
+    menu->root().order({"Player", "World", "Overlay", "Inventory", "Add items", "Summon", "Pausewand"});
     // DLLs load from files only: the modules are copied out of the store into a cache of their own.
     const std::filesystem::path cache = appData / L"cache" / std::filesystem::path(exe).stem();
     addOwnSettings(*menu);

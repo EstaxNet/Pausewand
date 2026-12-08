@@ -21,7 +21,8 @@ date; until then, everything is under "Unreleased".
   shows, read from its archives), and the Summon page (the garage's
   vehicles, the game's named characters brought a few metres behind, and the manifest's own tiles: `summonrow`), and
   the Overlay page (`mark`: what the game's targeting system finds around the character, seen or not, marked through
-  its active camera). Switches and holds show in the manifest's
+  its active camera, each by its name, but not what a getter of its says true for: `unless IsEmpty()`). Switches and
+  holds show in the manifest's
   order. A call may keep its result for the next ones (`$x = ...`), run only when a condition holds
   (`if <getter> < 100`), or ignore a false result (`?`); the game's scripted functions, classes' static functions and
   enums by name are called as the engine calls them; the kit's own `set` writes an object's property.
@@ -41,6 +42,8 @@ date; until then, everything is under "Unreleased".
   game's own calls, never in the middle of one.
 - Unreal games: every item picture shows on the Add items and Inventory pages, also those whose texture the game
   freed while it was being made (loaded again).
+- The pages are in the same order in every game: Player, World, Overlay, Inventory, Add items, Summon, Pausewand.
+- REDengine games: the World page has its globe icon, as in the other games.
 - `Pausewand.log` names where a crash happened: the module, the address and the call stack of the fault.
 - The Spanish, Polish, Russian, Japanese, Korean and Chinese text of "Other characters die from the first hit."
 

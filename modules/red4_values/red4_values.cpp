@@ -549,11 +549,17 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
 {
     const xm::red4::MarkLine& mark = g_manifest->marks[line];
     std::vector<xm::red4::Target> targets;
-    if (!xm::red4::readTargets(mark.query, static_cast<float>(range), mark.classes, targets, error))
+    if (!xm::red4::readTargets(mark.query, static_cast<float>(range), mark.classes, mark.unless, targets, error))
         return false;
     for (const xm::red4::Target& target : targets) {
         overlay::Point point{target.x, target.y, target.z};
         point.id = std::format("{:x}", target.object);
+        point.title = target.name;
+        if (point.title.empty() && target.record) { // an item on the ground: named as the catalog names its record
+            const std::lock_guard lock(g_catalogLock);
+            if (const auto named = g_named.find(target.record); named != g_named.end())
+                point.title = named->second.title;
+        }
         point.line = line;
         point.hostile = mark.hostile;
         point.treasure = mark.treasure;
@@ -1516,6 +1522,7 @@ void addPages(const PwHost* host)
         manifest.worldAmounts.empty() && manifest.position.empty() && manifest.freeCamera.empty())
         return;
     PwPage* world = host->page(host->root, "World");
+    host->decorate(world, "world", "");
     // Game speed first, as in the other kits.
     if (!manifest.speed.empty()) {
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));

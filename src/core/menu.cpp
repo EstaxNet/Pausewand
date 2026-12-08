@@ -22,17 +22,31 @@ Page& Page::page(std::string title)
     return dynamic(std::move(title), {});
 }
 
-void Page::moveLast(const std::string& title)
+namespace {
+
+// A title's place in an order: its index, -1 when not named (before every named one).
+std::ptrdiff_t rankIn(const std::vector<std::string>& order, const std::string& title)
 {
-    if (const auto row = std::ranges::find(rows_, title, &Row::label); row != rows_.end())
-        std::rotate(row, std::next(row), rows_.end());
+    const auto found = std::ranges::find(order, title);
+    return found == order.end() ? -1 : found - order.begin();
+}
+
+} // namespace
+
+void Page::order(std::vector<std::string> titles)
+{
+    order_ = std::move(titles);
+    std::ranges::stable_sort(rows_, {}, [&](const Row& row) { return rankIn(order_, row.label); });
 }
 
 Page& Page::dynamic(std::string title, Fill fill)
 {
     auto child = std::make_unique<Page>(title, std::move(fill));
     Page& ref = *child;
-    rows_.push_back({std::move(title), Link{std::move(child)}});
+    // Before the first row ranked after it: in order(), whenever it comes.
+    const std::ptrdiff_t rank = rankIn(order_, title);
+    const auto at = std::ranges::find_if(rows_, [&](const Row& row) { return rankIn(order_, row.label) > rank; });
+    rows_.insert(at, {std::move(title), Link{std::move(child)}});
     return ref;
 }
 
