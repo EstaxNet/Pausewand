@@ -1,7 +1,6 @@
 #include "unreal/calls.hpp"
 
 #include <windows.h>
-#include <intrin.h>
 #include <tlhelp32.h>
 
 #include <Zydis/Zydis.h>
@@ -10,11 +9,13 @@
 #include <array>
 #include <utility>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <charconv>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <type_traits>
@@ -37,20 +38,22 @@ struct Pending {
 };
 
 ProcessEvent g_original = nullptr; // the trampoline: the game's first instructions, then a jump back
-std::atomic<Pending*> g_pending{nullptr};
+// The calls the module's threads asked, run in order by the game thread at its next ProcessEvent, as many as
+// kBatchBudget allows (the rest at the next one, a moment later): a slow call no longer holds the others' callers.
+std::mutex g_queueLock;                // guards g_queue
+std::deque<Pending*> g_queue;          // under g_queueLock
+std::atomic<int> g_queued{0};          // its size, read without the lock at each ProcessEvent
+constexpr auto kBatchBudget = std::chrono::milliseconds(2); // game-thread time per ProcessEvent for queued calls
+constexpr int kTakeWaitMs = 3000;      // a call not taken by then is dropped: the game is paused or loading
+constexpr int kStillRunningMs = 5000;  // a call taken but not back by then is said in the log (the game stuck in it)
+std::function<void(const std::string&)> g_warn; // setWarn's, set once before the detour runs
 DWORD g_gameThread = 0;
 thread_local bool t_running = false;
-// The detour's frame of the outermost game ProcessEvent this thread is in, null between them: a call runs only between
-// them, never inside one (a blueprint's chain of calls). The game's native code (an actor's EndPlay, a teardown) still
-// calls ProcessEvent from outside any: there the object check below is what guards. A frame rather than a count: a call
-// left without returning here (a fault or a longjmp caught above it) is seen gone when one at its level or above comes.
-thread_local void* t_outer = nullptr;
 // install's copy of the engine's tables (atomic: written by the installing thread, read by the game thread).
 std::atomic<const xm::unreal::Reader*> g_reader{nullptr};
 std::atomic<std::uint64_t> g_seen{0};          // passes through the detour, all threads
 std::atomic<std::uint64_t> g_seenOnGame{0};    // of which on the game thread
 std::atomic<std::uint32_t> g_lastThread{0};    // last thread seen, to spot the right one if the guess is wrong
-std::mutex g_callLock; // one call at a time from the pipe
 
 // The calls dropped (see block): filled once each, before the count that makes them seen.
 struct Block {
@@ -198,8 +201,9 @@ DWORD runGuarded(Pending* pending)
     return 0;
 }
 
-// A call asked by another thread, run here on the game thread between its ProcessEvents; its object checked right
-// before (the caller found it alive earlier, maybe before a load or a collection freed it).
+// A call asked by another thread, run here on the game thread at its next ProcessEvent; its object checked right before
+// (the caller found it alive earlier, maybe before a load or a collection freed it). Not held back until the game is
+// between two of its calls: a blocking load run there (an item's picture) waited forever in one game (2026-12-08).
 void runPending(Pending* pending)
 {
     const xm::unreal::Reader* reader = g_reader.load();
@@ -207,22 +211,37 @@ void runPending(Pending* pending)
     t_running = true;
     if (!pending->gone)
         pending->exception = runGuarded(pending);
-    t_outer = nullptr; // a fault caught in the call left the frame of a game call it was in
     t_running = false;
     pending->done = true;
+    WakeByAddressSingle(&pending->done); // its caller at once, not at its next poll (only the address is used)
+}
+
+// The queued calls, in order, until none is left or the batch's time is spent.
+void runQueued()
+{
+    const auto start = std::chrono::steady_clock::now();
+    do {
+        Pending* pending = nullptr;
+        {
+            const std::lock_guard lock(g_queueLock);
+            if (g_queue.empty())
+                return;
+            pending = g_queue.front();
+            g_queue.pop_front();
+            g_queued.fetch_sub(1, std::memory_order_relaxed);
+        }
+        runPending(pending);
+    } while (std::chrono::steady_clock::now() - start < kBatchBudget);
 }
 
 void __fastcall detour(void* object, void* function, void* params)
 {
     g_seen.fetch_add(1, std::memory_order_relaxed);
     g_lastThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
-    void* const frame = _AddressOfReturnAddress();
-    if (t_outer && frame >= t_outer)
-        t_outer = nullptr; // the call it marked was left without returning here
     if (!t_running && GetCurrentThreadId() == g_gameThread) {
         g_seenOnGame.fetch_add(1, std::memory_order_relaxed);
-        if (Pending* pending = !t_outer ? g_pending.exchange(nullptr) : nullptr)
-            runPending(pending);
+        if (g_queued.load(std::memory_order_relaxed) > 0)
+            runQueued();
     }
     if (g_tracing.load(std::memory_order_relaxed))
         trace(function, params);
@@ -230,12 +249,7 @@ void __fastcall detour(void* object, void* function, void* params)
         capture(object, function, params);
     if (dropped(function, params))
         return;
-    const bool outermost = !t_outer;
-    if (outermost)
-        t_outer = frame;
     g_original(object, function, params);
-    if (outermost)
-        t_outer = nullptr;
     if (params && reinterpret_cast<std::uintptr_t>(function) == g_addFunction.load(std::memory_order_acquire)) {
         const float in = *reinterpret_cast<const float*>(static_cast<std::uint8_t*>(params) + g_addIn);
         float& out = *reinterpret_cast<float*>(static_cast<std::uint8_t*>(params) + g_addOut);
@@ -564,6 +578,56 @@ std::string install(const xm::unreal::Reader& ue, int slot)
     return kBusy;
 }
 
+// Whether `pending` is done within `ms` milliseconds: woken by the game thread as soon as it is (WaitOnAddress).
+static bool waitDone(Pending& pending, int ms)
+{
+    const auto until = GetTickCount64() + static_cast<ULONGLONG>(ms);
+    for (;;) {
+        if (pending.done.load())
+            return true;
+        const ULONGLONG now = GetTickCount64();
+        if (now >= until)
+            return false;
+        bool undone = false;
+        WaitOnAddress(&pending.done, &undone, sizeof(undone), static_cast<DWORD>(until - now));
+    }
+}
+
+// A call put in the game thread's queue.
+static void enqueue(Pending& pending)
+{
+    const std::lock_guard lock(g_queueLock);
+    g_queue.push_back(&pending);
+    g_queued.fetch_add(1, std::memory_order_relaxed);
+}
+
+// A call taken out of the queue if the game thread has not taken it yet; false when it has (it is running).
+static bool takeBack(Pending& pending)
+{
+    const std::lock_guard lock(g_queueLock);
+    const auto queued = std::ranges::find(g_queue, &pending);
+    if (queued == g_queue.end())
+        return false;
+    g_queue.erase(queued);
+    g_queued.fetch_sub(1, std::memory_order_relaxed);
+    return true;
+}
+
+// Said in the log: a call the game thread took and has not given back, `ms` after it was asked.
+static void warnStillRunning(std::uintptr_t function, int ms)
+{
+    if (!g_warn)
+        return;
+    const xm::unreal::Reader* reader = g_reader.load();
+    g_warn(std::format("a call of {} asked {} s ago has not come back from the game thread",
+                       reader ? reader->nameOf(function) : std::format("0x{:X}", function), ms / 1000));
+}
+
+void setWarn(std::function<void(const std::string&)> warn)
+{
+    g_warn = std::move(warn);
+}
+
 std::string call(std::uintptr_t object, std::uintptr_t function, void* params)
 {
     return callEach(object, function, std::span<void* const>(&params, 1));
@@ -575,20 +639,16 @@ std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<v
         return {};
     if (!g_original)
         return "error: ProcessEvent not detoured";
-    const std::lock_guard lock(g_callLock);
     Pending pending{reinterpret_cast<void*>(object), reinterpret_cast<void*>(function), params[0]};
     if (params.size() > 1)
         pending.each = params.data(), pending.count = params.size();
-    g_pending = &pending;
-    for (int waited = 0; waited < 3000 && !pending.done; waited += 5)
-        Sleep(5);
-    if (!pending.done) {
-        // Taken back only if the game thread has not taken it meanwhile.
-        Pending* expected = &pending;
-        if (g_pending.compare_exchange_strong(expected, nullptr))
+    enqueue(pending);
+    if (!waitDone(pending, kTakeWaitMs)) {
+        if (takeBack(pending))
             return "error: the game thread did not run the call within 3 s (game paused or loading?)";
-        while (!pending.done)
-            Sleep(5);
+        // Running: waited out, said in the log while it does not come back (the game stuck in it).
+        for (int waited = kTakeWaitMs + kStillRunningMs; !waitDone(pending, kStillRunningMs); waited += kStillRunningMs)
+            warnStillRunning(function, waited);
     }
     if (pending.gone)
         return std::format("error: object 0x{:X} is gone (unloaded or collected): not called", object);

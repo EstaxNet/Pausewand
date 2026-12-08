@@ -1340,6 +1340,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (host->version >> 16 != PW_SDK_VERSION_MAJOR || host->size < offsetof(PwHost, info) + sizeof(host->info))
         return false;
     g_host = host;
+    calls::setWarn(say); // before the detour runs: a game call that does not come back is said in the log
     xm::setLanguageSource(host->language);
     std::string sealedTheme, sealedTranslations;
     const auto manifest = xm::modules::findManifest(host, xm::parseManifest, xm::modules::anyManifest, sealedTheme, sealedTranslations);

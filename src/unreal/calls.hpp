@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -62,6 +63,8 @@ inline std::optional<Array> arrayIn(const std::vector<std::uint8_t>& params, std
 // `ue` is kept (copied) to check, on the game thread right before each call, that its object is still alive.
 // Returns an error message starting with "error", or a report when the detour is in place.
 std::string install(const xm::unreal::Reader& ue, int slot);
+// Where a call that does not come back is said (the module's log): once its game thread took it, every 5 s it runs.
+void setWarn(std::function<void(const std::string&)> warn);
 // Whether an install error may pass on a later try (a timing matter); any other will not change, and is not retried.
 bool retryable(const std::string& error);
 // ProcessEvent(object, function, params) on the game thread. Waits up to 3 s. "" on success, or an error.

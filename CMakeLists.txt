@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Pausewand VERSION 0.6.0 LANGUAGES CXX)
+project(Pausewand VERSION 0.6.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -77,7 +77,7 @@ FetchContent_MakeAvailable(zydis)
 # shared by the player module and creator tools.
 add_library(xm_unreal STATIC src/unreal/calls.cpp src/unreal/holder.cpp src/unreal/inventory.cpp)
 target_include_directories(xm_unreal PUBLIC src)
-target_link_libraries(xm_unreal PUBLIC xm_core PRIVATE Zydis)
+target_link_libraries(xm_unreal PUBLIC xm_core Synchronization PRIVATE Zydis) # Synchronization: WaitOnAddress
 target_compile_definitions(xm_unreal PRIVATE NOMINMAX)
 
 # CryEngine games: Lua chunks run in the game's own script system, on its main thread. Shared by the player module and

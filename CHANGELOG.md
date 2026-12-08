@@ -7,6 +7,20 @@ games repository, with the game version they were made on.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
 date; until then, everything is under "Unreleased".
 
+## [0.6.1] - 2026-12-08
+
+### Fixed
+
+- Unreal games: a game that froze as the item pictures began to load (0.6.0). A call of the game's functions runs again
+  at the game's next one, as before 0.6.0, not held back until the game is between two of its calls: a blocking load
+  run there waited forever. It still checks, right before it runs, that its object is alive.
+
+### Changed
+
+- Unreal games: the module's calls of the game's functions wait in a queue, several run at each of the game's calls
+  rather than one at a time, and their callers are woken as soon as they are done: the item pictures load a little
+  faster. A call that does not come back from the game is named in `Pausewand.log`, every 5 s.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added
