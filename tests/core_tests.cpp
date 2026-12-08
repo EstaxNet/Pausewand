@@ -21,6 +21,7 @@
 #include "red3/manifest.hpp"
 #include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
+#include "red4/resources.hpp"
 #include "../modules/common/fov.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
@@ -2302,6 +2303,140 @@ static void red4Bindings()
     CHECK(!xm::red4::parseBindings("{}").found());
 }
 
+// Little-endian bytes of a number, for the files the tests build.
+template <typename T>
+static std::string le(T value)
+{
+    std::string bytes(sizeof(T), '\0');
+    std::memcpy(bytes.data(), &value, sizeof(T));
+    return bytes;
+}
+
+// A CR2W property: its name's and type's indexes, its size (counting itself), its value.
+static std::string cr2wProperty(std::uint16_t name, std::uint16_t type, const std::string& value)
+{
+    return le(name) + le(type) + le(static_cast<std::uint32_t>(4 + value.size())) + value;
+}
+
+// A CR2W struct's value: a zero byte, its fields, a zero name.
+static std::string cr2wStruct(const std::string& fields)
+{
+    return std::string(1, '\0') + fields + std::string(2, '\0');
+}
+
+// A CR2W file as the engine writes one: its names (the first empty), imports, and one object of `klass` (a name's index)
+// holding `fields`.
+static std::string cr2wFile(const std::vector<std::string>& names, const std::vector<std::string>& imports, std::uint16_t klass,
+                            const std::string& fields)
+{
+    std::string strings, nameTable, importTable;
+    for (const std::string& name : names) {
+        nameTable += le(static_cast<std::uint32_t>(strings.size())) + le(std::uint32_t{0});
+        strings += name + '\0';
+    }
+    for (const std::string& path : imports) {
+        importTable += le(static_cast<std::uint32_t>(strings.size())) + le(std::uint32_t{0});
+        strings += path + '\0';
+    }
+    const std::string chunk = std::string(1, '\0') + fields;
+    const std::uint32_t stringsAt = 160, namesAt = stringsAt + static_cast<std::uint32_t>(strings.size());
+    const std::uint32_t importsAt = namesAt + static_cast<std::uint32_t>(nameTable.size());
+    const std::uint32_t exportsAt = importsAt + static_cast<std::uint32_t>(importTable.size()), chunkAt = exportsAt + 24;
+    std::string file = "CR2W" + std::string(36, '\0');
+    const std::pair<std::uint32_t, std::uint32_t> tables[10] = {{stringsAt, static_cast<std::uint32_t>(strings.size())},
+                                                                {namesAt, static_cast<std::uint32_t>(names.size())},
+                                                                {importsAt, static_cast<std::uint32_t>(imports.size())},
+                                                                {0, 0},
+                                                                {exportsAt, 1}};
+    for (const auto& [offset, count] : tables)
+        file += le(offset) + le(count) + le(std::uint32_t{0});
+    file += strings + nameTable + importTable;
+    file += le(klass) + le(std::uint16_t{0}) + le(std::uint32_t{0}) + le(static_cast<std::uint32_t>(chunk.size())) + le(chunkAt) +
+            le(std::uint32_t{0}) + le(std::uint32_t{0});
+    return file + chunk;
+}
+
+// REDengine 4's files: an icon atlas and its texture read from CR2W files, an icon cut from it, an archive's file.
+static void red4Resources()
+{
+    // An atlas: an enum first (a plain value of two bytes), then its slots, the first naming its texture and a part.
+    enum : std::uint16_t { kAtlas = 1, kSlots, kSlotsType, kTexture, kTextureType, kParts, kPartsType, kPartName, kCName,
+                           kIcon, kRect, kRectF, kLeft, kFloat, kTop, kRight, kBottom, kPlatform, kPlatformType, kPc };
+    const std::vector<std::string> names = {"", "inkTextureAtlas", "slots", "[3]inkTextureSlot", "texture", "raRef:CBitmapTexture",
+        "parts", "array:inkTextureAtlasMapper", "partName", "CName", "icon_a", "clippingRectInUVCoords", "RectF", "Left",
+        "Float", "Top", "Right", "Bottom", "cookingPlatform", "ECookingPlatform", "PLATFORM_PC"};
+    const std::string rect = cr2wStruct(cr2wProperty(kLeft, kFloat, le(0.25f)) + cr2wProperty(kTop, kFloat, le(0.0f)) +
+                                        cr2wProperty(kRight, kFloat, le(0.75f)) + cr2wProperty(kBottom, kFloat, le(0.5f)));
+    const std::string part = cr2wStruct(cr2wProperty(kPartName, kCName, le(std::uint16_t{kIcon})) + cr2wProperty(kRect, kRectF, rect));
+    const std::string slot = cr2wStruct(cr2wProperty(kTexture, kTextureType, le(std::uint16_t{1})) +
+                                        cr2wProperty(kParts, kPartsType, le(std::uint32_t{1}) + part));
+    const std::string atlasFields = cr2wProperty(kPlatform, kPlatformType, le(std::uint16_t{kPc})) +
+                                    cr2wProperty(kSlots, kSlotsType, le(std::uint32_t{2}) + slot + cr2wStruct(""));
+    std::string error;
+    const auto atlasFile = xm::red4::readCr2w(cr2wFile(names, {"base\\icons\\a.xbm"}, kAtlas, atlasFields), error);
+    CHECK(atlasFile && error.empty() && atlasFile->chunks.size() == 1);
+    const xm::red4::Node* platform = atlasFile && !atlasFile->chunks.empty() ? atlasFile->chunks[0].second.field("cookingPlatform") : nullptr;
+    CHECK(platform && atlasFile->name(*platform) == "PLATFORM_PC");
+    const auto atlas = atlasFile ? xm::red4::readAtlas(*atlasFile, error) : std::nullopt;
+    CHECK(atlas && atlas->texture == "base\\icons\\a.xbm" && atlas->parts.size() == 1);
+    CHECK(atlas && atlas->parts.contains(xm::red4::nameHash("icon_a")) &&
+          atlas->parts.at(xm::red4::nameHash("icon_a")) == (std::array<float, 4>{0.25f, 0.0f, 0.75f, 0.5f}));
+    CHECK(!xm::red4::readCr2w("CR2W", error) && !error.empty());                        // cut short
+    CHECK(!xm::red4::readCr2w(cr2wFile(names, {}, kAtlas, atlasFields).substr(0, 300), error)); // an object past its end
+    const std::string damagedCount = cr2wProperty(kSlots, kSlotsType, le(std::uint32_t{0xFFFFFFFF}) + slot);
+    CHECK(!xm::red4::readCr2w(cr2wFile(names, {}, kAtlas, damagedCount), error)); // stops at its end, not at 4 billion items
+
+    // A texture, 4 x 2, 8-bit RGBA (no compression written: the default), its rows bottom up: read upright.
+    const std::vector<std::string> textureNames = {"", "CBitmapTexture", "width", "Uint32", "height"};
+    const std::string textureFields = cr2wProperty(2, 3, le(std::uint32_t{4})) + cr2wProperty(4, 3, le(std::uint32_t{2}));
+    const auto textureFile = xm::red4::readCr2w(cr2wFile(textureNames, {}, 1, textureFields), error);
+    std::string pixels(4 * 2 * 4, '\0');
+    for (int x = 0; x < 4; ++x) {
+        pixels[x * 4] = static_cast<char>(200);     // the bottom row, first in the file: red
+        pixels[16 + x * 4 + 1] = static_cast<char>(200); // the top row: green
+        pixels[x * 4 + 3] = pixels[16 + x * 4 + 3] = static_cast<char>(255);
+    }
+    int width = 0, height = 0;
+    const std::vector<std::uint8_t> rgba = textureFile ? xm::red4::readTexture(*textureFile, pixels, width, height, error)
+                                                       : std::vector<std::uint8_t>{};
+    CHECK(width == 4 && height == 2 && rgba.size() == 32 && rgba[1] == 200 && rgba[16] == 200);
+
+    // The atlas's part (its middle half, the top row): 2 x 1, centered in a transparent square of 2.
+    int side = 0;
+    const std::array<float, 4> partRect = atlas && !atlas->parts.empty() ? atlas->parts.begin()->second : std::array<float, 4>{};
+    const std::vector<std::uint8_t> icon = xm::red4::iconOf(rgba, width, height, partRect, 128, side);
+    CHECK(side == 2 && icon.size() == 16 && icon[3] == 255 && icon[1] == 200 && icon[11] == 0); // the row on top here: 0 of 1
+    const std::vector<std::uint8_t> small = xm::red4::iconOf(rgba, width, height, {0, 0, 1, 1}, 2, side);
+    // The whole texture in a square of 4 (a transparent row above and below), averaged into 2 x 2: half covered.
+    CHECK(side == 2 && small[1] == 200 && small[8] == 200 && small[3] == 128);
+    CHECK(xm::red4::iconOf(rgba, width, height, {0.5f, 0, 0.5f, 1}, 128, side).empty() && side == 0); // no pixel
+
+    // An archive holding one file of two stored segments (its CR2W, its buffer); a packed one, nothing to unpack it.
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "pw_red4_archive";
+    std::filesystem::create_directories(folder);
+    const std::string first = "CR2Wbytes", second = "pixels", packed = "KARK0000kraken";
+    std::string data = first + second + packed;
+    std::string index = le(std::uint32_t{0}) + le(std::uint32_t{0}) + le(std::uint64_t{0}) + le(std::uint32_t{2}) +
+                        le(std::uint32_t{3}) + le(std::uint32_t{0});
+    const auto fileEntry = [](std::uint64_t hash, std::uint32_t first, std::uint32_t end) {
+        return le(hash) + le(std::uint64_t{0}) + le(std::uint32_t{0}) + le(first) + le(end) + le(std::uint64_t{0}) + std::string(20, '\0');
+    };
+    index += fileEntry(xm::red4::nameHash("base\\a.xbm"), 0, 2) + fileEntry(xm::red4::nameHash("base\\b.xbm"), 2, 3);
+    const std::uint64_t dataAt = 20;
+    index += le(dataAt) + le(static_cast<std::uint32_t>(first.size())) + le(static_cast<std::uint32_t>(first.size()));
+    index += le(dataAt + first.size()) + le(static_cast<std::uint32_t>(second.size())) + le(static_cast<std::uint32_t>(second.size()));
+    index += le(dataAt + first.size() + second.size()) + le(static_cast<std::uint32_t>(packed.size())) + le(std::uint32_t{100});
+    std::ofstream(folder / "test.archive", std::ios::binary)
+        << "RDAR" << le(std::uint32_t{12}) << le(dataAt + data.size()) << le(static_cast<std::uint32_t>(index.size())) << data << index;
+    const xm::red4::Archives archives({folder, folder / "missing"}, nullptr);
+    CHECK(archives.size() == 2);
+    const std::vector<std::string> parts = archives.read(xm::red4::nameHash("base\\a.xbm"), error);
+    CHECK(parts == (std::vector<std::string>{first, second}));
+    CHECK(archives.read(xm::red4::nameHash("base\\b.xbm"), error).empty() && error.find("unpack") != std::string::npos);
+    CHECK(archives.read(xm::red4::nameHash("base\\c.xbm"), error).empty() && error == "in no archive");
+    std::filesystem::remove_all(folder);
+}
+
 // REDengine 4: a manifest of function calls, each call's parts, the engine's hashes.
 static void red4Manifest()
 {
@@ -2956,6 +3091,7 @@ int main()
     manifestSyntax();
     red3Manifest();
     red4Bindings();
+    red4Resources();
     red4Manifest();
     red3Files();
     weighing();

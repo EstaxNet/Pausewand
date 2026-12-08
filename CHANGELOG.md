@@ -17,7 +17,8 @@ date; until then, everything is under "Unreleased".
   to add and amounts on both pages, values shown at the top of the Player page, the World page's Game speed and saved
   positions, the World page's Free camera and Fly (moved with the player's own keys, read from the game's settings), the
   world's weather, the Pausewand page's Field of view, and the Add items and Inventory pages (the game's
-  item records, named and described in its language, filed by the manifest's groups), and the Summon page (the garage's
+  item records, named and described in its language, filed by the manifest's groups, with the pictures its inventory
+  shows, read from its archives), and the Summon page (the garage's
   vehicles, the game's named characters brought a few metres behind, and the manifest's own tiles: `summonrow`).
   Switches and holds show in the manifest's
   order. A call may keep its result for the next ones (`$x = ...`), run only when a condition holds

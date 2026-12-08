@@ -6,6 +6,7 @@
 #include "red4/bindings.hpp"
 #include "red4/engine.hpp"
 #include "red4/manifest.hpp"
+#include "red4/resources.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
@@ -13,6 +14,7 @@
 #include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 
 #include <pausewand.h>
@@ -37,9 +39,12 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -336,6 +341,7 @@ void runCalls(const std::string& text, const std::string& what, const std::strin
 struct CatalogItem {
     std::string key, title, group, description; // key: the record's TweakDBID, "0x..." (the give line's {key})
     std::string kind;                           // its type in the game's language, for a carried one's details
+    std::string picture;                        // its icon's key (its UIIcon record's iconKey, "0x..."), "" when none
 };
 
 // The qualities, in the Quality stat's order (Common 0 to Legendary 4); gamedataQuality's names too.
@@ -395,6 +401,7 @@ struct CarriedItem {
     std::string id, title, group, description; // id: its gameItemID's bytes, "0x..." (the remove line's {item})
     std::string key;                            // its catalog tile's key (the give line's {key})
     int quantity = 0;
+    std::string picture;                        // its catalog item's
 };
 
 std::mutex g_catalogLock;
@@ -417,6 +424,105 @@ long long g_catalogTriedMs = -kCatalogRetryMs;              // worker only
 std::string recordKey(std::uint64_t id)
 {
     return std::format("0x{:016X}", id);
+}
+
+// ---- The items' pictures: each icon's part of its atlas (inkatlas), cut from the atlas's texture, read from the
+// game's archives on a thread of their own (a long read the worker does not wait on; whatever happens there, the game
+// goes on without pictures).
+
+xm::modules::pictures::Store g_pictures;
+constexpr int kPictureSide = 128; // pixels each way at most: a tile's picture is smaller, and 3000 of them stay light
+constexpr int kIconReadTries = 3; // the icon records asked this many times (kCatalogRetryMs apart) before giving up
+
+// The game's Oodle (in its bin\x64, loaded by the game) unpacking a Kraken segment; -1 when it is not there. Given its
+// decoder's memory: the game's Oodle asserts (and the game stops) when it would allocate its own.
+std::int64_t unpackKraken(const void* packed, std::int64_t packedSize, void* out, std::int64_t size)
+{
+    using Decompress = std::int64_t (*)(const void*, std::int64_t, void*, std::int64_t, int, int, int, void*, std::int64_t,
+                                        void*, void*, void*, std::int64_t, int);
+    using MemoryNeeded = std::int64_t (*)(int compressor, std::int64_t size);
+    static const HMODULE oodle = GetModuleHandleW(L"oo2ext_7_win64.dll");
+    static const auto decompress = oodle ? reinterpret_cast<Decompress>(GetProcAddress(oodle, "OodleLZ_Decompress")) : nullptr;
+    static const auto needed = oodle ? reinterpret_cast<MemoryNeeded>(GetProcAddress(oodle, "OodleLZDecoder_MemorySizeNeeded")) : nullptr;
+    constexpr int kAnyCompressor = -1, kFuzzSafe = 1, kThreadPhaseAll = 3; // checked input, single-threaded
+    if (!decompress || !needed)
+        return -1;
+    std::vector<std::uint8_t> memory(static_cast<std::size_t>(std::max<std::int64_t>(0, needed(kAnyCompressor, size))));
+    return decompress(packed, packedSize, out, size, kFuzzSafe, 0, 0, nullptr, 0, nullptr, nullptr, memory.data(),
+                      static_cast<std::int64_t>(memory.size()), kThreadPhaseAll);
+}
+
+// The game's folder (its executable in bin\x64).
+std::filesystem::path gameFolder()
+{
+    return xm::modules::runningExecutable().parent_path().parent_path().parent_path();
+}
+
+// An atlas's parts and its texture's pixels (upright RGBA); no pixels, with `why`, when a file could not be read.
+struct AtlasPixels {
+    std::unordered_map<std::uint64_t, std::array<float, 4>> parts;
+    std::vector<std::uint8_t> rgba;
+    int width = 0, height = 0;
+};
+AtlasPixels atlasPixels(const xm::red4::Archives& archives, std::uint64_t path, std::string& why)
+{
+    AtlasPixels pixels;
+    std::vector<std::string> atlasFile = archives.read(path, why);
+    const std::optional<xm::red4::Cr2w> file = atlasFile.empty() ? std::nullopt : xm::red4::readCr2w(std::move(atlasFile[0]), why);
+    std::optional<xm::red4::Atlas> atlas = file ? xm::red4::readAtlas(*file, why) : std::nullopt;
+    if (!atlas)
+        return pixels;
+    pixels.parts = std::move(atlas->parts);
+    std::vector<std::string> texture = archives.read(xm::red4::nameHash(atlas->texture), why); // its CR2W, then its pixels
+    if (texture.size() < 2)
+        return why = why.empty() ? "its texture holds no pixels" : why, pixels;
+    if (const std::optional<xm::red4::Cr2w> header = xm::red4::readCr2w(std::move(texture[0]), why))
+        pixels.rgba = xm::red4::readTexture(*header, texture[1], pixels.width, pixels.height, why);
+    return pixels;
+}
+
+// The pictures of `wanted` (icon keys), each cut from its atlas's texture: atlases read one at a time, each texture
+// decoded once for all its parts.
+void loadPictures(std::vector<std::uint64_t> wanted)
+{
+    try {
+        g_pictures.expect(wanted.size());
+        std::map<std::uint64_t, xm::red4::Icon> icons;
+        std::string error;
+        // A load or a pause can keep the game from answering: tried again, as the catalog is.
+        for (int tries = 1; !xm::red4::readIcons(icons, error); ++tries) {
+            if (tries == kIconReadTries)
+                throw std::runtime_error("icons: " + error);
+            std::this_thread::sleep_for(std::chrono::milliseconds(kCatalogRetryMs));
+        }
+        std::map<std::uint64_t, std::vector<std::pair<std::uint64_t, std::uint64_t>>> byAtlas; // atlas -> (icon, part)
+        for (const std::uint64_t icon : wanted)
+            if (const auto found = icons.find(icon); found != icons.end())
+                byAtlas[found->second.atlas].emplace_back(icon, found->second.part);
+            else
+                g_pictures.add(recordKey(icon), {}, 0, 0, "no icon record");
+        const std::filesystem::path pc = gameFolder() / "archive" / "pc";
+        const xm::red4::Archives archives({pc / "content", pc / "ep1"}, unpackKraken);
+        for (const auto& [atlasPath, parts] : byAtlas) {
+            std::string why;
+            const AtlasPixels atlas = atlasPixels(archives, atlasPath, why);
+            for (const auto& [icon, part] : parts) {
+                const auto rect = atlas.parts.find(part);
+                int side = 0;
+                std::vector<std::uint8_t> picture;
+                if (!atlas.rgba.empty() && rect != atlas.parts.end())
+                    picture = xm::red4::iconOf(atlas.rgba, atlas.width, atlas.height, rect->second, kPictureSide, side);
+                g_pictures.add(recordKey(icon), std::move(picture), side, side,
+                               atlas.rgba.empty()            ? std::format("atlas {:016X}: {}", atlasPath, why)
+                               : rect == atlas.parts.end() ? "not in its atlas"
+                                                             : "its part holds no pixel");
+            }
+        }
+        say(std::format("pictures: {}, {} archived files indexed", g_pictures.tally(), archives.size()));
+    } catch (const std::exception& error) {
+        g_pictures.expect(0); // none more coming: the pages stop saying they are loading
+        say(std::string("pictures not read: ") + error.what());
+    }
 }
 
 // A carried item's gameItemID as the remove line takes it: its bytes in memory order, "0x...".
@@ -487,6 +593,12 @@ bool carriedWanted()
     return !g_manifest->remove.empty() && now - g_carriedWanted.load() < kCarriedWantedMs && now - g_carriedReadMs >= kCarriedEveryMs;
 }
 
+// An item's picture's key: its icon's iconKey, as loadPictures keeps it; "" when it has none.
+std::string pictureKey(const xm::red4::Item& item)
+{
+    return item.icon ? recordKey(xm::red4::iconKey(item.icon)) : "";
+}
+
 // On the worker, once the character is there: every named item of a type a group line names.
 void readCatalog()
 {
@@ -509,15 +621,26 @@ void readCatalog()
             const xm::red4::Item*& kept = best[{*group->second, item.name}];
             if (!kept || item.quality > kept->quality || (item.quality == kept->quality && item.id < kept->id))
                 kept = &item;
-            named[item.id] = {"", item.name, *group->second, item.description, item.kind};
+            named[item.id] = {"", item.name, *group->second, item.description, item.kind, ""};
         }
     std::vector<CatalogItem> catalog;
-    for (const auto& [shown, item] : best)
+    std::set<std::uint64_t> pictures; // the icons shown, each read once
+    for (const auto& [shown, item] : best) {
         catalog.push_back({recordKey(item->id), shown.second, shown.first,
-                           details(item->kind, qualityOf(*item), nullptr, item->description)});
+                           details(item->kind, qualityOf(*item), nullptr, item->description), item->kind, pictureKey(*item)});
+        if (item->icon)
+            pictures.insert(xm::red4::iconKey(item->icon));
+    }
+    if (pictures.empty()) // the icon resolver missing (a game update): no archive read for nothing
+        say("pictures: no item's icon found");
+    else
+        std::thread(loadPictures, std::vector<std::uint64_t>(pictures.begin(), pictures.end())).detach();
     // A carried record's tile: the one shown under its name, whichever record it is.
-    for (auto& [id, item] : named)
-        item.key = recordKey(best.at({item.group, item.title})->id);
+    for (auto& [id, item] : named) {
+        const xm::red4::Item& tile = *best.at({item.group, item.title});
+        item.key = recordKey(tile.id);
+        item.picture = pictureKey(tile);
+    }
     say(std::format("catalog: {} item records, {} shown", items.size(), catalog.size()));
     const std::lock_guard lock(g_catalogLock);
     g_catalog = std::move(catalog);
@@ -548,7 +671,7 @@ void readCarried()
             continue; // an item no group names: a quest's, a shard
         g_carried.push_back({itemKey(item.id), named->second.title, named->second.group,
                              details(named->second.kind, qualityOf(item), &item, named->second.description), named->second.key,
-                             item.quantity});
+                             item.quantity, named->second.picture});
         g_carriedByKey[named->second.key] += item.quantity;
     }
     std::ranges::sort(g_carried, {}, [](const CarriedItem& item) { return std::tie(item.group, item.title, item.id); });
@@ -576,7 +699,9 @@ void fillCatalog(PwPage* page, void*)
         g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()),
                      found == carried.end() ? "" : std::format("x {}", found->second).c_str(), "", false);
         g_host->describe(page, item.description.c_str());
+        g_pictures.show(g_host, page, item.picture);
     }
+    g_pictures.loading(g_host, page);
 }
 
 void fillCarried(PwPage* page, void*)
@@ -595,7 +720,9 @@ void fillCarried(PwPage* page, void*)
     for (const CarriedItem& item : g_carriedShown) {
         g_host->tile(page, item.title.c_str(), xm::tr(item.group.c_str()), std::format("x {}", item.quantity).c_str(), "", false);
         g_host->describe(page, item.description.c_str());
+        g_pictures.show(g_host, page, item.picture);
     }
+    g_pictures.loading(g_host, page);
 }
 
 // What a banner names: "Overture", or "Overture x3" for more than one.

@@ -863,6 +863,36 @@ void readType(std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localiz
     item.type = enumGetter(rtti, objectOf(type), "Type");
 }
 
+// The game's icon resolver (gameuiIconsNameResolver.GetIconsNameResolver, kept by the game), 0 when none.
+std::uintptr_t iconResolver(std::uintptr_t rtti)
+{
+    const std::uintptr_t klass = callVirtual(rtti, kRegistryGetClass, nameHash("gameuiIconsNameResolver"));
+    const std::uintptr_t get = klass ? classFunction(klass, nameHash("GetIconsNameResolver")) : 0;
+    std::vector<Value> none;
+    Bytes handle{};
+    std::string error;
+    if (!get || half(get + kFuncParamCount) != 0 || !invoke(rtti, get, 0, none, handle, error) || !error.empty())
+        return 0;
+    return objectOf(handle);
+}
+
+// An item's icon record (TranslateItemToIconTweak(item, useMaleGender false), as the inventory asks), 0 when none.
+std::uint64_t iconRecordOf(std::uintptr_t rtti, std::uintptr_t resolver, std::uint64_t item)
+{
+    const std::uintptr_t translate = resolver ? methodOf(resolver, "TranslateItemToIconTweak") : 0;
+    if (!translate || half(translate + kFuncParamCount) != 2)
+        return 0;
+    std::vector<Value> values(2); // the item, then false
+    std::memcpy(values[0].data(), &item, sizeof(item));
+    Bytes result{};
+    std::string error;
+    if (!invoke(rtti, translate, resolver, values, result, error) || !error.empty())
+        return 0;
+    std::uint64_t icon = 0;
+    std::memcpy(&icon, result.data(), sizeof(icon));
+    return icon;
+}
+
 // An item record's id, name and description in the game's language, quality and type.
 std::optional<Item> itemOf(std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localize)
 {
@@ -1365,9 +1395,27 @@ bool readCharacters(std::vector<Character>& characters, std::string& error)
 bool readItems(std::vector<Item>& items, std::string& error)
 {
     items.clear();
+    std::optional<std::uintptr_t> resolver; // found at the first record, on the game's thread
     return eachRecord("gamedataItem_Record", "item", error, [&](std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localize) {
-        if (std::optional<Item> item = itemOf(rtti, record, localize))
-            items.push_back(std::move(*item));
+        std::optional<Item> item = itemOf(rtti, record, localize);
+        if (!item)
+            return;
+        if (!resolver)
+            resolver = iconResolver(rtti);
+        if (!item->name.empty()) // only a named one is shown
+            item->icon = iconRecordOf(rtti, *resolver, item->id);
+        items.push_back(std::move(*item));
+    });
+}
+
+bool readIcons(std::map<std::uint64_t, Icon>& icons, std::string& error)
+{
+    icons.clear();
+    return eachRecord("gamedataUIIcon_Record", "icon", error, [&](std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t) {
+        Bytes id{}, atlas{}, part{};
+        if (callBare(rtti, record, "GetID", id) && callBare(rtti, record, "AtlasResourcePath", atlas) &&
+            callBare(rtti, record, "AtlasPartName", part) && objectOf(atlas) && objectOf(part))
+            icons[iconKey(objectOf(id))] = {objectOf(atlas), objectOf(part)};
     });
 }
 

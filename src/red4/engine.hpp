@@ -64,10 +64,21 @@ struct Item {
     std::uint64_t type = 0; // its gamedataItemType value's name, hashed (nameHash("Wea_AssaultRifle")), 0 when none
     int quality = -1;       // its quality record's Value (higher is better), -1 when none
     std::uint64_t qualityName = 0; // its quality's gamedataQuality name, hashed (nameHash("EpicPlus")), 0 when none
+    std::uint64_t icon = 0;        // its icon's UIIcon record (TweakDBID, its hash and length: iconKey), as the game's
+                                   // inventory finds it (gameuiIconsNameResolver); 0 when none
 };
 // Every item record of TweakDB (gamedataItem_Record and its subclasses), read at the game's ticks a few hundred at a time;
 // false and `error` when the game did not answer or has no TweakDB to read.
 bool readItems(std::vector<Item>& items, std::string& error);
+
+// An icon of TweakDB (gamedataUIIcon_Record): its atlas's path, hashed (the archives' key), and its part's name, hashed.
+struct Icon {
+    std::uint64_t atlas = 0, part = 0;
+};
+// A TweakDBID as icons are matched: its name's hash and length, without the offset the game may add above.
+constexpr std::uint64_t iconKey(std::uint64_t id) { return id & 0xFF'FFFF'FFFFull; }
+// Every icon record of TweakDB, by its iconKey, read like the items; false and `error` when the game did not answer.
+bool readIcons(std::map<std::uint64_t, Icon>& icons, std::string& error);
 
 // A vehicle of the player's garage (gameVehicleSystem.GetPlayerVehicles), for the Summon page.
 struct Vehicle {
