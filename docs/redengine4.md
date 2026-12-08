@@ -85,10 +85,12 @@ A call is `[<receiver>.]<Function>(<argument>, ...)`:
 - **`set`**: the kit's own `<object>.set(<property>, <value>)` writes one of the object's properties, its class's or a
   parent's, a script's private one too, named as the registry has it, without the decompiled scripts' m_ (`$travel.set(isFastTravelEnabledOnMap, true)`), when it holds a plain value:
   `true` or `false`, a number, a name, an enum's value.
+- **`get`**: the kit's own `<object>.get(<property>)` reads one of its properties the same way, its value kept as a call's
+  result (16 bytes at most: a handle, a number, a small struct): `$ft = $defs.get(FastTRavelSystem)`.
 - **arguments**, read by their parameter's type: `true` or `false`, whole numbers, decimals, names and texts (quoted or
   not; quoted when they hold a comma), a TweakDB record's name (`Items.money`) for a `TweakDBID` or a stackable item's `gameItemID`, an enum's value by
   its name (`Health`) or its number, numbers separated by spaces for a struct of floats, its fields in order
-  (`{x} {y} {z} 1` a `Vector4`, `0 0 0` an `EulerAngles`), and a whole number for any other type. `player` gives the character's handle, `playerid` its entity id, `game` the game
+  (`{x} {y} {z} 1` a `Vector4`, `0 0 0` an `EulerAngles`), `<Type>:<value>` for a `Variant` (`TweakDBID:FastTravelPoints.x`), and a whole number for any other type. `player` gives the character's handle, `playerid` its entity id, `game` the game
   instance and `none` zeros (an id or a direction left empty), whatever the type.
 
 A function that returns a Bool false refuses the row: a switch's calls that may find nothing to undo are best ones that

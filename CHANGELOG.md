@@ -7,6 +7,13 @@ games repository, with the game version they were made on.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
 date; until then, everything is under "Unreleased".
 
+## [0.6.2] - 2026-12-08
+
+### Added
+
+- REDengine 4 manifests: the kit's own `get` reads an object's property (`$ft = $defs.get(FastTRavelSystem)`), and a
+  `Variant` argument is written `<Type>:<value>` (`TweakDBID:FastTravelPoints.x`).
+
 ## [0.6.1] - 2026-12-08
 
 ### Fixed

@@ -619,6 +619,21 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             // A stackable item's id: its record, then the seed 2 every one seen carries (money, ammo; read 2026-12-07).
             put(tweakDbId(text));
             value[8] = 2;
+        } else if (const std::size_t colon = text.find(':'); is("Variant") && colon != std::string::npos) {
+            // "<Type>:<value>" (TweakDBID:FastTravelPoints.x): a Variant holding that value in place, its type's
+            // pointer marked inline (RED4ext's Variant: the type, then the value's 16 bytes).
+            constexpr std::uintptr_t kVariantInline = 1;
+            constexpr std::size_t kVariantValue = 8, kVariantRoom = 16;
+            const std::uintptr_t held = typeNamed(rtti, text.substr(0, colon));
+            Value inner{};
+            if (!held || callVirtual(held, kTypeGetSize, 0) > kVariantRoom ||
+                !argumentValue(rtti, held, text.substr(colon + 1), inner, player, error)) {
+                error = error.empty() ? "a Variant takes <Type>:<value>, a type of 16 bytes at most: " + text : error;
+                return false;
+            }
+            const std::uintptr_t marked = held | kVariantInline;
+            std::memcpy(value.data(), &marked, sizeof(marked));
+            std::memcpy(value.data() + kVariantValue, inner.data(), kVariantRoom);
         } else if (is("String")) {
             // Destroyed after the call (invoke's owned): the engine's string freed.
             if (!makeString(value.data(), text.c_str())) {
@@ -706,6 +721,31 @@ std::uintptr_t propertyIn(std::uintptr_t klass, const std::string& name)
 std::uintptr_t propertyOf(std::uintptr_t object, const std::string& name)
 {
     return propertyIn(classOf(object), name);
+}
+
+// The kit's own get(<property>): an object's property read, found in its class or a parent's, its bytes the call's
+// result (16 at most: a handle, a number, a small struct); a handle read is not held (its object kept by its owner).
+bool getProperty(std::uintptr_t object, const Call& call, Answer& answer, std::string& error)
+{
+    const std::uintptr_t property = call.arguments.size() == 1 ? propertyOf(object, call.arguments[0]) : 0;
+    if (!property) {
+        error = call.arguments.size() == 1 ? "no property " + call.arguments[0] : "get takes 1 argument: a property";
+        return false;
+    }
+    const std::uintptr_t type = word(property);
+    if (callVirtual(type, kTypeGetSize, 0) > answer.bytes.size()) {
+        error = call.arguments[0] + " is larger than a result's room";
+        return false;
+    }
+    const std::uintptr_t holder = half(property + kPropFlags) & kPropScripted ? word(object + kInstanceValues) : object;
+    if (!holder) {
+        error = "no values held by the object";
+        return false;
+    }
+    std::memcpy(answer.bytes.data(), reinterpret_cast<const void*>(holder + half(property + kPropOffset)),
+                callVirtual(type, kTypeGetSize, 0));
+    answer.type = type;
+    return true;
 }
 
 // The kit's own set(<property>, <value>): an object's property written, found in its class or a parent's. Only a value
@@ -1078,6 +1118,8 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
         return skipped; // nothing held: done, nothing run
     if (call.function == "set" && object)
         return setProperty(rtti, object, call, player, error);
+    if (call.function == "get" && object)
+        return getProperty(object, call, answer, error);
     if (!function) {
         error = "no function " + call.function;
         return false;
