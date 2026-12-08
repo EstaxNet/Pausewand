@@ -432,6 +432,8 @@ std::string recordKey(std::uint64_t id)
 // goes on without pictures).
 
 xm::modules::pictures::Store g_pictures;
+std::mutex g_garagePicturesLock;
+std::set<std::uint64_t> g_garagePicturesAsked; // the garage's icons whose pictures were asked (under g_garagePicturesLock)
 constexpr int kPictureSide = 128; // pixels each way at most: a tile's picture is smaller, and 3000 of them stay light
 constexpr int kIconReadTries = 3; // the icon records asked this many times (kCatalogRetryMs apart) before giving up
 
@@ -465,12 +467,20 @@ struct AtlasPixels {
     std::vector<std::uint8_t> rgba;
     int width = 0, height = 0;
 };
-AtlasPixels atlasPixels(const xm::red4::Archives& archives, std::uint64_t path, std::string& why)
+// An atlas's texture and parts, read from the archives; none with `why`.
+std::optional<xm::red4::Atlas> atlasOf(const xm::red4::Archives& archives, std::uint64_t path, std::string& why)
 {
-    AtlasPixels pixels;
     std::vector<std::string> atlasFile = archives.read(path, why);
     const std::optional<xm::red4::Cr2w> file = atlasFile.empty() ? std::nullopt : xm::red4::readCr2w(std::move(atlasFile[0]), why);
-    std::optional<xm::red4::Atlas> atlas = file ? xm::red4::readAtlas(*file, why) : std::nullopt;
+    return file ? xm::red4::readAtlas(*file, why) : std::nullopt;
+}
+
+// An atlas's parts and its texture's pixels; `parsed` the atlas when already read (by findByPart), else read here.
+AtlasPixels atlasPixels(const xm::red4::Archives& archives, std::uint64_t path, std::optional<xm::red4::Atlas> parsed,
+                        std::string& why)
+{
+    AtlasPixels pixels;
+    std::optional<xm::red4::Atlas> atlas = parsed ? std::move(parsed) : atlasOf(archives, path, why);
     if (!atlas)
         return pixels;
     pixels.parts = std::move(atlas->parts);
@@ -482,46 +492,131 @@ AtlasPixels atlasPixels(const xm::red4::Archives& archives, std::uint64_t path, 
     return pixels;
 }
 
-// The pictures of `wanted` (icon keys), each cut from its atlas's texture: atlases read one at a time, each texture
-// decoded once for all its parts.
-void loadPictures(std::vector<std::uint64_t> wanted)
+// A picture made or refused (`why`): the catalog's counted on its pages (`expected`), any other kept as it comes, a
+// refusal said in the log.
+void putPicture(const std::string& key, std::vector<std::uint8_t> rgba, int side, const std::string& why, bool expected)
+{
+    std::string refused;
+    if (expected)
+        g_pictures.add(key, std::move(rgba), side, side, why);
+    else if (!g_pictures.keep(key, std::move(rgba), side, side, refused))
+        say(std::format("picture {}: {}", key, refused.empty() ? why : refused));
+}
+
+// What the pictures are read from, once for the session: the game's icon records (by iconKey) and its archives'
+// index (675,000 files). Read by the first load that needs them; a failure is not kept, the next load tries again.
+struct PictureSources {
+    std::map<std::uint64_t, xm::red4::Icon> icons;
+    std::unique_ptr<xm::red4::Archives> archives;
+};
+const PictureSources& pictureSources()
+{
+    static std::mutex lock; // one reading at a time; the sources are then only read
+    static PictureSources sources;
+    const std::lock_guard guard(lock);
+    if (sources.archives)
+        return sources;
+    std::string error;
+    // A load or a pause can keep the game from answering: tried again, as the catalog is.
+    for (int tries = 1; !xm::red4::readIcons(sources.icons, error); ++tries) {
+        if (tries == kIconReadTries)
+            throw std::runtime_error("icons: " + error);
+        std::this_thread::sleep_for(std::chrono::milliseconds(kCatalogRetryMs));
+    }
+    const std::filesystem::path pc = gameFolder() / "archive" / "pc";
+    sources.archives = std::make_unique<xm::red4::Archives>(std::vector{pc / "content", pc / "ep1"}, unpackKraken);
+    return sources;
+}
+
+// Pictures to cut: atlas -> (icon, part), and the atlases already read on the way (findByPart's).
+using ByAtlas = std::map<std::uint64_t, std::vector<std::pair<std::uint64_t, std::uint64_t>>>;
+using Parsed = std::map<std::uint64_t, xm::red4::Atlas>;
+
+// Where the pictures without an icon record are (foods, drinks: the game makes theirs from their IconPath): each atlas
+// the records name searched for a part of that name (`byPart`: part -> icons), found ones put in `byAtlas` (their
+// atlases kept in `parsed`), those left said missing.
+void findByPart(const PictureSources& sources, std::map<std::uint64_t, std::vector<std::uint64_t>> byPart, ByAtlas& byAtlas,
+                Parsed& parsed, bool expected)
+{
+    std::set<std::uint64_t> atlases;
+    for (const auto& [id, icon] : sources.icons)
+        atlases.insert(icon.atlas);
+    for (const std::uint64_t path : atlases) {
+        if (byPart.empty())
+            break;
+        std::string why;
+        std::optional<xm::red4::Atlas> atlas = atlasOf(*sources.archives, path, why);
+        if (!atlas)
+            continue;
+        bool used = false;
+        for (const auto& [part, rect] : atlas->parts)
+            if (const auto named = byPart.find(part); named != byPart.end()) {
+                for (const std::uint64_t icon : named->second)
+                    byAtlas[path].emplace_back(icon, part);
+                byPart.erase(named);
+                used = true;
+            }
+        if (used)
+            parsed.emplace(path, std::move(*atlas));
+    }
+    for (const auto& [part, left] : byPart)
+        for (const std::uint64_t icon : left)
+            putPicture(recordKey(icon), {}, 0, "no icon record, no atlas part of its IconPath", expected);
+}
+
+// Each picture of `byAtlas` cut from its atlas's texture: atlases read one at a time, each texture decoded once for all
+// its parts.
+void cutPictures(const xm::red4::Archives& archives, const ByAtlas& byAtlas, Parsed parsed, bool expected)
+{
+    for (const auto& [atlasPath, parts] : byAtlas) {
+        std::string why;
+        const auto known = parsed.find(atlasPath);
+        std::optional<xm::red4::Atlas> read = known != parsed.end() ? std::optional(std::move(known->second)) : std::nullopt;
+        const AtlasPixels atlas = atlasPixels(archives, atlasPath, std::move(read), why);
+        for (const auto& [icon, part] : parts) {
+            const auto rect = atlas.parts.find(part);
+            int side = 0;
+            std::vector<std::uint8_t> picture;
+            if (!atlas.rgba.empty() && rect != atlas.parts.end())
+                picture = xm::red4::iconOf(atlas.rgba, atlas.width, atlas.height, rect->second, kPictureSide, side);
+            const std::string refusal = atlas.rgba.empty()            ? std::format("atlas {:016X}: {}", atlasPath, why)
+                                        : rect == atlas.parts.end() ? "not in its atlas"
+                                                                      : "its part holds no pixel";
+            putPicture(recordKey(icon), std::move(picture), side, refusal, expected);
+        }
+    }
+}
+
+// The pictures of `wanted` (icon keys, each with its IconPath's part). `expected`: the catalog's, counted on its pages
+// while they load; else more of them (a garage's vehicles), kept as they come.
+void loadPictures(std::map<std::uint64_t, std::uint64_t> wanted, bool expected)
 {
     try {
-        g_pictures.expect(wanted.size());
-        std::map<std::uint64_t, xm::red4::Icon> icons;
-        std::string error;
-        // A load or a pause can keep the game from answering: tried again, as the catalog is.
-        for (int tries = 1; !xm::red4::readIcons(icons, error); ++tries) {
-            if (tries == kIconReadTries)
-                throw std::runtime_error("icons: " + error);
-            std::this_thread::sleep_for(std::chrono::milliseconds(kCatalogRetryMs));
-        }
-        std::map<std::uint64_t, std::vector<std::pair<std::uint64_t, std::uint64_t>>> byAtlas; // atlas -> (icon, part)
-        for (const std::uint64_t icon : wanted)
-            if (const auto found = icons.find(icon); found != icons.end())
+        if (expected)
+            g_pictures.expect(wanted.size());
+        const PictureSources& sources = pictureSources();
+        ByAtlas byAtlas;
+        std::map<std::uint64_t, std::vector<std::uint64_t>> byPart; // no icon record: its IconPath's part -> icons
+        for (const auto& [icon, part] : wanted)
+            if (const auto found = sources.icons.find(icon); found != sources.icons.end())
                 byAtlas[found->second.atlas].emplace_back(icon, found->second.part);
+            else if (part)
+                byPart[part].push_back(icon);
             else
-                g_pictures.add(recordKey(icon), {}, 0, 0, "no icon record");
-        const std::filesystem::path pc = gameFolder() / "archive" / "pc";
-        const xm::red4::Archives archives({pc / "content", pc / "ep1"}, unpackKraken);
-        for (const auto& [atlasPath, parts] : byAtlas) {
-            std::string why;
-            const AtlasPixels atlas = atlasPixels(archives, atlasPath, why);
-            for (const auto& [icon, part] : parts) {
-                const auto rect = atlas.parts.find(part);
-                int side = 0;
-                std::vector<std::uint8_t> picture;
-                if (!atlas.rgba.empty() && rect != atlas.parts.end())
-                    picture = xm::red4::iconOf(atlas.rgba, atlas.width, atlas.height, rect->second, kPictureSide, side);
-                g_pictures.add(recordKey(icon), std::move(picture), side, side,
-                               atlas.rgba.empty()            ? std::format("atlas {:016X}: {}", atlasPath, why)
-                               : rect == atlas.parts.end() ? "not in its atlas"
-                                                             : "its part holds no pixel");
-            }
-        }
-        say(std::format("pictures: {}, {} archived files indexed", g_pictures.tally(), archives.size()));
+                putPicture(recordKey(icon), {}, 0, "no icon record", expected);
+        Parsed parsed;
+        findByPart(sources, std::move(byPart), byAtlas, parsed, expected);
+        cutPictures(*sources.archives, byAtlas, std::move(parsed), expected);
+        if (expected)
+            say(std::format("pictures: {}, {} archived files indexed", g_pictures.tally(), sources.archives->size()));
     } catch (const std::exception& error) {
-        g_pictures.expect(0); // none more coming: the pages stop saying they are loading
+        if (expected) {
+            g_pictures.expect(0); // none more coming: the pages stop saying they are loading
+        } else { // the garage's: asked again at its next reading
+            const std::lock_guard lock(g_garagePicturesLock);
+            for (const auto& [icon, part] : wanted)
+                g_garagePicturesAsked.erase(icon);
+        }
         say(std::string("pictures not read: ") + error.what());
     }
 }
@@ -549,12 +644,13 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
 {
     const xm::red4::MarkLine& mark = g_manifest->marks[line];
     std::vector<xm::red4::Target> targets;
-    if (!xm::red4::readTargets(mark.query, static_cast<float>(range), mark.classes, mark.unless, targets, error))
+    if (!xm::red4::readTargets({mark.query, static_cast<float>(range), mark.classes, mark.unless, mark.hostile}, targets, error))
         return false;
     for (const xm::red4::Target& target : targets) {
         overlay::Point point{target.x, target.y, target.z};
         point.id = std::format("{:x}", target.object);
         point.title = target.name;
+        point.bar = target.health; // an enemy's health bar; -1 none
         if (point.title.empty() && target.record) { // an item on the ground: named as the catalog names its record
             const std::lock_guard lock(g_catalogLock);
             if (const auto named = g_named.find(target.record); named != g_named.end())
@@ -696,17 +792,17 @@ void readCatalog()
             named[item.id] = {"", item.name, *group->second, item.description, item.kind, ""};
         }
     std::vector<CatalogItem> catalog;
-    std::set<std::uint64_t> pictures; // the icons shown, each read once
+    std::map<std::uint64_t, std::uint64_t> pictures; // the icons shown, each read once: icon key -> its IconPath's part
     for (const auto& [shown, item] : best) {
         catalog.push_back({recordKey(item->id), shown.second, shown.first,
                            details(item->kind, qualityOf(*item), nullptr, item->description), item->kind, pictureKey(*item)});
         if (item->icon)
-            pictures.insert(xm::red4::iconKey(item->icon));
+            pictures.emplace(xm::red4::iconKey(item->icon), item->iconPart);
     }
     if (pictures.empty()) // the icon resolver missing (a game update): no archive read for nothing
         say("pictures: no item's icon found");
     else
-        std::thread(loadPictures, std::vector<std::uint64_t>(pictures.begin(), pictures.end())).detach();
+        std::thread(loadPictures, std::move(pictures), true).detach();
     // A carried record's tile: the one shown under its name, whichever record it is.
     for (auto& [id, item] : named) {
         const xm::red4::Item& tile = *best.at({item.group, item.title});
@@ -852,6 +948,7 @@ struct SummonTile {
     std::string key, title, group; // key: the record's TweakDBID, "0x..." (the summon line's {key})
     int type = 0;                  // gamedataVehicleType (the line's {type}); kCharacter: a character's
     bool groupShown = false;       // its group already in the game's language (a faction's), else the menu's word
+    std::string picture;           // a vehicle's: its icon's key, as loadPictures keeps it; "" when none
 };
 constexpr int kCharacter = -1;                 // a tile's type: a character, brought by the summoncharacter line
 constexpr int kOwnRow = -2;                    // a tile's type: a summonrow line's, its index in the key
@@ -924,9 +1021,19 @@ void loadGarage()
         return;
     }
     std::vector<SummonTile> tiles;
+    std::map<std::uint64_t, std::uint64_t> pictures; // icons not asked for yet: key -> no IconPath part
+    std::unique_lock asking(g_garagePicturesLock);
     for (const xm::red4::Vehicle& vehicle : vehicles)
-        if (!vehicle.name.empty())
-            tiles.push_back({recordKey(vehicle.id), vehicle.name, vehicle.type == kBike ? "Motorcycles" : "Cars", vehicle.type});
+        if (!vehicle.name.empty()) {
+            const std::uint64_t icon = vehicle.icon ? xm::red4::iconKey(vehicle.icon) : 0;
+            tiles.push_back({recordKey(vehicle.id), vehicle.name, vehicle.type == kBike ? "Motorcycles" : "Cars", vehicle.type, false,
+                             icon ? recordKey(icon) : ""});
+            if (icon && g_garagePicturesAsked.insert(icon).second)
+                pictures.emplace(icon, 0);
+        }
+    asking.unlock();
+    if (!pictures.empty())
+        std::thread(loadPictures, std::move(pictures), false).detach();
     std::ranges::sort(tiles, {}, [](const SummonTile& tile) { return std::tie(tile.group, tile.title, tile.key); });
     const std::lock_guard lock(g_summonsLock);
     g_vehicles = std::move(tiles);
@@ -974,6 +1081,7 @@ void fillSummons(PwPage* page, void*)
     g_host->decorate(page, "summon", "");
     for (const SummonTile& tile : g_summonsShown) {
         g_host->tile(page, tile.title.c_str(), tile.groupShown ? tile.group.c_str() : xm::tr(tile.group.c_str()), "", "", false);
+        g_pictures.show(g_host, page, tile.picture);
         g_host->describe(page, summonDescription(tile));
     }
 }

@@ -143,8 +143,8 @@ bool identifier(std::string_view text)
     return !std::isdigit(static_cast<unsigned char>(text.front()));
 }
 
-// A mark line's target, after its label and options: "<TSQ_ query> [<Class>,...] [unless <Getter>()]", read word by
-// word into `mark`; false when it is not that.
+// A mark line's target, after its label and options: "<TSQ_ query> [<Class>,...] [unless <Getter>]", read word by
+// word into `mark`; false when it is not that. The getter's "()" may be written or not (REDengine 3's lines write none).
 bool markTarget(std::string_view payload, MarkLine& mark)
 {
     constexpr std::string_view kCall = "()"; // after the getter's name
@@ -159,9 +159,9 @@ bool markTarget(std::string_view payload, MarkLine& mark)
     }
     if (word == "unless") {
         std::string getter;
-        if (!(words >> getter) || !getter.ends_with(kCall))
+        if (!(words >> getter))
             return false;
-        mark.unless = getter.substr(0, getter.size() - kCall.size());
+        mark.unless = getter.ends_with(kCall) ? getter.substr(0, getter.size() - kCall.size()) : getter;
         if (!identifier(mark.unless))
             return false;
     } else if (!word.empty()) {
@@ -247,7 +247,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return said("summonrow <group> <label> <calls>");
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "mark") {
-            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [unless <Getter>()]";
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [unless <Getter>]";
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, why) || row->option("icon").empty())
                 return said(usage);

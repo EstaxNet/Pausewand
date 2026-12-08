@@ -66,6 +66,8 @@ struct Item {
     std::uint64_t qualityName = 0; // its quality's gamedataQuality name, hashed (nameHash("EpicPlus")), 0 when none
     std::uint64_t icon = 0;        // its icon's UIIcon record (TweakDBID, its hash and length: iconKey), as the game's
                                    // inventory finds it (gameuiIconsNameResolver); 0 when none
+    std::uint64_t iconPart = 0;    // its IconPath, hashed as a CName: the atlas part of a food's or a drink's picture,
+                                   // for which no icon record exists; 0 when none
 };
 // Every item record of TweakDB (gamedataItem_Record and its subclasses), read at the game's ticks a few hundred at a time;
 // false and `error` when the game did not answer or has no TweakDB to read.
@@ -85,6 +87,7 @@ struct Vehicle {
     std::uint64_t id = 0; // its record's TweakDBID
     std::string name;     // in the game's language, "" when it has none
     int type = 0;         // its gamedataVehicleType (Bike 0, Car 1)
+    std::uint64_t icon = 0; // its record's icon (a UIIcon record's TweakDBID, as the game's call menu shows it); 0 none
 };
 // The garage's vehicles, named from TweakDB's vehicle records (gamedataVehicle_Record's DisplayName), at the game's
 // ticks; false and `error` when the game did not answer.
@@ -121,13 +124,21 @@ struct Target {
     std::uintptr_t object = 0; // its entity, for telling one from another (an id, not to be followed)
     std::string name;          // its GetDisplayName in the game's language, "" when it has none
     std::uint64_t record = 0;  // an item lying on the ground: its record's TweakDBID (named by the catalog); 0 otherwise
+    float health = -1;         // its health, 0 to 1, when asked (TargetSearch::health); -1 when it has none
 };
-// The things a search query finds (`query`, a TSQ_ function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) within `range` metres of
-// the character, seen or not; only those of `classes` (or their children) when some are given, and not those whose Bool
-// getter `unless` ("IsEmpty") answers true. At the game's next tick; false and `error` when the game did not answer, has
-// no targeting system, or none of the entities found has that getter.
-bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, const std::string& unless,
-                 std::vector<Target>& targets, std::string& error);
+// What to look for: a search query's finds (`query`, a TSQ_ function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) within `range`
+// metres of the character, seen or not; only those of `classes` (or their children) when some are given, and not those
+// whose Bool getter `unless` ("IsEmpty") answers true; `health`: their health read too (a character's).
+struct TargetSearch {
+    std::string query;
+    float range = 0;
+    std::vector<std::string> classes;
+    std::string unless;
+    bool health = false;
+};
+// What `search` finds, at the game's next tick; false and `error` when the game did not answer, has no targeting
+// system, or none of the entities found has the `unless` getter.
+bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error);
 
 // The active camera (gameCameraSystem): where it is, the directions it looks and its up (unit vectors, z up), its field
 // of view in degrees, as the game gives it.

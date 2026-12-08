@@ -2543,11 +2543,11 @@ static void red4Manifest()
     CHECK(!red4Lines("mark Enemies icon=swords player.GetHostiles()\n"));          // not a TSQ_ query
     CHECK(!red4Lines("mark Enemies icon=swords TSQ_ALL gameNPC, gameDevice\n"));   // a space in the classes
     CHECK(!red4Lines("mark Enemies icon=swords +glowing TSQ_ALL\n"));              // an unknown flag
-    const auto unless = red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless IsEmpty()\n"
-                                  "mark Alive icon=swords TSQ_EnemyNPC unless IsDead()\n");
+    const auto unless = red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless IsEmpty\n"
+                                  "mark Alive icon=swords TSQ_EnemyNPC unless IsDead()\n"); // "()" or not, as in REDengine 3
     CHECK(unless && unless->marks[0].unless == "IsEmpty" && unless->marks[0].classes.size() == 1 &&
           unless->marks[1].unless == "IsDead" && unless->marks[1].classes.empty());
-    CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless IsEmpty\n")); // not a call
+    CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless Is.Empty\n")); // not a getter's name
     CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL unless\n"));
     const auto summoning = red4Lines("summon $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
     CHECK(summoning && summoning->summon.ends_with("SummonVehicle(true, {type}, {key}, false)"));

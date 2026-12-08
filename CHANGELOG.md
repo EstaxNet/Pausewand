@@ -18,12 +18,12 @@ date; until then, everything is under "Unreleased".
   positions, the World page's Free camera and Fly (moved with the player's own keys, read from the game's settings), the
   world's weather, the Pausewand page's Field of view, and the Add items and Inventory pages (the game's
   item records, named and described in its language, filed by the manifest's groups, with the pictures its inventory
-  shows, read from its archives), and the Summon page (the garage's
+  shows, read from its archives), and the Summon page (the garage's pictured
   vehicles, the game's named characters brought a few metres behind, and the manifest's own tiles: `summonrow`), and
   the Overlay page (`mark`: what the game's targeting system finds around the character, seen or not, marked through
-  its active camera, each by its name, but not what a getter of its says true for: `unless IsEmpty()`). Switches and
-  holds show in the manifest's
-  order. A call may keep its result for the next ones (`$x = ...`), run only when a condition holds
+  its active camera, each by its name, an enemy (`+hostile`) with its health bar, but not what a getter of its says
+  true for: `unless IsEmpty`). Switches and holds show in the manifest's order. A call may keep its result for the
+  next ones (`$x = ...`), run only when a condition holds
   (`if <getter> < 100`), or ignore a false result (`?`); the game's scripted functions, classes' static functions and
   enums by name are called as the engine calls them; the kit's own `set` writes an object's property.
 - `pwcheck`, a tool that reads a game's manifest and translations file as its kit does, without the game. The build

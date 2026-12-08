@@ -21,7 +21,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -1359,6 +1361,30 @@ static void nameTarget(std::uintptr_t rtti, std::uintptr_t object, Target& targe
         target.record = Carried{id}.record();
 }
 
+// A character's health, 0 to 1 (`pool`: gameStatPoolsSystem's GetStatPoolValue, called on `system`, of its Health
+// pool, in percent); -1 when it cannot be read (no system or function, no GetEntityID). An entity without a Health
+// pool reads 0: an empty bar.
+static float healthOf(std::uintptr_t rtti, std::uintptr_t system, std::uintptr_t pool, std::uintptr_t object)
+{
+    constexpr float kPercent = 100;
+    constexpr std::uint32_t kPoolParams = 3; // its stats id, its pool type, in percent
+    Bytes id{}, value{};
+    if (!system || !pool || half(pool + kFuncParamCount) != kPoolParams || !callBare(rtti, object, "GetEntityID", id))
+        return -1;
+    const std::vector<std::uintptr_t> params = pointers(word(pool + kFuncParams), kPoolParams);
+    std::vector<Value> values(kPoolParams);
+    std::string error;
+    std::memcpy(values[0].data(), id.data(), sizeof(std::uint64_t));
+    if (!argumentValue(rtti, word(params[1]), "Health", values[1], std::nullopt, error) ||
+        !argumentValue(rtti, word(params[2]), "true", values[2], std::nullopt, error)) // in percent
+        return -1;
+    if (!invoke(rtti, pool, system, values, value, error) || !error.empty())
+        return -1;
+    float percent = 0;
+    std::memcpy(&percent, value.data(), sizeof(percent));
+    return std::clamp(percent / kPercent, 0.0f, 1.0f);
+}
+
 // A target part's entity (gametargetingTargetPartInfo.GetComponent, then its GetEntity), the part's `size` bytes at
 // `part`; 0 when none.
 static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent, std::uintptr_t part, std::uint64_t size)
@@ -1373,9 +1399,9 @@ static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent,
     return objectOf(entity);
 }
 
-bool readTargets(const std::string& query, float range, const std::vector<std::string>& classes, const std::string& unless,
-                 std::vector<Target>& targets, std::string& error)
+bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error)
 {
+    const auto& [query, range, classes, unless, health] = search;
     if (!installed(error))
         return false;
     bool done = false;
@@ -1413,6 +1439,9 @@ bool readTargets(const std::string& query, float range, const std::vector<std::s
         const std::uintptr_t entries = listed ? word(array) : 0;
         const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
         targets.clear();
+        std::uintptr_t poolsClass = 0; // the stat pools system, looked up once for every health bar asked
+        const std::uintptr_t pools = health ? systemNamed(rtti, "gameStatPoolsSystem", poolsClass) : 0;
+        const std::uintptr_t getPool = pools ? classFunction(poolsClass, nameHash("GetStatPoolValue")) : 0;
         bool unlessAsked = false, unlessAnswered = false; // the `unless` getter: asked of an entity, answered by one
         for (std::uint32_t i = 0; entries && i < count; ++i) {
             const std::uintptr_t object = entityOf(rtti, component, entries + i * partSize, partSize);
@@ -1437,6 +1466,8 @@ bool readTargets(const std::string& query, float range, const std::vector<std::s
             std::memcpy(&target.x, place.data(), 3 * sizeof(float));
             target.object = object;
             nameTarget(rtti, object, target);
+            if (health)
+                target.health = healthOf(rtti, pools, getPool, object);
             targets.push_back(target);
         }
         callVirtual(arrayType, kTypeDestruct, array); // freed either way
@@ -1566,22 +1597,29 @@ bool readVehicles(std::vector<Vehicle>& vehicles, std::string& error)
     if (!installed(error))
         return false;
     std::vector<Vehicle> garage;
-    std::map<std::uint64_t, std::string> names;
+    std::map<std::uint64_t, std::pair<std::string, std::uint64_t>> named; // record -> its name, its icon
     const bool ran = onGameThread([&] { garageOf(garage, error); }, kReadWait, error);
     if (!ran || !error.empty())
         return false;
-    // Their names: TweakDB's vehicle records, each by its id.
-    const bool named = eachRecord("gamedataVehicle_Record", "vehicle", error, [&](std::uintptr_t rtti, std::uintptr_t record,
-                                                                                std::uintptr_t localize) {
-        Bytes id{}, key{};
-        if (callBare(rtti, record, "GetID", id) && callBare(rtti, record, "DisplayName", key))
-            names[objectOf(id)] = localized(rtti, localize, key);
+    std::set<std::uint64_t> held;
+    for (const Vehicle& vehicle : garage)
+        held.insert(vehicle.id);
+    // Their names and icons: TweakDB's vehicle records, each by its id.
+    const bool read = eachRecord("gamedataVehicle_Record", "vehicle", error, [&](std::uintptr_t rtti, std::uintptr_t record,
+                                                                               std::uintptr_t localize) {
+        Bytes id{}, key{}, icon{}, iconId{};
+        if (!callBare(rtti, record, "GetID", id) || !held.contains(objectOf(id)) || !callBare(rtti, record, "DisplayName", key))
+            return;
+        auto& [name, picture] = named[objectOf(id)];
+        name = localized(rtti, localize, key);
+        if (callBare(rtti, record, "Icon", icon) && objectOf(icon) && callBare(rtti, objectOf(icon), "GetID", iconId))
+            picture = objectOf(iconId);
     });
-    if (!named)
+    if (!read)
         return false;
     for (Vehicle& vehicle : garage)
-        if (const auto name = names.find(vehicle.id); name != names.end())
-            vehicle.name = name->second;
+        if (const auto found = named.find(vehicle.id); found != named.end())
+            std::tie(vehicle.name, vehicle.icon) = found->second;
     vehicles = std::move(garage);
     return true;
 }
@@ -1619,8 +1657,13 @@ bool readItems(std::vector<Item>& items, std::string& error)
             return;
         if (!resolver)
             resolver = iconResolver(rtti);
-        if (!item->name.empty()) // only a named one is shown
+        if (!item->name.empty()) { // only a named one is shown
             item->icon = iconRecordOf(rtti, *resolver, item->id);
+            Bytes path{};
+            std::string text;
+            if (callBare(rtti, record, "IconPath", path, &text) && !text.empty())
+                item->iconPart = nameHash(text);
+        }
         items.push_back(std::move(*item));
     });
 }
