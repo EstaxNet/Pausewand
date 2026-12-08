@@ -58,9 +58,10 @@ inline std::optional<Array> arrayIn(const std::vector<std::uint8_t>& params, std
     return array;
 }
 
-// Detours the function in slot `slot` of `object`'s virtual table (ProcessEvent: 82 on Unreal 5.5, 76 on 5.6).
+// Detours ProcessEvent, slot `slot` of the virtual table of the engine's first object (82 on Unreal 5.5, 76 on 5.6).
+// `ue` is kept (copied) to check, on the game thread right before each call, that its object is still alive.
 // Returns an error message starting with "error", or a report when the detour is in place.
-std::string install(std::uintptr_t object, int slot);
+std::string install(const xm::unreal::Reader& ue, int slot);
 // Whether an install error may pass on a later try (a timing matter); any other will not change, and is not retried.
 bool retryable(const std::string& error);
 // ProcessEvent(object, function, params) on the game thread. Waits up to 3 s. "" on success, or an error.

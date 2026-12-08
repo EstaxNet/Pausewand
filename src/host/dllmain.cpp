@@ -171,6 +171,7 @@ DWORD WINAPI start(LPVOID module)
     GetModuleFileNameW(static_cast<HMODULE>(module), path, MAX_PATH);
     const std::filesystem::path dir = std::filesystem::path(path).parent_path();
     xm::openLog(dir / L"Pausewand.log");
+    xm::logExceptions();
 
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);

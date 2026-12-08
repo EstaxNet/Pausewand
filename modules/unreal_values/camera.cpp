@@ -425,7 +425,7 @@ private:
             Sleep(5000);
             return false;
         }
-        const std::string result = calls::install(ue_->object(0), slot_);
+        const std::string result = calls::install(*ue_, slot_);
         hooked_ = !result.starts_with("error");
         if (!hooked_)
             log_("camera: " + result);

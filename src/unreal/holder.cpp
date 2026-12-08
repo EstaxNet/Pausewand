@@ -240,7 +240,7 @@ bool Holder::hook(const Reader& ue)
     const auto now = std::chrono::steady_clock::now();
     if (hooked_ || hookFailed_ || now < hookRetry_)
         return hooked_;
-    const std::string result = calls::install(ue.object(0), processEventSlot_);
+    const std::string result = calls::install(ue, processEventSlot_);
     access_.log(result.empty() ? "ProcessEvent already detoured" : result);
     hooked_ = !result.starts_with("error");
     // Each try suspends the game's threads: one that may pass later waits 2 s, one that cannot is not tried again.

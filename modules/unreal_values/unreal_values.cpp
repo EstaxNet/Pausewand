@@ -125,14 +125,17 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
     }
     if (className.find('/') != std::string::npos) {
         static std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> byPath; // path: pawn, object
-        if (const auto known = byPath.find(className); known != byPath.end() && known->second.first == pawn && pawn)
+        if (const auto known = byPath.find(className);
+            known != byPath.end() && known->second.first == pawn && pawn &&
+            (!known->second.second || ue.itemOf(known->second.second))) // a miss kept: each look walks the object table
             return known->second.second;
         const std::uintptr_t object = pawn ? ue.follow(pawn, className) : 0;
         byPath[className] = {pawn, object};
         return object;
     }
     if (const auto known = g_commandObjects.find(className);
-        known != g_commandObjects.end() && known->second.first == pawn && ue.isA(known->second.second, className))
+        known != g_commandObjects.end() && known->second.first == pawn && ue.itemOf(known->second.second) &&
+        ue.isA(known->second.second, className)) // still in the table: a reload can leave the pawn at its old address
         return known->second.second;
     std::uintptr_t fallback = 0;
     // Whether an object is of that class depends on its class only: answered once per class met (a game of many objects

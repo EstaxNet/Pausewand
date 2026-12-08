@@ -1657,7 +1657,7 @@ void Inventory::loop()
                 setStatus(tr("Not an Unreal game"));
                 return;
             }
-            const std::string hooked = calls::install(ue->object(0), processEventSlot_);
+            const std::string hooked = calls::install(*ue, processEventSlot_);
             if (hooked.starts_with("error")) {
                 access_.log("inventory: " + hooked);
                 if (!calls::retryable(hooked)) {

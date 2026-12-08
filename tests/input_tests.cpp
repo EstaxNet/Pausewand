@@ -1,9 +1,14 @@
 #include "host/input_guard.hpp"
+#include "host/log.hpp"
 
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 using namespace xm;
 
@@ -82,12 +87,43 @@ static void directInputReleasesOnly()
     CHECK(keepReleases(old, 2, sizeof(DIDEVICEOBJECTDATA_DX3), true) == 1 && old[0].dwData == 0);
 }
 
+// A read of an unmapped address, caught here as the menu's guarded reads catch theirs.
+static bool faultCaught(volatile const int* address)
+{
+    __try {
+        return *address == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+
+// An access violation is logged once with its module and what it read, then passed on to the handler that catches it.
+static void exceptionsLogged()
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "pausewand_exception_test.log";
+    std::filesystem::remove(path);
+    openLog(path);
+    logExceptions();
+    auto* unmapped = reinterpret_cast<volatile const int*>(std::uintptr_t{0x10});
+    CHECK(faultCaught(unmapped));
+    CHECK(faultCaught(unmapped)); // the same address: not logged again
+    std::ifstream file(path);
+    std::stringstream text;
+    text << file.rdbuf();
+    const std::string log = text.str();
+    CHECK(log.find("exception 0xC0000005") != std::string::npos);
+    CHECK(log.find("input_tests.exe+0x") != std::string::npos);
+    CHECK(log.find("(reading 0x10)") != std::string::npos);
+    CHECK(log.find("exception") == log.rfind("exception"));
+}
+
 int main()
 {
     pressBecomesRelease();
     mouseStillAndReleased();
     shortDataUntouched();
     directInputReleasesOnly();
+    exceptionsLogged();
 
     std::printf(failures ? "%d failure(s)\n" : "input tests ok\n", failures);
     return failures != 0;

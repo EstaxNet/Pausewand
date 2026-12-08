@@ -35,6 +35,10 @@ date; until then, everything is under "Unreleased".
 
 - The Field of view no longer drifts on a camera that blends toward the view it is given.
 - A notice is readable over a light theme's card: drawn on the panel's color.
+- Unreal games: a crash after long play. A call of the game's functions now checks, right before it runs, that its
+  object is still alive (not unloaded by a load or a fast travel, nor freed by the engine), and runs only between the
+  game's own calls, never in the middle of one.
+- `Pausewand.log` names where a crash happened: the module, the address and the call stack of the fault.
 - The Spanish, Polish, Russian, Japanese, Korean and Chinese text of "Other characters die from the first hit."
 
 ## [0.5.0] - 2026-12-06

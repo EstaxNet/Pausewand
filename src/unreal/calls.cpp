@@ -1,6 +1,7 @@
 #include "unreal/calls.hpp"
 
 #include <windows.h>
+#include <intrin.h>
 #include <tlhelp32.h>
 
 #include <Zydis/Zydis.h>
@@ -30,6 +31,7 @@ struct Pending {
     void* params;
     std::atomic<bool> done{false};
     DWORD exception = 0;
+    bool gone = false;           // its object was no longer in the engine's table: not called
     void* const* each = nullptr; // callEach: parameter blocks, one call per block, all in this one pass
     std::size_t count = 0;
 };
@@ -38,6 +40,13 @@ ProcessEvent g_original = nullptr; // the trampoline: the game's first instructi
 std::atomic<Pending*> g_pending{nullptr};
 DWORD g_gameThread = 0;
 thread_local bool t_running = false;
+// The detour's frame of the outermost game ProcessEvent this thread is in, null between them: a call runs only between
+// them, never inside one (a blueprint's chain of calls). The game's native code (an actor's EndPlay, a teardown) still
+// calls ProcessEvent from outside any: there the object check below is what guards. A frame rather than a count: a call
+// left without returning here (a fault or a longjmp caught above it) is seen gone when one at its level or above comes.
+thread_local void* t_outer = nullptr;
+// install's copy of the engine's tables (atomic: written by the installing thread, read by the game thread).
+std::atomic<const xm::unreal::Reader*> g_reader{nullptr};
 std::atomic<std::uint64_t> g_seen{0};          // passes through the detour, all threads
 std::atomic<std::uint64_t> g_seenOnGame{0};    // of which on the game thread
 std::atomic<std::uint32_t> g_lastThread{0};    // last thread seen, to spot the right one if the guess is wrong
@@ -189,18 +198,31 @@ DWORD runGuarded(Pending* pending)
     return 0;
 }
 
+// A call asked by another thread, run here on the game thread between its ProcessEvents; its object checked right
+// before (the caller found it alive earlier, maybe before a load or a collection freed it).
+void runPending(Pending* pending)
+{
+    const xm::unreal::Reader* reader = g_reader.load();
+    pending->gone = !reader || !reader->itemOf(reinterpret_cast<std::uintptr_t>(pending->object));
+    t_running = true;
+    if (!pending->gone)
+        pending->exception = runGuarded(pending);
+    t_outer = nullptr; // a fault caught in the call left the frame of a game call it was in
+    t_running = false;
+    pending->done = true;
+}
+
 void __fastcall detour(void* object, void* function, void* params)
 {
     g_seen.fetch_add(1, std::memory_order_relaxed);
     g_lastThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+    void* const frame = _AddressOfReturnAddress();
+    if (t_outer && frame >= t_outer)
+        t_outer = nullptr; // the call it marked was left without returning here
     if (!t_running && GetCurrentThreadId() == g_gameThread) {
         g_seenOnGame.fetch_add(1, std::memory_order_relaxed);
-        if (Pending* pending = g_pending.exchange(nullptr)) {
-            t_running = true;
-            pending->exception = runGuarded(pending);
-            t_running = false;
-            pending->done = true;
-        }
+        if (Pending* pending = !t_outer ? g_pending.exchange(nullptr) : nullptr)
+            runPending(pending);
     }
     if (g_tracing.load(std::memory_order_relaxed))
         trace(function, params);
@@ -208,7 +230,12 @@ void __fastcall detour(void* object, void* function, void* params)
         capture(object, function, params);
     if (dropped(function, params))
         return;
+    const bool outermost = !t_outer;
+    if (outermost)
+        t_outer = frame;
     g_original(object, function, params);
+    if (outermost)
+        t_outer = nullptr;
     if (params && reinterpret_cast<std::uintptr_t>(function) == g_addFunction.load(std::memory_order_acquire)) {
         const float in = *reinterpret_cast<const float*>(static_cast<std::uint8_t*>(params) + g_addIn);
         float& out = *reinterpret_cast<float*>(static_cast<std::uint8_t*>(params) + g_addOut);
@@ -457,7 +484,7 @@ bool retryable(const std::string& error)
     return error == kBusy;
 }
 
-std::string install(std::uintptr_t object, int slot)
+std::string install(const xm::unreal::Reader& ue, int slot)
 {
     // The holder and the inventory install from their own threads: a second one reading the code after the first
     // patched it would take our jump for someone else's and chain the detour to itself.
@@ -465,6 +492,9 @@ std::string install(std::uintptr_t object, int slot)
     const std::lock_guard guard(installing);
     if (g_original)
         return "";
+    if (!g_reader.load())
+        g_reader = new xm::unreal::Reader(ue); // for the process's life: the detour may run until it ends
+    const std::uintptr_t object = ue.object(0);
     std::uintptr_t vtable = 0, target = 0;
     SIZE_T done = 0;
     if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(object), &vtable, 8, &done)
@@ -560,6 +590,8 @@ std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<v
         while (!pending.done)
             Sleep(5);
     }
+    if (pending.gone)
+        return std::format("error: object 0x{:X} is gone (unloaded or collected): not called", object);
     return pending.exception ? std::format("error: exception 0x{:08X} in the call", pending.exception) : "";
 }
 
