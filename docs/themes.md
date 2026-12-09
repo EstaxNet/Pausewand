@@ -80,6 +80,12 @@ backdrop other than `cover` fill the whole box: the frame is then drawn square, 
 | `focus.style` | How the row and the section that have focus are marked (item tiles keep their motif): `outline` (the default: the whole card outlined), `bar` (a bar down its left side), `bracket` (brackets at its corners) or `fill` (washed with the focus color). |
 | `focus.pulse` | Seconds of one beat of that mark's light, 0.4 to 10, or `0`: steady (the default). |
 
+A backdrop lightens the panel under every row: keep the text readable over its brightest parts, at the contrast WCAG
+asks for large titles (4.5:1 for `title`, both ends of `title.gradient`) and a fifth more for the small text, which
+smoothing dims (8.4:1 for `text`, 5.4:1 for `muted`, 3.6:1 for `faint`), on the card and on the focused row's. The surest way: nearly opaque cards (`card` and
+`card.focus` at `E6`), so that the picture shows between the rows rather than under their text; else a lower opacity,
+or lighter `muted` and `faint` colors.
+
 ```
 panel.gradient #14110CFA #070605FA
 backdrop key-art.jpg

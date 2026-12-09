@@ -19,6 +19,8 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- The pinned options are drawn on the theme's panel, as the banner is: a nearly clear card no longer turns white
+  under their white text.
 - Pausewand's logo at the title screen fades in and out instead of appearing and vanishing at once.
 
 ## [0.6.3] - 2026-12-09
