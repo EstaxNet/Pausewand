@@ -40,6 +40,7 @@ logo night-market-logo.png
 | `radius.frame`, `radius.card`, `radius.tile`, `radius.chip`, `radius.button` | Corner radii, in pixels at 1080 lines. |
 | `artwork` | A PNG or JPEG drawn at the top of the right panel (SDK 1.1). Wide pictures fit best. |
 | `logo` | A PNG or JPEG: the game's name, in the middle of the top band (SDK 1.1). |
+| `brand` | A PNG or JPEG in place of the mark left of the menu's name (the game's own icon), kept in its proportions (Pausewand 0.6.4 on). |
 
 Colors are `#RRGGBB` or `#RRGGBBAA` (the last two digits are the opacity: `E6` lets a little of the game show through):
 
@@ -56,6 +57,40 @@ Colors are `#RRGGBB` or `#RRGGBBAA` (the last two digits are the opacity: `E6` l
 | Buttons | `primary` `primary.text` `primary.border` | The main button ("Add") |
 | | `danger` `danger.text` `danger.border` | A button that removes or erases |
 | Chips and badges | `chip.on` `chip.on.text` `chip.on.border` `badge` `badge.text` `warn` `warn.text` | A lit icon or switch track, badges on tiles ("QUEST"), a shortcut waiting for its key |
+
+## Effects
+
+Each of these is off unless the theme names it (Pausewand 0.6.4 on: an older menu refuses the theme, so a manifest
+giving one says `requires 0.6.4`). Sizes are pixels at 1080 lines. A gradient, the vignette, the scanlines or a
+backdrop other than `cover` fill the whole box: the frame is then drawn square, whatever `radius.frame` says.
+
+| Key | Value |
+|---|---|
+| `panel.gradient` | Two colors, top and bottom: the menu's background as a gradient instead of `panel` (the frame drawn square). |
+| `backdrop` | A PNG or JPEG behind the whole menu, under every card: a game's key art, a texture. |
+| `backdrop.opacity` | 0 to 1 (`0.25` when left out). |
+| `backdrop.fit` | `cover` (scaled to cover the menu, its middle kept), `tile` (repeated at its own size, enlarged to 32 at least) or `right` (the menu's height, against its right edge, at most 60% of its width, its left edge fading into the panel: a portrait; a wider picture keeps its middle). |
+| `ornament` | A PNG for the frame's top left corner, mirrored into the other three. |
+| `ornament.size` | Its width, 8 to 100 (`64`). |
+| `vignette` | A color its edges darken toward; its opacity says how much. |
+| `scanlines` | A color, then the space between lines, 2 to 16 (`3`): thin lines across the menu, a screen's look. |
+| `frame.inner` | A color, then its distance from the frame, 1 to 40 (`6`): a second line inside the frame. |
+| `shadow` | A color, then its spread, 1 to 80 (`24`): a soft shadow around the menu. |
+| `title.glow` | A color: a halo around titles (its opacity, each of the halo's copies). |
+| `focus.style` | How the row and the section that have focus are marked (item tiles keep their motif): `outline` (the default: the whole card outlined), `bar` (a bar down its left side), `bracket` (brackets at its corners) or `fill` (washed with the focus color). |
+| `focus.pulse` | Seconds of one beat of that mark's light, 0.4 to 10, or `0`: steady (the default). |
+
+```
+panel.gradient #14110CFA #070605FA
+backdrop key-art.jpg
+backdrop.opacity 0.18
+backdrop.fit right
+vignette #000000A0
+frame.inner #C8A37140 6
+title.glow #E2BD8330
+focus.style bracket
+focus.pulse 2.4
+```
 
 A malformed line is refused with its line number in the log, and the look stays as it was.
 

@@ -1,9 +1,11 @@
 #include "core/theme.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <format>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace xm {
@@ -74,6 +76,29 @@ std::optional<std::uint32_t> parseColor(std::string_view text)
     return rgba(value >> 24 & 0xFF, value >> 16 & 0xFF, value >> 8 & 0xFF, value & 0xFF);
 }
 
+// A value's first word and the rest after it (trimmed); the rest empty when there is one word.
+std::pair<std::string_view, std::string_view> twoWords(std::string_view value)
+{
+    const auto space = value.find_first_of(" \t");
+    if (space == std::string_view::npos)
+        return {value, {}};
+    const auto rest = value.find_first_not_of(" \t", space);
+    return {value.substr(0, space), rest == std::string_view::npos ? std::string_view{} : value.substr(rest)};
+}
+
+// The value a word names in a key's table (a motif, a fit, a style); none when the word is not one of them.
+template <class T, std::size_t N>
+std::optional<T> named(const std::pair<const char*, T> (&table)[N], std::string_view word)
+{
+    const auto found = std::ranges::find(table, word, [](const auto& entry) { return std::string_view(entry.first); });
+    return found == std::end(table) ? std::nullopt : std::optional<T>(found->second);
+}
+
+constexpr float kLeastOrnament = 8.0f; // a corner ornament smaller than this, in pixels at 1080 lines, is lost
+constexpr float kLongestPulse = 10.0f; // seconds: a slower beat reads as no beat
+constexpr float kShortestPulse = 0.4f; // seconds: a faster beat flickers (under 3 flashes a second, as WCAG asks)
+constexpr float kMostOrnament = 100.0f; // pixels at 1080 lines: parseNumber's own bound
+
 std::optional<float> parseNumber(std::string_view text)
 {
     float value = 0;
@@ -114,7 +139,7 @@ std::optional<std::string> setThemeKey(Theme& theme, const std::string& key, con
     };
     static const std::pair<const char*, std::string Theme::*> fonts[] = {
         {"font.display", &Theme::displayFont}, {"font.body", &Theme::bodyFont}, {"font.strong", &Theme::strongFont},
-        {"artwork", &Theme::artwork}, {"logo", &Theme::logo},
+        {"artwork", &Theme::artwork}, {"logo", &Theme::logo}, {"backdrop", &Theme::backdrop}, {"ornament", &Theme::ornament}, {"brand", &Theme::brand},
     };
 
     bool known = false;
@@ -152,25 +177,72 @@ std::optional<std::string> setThemeKey(Theme& theme, const std::string& key, con
         if (!tracking || *tracking > 1)
             return std::string("takes ems, 0 to 1");
         theme.displayTracking = *tracking;
-    } else if (key == "title.gradient") {
-        const auto space2 = value.find(' ');
-        const auto top = parseColor(value.substr(0, space2));
-        const auto bottom = space2 == std::string::npos ? std::nullopt : parseColor(value.substr(value.find_first_not_of(' ', space2)));
+    } else if (key == "title.gradient" || key == "panel.gradient") {
+        const auto [first, second] = twoWords(value);
+        const auto top = parseColor(first), bottom = parseColor(second);
         if (!top || !bottom)
             return std::string("takes two colors, top and bottom");
-        theme.titleTop = top;
-        theme.titleBottom = bottom;
+        (key == "title.gradient" ? theme.titleTop : theme.panelTop) = top;
+        (key == "title.gradient" ? theme.titleBottom : theme.panelBottom) = bottom;
+    } else if (key == "title.glow" || key == "vignette") {
+        const auto color = parseColor(value);
+        if (!color)
+            return std::string("takes a color, #RRGGBB or #RRGGBBAA");
+        (key == "title.glow" ? theme.titleGlow : theme.vignette) = *color;
+    } else if (key == "scanlines" || key == "frame.inner" || key == "shadow") {
+        // A color, then the effect's size in pixels at 1080 lines (its default when left out).
+        static const std::tuple<const char*, std::uint32_t Theme::*, float Theme::*, float, float> sized[] = {
+            {"scanlines", &Theme::scanlines, &Theme::scanlineSpacing, 2.0f, 16.0f},
+            {"frame.inner", &Theme::frameInner, &Theme::frameInset, 1.0f, 40.0f},
+            {"shadow", &Theme::shadow, &Theme::shadowSize, 1.0f, 80.0f},
+        };
+        for (const auto& [name, color, size, least, most] : sized) {
+            if (key != name)
+                continue;
+            const auto [first, second] = twoWords(value);
+            const auto parsed = parseColor(first);
+            const auto pixels = second.empty() ? std::optional<float>(theme.*size) : parseNumber(second);
+            if (!parsed || !pixels || *pixels < least || *pixels > most)
+                return std::format("takes a color, then pixels from {} to {} (optional)", least, most);
+            theme.*color = *parsed;
+            theme.*size = *pixels;
+        }
+    } else if (key == "backdrop.opacity") {
+        const auto opacity = parseNumber(value);
+        if (!opacity || *opacity > 1)
+            return std::string("takes a number from 0 to 1");
+        theme.backdropOpacity = *opacity;
+    } else if (key == "ornament.size") {
+        const auto size = parseNumber(value);
+        if (!size || *size < kLeastOrnament)
+            return std::format("takes pixels from {} to {}", kLeastOrnament, kMostOrnament);
+        theme.ornamentSize = *size;
+    } else if (key == "focus.pulse") {
+        const auto seconds = parseNumber(value);
+        if (!seconds || *seconds > kLongestPulse || (*seconds > 0.0f && *seconds < kShortestPulse))
+            return std::format("takes 0 (steady), or seconds from {} to {}", kShortestPulse, kLongestPulse);
+        theme.focusPulse = *seconds;
+    } else if (key == "backdrop.fit") {
+        static const std::pair<const char*, BackdropFit> fits[] = {
+            {"cover", BackdropFit::Cover}, {"tile", BackdropFit::Tile}, {"right", BackdropFit::Right}};
+        const auto fit = named(fits, value);
+        if (!fit)
+            return std::string("is cover, tile or right");
+        theme.backdropFit = *fit;
+    } else if (key == "focus.style") {
+        static const std::pair<const char*, FocusStyle> styles[] = {
+            {"outline", FocusStyle::Outline}, {"bar", FocusStyle::Bar}, {"bracket", FocusStyle::Bracket}, {"fill", FocusStyle::Fill}};
+        const auto style = named(styles, value);
+        if (!style)
+            return std::string("is outline, bar, bracket or fill");
+        theme.focusStyle = *style;
     } else if (key == "motif") {
         static const std::pair<const char*, Motif> motifs[] = {
             {"plain", Motif::Plain}, {"diamond", Motif::Diamond}, {"ring", Motif::Ring}, {"notch", Motif::Notch}};
-        bool found = false;
-        for (const auto& [name, motif] : motifs)
-            if (value == name) {
-                theme.motif = motif;
-                found = true;
-            }
-        if (!found)
+        const auto motif = named(motifs, value);
+        if (!motif)
             return std::string("is plain, diamond, ring or notch");
+        theme.motif = *motif;
     } else {
         return std::string("is not a theme key");
     }

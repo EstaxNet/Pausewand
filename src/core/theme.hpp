@@ -13,6 +13,14 @@ namespace xm {
 // How focus, checks, the selected group and the brand mark are drawn.
 enum class Motif { Plain, Diamond, Ring, Notch };
 
+// How the row or section that has focus is marked: its whole outline, a bar down its left side, brackets at its corners,
+// or its card washed with the focus color.
+enum class FocusStyle { Outline, Bar, Bracket, Fill };
+
+// How the backdrop picture covers the menu: scaled to cover it (cropped), repeated at its own size, or set against the
+// right edge at the menu's height (a character's portrait).
+enum class BackdropFit { Cover, Tile, Right };
+
 struct Theme {
     std::string name; // shown under the brand ("Dawn light")
 
@@ -45,11 +53,30 @@ struct Theme {
     // Image files (PNG, JPEG), relative to the theme's folder too; empty: none. The artwork is drawn at the top of the
     // right panel, the logo (the game's name) in the middle of the band at the top of the menu.
     std::string artwork, logo;
+    std::string brand; // a picture in place of the brand mark, left of the menu's name (the game's own icon); empty: the motif's
     bool displayUpper = false;     // titles in capitals
     float displayTracking = 0.0f;  // extra space between title letters, in ems
     std::optional<std::uint32_t> titleTop, titleBottom; // a vertical gradient on titles instead of `title`
 
     Motif motif = Motif::Plain;
+
+    // Effects on the menu's background and its focus, each off by default.
+    std::optional<std::uint32_t> panelTop, panelBottom; // a vertical gradient instead of `panel` (the frame drawn square)
+    std::string backdrop;            // a picture behind the whole menu, under every card (file, as `artwork`)
+    float backdropOpacity = 0.25f;   // 0 to 1
+    BackdropFit backdropFit = BackdropFit::Cover;
+    std::string ornament;            // a picture for the frame's top left corner, mirrored into the other three
+    float ornamentSize = 64.0f;      // its width, pixels at 1080 lines
+    std::uint32_t vignette = 0;      // the panel's edges darkened toward this color (its alpha: how much); 0 none
+    std::uint32_t scanlines = 0;     // thin horizontal lines across the panel, a screen's look; 0 none
+    float scanlineSpacing = 3.0f;    // pixels between them at 1080 lines
+    std::uint32_t frameInner = 0;    // a second, inner border line; 0 none
+    float frameInset = 6.0f;         // its distance from the frame, pixels at 1080 lines
+    std::uint32_t shadow = 0;        // a soft shadow around the menu; 0 none
+    float shadowSize = 24.0f;        // its spread, pixels at 1080 lines
+    std::uint32_t titleGlow = 0;     // a halo around titles; 0 none
+    FocusStyle focusStyle = FocusStyle::Outline;
+    float focusPulse = 0.0f;         // seconds of one beat of the focus mark's light; 0 steady
 };
 
 // The menu's own look, used when no module gives a theme.

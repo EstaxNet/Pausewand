@@ -9,6 +9,14 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Themes: effects on the menu's background and focus, each off unless named: `panel.gradient`, `backdrop` (a
+  picture behind the whole menu: `backdrop.opacity`, `backdrop.fit` cover, tile or right), `ornament` (corner
+  ornaments, `ornament.size`), `vignette`, `scanlines`, `frame.inner`, `shadow`, `title.glow`, `focus.style` (outline,
+  bar, bracket or fill) and `focus.pulse`.
+- Themes: `brand`, a picture in place of the mark left of the menu's name (the game's own icon).
+
 ### Changed
 
 - Pausewand's logo at the title screen fades in and out instead of appearing and vanishing at once.

@@ -42,6 +42,11 @@ struct Chrome {
     float pointerX = -1.0f, pointerY = -1.0f;
     // The menu's version, the game's and the game's support (its manifest), at the bottom right; any may be empty.
     std::string menuVersion, gameVersion, supportVersion;
+    // The theme's backdrop (behind the whole menu) and corner ornament, as its artwork, or null.
+    ImTextureData* themeBackdrop = nullptr;
+    ImTextureData* themeOrnament = nullptr;
+    // The theme's picture in place of the brand mark, or null.
+    ImTextureData* themeBrand = nullptr;
 };
 
 // A font file loaded into ImGui's atlas, with Windows' own fonts merged behind it for what it lacks: Segoe UI (Latin,

@@ -218,6 +218,9 @@ struct Renderer {
     std::atomic<void*> artwork = nullptr; // a module's game picture for the right panel, see setArtwork
     ImTextureData* themeArtwork = nullptr; // the theme's picture for it (render thread)
     ImTextureData* themeLogo = nullptr;    // the theme's logo for the top band (render thread)
+    ImTextureData* themeBackdrop = nullptr;  // the theme's picture behind the menu (render thread)
+    ImTextureData* themeOrnament = nullptr;  // the theme's corner ornament (render thread)
+    ImTextureData* themeBrand = nullptr;     // the theme's picture in place of the brand mark (render thread)
     std::vector<std::string> activity; // the latest notices, most recent first
     std::mutex scriptLock;
     std::string script; // menu letters waiting for the next frame
@@ -896,6 +899,9 @@ void applyPendingTheme()
     };
     g.themeArtwork = image(pending->first.artwork);
     g.themeLogo = image(pending->first.logo);
+    g.themeBackdrop = image(pending->first.backdrop);
+    g.themeOrnament = image(pending->first.ornament);
+    g.themeBrand = image(pending->first.brand);
     g.theme = std::move(pending->first);
     log("theme {} in place", g.theme.name.empty() ? "(unnamed)" : g.theme.name);
 }
@@ -914,7 +920,7 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
     if (frame.menu->isOpen())
         drawMenu(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area,
                  {g.game, g.modules, frame.activity, frame.notice, std::function<unsigned long long(void*)>(g.device11 ? picture11 : picture12), &g.theme,
-                  g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion(), supportVersion()},
+                  g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion(), supportVersion(), g.themeBackdrop, g.themeOrnament, g.themeBrand},
                  &g.spots);
     else if (frame.menu->showPinned())
         drawPinned(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area);

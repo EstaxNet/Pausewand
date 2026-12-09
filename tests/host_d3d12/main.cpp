@@ -294,6 +294,9 @@ POINT g_pointer{-1, -1};
 xm::Theme g_theme = xm::defaultTheme();
 ImTextureData* g_artwork = nullptr; // the theme's picture
 ImTextureData* g_logo = nullptr;    // the theme's logo
+ImTextureData* g_backdrop = nullptr; // the theme's picture behind the menu
+ImTextureData* g_ornament = nullptr; // the theme's corner ornament
+ImTextureData* g_brand = nullptr;    // the theme's picture in place of the brand mark
 
 // Returns false when the image has been captured and the program must stop.
 bool renderFrame(const xm::Menu& menu, const xm::Fonts& font, const std::string& shot, bool injected)
@@ -307,7 +310,7 @@ bool renderFrame(const xm::Menu& menu, const xm::Fonts& font, const std::string&
     const xm::Frame frame = xm::frameFor(static_cast<float>(g.width), static_cast<float>(g.height), menu.zoom()); // as in a game
     if (menu.isOpen())
         xm::drawMenu(*ImGui::GetForegroundDrawList(), font, menu, frame, {"D3D12 host", 1, activity, "Added: Healing Potion x 3", {}, &g_theme, nullptr, g_artwork, g_logo,
-                      static_cast<float>(g_pointer.x), static_cast<float>(g_pointer.y), PAUSEWAND_VERSION, "1.2.0"}, &g_spots);
+                      static_cast<float>(g_pointer.x), static_cast<float>(g_pointer.y), PAUSEWAND_VERSION, "1.2.0", "", g_backdrop, g_ornament, g_brand}, &g_spots);
     if (menu.isOpen() && g_pointer.x >= 0) {
         const float x = static_cast<float>(g_pointer.x), y = static_cast<float>(g_pointer.y);
         xm::drawPointer(*ImGui::GetForegroundDrawList(), font, menu, g_spots, x, y, frame.scale);
@@ -489,10 +492,21 @@ int main(int argc, char** argv)
         const std::string folder = std::filesystem::path(options.theme).parent_path().string();
         if (const std::string failed = xm::loadThemeFonts(g_theme, folder, font); !failed.empty())
             std::fprintf(stderr, "fonts not loaded: %s\n", failed.c_str());
-        if (std::string failed; !g_theme.artwork.empty() && !(g_artwork = xm::loadImage(folder + "\\" + g_theme.artwork, std::nullopt, failed)))
-            std::fprintf(stderr, "picture not loaded: %s\n", failed.c_str());
-        if (std::string failed; !g_theme.logo.empty() && !(g_logo = xm::loadImage(folder + "\\" + g_theme.logo, std::nullopt, failed)))
-            std::fprintf(stderr, "logo not loaded: %s\n", failed.c_str());
+        // Each picture the theme names, from its folder: null, said, when it does not load.
+        const auto picture = [&](const std::string& file) -> ImTextureData* {
+            if (file.empty())
+                return nullptr;
+            std::string failed;
+            ImTextureData* texture = xm::loadImage(folder + "\\" + file, std::nullopt, failed);
+            if (!texture)
+                std::fprintf(stderr, "picture not loaded: %s\n", failed.c_str());
+            return texture;
+        };
+        g_artwork = picture(g_theme.artwork);
+        g_logo = picture(g_theme.logo);
+        g_backdrop = picture(g_theme.backdrop);
+        g_ornament = picture(g_theme.ornament);
+        g_brand = picture(g_theme.brand);
     }
 
     xm::DemoState state;

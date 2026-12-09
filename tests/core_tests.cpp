@@ -756,6 +756,30 @@ static void themeParsing()
     CHECK(!parseTheme("\nsparkle on\n", error) && error == "line 2: sparkle is not a theme key");
     CHECK(!parseTheme("motif star\n", error) && error.starts_with("line 1: motif is"));
     CHECK(!parseTheme("radius.card -2\n", error) && error.starts_with("line 1: radius.card"));
+
+    // The background's and the focus's effects: off by default, each read with its optional size.
+    const Theme plain = defaultTheme();
+    CHECK(!plain.panelTop && plain.backdrop.empty() && plain.vignette == 0 && plain.scanlines == 0 && plain.shadow == 0 &&
+          plain.focusStyle == FocusStyle::Outline && plain.focusPulse == 0.0f);
+    const auto effects = parseTheme("panel.gradient #101010 #000000E0\nbackdrop art.jpg\nbackdrop.opacity 0.3\nbackdrop.fit right\n"
+                                    "ornament corner.png\nornament.size 48\nbrand icon.png\nvignette #00000080\nscanlines #FFFFFF10 4\n"
+                                    "frame.inner #C8A371 8\nshadow #00000099\ntitle.glow #FF7A2E40\nfocus.style bracket\nfocus.pulse 2\n", error);
+    CHECK(effects && effects->panelTop == 0xFF101010u && effects->panelBottom == 0xE0000000u && effects->backdrop == "art.jpg" &&
+          effects->backdropOpacity == 0.3f && effects->backdropFit == BackdropFit::Right && effects->ornament == "corner.png" && effects->brand == "icon.png" &&
+          effects->ornamentSize == 48.0f && effects->vignette == 0x80000000u && effects->scanlineSpacing == 4.0f &&
+          effects->frameInset == 8.0f && effects->shadow == 0x99000000u && effects->shadowSize == plain.shadowSize &&
+          effects->titleGlow != 0 && effects->focusStyle == FocusStyle::Bracket && effects->focusPulse == 2.0f);
+    CHECK(!parseTheme("backdrop.opacity 1.5\n", error) && error.starts_with("line 1: backdrop.opacity"));
+    CHECK(!parseTheme("backdrop.fit stretch\n", error) && error.starts_with("line 1: backdrop.fit is"));
+    CHECK(!parseTheme("focus.style glow\n", error) && error.starts_with("line 1: focus.style is"));
+    CHECK(!parseTheme("scanlines #FFFFFF10 40\n", error) && error.starts_with("line 1: scanlines takes"));
+    CHECK(!parseTheme("panel.gradient #101010\n", error) && error.starts_with("line 1: panel.gradient takes two colors"));
+    CHECK(!parseTheme("focus.pulse 30\n", error) && error.starts_with("line 1: focus.pulse"));
+    CHECK(!parseTheme("focus.pulse 0.1\n", error) && error.starts_with("line 1: focus.pulse")); // a flicker
+    CHECK(parseTheme("focus.pulse 0\n", error));
+    CHECK(!parseTheme("ornament.size 4\n", error) && error.starts_with("line 1: ornament.size"));
+    CHECK(!parseTheme("shadow #00000099 0\n", error) && error.starts_with("line 1: shadow takes"));
+    CHECK(!parseTheme("frame.inner C8A371 6\n", error) && error.starts_with("line 1: frame.inner takes")); // no #
     CHECK(!parseTheme("title.gradient #FFFFFF\n", error) && error.starts_with("line 1: title.gradient"));
     CHECK(!parseTheme("name\n", error) && error == "line 1: name needs a value");
 }

@@ -6,11 +6,13 @@
 #include "core/i18n.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <cfloat>
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <optional>
 #include <string>
 
 namespace xm {
@@ -39,9 +41,21 @@ const Theme& th()
     return g_theme ? *g_theme : defaultTheme();
 }
 
+constexpr float kFullTurn = 6.2831853f; // 2 pi radians
+
 ImU32 withAlpha(ImU32 color, int alpha)
 {
     return (color & 0x00FFFFFF) | static_cast<ImU32>(std::clamp(alpha, 0, 255)) << 24;
+}
+
+// A theme picture as ImGui draws it, or nothing when it did not load.
+std::optional<ImTextureRef> themePicture(ImTextureData* texture)
+{
+    if (!texture || texture->Width <= 0 || texture->Height <= 0)
+        return std::nullopt;
+    ImTextureRef ref;
+    ref._TexData = texture;
+    return ref;
 }
 
 // Capitals for display titles: ASCII and the Latin-1 letters French uses ("é": "É").
@@ -91,16 +105,27 @@ struct Pen {
     void at(float x, float y, ImU32 color, const std::string& raw) const
     {
         const std::string text = shown(raw);
-        const int first = draw.VtxBuffer.Size;
-        if (tracking() > 0.0f) {
-            float cx = x;
+        const auto put = [&](float px, float py, ImU32 ink) {
+            if (tracking() <= 0.0f) {
+                draw.AddText(font, size, {px, py}, ink, text.c_str());
+                return;
+            }
             glyphs(text, [&](const std::string& glyph) {
-                draw.AddText(font, size, {cx, y}, color, glyph.c_str());
-                cx += font->CalcTextSizeA(size, FLT_MAX, 0.0f, glyph.c_str()).x + tracking();
+                draw.AddText(font, size, {px, py}, ink, glyph.c_str());
+                px += font->CalcTextSizeA(size, FLT_MAX, 0.0f, glyph.c_str()).x + tracking();
             });
-        } else {
-            draw.AddText(font, size, {x, y}, color, text.c_str());
+        };
+        // A title's halo: the text in the glow color, drawn around itself a few times (each copy at the glow's alpha).
+        if (display && (th().titleGlow >> 24)) {
+            constexpr int kHaloCopies = 8;
+            constexpr float kHaloSpread = 0.08f; // of the text's size
+            for (int i = 0; i < kHaloCopies; ++i) {
+                const float angle = kFullTurn * static_cast<float>(i) / kHaloCopies;
+                put(x + std::cos(angle) * size * kHaloSpread, y + std::sin(angle) * size * kHaloSpread, th().titleGlow);
+            }
         }
+        const int first = draw.VtxBuffer.Size;
+        put(x, y, color);
         if (display && th().titleTop)
             ImGui::ShadeVertsLinearColorGradientKeepAlpha(&draw, first, draw.VtxBuffer.Size, {x, y}, {x, y + size}, *th().titleTop,
                                                           *th().titleBottom);
@@ -176,6 +201,50 @@ void shape(ImDrawList& draw, const Box& box, float radius, ImU32 fill, ImU32 bor
     const ImVec2 points[] = {{box.x0 + c, box.y0}, {box.x1 - c, box.y0}, {box.x1, box.y0 + c}, {box.x1, box.y1}, {box.x0, box.y1}, {box.x0, box.y0 + c}};
     draw.AddConvexPolyFilled(points, 6, fill);
     draw.AddPolyline(points, 6, border, ImDrawFlags_Closed, thickness);
+}
+
+// The focus color now: steady, or beating with the theme's focus.pulse (its alpha between 55% and all of it).
+ImU32 focusColor()
+{
+    if (th().focusPulse <= 0.0f)
+        return th().focus;
+    constexpr float kDimmest = 0.55f;
+    const float beat = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * kFullTurn / th().focusPulse);
+    return withAlpha(th().focus, static_cast<int>(static_cast<float>(th().focus >> 24) * (kDimmest + (1.0f - kDimmest) * beat)));
+}
+
+// A card that has focus, marked as the theme's focus.style says: `fill` its card color, `thickness` an outline's.
+void focusedCard(ImDrawList& draw, const Box& box, float radius, ImU32 fill, float thickness, float s)
+{
+    const ImU32 color = focusColor();
+    switch (th().focusStyle) {
+    case FocusStyle::Outline:
+        card(draw, box, radius, fill, color, thickness);
+        break;
+    case FocusStyle::Fill: {
+        constexpr int kWash = 56; // the focus color's alpha over the card
+        card(draw, box, radius, fill, color, 1.0f * s);
+        draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, withAlpha(color, kWash * static_cast<int>(color >> 24) / 255), radius);
+        break;
+    }
+    case FocusStyle::Bar: { // down the left side, between the card's rounded corners
+        constexpr float kBarWidth = 4.0f;
+        card(draw, box, radius, fill, th().borderStrong, 1.0f);
+        draw.AddRectFilled({box.x0, box.y0 + radius}, {box.x0 + kBarWidth * s, box.y1 - radius}, color);
+        break;
+    }
+    case FocusStyle::Bracket: {
+        constexpr float kArm = 14.0f, kStroke = 2.0f; // each bracket's arm and line
+        card(draw, box, radius, fill, th().border, 1.0f);
+        const float arm = std::min(kArm * s, box.height() / 3.0f), w = kStroke * s;
+        for (const auto [cx, cy, dx, dy] : {std::array{box.x0, box.y0, 1.0f, 1.0f}, std::array{box.x1, box.y0, -1.0f, 1.0f},
+                                           std::array{box.x0, box.y1, 1.0f, -1.0f}, std::array{box.x1, box.y1, -1.0f, -1.0f}}) {
+            draw.AddLine({cx, cy}, {cx + dx * arm, cy}, color, w);
+            draw.AddLine({cx, cy}, {cx, cy + dy * arm}, color, w);
+        }
+        break;
+    }
+    }
 }
 
 void diamond(ImDrawList& draw, float cx, float cy, float r, ImU32 color, bool filled, float thickness = 1.0f)
@@ -435,8 +504,14 @@ void wandMark(ImDrawList& draw, float cx, float cy, float size, ImU32 bars, ImU3
 
 // The brand's mark at the header's left, in the theme's motif: the wand in a rounded frame, nested diamonds, a glowing
 // ring, or a notched diamond. `left` is the header's left edge, (bx, mid) the mark's centre, `badge` its size.
-void brandMark(ImDrawList& draw, float left, float bx, float mid, float badge, float s)
+void brandMark(ImDrawList& draw, float left, float bx, float mid, float badge, float s, ImTextureData* picture)
 {
+    if (const auto ref = themePicture(picture)) { // the theme's own mark (the game's icon), fitted in the badge's square
+        const float aspect = static_cast<float>(picture->Width) / static_cast<float>(picture->Height);
+        const float w = aspect >= 1.0f ? badge : badge * aspect, h = aspect >= 1.0f ? badge / aspect : badge;
+        draw.AddImage(*ref, {bx - w / 2.0f, mid - h / 2.0f}, {bx + w / 2.0f, mid + h / 2.0f});
+        return;
+    }
     switch (th().motif) {
     case Motif::Plain:
         card(draw, {left, mid - badge / 2.0f, left + badge, mid + badge / 2.0f}, 14.0f * s, IM_COL32(0, 0, 0, 0), th().focus, 2.0f * s);
@@ -468,7 +543,7 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
     const float mid = (box.y0 + box.y1) / 2.0f;
 
     const float badge = 46.0f * s, bx = box.x0 + badge / 2.0f;
-    brandMark(draw, box.x0, bx, mid, badge, s);
+    brandMark(draw, box.x0, bx, mid, badge, s, chrome.themeBrand);
 
     float x = box.x0 + badge + 16.0f * s;
     if (th().titleTop) {
@@ -493,7 +568,8 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
     const float h = 42.0f * s;
     const float right = box.x1;
     // The theme's logo in the middle, at its own shape, as large as the band and the room beside the chips allow.
-    if (const ImTextureData* logo = chrome.themeLogo; logo && logo->Width > 0 && logo->Height > 0) {
+    if (const auto ref = themePicture(chrome.themeLogo)) {
+        const ImTextureData* logo = chrome.themeLogo;
         const float cx = (box.x0 + box.x1) / 2.0f;
         const float rightStart = right - h - 14.0f * s - keyPen.width(tr("Insert to close")) - 24.0f * s;
         const float room = 2.0f * std::min(cx - x - 14.0f * s, rightStart - cx);
@@ -503,11 +579,8 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
             lw = room;
             lh = lw / aspect;
         }
-        if (lw > 0.0f) {
-            ImTextureRef ref;
-            ref._TexData = const_cast<ImTextureData*>(logo);
-            draw.AddImage(ref, {cx - lw / 2.0f, mid - lh / 2.0f}, {cx + lw / 2.0f, mid + lh / 2.0f});
-        }
+        if (lw > 0.0f)
+            draw.AddImage(*ref, {cx - lw / 2.0f, mid - lh / 2.0f}, {cx + lw / 2.0f, mid + lh / 2.0f});
     }
     card(draw, {right - h, mid - h / 2.0f, right, mid + h / 2.0f}, th().radiusChip * s, IM_COL32(0, 0, 0, 0), th().borderStrong, 1.0f);
     spot({right - h, mid - h / 2.0f, right, mid + h / 2.0f}, Spot::Close, 0);
@@ -535,8 +608,10 @@ void sections(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
         const bool focused = atHome && i == root.selected();
         const Box line{box.x0 + pad, y, box.x1 - pad, y + rowHeight};
         spot(line, Spot::Section, i);
-        if (isOpen || focused)
-            card(draw, line, th().radiusChip * s, th().chip, focused ? th().focus : th().borderStrong, focused ? 2.0f * s : 1.0f);
+        if (focused)
+            focusedCard(draw, line, th().radiusChip * s, th().chip, 2.0f * s, s);
+        else if (isOpen)
+            card(draw, line, th().radiusChip * s, th().chip, th().borderStrong, 1.0f);
         const float cx = line.x0 + 26.0f * s, cy = y + rowHeight / 2.0f;
         draw.AddCircleFilled({cx, cy}, 15.0f * s, isOpen || focused ? th().borderStrong : th().chip);
         icon(draw, kindIcon(row), cx, cy, 16.0f * s, th().text);
@@ -558,7 +633,10 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
              const Box& line, float cardHeight, bool focused, float s, std::optional<std::size_t> index)
 {
     const float y = line.y0;
-    card(draw, line, th().radiusCard * s, focused ? th().cardFocus : th().card, focused ? th().focus : th().border, focused ? 3.0f * s : 1.0f);
+    if (focused)
+        focusedCard(draw, line, th().radiusCard * s, th().cardFocus, 3.0f * s, s);
+    else
+        card(draw, line, th().radiusCard * s, th().card, th().border, 1.0f);
     if (row.pinned)
         draw.AddRectFilled({line.x0 + 5.0f * s, line.y0 + 14.0f * s}, {line.x0 + 8.0f * s, line.y1 - 14.0f * s}, th().accent, 2.0f * s);
     const Toggle* toggle = std::get_if<Toggle>(&row.kind);
@@ -1530,6 +1608,124 @@ void useTheme(const Theme* theme)
     g_theme = theme;
 }
 
+// The theme's backdrop picture over the panel, at its opacity, as its fit says (clipped to the menu by the caller).
+void backdrop(ImDrawList& draw, const Box& all, ImTextureData* texture, float radius, float s)
+{
+    const auto ref = themePicture(texture);
+    if (!ref || th().backdropOpacity <= 0.0f)
+        return;
+    const ImU32 tint = IM_COL32(255, 255, 255, static_cast<int>(th().backdropOpacity * 255.0f));
+    const float aspect = static_cast<float>(texture->Width) / static_cast<float>(texture->Height);
+    switch (th().backdropFit) {
+    case BackdropFit::Cover: { // the picture's middle, cropped to the menu's shape
+        const float boxAspect = all.width() / all.height();
+        ImVec2 uv0{0, 0}, uv1{1, 1};
+        if (aspect > boxAspect) {
+            const float keep = boxAspect / aspect;
+            uv0.x = (1.0f - keep) / 2.0f, uv1.x = 1.0f - uv0.x;
+        } else {
+            const float keep = aspect / boxAspect;
+            uv0.y = (1.0f - keep) / 2.0f, uv1.y = 1.0f - uv0.y;
+        }
+        draw.AddImageRounded(*ref, {all.x0, all.y0}, {all.x1, all.y1}, uv0, uv1, tint, radius);
+        break;
+    }
+    case BackdropFit::Tile: { // at its own size (pixels at 1080 lines), repeated; a tiny picture enlarged (fewer tiles)
+        constexpr float kLeastTile = 32.0f; // pixels at 1080 lines: a 4K menu then draws a few thousand tiles at most
+        const float grow = std::max({1.0f, kLeastTile / static_cast<float>(texture->Width), kLeastTile / static_cast<float>(texture->Height)});
+        const float w = static_cast<float>(texture->Width) * grow * s, h = static_cast<float>(texture->Height) * grow * s;
+        for (float y = all.y0; y < all.y1; y += h)
+            for (float x = all.x0; x < all.x1; x += w)
+                draw.AddImage(*ref, {x, y}, {x + w, y + h}, {0, 0}, {1, 1}, tint);
+        break;
+    }
+    case BackdropFit::Right: { // the menu's height, against its right edge, its left edge faded into the panel
+        constexpr float kWidest = 0.6f; // of the menu's width: a wide picture is cropped to its middle
+        const float w = std::min(all.height() * aspect, all.width() * kWidest), x0 = all.x1 - w;
+        const float keep = w / all.height() / aspect, u0 = (1.0f - keep) / 2.0f;
+        draw.AddImage(*ref, {x0, all.y0}, {all.x1, all.y1}, {u0, 0}, {1.0f - u0, 1}, tint);
+        constexpr float kFadeShare = 0.35f; // of the picture's width
+        const ImU32 top = th().panelTop ? *th().panelTop : th().panel, bottom = th().panelBottom ? *th().panelBottom : th().panel;
+        draw.AddRectFilledMultiColor({x0, all.y0}, {x0 + w * kFadeShare, all.y1}, top, withAlpha(top, 0), withAlpha(bottom, 0), bottom);
+        break;
+    }
+    }
+}
+
+// The menu's background, under every card: its shadow, its panel (plain or a gradient), the backdrop picture, the
+// vignette and the scanlines, then its frame, the inner line and the corner ornaments.
+// Whether the menu's background draws its frame square: a gradient, the vignette, the scanlines or a backdrop other
+// than a cover fill the whole box, which ImGui cannot round.
+bool squareFrame()
+{
+    const bool squareBackdrop = !th().backdrop.empty() && th().backdropFit != BackdropFit::Cover;
+    return th().panelTop || (th().vignette >> 24) || (th().scanlines >> 24) || squareBackdrop;
+}
+
+// The theme's shadow around the menu: rings from its frame out, touching, each a little fainter, moved down.
+void shadow(ImDrawList& draw, const Box& all, float radius, float s)
+{
+    const int alpha = static_cast<int>(th().shadow >> 24);
+    if (!alpha)
+        return;
+    constexpr int kShadowSteps = 8;      // rings from the frame out, touching, each a little fainter
+    constexpr float kShadowDrop = 0.3f;  // of the spread, the whole shadow moved down: light from above
+    const float step = th().shadowSize * s / kShadowSteps, drop = th().shadowSize * s * kShadowDrop;
+    for (int i = kShadowSteps; i >= 1; --i) {
+        const float grow = step * (static_cast<float>(i) - 0.5f); // the ring's middle: its stroke is centered there
+        draw.AddRect({all.x0 - grow, all.y0 - grow + drop}, {all.x1 + grow, all.y1 + grow + drop},
+                     withAlpha(th().shadow, alpha * (kShadowSteps + 1 - i) / (kShadowSteps * 2)), radius + grow, 0, step);
+    }
+}
+
+// The theme's ornament in the frame's four corners: the top left corner's picture, mirrored into the others.
+void ornaments(ImDrawList& draw, const Box& all, ImTextureData* picture, float s)
+{
+    const auto ref = themePicture(picture);
+    if (!ref)
+        return;
+    const float w = th().ornamentSize * s;
+    const float h = w * static_cast<float>(picture->Height) / static_cast<float>(picture->Width);
+    constexpr float kOrnamentInset = 4.0f; // from the frame's corner
+    const float in = kOrnamentInset * s;
+    draw.AddImage(*ref, {all.x0 + in, all.y0 + in}, {all.x0 + in + w, all.y0 + in + h}, {0, 0}, {1, 1});
+    draw.AddImage(*ref, {all.x1 - in - w, all.y0 + in}, {all.x1 - in, all.y0 + in + h}, {1, 0}, {0, 1});
+    draw.AddImage(*ref, {all.x0 + in, all.y1 - in - h}, {all.x0 + in + w, all.y1 - in}, {0, 1}, {1, 0});
+    draw.AddImage(*ref, {all.x1 - in - w, all.y1 - in - h}, {all.x1 - in, all.y1 - in}, {1, 1}, {0, 0});
+}
+
+void background(ImDrawList& draw, const Box& all, const Chrome& chrome, float s)
+{
+    const float radius = squareFrame() ? 0.0f : th().radiusFrame * s;
+    shadow(draw, all, radius, s);
+    if (th().panelTop)
+        draw.AddRectFilledMultiColor({all.x0, all.y0}, {all.x1, all.y1}, *th().panelTop, *th().panelTop, *th().panelBottom, *th().panelBottom);
+    else
+        draw.AddRectFilled({all.x0, all.y0}, {all.x1, all.y1}, th().panel, radius);
+    draw.PushClipRect({all.x0, all.y0}, {all.x1, all.y1}, true);
+    backdrop(draw, all, chrome.themeBackdrop, radius, s);
+    if (const ImU32 v = th().vignette; v >> 24) {
+        constexpr float kVignetteShare = 0.18f; // of the menu's smaller side, from each edge inward
+        const float e = std::min(all.width(), all.height()) * kVignetteShare;
+        const ImU32 none = withAlpha(v, 0);
+        draw.AddRectFilledMultiColor({all.x0, all.y0}, {all.x1, all.y0 + e}, v, v, none, none);
+        draw.AddRectFilledMultiColor({all.x0, all.y1 - e}, {all.x1, all.y1}, none, none, v, v);
+        draw.AddRectFilledMultiColor({all.x0, all.y0}, {all.x0 + e, all.y1}, v, none, none, v);
+        draw.AddRectFilledMultiColor({all.x1 - e, all.y0}, {all.x1, all.y1}, none, v, v, none);
+    }
+    if (th().scanlines >> 24)
+        for (float y = all.y0; y < all.y1; y += th().scanlineSpacing * s)
+            draw.AddLine({all.x0, y}, {all.x1, y}, th().scanlines, 1.0f);
+    draw.PopClipRect();
+    draw.AddRect({all.x0, all.y0}, {all.x1, all.y1}, th().frame, radius, 0, 1.0f);
+    if (th().frameInner >> 24) {
+        const float inset = th().frameInset * s;
+        draw.AddRect({all.x0 + inset, all.y0 + inset}, {all.x1 - inset, all.y1 - inset}, th().frameInner,
+                     std::max(0.0f, radius - inset), 0, 1.0f);
+    }
+    ornaments(draw, all, chrome.themeOrnament, s);
+}
+
 void drawMenu(ImDrawList& draw, const Fonts& given, const Menu& menu, const Frame& frame, const Chrome& chrome,
               std::vector<Hotspot>* spots)
 {
@@ -1557,7 +1753,7 @@ void drawMenu(ImDrawList& draw, const Fonts& given, const Menu& menu, const Fram
     fonts.display = fonts.display ? fonts.display : fonts.bold;
     const float s = frame.scale;
     const Box all{frame.x, frame.y, frame.x + frame.width, frame.y + frame.height};
-    card(draw, all, th().radiusFrame * s, th().panel, th().frame, 1.0f);
+    background(draw, all, chrome, s);
 
     const float pad = 16.0f * s;
     const float headerHeight = 64.0f * s, footerHeight = 42.0f * s;
@@ -1656,7 +1852,8 @@ void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, c
 
 void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame, float opacity)
 {
-    if (logo.Width <= 0 || logo.Height <= 0)
+    const auto ref = themePicture(&logo);
+    if (!ref)
         return;
     const float s = frame.scale;
     // At 1080 pixels high; the width a quarter under the store page header's (280), smaller over the game.
@@ -1664,8 +1861,6 @@ void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame, fl
     const float width = kWidth * s, height = width * static_cast<float>(logo.Height) / static_cast<float>(logo.Width);
     const ImVec2 screen = draw.GetClipRectMax();
     const ImVec2 at{screen.x - kMargin * s - width, kTop * s};
-    ImTextureRef ref;
-    ref._TexData = &logo;
     const float eased = opacity * opacity * (3.0f - 2.0f * opacity); // smoothstep: a fade that starts and ends gently
     const auto faded = [&](int alpha) { return static_cast<int>(static_cast<float>(alpha) * eased); };
     // A soft shadow under it, readable over any title screen: its shape darkened, drawn around it a few times.
@@ -1673,14 +1868,13 @@ void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame, fl
     constexpr float kShadowSpread = 6.0f;    // the ring's radius
     constexpr float kShadowDrop = 2.0f;      // the ring moved down: light from above
     constexpr int kShadowAlpha = 40;         // each copy's darkness; the copies overlap into a soft edge
-    constexpr float kFullTurn = 6.2831853f;  // 2 pi radians
     for (int i = 0; i < kShadowCopies; ++i) {
         const float angle = kFullTurn * static_cast<float>(i) / kShadowCopies;
         const ImVec2 shift{std::cos(angle) * kShadowSpread * s, std::sin(angle) * kShadowSpread * s + kShadowDrop * s};
-        draw.AddImage(ref, {at.x + shift.x, at.y + shift.y}, {at.x + shift.x + width, at.y + shift.y + height}, {0, 0}, {1, 1},
+        draw.AddImage(*ref, {at.x + shift.x, at.y + shift.y}, {at.x + shift.x + width, at.y + shift.y + height}, {0, 0}, {1, 1},
                       IM_COL32(0, 0, 0, faded(kShadowAlpha)));
     }
-    draw.AddImage(ref, at, {at.x + width, at.y + height}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, faded(255)));
+    draw.AddImage(*ref, at, {at.x + width, at.y + height}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, faded(255)));
 }
 
 } // namespace xm
