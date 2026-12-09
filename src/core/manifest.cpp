@@ -510,6 +510,13 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
             return std::nullopt;
         }
     }
+    // An offset makes the field the factor plus it (a damage amplification: the factor less 1): its lowest factor may
+    // not give a number below 0, which the game would take as less than its own (×0.75 dealing a quarter less).
+    if (!scale.times && scale.lowest + scale.offset < 0) {
+        error = std::format("line {}: a scale's lowest factor plus its offset is {}, below 0: its lowest factor must be {} at least",
+                            number, scale.lowest + scale.offset, -scale.offset);
+        return std::nullopt;
+    }
     if (listed && scale.slider) {
         error = std::format("line {}: a slider takes a range (lowest highest step), not a list of factors", number);
         return std::nullopt;

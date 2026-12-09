@@ -445,6 +445,20 @@ void applySpeed(const xm::cry::Manifest& manifest)
     }
 }
 
+// A console command's Lua (a command line's, a +console switch's), as the game's own console runs it.
+std::string consoleChunk(const std::string& command)
+{
+    std::string quoted;
+    for (const char c : command) {
+        if (c == '\\' || c == '"')
+            quoted += '\\';
+        quoted += c;
+    }
+    // The engine refuses a cheat-protected command silently: dev mode checked first, so that a flag not set (a game
+    // updated since) is said as a refusal rather than a success.
+    return "if not System.IsDevModeEnable() then error('the engine\\'s dev mode is off') end System.ExecuteCommand(\"" + quoted + "\")";
+}
+
 void applySwitches(const xm::cry::Manifest& manifest)
 {
     static std::vector<std::string> lastError(manifest.switches.size());
@@ -454,12 +468,15 @@ void applySwitches(const xm::cry::Manifest& manifest)
         if ((!on && g_switchesSet[i] < 0) || (on == g_switchesSet[i] && !g_switchesAgain[i]))
             continue;
         std::string out;
-        if (lua(xm::cry::fill(manifest.switches[i].lua, {{"on", on ? "true" : "false"}}), out)) {
+        const xm::cry::Line& line = manifest.switches[i];
+        const bool given = line.console ? xm::cry::run(consoleChunk(on ? line.lua : line.off), out, kActionWaitMs, true)
+                                        : lua(xm::cry::fill(line.lua, {{"on", on ? "true" : "false"}}), out);
+        if (given) {
             g_switchesSet[i] = on;
             g_switchesAgain[i] = false;
             sayChanged(lastError[i], "");
         } else {
-            sayChanged(lastError[i], manifest.switches[i].label + ": " + out);
+            sayChanged(lastError[i], line.label + ": " + out);
         }
     }
 }
@@ -489,20 +506,6 @@ std::optional<xm::modules::positions::Place> characterPlace()
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
     return lua(xm::cry::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why);
-}
-
-// A command line's Lua: the console command, as the game's own console runs it.
-std::string consoleChunk(const std::string& command)
-{
-    std::string quoted;
-    for (const char c : command) {
-        if (c == '\\' || c == '"')
-            quoted += '\\';
-        quoted += c;
-    }
-    // The engine refuses a cheat-protected command silently: dev mode checked first, so that a flag not set (a game
-    // updated since) is said as a refusal rather than a success.
-    return "if not System.IsDevModeEnable() then error('the engine\\'s dev mode is off') end System.ExecuteCommand(\"" + quoted + "\")";
 }
 
 // A command line's button: its console command run with the engine's dev mode on.

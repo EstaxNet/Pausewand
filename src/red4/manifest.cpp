@@ -210,6 +210,9 @@ bool choiceRead(const std::string& options, Line& choice)
     choice.options = *values;
     choice.amounts = amounts;
     const bool factorUsed = uses(choice.call, kFactor) || uses(choice.call, kBonus), amountUsed = uses(choice.call, kAmount);
+    // {bonus} is the factor less 1: a factor below 1 would take from the game's own (as a scale's offset may not).
+    if (uses(choice.call, kBonus) && std::ranges::any_of(choice.options, [](float factor) { return factor < 1; }))
+        return false;
     return amounts ? amountUsed && !factorUsed : factorUsed && !amountUsed;
 }
 

@@ -2131,6 +2131,14 @@ void keepTexture(void* texture)
     g.toCopy.emplace_back(texture, Clock::now());
 }
 
+// How long a notice stays: long enough to read it, a long one (a game updated since its menu was made) longer.
+std::chrono::milliseconds noticeTime(const std::string& text)
+{
+    constexpr std::chrono::milliseconds kShortest{4000}, kLongest{10000};
+    constexpr std::chrono::milliseconds kPerCharacter{100}; // a reading pace: 80 characters, 8 seconds
+    return std::clamp(kPerCharacter * static_cast<long long>(text.size()), kShortest, kLongest);
+}
+
 void notify(std::string text)
 {
     log("notification: {}", text);
@@ -2138,8 +2146,8 @@ void notify(std::string text)
     g.activity.insert(g.activity.begin(), text);
     if (g.activity.size() > 12)
         g.activity.pop_back();
+    g.noticeUntil = Clock::now() + noticeTime(text);
     g.notice = std::move(text);
-    g.noticeUntil = Clock::now() + std::chrono::seconds(4);
 }
 
 void setArtwork(void* texture)

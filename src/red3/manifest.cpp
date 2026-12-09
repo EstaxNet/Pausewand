@@ -397,17 +397,13 @@ std::string fill(std::string command, const std::map<std::string, std::string>& 
     return command;
 }
 
-namespace {
-constexpr std::string_view kOnOff = " / "; // "addfact('x') / removefact('x')"
-}
-
 // A command given {on} is never split: a " / " in it is the game's (a division).
 std::string toggleCommand(const std::string& command, bool on)
 {
     if (command.find("{on}") != std::string::npos)
         return fill(command, {{"on", on ? "true" : "false"}});
-    if (const std::size_t split = command.rfind(kOnOff); split != std::string::npos) // the last: the on part may divide
-        return on ? command.substr(0, split) : command.substr(split + kOnOff.size());
+    if (const auto parts = syntax::onOff(command))
+        return on ? parts->first : parts->second;
     return command;
 }
 
@@ -436,7 +432,7 @@ std::vector<std::string> commands(const std::string& text)
 
 bool setsState(const std::string& command)
 {
-    return command.find("{on}") != std::string::npos || command.find(kOnOff) != std::string::npos;
+    return command.find("{on}") != std::string::npos || command.find(syntax::kOnOff) != std::string::npos;
 }
 
 } // namespace xm::red3

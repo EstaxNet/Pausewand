@@ -46,7 +46,7 @@
 //                                            factors ("1,1.5,2,3": shown ×1, ×1.5..., the first 1) or amounts added
 //                                            ("+0,50,100": shown +0, +50..., the first 0). The first is the game's own:
 //                                            its off calls; another runs the on calls with {factor} (the factor chosen)
-//                                            and {bonus} (the factor less 1: an additive bonus, ×3 adds 2), or
+//                                            and {bonus} (the factor less 1: an additive bonus, ×3 adds 2; factors 1 at least), or
 //                                            {amount}, at each change and again after a load, as a switch's ("?S.
 //                                            RemoveModifier(playerid, $m); $m = CreateStatModifier(MaxSpeed, Multiplier,
 //                                            {factor}); S.AddModifier(playerid, $m)": the kept $m taken off first)

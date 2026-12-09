@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Unreal: `set` and `choice ... times` lines write double fields too (a game's combat settings kept as doubles).
+- CryEngine: `switch [world] <label> +console <on command> / <off command>`, a switch running the game's console commands with the engine's dev mode on (cheat-protected settings); `parammultiplier` factors may go down to 0 (no key divided).
 - Sections on list pages: a manifest's `section <title> <row text>...` lines (every kit) group a page's rows under
   headings the player opens and closes (Enter, a click, Right and Left; Left on a row closes its section, except on a
   slider or a choice). Inside a section, values come first, then sliders and choices, then buttons, then switches. A heading shows how many rows it holds and how many of its switches are on; rows no section
@@ -28,7 +30,12 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- Unreal: a `scale` whose lowest factor plus its offset is below 0 is refused when read (a damage amplification slider from 0 dealt less than the game's own damage); a REDengine 4 choice's `{bonus}` takes factors of 1 at least, for the same reason.
 - REDengine 4: nothing is given to the game (a switch, a choice, its speed) before its title line says the title screen is left: a game speed kept from the last session, given on the pre-game screens, crashed the game at start.
+
+### Changed
+
+- A notice stays as long as it takes to read: 4 seconds, up to 10 for a long one (a game updated since its menu was made: 8).
 
 ## [0.6.4] - 2026-12-09
 

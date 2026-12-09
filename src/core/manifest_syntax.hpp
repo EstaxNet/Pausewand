@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xm::syntax {
@@ -104,10 +105,17 @@ std::optional<std::vector<float>> numbers(std::string_view text);
 // A multiplier line's factors (numbers()), the first 1 (the game's own values) and each positive ("1,2,3,5,10"); none
 // for anything else.
 std::optional<std::vector<float>> factors(std::string_view text);
+// The same, one of them 0 allowed after the first ("1,0.5,0.1,0": down to nothing); none for anything else.
+std::optional<std::vector<float>> factorsDownToZero(std::string_view text);
 // A factor as its choice shows it: "×2", "×0.5".
 std::string factorName(float factor);
 // Factors as a line writes them, the way factors() reads them back: "1,1.5,2".
 std::string factorsText(const std::vector<float>& factors);
+
+// What splits a switch's command for on from its command for off: "addfact('x') / removefact('x')".
+constexpr std::string_view kOnOff = " / ";
+// A switch's on and off commands, split at its last kOnOff (the on part may hold one: a division); none without one.
+std::optional<std::pair<std::string, std::string>> onOff(std::string_view text);
 
 // An error said with its line: "line 12: <text>".
 std::string at(int number, std::string_view text);

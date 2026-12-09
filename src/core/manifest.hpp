@@ -294,8 +294,8 @@ struct ManifestBlock {
 };
 
 // A switch under which a field of every object of a class (or deriving from it) holds a value, the objects loaded later
-// too; each one gets its own value back when the switch goes off. The field is a bool (true, false), an int, a float, or
-// an object or class reference (none: no object).
+// too; each one gets its own value back when the switch goes off. The field is a bool (true, false), an int, a float, a
+// double, or an object or class reference (none: no object).
 // Lines with one label share one switch, whose text is the label.
 //     set "Unlimited item use" ItemDataAsset ConsumedOnUse false        items used are not consumed
 // A switch that, while on, makes a blueprint pass another bool constant to a function: in every function of the
@@ -409,8 +409,8 @@ struct ManifestSet {
 // the game has. The field may be a hex offset and a size ("0x418:i32", i8, i32 or i64), for a value the game keeps out
 // of reflection: written only while it holds one of the values the label's lines know.
 // choice <label> <factors> <class> <field> times: a choice of factors ("1,1.25,1.5,2,3", the first 1: the game's own),
-// the field (an int or a float, by name) of every object of the class at its own value times the factor chosen. Lines
-// of one label give the same factors, and are all of this form or none.
+// the field (an int, a float or a double, by name) of every object of the class at its own value times the factor
+// chosen. Lines of one label give the same factors, and are all of this form or none.
 //     choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run MovementConfig.RootSpeedScale times
 struct ManifestChoice {
     std::string option;

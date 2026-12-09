@@ -49,6 +49,7 @@ struct Target {
     std::uint64_t value = 0;
     std::uint64_t mask = ~0ull;
     bool whole = false; // an int: a line that multiplies rounds its product
+    bool wide = false;  // a double: a line that multiplies works on its 8 bytes
 };
 
 // The field's bits of what is there now, and the bytes with them replaced.
@@ -83,7 +84,7 @@ struct Line {
     xm::ManifestSet set;
     std::string objectClass, objectName; // "Class:ObjectName": only the object of that name
     bool adds = false;                   // a float field given its own value plus the group's degrees
-    // A times choice's factor: an int or float field given its own value times it, its own read when first set.
+    // A times choice's factor: an int, float or double field given its own value times it, its own read when first set.
     // shortcut: a value the game writes itself later is overwritten, and not given back; adopt it (as gameWrote does
     // for degrees) once a game's times line needs it.
     float times = 0;
@@ -139,6 +140,8 @@ std::uint64_t bitsOfFloat(float value) { return std::bit_cast<std::uint32_t>(val
 // What the object's field gets: the line's value, the field's own plus the degrees, or its own times the factor.
 std::uint64_t valueOf(Group& group, const Line& line, const Target& target, std::uint64_t original)
 {
+    if (line.times != 0 && target.wide)
+        return std::bit_cast<std::uint64_t>(std::bit_cast<double>(original) * line.times);
     if (line.times != 0 && target.whole)
         return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(static_cast<std::int32_t>(original) * line.times)));
     if (line.times != 0)
@@ -231,6 +234,10 @@ Target encode(const xm::unreal::Field& field, const std::string& text)
         float number = 0;
         if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
             std::memcpy(&target.value, &number, target.size = 4);
+    } else if (field.type == "DoubleProperty") {
+        double number = 0;
+        if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
+            std::memcpy(&target.value, &number, target.size = 8);
     } else if ((field.type == "ObjectProperty" || field.type == "ClassProperty") && text == "none") {
         target.size = 8; // no object: what the game would use there is not used
     }
@@ -275,11 +282,14 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
             start = dot + 1;
             continue;
         }
-        // A line that multiplies: an int or a float, its value its own times the factor (any number encodes the field).
+        // A line that multiplies: an int, a float or a double, its value its own times the factor (any number encodes the
+        // field).
         const bool multiplies = line.times != 0;
         target = encode(*found, multiplies ? "0" : line.set.value);
         target.whole = found->type == "IntProperty";
-        if ((line.adds && found->type != "FloatProperty") || (multiplies && found->type != "FloatProperty" && !target.whole))
+        target.wide = found->type == "DoubleProperty";
+        if ((line.adds && found->type != "FloatProperty") ||
+            (multiplies && found->type != "FloatProperty" && !target.whole && !target.wide))
             target.size = 0;
         target.offset += base;
         if (!target.size && !line.told) {

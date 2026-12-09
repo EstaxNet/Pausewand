@@ -233,12 +233,28 @@ std::optional<std::vector<float>> numbers(std::string_view text)
     return found;
 }
 
-std::optional<std::vector<float>> factors(std::string_view text)
+std::optional<std::vector<float>> factorsDownToZero(std::string_view text)
 {
     auto found = numbers(text);
-    if (!found || found->front() != 1.0f || std::ranges::any_of(*found, [](float factor) { return factor <= 0; }))
+    if (!found || found->front() != 1.0f || std::ranges::any_of(*found, [](float factor) { return factor < 0; }))
         return std::nullopt;
     return found;
+}
+
+std::optional<std::vector<float>> factors(std::string_view text)
+{
+    auto found = factorsDownToZero(text);
+    if (found && std::ranges::contains(*found, 0.0f))
+        return std::nullopt;
+    return found;
+}
+
+std::optional<std::pair<std::string, std::string>> onOff(std::string_view text)
+{
+    const std::size_t split = text.rfind(kOnOff);
+    if (split == std::string_view::npos)
+        return std::nullopt;
+    return std::pair{std::string(text.substr(0, split)), std::string(text.substr(split + kOnOff.size()))};
 }
 
 std::string factorName(float factor)

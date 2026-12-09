@@ -1402,7 +1402,7 @@ static void manifestParsing()
     CHECK(!parseManifest("hold A B C gas =x\n", error) && error.starts_with("line 1:"));
 
     // A value held at a slider's number, plus an offset (a damage amplification is the factor less 1); written back the same.
-    const auto scaled = parseManifest("scale \"Damage dealt\" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1\n", error);
+    const auto scaled = parseManifest("scale \"Damage dealt\" BasicAttributeSet Amplification_Physical gas 1 20 0.25 -1\n", error);
     CHECK(scaled && scaled->values.size() == 1 && scaled->values[0].scale && scaled->values[0].scale->highest == 20.0 &&
           scaled->values[0].scale->step == 0.25 && scaled->values[0].scale->offset == -1.0 && scaled->values[0].constant == 0.0);
     CHECK(scaled && parseManifest(toText(*scaled), error) && parseManifest(toText(*scaled), error)->values[0].scale->offset == -1.0);
@@ -1454,6 +1454,7 @@ static void manifestParsing()
     CHECK(!parseManifest("scale A B C int32 0 5 1\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("scale A B C gas 0.1 20 0.25\n", error) && error.starts_with("line 1:"));        // 1 off its steps
     CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1x\n", error) && error.starts_with("line 1:"));      // the offset
+    CHECK(!parseManifest("scale A B C gas 0.5 20 0.25 -1\n", error) && error.contains("below 0")); // ×0.5 less 1: below 0
     CHECK(!parseManifest("scale A B C gas 0 20 0.25 -1 more\n", error) && error.starts_with("line 1:"));
     // A times scale: the field's own value times the slider, written back as such.
     const auto timesScale = parseManifest("scale \"Damage multiplier\" PlayerSet Melee gas 1 20 1 times\n", error);
@@ -1476,7 +1477,7 @@ static void manifestParsing()
     CHECK(!parseManifest("scale X B C gas 1,2 times\nscale X B D gas 1,3 times\n", error));        // two lists
     CHECK(!parseManifest("scale X B C gas 1,2 times\nscale X B D gas 1 2 1 times\n", error));      // a list and a range
     // `slider` last: a slider rather than a choice, after an offset or alone; written back.
-    const auto slid = parseManifest("scale \"Damage dealt\" Set Amp gas 0 20 0.25 -1 slider\nscale Taken Set Red gas 0 5 0.25 slider\n", error);
+    const auto slid = parseManifest("scale \"Damage dealt\" Set Amp gas 1 20 0.25 -1 slider\nscale Taken Set Red gas 0 5 0.25 slider\n", error);
     CHECK(slid && slid->values.size() == 2 && slid->values[0].scale->slider && slid->values[0].scale->offset == -1 &&
           slid->values[1].scale->slider && slid->values[1].scale->offset == 0);
     CHECK(slid && parseManifest(toText(*slid), error) && parseManifest(toText(*slid), error)->values[1].scale->slider);
@@ -2842,7 +2843,8 @@ static void red4Manifest()
                             "choice A 1,2 S.Set({amount}) / S.Off()\n",      // an amount's placeholder with factors
                             "choice A +0,5 S.Set({factor}) / S.Off()\n",     // a factor's with amounts
                             "choice A 1,2 S.Set({factor} / S.Off()\n",       // a call broken
-                            "choice A 1,2,2 S.Set({factor}) / S.Off()\n"})   // twice the same
+                            "choice A 1,2,2 S.Set({factor}) / S.Off()\n",   // twice the same
+                            "choice A 1,0.5 S.Set({bonus}) / S.Off()\n"})   // a bonus below 0 (×0.5 less 1)
         CHECK(!red4Lines(bad) && error.find("choice") != std::string::npos);
     const auto holds = red4Lines("hold \"Infinite health\" P.Max(playerid, Health, player)\nhold world Day T.Set(12, 0, 0, P)\n");
     CHECK(holds && holds->holds.size() == 1 && holds->holds[0].call == "P.Max(playerid, Health, player)" && holds->worldHolds.size() == 1);
@@ -3340,10 +3342,18 @@ static void cryManifest()
           multiplied->paramMultipliers[0].keys.size() == 2 && !multiplied->paramMultipliers[0].keys[0].second &&
           multiplied->paramMultipliers[0].keys[1].first == "AthleticXPAwardDistance" &&
           multiplied->paramMultipliers[0].keys[1].second);
+    const auto toNothing = cryLines("parammultiplier \"Gear wear\" 1,0.5,0 DamageToArmorStatus\n"); // ×0: never wears
+    CHECK(toNothing && (toNothing->paramMultipliers[0].factors == std::vector<float>{1, 0.5f, 0}));
     for (const char* line : {"parammultiplier X 2,3 Key\n", "parammultiplier X 1,2\n", "parammultiplier X 1,2 /\n",
-                             "parammultiplier X\n"})
+                             "parammultiplier X\n", "parammultiplier X 1,0 /Distance\n", "parammultiplier X 1,-1 Key\n"})
         CHECK(!cryLines(line) && error.find("parammultiplier <label>") != std::string::npos);
     CHECK(!cryLines("switch\n"));
+    // A switch +console: its on and off console commands, split at the last " / ".
+    const auto consoleSwitch = cryLines("switch Herbs +console herb_time 0.1 / herb_time 1.4\n");
+    CHECK(consoleSwitch && consoleSwitch->switches[0].console && consoleSwitch->switches[0].lua == "herb_time 0.1" &&
+          consoleSwitch->switches[0].off == "herb_time 1.4");
+    for (const char* line : {"switch Herbs +console herb_time 0.1\n", "switch Herbs +console a / \n"})
+        CHECK(!cryLines(line) && error.find("+console <on command> / <off command>") != std::string::npos);
     // A console command only as a World page button; a mark without its icon; an option a line does not know: refused.
     CHECK(!cryLines("button Map +console reveal\n") &&
           error.find("World page only") != std::string::npos);

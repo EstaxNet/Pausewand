@@ -3,8 +3,10 @@
 #include "core/manifest.hpp" // versionNumbers
 #include "core/manifest_syntax.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace xm::cry {
@@ -82,9 +84,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             list.push_back({row->label, row->quoted, row->payload, false});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
-                return said("switch [world] <label> <Lua>");
-            manifest.switches.push_back({row->label, row->quoted, row->payload, row->page == syntax::Page::Player});
+            if (!row || !syntax::onlyKnown(*row, {}, {"console"}, why))
+                return said("switch [world] <label> [+console] <Lua, or on and off console commands split by \" / \">");
+            Line toggle{row->label, row->quoted, row->payload, row->page == syntax::Page::Player};
+            if (row->flags.contains("console")) { // two of the game's console commands, on and off, rather than Lua
+                auto parts = syntax::onOff(toggle.lua);
+                if (!parts || parts->first.empty() || parts->second.empty())
+                    return bad("switch <label> +console <on command> / <off command>");
+                toggle.console = true;
+                std::tie(toggle.lua, toggle.off) = std::move(*parts);
+            }
+            manifest.switches.push_back(std::move(toggle));
         } else if (key == "mark") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {"icon"}, {}, why) || row->option("icon").empty())
@@ -127,7 +137,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string factorList, keys;
             if (!syntax::firstWord(rest, multiplier.label, keys) || !syntax::firstWord(std::string(keys), factorList, keys))
                 return bad(usage);
-            if (const auto factors = syntax::factors(factorList))
+            if (const auto factors = syntax::factorsDownToZero(factorList))
                 multiplier.factors = *factors;
             std::istringstream words(keys);
             for (std::string word; words >> word;) {
@@ -140,6 +150,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             if (multiplier.factors.empty() || multiplier.keys.empty())
                 return bad(usage);
+            // ×0 sets a parameter to nothing ("never wears"); a divided one would be infinite.
+            const bool divides = std::ranges::any_of(multiplier.keys, [](const auto& key) { return key.second; });
+            if (divides && std::ranges::contains(multiplier.factors, 0.0f))
+                return bad(std::string(usage) + ": a factor of 0 with a /<key>");
             manifest.paramMultipliers.push_back(std::move(multiplier));
         } else if (key == "creature") {
             // creature <group> <title> [picture=<dds>] <class> <soul>

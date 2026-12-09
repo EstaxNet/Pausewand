@@ -198,12 +198,13 @@ factor plus `offset` (`float` or `gas`). At ×1 nothing is held: the game keeps 
 had when the choice leaves ×1. Lines with the same label share one choice: a damage factor over every kind of damage.
 With `times`, the field is held at its own value (read when the choice leaves ×1) times the factor instead: a multiplier
 the character's skills already raise keeps their bonus. Ending with `slider`, the row is a slider instead, any number
-of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`. In place
-of the range, a list of factors, comma-separated, the first 1 (`1,1.5,2,3,5`: steps that grow), gives the choice those
+of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`. The
+lowest factor (the range's, or a list's smallest) plus the offset may not be below 0: with `-1`, the lowest is 1 at
+least. In place of the range, a list of factors, comma-separated, the first 1 (`1,1.5,2,3,5`: steps that grow), gives the choice those
 options; the lines of a label give the same list. A list is never a slider:
 
 ```
-scale "Damage dealt" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1
+scale "Damage dealt" BasicAttributeSet Amplification_Physical gas 1 20 0.25 -1
 scale "Damage taken" BasicAttributeSet TakenReductionMultiplier_Physical gas 0 5 0.25
 scale "Fast run" MovementAttributeSet SprintSpeed gas 1,1.25,1.5,2,2.5 times
 ```
@@ -384,7 +385,7 @@ a definition shared with other characters is left alone; one line per object.
 
 While the switch is on, the field of every live object of that class (or deriving from it) holds the value, the
 objects loaded later too; when it goes off, each object gets back the value it had. The field is a bool (one of a bit
-field changes its own bit only), an int, a float, a byte or an enum (by its number), or an object or class reference:
+field changes its own bit only), an int, a float, a double, a byte or an enum (by its number), or an object or class reference:
 `none` takes it away (an effect a configuration names, for instance). It suits flags kept on definitions, such as
 whether an item is used up:
 
@@ -426,10 +427,9 @@ choice "Main quest deadline" 60 QuestSettings DaysToPass 60
 ```
 
 Ending with `times`, the line is a choice of factors instead, comma-separated, the first 1 (`1,1.25,1.5,2,3`, shown
-×1, ×1.25...): ×1 is the game's own, and another factor gives the field (an int or a float, by name) of every object of
-the class (its default object left alone: objects made from it later would be multiplied twice) its own value times
-it, rounded for an int; each object gets its own value back at ×1. Every line of the
-label is of this form, with the same factors: one line per object or field the choice multiplies.
+×1, ×1.25...): ×1 is the game's own, and another factor gives the field (an int, a float or a double, by name) of
+every object of the class (its default object left alone: objects made from it later would be multiplied twice) its
+own value times it, rounded for an int; each object gets its own value back at ×1. Every line of the label is of this form, with the same factors: one line per object or field the choice multiplies.
 
 ```
 choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile MovementConfig.RootSpeedScale times

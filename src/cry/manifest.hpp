@@ -26,7 +26,7 @@
 //                                       these values while on, their own back when off
 //     parammultiplier <label> <factors> <key>|/<key>...   a choice (factors "1,2,3,5,10", the first 1) multiplying
 //                                       the engine's RPG parameters (a "/" key divided) by the one chosen: the game's
-//                                       own values times it; 1 gives them back
+//                                       own values times it; 1 gives them back; 0 (not with a "/" key) sets them to 0
 //     levels <most> <page title>        a page of its own for the level lines, their sliders from 0 to <most>
 //     level <label> <Lua>               a slider on that page: the Lua runs with {level} nil to read, a number to set
 //                                       it, and answers the level after, "<level>" or "<level>\t<title>" (the row's
@@ -43,6 +43,9 @@
 //     switch [world] <label> <Lua>      a switch, on the Player page (the hero's own: invisibility...) or this one (a
 //                                       quoted label: its whole text); the Lua runs with {on} true or false when it
 //                                       changes, and again after each load while it is on
+//     switch [world] <label> +console <on command> / <off command>   a switch running one of the game's console
+//                                       commands, cheat-protected ones too (the engine's dev mode on while it runs):
+//                                       the first when switched on (again after each load), the second when off
 //     button world <label> +console <console command>   a button running one of the game's console commands,
 //                                       cheat-protected ones too (the engine's dev mode on while it runs)
 //
@@ -93,6 +96,8 @@ struct Line {
     bool whole = false; // the label was quoted: the row's whole text
     std::string lua;
     bool onPlayerPage = false; // a switch line without world: on the Player page
+    bool console = false;      // a switch +console: `lua` and `off` are console commands, run with the dev mode on
+    std::string off;           // a switch +console's command when switched off
 };
 
 struct Mark {
