@@ -1316,6 +1316,30 @@ static void manifestParsing()
     CHECK(manifest->values[1].kind == ValueKind::Int32 && manifest->values[1].maxField.empty());
 
     CHECK(!parseManifest("hold Health HeroAttributeSet\n", error) && error.starts_with("line 1:"));
+    // A regen hold: its percent read and written back; refused without a max field, on an int, out of range, or followed.
+    const auto regen = parseManifest("hold \"Health regeneration\" A Health gas MaxHealth regen 2.5\n", error);
+    CHECK(regen && regen->values.size() == 1 && (regen->values[0].regen == std::vector<double>{2.5}) &&
+          xm::toLine(regen->values[0]) == "hold \"Health regeneration\" A Health gas MaxHealth regen 2.5");
+    // Several rates: the player's choice, rising only.
+    const auto rates = parseManifest("hold R A Health gas MaxHealth regen 0.5 1 2 by Heal {amount}\n", error);
+    CHECK(rates && (rates->values[0].regen == std::vector<double>{0.5, 1, 2}) && rates->values[0].regenBy == "Heal" &&
+          xm::toLine(rates->values[0]).ends_with("regen 0.5 1 2 by Heal {amount}"));
+    CHECK(!parseManifest("hold R A Health gas MaxHealth regen 2 1\n", error));
+    CHECK(!parseManifest("hold R A Health gas MaxHealth regen\n", error));
+    CHECK(!parseManifest("hold H A Health gas =5 regen 2\n", error) && error.find("regen") != std::string::npos);
+    CHECK(!parseManifest("hold H A Health int32 Max regen 2\n", error));
+    CHECK(!parseManifest("hold H A Health gas Max regen 0\n", error));
+    CHECK(!parseManifest("hold H A Health gas Max regen 101\n", error));
+    CHECK(!parseManifest("hold H A Health gas Max regen 2 more\n", error));
+    CHECK(!parseManifest("hold H A Health gas Max extra\n", error));
+    // Through the game's own function: its arguments kept, {amount} once among them.
+    const auto by = parseManifest("hold \"Health regeneration\" AC_Stats_C Stats[4] float Stats[44] regen 2 by Add_Stat_Value 4 {amount}\n", error);
+    CHECK(by && by->values[0].regenBy == "Add_Stat_Value" &&
+          (by->values[0].regenArgs == std::vector<std::string>{"4", "{amount}"}) &&
+          xm::toLine(by->values[0]).ends_with("regen 2 by Add_Stat_Value 4 {amount}"));
+    CHECK(!parseManifest("hold H A F float M regen 2 by Add_Stat_Value 4 5\n", error) && error.find("{amount}") != std::string::npos);
+    CHECK(!parseManifest("hold H A F float M regen 2 by\n", error));
+    CHECK(!parseManifest("hold H A F float M regen 2 with X {amount}\n", error));
     CHECK(!parseManifest("game x\nhold A B C double\n", error) && error.starts_with("line 2:"));
     CHECK(!parseManifest("speed 2\n", error));
 

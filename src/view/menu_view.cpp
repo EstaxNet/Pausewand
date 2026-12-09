@@ -320,7 +320,7 @@ std::string kindName(const Row& row)
 std::string choiceText(const Choice& choice)
 {
     const auto count = static_cast<int>(choice.options.size());
-    return *choice.index >= 0 && *choice.index < count ? tr(choice.options[static_cast<std::size_t>(*choice.index)].c_str()) : "-";
+    return *choice.index >= 0 && *choice.index < count ? xm::shown(choice.options[static_cast<std::size_t>(*choice.index)]) : "-";
 }
 
 // A rounded label: "ON", "PAGE"...

@@ -81,6 +81,8 @@ namespace xm {
 
 enum class ValueKind { Float, Int32, Gas };
 
+constexpr std::string_view kRegenAmount = "{amount}"; // a regen's `by` call: where the health due goes
+
 struct ManifestValue {
     std::string label;
     std::string owner;
@@ -88,6 +90,14 @@ struct ManifestValue {
     ValueKind kind = ValueKind::Float;
     std::string maxField;           // the field to copy, empty if none
     std::optional<double> constant; // or the number to keep
+    // With a max field: raised toward it by this percent of it per second, not held at it; several: the player's choice
+    // (`hold ... <max field> regen <percent>... [by <function> <arguments>]`), `source` then pointing at the one chosen
+    // (0: off).
+    std::vector<double> regen;
+    // A regen through the game's own function of the owner, called each second with {amount} in its arguments the
+    // health due (the game caps it and says it), instead of the field written.
+    std::string regenBy;
+    std::vector<std::string> regenArgs;
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
     // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step, plus offset (a damage
     // amplification is the factor less 1), or with `times` the field's own value times it (a multiplier skills already

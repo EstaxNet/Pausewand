@@ -823,12 +823,18 @@ struct Scaled {
     float step; // the range's: how far off 1 counts as off it (xm::offOne)
 };
 std::vector<Scaled> g_scaled;
+// A regen's choice of rates: its switch on while a rate is chosen (not Off).
+struct Rated {
+    float* percent; // its choice's (factor_rows::addRates): 0 when Off
+    bool* follower;
+};
+std::vector<Rated> g_rated;
 
 // Keeps each grouped switch as its row's switch, and each scale's as its factor says, ten times a second, on a thread
 // of its own.
 void followSwitches()
 {
-    if (g_followers.empty() && g_scaled.empty())
+    if (g_followers.empty() && g_scaled.empty() && g_rated.empty())
         return;
     std::thread([] {
         for (;; Sleep(100)) {
@@ -836,6 +842,8 @@ void followSwitches()
                 std::atomic_ref(*follower).store(std::atomic_ref(*leader).load());
             for (const auto& [factor, follower, step] : g_scaled)
                 std::atomic_ref(*follower).store(xm::offOne(std::atomic_ref(*factor).load(), step));
+            for (const auto& [percent, follower] : g_rated)
+                std::atomic_ref(*follower).store(std::atomic_ref(*percent).load() > 0.0f);
         }
     }).detach();
 }
@@ -1131,6 +1139,8 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
                 if (made)
                     at->second = &factors.emplace_back(1.0f);
                 values.back().source = at->second;
+            } else if (value.regen.size() > 1) {
+                values.back().source = &factors.emplace_back(0.0f); // its rate chosen, Off at first
             }
         }
     const auto effects = manifest.processEventSlot >= 0 ? manifest.effects : std::vector<xm::ManifestEffect>{};
@@ -1184,6 +1194,13 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
                 continue;
             (scale.slider ? factor_rows::addSlider : factor_rows::add)(host, page, values[i].label, factor, scale.lowest,
                                                                       scale.highest, scale.step);
+            continue;
+        }
+        if (value && values[i].regen.size() > 1) { // a choice of rates; its switch follows it
+            float* percent = const_cast<float*>(values[i].source);
+            g_rated.push_back({percent, switches[i]});
+            g_switchTextOf[values[i].label] = values[i].label;
+            factor_rows::addRates(host, page, values[i].label, percent, values[i].regen);
             continue;
         }
         const std::string& label = value ? values[i].label : effects[i - values.size()].label;

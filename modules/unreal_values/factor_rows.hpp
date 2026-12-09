@@ -4,6 +4,7 @@
 // at ×1 at first, among the page's switches, keeping a float at the factor chosen for the code that reads it.
 
 #include <string>
+#include <vector>
 
 struct PwHost;
 struct PwPage;
@@ -16,5 +17,8 @@ void add(const PwHost* host, PwPage* page, const std::string& label, float* valu
 // The same factor as a slider (a scale line ending in `slider`: any number of the range), with its line; the host
 // writes `value` itself.
 void addSlider(const PwHost* host, PwPage* page, const std::string& label, float* value, double lowest, double highest, double step);
+
+// A regen's choice: Off, then each rate ("1% a second"), Off at first, `value` kept at the percent chosen (0 when Off).
+void addRates(const PwHost* host, PwPage* page, const std::string& label, float* value, const std::vector<double>& rates);
 
 } // namespace factor_rows

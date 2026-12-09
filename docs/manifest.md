@@ -159,7 +159,7 @@ menu version that reads it tells the player to update instead.
 ## Values and effects
 
 ```
-hold <label> <owner> <field> <kind> <hold>
+hold <label> <owner> <field> <kind> <hold> [regen <percent>... [by <function> <arguments>]]
 hold <label> +effect <owner> <gameplay effect class>
 hold <label> +grant <owner> <gameplay effect class>
 ```
@@ -169,7 +169,22 @@ another form at once, and a quoted `"Super damage"` can group several values.
 
 A **value** (a `hold` line without a flag) is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
 base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), or `=` and a number
-(`=0`, for a "damage taken" counter).
+(`=0`, for a "damage taken" counter). After a max field, `regen <percent>` makes it a regeneration instead (`float` or
+`gas`): the field is raised toward its max by that percent of it each second, never past it, and left alone at 0 (a
+death stays the game's). Several percents, rising, make the row a choice instead of a switch: Off, then each rate
+("1% a second"), Off at first:
+
+```
+hold "Health regeneration" PlayerAttributeSet Health gas MaxHealth regen 0.5 1 2
+```
+
+Better, when the game has its own function that heals: `by <function> <arguments>` calls it on the owner once a
+second, `{amount}` among its arguments replaced by the health due, rather than writing the field: the game caps it,
+updates what shows it and runs its own events.
+
+```
+hold "Health regeneration" AC_Stats_C Stats[4] float Stats[44] regen 0.5 1 2 by Add_Stat_Value 4 {amount}
+```
 
 ```
 scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset | times] [slider]

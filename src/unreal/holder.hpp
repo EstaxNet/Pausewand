@@ -83,6 +83,7 @@ private:
     void setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
     void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
+    void raise(const Reader& ue, Item& item); // a regen value's pass
     void removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick);
     void grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsigned tick);
     bool takeBackGrant(const Reader& ue, Item& item);

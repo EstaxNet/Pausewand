@@ -11,6 +11,10 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Unreal manifests: a `hold` line ending in `regen <percent>` raises its field toward its max by that percent of it
+  each second (a health regeneration), rather than holding it there; several percents make the row a choice (Off,
+  "1% a second"...); with `by <function> <arguments>`, through the game's own function, once a second, `{amount}` the
+  health due.
 - SDK 1.6: `holdDrawing`, through which a module keeps the menu from drawing anything (and from opening) for a while.
   CryEngine manifests: `holddrawing playing`, nothing drawn until the save's `playing` line is true, for a game where
   Pausewand's first drawing before then leaves it unseen for the session (the known issue below); such a game shows

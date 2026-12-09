@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <charconv>
 #include <atomic>
 #include <cstring>
@@ -53,6 +54,11 @@ struct Holder::Item {
     // not compute a multiplier or a speed again by itself). 8 bytes: an attribute's base and current values.
     std::uintptr_t savedAt = 0;
     std::uint8_t saved[8] = {};
+    std::chrono::steady_clock::time_point regenAt; // a regen value: when it was last raised (the holder's thread)
+    // A regen by the game's function: the health due not given yet, when it was last called, the function found.
+    float regenOwed = 0;
+    std::chrono::steady_clock::time_point regenCalled;
+    std::uintptr_t regenFunction = 0;
 
     bool isOn() const { return std::atomic_ref(const_cast<bool&>(on)).load(std::memory_order_relaxed); }
     bool ready() const { return value ? address && (max || value->constant) : !params.empty(); }
@@ -317,6 +323,65 @@ void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
     access_.log(failed.empty() ? std::format("game speed: x{}", speed) : "game speed: " + failed);
 }
 
+// A regen value raised toward its max by the time gone since its last pass: a float, or an attribute's current value and
+// its base, or (`by`) the game's own function given the health due once a second. Left alone full, or at 0 (a death is
+// the game's).
+void Holder::raise(const Reader& ue, Item& item)
+{
+    // A pass may wait about 2 s for the game's thread (a grant's calls, seen 2026-12-08): counted whole; longer (a load)
+    // counts as this much.
+    constexpr auto kLongestStep = std::chrono::seconds(5);
+    const ManifestValue& value = *item.value;
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = item.regenAt == std::chrono::steady_clock::time_point{} // its first pass: nothing yet
+                              ? 0.0f
+                              : std::chrono::duration<float>(std::min<std::chrono::steady_clock::duration>(
+                                    now - item.regenAt, kLongestStep)).count();
+    item.regenAt = now;
+    const float percent = value.regen.size() > 1 && value.source ? std::atomic_ref(const_cast<float&>(*value.source)).load()
+                                                                 : static_cast<float>(value.regen.front());
+    const float rate = percent / 100.0f * seconds; // of the max
+    const std::uintptr_t current = item.address + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0);
+    float have = 0, max = 0;
+    access_.read(current, &have, 4);
+    access_.read(item.max + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0), &max, 4);
+    if (have >= max || have <= 0) {
+        item.regenOwed = 0;
+        return;
+    }
+    if (!value.regenBy.empty()) {
+        constexpr auto kCallEvery = std::chrono::seconds(1); // each call waits for the game's thread
+        item.regenOwed += max * rate;
+        if (now - item.regenCalled < kCallEvery)
+            return;
+        item.regenCalled = now;
+        if (processEventSlot_ < 0 || !hook(ue)) {
+            report(access_, item.lastReport, value.label + ": no ProcessEvent slot, the game's function cannot be called");
+            return;
+        }
+        if (!item.regenFunction && !(item.regenFunction = calls::findFunction(ue, ue.classOf(item.owner), value.regenBy))) {
+            report(access_, item.lastReport, std::format("{}: no {} on its owner", value.label, value.regenBy));
+            return;
+        }
+        std::vector<std::string> args = value.regenArgs;
+        std::ranges::replace(args, std::string(kRegenAmount), std::format("{}", item.regenOwed));
+        std::vector<std::uint8_t> params;
+        std::string failed = calls::fillParams(ue, access_.read, item.regenFunction, args, params);
+        if (failed.empty())
+            failed = calls::call(item.owner, item.regenFunction, params.data());
+        if (!failed.empty()) {
+            report(access_, item.lastReport, std::format("{}: {} {}", value.label, value.regenBy, failed));
+            return;
+        }
+        item.regenOwed = 0;
+        return;
+    }
+    const float raised = std::min(max, have + max * rate);
+    if (value.kind == ValueKind::Gas)
+        access_.write(item.address + kAttributeBaseValue, &raised, 4);
+    access_.write(current, &raised, 4);
+}
+
 // The values switched on: the maximum, or the number, written into each. An attribute of the Gameplay Ability System
 // has a base value and a current value: both, otherwise the game recomputes the current one.
 void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
@@ -336,8 +401,11 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
                               item->value->kind == ValueKind::Gas ? 8 : 4);
             item->savedAt = 0;
         }
-        if (!item->value || !item->isOn())
+        if (!item->value || !item->isOn()) {
+            item->regenAt = {}; // a regen switched on again starts from then, owing nothing
+            item->regenOwed = 0;
             continue;
+        }
         if (item->mapField) { // a map rebuilt by the game: its elements moved
             std::uintptr_t data = 0;
             access_.read(item->mapField, &data, 8);
@@ -353,6 +421,10 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             item->savedAt = item->address; // another character, or a field found again: its own value is kept
             access_.read(item->address + (value.kind == ValueKind::Gas ? kAttributeBaseValue : 0), item->saved,
                          value.kind == ValueKind::Gas ? 8 : 4);
+        }
+        if (!value.regen.empty()) {
+            raise(ue, *item);
+            continue;
         }
         if (value.kind == ValueKind::Int32) {
             std::int32_t held = static_cast<std::int32_t>(value.constant.value_or(0));

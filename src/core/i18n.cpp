@@ -252,6 +252,8 @@ const Entry kTable[] = {
         "×1でゲーム本来の値。選んだ倍率をゲームが保つ。",
         "×1이면 게임 기본값이며, 게임이 선택한 배율을 유지합니다.",
         "为×1时是游戏原值；游戏保持所选倍率。"}},
+    {"Off", {nullptr, "Non", "Aus", "No", "No", "Wył.", "Выкл.", "オフ", "끔", "关"}},
+    {"{}% a second", {nullptr, "{} % par seconde", "{} % pro Sekunde", "{} % por segundo", "{}% al secondo", "{}% na sekundę", "{}% в секунду", "毎秒{}%", "초당 {}%", "每秒{}%"}},
     {"Keeps {} at its maximum.", {nullptr, "Garde « {} » au maximum.", "Hält „{}“ auf dem Maximum.", "Mantiene «{}» al máximo.", "Mantiene «{}» al massimo.", "Utrzymuje „{}” na maksimum.", "Держит «{}» на максимуме.", "「{}」を最大に保ちます。", "'{}'을(를) 최대로 유지합니다.", "使“{}”保持最大值。"}},
     {"Removes {} as soon as it comes back.", {nullptr, "Retire « {} » dès que l'effet revient.", "Entfernt „{}“, sobald es zurückkehrt.", "Quita «{}» en cuanto vuelve.", "Rimuove «{}» appena ritorna.", "Usuwa „{}”, gdy tylko wróci.", "Снимает «{}», как только эффект возвращается.", "「{}」が戻るたびに解除します。", "'{}'이(가) 돌아오면 바로 제거합니다.", "“{}”一出现就将其移除。"}},
     {"The game keeps this while it is on.", {nullptr, "Le jeu garde ceci tant que c'est activé.", "Das Spiel behält dies, solange es aktiv ist.", "El juego lo mantiene mientras esté activado.", "Il gioco lo mantiene finché è attivo.", "Gra utrzymuje to, dopóki jest włączone.", "Игра сохраняет это, пока опция включена.", "オンの間、ゲームがこれを維持します。", "켜져 있는 동안 게임이 이를 유지합니다.", "开启期间游戏会保持此状态。"}},

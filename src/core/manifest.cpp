@@ -389,6 +389,44 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
     } else {
         value.maxField = hold;
     }
+    // After a max field: `regen <percent>...`, the field raised toward it by that much of it per second (several: the
+    // player's choice, from the slowest up).
+    constexpr double kMostRegen = 100;     // percent of the max per second: all of it back in a second
+    constexpr std::size_t kMostRates = 8;  // a choice's options beside Off
+    if (std::string word; parts >> word) {
+        const auto bad = [&] {
+            error = std::format("line {}: a hold ends with its max field, then maybe regen <percent per second, above 0, "
+                                "{} at most>, up to {} rising (float or gas)", number, kMostRegen, kMostRates);
+            return std::nullopt;
+        };
+        if (word != "regen" || value.maxField.empty() || value.kind == ValueKind::Int32)
+            return bad();
+        bool more = false;
+        while ((more = static_cast<bool>(parts >> word)) && word != "by") {
+            double percent = 0;
+            const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), percent);
+            if (failure != std::errc{} || end != word.data() + word.size() || !std::isfinite(percent) || percent <= 0 ||
+                percent > kMostRegen || (!value.regen.empty() && percent <= value.regen.back()) ||
+                value.regen.size() == kMostRates)
+                return bad();
+            value.regen.push_back(percent);
+        }
+        if (value.regen.empty())
+            return bad();
+        // Then maybe `by <function> <arguments>`, one of them {amount}: the game's own function gives the health.
+        if (more) {
+            if (!(parts >> value.regenBy)) {
+                error = std::format("line {}: after regen <percent>, only by <function> <arguments with {{amount}}>", number);
+                return std::nullopt;
+            }
+            for (std::string argument; parts >> argument;)
+                value.regenArgs.push_back(argument);
+            if (std::ranges::count(value.regenArgs, std::string(kRegenAmount)) != 1) {
+                error = std::format("line {}: regen ... by {}: one argument must be {}", number, value.regenBy, kRegenAmount);
+                return std::nullopt;
+            }
+        }
+    }
     return value;
 }
 
@@ -1101,6 +1139,16 @@ std::string toLine(const ManifestValue& value)
         line += std::format(" ={}", *value.constant);
     else if (!value.maxField.empty())
         line += " " + value.maxField;
+    if (!value.regen.empty()) {
+        line += " regen";
+        for (const double percent : value.regen)
+            line += std::format(" {}", percent);
+    }
+    if (!value.regenBy.empty()) {
+        line += " by " + value.regenBy;
+        for (const std::string& argument : value.regenArgs)
+            line += " " + argument;
+    }
     return line;
 }
 
