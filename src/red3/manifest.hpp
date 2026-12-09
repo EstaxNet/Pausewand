@@ -64,6 +64,11 @@
 //                                       game's texts (with texts), its picture in the texture cache (with pictures:
 //                                       "textures\journal\...")
 //     amount <label> default=<amount> <command>   an amount typed on the Player page, run with {count} at each Enter
+//     factor [world] <label> base=<number> [+divide] <factors> <command>   a choice on the Player page, or the World
+//                                       page, among factors ("1,0.5,0.333", the first 1, each above 0) running the command
+//                                       with {value}: the base (the game's own, above 0) times the factor chosen, or divided
+//                                       by it with +divide ("TM({value})"); given when chosen and again after the engine
+//                                       stalled (a load), ×1 given back once another was given, never before
 //
 // Values read from the game's objects (red3/objects), shown at the top of the Player page:
 //     root <C++ class>                  the game's object, where each path starts ("CR4Game")
@@ -159,6 +164,15 @@ struct MultiplierLine {
     std::vector<std::string> paths;
 };
 
+// A choice of factors running a command with {value}, the base times the factor chosen (divided by it with +divide);
+// the first factor, 1, gives the game's own value, the base.
+struct FactorLine {
+    std::string label, command;
+    float base = 0;
+    std::vector<float> factors;
+    bool divide = false, world = false;
+};
+
 // One switch of the Overlay page: its label, icon, whether its things are enemies (+hostile: red, the threat alert) or
 // treasures (+treasure: the detector), and what it marks: an array's
 // things (a path, "player.hostileEnemies"), or the stored entities of classes (comma-separated), maybe only those
@@ -192,6 +206,7 @@ struct Manifest {
     std::vector<std::string> titleConditions; // the title line's: each "Getter()" or a path, "!" to negate
     std::vector<HeldFlag> heldFlags;
     std::vector<MultiplierLine> multipliers;
+    std::vector<FactorLine> factorLines;
     std::vector<MarkLine> marks;
     std::map<std::string, std::string> descriptions;
     std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
@@ -207,6 +222,8 @@ std::string fill(std::string command, const std::map<std::string, std::string>& 
 // A switch line's command for that state: its part before " / " for on and after it for off, or {on} given true or
 // false; a game's own on/off command as it is.
 std::string toggleCommand(const std::string& command, bool on);
+// A factor line's command for that factor: {value} the base times it, or divided by it.
+std::string factorCommand(const FactorLine& line, float factor);
 // A command's parts separated by "; ", run one after the other ("removefact('x'); addfact('x')").
 std::vector<std::string> commands(const std::string& text);
 // Whether a switch line sets the state it is given (a {on}, or an on and an off command), rather than flipping it.

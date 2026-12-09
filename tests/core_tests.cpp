@@ -2844,8 +2844,30 @@ static void red4Manifest()
                             "choice A +0,5 S.Set({factor}) / S.Off()\n",     // a factor's with amounts
                             "choice A 1,2 S.Set({factor} / S.Off()\n",       // a call broken
                             "choice A 1,2,2 S.Set({factor}) / S.Off()\n",   // twice the same
-                            "choice A 1,0.5 S.Set({bonus}) / S.Off()\n"})   // a bonus below 0 (×0.5 less 1)
+                            "choice A 1,0.5 S.Set({bonus}) / S.Off()\n",    // a bonus below 0 (×0.5 less 1)
+                            "choice A +0,5 S.Set({inverse}) / S.Off()\n",   // an inverse with amounts
+                            "choice A 1,2 S.Set({inverse}, {amount}) / S.Off()\n", // both kinds
+                            "choice A 1,0,2 S.Set({inverse}) / S.Off()\n",  // a factor of 0: no inverse
+                            "choice A every=100 1,2 S.Set({factor}) / S.Off()\n",       // every= without +hold
+                            "choice A +hold every=20 1,2 S.Set({factor}) / S.Off()\n",  // shorter than 50 ms
+                            "choice A +hold every=x 1,2 S.Set({factor}) / S.Off()\n",   // not a number
+                            "choice A +held 1,2 S.Set({factor}) / S.Off()\n",           // an unknown flag
+                            "choice A +hold 1,2 S.Set({factor})\n"})                    // no off calls
         CHECK(!red4Lines(bad) && error.find("choice") != std::string::npos);
+    // {inverse}: 1 / the factor (a time where smaller is faster), printed as the float reads back.
+    const auto inverse = red4Lines("choice Reload 1,2,3 $m = S.Make(ReloadTime, Multiplier, {inverse}) / ?S.Remove(playerid, $m)\n");
+    CHECK(inverse && !inverse->choices[0].held && xm::red4::choiceCalls(inverse->choices[0], 2) == "$m = S.Make(ReloadTime, Multiplier, 0.5)" &&
+          xm::red4::choiceCalls(inverse->choices[0], 3) == "$m = S.Make(ReloadTime, Multiplier, 0.33333334)");
+    // A held choice (+hold, maybe every=): its on calls run as a hold's while past its first option, the option filled in;
+    // the kept modifier taken off the kept weapon before the weapon in hand is read again (never stacked on the old one).
+    const auto held = red4Lines("choice \"Fire rate\" +hold every=100 1,2,4 ?S.Remove($id, $m); $w = T.Get(player); $id = $w.Id(); "
+                                "$m = S.Make(CycleTime, Multiplier, {inverse}); S.Add($id, $m) / ?S.Remove($id, $m)\n"
+                                "choice world Slow +hold 1,2 S.Set({factor}) / S.Off()\n");
+    CHECK(held && held->choices.size() == 1 && held->choices[0].held && held->choices[0].every == 100 &&
+          held->choices[0].options == std::vector<float>({1, 2, 4}) && held->choices[0].label == "Fire rate" &&
+          xm::red4::choiceCalls(held->choices[0], 4).contains("S.Make(CycleTime, Multiplier, 0.25)") &&
+          held->choices[0].off == "?S.Remove($id, $m)");
+    CHECK(held && held->worldChoices.size() == 1 && held->worldChoices[0].held && held->worldChoices[0].every == 0);
     const auto holds = red4Lines("hold \"Infinite health\" P.Max(playerid, Health, player)\nhold world Day T.Set(12, 0, 0, P)\n");
     CHECK(holds && holds->holds.size() == 1 && holds->holds[0].call == "P.Max(playerid, Health, player)" && holds->worldHolds.size() == 1);
 
@@ -3085,6 +3107,23 @@ static void red3Manifest()
                              "root R\nmultiplier X 1,2 a a\n", "root R\nmultiplier X 1,2 a\nmultiplier Y 1,3 a\n"})
         CHECK(!red3Lines(line) && error.find("multiplier <label>") != std::string::npos);
     CHECK(!red3Lines("multiplier X 1,2 a\n") && error.find("need the root line") != std::string::npos);
+    // A factor line: a choice of factors running a command with {value}, the base times the factor (or divided by it).
+    const auto flowing = red3Lines("factor world \"Time flow\" base=0.25 1,0.5,0.333 settime({value})\n"
+                                   "factor Range base=1 +divide 1,1.5,2 setzoom({value}); refresh()\n");
+    CHECK(flowing && flowing->factorLines.size() == 2 && flowing->factorLines[0].label == "Time flow" &&
+          flowing->factorLines[0].world && !flowing->factorLines[0].divide && flowing->factorLines[0].base == 0.25f &&
+          (flowing->factorLines[0].factors == std::vector<float>{1, 0.5f, 0.333f}) &&
+          flowing->factorLines[1].divide && !flowing->factorLines[1].world &&
+          flowing->factorLines[1].command == "setzoom({value}); refresh()");
+    CHECK(flowing && xm::red3::factorCommand(flowing->factorLines[0], 1) == "settime(0.25)" &&
+          xm::red3::factorCommand(flowing->factorLines[0], 0.5f) == "settime(0.125)" &&
+          xm::red3::factorCommand(flowing->factorLines[1], 2) == "setzoom(0.5); refresh()");
+    for (const char* line : {"factor X 1,2 c({value})\n", "factor X base=0 1,2 c({value})\n", "factor X base=-1 1,2 c({value})\n",
+                             "factor X base=nan 1,2 c({value})\n", "factor X base=1x 1,2 c({value})\n",
+                             "factor X base=1 2,3 c({value})\n", "factor X base=1 1,0 c({value})\n",
+                             "factor X base=1 1,2 c()\n", "factor X base=1 1,2\n", "factor X base=1 +times 1,2 c({value})\n",
+                             "factor X base=1 step=2 1,2 c({value})\n"})
+        CHECK(!red3Lines(line) && error.find("factor [world] <label>") != std::string::npos);
     CHECK(xm::syntax::factorName(2) == "×2" && xm::syntax::factorName(0.5f) == "×0.5");
     // Several properties on one line: one entry each, the line's label.
     const auto pairs = red3Lines("root R\nhold \"No wear\" params.A int:0 params.B int:0 flag 1\n");

@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <initializer_list>
 #include <set>
@@ -39,6 +40,18 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"remove", &Manifest::remove},
 };
 
+// The whole text as a finite number of that type ("0.25", "-3"); nothing for anything else.
+template <typename Number>
+std::optional<Number> finiteNumber(std::string_view text)
+{
+    Number number{};
+    const char* end = text.data() + text.size();
+    const auto [at, error] = std::from_chars(text.data(), end, number);
+    if (error != std::errc{} || at != end || !std::isfinite(static_cast<double>(number))) // from_chars takes inf, nan
+        return std::nullopt;
+    return number;
+}
+
 // A hold line's value: "0" or "1" (a bool's byte), "int:<n>" or "float:<x>" (four bytes, the value's bits); nothing
 // for anything else.
 std::optional<HeldFlag> heldValue(std::string_view text)
@@ -46,14 +59,13 @@ std::optional<HeldFlag> heldValue(std::string_view text)
     if (text == "0" || text == "1")
         return HeldFlag{.value = text == "1" ? 1u : 0u, .size = 1};
     constexpr std::uint8_t kNumberSize = 4;
-    const auto number = [&](std::string_view prefix, auto parsed) -> std::optional<HeldFlag> {
-        if (!text.starts_with(prefix) || text.size() == prefix.size())
+    const auto number = [&](std::string_view prefix, auto type) -> std::optional<HeldFlag> {
+        if (!text.starts_with(prefix))
             return std::nullopt;
-        const char* end = text.data() + text.size();
-        const auto [at, error] = std::from_chars(text.data() + prefix.size(), end, parsed);
-        if (error != std::errc{} || at != end || !std::isfinite(static_cast<double>(parsed))) // from_chars takes inf, nan
+        const auto parsed = finiteNumber<decltype(type)>(text.substr(prefix.size()));
+        if (!parsed)
             return std::nullopt;
-        return HeldFlag{.value = std::bit_cast<std::uint32_t>(parsed), .size = kNumberSize};
+        return HeldFlag{.value = std::bit_cast<std::uint32_t>(*parsed), .size = kNumberSize};
     };
     if (auto held = number("int:", std::int32_t{}))
         return held;
@@ -116,6 +128,15 @@ bool parseTarget(const std::string& payload, MarkLine& mark)
     return read;
 }
 
+// A finite number above 0 ("0.25"), the whole text, into `number`.
+bool positiveNumber(const std::string& text, float& number)
+{
+    const std::optional<float> parsed = finiteNumber<float>(text);
+    if (!parsed || *parsed <= 0)
+        return false;
+    number = *parsed;
+    return true;
+}
 
 } // namespace
 
@@ -215,6 +236,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 if (!named.insert(path).second)
                     return bad(std::string(usage) + ": " + path + " multiplied twice");
             manifest.multipliers.push_back(std::move(multiplier));
+        } else if (key == "factor") {
+            constexpr const char* usage = "factor [world] <label> base=<number above 0> [+divide] <factors: 1,0.5,...> <command with {value}>";
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
+            std::string factorList, command;
+            if (!row || !syntax::onlyKnown(*row, {"base"}, {"divide"}, why) || !syntax::firstWord(row->payload, factorList, command))
+                return said(usage);
+            FactorLine factor{.label = row->label, .command = command, .divide = row->flags.contains("divide"),
+                              .world = row->page == syntax::Page::World};
+            const auto factors = syntax::factors(factorList);
+            if (!factors || !positiveNumber(row->option("base"), factor.base) || command.find("{value}") == std::string::npos)
+                return bad(usage);
+            factor.factors = *factors;
+            manifest.factorLines.push_back(std::move(factor));
         } else if (key == "mark") {
             constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <array, or classes [if|unless <condition>]>";
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
@@ -395,6 +429,13 @@ std::string fill(std::string command, const std::map<std::string, std::string>& 
         for (std::size_t at; (at = command.find("{" + name + "}")) != std::string::npos;)
             command.replace(at, name.size() + 2, value);
     return command;
+}
+
+// Shortest text that reads back as the same float ("0.125"): what the game's script parses.
+std::string factorCommand(const FactorLine& line, float factor)
+{
+    const float value = line.divide ? line.base / factor : line.base * factor;
+    return fill(line.command, {{"value", std::format("{}", value)}});
 }
 
 // A command given {on} is never split: a " / " in it is the game's (a division).

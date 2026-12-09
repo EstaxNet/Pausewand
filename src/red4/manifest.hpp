@@ -46,10 +46,16 @@
 //                                            factors ("1,1.5,2,3": shown ×1, ×1.5..., the first 1) or amounts added
 //                                            ("+0,50,100": shown +0, +50..., the first 0). The first is the game's own:
 //                                            its off calls; another runs the on calls with {factor} (the factor chosen)
-//                                            and {bonus} (the factor less 1: an additive bonus, ×3 adds 2; factors 1 at least), or
+//                                            and {bonus} (the factor less 1: an additive bonus, ×3 adds 2; factors 1 at least)
+//                                            and {inverse} (1 / the factor: a time where smaller is faster, ×2 gives 0.5), or
 //                                            {amount}, at each change and again after a load, as a switch's ("?S.
 //                                            RemoveModifier(playerid, $m); $m = CreateStatModifier(MaxSpeed, Multiplier,
 //                                            {factor}); S.AddModifier(playerid, $m)": the kept $m taken off first)
+//     choice [world] <label> +hold [every=<ms>] <options> <on calls> / <off calls>   a held choice: its on calls (the
+//                                            option chosen filled in) run again and again as a hold's while an option
+//                                            past the first is chosen (twice a second, or every <ms>: 50 at least;
+//                                            waiting while the game is paused), its off calls once when back to the
+//                                            first (a stat of the weapon in hand, kept as the player changes weapons)
 //     show <label> <calls>                   a value at the top of the Player page: the last call's result (a number),
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
 //     title <calls>                          true (not 0) while the game shows its title screen: Pausewand's logo
@@ -121,14 +127,15 @@ struct Line {
     std::string call;
     std::string amount; // an amount line's default
     std::string off;    // a switch's off calls (its call: the on ones), a hold's at its turning off
-    int every = 0;      // a hold's period in milliseconds (0: the module's own)
+    int every = 0;      // a hold's or a held choice's period in milliseconds (0: the module's own)
     int order = 0;      // its line in the manifest: a page's holds and switches shown in the manifest's order
     std::string group;  // a summonrow's group on the Summon page
     std::vector<float> options; // a choice's: its factors (the first 1) or, with `amounts`, its amounts (the first 0)
     bool amounts = false;
+    bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
 };
 
-// A choice's on calls for its option of that value, its {factor} and {bonus}, or {amount}, filled in.
+// A choice's on calls for its option of that value, its {factor}, {bonus} and {inverse}, or {amount}, filled in.
 std::string choiceCalls(const Line& choice, float value);
 // A choice's option as the menu shows it: "×1.5", "+50".
 std::string choiceName(const Line& choice, float value);

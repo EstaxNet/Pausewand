@@ -108,44 +108,107 @@ void runCommand(const std::string& command, const std::string& what, const std::
     });
 }
 
+// ---- Choices given through a command (the speed line, factor lines): given to the game when the choice changes, and
+// again after a load (the engine stalled for it, applyToggles). The game's own option is not given while nothing else
+// was: what the game holds by itself (a slowed scene, its clock) is left alone.
+
+constexpr int kGiveAgain = -1; // Giving::set: nothing given, or given again at the next pass
+constexpr int kRefused = -2;   // Giving::set: the last try was refused, said once
+constexpr auto kGivingRetry = std::chrono::seconds(5); // a refused option waits this long before it is tried again
+
+struct Giving { // the worker's only
+    int set = kGiveAgain;      // the option last given to the game
+    bool away = false;         // an option other than the game's own is in the game: the own is then given back too
+    std::chrono::steady_clock::time_point retry; // a refused option is tried again from then
+};
+
+// Gives option `chosen` through `command` when it is not the one last given; `own` is the game's own option.
+void giveChoice(Giving& giving, int chosen, int own, const std::string& command, const std::string& label)
+{
+    if (chosen == giving.set)
+        return;
+    if (chosen == own && !giving.away) {
+        giving.set = chosen;
+        return;
+    }
+    // A refusal (the game paused, or in its own menu) waits a while: each try can hold the worker for kCommandWaitMs.
+    const auto now = std::chrono::steady_clock::now();
+    if (now < giving.retry)
+        return;
+    std::string out;
+    if (xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs)) {
+        giving.set = chosen;
+        giving.away = chosen != own; // the own given back once: what the game holds is its again
+    } else {
+        giving.retry = now + kGivingRetry;
+        if (giving.set != kRefused) { // said once until it works
+            giving.set = kRefused;
+            say(std::format("{}: {} refused{}", label, command, out.empty() ? "" : ": " + out));
+        }
+    }
+}
+
 // ---- The game's speed (the manifest's speed line): the same choice, texts and values as other engines' World page.
 
 constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
 constexpr const char* kSpeedValues[] = {"0.25", "0.5", "1", "2", "4"};
 constexpr int kSpeedNormal = 2;    // x1
 int g_speed = kSpeedNormal;        // the menu's (read through atomic_ref), kept between sessions
-int g_speedSet = -1;               // the choice last given to the game; -1: give it again (worker only)
-bool g_speedGiven = false;         // a speed other than x1 is in the game: x1 is then given back too (worker only)
-std::chrono::steady_clock::time_point g_speedRetry; // a refused speed is tried again from then (worker only)
-constexpr auto kSpeedRetry = std::chrono::seconds(5);
+Giving g_speedGiving;              // the worker's
 
-// Given to the game when it changes, and again after a load (the engine stalled for it). x1 is not given while nothing
-// else was: the game's own time scale (a slowed scene) is left alone.
 void applySpeed()
 {
     const int speed = std::atomic_ref(g_speed).load();
-    if (g_manifest->speed.empty() || speed == g_speedSet || speed < 0 || speed >= static_cast<int>(std::size(kSpeedValues)))
+    if (g_manifest->speed.empty() || speed < 0 || speed >= static_cast<int>(std::size(kSpeedValues)))
         return;
-    if (speed == kSpeedNormal && !g_speedGiven) {
-        g_speedSet = speed;
-        return;
+    giveChoice(g_speedGiving, speed, kSpeedNormal, xm::red3::fill(g_manifest->speed, {{"speed", kSpeedValues[speed]}}),
+               "Game speed");
+}
+
+// ---- Factor lines: a choice of factors, each running the line's command with its value (the base times it).
+
+constexpr int kOwnFactor = 0; // syntax::factors: the first factor is 1, the base, the game's own
+
+struct FactorState {
+    int chosen = kOwnFactor;        // the menu's (read through atomic_ref), kept between sessions
+    Giving giving;                  // the worker's
+    xm::modules::FactorChoice row;  // the choice's options, kept for the host
+};
+std::unique_ptr<FactorState[]> g_factors; // one per factor line, made before the worker starts
+
+void applyFactors()
+{
+    for (std::size_t i = 0; i < g_manifest->factorLines.size(); ++i) {
+        const xm::red3::FactorLine& line = g_manifest->factorLines[i];
+        FactorState& state = g_factors[i];
+        // Kept from a session whose line had more factors: the last one.
+        const int chosen = std::clamp(std::atomic_ref(state.chosen).load(), 0, static_cast<int>(line.factors.size()) - 1);
+        giveChoice(state.giving, chosen, kOwnFactor, xm::red3::factorCommand(line, line.factors[chosen]), line.label);
     }
-    // A refusal (the game paused, or in its own menu) waits a while: each try can hold the worker for kCommandWaitMs.
-    const auto now = std::chrono::steady_clock::now();
-    if (now < g_speedRetry)
-        return;
-    std::string out;
-    const std::string command = xm::red3::fill(g_manifest->speed, {{"speed", kSpeedValues[speed]}});
-    if (xm::red3::run(command, out, kCommandWaitMs)) {
-        g_speedSet = speed;
-        g_speedGiven = speed != kSpeedNormal; // x1 given back once: the game's own time scale is its again
-    } else {
-        g_speedRetry = now + kSpeedRetry;
-        if (g_speedSet != -2) { // said once until it works
-            g_speedSet = -2;
-            say(std::format("Game speed: {} refused{}", command, out.empty() ? "" : ": " + out));
-        }
+}
+
+// The rows of the factor lines of one page.
+void addFactors(const PwHost* host, PwPage* page, bool world)
+{
+    for (std::size_t i = 0; i < g_manifest->factorLines.size(); ++i) {
+        const xm::red3::FactorLine& line = g_manifest->factorLines[i];
+        if (line.world != world)
+            continue;
+        g_factors[i].row.add(host, page, line.label, &g_factors[i].chosen, line.factors);
+        host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
+}
+
+// After a load the game holds its own again: every choice away from it is given again at the next pass.
+void giveChoicesAgain()
+{
+    const auto again = [](Giving& giving) {
+        if (giving.away)
+            giving.set = kGiveAgain;
+    };
+    again(g_speedGiving);
+    for (std::size_t i = 0; i < g_manifest->factorLines.size(); ++i)
+        again(g_factors[i].giving);
 }
 
 // ---- Switches: the host flips each bool; the worker runs the line's command when one differs from what it last gave.
@@ -214,8 +277,7 @@ void applyToggles()
     }
     if (stalledAt && givings < kAfterStall.size() && now - *stalledAt >= kAfterStall[givings]) {
         ++givings;
-        if (g_speedGiven) // the game's speed too: a load gives back the game's own
-            g_speedSet = -1;
+        giveChoicesAgain(); // the game's speed and the factor lines too: a load gives back the game's own
         if (const int given = giveAgain(); given && givings == 1) // said once per stall, in the log file only
             g_host->log(g_host, std::format("the engine stalled (a load, a save or a pause): the switches give the game their state again ({})", given).c_str());
     }
@@ -365,6 +427,7 @@ void work()
             job();
         applyToggles();
         applySpeed();
+        applyFactors();
         readShown();
         readCarried();
         applyFreeCamera();
@@ -1181,8 +1244,10 @@ void addPages(const PwHost* host)
     addToggles(host, player, manifest.toggles);
     addHeldFlags(host, player);
     addMultipliers(host, player);
+    g_factors = std::make_unique<FactorState[]>(manifest.factorLines.size());
+    addFactors(host, player, false);
     if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.speed.empty() && manifest.position.empty() &&
-        manifest.freeCamera.empty())
+        manifest.freeCamera.empty() && std::ranges::none_of(manifest.factorLines, &xm::red3::FactorLine::world))
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
@@ -1191,6 +1256,7 @@ void addPages(const PwHost* host)
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
         host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
     }
+    addFactors(host, world, true);
     if (!manifest.freeCamera.empty()) {
         host->toggle(world, "Free camera", &g_freeCamera);
         host->describe(world, describedOr("Free camera", "The view leaves the character, the game gets no keys: mouse or arrows turn, the game's movement keys move (jump up, sprint faster)."));

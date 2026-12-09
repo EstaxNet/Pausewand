@@ -186,7 +186,7 @@ void applySpeed()
 
 struct Toggle {
     const xm::red4::Line* line;
-    bool held = false;    // a hold row: its calls run at every pass while on (or every line->every ms), none when off
+    bool held = false;    // a hold row or a held choice: its calls run at every pass while on (or every line->every ms), none when off
     std::chrono::steady_clock::time_point due; // a hold's next run (worker only)
     xm::red4::Kept kept;  // what its calls keep between runs, released when it is turned off (worker only)
     unsigned world = 0;   // the world its kept results belong to (xm::red4::worlds) (worker only)
@@ -238,10 +238,17 @@ bool anyToggleActive()
     });
 }
 
-// A hold at a pass: its calls run when due (not while the game is paused), its off calls once when turned off.
-void applyHold(Toggle& toggle, bool wanted, bool paused)
+// A row's on calls for the option `wanted` (not 0): a choice's with that option filled in, a switch's or a hold's as written.
+std::string onCalls(const Toggle& toggle, int wanted)
 {
-    if (!wanted) {
+    return toggle.choice ? xm::red4::choiceCalls(*toggle.line, toggle.line->options[static_cast<std::size_t>(wanted)]) : toggle.line->call;
+}
+
+// A hold or a held choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls run when due (not
+// while the game is paused), its off calls once when turned off (a choice back to its first option).
+void applyHold(Toggle& toggle, int wanted, bool paused)
+{
+    if (wanted == 0) {
         if (toggle.ran) { // its off calls, once
             toggle.ran = false;
             if (!toggle.line->off.empty())
@@ -257,7 +264,7 @@ void applyHold(Toggle& toggle, bool wanted, bool paused)
     toggle.ran = true;
     toggle.due = now + (toggle.line->every ? std::chrono::milliseconds(toggle.line->every) : kTogglesEvery);
     // Said once when its calls start being refused, not at every pass.
-    const bool ran = callsRun(toggle.line->call, toggle.given ? "" : toggle.line->label, &toggle.kept);
+    const bool ran = callsRun(onCalls(toggle, wanted), toggle.given ? "" : toggle.line->label, &toggle.kept);
     if (!ran && !toggle.given)
         sayRefused(toggle.line->label);
     toggle.given = !ran; // here: refused already said
@@ -270,9 +277,7 @@ void applySwitch(Toggle& toggle, int wanted, unsigned stalls)
 {
     if (wanted == toggle.givenOption && (wanted == 0 || stalls == toggle.stalls))
         return;
-    const std::string on = toggle.choice && wanted ? xm::red4::choiceCalls(*toggle.line, toggle.line->options[static_cast<std::size_t>(wanted)])
-                                                   : toggle.line->call;
-    if (callsRun(wanted ? on : toggle.line->off, toggle.line->label, &toggle.kept)) {
+    if (callsRun(wanted ? onCalls(toggle, wanted) : toggle.line->off, toggle.line->label, &toggle.kept)) {
         toggle.given = wanted != 0;
         toggle.givenOption = wanted;
         toggle.stalls = stalls;
@@ -298,12 +303,12 @@ void applyToggles(bool ready)
     releaseOldWorld();
     // Holds wait while the game is paused (the menu open over it): what they check is only updated as it runs, and they
     // would give it again and again meanwhile (a status effect stacked a hundred times, 2026-12-07).
-    const bool anyHeld = std::ranges::any_of(g_toggles, [](const auto& toggle) { return toggle->held && std::atomic_ref(toggle->shown).load(); });
+    const bool anyHeld = std::ranges::any_of(g_toggles, [](const auto& toggle) { return toggle->held && optionWanted(*toggle) != 0; });
     const bool paused = anyHeld && xm::red4::gamePaused(kCallWaitMs);
     for (const auto& toggle : g_toggles) {
         const int wanted = optionWanted(*toggle);
         if (toggle->held) {
-            applyHold(*toggle, wanted != 0, paused);
+            applyHold(*toggle, wanted, paused);
             continue;
         }
         applySwitch(*toggle, wanted, stalls);
@@ -1653,8 +1658,9 @@ void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::L
         rows.emplace_back(&line, Kind::Choice);
     std::ranges::stable_sort(rows, {}, [](const auto& row) { return row.first->order; });
     for (const auto& [line, kind] : rows) {
-        Toggle& toggle = *g_toggles.emplace_back(std::make_unique<Toggle>(Toggle{line, kind == Kind::Hold}));
-        if (kind == Kind::Hold && line->every)
+        const bool held = kind == Kind::Hold || line->held; // a hold, or a choice with +hold
+        Toggle& toggle = *g_toggles.emplace_back(std::make_unique<Toggle>(Toggle{line, held}));
+        if (held && line->every)
             g_pass = std::min(g_pass, std::chrono::milliseconds(line->every));
         if (kind == Kind::Choice) {
             toggle.choice = true;

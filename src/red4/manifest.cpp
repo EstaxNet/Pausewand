@@ -49,7 +49,8 @@ constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a fe
 
 constexpr std::string_view kAmounts = "+"; // a choice's options starting so: amounts added ("+0,50,100"), not factors
 // What a choice's on calls are given: a factor's placeholders, or an amount's.
-constexpr std::string_view kFactor = "factor", kBonus = "bonus", kAmount = "amount";
+constexpr std::string_view kFactor = "factor", kBonus = "bonus", kInverse = "inverse", kAmount = "amount";
+constexpr std::string_view kHeld = "hold"; // a choice's flag: its on calls run at every pass, as a hold's
 
 // The Player page's list or the World page's, by the row's page.
 std::vector<Line>& onPage(const syntax::Row& row, std::vector<Line>& player, std::vector<Line>& world)
@@ -199,7 +200,7 @@ bool uses(const std::string& calls, std::string_view name)
     return calls.contains(std::format("{{{}}}", name));
 }
 
-// A choice's options and its on calls: factors ("1,1.5,2": syntax::factors) with {factor} or {bonus}, or amounts
+// A choice's options and its on calls: factors ("1,1.5,2": syntax::factors) with {factor}, {bonus} or {inverse}, or amounts
 // ("+0,50,100", the first 0) with {amount}, never the other kind's; false for anything else.
 bool choiceRead(const std::string& options, Line& choice)
 {
@@ -209,7 +210,8 @@ bool choiceRead(const std::string& options, Line& choice)
         return false;
     choice.options = *values;
     choice.amounts = amounts;
-    const bool factorUsed = uses(choice.call, kFactor) || uses(choice.call, kBonus), amountUsed = uses(choice.call, kAmount);
+    const bool factorUsed = uses(choice.call, kFactor) || uses(choice.call, kBonus) || uses(choice.call, kInverse),
+               amountUsed = uses(choice.call, kAmount);
     // {bonus} is the factor less 1: a factor below 1 would take from the game's own (as a scale's offset may not).
     if (uses(choice.call, kBonus) && std::ranges::any_of(choice.options, [](float factor) { return factor < 1; }))
         return false;
@@ -223,7 +225,9 @@ std::string choiceCalls(const Line& choice, float value)
     const auto number = [](float v) { return std::format("{}", v); };
     if (choice.amounts)
         return fill(choice.call, {{std::string(kAmount), number(value)}});
-    return fill(choice.call, {{std::string(kFactor), number(value)}, {std::string(kBonus), number(value - 1)}});
+    // {inverse}: 1 / the factor, for a time where smaller is faster (factors are positive: syntax::factors).
+    return fill(choice.call, {{std::string(kFactor), number(value)}, {std::string(kBonus), number(value - 1)},
+                              {std::string(kInverse), number(1 / value)}});
 }
 
 std::string choiceName(const Line& choice, float value)
@@ -279,15 +283,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             onPage(*row, manifest.toggles, manifest.worldToggles).push_back({row->label, on, {}, off, 0, order});
         } else if (key == "choice") {
             // Its options, then its on calls and its off calls: checked with its first option past the game's own.
+            // +hold: its on calls run at every pass while an option past the first is chosen, as a hold's (every=).
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             std::string options, payload;
             const bool split = row && syntax::firstWord(row->payload, options, payload);
             const auto [on, off] = onOff(payload);
-            Line choice{.label = row ? row->label : "", .call = on, .off = off, .order = order};
-            if (!split || !syntax::onlyKnown(*row, {}, {}, why) || off.empty() || !choiceRead(options, choice) ||
+            const bool held = row && row->flags.contains(std::string(kHeld));
+            int every = 0;
+            const bool periodRead = row && periodOf(row->option("every"), every) && (held || every == 0);
+            Line choice{.label = row ? row->label : "", .call = on, .off = off, .every = every, .order = order, .held = held};
+            if (!split || !syntax::onlyKnown(*row, {"every"}, {kHeld}, why) || !periodRead || off.empty() || !choiceRead(options, choice) ||
                 !onOffRead(choiceCalls(choice, choice.options[1]), off, true, why))
-                return said("choice [world] <label> <factors 1,1.5,2 | amounts +0,50,100> <on calls with {factor}, {bonus} | {amount}> "
-                            "/ <off calls>");
+                return said("choice [world] <label> [+hold [every=<ms>, 50 at least]] <factors 1,1.5,2 | amounts +0,50,100> "
+                            "<on calls with {factor}, {bonus}, {inverse} | {amount}> / <off calls>");
             onPage(*row, manifest.choices, manifest.worldChoices).push_back(std::move(choice));
         } else if (key == "show") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);

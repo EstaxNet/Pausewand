@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 3: `factor [world] <label> base=<number> [+divide] <factors> <command>`, a choice of factors running a console command with `{value}`, the game's own value times the factor chosen (or divided by it), given again after each load.
 - Unreal: `set` and `choice ... times` lines write double fields too (a game's combat settings kept as doubles).
 - CryEngine: `switch [world] <label> +console <on command> / <off command>`, a switch running the game's console commands with the engine's dev mode on (cheat-protected settings); `parammultiplier` factors may go down to 0 (no key divided).
 - Sections on list pages: a manifest's `section <title> <row text>...` lines (every kit) group a page's rows under
@@ -26,7 +27,8 @@ date; until then, everything is under "Unreleased".
   factors in place of its range; its `choice <label> <factors> <class> <field> times` lines give the fields of every
   object of a class their own value times the factor chosen; a REDengine 4 manifest's
   `choice [world] <label> <options> <on calls> / <off calls>` runs its calls with `{factor}`, `{bonus}` (the factor
-  less 1) or `{amount}` (options `+0,50,100`), again after each load.
+  less 1), `{inverse}` (1 / the factor: a time where smaller is faster) or `{amount}` (options `+0,50,100`), again after
+  each load; with `+hold [every=<ms>]`, its calls run again and again as a hold's while an option past the first is chosen.
 
 ### Fixed
 
