@@ -348,7 +348,8 @@ revealing the map.
 set <label> <class> <field> <true, false or a number>
 ```
 
-The field may be inside a structure the object holds, its names joined by dots (`Config.RunScale`). The
+The label and the field are quoted when they have spaces (a blueprint's `"Perfect Window Frames"`). The
+field may be inside a structure the object holds, its names joined by dots (`Config.RunScale`). The
 class may name one object of it, after a colon (`MovementProfile:PlayerRunProfile`): only that object is set, so that
 a definition shared with other characters is left alone; one line per object.
 

@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Unreal manifests: a `set` line's field may be quoted, for a blueprint's field whose name has spaces.
 - REDengine 4 manifests: an argument `new <Class>` makes an object of that class for the call (an event to queue on an
   entity), given back after it; an entity id may be given as its whole number. `inmenu <calls>`: true while one of
   the game's menus shows over play (its stash), the overlay hidden then as in its pauses.
@@ -55,6 +56,12 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- The menu's key (and the free camera's) works when the window in front is the game's top-level window holding the one
+  it draws into, or another window of the game: only the drawn window itself counted, and Insert could do nothing
+  (GitHub issue #3). The log now says when the menu opens and closes, and once when Insert is pressed while another
+  program is in front, naming it.
+- REDengine 4: the TweakDB (item and character lists) found when the game's address file no longer names its getter,
+  through the call that loads it; a list's read error said once in the log, not again at each retry.
 - CryEngine and REDengine manifests: a `describe` line's text quoted whole is read without its quotes, as in Unreal
   manifests (the row showed them, and its translation was not found).
 - Unreal games: going back to the title screen while the item pictures were still loading (the first minute of a

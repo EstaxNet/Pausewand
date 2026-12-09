@@ -2218,6 +2218,12 @@ static void setLines()
     CHECK(text.contains("set \"Unlimited item use\" ItemDataAsset ConsumedOnUse false\n") && text.contains("set Slow GameSettings TimeScale 0.5\n"));
     CHECK(parseManifest(text, error)->sets.size() == 2);
     CHECK(!parseManifest("set Slow GameSettings TimeScale\n", error) && error.starts_with("line 1: set"));
+    // A field with spaces (a blueprint's), quoted, read and written back so.
+    const auto spaced = parseManifest("set Parry CombatConfig \"Perfect Window Frames\" 24\n", error);
+    CHECK(spaced && spaced->sets[0].field == "Perfect Window Frames" && spaced->sets[0].value == "24" &&
+          toText(*spaced).contains("set Parry CombatConfig \"Perfect Window Frames\" 24\n"));
+    CHECK(!parseManifest("set Parry CombatConfig \"Perfect Window 24\n", error) && error.starts_with("line 1: set")); // unclosed
+    CHECK(!parseManifest("set Parry CombatConfig \"\" 24\n", error) && error.starts_with("line 1: set"));           // empty
 
     // Choice lines: a label, an option (the first the game's own), a field by name or by offset and size.
     const auto choices = parseManifest("choice \"Segments per phase\" 8 TimeSystemImpl 0x418:i32 8\n"

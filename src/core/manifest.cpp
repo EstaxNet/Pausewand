@@ -26,6 +26,8 @@ std::string labelWord(const std::string& label)
     return label.contains(' ') ? "\"" + label + "\"" : label;
 }
 
+constexpr std::string_view kBlank = " \t\n"; // between a line's words (\n: a line continued on the next one)
+
 // The next word in quotes ("Free camera"), taken from the front of `remaining`; false if there is none.
 // A line naming an object, a function, then words (summoner, unsummon); none without the first two.
 std::optional<ManifestCall> callLine(const std::string& rest)
@@ -61,7 +63,7 @@ namespace {
 
 bool takeQuoted(std::string_view& remaining, std::string& out)
 {
-    while (remaining.starts_with(' ') || remaining.starts_with('\t'))
+    while (!remaining.empty() && kBlank.contains(remaining.front()))
         remaining.remove_prefix(1);
     if (!remaining.starts_with('"'))
         return false;
@@ -77,11 +79,11 @@ bool takeQuoted(std::string_view& remaining, std::string& out)
 // none, or the quotes hold nothing.
 bool takeWord(std::string_view& remaining, std::string& out)
 {
-    while (!remaining.empty() && (remaining.front() == ' ' || remaining.front() == '\t'))
+    while (!remaining.empty() && kBlank.contains(remaining.front()))
         remaining.remove_prefix(1);
     if (remaining.starts_with('"'))
         return takeQuoted(remaining, out) && !out.empty();
-    const std::size_t end = std::min(remaining.find_first_of(" \t"), remaining.size());
+    const std::size_t end = std::min(remaining.find_first_of(kBlank), remaining.size());
     out = std::string(remaining.substr(0, end));
     remaining.remove_prefix(end);
     return !out.empty();
@@ -834,15 +836,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.tableScales.push_back(std::move(scale));
         } else if (key == "set") {
+            // set <label> <class> <field> <value> [watch]: label and field quoted when they have spaces (a blueprint's
+            // "Perfect Window Frames")
             std::string_view remaining = rest;
             ManifestSet set;
-            const bool quoted = takeQuoted(remaining, set.label);
-            std::istringstream parts{std::string(remaining)};
-            const bool parsed = (quoted || parts >> set.label) && parts >> set.objectClass >> set.field >> set.value;
+            const bool parsed = takeWord(remaining, set.label) && takeWord(remaining, set.objectClass) &&
+                                takeWord(remaining, set.field) && takeWord(remaining, set.value);
             std::string option, extra;
-            if (parsed && parts >> option)
+            if (parsed && takeWord(remaining, option))
                 set.watch = option == "watch";
-            if (!parsed || (!option.empty() && !set.watch) || parts >> extra) {
+            if (!parsed || (!option.empty() && !set.watch) || takeWord(remaining, extra)) {
                 error = std::format("line {}: set <label> <class> <field> <true, false or a number> [watch]", number);
                 return std::nullopt;
             }
@@ -1356,10 +1359,10 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("describe {} \"{}\"\n", labelWord(label), line);
     for (const ManifestSet& set : manifest.sets)
         text += std::format("set {} {} {} {}{}\n", labelWord(set.label), set.objectClass,
-                            set.field, set.value, set.watch ? " watch" : "");
+                            labelWord(set.field), set.value, set.watch ? " watch" : "");
     for (const ManifestChoice& choice : manifest.choices)
         text += std::format("choice {} {} {} {} {}\n", labelWord(choice.set.label), labelWord(choice.option), choice.set.objectClass,
-                            choice.set.field, choice.set.value);
+                            labelWord(choice.set.field), choice.set.value);
     for (const ManifestRefresh& refresh : manifest.refreshes)
         text += std::format("refresh {} {} {}\n", labelWord(refresh.label), refresh.objectClass, labelWord(refresh.function));
     for (const ManifestWeights& weights : manifest.weights) {

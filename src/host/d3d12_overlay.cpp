@@ -17,6 +17,7 @@
 #include "view/menu_view.hpp"
 
 #include "core/i18n.hpp"
+#include "core/game_window.hpp"
 #include "core/pixels.hpp"
 #include "core/theme.hpp"
 
@@ -621,7 +622,16 @@ void saveSettings(const Menu& menu, Clock::time_point now)
 // The player's keys, buttons, typing and pointer, applied to the menu.
 void applyInput(Menu& menu, HWND window, Clock::time_point now)
 {
-    const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), GetForegroundWindow() == window, menu.editing());
+    const bool inFront = gameInFront(window);
+    const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), inFront, menu.editing());
+    // The menu's key pressed while another program is in front: said once, with what is in front (a report's clue).
+    static bool keyOutOfFrontSaid = false;
+    if (!inFront && !keyOutOfFrontSaid && (GetAsyncKeyState(VK_INSERT) & 0x8000)) {
+        keyOutOfFrontSaid = true;
+        char title[128] = {};
+        GetWindowTextA(GetForegroundWindow(), title, sizeof(title));
+        log("Insert pressed while another window is in front: \"{}\"", title);
+    }
     if (g.drawingHeld) // a module holds the drawing (holdDrawing): its keys and shortcuts not taken (shut by prepareFrame)
         return;
     // At the game's title screen (its module says so: atTitle), menu closed, the menu does not open and the rows'
@@ -629,8 +639,10 @@ void applyInput(Menu& menu, HWND window, Clock::time_point now)
     const auto waiting = [&] { return g.atTitle && !menu.isOpen(); };
     if (nav.toggle && waiting())
         notify(tr("Load a save first"));
-    else if (nav.toggle)
+    else if (nav.toggle) {
         menu.toggleOpen();
+        log("menu {}", menu.isOpen() ? "opened" : "closed");
+    }
     // A shortcut given to a row says why instead.
     if (waiting()) {
         if (nav.shortcut && std::ranges::any_of(menu.shortcuts(), [&](const auto& given) { return given.shortcut == nav.shortcut; }))

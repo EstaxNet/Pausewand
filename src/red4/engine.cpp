@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -85,7 +86,8 @@ constexpr std::size_t kResultSize = 0x1000;        // a result's room: a larger 
 struct Addresses {
     std::uintptr_t stackVtable = 0, executeNative = 0, executeScripted = 0, registry = 0, engine = 0, stringCtor = 0, onTick = 0;
     std::uintptr_t weatherByName = 0, weatherByIndex = 0; // the world's weather system's own: none, no weather rows
-    std::uintptr_t tweakDb = 0; // game::data::GetTweakDB: none, no catalog
+    std::uintptr_t tweakDb = 0; // game::data::GetTweakDB: none, no catalog (unless tweakDbGlobal)
+    std::uintptr_t tweakDbGlobal = 0; // where the game keeps its TweakDB's pointer, when GetTweakDB is not named
     std::uintptr_t createInstance = 0, handleCtor = 0; // an object made, and its handle: none, no "new" argument
 };
 Addresses g_at;
@@ -102,11 +104,21 @@ constexpr std::uint32_t kIdHandleCtor = 0xBA0C115D;      // Handle_ctor
 constexpr std::uint32_t kIdWeatherByName = 2334794340;   // RuntimeSystemWeather_SetWeatherByName
 constexpr std::uint32_t kIdWeatherByIndex = 2987664085;  // RuntimeSystemWeather_SetWeatherByIndex
 
+// The game's executable as loaded: its base, and its headers (sections, size).
+std::uintptr_t imageBase()
+{
+    return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+}
+
+const IMAGE_NT_HEADERS64* imageHeaders()
+{
+    const std::uintptr_t base = imageBase();
+    return reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+}
+
 std::pair<std::uintptr_t, std::uintptr_t> image()
 {
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    return {base, base + nt->OptionalHeader.SizeOfImage};
+    return {imageBase(), imageBase() + imageHeaders()->OptionalHeader.SizeOfImage};
 }
 
 bool inImage(std::uintptr_t at)
@@ -125,9 +137,69 @@ std::uintptr_t entryAddress(const std::string& text, const std::string& key)
         return 0;
     const unsigned section = std::stoul(text.substr(offsetAt + 11, 4), nullptr, 16);
     const std::uintptr_t offset = std::stoull(text.substr(offsetAt + 16, 8), nullptr, 16);
-    const auto base = image().first;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto base = imageBase();
+    const auto* nt = imageHeaders();
     return section >= 1 && section <= nt->FileHeader.NumberOfSections ? base + IMAGE_FIRST_SECTION(nt)[section - 1].VirtualAddress + offset : 0;
+}
+
+// The globals rcx is read from ("mov rcx, [rip+X]", a few bytes up) before each call to `target` in one code section,
+// added to `found` (0 for a call whose rcx is set otherwise); false when reading the section faulted (a page another
+// module protected).
+bool rcxGlobalsBefore(const std::uint8_t* code, std::size_t size, std::uintptr_t target, std::vector<std::uintptr_t>& found)
+{
+    constexpr std::uint8_t kCall = 0xE8;                      // call rel32
+    constexpr std::size_t kCallSize = 5;
+    constexpr std::uint8_t kMovRcxRip[] = {0x48, 0x8B, 0x0D}; // mov rcx, [rip+disp32]
+    constexpr std::size_t kMovSize = 7;
+    constexpr std::size_t kLookBack = 32;                     // bytes above the call where rcx is set
+    __try {
+        for (std::size_t i = kLookBack; i + kCallSize <= size; ++i) {
+            if (code[i] != kCall)
+                continue;
+            std::int32_t to = 0;
+            std::memcpy(&to, code + i + 1, sizeof(to));
+            if (reinterpret_cast<std::uintptr_t>(code + i + kCallSize) + to != target)
+                continue;
+            std::uintptr_t global = 0;
+            for (std::size_t back = kMovSize; back <= kLookBack && !global; ++back)
+                if (const std::uint8_t* mov = code + i - back; std::memcmp(mov, kMovRcxRip, sizeof(kMovRcxRip)) == 0) {
+                    std::int32_t disp = 0;
+                    std::memcpy(&disp, mov + sizeof(kMovRcxRip), sizeof(disp));
+                    global = reinterpret_cast<std::uintptr_t>(mov + kMovSize) + disp;
+                }
+            found.push_back(global);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Where the game keeps its TweakDB's pointer, for a build whose address file no longer names GetTweakDB (2.51, its
+// getter inlined): the calls to TweakDB::LoadOptimized (still named) are given it in rcx, read from that global just
+// before. Kept only when every such call that reads one reads the same, in the executable's data (not its code); 0
+// otherwise. Read once (the code sections, tens of MB).
+std::uintptr_t tweakDbGlobal(std::uintptr_t loadOptimized)
+{
+    const auto base = imageBase();
+    const auto* nt = imageHeaders();
+    const std::span<const IMAGE_SECTION_HEADER> sections(IMAGE_FIRST_SECTION(nt), nt->FileHeader.NumberOfSections);
+    const auto isCode = [](const IMAGE_SECTION_HEADER& section) { return (section.Characteristics & IMAGE_SCN_CNT_CODE) != 0; };
+    const auto inCode = [&](std::uintptr_t at) {
+        return std::ranges::any_of(sections, [&](const IMAGE_SECTION_HEADER& section) {
+            return isCode(section) && at - (base + section.VirtualAddress) < section.Misc.VirtualSize;
+        });
+    };
+    std::vector<std::uintptr_t> found;
+    for (const IMAGE_SECTION_HEADER& section : sections)
+        if (loadOptimized && isCode(section) &&
+            !rcxGlobalsBefore(reinterpret_cast<const std::uint8_t*>(base + section.VirtualAddress), section.Misc.VirtualSize,
+                              loadOptimized, found))
+            return 0;
+    std::erase(found, 0);
+    if (found.empty() || std::ranges::any_of(found, [&](std::uintptr_t g) { return g != found.front(); }))
+        return 0;
+    return inImage(found.front()) && !inCode(found.front()) ? found.front() : 0;
 }
 
 // ---- Memory and the engine's functions, each fault caught (the game goes on) -----------------------------------------
@@ -869,11 +941,20 @@ constexpr std::uint32_t kMostRecords = 1 << 20;
 constexpr auto kReadWait = std::chrono::milliseconds(3000); // a read's tick waited for this long
 constexpr std::size_t kRecordsPerTick = 200;      // each record a few calls: the game's frame barely longer
 
+// The game's TweakDB: from its getter when the address file names it, else from the global the game keeps it in; 0
+// when neither is known (or it is not made yet).
+std::uintptr_t tweakDbObject()
+{
+    if (g_at.tweakDb)
+        return reinterpret_cast<std::uintptr_t (*)()>(g_at.tweakDb)();
+    return g_at.tweakDbGlobal ? word(g_at.tweakDbGlobal) : 0;
+}
+
 // Every record of TweakDB's of class `wanted` or a subclass: the record objects (TweakDB keeps them for the session).
 std::vector<std::uintptr_t> tweakDbRecords(std::uintptr_t wanted)
 {
     std::vector<std::uintptr_t> records;
-    const std::uintptr_t tweakDb = g_at.tweakDb ? reinterpret_cast<std::uintptr_t (*)()>(g_at.tweakDb)() : 0;
+    const std::uintptr_t tweakDb = tweakDbObject();
     if (!tweakDb)
         return records;
     const std::uintptr_t map = tweakDb + kTweakDbByType, buckets = word(map + kMapIndexTable), nodes = word(map + kMapNodes);
@@ -1663,7 +1744,8 @@ static bool eachRecord(const char* className, const char* what, std::string& err
         }, kReadWait, error))
         return false;
     if (records.empty())
-        return error = g_at.tweakDb ? std::format("TweakDB holds no {} record", what) : "no game::data::GetTweakDB in the address file",
+        return error = g_at.tweakDb || g_at.tweakDbGlobal ? std::format("TweakDB holds no {} record", what)
+                                                          : "no TweakDB found (no GetTweakDB, no LoadOptimized call)",
                false;
     for (std::size_t start = 0; start < records.size(); start += kRecordsPerTick)
         if (!onGameThread([&] {
@@ -1821,6 +1903,8 @@ std::string install(const std::filesystem::path& addresses)
     g_at.createInstance = id(kIdCreateInstance);
     g_at.handleCtor = id(kIdHandleCtor);
     g_at.tweakDb = entryAddress(text, "\"symbol\": \"game::data::GetTweakDB\"");
+    if (!g_at.tweakDb)
+        g_at.tweakDbGlobal = tweakDbGlobal(entryAddress(text, "\"symbol\": \"game::data::TweakDB::LoadOptimized\""));
     if (!g_at.stackVtable || !g_at.executeNative || !g_at.executeScripted || !g_at.registry || !g_at.engine || !g_at.stringCtor ||
         !g_at.onTick)
         return "the address file lacks an engine function (another game version?)";

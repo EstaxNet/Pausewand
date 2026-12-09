@@ -2,6 +2,7 @@
 // game's own functions (red4/engine, red4/manifest). The counterpart of red3_values.
 
 #include "core/build.hpp"
+#include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "red4/bindings.hpp"
 #include "red4/engine.hpp"
@@ -57,6 +58,14 @@ const xm::red4::Manifest* g_manifest = nullptr; // lives as long as the game: ro
 void say(const std::string& text)
 {
     g_host->log(g_host, text.c_str());
+}
+
+// A retried read's error said in the log once, not at each try: `last`, the caller's (one thread's), the last one said.
+void sayChanged(std::string& last, const std::string& text)
+{
+    if (text != last)
+        say(text);
+    last = text;
 }
 
 constexpr const char* kThroughGame = "Done through the game's own functions.";
@@ -299,7 +308,7 @@ int g_fovHeld = xm::modules::fov::kNone;   // the choice last held (worker only)
 void holdFieldOfView()
 {
     static xm::modules::fov::Holder holder;
-    static std::string lastError;
+    static std::string lastError; // worker only
     const int choice = std::atomic_ref(g_fovChoice).load();
     const std::string error = holder.hold(
         choice,
@@ -311,11 +320,12 @@ void holdFieldOfView()
             return xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->setFov, {{"degrees", std::format("{:.4f}", degrees)}})), why,
                                  kCallWaitMs);
         });
-    if (error.empty())
+    if (error.empty()) {
         g_fovHeld = choice;
-    if (error != lastError && !error.empty())
-        say("Field of view: " + error);
-    lastError = error;
+        lastError.clear();
+    } else {
+        sayChanged(lastError, "Field of view: " + error);
+    }
 }
 
 // Held while a choice is made, and once more back at +0°: the game's own view given back.
@@ -689,10 +699,7 @@ std::optional<bool> askTrue(const std::string& lineCalls, std::string_view line,
         lastError.clear();
         return *last != 0;
     }
-    if (const std::string error = out.empty() ? "no number returned" : out; error != lastError) {
-        say(std::format("{}: {}", line, error));
-        lastError = error;
-    }
+    sayChanged(lastError, std::format("{}: {}", line, out.empty() ? "no number returned" : out));
     return std::nullopt;
 }
 
@@ -744,7 +751,7 @@ float nextFrame(std::chrono::steady_clock::time_point& last)
 // The game in front and the menu closed: the keys are the drivers'.
 bool keysForDriver(HWND window)
 {
-    return !g_host->menuOpen() && GetForegroundWindow() == window;
+    return !g_host->menuOpen() && xm::gameInFront(window);
 }
 
 // A place as a line's {x} {y} {z}.
@@ -798,8 +805,9 @@ void readCatalog()
     g_catalogTriedMs = nowMs();
     std::vector<xm::red4::Item> items;
     std::string error;
+    static std::string lastError; // worker only
     if (!xm::red4::readItems(items, error)) {
-        say("catalog: " + error);
+        sayChanged(lastError, "catalog: " + error);
         return;
     }
     std::map<std::uint64_t, const std::string*> groups;
@@ -849,9 +857,7 @@ void readCarried()
     std::string error;
     static std::string lastError; // worker only: said once, not at each read
     if (!xm::red4::readCarried(carried, error)) {
-        if (error != lastError)
-            say("carried: " + error);
-        lastError = error;
+        sayChanged(lastError, "carried: " + error);
         return;
     }
     lastError.clear();
@@ -1016,8 +1022,9 @@ void loadCharacters()
     g_charactersTriedMs = nowMs();
     std::vector<xm::red4::Character> characters;
     std::string error;
+    static std::string lastError; // worker only
     if (!xm::red4::readCharacters(characters, error)) {
-        say("characters: " + error);
+        sayChanged(lastError, "characters: " + error);
         return;
     }
     std::map<std::pair<std::string, std::string>, std::uint64_t> best;
@@ -1450,11 +1457,7 @@ void driveFly()
 {
     auto last = std::chrono::steady_clock::now();
     std::string said; // a refusal said once, not at each frame
-    const auto sayOnce = [&said](const std::string& why) {
-        if (why != said)
-            say("fly: " + why);
-        said = why;
-    };
+    const auto sayOnce = [&said](const std::string& why) { sayChanged(said, "fly: " + why); };
     for (;;) {
         std::this_thread::sleep_for(freecam::kFrame);
         const float seconds = std::min(nextFrame(last), kLongestFlyStep); // a long wait: no leap

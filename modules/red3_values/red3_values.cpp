@@ -2,6 +2,7 @@
 // console commands (red3/console, red3/manifest). The counterpart of unreal_values and cry_values.
 
 #include "core/build.hpp"
+#include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "pack/pack.hpp"
 #include "red3/bindings.hpp"
@@ -610,7 +611,7 @@ void driveFreeCamera()
         long dx = 0, dy = 0;
         g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
         const auto window = static_cast<HWND>(g_host->window());
-        if (!g_cameraActive || g_host->menuOpen() || GetForegroundWindow() != window)
+        if (!g_cameraActive || g_host->menuOpen() || !xm::gameInFront(window))
             continue;
         const freecam::Motion motion = freecam::heldMotion(window, g_cameraKeys);
         if (!motion.any(dx, dy))

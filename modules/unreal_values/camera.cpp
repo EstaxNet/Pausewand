@@ -1,6 +1,7 @@
 #include "camera.hpp"
 
 #include "core/i18n.hpp"
+#include "core/game_window.hpp"
 #include "core/unreal.hpp"
 #include "unreal/calls.hpp"
 
@@ -629,7 +630,7 @@ private:
     // or a landing may change it).
     void fly(double seconds)
     {
-        if (host_.menuOpen() || GetForegroundWindow() != window_)
+        if (host_.menuOpen() || !xm::gameInFront(window_))
             return;
         const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
         const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
@@ -679,7 +680,7 @@ private:
     {
         long dx = 0, dy = 0;
         host_.motion(dx, dy); // taken even when unused: no jump when the menu closes
-        if (host_.menuOpen() || GetForegroundWindow() != window_)
+        if (host_.menuOpen() || !xm::gameInFront(window_))
             return;
         const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
         const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
