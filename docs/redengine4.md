@@ -55,6 +55,7 @@ describe "Full health" Back to full health at once.
 | `hold [world] <label> [every=<ms>] <calls> [/ <off calls>]` | A switch on the Player page, or the World page, whose calls run again and again while it is on (twice a second, or every `<ms>`, 50 at least): what they set is kept, "Infinite health" keeping the health pool at its most. Its off calls, if any, run once when it is turned off. Its calls wait while the game is paused (the menu open over it). |
 | `show <label> <calls>` | A value at the top of the Player page: the last call's result, a number, read once a second. |
 | `title <calls>` | True (its last value not 0) while the game shows its title screen (`$h = inkMenuScenario.GetSystemRequestsHandler(); ?$h.IsPreGame()`), asked once a second. There, menu closed, Pausewand's logo shows in the screen's top right corner, and neither the menu nor the rows' shortcuts work. |
+| `inmenu <calls>` | True (its last value not 0) while one of the game's menus shows over play, its time still running (a stash, an inventory: `$defs = GetAllBlackboardDefs(); $ui = $defs.get(UI_System); $bb = gameBlackboardSystem.Get($ui); $id = $ui.get(IsInMenu); ?$bb.GetBool($id)`): the overlay is hidden then, as in the game's pauses. |
 | `speed <calls>` | The World page's Game speed: `{speed}` is the factor chosen, x0.25 to x4. |
 | `freecamera <calls>` | The World page's Free camera: its calls keep `$camera`, the character's camera component (`$camera = player.GetFPPCameraComponent()`); the module moves it by its local transform (`SetLocalTransform`) from the keyboard and mouse, the game getting neither, and puts it back when turned off. A load turns it off. |
 | `facing <calls>` | Where the character faces: the last call's result, a Vector4 (`player.GetWorldForward()`); with `position`, what `fly` and `summoncharacter` start from. |
@@ -94,7 +95,9 @@ A call is `[<receiver>.]<Function>(<argument>, ...)`:
   not; quoted when they hold a comma), a TweakDB record's name (`Items.money`) for a `TweakDBID` or a stackable item's `gameItemID`, an enum's value by
   its name (`Health`) or its number, numbers separated by spaces for a struct of floats, its fields in order
   (`{x} {y} {z} 1` a `Vector4`, `0 0 0` an `EulerAngles`), `<Type>:<value>` for a `Variant` (`TweakDBID:FastTravelPoints.x`), and a whole number for any other type. `player` gives the character's handle, `playerid` its entity id, `game` the game
-  instance and `none` zeros (an id or a direction left empty), whatever the type.
+  instance and `none` zeros (an id or a direction left empty), whatever the type. `new <Class>` makes an object of
+  that class for the call (an event to queue: `$stash.QueueEvent(new OpenStash)`), given back after it; an entity id
+  is its whole number.
 
 A function that returns a Bool false refuses the row: a switch's calls that may find nothing to undo are best ones that
 return nothing.

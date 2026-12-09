@@ -679,6 +679,30 @@ bool overlayReady()
     return ready;
 }
 
+// A line's calls (title, inmenu) asked: whether their last value is not 0; none when they gave no number (the game
+// busy), its error said once in the log under `line` (`lastError`, the caller's thread's, keeps the last one said).
+std::optional<bool> askTrue(const std::string& lineCalls, std::string_view line, std::string& lastError)
+{
+    std::string out;
+    std::optional<double> last;
+    if (xm::red4::run(xm::red4::calls(lineCalls), out, kCallWaitMs, nullptr, &last) && last) {
+        lastError.clear();
+        return *last != 0;
+    }
+    if (const std::string error = out.empty() ? "no number returned" : out; error != lastError) {
+        say(std::format("{}: {}", line, error));
+        lastError = error;
+    }
+    return std::nullopt;
+}
+
+// The inmenu line's calls: true while one of the game's menus shows over play (none: never).
+bool gameMenuShown()
+{
+    static std::string lastError; // the overlay's thread only
+    return !g_manifest->inMenu.empty() && askTrue(g_manifest->inMenu, "inmenu", lastError).value_or(false);
+}
+
 void startOverlay(const PwHost* host)
 {
     if (g_manifest->marks.empty())
@@ -689,7 +713,7 @@ void startOverlay(const PwHost* host)
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = overlayReady;
-    source.hides = [] { return xm::red4::gamePaused(kCallWaitMs); }; // its menus: nothing over them
+    source.hides = [] { return xm::red4::gamePaused(kCallWaitMs) || gameMenuShown(); }; // its menus: nothing over them
     source.say = say;
     overlay::start(host, std::move(source));
 }
@@ -1501,16 +1525,9 @@ void tellTitle(xm::modules::TitleState& title)
     if (g_manifest->title.empty() || std::chrono::steady_clock::now() < next)
         return;
     next = std::chrono::steady_clock::now() + kAskEvery;
-    std::string out;
-    std::optional<double> last;
-    static std::string lastError; // worker only: said once, not at each second
-    if (xm::red4::run(xm::red4::calls(g_manifest->title), out, kCallWaitMs, nullptr, &last) && last) {
-        lastError.clear();
-        title.tell(g_host, *last != 0);
-    } else if (const std::string error = out.empty() ? "no number returned" : out; error != lastError) {
-        say("title: " + error);
-        lastError = error;
-    }
+    static std::string lastError; // worker only
+    if (const std::optional<bool> shown = askTrue(g_manifest->title, "title", lastError))
+        title.tell(g_host, *shown);
 }
 
 void work()

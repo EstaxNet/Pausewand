@@ -69,6 +69,9 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
 
 // The first word or quoted phrase of `text`, and what follows it (trimmed); false when there is none.
 bool firstWord(std::string_view text, std::string& word, std::string& after);
+// A describe line's rest: the row's text, then its line (quoted whole, "Health comes back...": its quotes off; else as
+// written); false when either is missing or the line empty.
+bool describeLine(std::string_view rest, std::string& row, std::string& line);
 
 // The most options a choice of factors has: more is no row to go through one press at a time.
 inline constexpr std::size_t kMostFactors = 100;

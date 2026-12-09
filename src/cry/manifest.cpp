@@ -92,7 +92,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.marks.push_back({row->label, row->quoted, row->option("icon"), row->payload});
         } else if (key == "describe") {
             std::string row, explanation;
-            if (!syntax::firstWord(rest, row, explanation) || explanation.empty())
+            if (!syntax::describeLine(rest, row, explanation))
                 return bad("describe <row text> <its line>");
             manifest.descriptions[row] = explanation;
         } else if (key == "paramswitch") {

@@ -26,12 +26,13 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings}, {"fly", &Manifest::fly},
     {"facing", &Manifest::facing},   {"summoncharacter", &Manifest::summonCharacter},
     {"summon", &Manifest::summon},   {"title", &Manifest::title},
+    {"inmenu", &Manifest::inMenu},
 };
 
 // The single keys whose value is calls, checked as the rows' are.
 constexpr std::string_view kCallKeys[] = {"gold",   "speed",      "position", "teleport", "fov",    "setfov",         "give",
                                           "remove", "freecamera", "summon",   "fly",      "facing", "summoncharacter",
-                                          "title"};
+                                          "title",  "inmenu"};
 
 // The keys that only work as a pair, and what the pair is for.
 constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::string_view> kPairs[] = {
@@ -69,6 +70,17 @@ std::pair<std::string, std::string> onOff(const std::string& payload)
     return {payload.substr(0, split), payload.substr(split + kOnOff.size())};
 }
 
+// A name as the scripts write one: letters, digits and _, not starting with a digit.
+bool identifier(std::string_view text)
+{
+    if (text.empty())
+        return false;
+    for (const char c : text)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
+            return false;
+    return !std::isdigit(static_cast<unsigned char>(text.front()));
+}
+
 // Every call of a row read, so that a manifest's mistake is said when it is read rather than when the row is used.
 // Every call of a row read; each $name it uses kept before by one of its calls (or by the row's on calls, in `known`,
 // for its off calls): a mistyped name is said here rather than making a call do nothing in the game.
@@ -83,6 +95,11 @@ bool callsRead(const std::string& text, std::string& error, std::set<std::string
         const std::optional<Guarded> guarded = parseGuarded(one, error);
         if (!guarded)
             return false;
+        for (const std::string& argument : guarded->call.arguments)
+            if (argument.starts_with(kNewObject) && !identifier(argument.substr(kNewObject.size()))) {
+                error = "new takes one class's name: " + argument;
+                return false;
+            }
         std::vector<std::string> used = guarded->call.arguments;
         used.push_back(guarded->call.receiver);
         if (guarded->condition) {
@@ -132,16 +149,6 @@ std::string trimmed(std::string_view text)
     if (first == std::string_view::npos)
         return {};
     return std::string(text.substr(first, text.find_last_not_of(" \t") - first + 1));
-}
-
-bool identifier(std::string_view text)
-{
-    if (text.empty())
-        return false;
-    for (const char c : text)
-        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
-            return false;
-    return !std::isdigit(static_cast<unsigned char>(text.front()));
 }
 
 // A mark line's target, after its label and options: "<TSQ_ query> [<Class>,...] [unless <Getter>]", read word by
@@ -264,7 +271,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.groups[type] = group;
         } else if (key == "describe") {
             std::string row, explanation;
-            if (!syntax::firstWord(rest, row, explanation) || explanation.empty())
+            if (!syntax::describeLine(rest, row, explanation))
                 return bad("describe <row text> <its line>");
             manifest.descriptions[row] = explanation;
         } else if (key == "requires") {

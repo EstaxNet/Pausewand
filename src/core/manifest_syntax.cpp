@@ -42,6 +42,14 @@ std::pair<std::string_view, std::string_view> nextWord(std::string_view text)
     return {text.substr(0, end), end == std::string_view::npos ? std::string_view{} : trimmed(text.substr(end))};
 }
 
+// A describe line's text quoted whole ("Health comes back..."): its quotes off; otherwise as written.
+std::string unquoted(std::string text)
+{
+    if (text.size() >= 2 && text.front() == '"' && text.back() == '"' && text.find('"', 1) == text.size() - 1)
+        return text.substr(1, text.size() - 2);
+    return text;
+}
+
 } // namespace
 
 std::optional<std::vector<Line>> lines(std::string_view text, std::string& error)
@@ -75,6 +83,15 @@ std::optional<std::vector<Line>> lines(std::string_view text, std::string& error
         found.push_back({number, std::string(kind), std::string(rest)});
     }
     return found;
+}
+
+bool describeLine(std::string_view rest, std::string& row, std::string& line)
+{
+    std::string text;
+    if (!firstWord(rest, row, text))
+        return false;
+    line = unquoted(std::move(text));
+    return !line.empty();
 }
 
 bool firstWord(std::string_view text, std::string& word, std::string& after)

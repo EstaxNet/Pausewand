@@ -1659,7 +1659,8 @@ void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame)
     if (logo.Width <= 0 || logo.Height <= 0)
         return;
     const float s = frame.scale;
-    constexpr float kWidth = 280.0f, kMargin = 32.0f, kTop = 28.0f; // at 1080 pixels high, as on the store page's header
+    // At 1080 pixels high; the width a quarter under the store page header's (280), smaller over the game.
+    constexpr float kWidth = 210.0f, kMargin = 32.0f, kTop = 28.0f;
     const float width = kWidth * s, height = width * static_cast<float>(logo.Height) / static_cast<float>(logo.Width);
     const ImVec2 screen = draw.GetClipRectMax();
     const ImVec2 at{screen.x - kMargin * s - width, kTop * s};

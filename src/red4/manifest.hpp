@@ -27,8 +27,8 @@
 //                not), TweakDBID (a record's name, "Items.money"), gameItemID (a record's name: a stackable item), an enum's value by its name or number, any
 //                other type a whole number;
 //                numbers separated by spaces a struct's floats in order ("{x} {y} {z} 1" a Vector4);
-//                `player` the character's handle, `playerid` its EntityID, `game` the game instance, `none` zeros,
-//                whatever the type
+//                `player` the character's handle, `playerid` its EntityID, `game` the game instance, `none` zeros
+//                whatever the type; `new <Class>` an object made for the call (an event), given back after it
 //
 // Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <call>.
 //
@@ -46,6 +46,8 @@
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
 //     title <calls>                          true (not 0) while the game shows its title screen: Pausewand's logo
 //                                            shown there, the menu and its shortcuts waiting for a game
+//     inmenu <calls>                         true (not 0) while one of the game's menus shows over play (its stash,
+//                                            its inventory): the overlay hidden, as in its pauses
 //     speed <calls>                          the World page's Game speed, {speed} the factor chosen (0.25 to 4)
 //     position <calls>                       where the character stands: the last call's result, x, y and z floats
 //                                            first ("player.GetWorldPosition()")
@@ -122,7 +124,8 @@ struct MarkLine {
 };
 
 struct Manifest {
-    std::string title; // the title line's calls
+    std::string title;  // the title line's calls
+    std::string inMenu; // the inmenu line's calls
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
         fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
@@ -139,6 +142,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 
 // One call of a game's function, as written: its receiver ("" for a global function), the function's name, the
 // arguments' texts (a quoted one without its quotes).
+// An argument making an object for its call ("new OpenStash"): this prefix, then the class's name.
+inline constexpr std::string_view kNewObject = "new ";
+
 struct Call {
     std::string receiver, function;
     std::vector<std::string> arguments;

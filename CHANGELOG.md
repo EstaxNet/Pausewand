@@ -11,6 +11,9 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 4 manifests: an argument `new <Class>` makes an object of that class for the call (an event to queue on an
+  entity), given back after it; an entity id may be given as its whole number. `inmenu <calls>`: true while one of
+  the game's menus shows over play (its stash), the overlay hidden then as in its pauses.
 - Unreal manifests: a `hold` line ending in `regen <percent>` raises its field toward its max by that percent of it
   each second (a health regeneration), rather than holding it there; several percents make the row a choice (Off,
   "1% a second"...); with `by <function> <arguments>`, through the game's own function, once a second, `{amount}` the
@@ -52,6 +55,8 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- CryEngine and REDengine manifests: a `describe` line's text quoted whole is read without its quotes, as in Unreal
+  manifests (the row showed them, and its translation was not found).
 - Unreal games: going back to the title screen while the item pictures were still loading (the first minute of a
   game) could freeze the game. The pictures, and every asset the menu loads, now wait for the world to stay the same
   for a few seconds.

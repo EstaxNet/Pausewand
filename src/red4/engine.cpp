@@ -38,6 +38,7 @@ constexpr std::uintptr_t kClassProps = 0x28;       // its properties (array poin
 constexpr std::uintptr_t kClassPropCount = 0x34;   // and their count (u32)
 constexpr std::uintptr_t kClassFuncs = 0x48;       // its functions (array pointer)
 constexpr std::uintptr_t kClassFuncCount = 0x54;   // and their count (u32)
+constexpr std::uintptr_t kClassSize = 0x68;        // an object's size (u32)
 constexpr std::uintptr_t kClassStatics = 0x58;     // its static functions (array pointer)
 constexpr std::uintptr_t kClassStaticCount = 0x64; // and their count (u32)
 constexpr std::uintptr_t kWeatherSystem = 0x40;    // the weather's script interface: the world's weather system
@@ -60,6 +61,7 @@ constexpr std::size_t kTypeGetSize = 0x10;         // a type (rtti::IType): GetS
 constexpr std::size_t kTypeDestruct = 0x40;        // Destruct(void* value)
 constexpr std::size_t kTypeGetKind = 0x20;         // GetType(): its kind (RED4ext's ERTTIType)
 constexpr std::uint64_t kKindEnum = 5;             // an enum's kind: held in plain bytes, nothing owned
+constexpr std::uint64_t kKindHandle = 9;           // a handle's kind (a strong one): what "new <Class>" fills
 // The other types held in plain bytes, by name: what set writes.
 constexpr std::string_view kPlainTypes[] = {"Bool",   "Int8",   "Uint8", "Int16",  "Uint16", "Int32",
                                             "Uint32", "Int64", "Uint64", "Float", "Double", "CName"};
@@ -84,6 +86,7 @@ struct Addresses {
     std::uintptr_t stackVtable = 0, executeNative = 0, executeScripted = 0, registry = 0, engine = 0, stringCtor = 0, onTick = 0;
     std::uintptr_t weatherByName = 0, weatherByIndex = 0; // the world's weather system's own: none, no weather rows
     std::uintptr_t tweakDb = 0; // game::data::GetTweakDB: none, no catalog
+    std::uintptr_t createInstance = 0, handleCtor = 0; // an object made, and its handle: none, no "new" argument
 };
 Addresses g_at;
 
@@ -94,6 +97,8 @@ constexpr std::uint32_t kIdExecuteScripted = 0xE1F920D6; // CBaseFunction_Execut
 constexpr std::uint32_t kIdRegistry = 0x4A610F64;        // CRTTISystem_Get
 constexpr std::uint32_t kIdGameEngine = 0x97F209D6;      // CGameEngine
 constexpr std::uint32_t kIdStringCtor = 0xC81F0AAB;      // CString_ctor_str
+constexpr std::uint32_t kIdCreateInstance = 0x5A800F1D; // CClass_CreateInstance
+constexpr std::uint32_t kIdHandleCtor = 0xBA0C115D;      // Handle_ctor
 constexpr std::uint32_t kIdWeatherByName = 2334794340;   // RuntimeSystemWeather_SetWeatherByName
 constexpr std::uint32_t kIdWeatherByIndex = 2987664085;  // RuntimeSystemWeather_SetWeatherByIndex
 
@@ -167,10 +172,31 @@ std::uintptr_t callVirtual(std::uintptr_t object, std::size_t slot, std::uint64_
     }
 }
 
+// A class by its name, from the engine's registry (CRTTISystem::GetClass); 0 when none.
+std::uintptr_t classNamed(std::uintptr_t rtti, std::string_view name)
+{
+    return callVirtual(rtti, kRegistryGetClass, nameHash(name));
+}
+
 bool makeString(void* string, const char* text)
 {
     __try {
         reinterpret_cast<void* (*)(void*, const char*)>(g_at.stringCtor)(string, text);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// A new object of a class, made by the engine as RED4ext's CClass::CreateInstance (zeroed), and a handle to it written
+// at `handle` (Handle_ctor: its reference count made): false when either raised.
+bool makeObject(std::uintptr_t klass, std::uint32_t size, void* handle)
+{
+    __try {
+        void* made = reinterpret_cast<void* (*)(std::uintptr_t, std::uint32_t, bool)>(g_at.createInstance)(klass, size, true);
+        if (!made)
+            return false;
+        reinterpret_cast<void* (*)(void*, void*)>(g_at.handleCtor)(handle, made);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -429,7 +455,7 @@ bool runFunction(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t ob
     Stack stack;
     stack.vtable = g_at.stackVtable;
     stack.context18 = stack.context20 = object;
-    stack.scriptable = callVirtual(rtti, kRegistryGetClass, nameHash("IScriptable"));
+    stack.scriptable = classNamed(rtti, "IScriptable");
     stack.args = args.empty() ? nullptr : args.data();
     stack.argsCount = static_cast<std::uint32_t>(args.size());
     stack.result = returned ? &answer : nullptr;
@@ -488,7 +514,7 @@ bool invoke(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t object,
 // A game system by its class's name ("gameTimeSystem"): its instance, its class in `klass`; 0 when the game has none.
 std::uintptr_t systemNamed(std::uintptr_t rtti, std::string_view name, std::uintptr_t& klass)
 {
-    klass = callVirtual(rtti, kRegistryGetClass, nameHash(name));
+    klass = classNamed(rtti, name);
     const std::uintptr_t instance = gameInstance();
     return klass && instance ? callVirtual(instance, kInstanceGetSystem, klass) : 0;
 }
@@ -552,6 +578,37 @@ std::vector<float> floatsOf(const std::string& text)
     return numbers.size() >= 2 && numbers.size() <= kValueSize / sizeof(float) ? numbers : std::vector<float>{};
 }
 
+// A type's kind (RED4ext's ERTTIType: an enum, a handle...), its low byte the kind itself.
+std::uint64_t kindOf(std::uintptr_t type)
+{
+    return static_cast<std::uint8_t>(callVirtual(type, kTypeGetKind, 0));
+}
+
+// Whether `klass` is `wanted` or one of its subclasses.
+bool derivesFrom(std::uintptr_t klass, std::uintptr_t wanted)
+{
+    for (int depth = 0; klass && depth < kMostParents; ++depth, klass = word(klass + kClassParent))
+        if (klass == wanted)
+            return true;
+    return false;
+}
+
+// Whether an argument makes an object: "new <Class>" given to a (strong) handle's parameter; to any other type the text
+// is read as it is (a String "new game").
+bool makesObject(std::uintptr_t type, const std::string& text)
+{
+    return text.starts_with(kNewObject) && kindOf(type) == kKindHandle;
+}
+
+// A new object of the class named, its handle written at `handle`: a scripted object only (Handle_ctor writes an
+// ISerializable's own reference: a struct has none); false when none was made.
+bool newObject(std::uintptr_t rtti, std::string_view className, void* handle)
+{
+    const std::uintptr_t klass = classNamed(rtti, className);
+    return klass && derivesFrom(klass, classNamed(rtti, "IScriptable")) && g_at.createInstance && g_at.handleCtor &&
+           makeObject(klass, half(klass + kClassSize), handle);
+}
+
 // One argument's value by its parameter's type.
 bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& text, Value& value,
                    const std::optional<Bytes>& player, std::string& error)
@@ -561,6 +618,15 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
     try {
         if (text == "none") {
             return true; // zeros, whatever the type: an id or a direction left empty
+        }
+        if (makesObject(type, text)) {
+            // "new <Class>": an object made for this call (an event to queue), its handle given back after it (owned);
+            const std::string className = text.substr(kNewObject.size());
+            if (!newObject(rtti, className, value.data())) {
+                error = "no object made of the class " + className;
+                return false;
+            }
+            return true;
         }
         if (text == "player" || text == "playerid") {
             if (!player)
@@ -585,8 +651,10 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             value[0] = text == "true" || text == "1";
         } else if (is("Int8") || is("Uint8") || is("Int16") || is("Uint16") || is("Int32") || is("Uint32")) {
             put(static_cast<std::uint32_t>(std::stoll(text, nullptr, 0)));
-        } else if (is("Int64") || is("Uint64")) {
+        } else if (is("Int64")) {
             put(std::stoll(text, nullptr, 0));
+        } else if (is("Uint64") || is("entEntityID")) {
+            put(std::stoull(text, nullptr, 0)); // an entity's id: its hash, past int64's room
         } else if (is("Float")) {
             put(std::stof(text));
         } else if (is("Double")) {
@@ -763,7 +831,7 @@ bool setProperty(std::uintptr_t rtti, std::uintptr_t object, const Call& call, c
     }
     const std::uintptr_t type = word(property);
     // ERTTIType is one byte: what the rest of the register holds is not the function's.
-    const bool plain = static_cast<std::uint8_t>(callVirtual(type, kTypeGetKind, 0)) == kKindEnum ||
+    const bool plain = kindOf(type) == kKindEnum ||
                        std::ranges::any_of(kPlainTypes, [&](std::string_view name) { return type == typeNamed(rtti, name); });
     const std::uint64_t size = callVirtual(type, kTypeGetSize, 0);
     if (!plain || size == 0 || size > 8) {
@@ -800,15 +868,6 @@ constexpr std::uint32_t kMostBuckets = 1 << 20;   // more: not TweakDB's map
 constexpr std::uint32_t kMostRecords = 1 << 20;
 constexpr auto kReadWait = std::chrono::milliseconds(3000); // a read's tick waited for this long
 constexpr std::size_t kRecordsPerTick = 200;      // each record a few calls: the game's frame barely longer
-
-// Whether `klass` is `wanted` or one of its subclasses.
-bool derivesFrom(std::uintptr_t klass, std::uintptr_t wanted)
-{
-    for (int depth = 0; klass && depth < kMostParents; ++depth, klass = word(klass + kClassParent))
-        if (klass == wanted)
-            return true;
-    return false;
-}
 
 // Every record of TweakDB's of class `wanted` or a subclass: the record objects (TweakDB keeps them for the session).
 std::vector<std::uintptr_t> tweakDbRecords(std::uintptr_t wanted)
@@ -937,7 +996,7 @@ void readType(std::uintptr_t rtti, std::uintptr_t record, std::uintptr_t localiz
 // The game's icon resolver (gameuiIconsNameResolver.GetIconsNameResolver, kept by the game), 0 when none.
 std::uintptr_t iconResolver(std::uintptr_t rtti)
 {
-    const std::uintptr_t klass = callVirtual(rtti, kRegistryGetClass, nameHash("gameuiIconsNameResolver"));
+    const std::uintptr_t klass = classNamed(rtti, "gameuiIconsNameResolver");
     const std::uintptr_t get = klass ? classFunction(klass, nameHash("GetIconsNameResolver")) : 0;
     std::vector<Value> none;
     Bytes handle{};
@@ -986,7 +1045,7 @@ constexpr std::string_view kSystemBase = "gameIGameSystem"; // every game system
 // Whether a class is a game system's (derives from kSystemBase); unknown (no such base): taken as one.
 bool systemClass(std::uintptr_t rtti, std::uintptr_t klass)
 {
-    const std::uintptr_t base = callVirtual(rtti, kRegistryGetClass, nameHash(kSystemBase));
+    const std::uintptr_t base = classNamed(rtti, kSystemBase);
     for (int depth = 0; klass && depth < kMostParents; ++depth, klass = word(klass + kClassParent))
         if (!base || klass == base)
             return true;
@@ -1068,7 +1127,7 @@ bool weatherReset(std::uintptr_t system, float blend)
 // interface, which holds it; 0, with `error`, when there is none.
 std::uintptr_t weatherSystem(std::uintptr_t rtti, std::string& error)
 {
-    const std::uintptr_t klass = callVirtual(rtti, kRegistryGetClass, nameHash("ScriptGameInstance"));
+    const std::uintptr_t klass = classNamed(rtti, "ScriptGameInstance");
     const std::uintptr_t get = klass ? classFunction(klass, nameHash("GetWeatherSystem")) : 0;
     const std::uintptr_t instance = gameInstance();
     if (!get || !instance || half(get + kFuncParamCount) != 1) {
@@ -1171,7 +1230,7 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
             }
             std::memcpy(values[i].data(), kept->second.bytes.data(), kept->second.bytes.size());
         }
-        else if (owned[i] = word(params[i]) == typeNamed(rtti, "String");
+        else if (owned[i] = word(params[i]) == typeNamed(rtti, "String") || makesObject(word(params[i]), call.arguments[i]);
                  !argumentValue(rtti, word(params[i]), call.arguments[i], values[i], player, error)) {
             dropMade(i);
             error = std::format("argument {}: {}", i + 1, error);
@@ -1402,7 +1461,7 @@ static std::optional<std::vector<std::uintptr_t>> wantedClasses(std::uintptr_t r
 {
     std::vector<std::uintptr_t> classes;
     for (const std::string& name : names) {
-        const std::uintptr_t found = callVirtual(rtti, kRegistryGetClass, nameHash(name));
+        const std::uintptr_t found = classNamed(rtti, name);
         if (!found) {
             error = "no class " + name;
             return std::nullopt;
@@ -1473,7 +1532,7 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         std::uintptr_t klass = 0;
         const std::uintptr_t system = rtti ? systemNamed(rtti, "gametargetingTargetingSystem", klass) : 0;
         const std::uintptr_t parts = system ? classFunction(klass, nameHash("GetTargetParts")) : 0;
-        const std::uintptr_t partClass = rtti ? callVirtual(rtti, kRegistryGetClass, nameHash("gametargetingTargetPartInfo")) : 0;
+        const std::uintptr_t partClass = rtti ? classNamed(rtti, "gametargetingTargetPartInfo") : 0;
         const std::uintptr_t component = partClass ? classFunction(partClass, nameHash("GetComponent")) : 0;
         const std::optional<Bytes> player = parts ? playerHandle(rtti, error) : std::nullopt;
         if (!parts || !component || !player || half(parts + kFuncParamCount) != 3 || half(component + kFuncParamCount) != 1) {
@@ -1599,7 +1658,7 @@ static bool eachRecord(const char* className, const char* what, std::string& err
                 localize = globalFunction(rtti, nameHash("GetLocalizedTextByKey"));
                 if (localize && half(localize + kFuncParamCount) != 1)
                     localize = 0; // given one argument: another signature, no names
-                records = tweakDbRecords(callVirtual(rtti, kRegistryGetClass, nameHash(className)));
+                records = tweakDbRecords(classNamed(rtti, className));
             }
         }, kReadWait, error))
         return false;
@@ -1624,7 +1683,7 @@ constexpr std::uintptr_t kGarageRecord = 0x08, kGarageType = 0x10;
 static void garageOf(std::vector<Vehicle>& garage, std::string& error)
 {
     const std::uintptr_t rtti = registry();
-    const std::uintptr_t gameClass = rtti ? callVirtual(rtti, kRegistryGetClass, nameHash("ScriptGameInstance")) : 0;
+    const std::uintptr_t gameClass = rtti ? classNamed(rtti, "ScriptGameInstance") : 0;
     const std::uintptr_t getSystem = gameClass ? classFunction(gameClass, nameHash("GetVehicleSystem")) : 0;
     const std::uintptr_t entryType = rtti ? typeNamed(rtti, "vehiclePlayerVehicle") : 0;
     if (!getSystem || !entryType || half(getSystem + kFuncParamCount) != 1) {
@@ -1759,6 +1818,8 @@ std::string install(const std::filesystem::path& addresses)
             entryAddress(text, "\"symbol\": \"red::GameAppRunningState::OnTick\"")};
     g_at.weatherByName = id(kIdWeatherByName);
     g_at.weatherByIndex = id(kIdWeatherByIndex);
+    g_at.createInstance = id(kIdCreateInstance);
+    g_at.handleCtor = id(kIdHandleCtor);
     g_at.tweakDb = entryAddress(text, "\"symbol\": \"game::data::GetTweakDB\"");
     if (!g_at.stackVtable || !g_at.executeNative || !g_at.executeScripted || !g_at.registry || !g_at.engine || !g_at.stringCtor ||
         !g_at.onTick)

@@ -2586,6 +2586,20 @@ static void red4Manifest()
     // A title line: its calls, as written.
     const auto titled = red4Lines("title $h = inkMenuScenario.GetSystemRequestsHandler(); $h.IsPreGame()\n");
     CHECK(titled && titled->title == "$h = inkMenuScenario.GetSystemRequestsHandler(); $h.IsPreGame()");
+    // An inmenu line: its calls, as written, checked as calls.
+    const std::string inMenuCalls = "$d = GetAllBlackboardDefs(); $bb = gameBlackboardSystem.Get($d); ?$bb.GetBool(none)";
+    const auto inMenu = red4Lines("inmenu " + inMenuCalls + "\n");
+    CHECK(inMenu && inMenu->inMenu == inMenuCalls);
+    CHECK(!red4Lines("inmenu Give(1,,2)\n") && error.find("empty argument") != std::string::npos);
+    // A describe line's text quoted whole: read without its quotes, as the Unreal kit reads it.
+    const auto quoted = red4Lines("describe \"Reset perks\" \"Every perk point comes back.\"\n");
+    CHECK(quoted && quoted->descriptions.at("Reset perks") == "Every perk point comes back.");
+    const auto inner = red4Lines("describe Gold Say \"hello\" twice\n");
+    CHECK(inner && inner->descriptions.at("Gold") == "Say \"hello\" twice");
+    CHECK(!red4Lines("describe Gold \"\"\n") && error.find("describe") != std::string::npos); // quoted, but empty
+    // A new argument: one class's name after it, refused when read otherwise.
+    CHECK(red4Lines("button Open $s = T.Find(game, 1); $s.QueueEvent(new OpenStash)\n"));
+    CHECK(!red4Lines("button Open $s = T.Find(game, 1); $s.QueueEvent(new Open Stash)\n") && error.find("new takes") != std::string::npos);
     CHECK(!red4Lines("title Give(1,,2)\n") && error.find("empty argument") != std::string::npos); // checked as calls
     CHECK(!xm::red4::parseManifest("game G\nexe G.exe\nengine redengine4\n", error) && error.find("addresses") != std::string::npos);
     CHECK(!red4Lines("button Broken player.Heal\n") && error.find("line 5") != std::string::npos);
