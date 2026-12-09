@@ -98,11 +98,16 @@ inline double rangeCount(double lowest, double highest, double step)
     return std::round((highest - lowest) / step) + 1;
 }
 
-// A multiplier line's factors (at most kMostFactors), comma-separated, the first 1 (the game's own values) and each
-// positive and different from the ones before ("1,2,3,5,10"); none for anything else.
+// Numbers, comma-separated ("0,50,100"): two to kMostFactors, each finite and different from the ones before; none for
+// anything else.
+std::optional<std::vector<float>> numbers(std::string_view text);
+// A multiplier line's factors (numbers()), the first 1 (the game's own values) and each positive ("1,2,3,5,10"); none
+// for anything else.
 std::optional<std::vector<float>> factors(std::string_view text);
 // A factor as its choice shows it: "×2", "×0.5".
 std::string factorName(float factor);
+// Factors as a line writes them, the way factors() reads them back: "1,1.5,2".
+std::string factorsText(const std::vector<float>& factors);
 
 // An error said with its line: "line 12: <text>".
 std::string at(int number, std::string_view text);

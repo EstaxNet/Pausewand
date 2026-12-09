@@ -115,7 +115,8 @@ bool callsRun(const std::string& text, const std::string& what, xm::red4::Kept* 
 }
 
 // ---- Switches: the host flips each bool; the worker runs the row's on or off calls when it differs from what it last
-// gave, and the on calls again after a stall (a load remakes what they changed).
+// gave, and the on calls again after a stall (a load remakes what they changed). A choice row is a switch whose on calls
+// take the option chosen (its first, the game's own, is off).
 
 constexpr auto kTogglesEvery = std::chrono::milliseconds(500); // the switches looked at, the holds run (unless every=)
 
@@ -193,6 +194,12 @@ struct Toggle {
     bool given = false;   // the state last given to the game (worker only)
     unsigned stalls = 0;  // the stalls seen when it was given (worker only)
     bool ran = false;     // a hold: it ran since it was turned on, its off calls due (worker only)
+    // A choice row: the option the menu shows (its first the game's own: off), and its options' texts, kept for the host.
+    bool choice = false;
+    int chosen = 0;       // the menu's (read through atomic_ref)
+    int givenOption = 0;  // the option last given to the game: a switch's 1 on, 0 off (worker only)
+    std::vector<std::string> names;
+    std::vector<const char*> options;
 };
 std::vector<std::unique_ptr<Toggle>> g_toggles;
 std::chrono::milliseconds g_pass = kTogglesEvery; // the worker's pass: the shortest hold's every, if shorter
@@ -215,11 +222,19 @@ void releaseOldWorld()
         }
 }
 
-// Whether a switch or a hold has something to do: on, or given, or its off calls due.
+// The option the menu wants: a choice's index among its options, a switch's or a hold's 1 on, 0 off.
+int optionWanted(Toggle& toggle)
+{
+    if (!toggle.choice)
+        return std::atomic_ref(toggle.shown).load() ? 1 : 0;
+    return std::clamp(std::atomic_ref(toggle.chosen).load(), 0, static_cast<int>(toggle.line->options.size()) - 1);
+}
+
+// Whether a switch, a choice or a hold has something to do: on, or given, or its off calls due.
 bool anyToggleActive()
 {
     return std::ranges::any_of(g_toggles, [](const auto& toggle) {
-        return std::atomic_ref(toggle->shown).load() || toggle->given || toggle->ran;
+        return optionWanted(*toggle) != 0 || toggle->given || toggle->ran;
     });
 }
 
@@ -248,19 +263,26 @@ void applyHold(Toggle& toggle, bool wanted, bool paused)
     toggle.given = !ran; // here: refused already said
 }
 
-// A switch at a pass: its on or off calls when the menu's state differs from what it gave, its on calls again after a
-// stall; refused, the switch shows the game's state again.
-void applySwitch(Toggle& toggle, bool wanted, unsigned stalls)
+// A switch or a choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls (a choice's with that
+// option) or its off calls when it differs from what it gave, its on calls again after a stall; refused, the row shows
+// the game's state again.
+void applySwitch(Toggle& toggle, int wanted, unsigned stalls)
 {
-    if (wanted == toggle.given && (!wanted || stalls == toggle.stalls))
+    if (wanted == toggle.givenOption && (wanted == 0 || stalls == toggle.stalls))
         return;
-    if (callsRun(wanted ? toggle.line->call : toggle.line->off, toggle.line->label, &toggle.kept)) {
-        toggle.given = wanted;
+    const std::string on = toggle.choice && wanted ? xm::red4::choiceCalls(*toggle.line, toggle.line->options[static_cast<std::size_t>(wanted)])
+                                                   : toggle.line->call;
+    if (callsRun(wanted ? on : toggle.line->off, toggle.line->label, &toggle.kept)) {
+        toggle.given = wanted != 0;
+        toggle.givenOption = wanted;
         toggle.stalls = stalls;
         if (!wanted)
             xm::red4::release(toggle.kept, kCallWaitMs);
-    } else if (wanted != toggle.given) {
-        std::atomic_ref(toggle.shown).store(toggle.given); // refused: the switch shows what the game has
+    } else if (wanted != toggle.givenOption) {
+        if (toggle.choice) // refused: the row shows what the game has
+            std::atomic_ref(toggle.chosen).store(toggle.givenOption);
+        else
+            std::atomic_ref(toggle.shown).store(toggle.given);
         sayRefused(toggle.line->label);
     } else {
         toggle.stalls = stalls; // given again after a load and refused: not tried at every pass
@@ -279,9 +301,9 @@ void applyToggles(bool ready)
     const bool anyHeld = std::ranges::any_of(g_toggles, [](const auto& toggle) { return toggle->held && std::atomic_ref(toggle->shown).load(); });
     const bool paused = anyHeld && xm::red4::gamePaused(kCallWaitMs);
     for (const auto& toggle : g_toggles) {
-        const bool wanted = std::atomic_ref(toggle->shown).load();
+        const int wanted = optionWanted(*toggle);
         if (toggle->held) {
-            applyHold(*toggle, wanted, paused);
+            applyHold(*toggle, wanted != 0, paused);
             continue;
         }
         applySwitch(*toggle, wanted, stalls);
@@ -1492,6 +1514,10 @@ void driveFly()
     }
 }
 
+// Whether the game is at its title screen, as its title line last said (worker only): nothing given before it says
+// no. Its pre-game screens have a character already, and a change given then (the game's speed) crashed it, 2026-12-09.
+std::optional<bool> g_atTitle;
+
 // What the worker does at each pass, after a queued job: the speed and the shown values (once the game has its
 // character), the switches and holds; the catalog, once; what is carried, while a grid shows it.
 void pass()
@@ -1500,7 +1526,8 @@ void pass()
     const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted() ||
                         catalogWanted() || carriedWanted() || freeCameraWanted() || flyWanted() || vehiclesWanted() ||
                         charactersWanted();
-    const bool ready = wanted && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
+    const bool playing = g_manifest->title.empty() || g_atTitle == false;
+    const bool ready = wanted && playing && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
     if (ready) {
         applySpeed();
         readShown();
@@ -1529,9 +1556,19 @@ void tellTitle(xm::modules::TitleState& title)
     if (g_manifest->title.empty() || std::chrono::steady_clock::now() < next)
         return;
     next = std::chrono::steady_clock::now() + kAskEvery;
+    // No answer that long while the game ticks (a game update broke the title line): played, as before the line held
+    // everything back, said once; the logo is all it then costs.
+    constexpr int kUnansweredGiveUp = 30; // asks, one a second
     static std::string lastError; // worker only
-    if (const std::optional<bool> shown = askTrue(g_manifest->title, "title", lastError))
+    static int unanswered = 0;    // worker only
+    if (const std::optional<bool> shown = askTrue(g_manifest->title, "title", lastError)) {
+        unanswered = 0;
+        g_atTitle = shown;
         title.tell(g_host, *shown);
+    } else if (xm::red4::ticking() && ++unanswered == kUnansweredGiveUp && !g_atTitle) {
+        say(std::format("title: no answer for {} s while the game runs: switches given without it", kUnansweredGiveUp));
+        g_atTitle = false;
+    }
 }
 
 void work()
@@ -1601,21 +1638,34 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line
     }
 }
 
-// A page's holds and switches, in the manifest's order: the creator groups them (survival, combat, moving), whatever kind
-// each is.
-void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& holds, const std::vector<xm::red4::Line>& toggles)
+// A page's holds, switches and choices, in the manifest's order: the creator groups them (survival, combat, moving),
+// whatever kind each is.
+void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& holds, const std::vector<xm::red4::Line>& toggles,
+                 const std::vector<xm::red4::Line>& choices)
 {
-    std::vector<std::pair<const xm::red4::Line*, bool>> rows; // a line, held
+    enum class Kind { Hold, Switch, Choice };
+    std::vector<std::pair<const xm::red4::Line*, Kind>> rows;
     for (const xm::red4::Line& line : holds)
-        rows.emplace_back(&line, true);
+        rows.emplace_back(&line, Kind::Hold);
     for (const xm::red4::Line& line : toggles)
-        rows.emplace_back(&line, false);
+        rows.emplace_back(&line, Kind::Switch);
+    for (const xm::red4::Line& line : choices)
+        rows.emplace_back(&line, Kind::Choice);
     std::ranges::stable_sort(rows, {}, [](const auto& row) { return row.first->order; });
-    for (const auto& [line, held] : rows) {
-        g_toggles.push_back(std::make_unique<Toggle>(Toggle{line, held}));
-        if (held && line->every)
+    for (const auto& [line, kind] : rows) {
+        Toggle& toggle = *g_toggles.emplace_back(std::make_unique<Toggle>(Toggle{line, kind == Kind::Hold}));
+        if (kind == Kind::Hold && line->every)
             g_pass = std::min(g_pass, std::chrono::milliseconds(line->every));
-        host->toggle(page, line->label.c_str(), &g_toggles.back()->shown);
+        if (kind == Kind::Choice) {
+            toggle.choice = true;
+            for (const float value : line->options)
+                toggle.names.push_back(xm::red4::choiceName(*line, value));
+            for (const std::string& name : toggle.names)
+                toggle.options.push_back(name.c_str());
+            host->choice(page, line->label.c_str(), &toggle.chosen, toggle.options.data(), static_cast<int>(toggle.options.size()));
+        } else {
+            host->toggle(page, line->label.c_str(), &toggle.shown);
+        }
         host->describe(page, describedOr(line->label, kThroughGame));
     }
 }
@@ -1669,10 +1719,11 @@ void addPages(const PwHost* host)
     }
     for (const xm::red4::Line& amount : manifest.amounts)
         addAmount(host, player, amount, kGivesAmount);
-    addSwitches(host, player, manifest.holds, manifest.toggles);
+    addSwitches(host, player, manifest.holds, manifest.toggles, manifest.choices);
     addItemPages(host);
     addSummonPage(host);
-    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty() && manifest.speed.empty() &&
+    if (manifest.worldCalls.empty() && manifest.worldToggles.empty() && manifest.worldHolds.empty() && manifest.worldChoices.empty() &&
+        manifest.speed.empty() &&
         manifest.worldAmounts.empty() && manifest.position.empty() && manifest.freeCamera.empty())
         return;
     PwPage* world = host->page(host->root, "World");
@@ -1701,7 +1752,7 @@ void addPages(const PwHost* host)
     addCalls(host, world, manifest.worldCalls);
     for (const xm::red4::Line& amount : manifest.worldAmounts)
         addAmount(host, world, amount, kGivesAmount);
-    addSwitches(host, world, manifest.worldHolds, manifest.worldToggles);
+    addSwitches(host, world, manifest.worldHolds, manifest.worldToggles, manifest.worldChoices);
 }
 
 } // namespace

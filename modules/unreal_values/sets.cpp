@@ -1,4 +1,4 @@
-// The manifest's set lines, and the menu's own. While a switch is on, a field of every object of a class (or deriving
+// The manifest's set lines, its choice lines, and the menu's own. While a switch is on, a field of every object of a class (or deriving
 // from it) holds the line's value, the objects loaded since too; when it goes off, each object gets back the value it
 // had. Objects freed meanwhile are left alone: their memory may hold something else by then. Only memory is read and
 // written, but for a choice row's refresh lines, called on the holder's thread: the walks run on a thread of their own,
@@ -9,6 +9,8 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+#include "rows.hpp"
+#include "../common/factor_choice.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -20,6 +22,7 @@
 #include <bit>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <format>
@@ -45,6 +48,7 @@ struct Target {
     std::size_t size = 0;
     std::uint64_t value = 0;
     std::uint64_t mask = ~0ull;
+    bool whole = false; // an int: a line that multiplies rounds its product
 };
 
 // The field's bits of what is there now, and the bytes with them replaced.
@@ -79,6 +83,10 @@ struct Line {
     xm::ManifestSet set;
     std::string objectClass, objectName; // "Class:ObjectName": only the object of that name
     bool adds = false;                   // a float field given its own value plus the group's degrees
+    // A times choice's factor: an int or float field given its own value times it, its own read when first set.
+    // shortcut: a value the game writes itself later is overwritten, and not given back; adopt it (as gameWrote does
+    // for degrees) once a game's times line needs it.
+    float times = 0;
     std::int32_t offset = -1;            // a field by its offset ("0x9D4"), out of reflection: a line that adds, or a choice's
     std::size_t rawSize = 0;             // a choice's field by its offset: its size in bytes (1, 4 or 8)
     std::vector<std::uint64_t> allowed;  // a choice's field by its offset: what it may hold to be written (the label's values)
@@ -128,9 +136,13 @@ bool isOn(Group& group)
 float floatOf(std::uint64_t bits) { return std::bit_cast<float>(static_cast<std::uint32_t>(bits)); }
 std::uint64_t bitsOfFloat(float value) { return std::bit_cast<std::uint32_t>(value); }
 
-// What the object's field gets: the line's value, or the field's own plus the degrees.
+// What the object's field gets: the line's value, the field's own plus the degrees, or its own times the factor.
 std::uint64_t valueOf(Group& group, const Line& line, const Target& target, std::uint64_t original)
 {
+    if (line.times != 0 && target.whole)
+        return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(static_cast<std::int32_t>(original) * line.times)));
+    if (line.times != 0)
+        return bitsOfFloat(floatOf(original) * line.times);
     return line.adds ? bitsOfFloat(floatOf(original) + degreesOf(group)) : target.value;
 }
 
@@ -156,6 +168,7 @@ struct ChoiceRow {
     int refreshed = 0;                // the option the refresh lines were last called for
     std::vector<const char*> names;
     std::vector<xm::ManifestRefresh> refreshes;
+    bool factors = false; // a choice of factors (times lines)
 };
 std::deque<ChoiceRow> g_rows; // lives as long as the game: the menu keeps pointers into it
 
@@ -262,8 +275,11 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
             start = dot + 1;
             continue;
         }
-        target = encode(*found, line.set.value);
-        if (line.adds && found->type != "FloatProperty")
+        // A line that multiplies: an int or a float, its value its own times the factor (any number encodes the field).
+        const bool multiplies = line.times != 0;
+        target = encode(*found, multiplies ? "0" : line.set.value);
+        target.whole = found->type == "IntProperty";
+        if ((line.adds && found->type != "FloatProperty") || (multiplies && found->type != "FloatProperty" && !target.whole))
             target.size = 0;
         target.offset += base;
         if (!target.size && !line.told) {
@@ -359,7 +375,8 @@ void work(Group& group, const xm::unreal::Reader& ue)
             // Degrees go to live objects, not to the class's default one: an object made from it would copy them, and
             // get them twice.
             // Nor fields by their offset (a choice's): the default object holds none of what the game copies at start.
-            if ((line.adds || line.offset >= 0) && ue.nameOf(object).starts_with("Default__"))
+            // Nor factors: an object loaded later from a multiplied default would be multiplied twice.
+            if ((line.adds || line.offset >= 0 || line.times != 0) && ue.nameOf(object).starts_with("Default__"))
                 continue;
             const Target target = targetOf(line, ue, structure);
             const auto now = target.size ? fieldOf(object, target) : std::nullopt;
@@ -387,7 +404,9 @@ void work(Group& group, const xm::unreal::Reader& ue)
     for (Line& line : group.lines)
         if (const std::size_t set = std::exchange(line.setInWalk, 0))
             g_host->log(g_host, std::format("{}: {} {} {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
-                                            line.adds ? std::format("given {:+} degrees", degreesOf(group)) : "set to " + line.set.value,
+                                            line.adds    ? std::format("given {:+} degrees", degreesOf(group))
+                                            : line.times ? std::format("given their own times {}", line.times)
+                                                         : "set to " + line.set.value,
                                             line.originals.size(), ms).c_str());
 }
 
@@ -448,8 +467,15 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
         if (row == g_rows.end()) {
             g_rows.emplace_back().label = choice.set.label;
             row = std::prev(g_rows.end());
+            // A choice of factors: its options "×1", "×1.5"..., with the switches as a scale's (the manifest's reader
+            // checked that its label's lines give the same).
+            for (const float factor : choice.factors)
+                row->options.push_back(xm::syntax::factorName(factor));
+            row->factors = !choice.factors.empty();
+            if (row->factors)
+                rows::asSwitch(row->label);
         }
-        if (!std::ranges::contains(row->options, choice.option))
+        if (choice.factors.empty() && !std::ranges::contains(row->options, choice.option))
             row->options.push_back(choice.option);
     }
     for (const xm::ManifestRefresh& line : refreshes)
@@ -467,9 +493,12 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
             group.choice = &row.seen;
             group.option = option;
             for (const xm::ManifestChoice& choice : lines) {
-                if (choice.set.label != row.label || choice.option != row.options[option])
+                const bool times = !choice.factors.empty(); // every line of its label, each in every option's group
+                if (choice.set.label != row.label || (!times && choice.option != row.options[option]))
                     continue;
                 Line& added = lineOf(group, choice.set);
+                if (times)
+                    added.times = choice.factors[static_cast<std::size_t>(option)];
                 if (const auto raw = xm::rawField(choice.set.field)) { // checked by the manifest's reader
                     added.offset = raw->offset;
                     added.rawSize = raw->size;
@@ -482,7 +511,8 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
             }
         }
         host->choice(page, row.label.c_str(), &row.index, row.names.data(), static_cast<int>(row.names.size()));
-        host->describe(page, descriptions::of(row.label, "The game's own value first; another one is set while chosen."));
+        host->describe(page, descriptions::of(row.label, row.factors ? xm::modules::kFactorChoiceLine
+                                                                     : "The game's own value first; another one is set while chosen."));
     }
 }
 

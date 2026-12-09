@@ -7,6 +7,7 @@
 #include <array>
 #include <set>
 #include <charconv>
+#include <format>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -45,6 +46,10 @@ constexpr std::pair<std::string Manifest::*, std::string_view> kFromTheCharacter
     {&Manifest::fly, "fly"}, {&Manifest::summonCharacter, "summoncharacter"}};
 
 constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a few frames
+
+constexpr std::string_view kAmounts = "+"; // a choice's options starting so: amounts added ("+0,50,100"), not factors
+// What a choice's on calls are given: a factor's placeholders, or an amount's.
+constexpr std::string_view kFactor = "factor", kBonus = "bonus", kAmount = "amount";
 
 // The Player page's list or the World page's, by the row's page.
 std::vector<Line>& onPage(const syntax::Row& row, std::vector<Line>& player, std::vector<Line>& world)
@@ -188,8 +193,40 @@ bool markTarget(std::string_view payload, MarkLine& mark)
     return true;
 }
 
+// Whether `calls` hold the placeholder {name}.
+bool uses(const std::string& calls, std::string_view name)
+{
+    return calls.contains(std::format("{{{}}}", name));
+}
+
+// A choice's options and its on calls: factors ("1,1.5,2": syntax::factors) with {factor} or {bonus}, or amounts
+// ("+0,50,100", the first 0) with {amount}, never the other kind's; false for anything else.
+bool choiceRead(const std::string& options, Line& choice)
+{
+    const bool amounts = options.starts_with(kAmounts);
+    const auto values = amounts ? syntax::numbers(std::string_view(options).substr(kAmounts.size())) : syntax::factors(options);
+    if (!values || (amounts && values->front() != 0))
+        return false;
+    choice.options = *values;
+    choice.amounts = amounts;
+    const bool factorUsed = uses(choice.call, kFactor) || uses(choice.call, kBonus), amountUsed = uses(choice.call, kAmount);
+    return amounts ? amountUsed && !factorUsed : factorUsed && !amountUsed;
+}
 
 } // namespace
+
+std::string choiceCalls(const Line& choice, float value)
+{
+    const auto number = [](float v) { return std::format("{}", v); };
+    if (choice.amounts)
+        return fill(choice.call, {{std::string(kAmount), number(value)}});
+    return fill(choice.call, {{std::string(kFactor), number(value)}, {std::string(kBonus), number(value - 1)}});
+}
+
+std::string choiceName(const Line& choice, float value)
+{
+    return choice.amounts ? std::format("{}{}", kAmounts, value) : syntax::factorName(value);
+}
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
@@ -237,6 +274,18 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!row || !syntax::onlyKnown(*row, {}, {}, why) || off.empty() || !onOffRead(on, off, true, why))
                 return said("switch [world] <label> <on calls> / <off calls>");
             onPage(*row, manifest.toggles, manifest.worldToggles).push_back({row->label, on, {}, off, 0, order});
+        } else if (key == "choice") {
+            // Its options, then its on calls and its off calls: checked with its first option past the game's own.
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
+            std::string options, payload;
+            const bool split = row && syntax::firstWord(row->payload, options, payload);
+            const auto [on, off] = onOff(payload);
+            Line choice{.label = row ? row->label : "", .call = on, .off = off, .order = order};
+            if (!split || !syntax::onlyKnown(*row, {}, {}, why) || off.empty() || !choiceRead(options, choice) ||
+                !onOffRead(choiceCalls(choice, choice.options[1]), off, true, why))
+                return said("choice [world] <label> <factors 1,1.5,2 | amounts +0,50,100> <on calls with {factor}, {bonus} | {amount}> "
+                            "/ <off calls>");
+            onPage(*row, manifest.choices, manifest.worldChoices).push_back(std::move(choice));
         } else if (key == "show") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !callsRead(row->payload, why))

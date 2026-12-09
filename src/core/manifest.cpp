@@ -8,6 +8,7 @@
 #include <cmath>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <sstream>
 
 namespace xm {
@@ -442,18 +443,48 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
     return value;
 }
 
-// scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset]: a value held at a factor chosen.
+// A list of factors' range as a scale's: its lowest, its highest, and as its step the distance from 1 to the nearest other
+// factor (what offOne takes for leaving 1).
+void listRange(ManifestValue::Scale& scale)
+{
+    const auto [lowest, highest] = std::ranges::minmax(scale.factors);
+    scale.lowest = lowest;
+    scale.highest = highest;
+    scale.step = std::numeric_limits<double>::max();
+    for (const float factor : scale.factors)
+        if (factor != 1.0f)
+            scale.step = std::min(scale.step, static_cast<double>(std::abs(factor - 1.0f)));
+}
+
+// scale <label> <owner> <field> <kind> <lowest> <highest> <step> | <factors> [offset]: a value held at a factor chosen.
 std::optional<ManifestValue> parseScale(const std::string& rest, int number, std::string& error)
 {
     ManifestValue value;
     std::istringstream parts;
-    std::string kind;
+    std::string kind, first;
     ManifestValue::Scale scale;
-    if (!readValueHead(rest, value, kind, parts) || !(parts >> scale.lowest >> scale.highest >> scale.step)) {
-        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> [offset | times] [slider], 1 within", number);
+    const bool head = readValueHead(rest, value, kind, parts) && parts >> first;
+    const bool listed = head && first.contains(',');
+    if (listed) {
+        const auto factors = syntax::factors(first);
+        if (!factors) {
+            error = std::format("line {}: a scale's factors are comma-separated, the first 1, each above 0 and different, at most {}: {}",
+                                number, syntax::kMostFactors, first);
+            return std::nullopt;
+        }
+        scale.factors = *factors;
+        listRange(scale);
+    }
+    bool rangeRead = false;
+    if (head && !listed) {
+        const auto [end, failure] = std::from_chars(first.data(), first.data() + first.size(), scale.lowest);
+        rangeRead = failure == std::errc{} && end == first.data() + first.size() && parts >> scale.highest >> scale.step;
+    }
+    if (!head || (!listed && !rangeRead)) {
+        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> | <factors 1,1.5,2> [offset | times] [slider], 1 within", number);
         return std::nullopt;
     }
-    if (!oneInSteps(scale.lowest, scale.highest, scale.step)) {
+    if (!listed && !oneInSteps(scale.lowest, scale.highest, scale.step)) {
         error = std::format("line {}: a scale's 1 must lie within it, whole steps from its lowest and its highest", number);
         return std::nullopt;
     }
@@ -479,7 +510,11 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
             return std::nullopt;
         }
     }
-    if (!scale.slider && !fewFactors(scale.lowest, scale.highest, scale.step)) {
+    if (listed && scale.slider) {
+        error = std::format("line {}: a slider takes a range (lowest highest step), not a list of factors", number);
+        return std::nullopt;
+    }
+    if (!scale.slider && !listed && !fewFactors(scale.lowest, scale.highest, scale.step)) {
         error = std::format("line {}: a scale's choice has at most {} factors (a slider, ending in slider, has no limit)", number,
                             syntax::kMostFactors);
         return std::nullopt;
@@ -869,8 +904,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::int64_t given = 0;
             const auto [end, failed] = std::from_chars(value.data(), value.data() + value.size(), given);
             const bool numeric = failed == std::errc{} && end == value.data() + value.size();
-            if (!parsed || (choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric))) {
-                error = std::format("line {}: choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>", number);
+            // The times form: its option the factors, its field by name.
+            const bool times = parsed && value == kTimesChoice;
+            if (times) {
+                const auto factors = syntax::factors(choice.option);
+                if (!factors || choice.set.field.starts_with("0x")) {
+                    error = std::format("line {}: choice <label> <factors: 1,1.5,2> <class> <field by name> times", number);
+                    return std::nullopt;
+                }
+                choice.factors = *factors;
+            }
+            if (!parsed || (!times && choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric))) {
+                error = std::format("line {}: choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
+                                    "choice <label> <factors> <class> <field> times", number);
                 return std::nullopt;
             }
             manifest.choices.push_back(std::move(choice));
@@ -1093,6 +1139,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
         }
+    // Choice lines of one label make one row: all of the times form with the same factors, or none of it.
+    for (const ManifestChoice& a : manifest.choices)
+        for (const ManifestChoice& b : manifest.choices)
+            if (a.set.label == b.set.label && a.factors != b.factors) {
+                error = std::format("choice {}: its lines give different factors, or some are times lines and others not", a.set.label);
+                return std::nullopt;
+            }
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
     // be kept under one name).
     for (const ManifestValue& scaled : manifest.values) {
@@ -1100,7 +1153,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             continue;
         for (const ManifestValue& other : manifest.values)
             if (other.scale ? other.label == scaled.label && (other.scale->lowest != scaled.scale->lowest || other.scale->highest != scaled.scale->highest ||
-                                                                other.scale->step != scaled.scale->step || other.scale->slider != scaled.scale->slider)
+                                                                other.scale->step != scaled.scale->step || other.scale->slider != scaled.scale->slider ||
+                                                                other.scale->factors != scaled.scale->factors)
                             : other.switchText() == scaled.label) {
                 error = std::format("scale {}: {}", scaled.label, other.scale ? "its lines give different ranges, or not all end in slider" : "a switch has the same text");
                 return std::nullopt;
@@ -1163,8 +1217,9 @@ std::string toLine(const ManifestValue& value)
     std::string line = std::format("{} {} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,
                                    value.owner, value.field, kKinds[static_cast<int>(value.kind)]);
     if (value.scale) {
-        line += value.scale->times ? std::format(" {} {} {} times", value.scale->lowest, value.scale->highest, value.scale->step)
-                                   : std::format(" {} {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step, value.scale->offset);
+        line += value.scale->factors.empty() ? std::format(" {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step)
+                                             : " " + syntax::factorsText(value.scale->factors);
+        line += value.scale->times ? std::string(" times") : std::format(" {}", value.scale->offset);
         if (value.scale->slider)
             line += " slider";
     } else if (value.constant)
@@ -1362,8 +1417,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("set {} {} {} {}{}\n", labelWord(set.label), set.objectClass,
                             labelWord(set.field), set.value, set.watch ? " watch" : "");
     for (const ManifestChoice& choice : manifest.choices)
-        text += std::format("choice {} {} {} {} {}\n", labelWord(choice.set.label), labelWord(choice.option), choice.set.objectClass,
-                            labelWord(choice.set.field), choice.set.value);
+        text += std::format("choice {} {} {} {} {}\n", labelWord(choice.set.label),
+                            choice.factors.empty() ? labelWord(choice.option) : syntax::factorsText(choice.factors),
+                            choice.set.objectClass, labelWord(choice.set.field), choice.set.value);
     for (const ManifestRefresh& refresh : manifest.refreshes)
         text += std::format("refresh {} {} {}\n", labelWord(refresh.label), refresh.objectClass, labelWord(refresh.function));
     for (const ManifestWeights& weights : manifest.weights) {

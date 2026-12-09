@@ -1461,6 +1461,20 @@ static void manifestParsing()
           timesScale->values[0].scale->offset == 0);
     CHECK(timesScale && parseManifest(toText(*timesScale), error) && parseManifest(toText(*timesScale), error)->values[0].scale->times);
     CHECK(!parseManifest("scale A B C gas 1 20 1 times more\n", error) && error.starts_with("line 1:"));
+    // A list of factors in place of the range: its factors, its lowest and highest, as step the distance from 1 to the
+    // nearest other (what leaving 1 takes); written back; lines of one label give the same list.
+    const auto factorList = parseManifest("scale \"Easy parry\" Set Window gas 1,1.5,2,3,5 times\nscale Run Set Walk gas 1,2 -1\n", error);
+    CHECK(factorList && factorList->values[0].scale->factors == std::vector<float>({1, 1.5f, 2, 3, 5}) && factorList->values[0].scale->times &&
+          factorList->values[0].scale->lowest == 1 && factorList->values[0].scale->highest == 5 && factorList->values[0].scale->step == 0.5 &&
+          factorList->values[1].scale->offset == -1);
+    CHECK(factorList && parseManifest(toText(*factorList), error) &&
+          parseManifest(toText(*factorList), error)->values[0].scale->factors == factorList->values[0].scale->factors);
+    CHECK(!parseManifest("scale A B C gas 2,1 times\n", error) && error.starts_with("line 1:"));     // the first not 1
+    CHECK(!parseManifest("scale A B C gas 1,0,2 times\n", error) && error.starts_with("line 1:"));   // 0 multiplies nothing
+    CHECK(!parseManifest("scale A B C gas 1,2,2 times\n", error) && error.starts_with("line 1:"));   // twice the same
+    CHECK(!parseManifest("scale A B C gas 1,2 slider\n", error) && error.starts_with("line 1:"));    // a slider takes a range
+    CHECK(!parseManifest("scale X B C gas 1,2 times\nscale X B D gas 1,3 times\n", error));        // two lists
+    CHECK(!parseManifest("scale X B C gas 1,2 times\nscale X B D gas 1 2 1 times\n", error));      // a list and a range
     // `slider` last: a slider rather than a choice, after an offset or alone; written back.
     const auto slid = parseManifest("scale \"Damage dealt\" Set Amp gas 0 20 0.25 -1 slider\nscale Taken Set Red gas 0 5 0.25 slider\n", error);
     CHECK(slid && slid->values.size() == 2 && slid->values[0].scale->slider && slid->values[0].scale->offset == -1 &&
@@ -2299,6 +2313,17 @@ static void setLines()
                             "choice A 1 C 0x41A:i32 8\n", "choice A 1 C 0x418:i32 many\n", "choice A 1 C 0x418:i32 12abc\n",
                             "choice A 1 C Field\n"})
         CHECK(!parseManifest(bad, error) && error.starts_with("line 1: choice"));
+    // The times form: the factors (the first 1), a field by name, the label's lines all of it with the same factors.
+    const auto timesChoice = parseManifest("choice \"Fast run\" 1,1.25,1.5,2,3 Profile:DA_Run Config.RootSpeedScale times\n"
+                                           "choice \"Fast run\" 1,1.25,1.5,2,3 Profile:DA_Sprint Config.RootSpeedScale times\n", error);
+    CHECK(timesChoice && timesChoice->choices.size() == 2 && timesChoice->choices[1].factors == std::vector<float>({1, 1.25f, 1.5f, 2, 3}) &&
+          timesChoice->choices[1].set.objectClass == "Profile:DA_Sprint" && timesChoice->choices[1].set.value == "times");
+    CHECK(timesChoice && parseManifest(toText(*timesChoice), error) &&
+          parseManifest(toText(*timesChoice), error)->choices[0].factors == timesChoice->choices[0].factors);
+    for (const char* bad : {"choice A 2,3 C F times\n", "choice A 1 C F times\n", "choice A 1,2 C 0x418:i32 times\n"})
+        CHECK(!parseManifest(bad, error) && error.starts_with("line 1: choice"));
+    CHECK(!parseManifest("choice A 1,2 C F times\nchoice A 1,3 C G times\n", error) && error.starts_with("choice A"));
+    CHECK(!parseManifest("choice A 1,2 C F times\nchoice A 8 C G 8\n", error) && error.starts_with("choice A"));
     CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 extra\n", error));
     // "watch": objects the game makes often (a menu's widgets) looked for every second.
     const auto watched = parseManifest("set \"Travel anywhere\" MapScreen TravelEnabled true watch\n", error);
@@ -2798,6 +2823,27 @@ static void red4Manifest()
           switches->toggles[0].off == "G.Remove(playerid, 0, Pausewand)" && switches->worldToggles.size() == 1);
     CHECK(!red4Lines("switch Half G.Add(1)\n") && error.find("<on calls> / <off calls>") != std::string::npos);
     CHECK(!red4Lines("switch Broken G.Add(1) / G.Remove\n"));
+    // Choice lines: factors with {factor} or {bonus}, amounts (+, the first 0) with {amount}; the option's calls filled.
+    const auto choices = red4Lines("choice Run 1,1.5,2 ?S.Remove(playerid, $m); $m = S.Make(Speed, Multiplier, {factor}); S.Add(playerid, $m) "
+                                   "/ ?S.Remove(playerid, $m)\n"
+                                   "choice world Damage 1,3 $m = S.Make(Bonus, Additive, {bonus}) / ?S.Remove(playerid, $m)\n"
+                                   "choice Capacity +0,50,500 $m = S.Make(Humanity, Additive, {amount}) / ?S.Remove(playerid, $m)\n");
+    CHECK(choices && choices->choices.size() == 2 && choices->worldChoices.size() == 1 &&
+          choices->choices[0].options == std::vector<float>({1, 1.5f, 2}) && !choices->choices[0].amounts &&
+          choices->choices[1].options == std::vector<float>({0, 50, 500}) && choices->choices[1].amounts);
+    CHECK(choices && xm::red4::choiceCalls(choices->choices[0], 1.5f).contains("S.Make(Speed, Multiplier, 1.5)") &&
+          xm::red4::choiceCalls(choices->worldChoices[0], 3).contains("S.Make(Bonus, Additive, 2)") &&
+          xm::red4::choiceCalls(choices->choices[1], 50).contains("S.Make(Humanity, Additive, 50)"));
+    CHECK(choices && xm::red4::choiceName(choices->choices[0], 1.5f) == "×1.5" && xm::red4::choiceName(choices->choices[1], 50) == "+50");
+    for (const char* bad : {"choice A 1,2 S.Set({factor})\n",                // no off calls
+                            "choice A 2,3 S.Set({factor}) / S.Off()\n",      // the first factor not 1
+                            "choice A +5,10 S.Set({amount}) / S.Off()\n",    // the first amount not 0
+                            "choice A 1,2 S.Set(2) / S.Off()\n",             // the factor used nowhere
+                            "choice A 1,2 S.Set({amount}) / S.Off()\n",      // an amount's placeholder with factors
+                            "choice A +0,5 S.Set({factor}) / S.Off()\n",     // a factor's with amounts
+                            "choice A 1,2 S.Set({factor} / S.Off()\n",       // a call broken
+                            "choice A 1,2,2 S.Set({factor}) / S.Off()\n"})   // twice the same
+        CHECK(!red4Lines(bad) && error.find("choice") != std::string::npos);
     const auto holds = red4Lines("hold \"Infinite health\" P.Max(playerid, Health, player)\nhold world Day T.Set(12, 0, 0, P)\n");
     CHECK(holds && holds->holds.size() == 1 && holds->holds[0].call == "P.Max(playerid, Health, player)" && holds->worldHolds.size() == 1);
 

@@ -8,6 +8,7 @@
 #include "eaches.hpp"
 #include "sets.hpp"
 #include "factor_rows.hpp"
+#include "../common/factor_choice.hpp"
 #include "tables.hpp"
 #include "weights.hpp"
 #include "fov.hpp"
@@ -1197,8 +1198,11 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
             g_switchTextOf[values[i].label] = values[i].label; // a field missing: its factor's row is greyed out
             if (!factorShown.insert(factor).second)
                 continue;
-            (scale.slider ? factor_rows::addSlider : factor_rows::add)(host, page, values[i].label, factor, scale.lowest,
-                                                                      scale.highest, scale.step);
+            if (scale.slider)
+                factor_rows::addSlider(host, page, values[i].label, factor, scale.lowest, scale.highest, scale.step);
+            else
+                factor_rows::add(host, page, values[i].label, factor,
+                                 scale.factors.empty() ? xm::modules::rangeFactors(scale.lowest, scale.highest, scale.step) : scale.factors);
             continue;
         }
         if (value && values[i].regen.size() > 1) { // a choice of rates, once per label; its switch follows it

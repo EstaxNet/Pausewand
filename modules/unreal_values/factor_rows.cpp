@@ -70,13 +70,13 @@ void addSlider(const PwHost* host, PwPage* page, const std::string& label, float
     host->describe(page, descriptions::of(label, xm::later("At 1, the game's own; the game keeps the number set.").c_str()));
 }
 
-void add(const PwHost* host, PwPage* page, const std::string& label, float* value, double lowest, double highest, double step)
+void add(const PwHost* host, PwPage* page, const std::string& label, float* value, const std::vector<float>& factors)
 {
     rows::asSwitch(label);
     std::lock_guard lock(g_lock);
     Row& row = g_rows.emplace_back();
     row.value = value;
-    row.choice.add(host, page, label, &row.chosen, xm::modules::rangeFactors(lowest, highest, step));
+    row.choice.add(host, page, label, &row.chosen, factors);
     host->describe(page, descriptions::of(label, xm::later("At ×1, the game's own; the game keeps the factor chosen.").c_str()));
     if (g_rows.size() + g_rates.size() == 1)
         follow();

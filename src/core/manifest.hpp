@@ -102,13 +102,15 @@ struct ManifestValue {
     std::string regenBy;
     std::vector<std::string> regenArgs;
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
-    // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step, plus offset (a damage
-    // amplification is the factor less 1), or with `times` the field's own value times it (a multiplier skills already
-    // raise). At 1 the game keeps its own: nothing is held.
+    // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step (or a list of
+    // factors, "1,1.5,2,3,5", in place of the three), plus offset (a damage amplification is the factor less 1), or with
+    // `times` the field's own value times it (a multiplier skills already raise). At 1 the game keeps its own: nothing
+    // is held.
     struct Scale {
-        double lowest = 0, highest = 0, step = 0, offset = 0;
+        double lowest = 0, highest = 0, step = 0, offset = 0; // a list's: its lowest, its highest, its nearest to 1's distance
         bool times = false;
         bool slider = false; // shown as a slider (any number in the range) rather than a choice of its factors
+        std::vector<float> factors; // a list's factors, the first 1; empty for a range
     };
     std::optional<Scale> scale;
     const float* source = nullptr; // the factor a scale line follows: given by the module before the holder gets it
@@ -406,10 +408,16 @@ struct ManifestSet {
 // chosen. The first option of a label is the game's own: nothing is set while it is chosen, and its lines say the values
 // the game has. The field may be a hex offset and a size ("0x418:i32", i8, i32 or i64), for a value the game keeps out
 // of reflection: written only while it holds one of the values the label's lines know.
+// choice <label> <factors> <class> <field> times: a choice of factors ("1,1.25,1.5,2,3", the first 1: the game's own),
+// the field (an int or a float, by name) of every object of the class at its own value times the factor chosen. Lines
+// of one label give the same factors, and are all of this form or none.
+//     choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run MovementConfig.RootSpeedScale times
 struct ManifestChoice {
     std::string option;
     ManifestSet set;
+    std::vector<float> factors; // the times form's factors (its option and value unused); empty for an option's line
 };
+inline constexpr std::string_view kTimesChoice = "times"; // a choice line's value making it a choice of factors
 
 // A choice's field by its offset and size ("0x1E8:i64"): past UObject's own fields and aligned to its size; nullopt for
 // a field by name or one that is not so.

@@ -20,6 +20,15 @@ date; until then, everything is under "Unreleased".
 - Themes: how section headings are drawn: `section.style` (card, the default; band, rule, tab or plate), `section.fill`,
   `section.text`, `section.count`, `section.accent` and `section.marker` (none, bar, diamond, ring or square, and its
   color). The focused heading keeps the theme's focus mark.
+- Choices of factors that grow (`1,1.5,2,3,5`) rather than evenly: an Unreal manifest's `scale` line takes a list of
+  factors in place of its range; its `choice <label> <factors> <class> <field> times` lines give the fields of every
+  object of a class their own value times the factor chosen; a REDengine 4 manifest's
+  `choice [world] <label> <options> <on calls> / <off calls>` runs its calls with `{factor}`, `{bonus}` (the factor
+  less 1) or `{amount}` (options `+0,50,100`), again after each load.
+
+### Fixed
+
+- REDengine 4: nothing is given to the game (a switch, a choice, its speed) before its title line says the title screen is left: a game speed kept from the last session, given on the pre-game screens, crashed the game at start.
 
 ## [0.6.4] - 2026-12-09
 

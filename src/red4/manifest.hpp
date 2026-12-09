@@ -42,6 +42,14 @@
 //                                            what they set is kept; its off calls (after " / ", if any) once
 //                                            at its turning off
 //                                            ("Infinite health": the health pool set to its most)
+//     choice [world] <label> <options> <on calls> / <off calls>   a choice on the Player page, or the World page, among
+//                                            factors ("1,1.5,2,3": shown ×1, ×1.5..., the first 1) or amounts added
+//                                            ("+0,50,100": shown +0, +50..., the first 0). The first is the game's own:
+//                                            its off calls; another runs the on calls with {factor} (the factor chosen)
+//                                            and {bonus} (the factor less 1: an additive bonus, ×3 adds 2), or
+//                                            {amount}, at each change and again after a load, as a switch's ("?S.
+//                                            RemoveModifier(playerid, $m); $m = CreateStatModifier(MaxSpeed, Multiplier,
+//                                            {factor}); S.AddModifier(playerid, $m)": the kept $m taken off first)
 //     show <label> <calls>                   a value at the top of the Player page: the last call's result (a number),
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
 //     title <calls>                          true (not 0) while the game shows its title screen: Pausewand's logo
@@ -116,7 +124,14 @@ struct Line {
     int every = 0;      // a hold's period in milliseconds (0: the module's own)
     int order = 0;      // its line in the manifest: a page's holds and switches shown in the manifest's order
     std::string group;  // a summonrow's group on the Summon page
+    std::vector<float> options; // a choice's: its factors (the first 1) or, with `amounts`, its amounts (the first 0)
+    bool amounts = false;
 };
+
+// A choice's on calls for its option of that value, its {factor} and {bonus}, or {amount}, filled in.
+std::string choiceCalls(const Line& choice, float value);
+// A choice's option as the menu shows it: "×1.5", "+50".
+std::string choiceName(const Line& choice, float value);
 
 // A mark line: one switch of the Overlay page.
 struct MarkLine {
@@ -134,6 +149,7 @@ struct Manifest {
         fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
+    std::vector<Line> choices, worldChoices; // call: the on calls, {factor}, {bonus} or {amount} in them
     std::vector<Line> holds, worldHolds; // call: the calls run while on
     std::vector<Line> shows;             // call: the calls whose last result is shown
     std::vector<Line> summonRows;        // the Summon page's own tiles (summonrow lines)

@@ -212,23 +212,31 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
     return true;
 }
 
-std::optional<std::vector<float>> factors(std::string_view text)
+std::optional<std::vector<float>> numbers(std::string_view text)
 {
     std::vector<float> found;
     for (std::size_t start = 0;;) {
         const std::size_t comma = text.find(',', start);
         const std::string_view part = text.substr(start, comma - start); // empty for a comma ending the list: refused
-        float factor = 0;
-        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), factor);
-        if (error != std::errc{} || end != part.data() + part.size() || !std::isfinite(factor) || factor <= 0 ||
-            std::ranges::find(found, factor) != found.end())
+        float number = 0;
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), number);
+        if (error != std::errc{} || end != part.data() + part.size() || !std::isfinite(number) ||
+            std::ranges::find(found, number) != found.end())
             return std::nullopt;
-        found.push_back(factor);
+        found.push_back(number);
         if (comma == std::string_view::npos)
             break;
         start = comma + 1;
     }
-    if (found.size() < 2 || found.size() > kMostFactors || found.front() != 1.0f)
+    if (found.size() < 2 || found.size() > kMostFactors)
+        return std::nullopt;
+    return found;
+}
+
+std::optional<std::vector<float>> factors(std::string_view text)
+{
+    auto found = numbers(text);
+    if (!found || found->front() != 1.0f || std::ranges::any_of(*found, [](float factor) { return factor <= 0; }))
         return std::nullopt;
     return found;
 }
@@ -236,6 +244,14 @@ std::optional<std::vector<float>> factors(std::string_view text)
 std::string factorName(float factor)
 {
     return std::format("×{}", factor);
+}
+
+std::string factorsText(const std::vector<float>& factors)
+{
+    std::string text;
+    for (const float factor : factors)
+        text += std::format("{}{}", text.empty() ? "" : ",", factor);
+    return text;
 }
 
 std::string at(int number, std::string_view text)

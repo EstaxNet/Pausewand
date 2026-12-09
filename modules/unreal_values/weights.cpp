@@ -7,6 +7,7 @@
 #include "core/weights.hpp"
 #include "descriptions.hpp"
 #include "factor_rows.hpp"
+#include "../common/factor_choice.hpp"
 #include "objects.hpp"
 
 #include <pausewand.h>
@@ -228,7 +229,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         if (line.tilt) {
             group->factor = &g_factors.emplace_back(1.0f);
             group->step = static_cast<float>(line.step);
-            factor_rows::add(host, page, line.label, group->factor, line.lowest, line.highest, line.step);
+            factor_rows::add(host, page, line.label, group->factor, xm::modules::rangeFactors(line.lowest, line.highest, line.step));
         } else {
             group->unlocked = &g_switches.emplace_back(false);
             for (const auto& [key, chance] : line.seeds)

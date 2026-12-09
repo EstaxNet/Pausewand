@@ -189,6 +189,7 @@ hold "Health regeneration" AC_Stats_C Stats[4] float Stats[44] regen 0.5 1 2 by 
 
 ```
 scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset | times] [slider]
+scale <label> <owner> <field> <kind> <factors> [offset | times]
 ```
 
 A **scale** is a value held at a factor chosen rather than a fixed one: a choice on the Player page, among the
@@ -197,11 +198,14 @@ factor plus `offset` (`float` or `gas`). At ×1 nothing is held: the game keeps 
 had when the choice leaves ×1. Lines with the same label share one choice: a damage factor over every kind of damage.
 With `times`, the field is held at its own value (read when the choice leaves ×1) times the factor instead: a multiplier
 the character's skills already raise keeps their bonus. Ending with `slider`, the row is a slider instead, any number
-of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`:
+of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`. In place
+of the range, a list of factors, comma-separated, the first 1 (`1,1.5,2,3,5`: steps that grow), gives the choice those
+options; the lines of a label give the same list. A list is never a slider:
 
 ```
 scale "Damage dealt" BasicAttributeSet Amplification_Physical gas 0 20 0.25 -1
 scale "Damage taken" BasicAttributeSet TakenReductionMultiplier_Physical gas 0 5 0.25
+scale "Fast run" MovementAttributeSet SprintSpeed gas 1,1.25,1.5,2,2.5 times
 ```
 
 An **effect** is a gameplay effect removed from the owner, an `AbilitySystemComponent`, as soon as it is applied,
@@ -399,6 +403,7 @@ set "Travel from anywhere" MapScreen TravelEnabled true watch
 
 ```
 choice <label> <option> <class> <field> <number>
+choice <label> <factors> <class> <field> times
 ```
 
 The lines with the same label make one choice row, its options in the order the lines give them. The first option is
@@ -418,6 +423,17 @@ choice "Segments per phase" 12 TimeSettings SegmentsPer12H 12
 choice "Segments per phase" 12 TimeSystem 0x1E8:i64 3600000
 choice "Main quest deadline" "Game's own" QuestSettings DaysToPass 31
 choice "Main quest deadline" 60 QuestSettings DaysToPass 60
+```
+
+Ending with `times`, the line is a choice of factors instead, comma-separated, the first 1 (`1,1.25,1.5,2,3`, shown
+×1, ×1.25...): ×1 is the game's own, and another factor gives the field (an int or a float, by name) of every object of
+the class (its default object left alone: objects made from it later would be multiplied twice) its own value times
+it, rounded for an int; each object gets its own value back at ×1. Every line of the
+label is of this form, with the same factors: one line per object or field the choice multiplies.
+
+```
+choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile MovementConfig.RootSpeedScale times
+choice "Easy parry" 1,1.5,2,3,5 CombatConfig "Perfect Window Frames" times
 ```
 
 What the game drew once from a value (a HUD's bar of segments, a quest's days left) stays as drawn: a refresh line

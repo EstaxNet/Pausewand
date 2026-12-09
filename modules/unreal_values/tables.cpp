@@ -5,6 +5,7 @@
 #include "tables.hpp"
 
 #include "factor_rows.hpp"
+#include "../common/factor_choice.hpp"
 #include "objects.hpp"
 
 #include <pausewand.h>
@@ -119,7 +120,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         auto [factor, added] = factors.try_emplace(line.label, nullptr);
         if (added) {
             factor->second = &g_factors.emplace_back(1.0f);
-            factor_rows::add(host, page, line.label, factor->second, line.lowest, line.highest, line.step);
+            factor_rows::add(host, page, line.label, factor->second, xm::modules::rangeFactors(line.lowest, line.highest, line.step));
         }
         g_tables.push_back({.line = line, .factor = factor->second});
     }
