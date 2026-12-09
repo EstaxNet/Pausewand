@@ -79,6 +79,8 @@
 //     teleport <command>                moves the character to {x} {y} {z} ("tptopos({x},{y},{z})"); the three lines
 //                                       together give the World page's saved positions
 //     describe <row text> <line>        an explanation under that row
+//     section <title> <row text>...  those rows under a heading the player opens and closes, on the page they
+//                                    are on (a title again adds rows; rows no section names: under "Other")
 //
 // The Add items page (itembundle, itemfiles, texts and give together), read from the game's own files at start:
 //     itembundle <path>                 a bundle holding item definitions, from the executable's folder (several)
@@ -96,6 +98,8 @@
 //                                       many times, in the same frame; several commands separated by "; "); never more than is carried
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
+
+#include "core/manifest_syntax.hpp"
 
 #include <map>
 #include <optional>
@@ -190,6 +194,7 @@ struct Manifest {
     std::vector<MultiplierLine> multipliers;
     std::vector<MarkLine> marks;
     std::map<std::string, std::string> descriptions;
+    std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
 
     bool catalog() const { return !itemBundles.empty() && !itemFiles.empty() && !texts.empty() && !give.empty(); }
 };

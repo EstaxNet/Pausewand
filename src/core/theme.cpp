@@ -133,6 +133,11 @@ std::optional<std::string> setThemeKey(Theme& theme, const std::string& key, con
         {"chip.on.text", &Theme::chipOnText}, {"chip.on.border", &Theme::chipOnBorder}, {"badge", &Theme::badge},
         {"badge.text", &Theme::badgeText}, {"warn", &Theme::warn}, {"warn.text", &Theme::warnText}, {"glow", &Theme::glow},
     };
+    // Colors whose default follows another key (section.fill: the card's, wherever `card` is set in the file).
+    static const std::pair<const char*, std::optional<std::uint32_t> Theme::*> derived[] = {
+        {"section.fill", &Theme::sectionFill}, {"section.text", &Theme::sectionText},
+        {"section.accent", &Theme::sectionAccent}, {"section.count", &Theme::sectionCount},
+    };
     static const std::pair<const char*, float Theme::*> radii[] = {
         {"radius.frame", &Theme::radiusFrame}, {"radius.card", &Theme::radiusCard}, {"radius.tile", &Theme::radiusTile},
         {"radius.chip", &Theme::radiusChip}, {"radius.button", &Theme::radiusButton},
@@ -143,14 +148,20 @@ std::optional<std::string> setThemeKey(Theme& theme, const std::string& key, con
     };
 
     bool known = false;
-    for (const auto& [name, member] : colors)
-        if (key == name) {
-            const auto color = parseColor(value);
-            if (!color)
-                return std::string("takes a color, #RRGGBB or #RRGGBBAA");
-            theme.*member = *color;
-            known = true;
-        }
+    // The key set from `table` when it names one of its colors; false when the value is not a color.
+    const auto setColor = [&](const auto& table) {
+        for (const auto& [name, member] : table)
+            if (key == name) {
+                const auto color = parseColor(value);
+                if (!color)
+                    return false;
+                theme.*member = *color;
+                known = true;
+            }
+        return true;
+    };
+    if (!setColor(colors) || !setColor(derived))
+        return std::string("takes a color, #RRGGBB or #RRGGBBAA");
     for (const auto& [name, member] : radii)
         if (key == name) {
             const auto radius = parseNumber(value);
@@ -236,6 +247,24 @@ std::optional<std::string> setThemeKey(Theme& theme, const std::string& key, con
         if (!style)
             return std::string("is outline, bar, bracket or fill");
         theme.focusStyle = *style;
+    } else if (key == "section.style") {
+        static const std::pair<const char*, SectionStyle> styles[] = {
+            {"card", SectionStyle::Card}, {"band", SectionStyle::Band}, {"rule", SectionStyle::Rule}, {"tab", SectionStyle::Tab},
+            {"plate", SectionStyle::Plate}};
+        const auto style = named(styles, value);
+        if (!style)
+            return std::string("is card, band, rule, tab or plate");
+        theme.sectionStyle = *style;
+    } else if (key == "section.marker") {
+        static const std::pair<const char*, SectionMarker> markers[] = {{"none", SectionMarker::None}, {"bar", SectionMarker::Bar},
+            {"diamond", SectionMarker::Diamond}, {"ring", SectionMarker::Ring}, {"square", SectionMarker::Square}};
+        const auto [shape, rest] = twoWords(value);
+        const auto marker = named(markers, shape);
+        const auto color = rest.empty() ? std::optional<std::uint32_t>() : parseColor(rest);
+        if (!marker || (!rest.empty() && !color))
+            return std::string("is none, bar, diamond, ring or square, then a color (optional)");
+        theme.sectionMarker = *marker;
+        theme.sectionMarkerColor = color;
     } else if (key == "motif") {
         static const std::pair<const char*, Motif> motifs[] = {
             {"plain", Motif::Plain}, {"diamond", Motif::Diamond}, {"ring", Motif::Ring}, {"notch", Motif::Notch}};

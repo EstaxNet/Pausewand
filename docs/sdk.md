@@ -1,4 +1,4 @@
-# Writing a module (SDK 1.6)
+# Writing a module (SDK 1.7)
 
 A module adds pages to a game's Pausewand menu. It is a Windows x64 DLL that includes one file, `sdk/pausewand.h`,
 and exports one function. This guide builds a first module step by step, explains the few rules a module lives by,
@@ -138,7 +138,7 @@ page, until it is rebuilt. Globals, or objects you never free, are the simple wa
 
 `host->version` is the runtime's `PW_SDK_VERSION`, major version in the high 16 bits. Refuse to start if the major
 version differs. Every 1.x keeps the fields of `PwHost` as they are and only adds new ones at the end. A function
-added after 1.0 is marked "since 1.1" to "since 1.6" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
+added after 1.0 is marked "since 1.1" to "since 1.7" in the header: ask for it with `PW_HAS(host, field)` before calling it, and your
 module also starts on an older runtime, without that function.
 
 ```cpp
@@ -181,6 +181,7 @@ is open), for lists known only in game.
 | `describe(page, text)` | An explanation under the last row added; in a grid's fill, the last tile's description, shown beside the grid when it has focus and on hover. |
 | `decorate(page, icon, subtitle)` | A page's icon (`player`, `inventory`, `add`, `world`, `settings`, `status`, `search`; `radar` since 1.2) and its line under the title. |
 | `dynamic(parent, title, fill, user)` | A page rebuilt at each opening. |
+| `section(page, title, label)` | Since 1.7 (`PW_HAS`): files the row `label` of `page` under the section `title` (the same title again adds to it); a section shows its rows by kind (values, sliders and choices, what acts once, switches), in the order named within a kind. The page then shows its rows under headings the player opens and closes, those no section names under a last one, "Other"; a page none names a row of shows no headings. A label naming no row of the page is ignored, so a module may give the same sections to each of its pages. The title is translated like a row's label. Older runtimes: no sections, the rows as before. |
 
 Every switch, slider and choice is saved with the player's settings and put back at the next launch, except on
 dynamic pages, which are rebuilt each time. The player can

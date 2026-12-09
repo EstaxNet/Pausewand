@@ -11,6 +11,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/sections.hpp"
 #include "../common/title_state.hpp"
 #include "../common/fov.hpp"
 #include "../common/free_camera.hpp"
@@ -1657,6 +1658,7 @@ void addPages(const PwHost* host)
     addFieldOfView(host);
     PwPage* player = host->page(host->root, "Player");
     host->decorate(player, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
+    xm::modules::giveSections(host, player, manifest.sections);
     for (std::size_t i = 0; i < manifest.shows.size(); ++i)
         host->info(player, manifest.shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
     addCalls(host, player, manifest.calls);
@@ -1675,6 +1677,7 @@ void addPages(const PwHost* host)
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
+    xm::modules::giveSections(host, world, manifest.sections);
     // Game speed first, as in the other kits.
     if (!manifest.speed.empty()) {
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));

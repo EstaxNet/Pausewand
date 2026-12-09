@@ -12,6 +12,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/factor_choice.hpp"
+#include "../common/sections.hpp"
 #include "../common/title_state.hpp"
 #include "../common/fov.hpp"
 #include "../common/item_details.hpp"
@@ -362,6 +363,7 @@ void addPlayerPage(const PwHost* host)
     const xm::cry::Manifest& manifest = *g_manifest;
     PwPage* page = host->page(host->root, "Player");
     host->decorate(page, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
+    xm::modules::giveSections(host, page, manifest.sections);
     g_shown.resize(manifest.shows.size());
     for (std::size_t i = 0; i < manifest.shows.size(); ++i)
         host->info(page, manifest.shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
@@ -523,6 +525,7 @@ void addWorldPage(const PwHost* host)
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
+    xm::modules::giveSections(host, world, manifest.sections);
     if (!manifest.speed.empty()) {
         host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
         host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");

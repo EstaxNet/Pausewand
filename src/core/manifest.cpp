@@ -663,24 +663,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.descriptions[label] = said;
         } else if (key == "order" || key == "world") {
-            std::string_view remaining = rest;
-            for (;;) {
-                std::string label;
-                if (!takeQuoted(remaining, label)) {
-                    while (remaining.starts_with(' '))
-                        remaining.remove_prefix(1);
-                    if (remaining.empty())
-                        break;
-                    const std::size_t space = remaining.find(' ');
-                    label = std::string(remaining.substr(0, space));
-                    remaining.remove_prefix(space == std::string_view::npos ? remaining.size() : space);
-                    if (label.starts_with('"')) {
-                        error = std::format("line {}: {} <row text> [row text...]: a quote is not closed", number, key);
-                        return std::nullopt;
-                    }
-                }
-                (key == "order" ? manifest.order : manifest.world).push_back(std::move(label));
+            std::string why;
+            if (!syntax::labels(rest, key == "order" ? manifest.order : manifest.world, why)) {
+                error = syntax::at(number, key + " <row text> [row text...]: " + why);
+                return std::nullopt;
             }
+        } else if (key == "section" && !rest.empty()) { // alone, the line opens an inventory's catalog section
+            std::string why;
+            auto section = syntax::section(rest, why);
+            if (!section) {
+                error = syntax::at(number, std::string(syntax::kSectionUsage) + ": " + why);
+                return std::nullopt;
+            }
+            manifest.sections.push_back(std::move(*section));
         } else if (key == "overlayhide") {
             if (rest != "cursor") {
                 error = std::format("line {}: overlayhide cursor", number);
@@ -1355,6 +1350,12 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("order {}\n", labelWord(label));
     for (const std::string& label : manifest.world)
         text += std::format("world {}\n", labelWord(label));
+    for (const syntax::Section& section : manifest.sections) {
+        text += "section " + labelWord(section.title);
+        for (const std::string& label : section.labels)
+            text += " " + labelWord(label);
+        text += "\n";
+    }
     for (const auto& [label, line] : manifest.descriptions)
         text += std::format("describe {} \"{}\"\n", labelWord(label), line);
     for (const ManifestSet& set : manifest.sets)

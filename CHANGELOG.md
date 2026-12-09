@@ -7,6 +7,20 @@ games repository, with the game version they were made on.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
 date; until then, everything is under "Unreleased".
 
+## [Unreleased]
+
+### Added
+
+- Sections on list pages: a manifest's `section <title> <row text>...` lines (every kit) group a page's rows under
+  headings the player opens and closes (Enter, a click, Right and Left; Left on a row closes its section, except on a
+  slider or a choice). Inside a section, values come first, then sliders and choices, then buttons, then switches. A heading shows how many rows it holds and how many of its switches are on; rows no section
+  names go under "Other"; a page without section lines is drawn as before. Which sections are closed is kept with the
+  player's settings. The Pausewand page: "One section open at a time".
+- SDK 1.7: `section`, through which a module files a page's rows under a section.
+- Themes: how section headings are drawn: `section.style` (card, the default; band, rule, tab or plate), `section.fill`,
+  `section.text`, `section.count`, `section.accent` and `section.marker` (none, bar, diamond, ring or square, and its
+  color). The focused heading keeps the theme's focus mark.
+
 ## [0.6.4] - 2026-12-09
 
 ### Added

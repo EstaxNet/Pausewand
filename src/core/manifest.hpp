@@ -70,6 +70,8 @@
 // {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
 // of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
 
+#include "core/manifest_syntax.hpp"
+
 #include <cmath>
 #include <map>
 #include <optional>
@@ -544,6 +546,8 @@ struct Manifest {
     std::vector<std::string> order;
     // world lines: rows of the Player page shown on the World page instead (after its buttons, before its switches).
     std::vector<std::string> world;
+    // section lines: rows grouped under a title, on the page they are on.
+    std::vector<syntax::Section> sections;
     std::vector<ManifestBlock> blocks;
     std::vector<ManifestCondition> conditions;
     // speed pin: the game sets the world's time itself (its slow motions) and so undoes the menu's game speed at once;

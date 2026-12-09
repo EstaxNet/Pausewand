@@ -25,6 +25,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/sections.hpp"
 #include "../common/title_state.hpp"
 #include "../common/manifest_search.hpp"
 #include "camera.hpp"
@@ -1151,6 +1152,7 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
 
     PwPage* page = host->page(host->root, "Player");
     host->decorate(page, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
+    xm::modules::giveSections(host, page, manifest.sections);
     // From the top: what the character has (show lines), what can be done once (call lines, gold), then the switches.
     // The character's values and the game functions the manifest names: on this page too.
     if (manifest.processEventSlot >= 0 && (!manifest.shows.empty() || !manifest.calls.empty() || !manifest.conditions.empty())) {
@@ -1463,6 +1465,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         artwork::start(host, *g_holder, *manifest->artwork);
     if (manifest->processEventSlot >= 0) {
         addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker, manifest->moveKeysFromInputSettings);
+        xm::modules::giveSections(host, host->page(host->root, "World"), manifest->sections);
         addPictureRows(host, manifest->fovs);
         sets::start(*g_holder); // the manifest's set lines and the picture's
         if (manifest->pinSpeed)

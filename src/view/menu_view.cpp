@@ -12,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <numbers>
 #include <optional>
 #include <string>
 
@@ -80,6 +81,7 @@ struct Pen {
     ImFont* font;
     float size;
     bool display = false; // a title: the theme's capitals, letter spacing and gradient
+    bool gradient = true; // a title in the theme's gradient, when it has one; false: in the color it is given
 
     std::string shown(const std::string& text) const { return display && th().displayUpper ? upper(text) : text; }
     float tracking() const { return display ? th().displayTracking * size : 0.0f; }
@@ -126,7 +128,7 @@ struct Pen {
         }
         const int first = draw.VtxBuffer.Size;
         put(x, y, color);
-        if (display && th().titleTop)
+        if (display && gradient && th().titleTop)
             ImGui::ShadeVertsLinearColorGradientKeepAlpha(&draw, first, draw.VtxBuffer.Size, {x, y}, {x, y + size}, *th().titleTop,
                                                           *th().titleBottom);
     }
@@ -349,6 +351,9 @@ void icon(ImDrawList& draw, const std::string& name, float cx, float cy, float s
     } else if (name == "chevron") {
         line(-0.25f, -0.6f, 0.35f, 0);
         line(0.35f, 0, -0.25f, 0.6f);
+    } else if (name == "chevron-down") {
+        line(-0.6f, -0.25f, 0, 0.35f);
+        line(0, 0.35f, 0.6f, -0.25f);
     } else if (name == "chevron-left") {
         line(0.25f, -0.6f, -0.35f, 0);
         line(-0.35f, 0, 0.25f, 0.6f);
@@ -392,13 +397,18 @@ std::string choiceText(const Choice& choice)
     return *choice.index >= 0 && *choice.index < count ? xm::shown(choice.options[static_cast<std::size_t>(*choice.index)]) : "-";
 }
 
-// A rounded label: "ON", "PAGE"...
-// A rounded label; returns its width, the text translated (the caller moves on by what was drawn).
+// How wide pill() draws `text` (already translated) with `pen`.
+float pillWidth(const Pen& pen, const std::string& text)
+{
+    return pen.width(text) + pen.size * 1.8f;
+}
+
+// A rounded label ("ON", "PAGE"...); returns its width, the text translated (the caller moves on by what was drawn).
 float pill(ImDrawList& draw, const Pen& pen, float x, float y, const std::string& raw, ImU32 fill, ImU32 border, ImU32 color)
 {
     const std::string text = tr(raw.c_str());
     const float height = pen.size * 2.0f;
-    const float width = pen.width(text) + pen.size * 1.8f;
+    const float width = pillWidth(pen, text);
     card(draw, {x, y, x + width, y + height}, height / 2.0f, fill, border, 1.0f);
     pen.center(x, x + width, y, height, color, text);
     return width;
@@ -625,7 +635,15 @@ void sections(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
     }
 }
 
-// The page in the middle: its header, then one card per row. At home, a preview of the selected section.
+// A list page's card in `line`, for a row or a section's heading, in `fill`: the focused one lit.
+void listCard(ImDrawList& draw, const Box& line, bool focused, float s, ImU32 fill = th().card)
+{
+    if (focused)
+        focusedCard(draw, line, th().radiusCard * s, th().cardFocus, 3.0f * s, s);
+    else
+        card(draw, line, th().radiusCard * s, fill, th().border, 1.0f);
+}
+
 // One row of a list page in `line`: its card (lit when focused, a mark when pinned), its kind's icon, its value or the
 // text being typed, its shortcut's key cap, its label and description, or why it is unavailable.
 // `index`: the row's place on its page, for the click on its shortcut cap; none on the home page.
@@ -633,10 +651,7 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
              const Box& line, float cardHeight, bool focused, float s, std::optional<std::size_t> index)
 {
     const float y = line.y0;
-    if (focused)
-        focusedCard(draw, line, th().radiusCard * s, th().cardFocus, 3.0f * s, s);
-    else
-        card(draw, line, th().radiusCard * s, th().card, th().border, 1.0f);
+    listCard(draw, line, focused, s);
     if (row.pinned)
         draw.AddRectFilled({line.x0 + 5.0f * s, line.y0 + 14.0f * s}, {line.x0 + 8.0f * s, line.y1 - 14.0f * s}, th().accent, 2.0f * s);
     const Toggle* toggle = std::get_if<Toggle>(&row.kind);
@@ -719,6 +734,125 @@ void pageHeader(ImDrawList& draw, const Fonts& fonts, const Box& head, float hea
     }
 }
 
+// How many of `section`'s switches are on.
+int switchesOn(const Page& page, const Section& section)
+{
+    int on = 0;
+    for (const std::size_t row : section.rows)
+        if (const Toggle* toggle = std::get_if<Toggle>(&page.rows()[row].kind); toggle && *toggle->value)
+            ++on;
+    return on;
+}
+
+// The theme's section.marker centered on (cx, cy), in `color`.
+void sectionMarker(ImDrawList& draw, float cx, float cy, ImU32 color, float s)
+{
+    // At 1080 lines: a marker's half size, a bar's half width and half height, a ring's line.
+    constexpr float kMarkerHalf = 5.0f, kBarHalfWidth = 2.0f, kBarHalfHeight = 11.0f, kRingStroke = 2.0f;
+    const float r = kMarkerHalf * s;
+    switch (th().sectionMarker) {
+    case SectionMarker::None:
+        break;
+    case SectionMarker::Bar:
+        draw.AddRectFilled({cx - kBarHalfWidth * s, cy - kBarHalfHeight * s}, {cx + kBarHalfWidth * s, cy + kBarHalfHeight * s}, color);
+        break;
+    case SectionMarker::Diamond:
+        diamond(draw, cx, cy, r * std::numbers::sqrt2_v<float>, color, true); // the square's area, turned
+        break;
+    case SectionMarker::Ring:
+        draw.AddCircle({cx, cy}, r, color, 0, kRingStroke * s);
+        break;
+    case SectionMarker::Square:
+        draw.AddRectFilled({cx - r, cy - r}, {cx + r, cy + r}, color);
+        break;
+    }
+}
+
+// A section's heading in `line`: a chevron (down when open), the theme's marker, its title in the display font, how many
+// rows it holds ("· 8"), how many of its switches are on, at the right; drawn as the theme's section.style says. Never
+// bare text over the backdrop (a bright one made it unreadable): the title and the count sit on section.fill (tab: the
+// count on a cell of the card's color), whose contrast tools/contrast.py checks. Focused: the row's focus mark over it.
+void sectionHeading(ImDrawList& draw, const Fonts& fonts, const Page& page, const Section& section, const Box& line, bool focused,
+                    float s)
+{
+    // At 1080 lines: the chevron's column, the marker's, the margin at the right, between the title and its count, the
+    // rules' weight, between the count and the rule, a tab's top below the line's, its count cell's padding and inset,
+    // before the "N on" pill.
+    constexpr float kChevronRoom = 44.0f, kMarkerRoom = 22.0f, kRightPad = 20.0f, kCountGap = 10.0f, kRuleWeight = 2.0f;
+    constexpr float kRuleGap = 16.0f, kTabTop = 8.0f, kCellPad = 8.0f, kCellInset = 6.0f, kPillGap = 12.0f;
+    constexpr float kBandSolid = 0.5f; // share of a band's width at its full color, the rest fading out
+    constexpr int kBandFadeTo = 40;    // a band's alpha at its right end, of 255 at its left
+    const SectionStyle style = th().sectionStyle;
+    const bool plate = style == SectionStyle::Plate, tab = style == SectionStyle::Tab || plate; // a plate: a tab line-wide
+    const bool marked = th().sectionMarker != SectionMarker::None;
+    const ImU32 fill = th().sectionFill.value_or(th().card), ink = th().sectionText.value_or(th().title);
+    const ImU32 accent = th().sectionAccent.value_or(th().accent), countInk = th().sectionCount.value_or(th().muted);
+
+    // What is written, measured first: a tab is as wide as it.
+    const int on = switchesOn(page, section);
+    const Pen pillPen{draw, fonts.bold, 12.0f * s};
+    const std::string onText = on > 0 ? trf("{} on", on) : "";
+    float right = line.x1 - kRightPad * s;
+    if (on > 0)
+        right -= pillWidth(pillPen, onText) + kPillGap * s;
+    const float pillX = right + kPillGap * s; // the "N on" pill's left
+    const Pen title{draw, fonts.display, 20.0f * s, true, !th().sectionText};
+    const Pen count{draw, fonts.regular, 15.0f * s};
+    const std::string number = std::format("\xC2\xB7 {}", section.rows.size());
+    const float lead = tab && marked ? kMarkerRoom * s : 0.0f;  // a tab's marker stands before it, off its fill
+    const float tx = line.x0 + lead + kChevronRoom * s + (marked && !tab ? kMarkerRoom * s : 0.0f);
+    const float cellPad = tab ? kCellPad * s : 0.0f, cellInset = tab ? kCellInset * s : 0.0f; // a tab's count cell
+    const float room = right - tx - count.width(number) - kCountGap * s - 2.0f * cellPad - cellInset;
+    const std::string name = fitted(title, tr(section.title.c_str()), room);
+    const float countX = tx + title.width(name) + kCountGap * s + cellPad, countEnd = countX + count.width(number) + cellPad;
+    const float top = tab ? line.y0 + kTabTop * s : line.y0, mid = (top + line.y1) / 2.0f;
+
+    if (focused && style != SectionStyle::Card) // the focused card's color under what the style leaves open
+        draw.AddRectFilled({line.x0, line.y0}, {line.x1, line.y1}, th().cardFocus, th().radiusCard * s);
+    switch (style) {
+    case SectionStyle::Card:
+        listCard(draw, line, focused, s, fill);
+        break;
+    case SectionStyle::Band: {
+        const float solid = line.x0 + line.width() * kBandSolid;
+        draw.AddRectFilled({line.x0, line.y0}, {solid, line.y1}, fill);
+        const ImU32 faded = withAlpha(fill, static_cast<int>(fill >> 24) * kBandFadeTo / 255);
+        draw.AddRectFilledMultiColor({solid, line.y0}, {line.x1, line.y1}, fill, faded, faded, fill);
+        break;
+    }
+    case SectionStyle::Rule:
+        draw.AddRectFilled({line.x0, line.y0}, {line.x1, line.y1}, fill, th().radiusCard * s);
+        if (right > countEnd + kRuleGap * s)
+            draw.AddRectFilled({countEnd + kRuleGap * s, mid - kRuleWeight * s / 2.0f}, {right, mid + kRuleWeight * s / 2.0f}, accent);
+        break;
+    case SectionStyle::Tab:
+    case SectionStyle::Plate: {
+        const Box label{line.x0 + lead, top, plate ? line.x1 : countEnd + cellInset, line.y1};
+        if (!plate)
+            draw.AddRectFilled({label.x1, line.y1 - kRuleWeight * s}, {line.x1, line.y1}, accent);
+        shape(draw, label, th().radiusCard * s, fill, fill, 1.0f, s);
+        const ImU32 cell = withAlpha(th().card, 255); // opaque: the count's contrast is the card color's, whatever the fill
+        card(draw, {countX - cellPad, top + cellInset, countEnd, line.y1 - cellInset}, th().radiusChip * s, cell, cell, 1.0f);
+        if (plate && on > 0) // the "N on" pill on the plate: on its own cell too, whatever the fill
+            card(draw, {pillX - cellPad, top + cellInset, pillX + pillWidth(pillPen, onText) + cellPad, line.y1 - cellInset},
+                 th().radiusChip * s, cell, cell, 1.0f);
+        break;
+    }
+    }
+    if (focused && style != SectionStyle::Card) // the row's focus mark over the heading's own look
+        focusedCard(draw, line, th().radiusCard * s, IM_COL32(0, 0, 0, 0), 3.0f * s, s);
+
+    const ImU32 chevron = tab ? ink : th().sectionAccent ? accent : focused ? th().text : th().muted;
+    icon(draw, page.open(section.title) ? "chevron-down" : "chevron", line.x0 + lead + kChevronRoom * s / 2.0f, mid, 16.0f * s, chevron);
+    if (marked)
+        sectionMarker(draw, tab ? line.x0 + lead / 2.0f : tx - kMarkerRoom * s / 2.0f, mid, th().sectionMarkerColor.value_or(accent), s);
+    title.left(tx, top, line.y1 - top, ink, name);
+    count.left(countX, top, line.y1 - top, countInk, number);
+    if (on > 0)
+        pill(draw, pillPen, pillX, mid - pillPen.size, onText, th().chipOn, th().chipOnBorder, th().chipOnText);
+}
+
+// The page in the middle: its header, then one card per row. At home, a preview of the selected section.
 void page(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, float s)
 {
     const bool atHome = menu.path().size() == 1;
@@ -745,43 +879,47 @@ void page(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
         detail.center(list.x0, list.x1, list.y0, 60.0f * s, th().muted, note);
         return;
     }
+    // What the list shows: the rows, or the sections' headings and the rows of the open ones; a heading takes a row's room.
     const auto rows = shown->rows();
+    const auto sections = shown->sections();
+    const auto lines = shown->lines(sections);
     const float gap = 6.0f * s;
     float cardHeight = 58.0f * s;
     const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (list.height() + gap) / (cardHeight + gap)));
-    if (rows.size() > capacity) // a page longer than the list: its cards a little taller, down to the list's bottom
+    if (lines.size() > capacity) // a page longer than the list: its cards a little taller, down to the list's bottom
         cardHeight = (list.height() + gap) / static_cast<float>(capacity) - gap;
-    const std::size_t first = firstVisible(shown->selected(), rows.size(), capacity);
+    const std::size_t focus = shown->focus(sections, lines);
+    const std::size_t first = firstVisible(focus, lines.size(), capacity);
     float y = list.y0;
-    for (std::size_t i = first; i < std::min(rows.size(), first + capacity); ++i) {
-        const Row& row = rows[i];
-        const bool focused = !atHome && i == shown->selected();
+    for (std::size_t i = first; i < std::min(lines.size(), first + capacity); ++i) {
+        const bool focused = !atHome && i == focus;
         const Box line{list.x0, y, list.x1, y + cardHeight};
-        if (!atHome)
-            spot(line, Spot::Row, i);
-        rowCard(draw, label, detail, value, menu, row, line, cardHeight, focused, s, atHome ? std::nullopt : std::optional(i));
         y += cardHeight + gap;
+        if (lines[i].row == kHeading) {
+            if (!atHome)
+                spot(line, Spot::Heading, lines[i].section);
+            sectionHeading(draw, fonts, *shown, sections[lines[i].section], line, focused, s);
+            continue;
+        }
+        const std::size_t index = lines[i].row;
+        if (!atHome)
+            spot(line, Spot::Row, index);
+        rowCard(draw, label, detail, value, menu, rows[index], line, cardHeight, focused, s, atHome ? std::nullopt : std::optional(index));
     }
-    if (rows.size() > capacity) {
+    if (lines.size() > capacity) {
         // Scroll position, as a thin bar in the gap at the right.
         const float track = list.height() - gap;
-        const float thumb = std::max(24.0f * s, track * static_cast<float>(capacity) / static_cast<float>(rows.size()));
-        const float top = list.y0 + (track - thumb) * static_cast<float>(first) / static_cast<float>(rows.size() - capacity);
+        const float thumb = std::max(24.0f * s, track * static_cast<float>(capacity) / static_cast<float>(lines.size()));
+        const float top = list.y0 + (track - thumb) * static_cast<float>(first) / static_cast<float>(lines.size() - capacity);
         draw.AddRectFilled({list.x1 + 5.0f * s, top}, {list.x1 + 9.0f * s, top + thumb}, th().borderStrong, 2.0f * s);
     }
 }
 
-// The right column: the selected row's detail, recent activity, the controls.
-// The selected row's detail from the top of `detailBox`: its icon, name and kind, its state, what it does, its shortcut
-// and pin, and how to use it. Returns where it ends: the card is as tall as that. `artHeight`: the picture's at most.
-float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& body, const Pen& pillPen, const Box& detailBox,
-                const Menu& menu, const Row& row, float artHeight, float s)
+// The detail's picture across the top of `detailBox`, fading into the card: the theme's, at its own shape; else a module's
+// game texture, taken as 16:9 (shortcut: loading screens are; ask the backend for its size if a game gives another
+// shape). Returns where the name goes: over the picture's lower part, or the box's top without one.
+float detailArt(ImDrawList& draw, const Box& detailBox, float artHeight, float pad, float s)
 {
-    const float pad = 18.0f * s;
-    float top = detailBox.y0;
-    // A picture across the top, fading into the card; the row's name over its lower part. The theme's, at its own
-    // shape; else a module's game texture, taken as 16:9 (shortcut: loading screens are; ask the backend for its size
-    // if a game gives another shape).
     ImTextureRef art;
     float aspect = 16.0f / 9.0f;
     if (g_themeArtwork && g_themeArtwork->Width > 0 && g_themeArtwork->Height > 0) {
@@ -790,28 +928,52 @@ float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& 
     } else if (const unsigned long long id = g_artwork && g_picture && *g_picture ? (*g_picture)(g_artwork) : 0) {
         art._TexID = static_cast<ImTextureID>(id);
     }
-    if (art._TexData || art._TexID != ImTextureID_Invalid) {
-        const float width = detailBox.width() - 2.0f, height = std::min(artHeight, width * 0.75f);
-        const float x0 = detailBox.x0 + 1.0f, y0 = detailBox.y0 + 1.0f;
-        // Cover: the middle of the picture, cropped on the sides or at the top and bottom, whichever overflows.
-        const float wide = std::min(1.0f, (width / height) / aspect), tall = std::min(1.0f, aspect / (width / height));
-        draw.AddImageRounded(art, {x0, y0}, {x0 + width, y0 + height}, {0.5f - wide / 2.0f, 0.5f - tall / 2.0f},
-                             {0.5f + wide / 2.0f, 0.5f + tall / 2.0f}, IM_COL32_WHITE, th().radiusCard * s, ImDrawFlags_RoundCornersTop);
-        // Into the color the card shows under it, opaque: the card's over the panel's (a theme's card may be almost
-        // clear, and the picture would then stop short of it).
-        const ImU32 ground = ImAlphaBlendColors(th().panel | IM_COL32_A_MASK, th().card), clear = ground & ~IM_COL32_A_MASK;
-        draw.AddRectFilledMultiColor({x0, y0 + height * 0.45f}, {x0 + width, y0 + height}, clear, clear, ground, ground);
-        top = y0 + height - 56.0f * s - pad;
-    }
-    const float ix = detailBox.x0 + pad, iy = top + pad;
-    draw.AddRectFilled({ix, iy}, {ix + 48.0f * s, iy + 48.0f * s}, th().chipOn, th().radiusChip * s);
-    icon(draw, kindIcon(row), ix + 24.0f * s, iy + 24.0f * s, 22.0f * s, th().chipOnText);
-    draw.PushClipRect({detailBox.x0, detailBox.y0}, {detailBox.x1 - pad, detailBox.y1}, true);
-    name.at(ix + 62.0f * s, iy + 3.0f * s, th().text, fitted(name, tr(row.label.c_str()), detailBox.x1 - pad - (ix + 62.0f * s)));
-    draw.PopClipRect();
-    small.at(ix + 62.0f * s, iy + 29.0f * s, th().muted, kindName(row));
+    if (!art._TexData && art._TexID == ImTextureID_Invalid)
+        return detailBox.y0;
+    const float width = detailBox.width() - 2.0f, height = std::min(artHeight, width * 0.75f);
+    const float x0 = detailBox.x0 + 1.0f, y0 = detailBox.y0 + 1.0f;
+    // Cover: the middle of the picture, cropped on the sides or at the top and bottom, whichever overflows.
+    const float wide = std::min(1.0f, (width / height) / aspect), tall = std::min(1.0f, aspect / (width / height));
+    draw.AddImageRounded(art, {x0, y0}, {x0 + width, y0 + height}, {0.5f - wide / 2.0f, 0.5f - tall / 2.0f},
+                         {0.5f + wide / 2.0f, 0.5f + tall / 2.0f}, IM_COL32_WHITE, th().radiusCard * s, ImDrawFlags_RoundCornersTop);
+    // Into the color the card shows under it, opaque: the card's over the panel's (a theme's card may be almost
+    // clear, and the picture would then stop short of it).
+    const ImU32 ground = ImAlphaBlendColors(th().panel | IM_COL32_A_MASK, th().card), clear = ground & ~IM_COL32_A_MASK;
+    draw.AddRectFilledMultiColor({x0, y0 + height * 0.45f}, {x0 + width, y0 + height}, clear, clear, ground, ground);
+    return y0 + height - 56.0f * s - pad;
+}
 
-    float y = iy + 62.0f * s;
+// The detail's head under its picture: `glyph` on a chip, then `title` and `kind` beside it. Returns where what
+// follows starts, left of the chip.
+float detailHead(ImDrawList& draw, const Pen& name, const Pen& small, const Box& detailBox, float artHeight, float pad,
+                 const std::string& glyph, const char* title, const std::string& kind, float s)
+{
+    const float ix = detailBox.x0 + pad, iy = detailArt(draw, detailBox, artHeight, pad, s) + pad;
+    draw.AddRectFilled({ix, iy}, {ix + 48.0f * s, iy + 48.0f * s}, th().chipOn, th().radiusChip * s);
+    icon(draw, glyph, ix + 24.0f * s, iy + 24.0f * s, 22.0f * s, th().chipOnText);
+    draw.PushClipRect({detailBox.x0, detailBox.y0}, {detailBox.x1 - pad, detailBox.y1}, true);
+    name.at(ix + 62.0f * s, iy + 3.0f * s, th().text, fitted(name, title, detailBox.x1 - pad - (ix + 62.0f * s)));
+    draw.PopClipRect();
+    small.at(ix + 62.0f * s, iy + 29.0f * s, th().muted, kind);
+    return iy + 62.0f * s;
+}
+
+// The detail's last line at `y`: a rule, then `how` it is used. Returns where the detail ends.
+float detailFoot(ImDrawList& draw, const Pen& small, const Box& detailBox, float pad, float y, const std::string& how, float s)
+{
+    const float ix = detailBox.x0 + pad;
+    draw.AddLine({ix, y}, {detailBox.x1 - pad, y}, th().border, 1.0f);
+    small.left(ix, y + 2.0f * s, 34.0f * s, th().muted, how);
+    return y + 36.0f * s;
+}
+
+// The selected row's detail from the top of `detailBox`: its icon, name and kind, its state, what it does, its shortcut
+// and pin, and how to use it. Returns where it ends: the card is as tall as that. `artHeight`: the picture's at most.
+float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& body, const Pen& pillPen, const Box& detailBox,
+                const Menu& menu, const Row& row, float artHeight, float s)
+{
+    const float pad = 18.0f * s, ix = detailBox.x0 + pad;
+    float y = detailHead(draw, name, small, detailBox, artHeight, pad, kindIcon(row), tr(row.label.c_str()), kindName(row), s);
     if (menu.unavailable(row.label) && !std::holds_alternative<Link>(row.kind))
         pill(draw, pillPen, ix, y, tr("Not available"), th().warn, th().border, th().warnText);
     else std::visit(Overloaded{
@@ -855,9 +1017,29 @@ float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& 
         [](const Info&) { return std::string(tr("Read from the game.")); },
         [](const Link&) { return std::string(tr("Enter or right opens it.")); },
     }, row.kind);
-    draw.AddLine({ix, y}, {detailBox.x1 - pad, y}, th().border, 1.0f);
-    small.left(ix, y + 2.0f * s, 34.0f * s, th().muted, how);
-    return y + 36.0f * s;
+    return detailFoot(draw, small, detailBox, pad, y, how, s);
+}
+
+// A focused section heading's detail, as a row's: the picture, its title and kind, how many options it holds and how many
+// are on, what they are, and how to open or close it. Returns where it ends.
+float sectionDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& body, const Pen& pillPen, const Box& detailBox,
+                    const Page& page, const Section& section, float artHeight, float s)
+{
+    const float pad = 18.0f * s, ix = detailBox.x0 + pad;
+    const bool open = page.open(section.title);
+    float y = detailHead(draw, name, small, detailBox, artHeight, pad, open ? "chevron-down" : "chevron", tr(section.title.c_str()),
+                         tr("Section"), s);
+    const int on = switchesOn(page, section);
+    std::string names;
+    for (const std::size_t row : section.rows)
+        names += (names.empty() ? "" : ", ") + std::string(tr(page.rows()[row].label.c_str()));
+    const std::string count = section.rows.size() == 1 ? std::string(tr("1 option")) : trf("{} options", section.rows.size());
+    pill(draw, pillPen, ix, y, count, th().well, th().borderStrong, th().text);
+    if (on > 0)
+        pill(draw, pillPen, ix + pillWidth(pillPen, count) + 8.0f * s, y, trf("{} on", on), th().chipOn, th().chipOnBorder, th().chipOnText);
+    y += 36.0f * s;
+    y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, th().text, names.c_str()) + 12.0f * s;
+    return detailFoot(draw, small, detailBox, pad, y, tr(open ? "Enter or left closes it." : "Enter or right opens it."), s);
 }
 
 // A list page's controls: the keys and what they do.
@@ -941,11 +1123,13 @@ void activityPanel(ImDrawList& draw, const Pen& heading, const Pen& small, const
     }
 }
 
+// The right column: the selected row's detail, recent activity, the controls.
 void side(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, const Chrome& chrome, float s)
 {
     const Page& current = menu.current();
     const auto rows = current.rows();
-    const Row* row = rows.empty() ? nullptr : &rows[current.selected()];
+    // A section's heading focused: no row's detail.
+    const Row* row = rows.empty() || current.headingFocused() ? nullptr : &rows[current.selected()];
     const Pen name{draw, fonts.semibold, 20.0f * s};
     const Pen small{draw, fonts.regular, 13.0f * s};
     const Pen body{draw, fonts.regular, 15.0f * s};
@@ -961,11 +1145,20 @@ void side(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu
     // little room for the activity.
     const Box room{box.x0, box.y0, box.x1, controls.y0 - 12.0f * s - 110.0f * s};
     float detailBottom = box.y0 + 120.0f * s;
-    if (row) {
+    const auto sections = current.sections();
+    const auto lines = current.lines(sections);
+    const Section* section = nullptr; // the focused heading's
+    if (const std::size_t focus = current.focus(sections, lines); current.headingFocused() && focus < lines.size() &&
+                                                                  lines[focus].row == kHeading)
+        section = &sections[lines[focus].section];
+    if (row || section) {
         draw.ChannelsSplit(2);
         draw.ChannelsSetCurrent(1);
         draw.PushClipRect({room.x0, room.y0}, {room.x1, room.y1}, true);
-        detailBottom = std::clamp(rowDetail(draw, name, small, body, pillPen, room, menu, *row, box.height() * 0.19f, s), detailBottom, room.y1);
+        const float art = box.height() * 0.19f;
+        const float end = row ? rowDetail(draw, name, small, body, pillPen, room, menu, *row, art, s)
+                              : sectionDetail(draw, name, small, body, pillPen, room, current, *section, art, s);
+        detailBottom = std::clamp(end, detailBottom, room.y1);
         draw.PopClipRect();
         draw.ChannelsSetCurrent(0);
         card(draw, {box.x0, box.y0, box.x1, detailBottom}, th().radiusCard * s, th().card, th().border, 1.0f);

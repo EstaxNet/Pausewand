@@ -772,6 +772,26 @@ static void themeParsing()
     CHECK(!parseTheme("backdrop.opacity 1.5\n", error) && error.starts_with("line 1: backdrop.opacity"));
     CHECK(!parseTheme("backdrop.fit stretch\n", error) && error.starts_with("line 1: backdrop.fit is"));
     CHECK(!parseTheme("focus.style glow\n", error) && error.starts_with("line 1: focus.style is"));
+    // Section headings: today's card by default, their colors following the theme's (none set: card, title, accent, muted).
+    CHECK(plain.sectionStyle == SectionStyle::Card && plain.sectionMarker == SectionMarker::None && !plain.sectionFill &&
+          !plain.sectionText && !plain.sectionAccent && !plain.sectionCount);
+    const auto sections = parseTheme("section.style tab\nsection.marker diamond\nsection.fill #FCEE0A\nsection.text #0B0C10\n"
+                                     "section.accent #C0262D\nsection.count #5EF6FF\n", error);
+    CHECK(sections && sections->sectionStyle == SectionStyle::Tab && sections->sectionMarker == SectionMarker::Diamond &&
+          sections->sectionFill == (0xFCu | 0xEEu << 8 | 0x0Au << 16 | 0xFFu << 24) && sections->sectionText &&
+          sections->sectionAccent && sections->sectionCount == (0x5Eu | 0xF6u << 8 | 0xFFu << 16 | 0xFFu << 24));
+    for (const char* style : {"card", "band", "rule", "plate"})
+        CHECK(parseTheme(std::format("section.style {}\n", style), error));
+    for (const char* marker : {"none", "bar", "ring", "square"})
+        CHECK(parseTheme(std::format("section.marker {}\n", marker), error));
+    CHECK(!parseTheme("section.style ribbon\n", error) && error == "line 1: section.style is card, band, rule, tab or plate");
+    CHECK(!parseTheme("section.marker star\n", error) && error.starts_with("line 1: section.marker is"));
+    CHECK(sections && !sections->sectionMarkerColor); // the marker in section.accent
+    const auto red = parseTheme("section.marker diamond #C0262D\n", error);
+    CHECK(red && red->sectionMarkerColor == (0xC0u | 0x26u << 8 | 0x2Du << 16 | 0xFFu << 24));
+    CHECK(!parseTheme("section.marker diamond red\n", error) && error.starts_with("line 1: section.marker is"));
+    CHECK(!parseTheme("section.fill #12345\n", error) && error == "line 1: section.fill takes a color, #RRGGBB or #RRGGBBAA");
+    CHECK(!parseTheme("section.text gold\n", error) && error.starts_with("line 1: section.text takes a color"));
     CHECK(!parseTheme("scanlines #FFFFFF10 40\n", error) && error.starts_with("line 1: scanlines takes"));
     CHECK(!parseTheme("panel.gradient #101010\n", error) && error.starts_with("line 1: panel.gradient takes two colors"));
     CHECK(!parseTheme("focus.pulse 30\n", error) && error.starts_with("line 1: focus.pulse"));
@@ -2377,7 +2397,144 @@ static void sdkFieldsAdded()
     host.size = static_cast<std::uint32_t>(offsetof(PwHost, info)); // an older runtime: its structure ends before info
     CHECK(PW_HAS(&host, pointerMotion) && !PW_HAS(&host, info));
     host.size = sizeof(PwHost);
-    CHECK(PW_HAS(&host, info));
+    CHECK(PW_HAS(&host, info) && PW_HAS(&host, section));
+}
+
+// Section lines, in every kit: a title then rows' labels (quoted with spaces), a title again kept as its own line (the
+// menu adds them up); refused without a title, without a row, or with a quote not closed, with the line's number.
+static void sectionLines()
+{
+    std::string error;
+    const auto section = xm::syntax::section("\"Inventory and economy\" \"Unlimited carry weight\" Gold", error);
+    CHECK((section && section->title == "Inventory and economy" &&
+           section->labels == std::vector<std::string>{"Unlimited carry weight", "Gold"}));
+    CHECK(!xm::syntax::section("", error) && error == "no title");
+    CHECK(!xm::syntax::section("Combat", error) && error == "no row");
+    CHECK(!xm::syntax::section("Combat \"Super damage", error) && error.contains("quote"));
+    CHECK(!xm::syntax::section("Combat \"\"", error));
+    CHECK(!xm::syntax::section("\"Open Combat", error) && error.contains("quote"));
+    CHECK(!xm::syntax::section("\"Combat | Magic\" Parry", error) && error.contains("|")); // kept between titles
+
+    const std::string lines = "section Combat \"Super damage\" Parry\nsection Survival \"Infinite Health\"\nsection Combat Dodge\n";
+    const auto expected = std::vector<std::string>{"Combat", "Survival", "Combat"};
+    const auto titles = [](const std::vector<xm::syntax::Section>& sections) {
+        std::vector<std::string> found;
+        for (const auto& each : sections)
+            found.push_back(each.title);
+        return found;
+    };
+    const auto unreal = parseManifest(lines, error);
+    CHECK(unreal && titles(unreal->sections) == expected && unreal->sections[0].labels.size() == 2 && unreal->order.empty());
+    CHECK(unreal && titles(parseManifest(toText(*unreal), error)->sections) == expected); // written back as read
+    CHECK(!parseManifest("section Combat\n", error) && error.starts_with("line 1: section"));
+    const auto cry = cry::parseManifest("exe G.exe\nengine cryengine\n" + lines, error);
+    CHECK(cry && titles(cry->sections) == expected);
+    CHECK(!cry::parseManifest("exe G.exe\nengine cryengine\nsection\n", error) && error.starts_with("line 3: section"));
+    const auto red3 = xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + lines, error);
+    CHECK(red3 && titles(red3->sections) == expected);
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\nsection Combat\n", error) && error.starts_with("line 4: section"));
+    const std::string red4Head = "game G\nexe G.exe\nengine redengine4\naddresses g.json\n";
+    const auto red4 = xm::red4::parseManifest(red4Head + lines, error);
+    CHECK(red4 && titles(red4->sections) == expected && red4->sections[2].labels == std::vector<std::string>{"Dodge"});
+    CHECK(!xm::red4::parseManifest(red4Head + "section \"Open Combat\n", error) && error.starts_with("line 5: section"));
+}
+
+// A page in sections: headings, rows under them by kind (values to switches), those none names under "Other"; Up and Down
+// skip what a closed section holds; Enter, Right, Left and a click fold; Left on a slider still steps; the closed
+// sections kept in the settings; one section open at a time when asked; a page without sections as before.
+static void menuSections()
+{
+    Menu menu("Root");
+    bool health = true, stamina = false, fly = false;
+    float speed = 1.0f;
+    Page& player = menu.page("Player");
+    player.toggle("Fly", &fly);
+    player.toggle("Infinite Health", &health);
+    player.slider("Run speed", &speed, 0.5f, 2.0f, 0.5f);
+    player.toggle("Infinite Stamina", &stamina);
+    player.info("Level", [] { return std::string("3"); });
+    Page& world = menu.page("World");
+    world.toggle("Freeze time", &fly);
+    CHECK(player.sections().empty() && player.lines({}).size() == 5); // no section yet: the rows alone
+    for (const char* label : {"Infinite Stamina", "Infinite Health", "Nowhere"})
+        player.section("Survival", label);
+    player.section("Movement", "Run speed");
+    {
+        Menu order("Root");
+        bool on = false;
+        float factor = 1.0f;
+        Page& page = order.page("Order");
+        page.toggle("Switch", &on);
+        page.action("Action", [] {});
+        page.slider("Factor", &factor, 1.0f, 3.0f, 1.0f);
+        page.info("Value", [] { return std::string("1"); });
+        for (const char* label : {"Switch", "Action", "Factor", "Value"})
+            page.section("All", label);
+        CHECK((page.sections()[0].rows == std::vector<std::size_t>{3, 2, 1, 0})); // values, factors, actions, switches
+    }
+    player.section("Survival", "Infinite Health"); // twice: the first kept
+    world.section("Survival", "Infinite Health");  // no row of the World page: no sections there
+    CHECK(world.sections().empty());
+    const auto sections = player.sections();
+    CHECK((sections.size() == 3 && sections[0].title == "Survival" && sections[0].rows == std::vector<std::size_t>{3, 1} &&
+           sections[1].title == "Movement" && sections[2].title == kOtherSection && sections[2].rows == std::vector<std::size_t>{4, 0})); // values before switches
+    CHECK(player.lines(sections).size() == 8); // three headings, five rows
+    Page& gear = menu.page("Gear");
+    gear.toggle("Fly", &fly);
+    gear.toggle("Freeze time", &fly);
+    gear.info("Weight", [] { return std::string("12"); });
+    gear.section(kOtherSection, "Fly"); // a section titled "Other" takes the rows none names: one heading of that title
+    CHECK((gear.sections().size() == 1 && gear.sections()[0].rows == std::vector<std::size_t>{2, 0, 1})); // sorted whole
+
+    menu.toggleOpen();
+    CHECK(!menu.play("s") && menu.current().headingFocused()); // the page opens on its first heading
+    CHECK(!menu.play("d") && menu.current().selected() == 3);    // Infinite Stamina, the first named
+    CHECK(!menu.play("l") && menu.current().headingFocused() && !player.open("Survival")); // Left on a switch: closed
+    CHECK(!menu.play("d") && menu.current().headingFocused());   // Movement's heading, Survival's rows skipped
+    CHECK(!menu.play("d") && menu.current().selected() == 2);
+    CHECK(!menu.play("l") && near(speed, 0.5f) && player.open("Movement")); // a slider's Left steps, nothing closes
+    CHECK(!menu.play("ul") && !player.open("Movement") && !menu.play("r") && player.open("Movement")); // Left, Right
+    CHECK(!menu.play("s") && !player.open("Movement") && !menu.play("P") && menu.pinned().empty()); // Enter; no pin
+    CHECK(!menu.play("uu") && menu.current().selected() == 0); // up wraps to the last row, Fly (after Level)
+    menu.click(Spot::Heading, 0, false); // a click on Survival's heading opens it
+    CHECK(player.open("Survival") && menu.current().headingFocused());
+
+    const std::string saved = menu.settings();
+    CHECK(saved.contains("Player/#closed\tMovement\n"));
+    CHECK(menu.settings("Player/#closed\tSurvival\n") == saved); // an older line of the page: replaced, not kept
+    Menu again("Root");
+    bool more[3] = {};
+    float speed2 = 1.0f;
+    Page& page = again.page("Player");
+    page.toggle("Infinite Health", &more[0]);
+    page.slider("Run speed", &speed2, 0.5f, 2.0f, 0.5f);
+    page.section("Survival", "Infinite Health");
+    page.section("Movement", "Run speed");
+    again.applySettings(saved);
+    CHECK(page.open("Survival") && !page.open("Movement"));
+    CHECK(again.go("Player>Run speed") && page.open("Movement")); // a row gone to: its section opened
+
+    // One section open at a time: opening one closes the others on that page.
+    again.oneSectionOpen() = true;
+    CHECK(!again.play("{Player>Infinite Health}l") && !page.open("Survival") && page.open("Movement"));
+    CHECK(!again.play("s") && page.open("Survival") && !page.open("Movement"));
+
+    // A page rebuilt without the heading focused (here without any section): the focus on the selected row, the one
+    // Enter acts on, not on the first line.
+    Menu rebuilt("Root");
+    bool grouped = true, first = false, second = false;
+    rebuilt.root().dynamic("Live", [&](Page& live) {
+        live.toggle("First", &first);
+        live.toggle("Second", &second);
+        if (grouped)
+            live.section("Group", "Second");
+    });
+    CHECK(!rebuilt.play("{Live}sdd") && rebuilt.current().headingFocused() && rebuilt.current().selected() == 1); // Other's
+    grouped = false;
+    rebuilt.refill();
+    const Page& live = rebuilt.current();
+    CHECK(!live.headingFocused() && live.focus(live.sections(), live.lines(live.sections())) == 1);
+    CHECK(!rebuilt.play("s") && second && !first);
 }
 
 // A REDengine 3 manifest: console commands, quoted labels, an amount's default, the {on} and {count} values.
@@ -3365,6 +3522,8 @@ int main()
     describeLines();
     markerLine();
     orderLines();
+    sectionLines();
+    menuSections();
     boolArguments();
     literalLines();
     stopLines();

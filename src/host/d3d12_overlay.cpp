@@ -160,8 +160,9 @@ struct Renderer {
     ComPtr<ID3D12DescriptorHeap> rtvHeap; // 0: menu texture, 1: game buffer
     ComPtr<ID3D12DescriptorHeap> srvHeap;
     // The composite's own view of the menu's picture, in a heap of its own, made again whenever the picture is, the
-    // menu opens or the drawing resumes: a CryEngine game drawn over during its loading read the picture through the
-    // big heap as empty for the session (CHANGELOG, known issues). Under g_drawLock, as every field the drawing touches.
+    // menu opens, the title logo appears or the drawing resumes: a CryEngine game drawn over during its loading read
+    // the picture through the big heap as empty for the session (CHANGELOG, known issues). Under g_drawLock, as every
+    // field the drawing touches.
     ComPtr<ID3D12DescriptorHeap> compositeHeap;
     bool compositeHeapStale = true;
     bool drewLastFrame = false; // the last Present drew the menu, a banner or the overlay: drawing that resumes remakes it
@@ -808,12 +809,15 @@ void stepLogoFade(bool menuOpen, float seconds)
     constexpr float kFadeIn = 0.8f, kFadeOut = 0.4f; // seconds from nothing to full, and back
     constexpr float kLongestStep = 0.1f;            // a long frame (a load's hitch) steps no more: the fade still seen
     const float step = std::min(seconds, kLongestStep);
-    if (menuOpen)
+    if (menuOpen) {
         g.logoOpacity = 0;
-    else if (titleLogoWanted())
+    } else if (titleLogoWanted()) {
+        if (g.logoOpacity == 0) // appearing: the composite's view made anew, as when the menu opens (drawn early, it stayed unseen)
+            g.compositeHeapStale = true;
         g.logoOpacity = std::min(1.0f, g.logoOpacity + step / kFadeIn);
-    else
+    } else {
         g.logoOpacity = std::max(0.0f, g.logoOpacity - step / kFadeOut);
+    }
 }
 
 // Reads input and queued letters into the menu, once per Present. Null when there is nothing to draw.

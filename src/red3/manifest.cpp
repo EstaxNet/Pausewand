@@ -314,6 +314,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!syntax::describeLine(rest, row, explanation))
                 return bad("describe <row text> <its line>");
             manifest.descriptions[row] = explanation;
+        } else if (key == "section") {
+            auto section = syntax::section(rest, why);
+            if (!section)
+                return said(std::string(syntax::kSectionUsage));
+            manifest.sections.push_back(std::move(*section));
         } else if (key == "requires") {
             manifest.requiredMenu = rest;
             if (!versionNumbers(rest))

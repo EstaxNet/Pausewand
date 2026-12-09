@@ -86,6 +86,8 @@
 //     amount [world] <label> default=<amount> <calls>   an amount typed on the Player page, or the World page, run
 //                                            with {count} at each Enter
 //     describe <row text> <line>             an explanation under that row
+//     section <title> <row text>...  those rows under a heading the player opens and closes, on the page they
+//                                    are on (a title again adds rows; rows no section names: under "Other")
 //     mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...] [unless <Getter>]   one switch of the
 //                                            Overlay page: what the targeting system's search query (a TSQ_
 //                                            function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) finds around the character,
@@ -94,6 +96,8 @@
 //                                            enemy (with its health bar), +treasure a treasure
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
+
+#include "core/manifest_syntax.hpp"
 
 #include <cstdint>
 #include <map>
@@ -135,6 +139,7 @@ struct Manifest {
     std::vector<Line> summonRows;        // the Summon page's own tiles (summonrow lines)
     std::vector<MarkLine> marks;         // the Overlay page's switches
     std::map<std::string, std::string> descriptions;
+    std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
     std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group
 };
 

@@ -87,6 +87,7 @@ longer Lua stays readable.
 | `show <label> <Lua>` | A value read once a second, shown on the Player page (and pinnable). |
 | `gold <Lua>` | Adds `{count}` money: the Player page's *Gold to add*. A negative count takes some away, when the Lua says how. |
 | `describe <row> <text>` | The explanation under that row. |
+| `section <title> <row text>...` | Those rows under a heading the player opens and closes, on the page they are on (several lines with the same title add to it; on a page in sections, the rows none names show under "Other"). The title is translated like a row's text. See [sections](manifest.md#sections). |
 | `speed <Lua>` | The World page's *Game speed*, x0.25 to x4: sets the game's speed to `{speed}`, given again after each load. |
 | `position <Lua>`, `teleport <Lua>` | The World page's saved positions: `position` returns where the character stands, `"x y z map"` (the map a word, so that a position of another map is not gone to); `teleport` moves it to `{x}`, `{y}`, `{z}`. Save this position, Back to the last point, Saved positions (go there, rename, forget), kept as an Unreal game's. Together. |
 | `carried <Lua>`, `catalog <Lua>` | What the player carries, and every item that can be added: one item per line, fields split by tabs: key, title, group, quantity, description, icon, weight, value. `\n` in a description is a line break. |

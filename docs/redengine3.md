@@ -92,6 +92,7 @@ would look like one). Lines starting with `#` are comments; a line starting with
 | `gold <command>` | The Player page's *Gold to add*: adds `{count}` money. |
 | `speed <command>` | The World page's *Game speed*, x0.25 to x4: `{speed}`, given again after each load. |
 | `describe <row> <text>` | The explanation under that row. |
+| `section <title> <row text>...` | Those rows under a heading the player opens and closes, on the page they are on (several lines with the same title add to it; on a page in sections, the rows none names show under "Other"). The title is translated like a row's text. See [sections](manifest.md#sections). |
 
 ### Values from the game's objects
 

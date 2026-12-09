@@ -34,6 +34,10 @@ inline void fillDemo(Menu& menu, DemoState& state)
     player.info("Level", [] { return std::string("16"); });
     player.slider("Run speed", &state.speed, 0.1f, 4.0f, 0.1f);
     player.action("Heal", [] {});
+    // Sections, as a manifest's section lines give them: Run speed, named by none, goes under "Other".
+    player.section("Character", "Level");
+    for (const char* row : {"Infinite health", "Infinite stamina", "Heal"})
+        player.section("Survival", row);
 
     auto& world = menu.page("World");
     world.decorate("world", "Time and weather");

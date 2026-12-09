@@ -69,6 +69,21 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
 
 // The first word or quoted phrase of `text`, and what follows it (trimmed); false when there is none.
 bool firstWord(std::string_view text, std::string& word, std::string& after);
+// Rows' labels, one word or a phrase in double quotes each (an order, world or section line's); false with `error`
+// when a quote is not closed or holds nothing.
+bool labels(std::string_view text, std::vector<std::string>& found, std::string& error);
+
+// A section line: its title, then the rows it groups, by their labels (see labels()). Its rows go under that title on
+// the page they are on; a title given again adds rows to it.
+struct Section {
+    std::string title;
+    std::vector<std::string> labels;
+};
+// A section line's rest; none, with `error`, without a title or a row, or with a quote not closed.
+std::optional<Section> section(std::string_view rest, std::string& error);
+// Its usage, said with its errors.
+inline constexpr std::string_view kSectionUsage = "section <title> <row text> [row text...]";
+
 // A describe line's rest: the row's text, then its line (quoted whole, "Health comes back...": its quotes off; else as
 // written); false when either is missing or the line empty.
 bool describeLine(std::string_view rest, std::string& row, std::string& line);

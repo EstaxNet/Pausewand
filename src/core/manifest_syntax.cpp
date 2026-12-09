@@ -2,6 +2,8 @@
 
 #include "core/manifest_syntax.hpp"
 
+#include "core/menu.hpp" // kTitleSeparator
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -109,6 +111,42 @@ bool firstWord(std::string_view text, std::string& word, std::string& after)
     word = std::string(first);
     after = std::string(rest);
     return !word.empty();
+}
+
+bool labels(std::string_view text, std::vector<std::string>& found, std::string& error)
+{
+    for (text = trimmed(text); !text.empty();) {
+        std::string label, after;
+        if (!firstWord(text, label, after)) {
+            error = "a quote is not closed, or holds nothing";
+            return false;
+        }
+        found.push_back(std::move(label));
+        // after is a copy: keep reading from the same place in `text`
+        text = text.substr(text.size() - after.size());
+    }
+    return true;
+}
+
+std::optional<Section> section(std::string_view rest, std::string& error)
+{
+    Section parsed;
+    std::string after;
+    if (!firstWord(rest, parsed.title, after)) {
+        error = trimmed(rest).starts_with('"') ? "the title's quote is not closed, or holds nothing" : "no title";
+        return std::nullopt;
+    }
+    if (parsed.title.contains(kTitleSeparator)) { // the settings keep the closed sections' titles between them
+        error = std::format("the title holds \"{}\"", kTitleSeparator);
+        return std::nullopt;
+    }
+    if (!labels(after, parsed.labels, error))
+        return std::nullopt;
+    if (parsed.labels.empty()) {
+        error = "no row";
+        return std::nullopt;
+    }
+    return parsed;
 }
 
 std::optional<Row> row(std::string_view rest, Pages pages, std::string& error)

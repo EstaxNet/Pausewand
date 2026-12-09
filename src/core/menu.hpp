@@ -61,13 +61,14 @@ struct Row {
 inline constexpr std::size_t kMaxPinned = 4;
 
 // What a click lands on: the view lists where each is drawn, the menu does what it means.
-enum class Spot { Close, Section, Row, Group, Tile, Quantity, Command, Shortcut };
+// (Section: one of the home page's rows on the left; Heading: a list page's section heading.)
+enum class Spot { Close, Section, Row, Group, Tile, Quantity, Command, Shortcut, Heading };
 
 struct Hotspot {
     float x0, y0, x1, y1;
     Spot spot;
     std::size_t index = 0; // section, row, group, tile (position in visible()), quantity, command (0 Enter, 1 Delete),
-                           // or the row whose shortcut cap it is
+                           // the row whose shortcut cap it is, or a heading's section (in Page::sections())
 };
 
 // An item in a grid page: what it shows, and the group it is filed under.
@@ -98,6 +99,21 @@ inline constexpr const char* kRecent = "Recent";
 inline constexpr const char* kSorts[] = {"Game order", "Name", "Quantity"};
 inline constexpr int kQuantities[] = {1, 2, 3, 5, 10, 20, 50, 99, 999};
 
+// A titled group of a list page's rows (a manifest's section lines), folded open or closed by the player.
+struct Section {
+    std::string title;             // English, translated when shown
+    std::vector<std::size_t> rows; // indices in Page::rows(): values, then sliders and choices, then actions, typed
+                                   // amounts and pages, then switches; in the order named within each
+};
+// One line a list page shows: a section's heading (row kHeading) or a row (with its section; 0 on a page without).
+struct ListLine {
+    std::size_t section = 0;
+    std::size_t row = 0;
+};
+inline constexpr std::size_t kHeading = SIZE_MAX; // ListLine::row of a section's heading
+// On a page with sections, the rows none names go in a last section of this title.
+inline constexpr const char* kOtherSection = "Other";
+
 template <class... Ts>
 struct Overloaded : Ts... { using Ts::operator()...; };
 
@@ -125,6 +141,22 @@ public:
     // The page's icon, by name (player, inventory, add, world, settings, status, search, radar, summon), and a line
     // under its title.
     void decorate(std::string icon, std::string subtitle);
+    // Files the row of that label under the section `title` (made the first time; a title given again adds to it), shown
+    // by kind (values, sliders and choices, what acts once, switches), in the order named within a kind. The page then
+    // shows its rows under headings the player opens and closes. A label naming no row of this page is ignored (a module
+    // gives its sections to each of its pages), so is a row named a second time.
+    void section(std::string title, std::string label);
+    // Its sections with rows here, in the order they were first named, kOtherSection last; none when no section names a
+    // row of this page: it shows no headings.
+    std::vector<Section> sections() const;
+    // What the list shows, in order: each section's heading, then its rows when it is open; every row without sections.
+    std::vector<ListLine> lines(std::span<const Section> sections) const;
+    // The focused one among `lines`: the focused heading, else the selected row, else (hidden in a closed section) its
+    // section's heading. 0 when there are none.
+    std::size_t focus(std::span<const Section> sections, std::span<const ListLine> lines) const;
+    // Whether the focus is on a section's heading (no row is then acted on, pinned or given a shortcut).
+    bool headingFocused() const;
+    bool open(const std::string& section) const { return std::ranges::find(closed_, section) == closed_.end(); }
 
     // Item grid: a page rebuilt each time it opens, whose fill adds tiles; `verb` names what `run` does ("Add").
     Page& grid(std::string title, std::string verb, Fill fill, GridRun run);
@@ -173,6 +205,11 @@ private:
     void handleGrid(Nav nav, std::size_t columns = kGridColumns);
     void rebuild(bool keepState);
     void command(const GridRun& run); // on the checked tiles, or the focused one
+    void focusRow(std::size_t row) // the focus on that row, off any heading
+    {
+        selected_ = row;
+        heading_.clear();
+    }
 
     std::string title_;
     std::string icon_;
@@ -181,6 +218,9 @@ private:
     std::vector<Row> rows_;
     std::size_t selected_ = 0;
     std::vector<std::string> order_; // its sub-pages' titles in their order (order())
+    std::vector<std::pair<std::string, std::vector<std::string>>> sectionLabels_; // section(): titles, their rows' labels
+    std::vector<std::string> closed_; // the sections the player closed (titles), kept in the settings
+    std::string heading_;             // the section whose heading has the focus; empty when a row has it
 
     std::string loading_;
     std::string verb_;
@@ -253,6 +293,8 @@ public:
     bool showPinned() const { return showPinned_; }
     // The text size the player chose, an index into kTextSizes (for a TV across the room), and its factor.
     int& textSize() { return textSize_; }
+    // Opening a section closes the others on its page: the player's switch, in the menu's own page.
+    bool& oneSectionOpen() { return oneSectionOpen_; }
     float zoom() const;
     std::size_t gridColumns() const { return xm::gridColumns(zoom()); }
     // Rebuilds the page shown, if it has a fill, keeping the focus, checks, group and search: for lists that
@@ -268,7 +310,8 @@ public:
     bool go(std::string_view path);
 
     // What the player set, kept between sessions: one "Page/Row<TAB>value" line per switch ("on"/"off"), slider (its
-    // number) and choice (the option's words), plus "Page/#quantity" for grids. Pages rebuilt on opening hold no
+    // number) and choice (the option's words), plus "Page/#quantity" for grids and "Page/#closed" for the sections
+    // closed (their titles, between kTitleSeparator). Pages rebuilt on opening hold no
     // switches of their own here: they are left out. Lines sorted, so the text is stable. The lines of `kept` (what was
     // saved before) that no row nor grid of this session owns are kept as they are: a module that did not start this time
     // finds its settings again when it does.
@@ -298,6 +341,9 @@ private:
     std::string assignShortcut(Shortcut shortcut);
     std::string runShortcut(Shortcut shortcut);
     void activate(Page& page, Nav nav);
+    void fold(Page& page, const std::string& section, bool open);
+    void reveal(Page& page);
+    bool handleSections(Page& page, Nav nav);
     static void gridSettings(const Page& page, const std::string& path, std::vector<std::string>& lines);
     static void rowSettings(const Row& row, const std::string& key, std::vector<std::string>& lines);
     static int applyGridSettings(Page& page, const std::string& path, const std::unordered_map<std::string, std::string>& wanted);
@@ -308,6 +354,7 @@ private:
     std::string draft_;
     bool showPinned_ = true;
     int textSize_ = 0;
+    bool oneSectionOpen_ = false;
     std::map<std::string, std::string> unavailable_;
 };
 

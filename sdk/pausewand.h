@@ -10,10 +10,10 @@
  * A module is never stopped or unloaded: it lives as long as the game.
  *
  * Threads: the functions that build the menu (page, toggle, slider, choice, action, dynamic, grid, tile, alternate, image,
- * loading, describe, decorate, text, info) are called only in pw_module_start, or in the fill function of a dynamic page
- * or an item grid. Every other function may be called from any thread, the module's own included, unless its comment says
- * otherwise. Rows' callbacks (actions, fill, run, changed, value) run on the game's render thread: they must be quick, and
- * must never wait for the next frame (capture would deadlock there).
+ * loading, describe, decorate, text, info, section) are called only in pw_module_start, or in the fill function of a
+ * dynamic page or an item grid. Every other function may be called from any thread, the module's own included, unless
+ * its comment says otherwise. Rows' callbacks (actions, fill, run, changed, value) run on the game's render thread: they
+ * must be quick, and must never wait for the next frame (capture would deadlock there).
  *
  * Memory: strings are UTF-8, copied by the menu unless said otherwise. What a row points to (a bool, a float, an index,
  * a text buffer, `user`) stays in the module's memory, alive as long as the row: for a dynamic page, until it is rebuilt.
@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 6
+#define PW_SDK_VERSION_MINOR 7
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
@@ -232,6 +232,13 @@ typedef struct PwHost {
      * drawing before the game runs leaves it unseen for the session. Held from pw_module_start: the Pausewand page offers
      * no title screen's logo either. Any thread. */
     void (*holdDrawing)(bool hold);
+    /* since 1.7 (PW_HAS(host, section) first): files the row `label` of `page` under the section `title` (made the first
+     * time; the same title again adds to it); a section shows its rows by kind (values, sliders and choices, what acts
+     * once, switches), in the order named within a kind. The page then shows its rows under headings
+     * the player opens and closes, those no section names under a last one, "Other"; a page with none shows no
+     * headings. A label naming no row of `page` is ignored, so the same sections may be given to several pages. The
+     * title is translated like a row's label. Called as the building functions are (see Threads). */
+    void (*section)(PwPage* page, const char* title, const char* label);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

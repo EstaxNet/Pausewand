@@ -139,6 +139,12 @@ void describeRow(PwPage* handle, const char* line)
     page(handle).describe(text(line));
 }
 
+void addToSection(PwPage* handle, const char* title, const char* label)
+{
+    if (title && *title && label && *label)
+        page(handle).section(text(title), text(label));
+}
+
 void decoratePage(PwPage* handle, const char* icon, const char* subtitle)
 {
     page(handle).decorate(text(icon), text(subtitle));
@@ -377,6 +383,7 @@ PwHost hostApi(Menu& menu)
         .pixels = setPixels,
         .atTitle = setAtTitle,
         .holdDrawing = holdDrawing,
+        .section = addToSection,
     };
 }
 

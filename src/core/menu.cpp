@@ -31,6 +31,26 @@ std::ptrdiff_t rankIn(const std::vector<std::string>& order, const std::string& 
     return found == order.end() ? -1 : found - order.begin();
 }
 
+// A row's group inside a section, in this order: what it shows (a value), what it scales (a slider, a choice), what it
+// does once (an action, an amount typed, a page), then its switches.
+int kindRank(const Row& row)
+{
+    enum Rank { kValue, kScale, kOnce, kSwitch };
+    return std::visit(
+        [](const auto& kind) {
+            using T = std::decay_t<decltype(kind)>;
+            if constexpr (std::is_same_v<T, Toggle>)
+                return kSwitch;
+            else if constexpr (std::is_same_v<T, Action> || std::is_same_v<T, Text> || std::is_same_v<T, Link>)
+                return kOnce;
+            else if constexpr (std::is_same_v<T, Slider> || std::is_same_v<T, Choice>)
+                return kScale;
+            else
+                return kValue;
+        },
+        row.kind);
+}
+
 } // namespace
 
 void Page::order(std::vector<std::string> titles)
@@ -203,12 +223,14 @@ void Page::filter()
     selected_ = visible_.empty() ? 0 : std::min(selected_, visible_.size() - 1);
 }
 
-// A list page built again from its module, on the same row (the last one if it has fewer now).
+// A list page built again from its module, on the same row (the last one if it has fewer now) or section heading.
 void Page::rebuildOnRow()
 {
     const std::size_t selected = selected_;
+    std::string heading = std::move(heading_);
     rebuild(false);
     selected_ = rows_.empty() ? 0 : std::min(selected, rows_.size() - 1);
+    heading_ = std::move(heading);
 }
 
 void Page::rebuild(bool keepState)
@@ -231,6 +253,8 @@ void Page::rebuild(bool keepState)
         search_.clear();
     }
     rows_.clear();
+    sectionLabels_.clear(); // a fill gives its sections again with its rows
+    heading_.clear();
     tiles_.clear();
     checked_.clear();
     loading_.clear();
@@ -340,6 +364,89 @@ void Page::decorate(std::string icon, std::string subtitle)
     subtitle_ = std::move(subtitle);
 }
 
+void Page::section(std::string title, std::string label)
+{
+    const auto found = std::ranges::find(sectionLabels_, title, &decltype(sectionLabels_)::value_type::first);
+    if (found != sectionLabels_.end())
+        found->second.push_back(std::move(label));
+    else
+        sectionLabels_.push_back({std::move(title), {std::move(label)}});
+}
+
+std::vector<Section> Page::sections() const
+{
+    std::vector<Section> found;
+    std::vector<bool> taken(rows_.size());
+    for (const auto& [title, labels] : sectionLabels_) {
+        Section section{title, {}};
+        for (const std::string& label : labels)
+            for (std::size_t i = 0; i < rows_.size(); ++i)
+                if (!taken[i] && rows_[i].label == label) {
+                    taken[i] = true;
+                    section.rows.push_back(i);
+                }
+        if (!section.rows.empty())
+            found.push_back(std::move(section));
+    }
+    if (found.empty())
+        return found;
+    Section other{kOtherSection, {}};
+    for (std::size_t i = 0; i < rows_.size(); ++i)
+        if (!taken[i])
+            other.rows.push_back(i);
+    // A section the manifest itself titles "Other" takes them: two headings of one title would share focus and folding.
+    if (const auto named = std::ranges::find(found, other.title, &Section::title); named != found.end())
+        named->rows.insert(named->rows.end(), other.rows.begin(), other.rows.end());
+    else if (!other.rows.empty())
+        found.push_back(std::move(other));
+    // Each section's rows by kind, in the order named within a kind (after the merge: "Other" sorted whole).
+    for (Section& section : found)
+        std::ranges::stable_sort(section.rows, {}, [&](std::size_t i) { return kindRank(rows_[i]); });
+    return found;
+}
+
+std::vector<ListLine> Page::lines(std::span<const Section> sections) const
+{
+    std::vector<ListLine> shown;
+    if (sections.empty()) {
+        for (std::size_t i = 0; i < rows_.size(); ++i)
+            shown.push_back({0, i});
+        return shown;
+    }
+    for (std::size_t s = 0; s < sections.size(); ++s) {
+        shown.push_back({s, kHeading});
+        if (open(sections[s].title))
+            for (const std::size_t row : sections[s].rows)
+                shown.push_back({s, row});
+    }
+    return shown;
+}
+
+std::size_t Page::focus(std::span<const Section> sections, std::span<const ListLine> lines) const
+{
+    const auto first = [&](auto is) { return static_cast<std::size_t>(std::ranges::find_if(lines, is) - lines.begin()); };
+    const auto holdsSelected = [&](const ListLine& line) {
+        return line.row == kHeading && std::ranges::find(sections[line.section].rows, selected_) != sections[line.section].rows.end();
+    };
+    // The heading focused; else the selected row, also when that heading is gone (a page rebuilt without it, maybe
+    // without sections); else, the row hidden in a closed section, its heading.
+    std::size_t at = heading_.empty() ? lines.size() : first([&](const ListLine& line) {
+        return line.row == kHeading && sections[line.section].title == heading_;
+    });
+    if (at == lines.size())
+        at = first([&](const ListLine& line) { return line.row == selected_; });
+    if (at == lines.size())
+        at = first(holdsSelected);
+    return at == lines.size() ? 0 : at;
+}
+
+bool Page::headingFocused() const
+{
+    const auto shown = sections();
+    const auto list = lines(shown);
+    return !list.empty() && list[focus(shown, list)].row == kHeading;
+}
+
 Menu::Menu(std::string title) : root_(std::move(title)), path_{&root_} {}
 
 // The last character of UTF-8 text removed whole: its continuation bytes, then its first byte.
@@ -415,7 +522,8 @@ bool Menu::go(std::string_view path)
         const auto row = std::ranges::find(page.rows_, name, &Row::label);
         if (row == page.rows_.end())
             return false;
-        page.selected_ = static_cast<std::size_t>(row - page.rows_.begin());
+        page.focusRow(static_cast<std::size_t>(row - page.rows_.begin()));
+        reveal(page);
         if (end == path.size() && !value.empty()) {
             if (Choice* choice = std::get_if<Choice>(&row->kind)) {
                 const auto option = std::ranges::find(choice->options, value);
@@ -474,7 +582,7 @@ void Menu::click(Spot spot, std::size_t index, bool alternate)
     case Spot::Shortcut:
         // Its cap: a click waits for its key, a right click takes it away (switches and actions only).
         if (!page.isGrid() && index < page.rows_.size()) {
-            page.selected_ = index;
+            page.focusRow(index);
             if (alternate)
                 page.rows_[index].shortcut = 0;
             else
@@ -483,7 +591,7 @@ void Menu::click(Spot spot, std::size_t index, bool alternate)
         break;
     case Spot::Row:
         if (!page.isGrid() && index < page.rows_.size()) {
-            page.selected_ = index;
+            page.focusRow(index);
             const auto& kind = page.rows_[index].kind;
             // On a slider or a choice a right click steps back; a left click steps a slider on, and takes a choice round
             // as Enter does (Right stops at its last option). Any other row: Enter.
@@ -494,6 +602,13 @@ void Menu::click(Spot spot, std::size_t index, bool alternate)
                 handle(Nav::Right);
             else
                 handle(Nav::Select);
+        }
+        break;
+    case Spot::Heading:
+        // A section's heading: focused, then opened or closed as Enter does.
+        if (const auto sections = page.sections(); index < sections.size()) {
+            page.heading_ = sections[index].title;
+            fold(page, page.heading_, !page.open(page.heading_));
         }
         break;
     case Spot::Group:
@@ -606,6 +721,9 @@ void Menu::activate(Page& page, Nav nav)
                 return;
             Page& next = *link.page;
             next.rebuild(false);
+            // A page in sections whose focus never moved: on its first line, not on its first row wherever it is shown.
+            if (const auto sections = next.sections(); !sections.empty() && next.selected_ == 0 && next.heading_.empty())
+                next.heading_ = sections.front().title;
             path_.push_back(&next);
         },
     }, page.rows_[page.selected_].kind);
@@ -613,6 +731,61 @@ void Menu::activate(Page& page, Nav nav)
     // on the same row. After the visit, which held a reference to the row.
     if (nav == Nav::Select && action && page.fill_ && !page.isGrid() && path_.back() == &page)
         page.rebuildOnRow();
+}
+
+// Opens or closes a section of `page`; opening one closes the others when the player wants one open at a time.
+void Menu::fold(Page& page, const std::string& section, bool open)
+{
+    std::erase(page.closed_, section);
+    if (!open) {
+        page.closed_.push_back(section);
+        return;
+    }
+    if (oneSectionOpen_)
+        for (const Section& other : page.sections())
+            if (other.title != section && page.open(other.title))
+                page.closed_.push_back(other.title);
+}
+
+// The selected row of `page` shown: its section opened if it was closed.
+void Menu::reveal(Page& page)
+{
+    for (const Section& section : page.sections())
+        if (!page.open(section.title) && std::ranges::find(section.rows, page.selected_) != section.rows.end())
+            fold(page, section.title, true);
+}
+
+// Up and Down through what the list shows (the rows of closed sections skipped); on a heading, Enter opens or closes
+// its section, Right opens it, Left closes it; Left on a row that does not use it (a slider or a choice steps back)
+// closes the row's section, the focus on its heading. True when done here, false for the row to act on.
+bool Menu::handleSections(Page& page, Nav nav)
+{
+    const auto sections = page.sections();
+    const auto lines = page.lines(sections);
+    const std::size_t at = page.focus(sections, lines);
+    if (nav == Nav::Up || nav == Nav::Down) {
+        const ListLine& next = lines[(at + (nav == Nav::Up ? lines.size() - 1 : 1)) % lines.size()];
+        if (next.row == kHeading)
+            page.heading_ = sections[next.section].title;
+        else
+            page.focusRow(next.row);
+        return true;
+    }
+    if (sections.empty())
+        return false;
+    const std::string& title = sections[lines[at].section].title;
+    if (lines[at].row == kHeading) {
+        page.heading_ = title; // also when it had the focus for a row hidden under it
+        if (nav == Nav::Select || nav == Nav::Right || nav == Nav::Left)
+            fold(page, title, nav == Nav::Select ? !page.open(title) : nav == Nav::Right);
+        return true;
+    }
+    const auto& kind = page.rows_[lines[at].row].kind;
+    if (nav != Nav::Left || std::holds_alternative<Slider>(kind) || std::holds_alternative<Choice>(kind))
+        return false;
+    fold(page, title, false);
+    page.heading_ = title;
+    return true;
 }
 
 // Whether the page shown is rebuilt on opening, or made by one that is: its rows come and go, so nothing is kept on them.
@@ -626,7 +799,7 @@ bool Menu::insideFill() const
 void Menu::togglePin()
 {
     Page& page = *path_.back();
-    if (page.isGrid() || insideFill() || page.selected_ >= page.rows_.size())
+    if (page.isGrid() || insideFill() || page.selected_ >= page.rows_.size() || page.headingFocused())
         return;
     Row& row = page.rows_[page.selected_];
     if (!std::holds_alternative<Link>(row.kind) && (row.pinned || pinned().size() < kMaxPinned))
@@ -643,7 +816,7 @@ bool Menu::bindable(const Row& row) const
 void Menu::startBinding()
 {
     const Page& page = *path_.back();
-    if (page.isGrid() || page.selected_ >= page.rows_.size())
+    if (page.isGrid() || page.selected_ >= page.rows_.size() || page.headingFocused())
         return;
     binding_ = bindable(page.rows_[page.selected_]);
 }
@@ -708,11 +881,8 @@ void Menu::handle(Nav nav)
     if (count == 0)
         return;
 
-    if (nav == Nav::Up || nav == Nav::Down) {
-        page.selected_ = (page.selected_ + (nav == Nav::Up ? count - 1 : 1)) % count;
+    if (handleSections(page, nav))
         return;
-    }
-
     activate(page, nav);
 }
 
@@ -728,26 +898,44 @@ void eachPage(P& page, const std::string& path, F each)
             eachPage(*link->page, path.empty() ? link->page->title() : path + "/" + link->page->title(), each);
 }
 
+// Titles in one setting's value, between kTitleSeparator (a grid's favorites, a page's closed sections), and back.
+std::string joinedTitles(const std::vector<std::string>& titles)
+{
+    std::string text;
+    for (const std::string& title : titles) {
+        text += text.empty() ? std::string_view{} : kTitleSeparator;
+        text += title;
+    }
+    return text;
+}
+
+std::vector<std::string> splitTitles(const std::string& text)
+{
+    std::vector<std::string> titles;
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = std::min(text.find(kTitleSeparator, start), text.size());
+        if (end > start)
+            titles.push_back(text.substr(start, end - start));
+        start = end + kTitleSeparator.size();
+    }
+    return titles;
+}
+
+// A page's closed sections, under "<path>/#closed".
+constexpr std::string_view kClosedKey = "/#closed";
+
 } // namespace
 
 // A grid's settings as lines "<path>/#<setting>\t<value>": its quantity, favorites, order and recent items.
 void Menu::gridSettings(const Page& page, const std::string& path, std::vector<std::string>& lines)
 {
     lines.push_back(std::format("{}/#quantity\t{}", path, page.quantity()));
-    const auto joined = [](const std::vector<std::string>& titles) {
-        std::string text;
-        for (const std::string& title : titles) {
-            text += text.empty() ? std::string_view{} : kTitleSeparator;
-            text += title;
-        }
-        return text;
-    };
     if (!page.favorites_.empty())
-        lines.push_back(path + "/#favorites\t" + joined(page.favorites_));
+        lines.push_back(path + "/#favorites\t" + joinedTitles(page.favorites_));
     if (page.sort_ != 0)
         lines.push_back(path + "/#sort\t" + kSorts[page.sort_]);
     if (!page.recent_.empty())
-        lines.push_back(path + "/#recent\t" + joined(page.recent_));
+        lines.push_back(path + "/#recent\t" + joinedTitles(page.recent_));
 }
 
 // A row's settings under `key`: its shortcut, its pin, its value (switches, sliders and choices only).
@@ -777,6 +965,12 @@ std::string Menu::settings(std::string_view kept) const
             owned.insert(path + "/#");
             gridSettings(page, path, lines);
             return;
+        }
+        // The sections closed: the player's, on a page rebuilt on opening too (its sections known once it was opened).
+        if (!page.sectionLabels_.empty()) {
+            owned.insert(path + "/#");
+            if (!page.closed_.empty())
+                lines.push_back(path + std::string(kClosedKey) + "\t" + joinedTitles(page.closed_));
         }
         if (page.fill_)
             return; // rebuilt on opening: what it shows is the module's, not a setting
@@ -812,16 +1006,6 @@ std::string Menu::settings(std::string_view kept) const
 int Menu::applyGridSettings(Page& page, const std::string& path, const std::unordered_map<std::string, std::string>& wanted)
 {
     int applied = 0;
-    const auto split = [](const std::string& text) {
-        std::vector<std::string> titles;
-        for (std::size_t start = 0; start < text.size();) {
-            const std::size_t end = std::min(text.find(kTitleSeparator, start), text.size());
-            if (end > start)
-                titles.push_back(text.substr(start, end - start));
-            start = end + kTitleSeparator.size();
-        }
-        return titles;
-    };
     if (const auto found = wanted.find(path + "/#sort"); found != wanted.end())
         for (std::size_t i = 0; i < std::size(kSorts); ++i)
             if (found->second == kSorts[i]) {
@@ -829,11 +1013,11 @@ int Menu::applyGridSettings(Page& page, const std::string& path, const std::unor
                 ++applied;
             }
     if (const auto found = wanted.find(path + "/#favorites"); found != wanted.end()) {
-        page.favorites_ = split(found->second);
+        page.favorites_ = splitTitles(found->second);
         ++applied;
     }
     if (const auto found = wanted.find(path + "/#recent"); found != wanted.end()) {
-        page.recent_ = split(found->second);
+        page.recent_ = splitTitles(found->second);
         if (page.recent_.size() > kKeptRecent)
             page.recent_.resize(kKeptRecent);
         ++applied;
@@ -910,6 +1094,10 @@ int Menu::applySettings(std::string_view text)
         if (page.isGrid()) {
             applied += applyGridSettings(page, path, wanted);
             return;
+        }
+        if (const auto closed = wanted.find(path + std::string(kClosedKey)); closed != wanted.end()) {
+            page.closed_ = splitTitles(closed->second);
+            ++applied;
         }
         if (page.fill_)
             return;

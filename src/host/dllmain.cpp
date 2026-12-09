@@ -110,6 +110,8 @@ void addOwnSettings(xm::Menu& menu)
         sizes.push_back(std::format("{}%", std::lround(size * 100.0f)));
     own.choice("Text size", &menu.textSize(), sizes);
     own.describe("Everything in the menu larger: the sections become icons, fewer rows show at once.");
+    own.toggle("One section open at a time", &menu.oneSectionOpen());
+    own.describe("On pages split into sections, opening one closes the others.");
 }
 
 // A bug told from the menu: the player may say what happened, sees what goes with it, and one button opens the ticket,

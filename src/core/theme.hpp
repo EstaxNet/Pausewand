@@ -17,6 +17,14 @@ enum class Motif { Plain, Diamond, Ring, Notch };
 // or its card washed with the focus color.
 enum class FocusStyle { Outline, Bar, Bracket, Fill };
 
+// How a list page's section heading is drawn: on a row's card, on a tinted band across the line fading to the right, as
+// a title followed by a long rule on a plain fill, as a filled label (a tab) sitting on a thin rule, or as a tab across the
+// whole line (a plate).
+enum class SectionStyle { Card, Band, Rule, Tab, Plate };
+
+// The small sign before a section heading's title, in its accent color.
+enum class SectionMarker { None, Bar, Diamond, Ring, Square };
+
 // How the backdrop picture covers the menu: scaled to cover it (cropped), repeated at its own size, or set against the
 // right edge at the menu's height (a character's portrait).
 enum class BackdropFit { Cover, Tile, Right };
@@ -77,6 +85,12 @@ struct Theme {
     std::uint32_t titleGlow = 0;     // a halo around titles; 0 none
     FocusStyle focusStyle = FocusStyle::Outline;
     float focusPulse = 0.0f;         // seconds of one beat of the focus mark's light; 0 steady
+
+    // Section headings of a list page; their colors, when left out: `card`, `title` (its gradient), `accent`, `muted`.
+    SectionStyle sectionStyle = SectionStyle::Card;
+    SectionMarker sectionMarker = SectionMarker::None;
+    std::optional<std::uint32_t> sectionFill, sectionText, sectionAccent, sectionCount;
+    std::optional<std::uint32_t> sectionMarkerColor; // none: the section's accent
 };
 
 // The menu's own look, used when no module gives a theme.

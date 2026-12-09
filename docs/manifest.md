@@ -342,6 +342,31 @@ Rows named by world lines show on the World page instead (a button says it on it
 (positions, the map's marker) and before its switches, in the order the order lines give them. For what concerns the world rather than the character, such as
 revealing the map.
 
+## Sections
+
+```
+section <title> <row text> [row text...]
+```
+
+A long page in sections: the rows a section line names show under a heading with its title, which the player opens and
+closes (Enter or a click on it, Right opens, Left closes; Left on a row closes its section, but on a slider or a choice,
+which Left steps back). The heading says how many rows it holds and how many of its switches are on. A section belongs
+to the page its rows are on: the Player page, or the World page for rows a world line moved there. Its rows show by kind,
+values first, then sliders and choices, then buttons, amounts and pages, then switches, in the order its lines name
+them within a kind; several lines with the same title add to it. On a page in sections, the rows no section
+names show in a last one, "Other"; a page that no section line names a row of shows no headings, as before. Rows are
+named by the text the player reads in English, as for order lines; the title is a game text too, translated in the
+game's translations file. Which sections are closed is kept per game; every section is open the first time, and the
+Pausewand page offers "One section open at a time". A section line without a title or without a row, or whose title
+holds ` | ` (kept between the closed sections' titles), is refused (a `section` line alone, with nothing after it, is
+the inventory's: see below).
+
+```
+section Character Level Experience "Gain a level"
+section Survival "Infinite Health" "No fall damage"
+section Combat "Damage multiplier" "Kill nearby enemies"
+```
+
 ## Setting a field everywhere
 
 ```

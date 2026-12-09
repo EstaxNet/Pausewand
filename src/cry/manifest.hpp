@@ -33,6 +33,8 @@
 //                                       text, in the player's language), nil for one the character lacks (no row)
 //     gold <Lua>                        adds {count} money: the Player page's money buttons
 //     describe <row text> <line>        an explanation under that row
+//     section <title> <row text>...  those rows under a heading the player opens and closes, on the page they
+//                                    are on (a title again adds rows; rows no section names: under "Other")
 //
 // World page (each optional; position and teleport together):
 //     speed <Lua>                       sets the game's speed to {speed} (0.25 to 4): the Game speed choice
@@ -75,6 +77,8 @@
 //
 // A line starting with a space or a tab continues the line before it (a newline between them), so that Lua longer
 // than a line stays readable. A label with spaces is quoted.
+
+#include "core/manifest_syntax.hpp"
 
 #include <map>
 #include <optional>
@@ -142,6 +146,7 @@ struct Manifest {
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;
     std::map<std::string, std::string> descriptions; // row text -> its explanation
+    std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
 
     bool inventory() const { return !carried.empty(); }
 };

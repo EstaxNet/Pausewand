@@ -98,6 +98,32 @@ focus.style bracket
 focus.pulse 2.4
 ```
 
+## Section headings
+
+How the headings of a list page's sections are drawn (the version after Pausewand 0.6.4 on: an older menu refuses
+the theme). Left out, they look like a row's card.
+
+| Key | Value |
+|---|---|
+| `section.style` | `card` (the default: on a row's card), `band` (a tinted band across the line, fading out over its right half), `rule` (the title on a plain fill, then a long rule to the right edge, as a chapter heading), `tab` (a filled label as wide as the chevron, title and count, the count in a cell of the `card` color, sitting on a thin rule across the rest of the line; its top corners cut under motif `notch`) or `plate` (a tab across the whole line, no rule; the "N on" pill on a cell of the `card` color too). |
+| `section.fill` | A color: the card, band, plain fill or label under the title (`card` when left out). |
+| `section.text` | A color: the title (`title` and its gradient when left out; given, the gradient is not used). |
+| `section.count` | A color: how many rows the section holds, "· 8" (`muted` when left out). |
+| `section.accent` | A color: the chevron (the label's text color on a `tab`), the rule and the marker (`accent` when left out; the chevron keeps `muted` until it is given). |
+| `section.marker` | `none` (the default), `bar`, `diamond`, `ring` or `square`, then a color (optional, `section.accent` when left out): a small sign before the title (before the label on a `tab`). |
+
+The heading that has focus keeps the theme's `focus.style` mark, over the focused card's color where the style leaves
+the line open. The title must read on `section.fill` as a title does on a card (4.5:1), and the count as `muted` text
+(5.4:1); keep `section.fill` nearly opaque on a bright backdrop.
+
+```
+section.style rule
+section.marker diamond #C0262D
+section.fill #101316E6
+section.text #E4E8EB
+section.accent #6F7C86
+```
+
 A malformed line is refused with its line number in the log, and the look stays as it was.
 
 ## Editing live
