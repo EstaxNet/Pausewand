@@ -60,7 +60,6 @@ using Clock = std::chrono::steady_clock;
 constexpr UINT kFramesInFlight = 3;
 // ImGui uses a few; the rest are tile pictures, one per game texture shown (1 111 in one RPG's inventory).
 constexpr UINT kSrvCount = 4096;
-constexpr UINT kOffscreenSrv = kSrvCount - 1;
 constexpr DXGI_FORMAT kOffscreenFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 // UI white level in HDR, recommended by the ITU (BT.2408).
 constexpr float kPaperWhiteNits = 203.0f;
@@ -160,6 +159,14 @@ struct Renderer {
     ComPtr<ID3D12CommandQueue> uploadQueue;
     ComPtr<ID3D12DescriptorHeap> rtvHeap; // 0: menu texture, 1: game buffer
     ComPtr<ID3D12DescriptorHeap> srvHeap;
+    // The composite's own view of the menu's picture, in a heap of its own, made again whenever the picture is, the
+    // menu opens or the drawing resumes: a CryEngine game drawn over during its loading read the picture through the
+    // big heap as empty for the session (CHANGELOG, known issues). Under g_drawLock, as every field the drawing touches.
+    ComPtr<ID3D12DescriptorHeap> compositeHeap;
+    bool compositeHeapStale = true;
+    bool drewLastFrame = false; // the last Present drew the menu, a banner or the overlay: drawing that resumes remakes it
+    // Heaps replaced while a frame in flight may still read them: each kept until the fence passes its value.
+    std::vector<std::pair<ComPtr<ID3D12DescriptorHeap>, UINT64>> retiredHeaps;
     std::vector<UINT> freeSrv;
     UINT rtvSize = 0;
     UINT srvSize = 0;
@@ -192,6 +199,7 @@ struct Renderer {
     float logoOpacity = 0; // the title logo's fade, 0 to 1: render thread only (prepareFrame steps it, buildUi draws)
     std::atomic<bool> atTitle = false; // the game at its title screen, as its module says (setAtTitle): the logo shown
     std::atomic<bool> drawingHeld = false; // a module's holdDrawing: nothing drawn, the menu shut, its keys ignored
+    bool openWhenDrawn = false; // the menu's key pressed while the drawing was held: opened once it is not (g_drawLock)
     int modules = 0;
 
     // D3D11: the menu draws in its own context state, swapped in and out around it, so the game's bindings
@@ -338,10 +346,28 @@ bool waitIdle()
     return !g.fence || waitFor(kLatest);
 }
 
+// Every frame's drawing and every resize, one at a time: a CryEngine game presents from its render thread in play and
+// may from its loading thread during loads (CryEngine 5's RenderLoadingThread). "Render thread" in this file means
+// whichever thread presents: what it alone touches is guarded by this lock.
+std::mutex g_drawLock;
+
+// Each thread that presents, said in the log the first time (a second thread drawing is what the lock above is for).
+// Called under g_drawLock.
+void noteDrawingThread()
+{
+    constexpr std::size_t kMostThreadsSaid = 8; // more: a game presenting from a pool, not worth a line each
+    static std::vector<DWORD> seen;
+    if (const DWORD now = GetCurrentThreadId(); seen.size() < kMostThreadsSaid && std::ranges::find(seen, now) == seen.end()) {
+        seen.push_back(now);
+        log("Present from thread {}", now);
+    }
+}
+
 // Before the game resizes its buffers: the menu's work on them done. The resize is the game's and goes on whatever: the
 // menu keeps no reference to its buffers, and its queue, held, holds the game's own work on them too.
 void waitBeforeResize()
 {
+    const std::lock_guard drawing(g_drawLock);
     if (waitIdle())
         return;
     // The menu's last work on the old buffers is not done: it never touches the new ones, off for the session.
@@ -436,7 +462,7 @@ bool init(IDXGISwapChain3* swapChain)
         return false;
     g.rtvSize = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     g.srvSize = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    for (UINT i = kOffscreenSrv; i > 0; --i)
+    for (UINT i = kSrvCount; i > 0; --i)
         g.freeSrv.push_back(i - 1);
 
     for (auto& allocator : g.allocators)
@@ -508,9 +534,31 @@ bool ensureOffscreen(UINT width, UINT height)
         return false;
     g.offscreen->SetName(L"Pausewand");
     g.device->CreateRenderTargetView(g.offscreen.Get(), nullptr, rtv(0));
-    g.device->CreateShaderResourceView(g.offscreen.Get(), nullptr, srvCpu(kOffscreenSrv));
     g.offscreenWidth = width;
     g.offscreenHeight = height;
+    g.compositeHeapStale = true;
+    return true;
+}
+
+// The composite's heap, made again when stale (the picture made again, the menu opened): one shader-visible view of
+// the menu's picture. The old one is kept until the GPU is past the frames that may read it, without waiting for it.
+bool ensureCompositeHeap()
+{
+    const UINT64 done = g.fence->GetCompletedValue();
+    std::erase_if(g.retiredHeaps, [&](const auto& retired) { return retired.second <= done; });
+    if (g.compositeHeap && !g.compositeHeapStale)
+        return true;
+    const D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    if (!ok(g.device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)), "composite heap"))
+        return false;
+    g.device->CreateShaderResourceView(g.offscreen.Get(), nullptr, heap->GetCPUDescriptorHandleForHeapStart());
+    if (g.compositeHeap) {
+        const std::lock_guard lock(g.waitLock); // g.fenceValue: the latest work submitted, which may read the old heap
+        g.retiredHeaps.emplace_back(std::move(g.compositeHeap), g.fenceValue);
+    }
+    g.compositeHeap = std::move(heap);
+    g.compositeHeapStale = false;
     return true;
 }
 
@@ -636,8 +684,17 @@ void applyInput(Menu& menu, HWND window, Clock::time_point now)
         GetWindowTextA(GetForegroundWindow(), title, sizeof(title));
         log("Insert pressed while another window is in front: \"{}\"", title);
     }
-    if (g.drawingHeld) // a module holds the drawing (holdDrawing): its keys and shortcuts not taken (shut by prepareFrame)
+    if (g.drawingHeld) { // a module holds the drawing (holdDrawing): its keys and shortcuts not taken (shut by prepareFrame)
+        // The menu's key is kept, though: the menu opens as soon as it can be drawn; pressed again, it no longer will. Not
+        // at the title screen, where the menu does not open anyway: a press there is forgotten.
+        if (g.atTitle)
+            g.openWhenDrawn = false;
+        else if (nav.toggle) {
+            g.openWhenDrawn = !g.openWhenDrawn;
+            log("menu key while the game loads: {}", g.openWhenDrawn ? "the menu opens once it can be drawn" : "no longer");
+        }
         return;
+    }
     // At the game's title screen (its module says so: atTitle), menu closed, the menu does not open and the rows'
     // shortcuts do nothing: nothing of a game is there yet. Asked again after a toggle, which may have closed it.
     const auto waiting = [&] { return g.atTitle && !menu.isOpen(); };
@@ -683,7 +740,7 @@ std::string supportVersion();
 std::string windowTitle(HWND window)
 {
     wchar_t title[256] = {};
-    GetWindowTextW(window, title, 256);
+    InternalGetWindowText(window, title, 256); // no message sent: the window's thread may be waiting for g_drawLock
     char text[768] = {};
     WideCharToMultiByte(CP_UTF8, 0, title, -1, text, sizeof(text), nullptr, nullptr);
     return text[0] ? text : "game";
@@ -792,6 +849,15 @@ std::optional<FrameUi> prepareFrame(HWND window)
         g.logoOpacity = 0;
         return std::nullopt;
     }
+    if (g.openWhenDrawn && !g.atTitle) { // asked while the drawing was held (applyInput): now it is drawn
+        g.openWhenDrawn = false;
+        if (!menu->isOpen()) {
+            menu->toggleOpen();
+            log("menu opened (asked while the game loaded)");
+        }
+    }
+    if (menu->isOpen() && !g.menuOpen)
+        g.compositeHeapStale = true; // opened, whatever was drawn while it was closed: the composite's view made anew
     g.menuOpen = menu->isOpen();
     stepLogoFade(menu->isOpen(), frame.delta);
     // Menu closed: drawn only for a banner, the pinned options, a module's overlay or the title screen's logo (fading).
@@ -1030,10 +1096,20 @@ void logOffscreenPixel(ID3D12CommandQueue* queue)
              });
 }
 
+// Whether this Present draws: drawing that resumes after Presents that did not (the overlay after a load, a banner, the
+// menu) gets the composite's view made anew.
+void noteDrawing(bool drawing)
+{
+    if (drawing && !g.drewLastFrame)
+        g.compositeHeapStale = true;
+    g.drewLastFrame = drawing;
+}
+
 // Returns true if GPU work was submitted.
 bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND window, DXGI_COLOR_SPACE_TYPE colorSpace)
 {
     const auto frame = prepareFrame(window);
+    noteDrawing(frame.has_value());
     bool copiesWaiting = false;
     {
         const std::lock_guard lock(g.copyLock);
@@ -1069,7 +1145,7 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
         recordCopies(g.list.Get());
         return submitList(queue, *slot);
     }
-    if (!ensureOffscreen(width, height) || !ensurePipeline(targetDesc.Format))
+    if (!ensureOffscreen(width, height) || !ensurePipeline(targetDesc.Format) || !ensureCompositeHeap())
         return false;
 
     const UINT mode = compositeMode(colorSpace, targetDesc.Format);
@@ -1111,11 +1187,13 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
     const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &scissor);
+    ID3D12DescriptorHeap* compositeHeaps[] = {g.compositeHeap.Get()};
+    list->SetDescriptorHeaps(1, compositeHeaps);
     list->SetGraphicsRootSignature(g.rootSignature.Get());
     list->SetPipelineState(g.pso.Get());
     const UINT constants[2] = {g.compositeTest ? 3u : mode, std::bit_cast<UINT>(kPaperWhiteNits)};
     list->SetGraphicsRoot32BitConstants(0, 2, constants, 0);
-    list->SetGraphicsRootDescriptorTable(1, srvGpu(kOffscreenSrv));
+    list->SetGraphicsRootDescriptorTable(1, g.compositeHeap->GetGPUDescriptorHandleForHeapStart());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     list->DrawInstanced(3, 1, 0, 0);
     const auto toPresent = transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
@@ -1802,6 +1880,8 @@ private:
     // D3D12 when the swapchain was created on a queue, D3D11 otherwise (created on the device).
     bool draw()
     {
+        const std::lock_guard drawing(g_drawLock);
+        noteDrawingThread();
         return drawGuarded(inner_.Get(), queue_.Get(), window_, colorSpace_);
     }
 

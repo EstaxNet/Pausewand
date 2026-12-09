@@ -19,6 +19,13 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- D3D12: the menu's picture is read by the composite through a descriptor heap of its own, made again whenever the
+  drawing resumes (the menu opening, a banner, the overlay after a load), the old one freed once the GPU is past it: in a CryEngine RPG, Pausewand drawn before the game's loading was over (its title screen, a notice) left
+  the menu invisible for the session; it now shows (the known issue below, resolved).
+- A game that holds the menu's drawing while it loads (a CryEngine manifest's `holddrawing playing`): the
+  menu's key pressed meanwhile is kept, and the menu opens as soon as it can be drawn (pressed again, it no longer
+  will; at the title screen, where the menu does not open, it is forgotten); it was silently lost. Every frame's drawing and every resize now go one at a time, whatever thread presents,
+  and the log says which thread presents when it changes.
 - The pinned options are drawn on the theme's panel, as the banner is: a nearly clear card no longer turns white
   under their white text.
 - Pausewand's logo at the title screen fades in and out instead of appearing and vanishing at once.
