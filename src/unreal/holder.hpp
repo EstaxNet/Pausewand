@@ -84,6 +84,7 @@ private:
     void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
     void raise(const Reader& ue, Item& item); // a regen value's pass
+    float maxOf(const Item& item) const;      // a float value's max, its max field (times the second, "A*B")
     void removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick);
     void grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsigned tick);
     bool takeBackGrant(const Reader& ue, Item& item);

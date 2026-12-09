@@ -388,6 +388,16 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
         value.constant = held;
     } else {
         value.maxField = hold;
+        // "A*B": the max is A times B (a count of segments times each one's size), float or gas.
+        if (const auto star = hold.find('*'); star != std::string::npos) {
+            value.maxField = hold.substr(0, star);
+            value.maxTimes = hold.substr(star + 1);
+            if (value.maxField.empty() || value.maxTimes.empty() || value.maxTimes.contains('*') ||
+                value.kind == ValueKind::Int32) {
+                error = std::format("line {}: a max of two fields is <field>*<field>, float or gas, not {}", number, hold);
+                return std::nullopt;
+            }
+        }
     }
     // After a max field: `regen <percent>...`, the field raised toward it by that much of it per second (several: the
     // player's choice, from the slowest up).
@@ -896,6 +906,23 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!command)
                 return std::nullopt;
             ManifestEach each{command->label, command->objectClass, command->function, {}, {}, false, {}};
+            // "near <metres>", after the arguments and before when: only the objects that close to the character, the
+            // others once it comes.
+            constexpr double kMostNear = 1000; // metres: farther, the world around is not loaded anyway
+            const auto whenWord = std::ranges::find(command->args, std::string("when"));
+            if (const auto nearWord = std::find(command->args.begin(), whenWord, std::string("near")); nearWord != whenWord) {
+                double metres = 0;
+                const auto metresWord = nearWord + 1 != whenWord ? *(nearWord + 1) : std::string();
+                const auto [end, failure] = std::from_chars(metresWord.data(), metresWord.data() + metresWord.size(), metres);
+                if (failure != std::errc{} || end != metresWord.data() + metresWord.size() || !std::isfinite(metres) ||
+                    metres <= 0 || metres > kMostNear || nearWord + 2 != whenWord) {
+                    error = std::format("line {}: each ... near <metres, above 0, {} at most> [when ...], after the "
+                                        "arguments", number, kMostNear);
+                    return std::nullopt;
+                }
+                each.nearMetres = metres;
+                command->args.erase(nearWord, whenWord);
+            }
             if (const auto when = std::ranges::find(command->args, std::string("when")); when != command->args.end()) {
                 auto word = when + 1;
                 each.conditionNot = word != command->args.end() && *word == "not";
@@ -1086,6 +1113,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
     }
+    // Regen lines of one label share one row: one list of rates (a choice, or one rate).
+    for (const ManifestValue& a : manifest.values)
+        for (const ManifestValue& b : manifest.values)
+            if (!a.regen.empty() && a.label == b.label && b.regen != a.regen) {
+                error = std::format("hold {}: its regen lines give different rates, or not all are regen", a.label);
+                return std::nullopt;
+            }
     if (!manifest.summons.empty() && !manifest.summoner) {
         error = "summon lines need a summoner line";
         return std::nullopt;
@@ -1138,7 +1172,7 @@ std::string toLine(const ManifestValue& value)
     } else if (value.constant)
         line += std::format(" ={}", *value.constant);
     else if (!value.maxField.empty())
-        line += " " + value.maxField;
+        line += " " + value.maxField + (value.maxTimes.empty() ? "" : "*" + value.maxTimes);
     if (!value.regen.empty()) {
         line += " regen";
         for (const double percent : value.regen)
@@ -1352,6 +1386,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " /";
         for (const std::string& arg : each.offArgs)
             text += " " + arg;
+        if (each.nearMetres > 0)
+            text += std::format(" near {}", each.nearMetres);
         if (!each.condition.empty())
             text += (each.conditionNot ? " when not " : " when ") + each.condition;
         for (const std::string& arg : each.conditionArgs)

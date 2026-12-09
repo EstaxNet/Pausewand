@@ -8,6 +8,7 @@
 #include "eaches.hpp"
 
 #include "descriptions.hpp"
+#include "objects.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -33,6 +34,8 @@ namespace {
 constexpr auto kBudget = std::chrono::milliseconds(25);
 constexpr auto kRescan = std::chrono::seconds(2);    // how often new objects are looked for while on
 constexpr auto kRecheck = std::chrono::seconds(2);   // how often the objects already known are looked at again
+// The same for a line acting near the character: an item 5 m away is passed in about 1.5 s at a sprint.
+constexpr auto kRecheckNear = std::chrono::milliseconds(500);
 constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before anything is done
 
 const PwHost* g_host = nullptr;
@@ -42,6 +45,7 @@ Object g_object;
 struct Group {
     std::string label;
     std::vector<xm::ManifestEach> lines;
+    std::chrono::milliseconds recheck = kRecheck; // kRecheckNear when a line acts near the character
     bool on = false; // the switch, written by the menu
     // The holder's thread only.
     std::unordered_set<std::uintptr_t> applied;
@@ -124,10 +128,20 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
 }
 
 // Whether the line acts on the object now: its "when" function returns true (false after "when not"), or it has none.
+// The condition may also be a Bool field of the object, read (a flag no function tells: an item's bDestroyed).
 bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
 {
     bool yes = false;
-    return line.condition.empty() || (callOn(ue, object, line.label, line.condition, line.conditionArgs, &yes) && yes != line.conditionNot);
+    if (line.condition.empty())
+        return true;
+    if (line.conditionArgs.empty())
+        if (const auto field = objects::fieldOf(ue, ue.classOf(object), line.condition); field && field->type == "BoolProperty") {
+            constexpr std::uint8_t kWholeByte = 0xFF; // a bool whose mask was not read: its byte
+            std::uint8_t flag = 0;
+            return g_host->read(object + static_cast<std::uintptr_t>(field->offset + field->boolByte), &flag, 1) &&
+                   ((flag & (field->boolMask ? field->boolMask : kWholeByte)) != 0) != line.conditionNot;
+        }
+    return callOn(ue, object, line.label, line.condition, line.conditionArgs, &yes) && yes != line.conditionNot;
 }
 
 // Whether an object already done still counts as done. After "when not" always: the call itself turns the answer (a
@@ -135,6 +149,20 @@ bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
 bool stillWanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
 {
     return line.conditionNot || wanted(ue, object, line);
+}
+
+// Whether the object is within `metres` of the character (0: no limit); where either is not known, not yet.
+bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t pawn, double metres)
+{
+    constexpr double kCmPerMetre = 100;
+    if (metres <= 0)
+        return true;
+    const auto here = objects::placeOf(ue, *g_host, pawn);
+    const auto there = objects::placeOf(ue, *g_host, object);
+    if (!here || !there)
+        return false;
+    const double dx = (*there)[0] - (*here)[0], dy = (*there)[1] - (*here)[1], dz = (*there)[2] - (*here)[2];
+    return dx * dx + dy * dy + dz * dz <= metres * metres * kCmPerMetre * kCmPerMetre;
 }
 
 // An object to leave alone now: one whose outer is an AI controller without its character (being torn down, in a
@@ -167,7 +195,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
     if (on) {
         // Once the last ones are done: pending stays bounded, and a walk (which waits for it to empty) can start. Not
         // while a walk is due: refilled before it starts, it would never start, and new objects never be found.
-        if (!group.known.empty() && group.pending.empty() && now - group.knownAt > kRecheck &&
+        if (!group.known.empty() && group.pending.empty() && now - group.knownAt > group.recheck &&
             (group.scanAt || now - group.scanned <= kRescan)) {
             group.knownAt = now;
             for (const std::uintptr_t object : group.known)
@@ -242,8 +270,8 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
             group.pending.pop_front();
             const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
             const auto* first = group.lineFor(objectClass);
-            if (!first || unsettled(ue, object) || !wanted(ue, object, *first))
-                continue; // gone meanwhile, or not to act on now (looked at again at the next scan)
+            if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, first->nearMetres) || !wanted(ue, object, *first))
+                continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
             for (std::size_t l = 0; l < group.lines.size(); ++l)
                 if (group.acts(l, objectClass))
                     callOn(ue, object, group.lines[l].label, group.lines[l].function, group.lines[l].onArgs);
@@ -294,6 +322,8 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             host->describe(page, descriptions::of(line.label, group->one ? "" : "Every character the game has, the ones that appear later too."));
         }
         group->lines.push_back(line);
+        if (line.nearMetres > 0)
+            group->recheck = kRecheckNear;
     }
     // Ten times a second at most, one request per switch waiting at most: while on, until every object is done, then
     // every 2 s for new ones; once off, until what was done is undone. A request waiting more than 2 s (dropped during a

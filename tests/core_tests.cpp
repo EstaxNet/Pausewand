@@ -1326,6 +1326,14 @@ static void manifestParsing()
           xm::toLine(rates->values[0]).ends_with("regen 0.5 1 2 by Heal {amount}"));
     CHECK(!parseManifest("hold R A Health gas MaxHealth regen 2 1\n", error));
     CHECK(!parseManifest("hold R A Health gas MaxHealth regen\n", error));
+    // A max of two fields multiplied: segments times each one's size.
+    const auto product = parseManifest("hold Blood VampireAttributeSet Blood gas BloodPerSegment*BloodSegmentCount regen 1\n", error);
+    CHECK(product && product->values[0].maxField == "BloodPerSegment" && product->values[0].maxTimes == "BloodSegmentCount" &&
+          xm::toLine(product->values[0]).contains("gas BloodPerSegment*BloodSegmentCount regen 1"));
+    CHECK(!parseManifest("hold B A F gas *Count\n", error) && error.find("two fields") != std::string::npos);
+    CHECK(!parseManifest("hold B A F gas Per*\n", error));
+    CHECK(!parseManifest("hold B A F gas A*B*C\n", error));
+    CHECK(!parseManifest("hold B A F int32 A*B\n", error));
     CHECK(!parseManifest("hold H A Health gas =5 regen 2\n", error) && error.find("regen") != std::string::npos);
     CHECK(!parseManifest("hold H A Health int32 Max regen 2\n", error));
     CHECK(!parseManifest("hold H A Health gas Max regen 0\n", error));
@@ -1861,6 +1869,23 @@ static void eachLines()
           flag->eaches[0].condition == "HasFlag" && flag->eaches[0].conditionArgs == std::vector<std::string>{"text:map_open"});
     CHECK(toText(*flag).contains("each \"Travel anywhere\" Quests_C SetFlag text:map_open true when not HasFlag text:map_open\n"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when not\n", error) && error.starts_with("line 1: each"));
+    // "near <metres>": only the objects that close, read before when and written back.
+    const auto loot = parseManifest("each \"Auto loot\" BP_Rubbish_C Pickup near 4 when not Not_Has_AnyValidItem\n", error);
+    CHECK(loot && loot->eaches[0].nearMetres == 4 && loot->eaches[0].onArgs.empty() &&
+          loot->eaches[0].condition == "Not_Has_AnyValidItem" && loot->eaches[0].conditionNot);
+    CHECK(toText(*loot).contains("each \"Auto loot\" BP_Rubbish_C Pickup near 4 when not Not_Has_AnyValidItem\n"));
+    CHECK(!parseManifest("each L C F near\n", error) && error.find("near") != std::string::npos);
+    CHECK(!parseManifest("each L C F near 0\n", error));
+    CHECK(!parseManifest("each L C F near 4 extra\n", error));
+    // After off arguments too; a "near" among the when's arguments is one of them.
+    const auto offNear = parseManifest("each L C F a / b near 4 when not Flag\n", error);
+    CHECK(offNear && offNear->eaches[0].offArgs == std::vector<std::string>{"b"} && offNear->eaches[0].nearMetres == 4 &&
+          toText(*offNear).contains("each L C F a / b near 4 when not Flag\n"));
+    const auto whenNear = parseManifest("each L C F a when HasTag near\n", error);
+    CHECK(whenNear && whenNear->eaches[0].nearMetres == 0 && whenNear->eaches[0].conditionArgs == std::vector<std::string>{"near"});
+    // Regen lines of one label: one list of rates.
+    CHECK(!parseManifest("hold R A F gas M regen 1 2\nhold R A G gas N regen 1 3\n", error) && error.find("different rates") != std::string::npos);
+    CHECK(parseManifest("hold R A F gas M regen 1 2\nhold R A G gas N regen 1 2\n", error));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled when HasPawn / true\n", error) && error.starts_with("line 1: each"));
 }
 

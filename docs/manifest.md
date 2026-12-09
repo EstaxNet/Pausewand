@@ -168,8 +168,9 @@ Lines that make the same switch text share one switch: "Infinite Health" can hol
 another form at once, and a quoted `"Super damage"` can group several values.
 
 A **value** (a `hold` line without a flag) is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
-base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), or `=` and a number
-(`=0`, for a "damage taken" counter). After a max field, `regen <percent>` makes it a regeneration instead (`float` or
+base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), two fields multiplied
+(`BloodPerSegment*BloodSegmentCount`: a max made of segments; `float` or `gas`), or `=` and a number (`=0`, for a
+"damage taken" counter). After a max field, `regen <percent>` makes it a regeneration instead (`float` or
 `gas`): the field is raised toward its max by that percent of it each second, never past it, and left alone at 0 (a
 death stays the game's). Several percents, rising, make the row a choice instead of a switch: Off, then each rate
 ("1% a second"), Off at first:
@@ -280,17 +281,20 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 ## Calling a function on many objects
 
 ```
-each <label> <class> <function> [arguments] [/ arguments] [when [not] <function> [arguments]]
+each <label> <class> <function> [arguments] [/ arguments] [near <metres>] [when [not] <function> [arguments]]
 ```
 
 While the switch is on, the function is called once on every object of that class (that class exactly), and on the
 ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one walk; the first line of a class gives the `when` for its objects. After `/`, the arguments of a call made when the switch goes off. After `when`, a function of
 the object, with its arguments, that returns true for the objects to act on (false after `when not`); an object for
 which that changes is left, and acted on again when it changes back (looked at every 2 s). So a flag the game clears
-is set again:
+is set again. `when` may name a Bool field of the object instead of a function (a flag no function tells). After
+`near`, only the objects within that many metres of the character, the others once it comes close: items picked up
+as the character walks by.
 
 ```
 each "Travel from anywhere" Quests_C SetFlag text:map_open true when not HasFlag text:map_open
+each "Auto loot" BP_Rubbish_C Pickup near 5 when not bDestroyed
 ```
 
 A class with `>`, as a button line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the

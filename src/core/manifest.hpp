@@ -90,6 +90,7 @@ struct ManifestValue {
     ValueKind kind = ValueKind::Float;
     std::string maxField;           // the field to copy, empty if none
     std::optional<double> constant; // or the number to keep
+    std::string maxTimes;           // written "A*B": B, the max being maxField times it; empty if none
     // With a max field: raised toward it by this percent of it per second, not held at it; several: the player's choice
     // (`hold ... <max field> regen <percent>... [by <function> <arguments>]`), `source` then pointing at the one chosen
     // (0: off).
@@ -269,6 +270,7 @@ struct ManifestEach {
     std::string condition; // after "when"; empty: every object
     std::vector<std::string> conditionArgs; // its arguments
     bool conditionNot = false; // "when not": the objects for which it returns false
+    double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
 };
 
 // A switch under which the game's calls of a function about the player never reach it: the calls whose parameter holds

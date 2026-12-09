@@ -21,6 +21,12 @@ namespace xm::unreal {
 // A grant's call on its owner (an ability system component): the parameter block filled by name (the effect's class,
 // level 1, every stack of a copy), where its return value and its Handle parameter are. Function 0 if the owner lacks it.
 namespace {
+
+// Where a value's number is read and written: an attribute's current value, else the field itself.
+constexpr std::uintptr_t currentAt(ValueKind kind)
+{
+    return kind == ValueKind::Gas ? kAttributeCurrentValue : 0;
+}
 struct GrantCall {
     std::uintptr_t function = 0;
     std::vector<std::uint8_t> params;
@@ -36,6 +42,7 @@ struct Holder::Item {
     std::uintptr_t owner = 0;
     std::uintptr_t address = 0;  // value: the field (float, int32 or FGameplayAttributeData)
     std::uintptr_t max = 0;      // value: the field to copy, if the manifest names one instead of a number
+    std::uintptr_t maxTimes = 0; // value: a max field "A*B": B, the max being A times B
     std::uintptr_t function = 0; // effect: the owner's RemoveActiveGameplayEffectBySourceEffect
     // grant: the owner's BP_ApplyGameplayEffectToSelf (returns the copy's handle), GetGameplayEffectCount (returns the
     // count) and RemoveActiveGameplayEffect (takes a handle).
@@ -208,6 +215,9 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
     };
     item.address = address(value.field);
     item.max = address(value.maxField);
+    item.maxTimes = value.maxTimes.empty() ? 0 : address(value.maxTimes);
+    if (!value.maxTimes.empty() && !item.maxTimes)
+        item.max = 0; // half of a max "A*B" found: not ready
     report(access_, item.lastReport, item.ready() ? std::format("{} found on {}", value.label, value.owner)
                                                   : std::format("{} not found ({} {})", value.label, value.owner, value.field));
 }
@@ -323,6 +333,17 @@ void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
     access_.log(failed.empty() ? std::format("game speed: x{}", speed) : "game speed: " + failed);
 }
 
+// A float or an attribute's max: its max field's (current) value, times the second one's for a max "A*B".
+float Holder::maxOf(const Item& item) const
+{
+    const std::uintptr_t at = currentAt(item.value->kind);
+    float max = 0, times = 1;
+    access_.read(item.max + at, &max, 4);
+    if (item.maxTimes)
+        access_.read(item.maxTimes + at, &times, 4);
+    return max * times;
+}
+
 // A regen value raised toward its max by the time gone since its last pass: a float, or an attribute's current value and
 // its base, or (`by`) the game's own function given the health due once a second. Left alone full, or at 0 (a death is
 // the game's).
@@ -341,10 +362,10 @@ void Holder::raise(const Reader& ue, Item& item)
     const float percent = value.regen.size() > 1 && value.source ? std::atomic_ref(const_cast<float&>(*value.source)).load()
                                                                  : static_cast<float>(value.regen.front());
     const float rate = percent / 100.0f * seconds; // of the max
-    const std::uintptr_t current = item.address + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0);
-    float have = 0, max = 0;
+    const std::uintptr_t current = item.address + currentAt(value.kind);
+    float have = 0;
     access_.read(current, &have, 4);
-    access_.read(item.max + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0), &max, 4);
+    const float max = maxOf(item);
     if (have >= max || have <= 0) {
         item.regenOwed = 0;
         return;
@@ -386,11 +407,6 @@ void Holder::raise(const Reader& ue, Item& item)
 // has a base value and a current value: both, otherwise the game recomputes the current one.
 void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
 {
-    const auto readFloat = [this](std::uintptr_t address) {
-        float value = 0;
-        access_.read(address, &value, 4);
-        return value;
-    };
     const auto write = [this](std::uintptr_t address, float value) { access_.write(address, &value, 4); };
     for (const auto& item : items_) {
         if (item->value && item->value->constant && !item->isOn() && item->savedAt) {
@@ -435,10 +451,10 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
         }
         const float held = value.source ? scaled(value, std::atomic_ref(const_cast<float&>(*value.source)).load(), item->saved)
                            : value.constant ? static_cast<float>(*value.constant)
-                                          : readFloat(item->max + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0));
+                                          : maxOf(*item);
         if (value.kind == ValueKind::Gas)
             write(item->address + kAttributeBaseValue, held);
-        write(item->address + (value.kind == ValueKind::Gas ? kAttributeCurrentValue : 0), held);
+        write(item->address + currentAt(value.kind), held);
     }
 }
 

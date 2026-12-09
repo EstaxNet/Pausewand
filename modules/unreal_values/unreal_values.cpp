@@ -1139,8 +1139,11 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
                 if (made)
                     at->second = &factors.emplace_back(1.0f);
                 values.back().source = at->second;
-            } else if (value.regen.size() > 1) {
-                values.back().source = &factors.emplace_back(0.0f); // its rate chosen, Off at first
+            } else if (value.regen.size() > 1) { // its rate chosen, Off at first; lines of one label share it
+                auto [at, made] = factorOf.emplace(value.label, nullptr);
+                if (made)
+                    at->second = &factors.emplace_back(0.0f);
+                values.back().source = at->second;
             }
         }
     const auto effects = manifest.processEventSlot >= 0 ? manifest.effects : std::vector<xm::ManifestEffect>{};
@@ -1196,11 +1199,12 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
                                                                       scale.highest, scale.step);
             continue;
         }
-        if (value && values[i].regen.size() > 1) { // a choice of rates; its switch follows it
+        if (value && values[i].regen.size() > 1) { // a choice of rates, once per label; its switch follows it
             float* percent = const_cast<float*>(values[i].source);
             g_rated.push_back({percent, switches[i]});
             g_switchTextOf[values[i].label] = values[i].label;
-            factor_rows::addRates(host, page, values[i].label, percent, values[i].regen);
+            if (factorShown.insert(percent).second)
+                factor_rows::addRates(host, page, values[i].label, percent, values[i].regen);
             continue;
         }
         const std::string& label = value ? values[i].label : effects[i - values.size()].label;
