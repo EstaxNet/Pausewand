@@ -7,6 +7,12 @@ games repository, with the game version they were made on.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
 date; until then, everything is under "Unreleased".
 
+## [Unreleased]
+
+### Changed
+
+- Pausewand's logo at the title screen fades in and out instead of appearing and vanishing at once.
+
 ## [0.6.3] - 2026-12-09
 
 ### Added

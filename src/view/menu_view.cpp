@@ -1654,7 +1654,7 @@ void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, c
     draw.PopClipRect();
 }
 
-void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame)
+void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame, float opacity)
 {
     if (logo.Width <= 0 || logo.Height <= 0)
         return;
@@ -1666,6 +1666,8 @@ void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame)
     const ImVec2 at{screen.x - kMargin * s - width, kTop * s};
     ImTextureRef ref;
     ref._TexData = &logo;
+    const float eased = opacity * opacity * (3.0f - 2.0f * opacity); // smoothstep: a fade that starts and ends gently
+    const auto faded = [&](int alpha) { return static_cast<int>(static_cast<float>(alpha) * eased); };
     // A soft shadow under it, readable over any title screen: its shape darkened, drawn around it a few times.
     constexpr int kShadowCopies = 12;        // copies in a ring around the logo
     constexpr float kShadowSpread = 6.0f;    // the ring's radius
@@ -1676,9 +1678,9 @@ void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame)
         const float angle = kFullTurn * static_cast<float>(i) / kShadowCopies;
         const ImVec2 shift{std::cos(angle) * kShadowSpread * s, std::sin(angle) * kShadowSpread * s + kShadowDrop * s};
         draw.AddImage(ref, {at.x + shift.x, at.y + shift.y}, {at.x + shift.x + width, at.y + shift.y + height}, {0, 0}, {1, 1},
-                      IM_COL32(0, 0, 0, kShadowAlpha));
+                      IM_COL32(0, 0, 0, faded(kShadowAlpha)));
     }
-    draw.AddImage(ref, at, {at.x + width, at.y + height});
+    draw.AddImage(ref, at, {at.x + width, at.y + height}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, faded(255)));
 }
 
 } // namespace xm

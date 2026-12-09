@@ -41,7 +41,6 @@ void setGameVersion(std::string text);
 void setSupportVersion(std::string text); // the game's support (its manifest), beside it
 void setAtTitle(bool atTitle);            // the game at its title screen: Pausewand's logo shown, menu closed
 bool& titleLogoShown();                   // the player's choice (Pausewand page): the logo shown there, on by default
-bool titleLogoDrawn();                    // the logo drawn now: at the title screen with the player's switch on
 void holdDrawing(bool hold);              // a module's: nothing drawn, the menu shut and its keys ignored while held
 bool drawingHeld();                       // held now (a module's holdDrawing)
 // What the menu's bottom line shows of the game: its window's title, its version and its support's (empty if unknown).

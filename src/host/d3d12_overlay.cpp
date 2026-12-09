@@ -189,6 +189,7 @@ struct Renderer {
     std::mutex versionLock;
     std::string gameVersion; // a module's, else the executable's when short and readable (see setGameVersion)
     std::string supportVersion; // the game's manifest's, from its module (see setSupportVersion)
+    float logoOpacity = 0; // the title logo's fade, 0 to 1: render thread only (prepareFrame steps it, buildUi draws)
     std::atomic<bool> atTitle = false; // the game at its title screen, as its module says (setAtTitle): the logo shown
     std::atomic<bool> drawingHeld = false; // a module's holdDrawing: nothing drawn, the menu shut, its keys ignored
     int modules = 0;
@@ -733,6 +734,28 @@ void drawOverlays(float width, float height, float scale)
         overlay.draw(reinterpret_cast<PwCanvas*>(&canvas), overlay.user);
 }
 
+// Whether Pausewand's logo is wanted now: the game at its title screen and the player's switch on (the menu closed:
+// stepLogoFade's own test).
+bool titleLogoWanted()
+{
+    return g.atTitle && titleLogoShown();
+}
+
+// The title logo's fade, a frame of `seconds` on: in at the title screen, out when it leaves (a save loading); gone at
+// once when the menu opens, so that it is never drawn with it. Render thread.
+void stepLogoFade(bool menuOpen, float seconds)
+{
+    constexpr float kFadeIn = 0.8f, kFadeOut = 0.4f; // seconds from nothing to full, and back
+    constexpr float kLongestStep = 0.1f;            // a long frame (a load's hitch) steps no more: the fade still seen
+    const float step = std::min(seconds, kLongestStep);
+    if (menuOpen)
+        g.logoOpacity = 0;
+    else if (titleLogoWanted())
+        g.logoOpacity = std::min(1.0f, g.logoOpacity + step / kFadeIn);
+    else
+        g.logoOpacity = std::max(0.0f, g.logoOpacity - step / kFadeOut);
+}
+
 // Reads input and queued letters into the menu, once per Present. Null when there is nothing to draw.
 std::optional<FrameUi> prepareFrame(HWND window)
 {
@@ -763,12 +786,14 @@ std::optional<FrameUi> prepareFrame(HWND window)
         if (menu->isOpen())
             menu->toggleOpen();
         g.menuOpen = false;
+        g.logoOpacity = 0;
         return std::nullopt;
     }
     g.menuOpen = menu->isOpen();
-    // Menu closed: drawn only for a banner, the pinned options, a module's overlay or the title screen's logo.
+    stepLogoFade(menu->isOpen(), frame.delta);
+    // Menu closed: drawn only for a banner, the pinned options, a module's overlay or the title screen's logo (fading).
     if (!menu->isOpen() && frame.notice.empty() && !(menu->showPinned() && !menu->pinned().empty()) && !g_anyOverlay &&
-        !titleLogoDrawn())
+        g.logoOpacity <= 0)
         return std::nullopt;
     return frame;
 }
@@ -895,9 +920,9 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
         drawPinned(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area);
     if (!frame.notice.empty() && !frame.menu->isOpen()) // open: in the menu's footer
         drawNotice(*ImGui::GetForegroundDrawList(), g.fonts, frame.notice, area);
-    if (titleLogoDrawn() && !frame.menu->isOpen())
+    if (g.logoOpacity > 0) // never with the menu: stepLogoFade puts it at 0 as the menu opens
         if (ImTextureData* logo = titleLogo())
-            drawTitleLogo(*ImGui::GetForegroundDrawList(), *logo, area);
+            drawTitleLogo(*ImGui::GetForegroundDrawList(), *logo, area, g.logoOpacity);
     g.screenWidth = static_cast<float>(width);
     g.screenHeight = static_cast<float>(height);
     if (frame.menu->isOpen() && g.pointerX >= 0)
@@ -2103,13 +2128,6 @@ void holdDrawing(bool hold)
 bool drawingHeld()
 {
     return g.drawingHeld;
-}
-
-// Whether Pausewand's logo is drawn now: the game at its title screen and the player's switch on (the menu closed: its
-// callers' own test).
-bool titleLogoDrawn()
-{
-    return g.atTitle && titleLogoShown();
 }
 
 bool& titleLogoShown()
