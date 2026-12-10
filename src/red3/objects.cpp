@@ -490,16 +490,20 @@ bool setValue(std::string_view path, std::uint32_t value, std::uint8_t size)
 std::optional<std::pair<int, int>> copyEach(std::string_view array, std::string_view when, std::string_view field,
                                             std::string_view from)
 {
-    std::optional<std::pair<int, int>> matched;
-    std::string out;
     const std::string arrayPath(array), whenName(when), fieldName(field), fromName(from);
-    runNative([&] {
-        std::lock_guard lock(g_lock);
+    // One walk of the array (g_lock held): the objects matched, the array's count, and whether one needs the write; the
+    // write made only on the game's thread, at its tick, where a load cannot free an object under it.
+    struct Walked {
+        int matched = 0, total = 0;
+        bool differs = false; // a target not at its source: the write is needed
+    };
+    const auto walk = [&](bool write) -> std::optional<Walked> {
         const std::uintptr_t at = installed() ? propertyAtPath(arrayPath) : 0;
         const std::optional<Array> list = at ? arrayAt(at, kMostItems) : std::nullopt;
         if (!list)
-            return;
+            return std::nullopt;
         int count = 0;
+        bool differs = false;
         for (std::uint32_t i = 0; i < list->count; ++i) {
             const std::uintptr_t thing = objectOf(pointerAt(list->items + 8 * std::uintptr_t{i}));
             std::uint8_t yes = 1;
@@ -510,13 +514,26 @@ std::optional<std::pair<int, int>> copyEach(std::string_view array, std::string_
             if (!target || !source || !readAt(source, value) || !readAt(target, now) || !std::isfinite(value))
                 continue;
             ++count;
+            differs |= now != value;
             SIZE_T done = 0;
-            if (now != value)
+            if (write && now != value)
                 WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(target), &value, sizeof value, &done);
         }
-        matched = std::pair{count, static_cast<int>(list->count)};
-    }, out, kNativeWaitMs);
-    return matched;
+        return Walked{count, static_cast<int>(list->count), differs};
+    };
+    std::optional<Walked> seen;
+    {
+        std::lock_guard lock(g_lock);
+        seen = walk(false); // read here, as value() does: the game's thread asked only when something is to write
+    }
+    if (seen && seen->differs) {
+        std::string out;
+        runNative([&] {
+            std::lock_guard lock(g_lock);
+            seen = walk(true);
+        }, out, kNativeWaitMs);
+    }
+    return seen ? std::optional(std::pair{seen->matched, seen->total}) : std::nullopt;
 }
 
 std::optional<bool> nativeFlag(std::string_view getter)
