@@ -2998,6 +2998,17 @@ static void red3Manifest()
     const auto red3Lines = [&](const std::string& lines) {
         return xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + lines, error);
     };
+    // holdeach: in each object of an array, a float property kept at another, maybe only where a bool property is true.
+    const auto eachesParsed = red3Lines("root CR4Game\nholdeach Potions player.effectManager.effects if isPotionEffect timeLeft=duration\n"
+                                        "holdeach All player.effectManager.effects timeLeft=duration\n");
+    CHECK(eachesParsed);
+    if (eachesParsed) {
+        const auto& first = eachesParsed->heldEaches.at(0);
+        CHECK(first.label == "Potions" && first.array == "player.effectManager.effects" && first.when == "isPotionEffect" &&
+              first.field == "timeLeft" && first.from == "duration" && eachesParsed->heldEaches.at(1).when.empty());
+    }
+    CHECK(!red3Lines("root CR4Game\nholdeach Potions player.effectManager.effects timeLeft\n") && error.contains("holdeach"));
+    CHECK(!red3Lines("holdeach Potions player.effects timeLeft=duration\n") && error.contains("root line"));
     const auto manifest = xm::red3::parseManifest(
         "# a comment\ngame Some Game\nexe Game.exe\nengine redengine3\nversion 1.0.0\n"
         "button \"Restore vitality\" healme()\ndescribe \"Restore vitality\" Vitality back to its maximum.\n"

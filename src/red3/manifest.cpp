@@ -214,6 +214,23 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 first = false;
                 manifest.heldFlags.push_back(std::move(*held));
             } while (!pairs.empty());
+        } else if (key == "holdeach") {
+            constexpr const char* usage = "holdeach <label> <array> [if <bool property>] <float property>=<float property>";
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+                return said(usage);
+            std::istringstream words(row->payload);
+            std::vector<std::string> parts;
+            for (std::string word; words >> word;)
+                parts.push_back(word);
+            const bool when = parts.size() == 4 && parts[1] == "if";
+            if (parts.size() != (when ? 4u : 2u))
+                return bad(usage);
+            const std::string& copied = parts.back();
+            const std::size_t equal = copied.find('=');
+            if (equal == std::string::npos || equal == 0 || equal + 1 == copied.size())
+                return bad(usage);
+            manifest.heldEaches.push_back({row->label, parts[0], when ? parts[2] : "", copied.substr(0, equal), copied.substr(equal + 1)});
         } else if (key == "multiplier") {
             constexpr const char* usage = "multiplier <label> <factors: 1,2,...> <path>...";
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
@@ -373,8 +390,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     }
     // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
-    if ((!manifest.heldFlags.empty() || !manifest.multipliers.empty()) && manifest.root.empty()) {
-        error = "hold and multiplier lines need the root line: the game's object their paths start from";
+    if ((!manifest.heldFlags.empty() || !manifest.multipliers.empty() || !manifest.heldEaches.empty()) && manifest.root.empty()) {
+        error = "hold, holdeach and multiplier lines need the root line: the game's object their paths start from";
         return std::nullopt;
     }
     if (!manifest.remove.empty() && manifest.inventory.empty()) {

@@ -156,6 +156,13 @@ struct HeldFlag {
     bool sameSwitch = false; // a further pair of the line before's: held by its switch
 };
 
+// A switch keeping, in each object an array of handles holds (player.effectManager.effects), a float property at
+// another of its float properties (timeLeft at duration: an effect that never runs out), while on; only the objects
+// whose bool property `when` is true when it names one. Nothing given back when off: the objects go on from there.
+struct HeldEach {
+    std::string label, array, when, field, from;
+};
+
 // A choice on the Player page multiplying float properties by the factor chosen: the game's own values times it, given
 // again after a load; the first factor, 1, gives them back.
 struct MultiplierLine {
@@ -205,6 +212,7 @@ struct Manifest {
     std::vector<std::string> overlayHides;
     std::vector<std::string> titleConditions; // the title line's: each "Getter()" or a path, "!" to negate
     std::vector<HeldFlag> heldFlags;
+    std::vector<HeldEach> heldEaches;
     std::vector<MultiplierLine> multipliers;
     std::vector<FactorLine> factorLines;
     std::vector<MarkLine> marks;

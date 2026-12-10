@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 3: `holdeach <label> <array> [if <bool>] <field>=<field>`, a switch keeping a float property of each object of an array at another of its own (an effect's time left at its duration).
 - Unreal: `tag <label> <class> <gameplay tags>`, a switch giving the game's gameplay tags to the character as loose tags while on (a debug state the game reads). Call arguments take `tags:<tag>[,<tag>]` for a gameplay tag container.
 - Unreal: a `+grant` effect given by its path (`/Game/.../GE_X.GE_X_C`) is loaded while its switch is on: a debug effect the game never loads by itself.
 - CryEngine and Unreal: `currency <word>` names the money: *Groschen to add*, *Added 50 groschen*, in place of gold.

@@ -57,6 +57,10 @@ std::optional<bool> flag(std::string_view path);
 std::optional<std::uint32_t> value(std::string_view path, std::uint8_t size);
 // Writes them, on the game's thread at its next tick; false if it cannot be (not found, or no tick took it).
 bool setValue(std::string_view path, std::uint32_t value, std::uint8_t size);
+// In each object the array of handles at `array` holds (those whose bool property `when` is true, when it names one),
+// the float property `field` set to the float property `from`'s value, on the game's thread. How many objects matched
+// and how many the array holds, or nothing (no array: no character yet).
+std::optional<std::pair<int, int>> copyEach(std::string_view array, std::string_view when, std::string_view field, std::string_view from);
 
 // The bool a native getter of the game's object reads ("IsFreeCameraEnabled"), read in place; nothing if not found.
 std::optional<bool> nativeFlag(std::string_view getter);

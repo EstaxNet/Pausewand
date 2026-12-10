@@ -487,6 +487,38 @@ bool setValue(std::string_view path, std::uint32_t value, std::uint8_t size)
     return ran && written;
 }
 
+std::optional<std::pair<int, int>> copyEach(std::string_view array, std::string_view when, std::string_view field,
+                                            std::string_view from)
+{
+    std::optional<std::pair<int, int>> matched;
+    std::string out;
+    const std::string arrayPath(array), whenName(when), fieldName(field), fromName(from);
+    runNative([&] {
+        std::lock_guard lock(g_lock);
+        const std::uintptr_t at = installed() ? propertyAtPath(arrayPath) : 0;
+        const std::optional<Array> list = at ? arrayAt(at, kMostItems) : std::nullopt;
+        if (!list)
+            return;
+        int count = 0;
+        for (std::uint32_t i = 0; i < list->count; ++i) {
+            const std::uintptr_t thing = objectOf(pointerAt(list->items + 8 * std::uintptr_t{i}));
+            std::uint8_t yes = 1;
+            if (!thing || (!whenName.empty() && (!readAt(propertyAt(thing, whenName), yes) || !yes)))
+                continue;
+            const std::uintptr_t target = propertyAt(thing, fieldName), source = propertyAt(thing, fromName);
+            float value = 0, now = 0;
+            if (!target || !source || !readAt(source, value) || !readAt(target, now) || !std::isfinite(value))
+                continue;
+            ++count;
+            SIZE_T done = 0;
+            if (now != value)
+                WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(target), &value, sizeof value, &done);
+        }
+        matched = std::pair{count, static_cast<int>(list->count)};
+    }, out, kNativeWaitMs);
+    return matched;
+}
+
 std::optional<bool> nativeFlag(std::string_view getter)
 {
     memberOffset(getter); // its first look (seconds) before g_lock: the overlay asks this, the free camera waits on g_lock

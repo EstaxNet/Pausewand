@@ -366,6 +366,7 @@ void readCarried();     // the Inventory page's, below
 void applyFreeCamera(); // the free camera's, below
 void applyHeldFlags();  // the hold lines', below
 void applyMultipliers(); // the multiplier lines', below
+void applyHeldEaches();  // the holdeach lines', below
 xm::modules::TitleState g_title; // the title screen (the title line) told to the menu, for its logo (the worker's)
 
 // A flag of the game's object: a native getter's ("IsActive()", the member it reads) or a bool property's path; nothing
@@ -433,11 +434,13 @@ void work()
         applyFreeCamera();
         applyHeldFlags();
         applyMultipliers();
+        applyHeldEaches();
         if (!g_manifest->titleConditions.empty())
             if (const std::optional<bool> title = g_objectsFound || objectsReady() ? atTitle() : std::nullopt)
                 g_title.tell(g_host, *title);
         // The overlay, the held flags and the multipliers wait on them, whatever else reads them.
-        if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty() || !g_manifest->multipliers.empty()) &&
+        if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty() || !g_manifest->multipliers.empty() ||
+             !g_manifest->heldEaches.empty()) &&
             !g_objectsFound)
             objectsReady();
     }
@@ -494,6 +497,36 @@ void addHeldFlags(const PwHost* host, PwPage* page)
         g_heldFlags[i].switchAt = i;
         host->toggle(page, label.c_str(), &g_heldFlags[i].on);
         host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
+    }
+}
+
+// ---- Held in each (holdeach lines): a float property of each object of an array kept at another of its own while on
+// (an effect's time left at its duration), at each pass; nothing given back when off.
+
+std::unique_ptr<bool[]> g_heldEachOn;     // each line's switch (read through atomic_ref)
+std::unique_ptr<std::pair<int, int>[]> g_heldEachMatched; // each line's last pass: matched, of how many; said when it changes
+
+void applyHeldEaches()
+{
+    for (std::size_t i = 0; i < g_manifest->heldEaches.size() && g_objectsFound; ++i) {
+        if (!std::atomic_ref(g_heldEachOn[i]).load())
+            continue;
+        const xm::red3::HeldEach& line = g_manifest->heldEaches[i];
+        const auto matched = xm::red3::objects::copyEach(line.array, line.when, line.field, line.from);
+        if (matched && *matched != std::exchange(g_heldEachMatched[i], *matched))
+            g_host->log(g_host, std::format("{}: {} kept in {} of {} object(s)", line.label, line.field, matched->first,
+                                            matched->second).c_str());
+    }
+}
+
+void addHeldEaches(const PwHost* host, PwPage* page)
+{
+    g_heldEachOn = std::make_unique<bool[]>(g_manifest->heldEaches.size());
+    g_heldEachMatched = std::make_unique<std::pair<int, int>[]>(g_manifest->heldEaches.size());
+    for (std::size_t i = 0; i < g_manifest->heldEaches.size(); ++i) {
+        g_heldEachMatched[i] = {-1, -1};
+        host->toggle(page, g_manifest->heldEaches[i].label.c_str(), &g_heldEachOn[i]);
+        host->describe(page, describedOr(g_manifest->heldEaches[i].label, "Kept while on, after each load too."));
     }
 }
 
@@ -1243,6 +1276,7 @@ void addPages(const PwHost* host)
         addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
     addToggles(host, player, manifest.toggles);
     addHeldFlags(host, player);
+    addHeldEaches(host, player);
     addMultipliers(host, player);
     g_factors = std::make_unique<FactorState[]>(manifest.factorLines.size());
     addFactors(host, player, false);
