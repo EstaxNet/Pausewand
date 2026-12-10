@@ -93,9 +93,9 @@ struct Line {
     std::vector<std::uint64_t> allowed;  // a choice's field by its offset: what it may hold to be written (the label's values)
     std::unordered_map<std::uintptr_t, Target> targets;     // per class
     std::unordered_map<std::uintptr_t, Original> originals; // per object
-    // Per class, its default object's own value, from the walk after the one that set it: an object made since copies
-    // the value set, and gets this one back rather than it.
-    std::unordered_map<std::uintptr_t, std::uint64_t> defaults;
+    // Per class, its templates' own value (its default object, a blueprint's component template "..._GEN_VARIABLE"),
+    // from the walk after the one that set them: an object made since copies the value set, and gets this one back.
+    std::unordered_map<std::uintptr_t, std::uint64_t> templates;
     bool told = false;
     std::size_t setInWalk = 0; // the objects the walk under way set
 };
@@ -356,7 +356,7 @@ void giveBack(Group& group, const xm::unreal::Reader& ue)
                     put(object, target, original.value);
                 }
         line.originals.clear();
-        line.defaults.clear();
+        line.templates.clear();
     }
 }
 
@@ -369,12 +369,12 @@ void work(Group& group, const xm::unreal::Reader& ue)
     }
     group.applied = true;
     const auto started = std::chrono::steady_clock::now();
-    struct MadeDefault {
+    struct SetTemplate {
         Line* line;
         std::uintptr_t structure;
         std::uint64_t value;
     };
-    std::vector<MadeDefault> madeDefaults; // the default objects this walk sets: known to the next walks
+    std::vector<SetTemplate> setTemplates; // the templates this walk sets: known to the next walks
     for (Line& line : group.lines) {
         // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
         // put its own back.
@@ -392,12 +392,13 @@ void work(Group& group, const xm::unreal::Reader& ue)
             Line& line = group.lines[l];
             if (!kind[l] || line.originals.contains(object) || (!line.objectName.empty() && ue.nameOf(object) != line.objectName))
                 continue;
-            // Degrees go to live objects, not to the class's default one: an object made from it would copy them, and
-            // get them twice.
+            // Degrees go to live objects, not to a template (the class's default object, a blueprint's component
+            // template): an object made from it would copy them, and get them twice.
             // Nor fields by their offset (a choice's): the default object holds none of what the game copies at start.
             // Nor factors: an object loaded later from a multiplied default would be multiplied twice.
-            const bool isDefault = ue.nameOf(object).starts_with("Default__"); // a name is slow to read: once
-            if ((line.adds || line.offset >= 0 || line.times != 0) && isDefault)
+            const std::string name = ue.nameOf(object); // slow to read: once
+            const bool isTemplate = name.starts_with("Default__") || name.ends_with("_GEN_VARIABLE"); // what objects are made from
+            if ((line.adds || line.offset >= 0 || line.times != 0) && isTemplate)
                 continue;
             const Target target = targetOf(line, ue, structure);
             const auto now = target.size ? fieldOf(object, target) : std::nullopt;
@@ -412,19 +413,19 @@ void work(Group& group, const xm::unreal::Reader& ue)
                 return;
             }
             std::uint64_t own = bitsOf(target, *now);
-            if (isDefault)
-                madeDefaults.push_back({&line, structure, own});
-            else if (const auto made = line.defaults.find(structure);
-                     made != line.defaults.end() && own == bitsOf(target, valueOf(group, line, target, own)))
-                own = made->second; // made from the default set: its value is ours, the default's own is the object's
+            if (isTemplate)
+                setTemplates.push_back({&line, structure, own});
+            else if (const auto made = line.templates.find(structure);
+                     made != line.templates.end() && own == bitsOf(target, valueOf(group, line, target, own)))
+                own = made->second; // made from a template set: its value is ours, the template's own is the object's
             Original& original = line.originals[object] = {own, objects::indexOf(*g_host, object)};
             ++line.setInWalk;
             original.written = valueOf(group, line, target, original.value);
             put(object, target, original.written);
         }
     }
-    for (const MadeDefault& made : madeDefaults)
-        made.line->defaults.try_emplace(made.structure, made.value);
+    for (const SetTemplate& set : setTemplates)
+        set.line->templates.try_emplace(set.structure, set.value);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     // Degrees given and nothing to give them to (a class an update renamed): said once, the choice would do nothing.
     if (group.degrees && std::ranges::all_of(group.lines, [](const Line& line) { return line.originals.empty(); }) &&

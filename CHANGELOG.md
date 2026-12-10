@@ -12,7 +12,7 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - `Pausewand.ini`'s `[keys] menu=F8` (or `Ctrl+F8`, `Page Up`, `Alt+M`...): another key opens the menu in place of Insert, for a player whose Insert is kept by another program. Any case, modifiers in any order; a key that types needs Ctrl or Alt; the key is no row's shortcut. The close reminder names it; the log says which key it read.
-- Unreal: objects made from a class's default object a `set` line changed get the default's own value back when the switch goes off, not the one set.
+- Unreal: objects made from a template a `set` line changed (a class's default object, a blueprint's component template) get the template's own value back when the switch goes off, not the one set; degrees, factors and fields by offset skip those templates, as they skipped default objects.
 
 - REDengine 3: `factor [world] <label> base=<number> [+divide] <factors> <command>`, a choice of factors running a console command with `{value}`, the game's own value times the factor chosen (or divided by it), given again after each load.
 - Unreal: `set` and `choice ... times` lines write double fields too (a game's combat settings kept as doubles).
