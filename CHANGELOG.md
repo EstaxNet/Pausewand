@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- CryEngine: `timerhold`, a switch keeping native timed effects (KCD2's potions) from running out: a static pointer to their manager, its map's offsets, the owner's id from Lua.
 - REDengine 4: `set` writes handle properties too (a command's target), and a Variant names a handle type the registry does not (`whandle:gameObject:player`).
 - REDengine 4: `$name = New(<Class>)`, an object made and kept for a row's next calls (set up, then handed on).
 - REDengine 3: `holdeach <label> <array> [if <bool>] <field>=<field>`, a switch keeping a float property of each object of an array at another of its own (an effect's time left at its duration).

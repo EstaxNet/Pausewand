@@ -102,6 +102,7 @@ const Entry kTable[] = {
         "切り替えたときにゲームへ反映し、ロードのたびに再適用します。",
         "전환할 때 게임에 적용되고, 불러올 때마다 다시 적용됩니다.",
         "切换时应用到游戏，每次读档后再次应用。"}},
+    {"Kept from running out while on, after each load too.", {nullptr, "Ne s'épuise pas tant que c'est activé, après chaque chargement aussi.", "Läuft nicht ab, solange aktiv, auch nach jedem Laden.", "No se agota mientras esté activado, también tras cada carga.", "Non si esaurisce finché è attivo, anche dopo ogni caricamento.", "Nie wyczerpuje się, dopóki włączone, także po każdym wczytaniu.", "Не заканчивается, пока включено, и после каждой загрузки.", "有効な間は切れません。ロードのたびにも。", "켜져 있는 동안 소진되지 않으며, 불러올 때마다도 마찬가지입니다.", "开启时不会耗尽，每次读档后也一样。"}},
     {"The game's own parameters, as a mod of its tables sets them: given back when switched off.", {nullptr,
         "Les paramètres propres du jeu, comme un mod de ses tables les règle : rendus quand on l'éteint.",
         "Die eigenen Parameter des Spiels, wie eine Mod seiner Tabellen sie setzt: beim Ausschalten zurückgegeben.",

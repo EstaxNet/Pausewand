@@ -237,6 +237,96 @@ void applyParamSwitches(const xm::cry::Manifest& manifest)
 
 // Each parammultiplier line given the factor chosen, once it changed: the parameters found as a paramswitch line's
 // are, their own values read before the first change.
+// ---- Timer holds (timerhold lines): native timed effects of the player kept from running out, once a second while on.
+
+std::unique_ptr<bool[]> g_timerHolds; // one per timerhold line, the menu's
+
+template <class T>
+bool readNative(std::uintptr_t at, T& out)
+{
+    SIZE_T done = 0; // ReadProcessMemory: an address freed meanwhile fails rather than faults
+    return at && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), &out, sizeof out, &done) && done == sizeof out;
+}
+
+// The line's effects of that owner held, on the game's thread (where none is freed under the walk); how many matched.
+int holdTimers(const xm::cry::TimerHold& line, std::uint64_t owner)
+{
+    constexpr int kMostNodes = 200000; // a list longer than this is no list: a pointer misread
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleA(line.module.c_str()));
+    std::uintptr_t manager = 0, head = 0, node = 0;
+    if (!base || !readNative(base + line.offset, manager) || !readNative(manager + line.list, head) || !readNative(head, node))
+        return -1;
+    int matched = 0;
+    for (int count = 0; node && node != head && count < kMostNodes; ++count) {
+        std::uintptr_t object = 0, ownerObject = 0, kindObject = 0, next = 0;
+        std::uint64_t id = 0;
+        std::int32_t kind = 0;
+        double duration = 0, elapsed = 0;
+        if (!readNative(node, next))
+            break;
+        if (readNative(node + line.item, object) && readNative(object + line.ownerAt, ownerObject) &&
+            readNative(ownerObject + line.ownerId, id) && id == owner && readNative(object + line.kindAt, kindObject) &&
+            readNative(kindObject + line.kindField, kind) && kind == line.kind && readNative(object + line.duration, duration) &&
+            readNative(object + line.elapsed, elapsed) && std::isfinite(duration) && duration > 0 && elapsed > 0 && elapsed < duration) {
+            ++matched;
+            const double zero = 0;
+            SIZE_T done = 0;
+            WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(object + line.elapsed), &zero, sizeof zero, &done);
+        }
+        node = next;
+    }
+    return matched;
+}
+
+// The last hexadecimal number of a text ("userdata: 05000000000005FE"), 0 when none.
+std::uint64_t lastHex(const std::string& text)
+{
+    constexpr const char* kDigits = "0123456789abcdefABCDEF";
+    const std::size_t end = text.find_last_of(kDigits);
+    if (end == std::string::npos)
+        return 0;
+    const std::size_t before = text.find_last_not_of(kDigits, end);
+    const std::size_t start = before == std::string::npos ? 0 : before + 1;
+    std::uint64_t value = 0;
+    std::from_chars(text.data() + start, text.data() + end + 1, value, 16);
+    return value;
+}
+
+void applyTimerHolds(const xm::cry::Manifest& manifest)
+{
+    static std::vector<std::uint64_t> owners(manifest.timerHolds.size()); // each line's owner id, asked again after a load
+                                                                           // or while it matches nothing
+    static std::vector<std::string> said(manifest.timerHolds.size());
+    static auto next = std::chrono::steady_clock::now();
+    static bool wasPlaying = false;
+    const bool playing = g_playing.load();
+    if (playing != std::exchange(wasPlaying, playing))
+        std::ranges::fill(owners, 0); // a load: another character, maybe
+    if (!playing || std::chrono::steady_clock::now() < next)
+        return;
+    next = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    for (std::size_t i = 0; i < manifest.timerHolds.size(); ++i) {
+        if (!std::atomic_ref(g_timerHolds[i]).load())
+            continue;
+        const xm::cry::TimerHold& line = manifest.timerHolds[i];
+        if (!owners[i]) {
+            std::string out;
+            if (lua(line.whose, out))
+                owners[i] = lastHex(out);
+            if (!owners[i]) {
+                sayChanged(said[i], std::format("{}: no owner from its whose Lua ({})", line.label, out));
+                continue;
+            }
+        }
+        int matched = -1;
+        xm::cry::runNative([&] { matched = holdTimers(line, owners[i]); });
+        if (matched <= 0)
+            owners[i] = 0; // nothing of that owner: asked again (a save loaded from another may have another character)
+        sayChanged(said[i], matched < 0 ? std::format("{}: no list at {}+{:#x}", line.label, line.module, line.offset)
+                                        : std::format("{}: holding the owner's effects ({} now)", line.label, matched > 0 ? "some" : "none"));
+    }
+}
+
 void applyParamMultipliers(const xm::cry::Manifest& manifest)
 {
     static std::vector<std::string> lastError(manifest.paramMultipliers.size());
@@ -407,6 +497,11 @@ void addPlayerPage(const PwHost* host)
         const std::string& label = manifest.paramSwitches[i].label;
         host->toggle(page, label.c_str(), &g_paramSwitches[i]);
         host->describe(page, describedOr(label, "The game's own parameters, as a mod of its tables sets them: given back when switched off."));
+    }
+    for (std::size_t i = 0; i < manifest.timerHolds.size(); ++i) {
+        const std::string& label = manifest.timerHolds[i].label;
+        host->toggle(page, label.c_str(), &g_timerHolds[i]);
+        host->describe(page, describedOr(label, "Kept from running out while on, after each load too."));
     }
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
@@ -1217,6 +1312,7 @@ void work()
         applySwitches(manifest);
         applyParamSwitches(manifest);
         applyParamMultipliers(manifest);
+        applyTimerHolds(manifest);
         holdFieldOfView(manifest);
         if (runQueued())
             lastCarried = 0; // what an action changed, read at once
@@ -1292,6 +1388,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         host->supportVersion(g_manifest->supportVersion.c_str());
     holdUntilPlaying(*g_manifest); // held from the start: the menu then offers no title screen's logo (worker not started)
     g_paramSwitches = std::make_unique<bool[]>(g_manifest->paramSwitches.size());
+    g_timerHolds = std::make_unique<bool[]>(g_manifest->timerHolds.size());
     g_paramSet.assign(g_manifest->paramSwitches.size(), -1);
     g_paramOwn.assign(g_manifest->paramSwitches.size(), {});
     g_multiplierChosen = std::make_unique<int[]>(g_manifest->paramMultipliers.size());

@@ -85,6 +85,7 @@
 
 #include <map>
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -122,6 +123,22 @@ struct ParamMultiplier {
     std::vector<std::pair<std::string, bool>> keys; // key, divided
 };
 
+// A Player page switch keeping native timed effects from running out (KCD2's potions): from a static pointer in a
+// module (<module>+<offset> -> the manager), a std::unordered_map's node list (the head at list=, each node's object at
+// item=), the objects whose owner (two offsets: owner=<object field>,<owner's id field>) holds the id the `whose` Lua
+// gives (its last hexadecimal number) and whose kind (kind=<object field>,<int field>=<value>) is that value have their
+// elapsed time (elapsed=, a double) kept at 0 while their duration (duration=, a double) is above it. Nothing given
+// back when off: the effects run on from there.
+//     timerhold <label> <module>+<offset> list=<o> item=<o> owner=<o>,<o> kind=<o>,<o>=<n> elapsed=<o> duration=<o> whose <Lua>
+struct TimerHold {
+    std::string label;
+    bool whole = false;
+    std::string module;
+    std::uint32_t offset = 0, list = 0, item = 0, ownerAt = 0, ownerId = 0, kindAt = 0, kindField = 0, elapsed = 0, duration = 0;
+    std::int32_t kind = 0;
+    std::string whose; // Lua giving the owner's id
+};
+
 // A creature the Summon page makes, as the engine's own spawners do: its group ("Beasts"), its title, its entity class
 // ("Wolf", "NPC"), its soul's GUID, and its picture (a DDS's path in the pictures line's pak; "" for none).
 struct Summon {
@@ -148,6 +165,7 @@ struct Manifest {
     std::vector<Mark> marks;
     std::vector<Summon> summons;
     std::vector<ParamSwitch> paramSwitches;
+    std::vector<TimerHold> timerHolds;
     std::vector<ParamMultiplier> paramMultipliers;
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;

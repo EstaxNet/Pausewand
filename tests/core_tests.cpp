@@ -3398,6 +3398,18 @@ static void cryManifest()
           params->paramSwitches[0].values[1].second == 9999999.0f);
     CHECK(!cryLines("paramswitch Carry BaseInventoryCapacity\n"));
     CHECK(!cryLines("paramswitch Carry =5\n"));
+    // A timerhold line: its static pointer, the list's and the effects' offsets, and the Lua giving the owner's id.
+    const auto timers = cryLines("timerhold \"Potions never wear off\" WHGame.dll+0x548E360 list=0x30 item=0x18 owner=0x88,0x30 "
+                                 "kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8 whose return tostring(player.soul.__ThisWUID)\n");
+    CHECK(timers && timers->timerHolds.size() == 1);
+    if (timers && timers->timerHolds.size() == 1) {
+        const auto& hold = timers->timerHolds[0];
+        CHECK(hold.label == "Potions never wear off" && hold.module == "WHGame.dll" && hold.offset == 0x548E360 && hold.list == 0x30 &&
+              hold.item == 0x18 && hold.ownerAt == 0x88 && hold.ownerId == 0x30 && hold.kindAt == 0x10 && hold.kindField == 0x20 &&
+              hold.kind == 13 && hold.elapsed == 0xE0 && hold.duration == 0xD8 && hold.whose == "return tostring(player.soul.__ThisWUID)");
+    }
+    CHECK(!cryLines("timerhold Potions WHGame.dll+0x548E360 list=0x30 item=0x18 owner=0x88,0x30 elapsed=0xE0 duration=0xD8 whose return 1\n"));
+    CHECK(!cryLines("timerhold Potions WHGame.dll+0x548E360 list=0x30 item=0x18 owner=0x88,0x30 kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8\n"));
     // A title line: its Lua, as written.
     const auto titled = cryLines("title return not CryAction.IsGameStarted()\n");
     CHECK(titled && titled->title == "return not CryAction.IsGameStarted()");
