@@ -7,7 +7,7 @@ games repository, with the game version they were made on.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
 date; until then, everything is under "Unreleased".
 
-## [Unreleased]
+## [0.7.0] - 2026-12-10
 
 ### Added
 
