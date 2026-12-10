@@ -127,6 +127,34 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
     return true;
 }
 
+// A tag line's call: the ability system library's AddLooseGameplayTags (on) or RemoveLooseGameplayTags (off), the
+// object as its actor, on the library's default object. False if it could not, said in the log.
+bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on)
+{
+    static const std::uintptr_t library = ue.findClass("AbilitySystemBlueprintLibrary");
+    static const std::uintptr_t defaults = library ? objects::defaultOf(ue, *g_host, library) : 0;
+    const char* name = on ? "AddLooseGameplayTags" : "RemoveLooseGameplayTags";
+    const std::uintptr_t function = library ? ue.findFunction(library, name) : 0;
+    const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
+    std::vector<std::uint8_t> params;
+    std::string failed = !defaults || !function ? std::string("no AbilitySystemBlueprintLibrary.") + name
+                                                : calls::fillParams(ue, read, function, {std::format("{:X}", object), "tags:" + line.tags, "false"}, params);
+    if (failed.empty())
+        failed = calls::call(defaults, function, params.data());
+    if (!failed.empty())
+        g_host->log(g_host, std::format("{}: {} on {}: {}", line.label, name, ue.nameOf(object), failed).c_str());
+    return failed.empty();
+}
+
+// The line's call on the object: its function with the on or off arguments, or a tag line's.
+void act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on)
+{
+    if (!line.tags.empty())
+        tagCall(ue, object, line, on);
+    else
+        callOn(ue, object, line.label, line.function, on ? line.onArgs : line.offArgs);
+}
+
 // Whether the line acts on the object now: its "when" function returns true (false after "when not"), or it has none.
 // The condition may also be a Bool field of the object, read (a flag no function tells: an item's bDestroyed).
 bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
@@ -274,7 +302,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
             for (std::size_t l = 0; l < group.lines.size(); ++l)
                 if (group.acts(l, objectClass))
-                    callOn(ue, object, group.lines[l].label, group.lines[l].function, group.lines[l].onArgs);
+                    act(ue, object, group.lines[l], true);
             group.applied.insert(object);
         }
         if (group.pending.empty() && !group.told && !group.applied.empty()) {
@@ -297,7 +325,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 continue;
             for (std::size_t l = 0; l < group.lines.size(); ++l)
                 if (group.acts(l, objectClass) && group.lines[l].restores)
-                    callOn(ue, object, group.lines[l].label, group.lines[l].function, group.lines[l].offArgs);
+                    act(ue, object, group.lines[l], false);
         }
     }
     group.busy = !group.applied.empty() || !group.pending.empty();
@@ -319,7 +347,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             host->toggle(page, line.label.c_str(), &group->on);
             // One object (">"): no default, only the manifest's own description.
             group->one = line.objectClass.find('>') != std::string::npos;
-            host->describe(page, descriptions::of(line.label, group->one ? "" : "Every character the game has, the ones that appear later too."));
+            host->describe(page, descriptions::of(line.label, group->one || !line.tags.empty() ? "" : "Every character the game has, the ones that appear later too."));
         }
         group->lines.push_back(line);
         if (line.nearMetres > 0)

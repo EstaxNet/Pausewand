@@ -995,6 +995,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 each.offArgs.assign(slash + 1, command->args.end());
             }
             manifest.eaches.push_back(std::move(each));
+        } else if (key == "tag") { // tag <label> <class> <gameplay tag>[,<tag>...]
+            auto command = parseCommand(key, rest, number, error);
+            if (!command)
+                return std::nullopt;
+            if (!command->args.empty()) {
+                error = std::format("line {}: tag <label> <class> <gameplay tag>[,<gameplay tag>...]", number);
+                return std::nullopt;
+            }
+            ManifestEach each{command->label, command->objectClass, {}, {}, {}, true, {}};
+            each.tags = command->function;
+            manifest.eaches.push_back(std::move(each));
         } else if (key == "show" || key == "button") {
             auto command = parseCommand(key, rest, number, error);
             if (!command)
@@ -1448,6 +1459,10 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestSet& fov : manifest.fovs)
         text += std::format("fov {} {}\n", fov.objectClass, fov.field);
     for (const ManifestEach& each : manifest.eaches) {
+        if (!each.tags.empty()) {
+            text += std::format("tag {} {} {}\n", labelWord(each.label), each.objectClass, each.tags);
+            continue;
+        }
         text += std::format("each {} {} {}", labelWord(each.label), each.objectClass, each.function);
         for (const std::string& arg : each.onArgs)
             text += " " + arg;

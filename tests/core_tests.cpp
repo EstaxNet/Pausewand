@@ -1926,6 +1926,12 @@ static void eachLines()
     const auto one = parseManifest("each \"Freeze time\" Sky_C>DayTimer SetPlayRate 0 / 0.5\n", error);
     CHECK(one && one->eaches.size() == 1 && one->eaches[0].objectClass == "Sky_C>DayTimer" && one->eaches[0].restores &&
           one->eaches[0].offArgs == std::vector<std::string>{"0.5"});
+    // A tag line: loose gameplay tags on each object of the class while on, round-tripping as written.
+    const auto tagged = parseManifest("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n", error);
+    CHECK(tagged && tagged->eaches.size() == 1 && tagged->eaches[0].tags == "State.Debug.Perfect,State.Debug.Other" &&
+          tagged->eaches[0].objectClass == "BP_Hero_C" && tagged->eaches[0].restores &&
+          toText(*tagged).contains("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n"));
+    CHECK(!parseManifest("tag Perfect BP_Hero_C State.A extra\n", error) && error.starts_with("line 1: tag"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent\n", error) && error.starts_with("line 1: each"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when\n", error) && error.starts_with("line 1: each"));
     // "when not" with arguments: a flag the game clears, set again (and the line written back the same).

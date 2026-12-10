@@ -311,6 +311,16 @@ call is made on it while the switch is on (on the new one after a load), the cal
 each "Freeze time" Sky_C>DayTimeline SetPlayRate 0 / 0.5
 ```
 
+```
+tag <label> <class> <gameplay tag>[,<gameplay tag>...]
+```
+
+A switch that gives every object of that class (the character's own class: the player) the game's gameplay tags as
+loose tags while it is on, through the ability system's `AddLooseGameplayTags`, again for the new character after a
+load, and takes them off (`RemoveLooseGameplayTags`) when it goes off: a debug state the game reads, such as
+`tag "Always perfect parry" BP_Hero_C CharacterState.EditorDebug.Deflect.AlwaysPerfect`. A tag the game does not know is
+said in the log.
+
 ## Describing a row
 
 ```

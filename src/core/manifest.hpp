@@ -276,6 +276,9 @@ struct ManifestEach {
     std::vector<std::string> conditionArgs; // its arguments
     bool conditionNot = false; // "when not": the objects for which it returns false
     double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
+    // A tag line ("tag <label> <class> <tags>"): these gameplay tags, comma-separated, added to each object as loose
+    // tags while on, taken off when off; function and arguments unused.
+    std::string tags;
 };
 
 // A switch under which the game's calls of a function about the player never reach it: the calls whose parameter holds

@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
+#include <unordered_map>
 
 namespace calls {
 namespace {
@@ -913,6 +914,31 @@ std::optional<std::vector<std::uint8_t>> findKeyedText(const xm::unreal::Reader&
     return found && textData ? std::optional(std::move(params)) : std::nullopt;
 }
 
+namespace {
+
+// A name's index in the game's name table, 0 if it has none: a gameplay tag is its name. Looked up once (the whole
+// table is read), then kept.
+std::uint32_t nameIndex(const xm::unreal::Reader& ue, const std::string& text)
+{
+    static std::mutex lock;
+    static std::unordered_map<std::string, std::uint32_t> known;
+    const std::lock_guard guard(lock);
+    if (const auto found = known.find(text); found != known.end())
+        return found->second;
+    std::uint32_t index = 0;
+    ue.forEachName([&](std::uint32_t at, const std::string& name) {
+        if (name != text)
+            return true;
+        index = at;
+        return false;
+    });
+    if (index)
+        known.emplace(text, index);
+    return index;
+}
+
+} // namespace
+
 std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t function,
                        const std::vector<std::string>& args, std::vector<std::uint8_t>& buffer)
 {
@@ -928,6 +954,7 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
 
     std::size_t next = 0;
     std::vector<std::pair<int, std::u16string>> texts; // FString parameters: their offset, their characters
+    std::vector<std::pair<int, std::vector<std::uint64_t>>> tagLists; // gameplay tag containers: their offset, their names
     for (const auto& p : parameters) {
         if (!(p.flags & xm::unreal::kParm) || p.flags & xm::unreal::kReturnParm || next >= args.size())
             continue;
@@ -954,6 +981,23 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
                     text += static_cast<char16_t>(c);
                 }
                 texts.emplace_back(p.offset, text + u'\0');
+            } else if (arg.starts_with("tags:") && p.type == "StructProperty") {
+                // A gameplay tag container: its tags (FNames, 8 bytes: index, number), then its parent tags, left
+                // empty, which a loose tag's add or removal does not read.
+                constexpr std::int32_t kContainerSize = 32;
+                if (p.size != kContainerSize)
+                    return std::format("error: parameter {} is no gameplay tag container ({} bytes)", p.name, p.size);
+                std::vector<std::uint64_t> names;
+                for (std::size_t start = 5; start <= arg.size();) {
+                    const std::size_t end = std::min(arg.find(',', start), arg.size());
+                    const std::string tag = arg.substr(start, end - start);
+                    const std::uint32_t index = nameIndex(ue, tag);
+                    if (!index)
+                        return "error: no gameplay tag " + tag;
+                    names.push_back(index);
+                    start = end + 1;
+                }
+                tagLists.emplace_back(p.offset, std::move(names));
             } else if (p.type == "FloatProperty") {
                 const float value = whole<float>(arg);
                 std::memcpy(at, &value, 4);
@@ -988,6 +1032,8 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
     std::size_t needed = 0;
     for (const auto& [offset, text] : texts)
         needed += text.size() * sizeof(char16_t);
+    for (const auto& [offset, names] : tagLists)
+        needed += names.size() * 8 + 8; // 8: room to align them
     buffer.resize(end + needed + 2);
     std::size_t at = (end + 1) & ~std::size_t{1};
     for (const auto& [offset, text] : texts) {
@@ -1000,6 +1046,18 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
         static_assert(sizeof(header) == 16);
         std::memcpy(buffer.data() + offset, &header, sizeof(header));
         at += text.size() * sizeof(char16_t);
+    }
+    // The tag containers' arrays the same way, a TArray being {data, count, capacity} too.
+    at = (at + 7) & ~std::size_t{7};
+    for (const auto& [offset, names] : tagLists) {
+        std::memcpy(buffer.data() + at, names.data(), names.size() * 8);
+        const std::int32_t count = static_cast<std::int32_t>(names.size());
+        const struct {
+            std::uint64_t data;
+            std::int32_t count, capacity;
+        } header{reinterpret_cast<std::uintptr_t>(buffer.data() + at), count, count};
+        std::memcpy(buffer.data() + offset, &header, sizeof(header));
+        at += names.size() * 8;
     }
     return {};
 }
