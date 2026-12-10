@@ -29,6 +29,7 @@ using Bytes = std::array<std::uint8_t, 16>; // a result's first bytes, a handle 
 struct KeptValue {
     Bytes bytes{};           // a handle (object, reference count), or a result's first bytes
     std::uintptr_t type = 0; // its type, when the reference is held here (given back by it); 0: none held
+    bool value = false;      // a value that is no handle (a number, an id): kept, even 0
 };
 using Kept = std::map<std::string, KeptValue>;
 // `lastBytes`, when given, gets its first 16 bytes (a Vector4's x, y, z, w).

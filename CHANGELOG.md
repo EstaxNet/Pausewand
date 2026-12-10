@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 4: `set` writes handle properties too (a command's target), and a Variant names a handle type the registry does not (`whandle:gameObject:player`).
+- REDengine 4: `$name = New(<Class>)`, an object made and kept for a row's next calls (set up, then handed on).
 - REDengine 3: `holdeach <label> <array> [if <bool>] <field>=<field>`, a switch keeping a float property of each object of an array at another of its own (an effect's time left at its duration).
 - Unreal: `tag <label> <class> <gameplay tags>`, a switch giving the game's gameplay tags to the character as loose tags while on (a debug state the game reads). Call arguments take `tags:<tag>[,<tag>]` for a gameplay tag container.
 - Unreal: a `+grant` effect given by its path (`/Game/.../GE_X.GE_X_C`) is loaded while its switch is on: a debug effect the game never loads by itself.

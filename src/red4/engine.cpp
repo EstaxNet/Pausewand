@@ -60,9 +60,11 @@ constexpr std::uintptr_t kInstanceValues = 0x38;   // and its value holder, its 
 constexpr std::size_t kObjectGetType = 0x08;      // an engine object (ISerializable): GetType(), its class
 constexpr std::size_t kTypeGetSize = 0x10;         // a type (rtti::IType): GetSize()
 constexpr std::size_t kTypeDestruct = 0x40;        // Destruct(void* value)
+constexpr std::size_t kTypeAssign = 0x50;          // Assign(void* to, const void* from): a copy, references counted
 constexpr std::size_t kTypeGetKind = 0x20;         // GetType(): its kind (RED4ext's ERTTIType)
 constexpr std::uint64_t kKindEnum = 5;             // an enum's kind: held in plain bytes, nothing owned
 constexpr std::uint64_t kKindHandle = 9;           // a handle's kind (a strong one): what "new <Class>" fills
+constexpr std::uint64_t kKindWeakHandle = 10;    // a weak handle's kind (wref<>)
 // The other types held in plain bytes, by name: what set writes.
 constexpr std::string_view kPlainTypes[] = {"Bool",   "Int8",   "Uint8", "Int16",  "Uint16", "Int32",
                                             "Uint32", "Int64", "Uint64", "Float", "Double", "CName"};
@@ -480,16 +482,49 @@ std::uintptr_t globalFunction(std::uintptr_t rtti, std::uint64_t name)
 }
 
 // A type's object by its name, through the registry (the same object a parameter's property points at).
+// The handle types met among the parameters of the functions called (rememberType): the registry does not name them
+// (made when the scripts need one: "whandle:gameObject" is no type it gives), the game's thread only.
+std::unordered_map<std::uint64_t, std::uintptr_t> g_handleTypes;
+std::uint64_t kindOf(std::uintptr_t type); // below
+
+// Whether a type is a handle, strong (ref<>) or weak (wref<>).
+bool isHandle(std::uintptr_t type)
+{
+    const std::uint64_t kind = kindOf(type);
+    return kind == kKindHandle || kind == kKindWeakHandle;
+}
+
+// The length of a handle type's prefix that a Variant's text starts with ("whandle:" in "whandle:gameObject:player"),
+// 0 when none: its type name holds a colon of its own.
+std::size_t handlePrefix(std::string_view text)
+{
+    for (const std::string_view prefix : {std::string_view("handle:"), std::string_view("whandle:")})
+        if (text.starts_with(prefix))
+            return prefix.size();
+    return 0;
+}
+
 std::uintptr_t typeNamed(std::uintptr_t rtti, std::string_view name)
 {
     static std::unordered_map<std::uint64_t, std::uintptr_t> known; // the game's thread only
     const std::uint64_t hash = nameHash(name);
     if (const auto it = known.find(hash); it != known.end())
         return it->second;
-    const std::uintptr_t type = callVirtual(rtti, kRegistryGetType, hash);
+    std::uintptr_t type = callVirtual(rtti, kRegistryGetType, hash);
+    if (const auto met = g_handleTypes.find(hash); !type && met != g_handleTypes.end())
+        type = met->second;
     if (type)
         known.emplace(hash, type);
     return type;
+}
+
+// A parameter's type kept by its name when it is a handle (strong or weak), whose name the type holds at +0x18
+// (read 2026-12-10: whandle:gameObject's hash there): a Variant's "<Type>:" can then name it.
+void rememberType(std::uintptr_t type)
+{
+    constexpr std::uintptr_t kWrapperName = 0x18;
+    if (isHandle(type))
+        g_handleTypes.try_emplace(word(type + kWrapperName), type);
 }
 
 using Value = std::array<std::uint8_t, kValueSize>;
@@ -759,16 +794,20 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             // A stackable item's id: its record, then the seed 2 every one seen carries (money, ammo; read 2026-12-07).
             put(tweakDbId(text));
             value[8] = 2;
-        } else if (const std::size_t colon = text.find(':'); is("Variant") && colon != std::string::npos) {
-            // "<Type>:<value>" (TweakDBID:FastTravelPoints.x): a Variant holding that value in place, its type's
-            // pointer marked inline (RED4ext's Variant: the type, then the value's 16 bytes).
+        } else if (const std::size_t colon = text.find(':', handlePrefix(text)); is("Variant") && colon != std::string::npos) {
+            // "<Type>:<value>" (TweakDBID:FastTravelPoints.x, whandle:gameObject:player, the type holding colons of its
+            // own): a Variant holding that value in place, its type's pointer marked inline (RED4ext's Variant: the
+            // type, then the value's 16 bytes).
             constexpr std::uintptr_t kVariantInline = 1;
             constexpr std::size_t kVariantValue = 8, kVariantRoom = 16;
             const std::uintptr_t held = typeNamed(rtti, text.substr(0, colon));
             Value inner{};
             if (!held || callVirtual(held, kTypeGetSize, 0) > kVariantRoom ||
                 !argumentValue(rtti, held, text.substr(colon + 1), inner, player, error)) {
-                error = error.empty() ? "a Variant takes <Type>:<value>, a type of 16 bytes at most: " + text : error;
+                error = !error.empty() ? error
+                        : !held && handlePrefix(text)
+                            ? "the type " + text.substr(0, colon) + " is not met yet: a call taking it must come first in the row"
+                            : "a Variant takes <Type>:<value>, a type of 16 bytes at most: " + text;
                 return false;
             }
             const std::uintptr_t marked = held | kVariantInline;
@@ -829,7 +868,7 @@ void giveBack(KeptValue& value)
 // A kept name holding nothing: not run, or skipped (a kept 0 still has its type).
 bool holdsNothing(const KeptValue& value)
 {
-    return !value.type && value.bytes == Bytes{};
+    return !value.type && !value.value && value.bytes == Bytes{};
 }
 
 // An object's class from its own GetType (ISerializable's, every engine object's: a native one like the settings system
@@ -890,6 +929,18 @@ bool getProperty(std::uintptr_t object, const Call& call, Answer& answer, std::s
 
 // The kit's own set(<property>, <value>): an object's property written, found in its class or a parent's. Only a value
 // held in plain bytes (a Bool, a number, a CName, an enum): nothing it holds is given back or taken.
+// A value copied into place by its type (IType::Assign), which counts the references a handle holds; false on a fault.
+bool assignValue(std::uintptr_t type, void* to, const void* from)
+{
+    __try {
+        const auto* table = *reinterpret_cast<std::uintptr_t* const*>(type);
+        reinterpret_cast<void (*)(std::uintptr_t, void*, const void*)>(table[kTypeAssign / 8])(type, to, from);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool setProperty(std::uintptr_t rtti, std::uintptr_t object, const Call& call, const std::optional<Bytes>& player, std::string& error)
 {
     if (call.arguments.size() != 2) {
@@ -902,6 +953,35 @@ bool setProperty(std::uintptr_t rtti, std::uintptr_t object, const Call& call, c
         return false;
     }
     const std::uintptr_t type = word(property);
+    const std::uintptr_t holder = half(property + kPropFlags) & kPropScripted ? word(object + kInstanceValues) : object;
+    if (!holder) {
+        error = "no values held by the object";
+        return false;
+    }
+    void* const at = reinterpret_cast<void*>(holder + half(property + kPropOffset));
+    // A handle (a command's target: "$cmd.set(target, player)"): copied by its type, which counts the reference the
+    // property now holds; the character read for it holds none of its own, an object made for it one, given back.
+    if (isHandle(type)) {
+        const std::uint64_t kind = kindOf(type);
+        // Only what a handle can hold: anything else (game, a number) would be written as an object's address.
+        const std::string& text = call.arguments[1];
+        const bool made = text.starts_with(kNewObject);
+        if ((text != "player" && text != "none" && !made) || (made && kind != kKindHandle)) {
+            error = call.arguments[0] + " is a handle: player, none, or new <Class> for a strong one";
+            return false;
+        }
+        Value value{};
+        if (!argumentValue(rtti, type, text, value, player, error))
+            return false;
+        const bool copied = assignValue(type, at, value.data());
+        if (made)
+            callVirtual(type, kTypeDestruct, reinterpret_cast<std::uint64_t>(value.data())); // the made one's own reference
+        if (!copied) {
+            error = call.arguments[0] + ": the handle was not copied";
+            return false;
+        }
+        return true;
+    }
     // ERTTIType is one byte: what the rest of the register holds is not the function's.
     const bool plain = kindOf(type) == kKindEnum ||
                        std::ranges::any_of(kPlainTypes, [&](std::string_view name) { return type == typeNamed(rtti, name); });
@@ -913,12 +993,7 @@ bool setProperty(std::uintptr_t rtti, std::uintptr_t object, const Call& call, c
     Value value{};
     if (!argumentValue(rtti, type, call.arguments[1], value, player, error))
         return false;
-    const std::uintptr_t holder = half(property + kPropFlags) & kPropScripted ? word(object + kInstanceValues) : object;
-    if (!holder) {
-        error = "no values held by the object";
-        return false;
-    }
-    std::memcpy(reinterpret_cast<void*>(holder + half(property + kPropOffset)), value.data(), size);
+    std::memcpy(at, value.data(), size);
     return true;
 }
 
@@ -1265,10 +1340,31 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
     }
     if (call.receiver == "weather")
         return performWeather(rtti, call, error);
+    // "$role = New(AIFollowerRole)": an object of that class made and kept for the calls after it (its fields at their
+    // defaults, set by those calls), given back with the row's other kept results.
+    if (call.receiver.empty() && call.function == "New") {
+        const std::string className = call.arguments.size() == 1 ? call.arguments[0] : "";
+        std::uintptr_t handleType = typeNamed(rtti, "handle:" + className);
+        if (!handleType)
+            handleType = typeNamed(rtti, "handle:IScriptable"); // its reference given back the same way
+        if (!keep || className.empty() || !handleType) {
+            error = "New(<Class>) is kept: $name = New(<Class>)";
+            return false;
+        }
+        if (!newObject(rtti, className, answer.bytes.data())) {
+            error = "no object made of the class " + className;
+            return false;
+        }
+        answer.held = true;
+        answer.type = handleType;
+        return true;
+    }
     std::string playerError;
     std::optional<Bytes> player;
+    // The character asked for by an argument, or inside a Variant's ("whandle:gameObject:player").
     const bool wantsPlayer = call.receiver == "player" || std::ranges::any_of(call.arguments, [](const std::string& argument) {
-                                 return argument == "player" || argument == "playerid";
+                                 return argument == "player" || argument == "playerid" || argument.ends_with(":player") ||
+                                        argument.ends_with(":playerid");
                              });
     if (wantsPlayer && !(player = playerHandle(rtti, playerError))) {
         error = "the character: " + playerError;
@@ -1297,6 +1393,8 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
         return false;
     }
     const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), count);
+    for (const std::uintptr_t param : params)
+        rememberType(word(param));
     std::vector<Value> values(count);
     std::vector<bool> owned(count);
     // The Strings made for the arguments before `i` destroyed: the call is not made.
@@ -1311,7 +1409,9 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
             }
             std::memcpy(values[i].data(), kept->second.bytes.data(), kept->second.bytes.size());
         }
-        else if (owned[i] = word(params[i]) == typeNamed(rtti, "String") || makesObject(word(params[i]), call.arguments[i]);
+        // Owned, destroyed after the call: a String made, an object made, a Variant holding one ("handle:X:new Y").
+        else if (owned[i] = word(params[i]) == typeNamed(rtti, "String") || makesObject(word(params[i]), call.arguments[i]) ||
+                            (word(params[i]) == typeNamed(rtti, "Variant") && call.arguments[i].contains(":new "));
                  !argumentValue(rtti, word(params[i]), call.arguments[i], values[i], player, error)) {
             dropMade(i);
             error = std::format("argument {}: {}", i + 1, error);
@@ -1413,7 +1513,8 @@ bool performGuarded(const Guarded& guarded, std::string& error, Variables& varia
         KeptValue& kept = variables[guarded.name];
         giveBack(kept); // what it held before
         if (!skipped)
-            kept = {answer.bytes, answer.held ? answer.type : 0};
+            kept = {answer.bytes, answer.held ? answer.type : 0,
+                    answer.type && !isHandle(answer.type)};
     }
     if (last && !skipped)
         *last = number(answer);
