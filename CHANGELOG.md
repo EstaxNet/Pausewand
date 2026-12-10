@@ -11,6 +11,9 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Unreal: a `+grant` effect given by its path (`/Game/.../GE_X.GE_X_C`) is loaded while its switch is on: a debug effect the game never loads by itself.
+- CryEngine and Unreal: `currency <word>` names the money: *Groschen to add*, *Added 50 groschen*, in place of gold.
+
 - `Pausewand.ini`'s `[keys] menu=F8` (or `Ctrl+F8`, `Page Up`, `Alt+M`...): another key opens the menu in place of Insert, for a player whose Insert is kept by another program. Any case, modifiers in any order; a key that types needs Ctrl or Alt; the key is no row's shortcut. The close reminder names it; the log says which key it read.
 - Unreal: objects made from a template a `set` line changed (a class's default object, a blueprint's component template) get the template's own value back when the switch goes off, not the one set; degrees, factors and fields by offset skip those templates, as they skipped default objects.
 

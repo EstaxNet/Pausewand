@@ -141,6 +141,7 @@ struct Manifest {
     int levelMost = 0;
     std::string levelPage;
     std::string gold;
+    std::string currency; // `currency <word>`: the money's name, "" for gold
     std::string speed, position, teleport;
     std::string fov, setFov;
     std::string camera, overlayHide;

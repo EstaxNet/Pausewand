@@ -1,6 +1,7 @@
 #include "unreal/inventory.hpp"
 
 #include "core/i18n.hpp"
+#include "core/manifest_syntax.hpp"
 #include "core/menu.hpp"
 #include "core/unreal.hpp"
 #include "unreal/calls.hpp"
@@ -1502,7 +1503,7 @@ void Inventory::addGold(int amount)
         const std::uintptr_t holder = inventory && ue.isA(inventory, manifest_.gold.objectClass) ? inventory : instance(ue, manifest_.gold.objectClass);
         const std::string failed = holder ? call(ue, holder, manifest_.gold, {.count = amount}) : "no " + manifest_.gold.objectClass;
         access_.log(std::format("inventory: add {} gold: {}", amount, failed.empty() ? "done" : failed));
-        notify_(failed.empty() ? trf("Added {} gold", amount) : std::string(tr("Could not add gold")));
+        notify_(failed.empty() ? syntax::goldNotice(manifest_.currency, amount) : std::string(tr("Could not add gold")));
     });
 }
 

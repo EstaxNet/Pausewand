@@ -132,6 +132,7 @@ what to look for again. The rest of this page lists every line.
 | `processevent <slot>` | `UObject::ProcessEvent`'s index in the object virtual table. It varies with the engine version and build (68 to 79 seen); every line that calls a game function needs it. |
 | `build <id> [version]` | The executable's build the manifest was made on: when the game changed since, the player is told. The version its publisher gives that build (`1.0304629`, from its patch notes), after it, is shown as the game's while that build runs: for a game whose executable and screens give no such version. |
 | `theme <file>` | A [theme](themes.md) file in `modules/`. |
+| `currency <word>` | The money's name, in the game's words (`groschen`, `dust`): the gold line's row becomes *Groschen to add* and its notices *Added 50 groschen*, *Removed 5 groschen*. These texts go in the game's translations file. Without it, *Gold to add*. |
 | `translations <file>` | The game's own texts in the player's languages (its places, its items' kinds, its switches' names): a file in `modules/`, sealed in the pack with the manifest. See below. |
 | `movekeys inputsettings` | The free camera and flying read the player's movement, jump, crouch and sprint keys from the input settings' mappings (Unreal 4's input) when the game has no Enhanced Input mappings; a letter is the key that types it. Without this line, such a game's keys are taken by position (WASD, ZQSD on AZERTY). |
 
@@ -215,7 +216,8 @@ through the game's own function: cooldowns, a movement cost, a debuff.
 A **grant** is the other way round: a gameplay effect of the game's own (an immunity) applied to the owner while the
 switch is on, again when the game took it away (a death, a load: looked at every 2 s, through the owner's
 `GetGameplayEffectCount`; an owner without it gets it once, again only on a new owner), and removed when it goes off.
-Only the menu's own copy is removed: one the game gave is left alone.
+Only the menu's own copy is removed: one the game gave is left alone. The effect class may be given by its path (`/Game/.../GE_X.GE_X_C`): one the game never loads by
+itself (a debug effect) is then loaded while the switch is on.
 
 ```
 enemies <class> <health path> [tagged <path> <name>] [kill <function> <arguments>]

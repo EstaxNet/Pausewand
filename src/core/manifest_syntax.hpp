@@ -117,6 +117,11 @@ constexpr std::string_view kOnOff = " / ";
 // A switch's on and off commands, split at its last kOnOff (the on part may hold one: a division); none without one.
 std::optional<std::pair<std::string, std::string>> onOff(std::string_view text);
 
+// The money row's label and notices, from a manifest's `currency <word>` ("groschen"): "Groschen to add",
+// "Added 50 groschen", translated by the game's translations file; the menu's own gold texts without a word.
+std::string goldLabel(std::string_view currency);
+std::string goldNotice(std::string_view currency, int count); // count < 0: removed
+
 // An error said with its line: "line 12: <text>".
 std::string at(int number, std::string_view text);
 

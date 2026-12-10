@@ -2,6 +2,7 @@
 
 #include "core/manifest_syntax.hpp"
 
+#include "core/i18n.hpp"
 #include "core/menu.hpp" // kTitleSeparator
 
 #include <algorithm>
@@ -268,6 +269,24 @@ std::string factorsText(const std::vector<float>& factors)
     for (const float factor : factors)
         text += std::format("{}{}", text.empty() ? "" : ",", factor);
     return text;
+}
+
+std::string goldLabel(std::string_view currency)
+{
+    if (currency.empty())
+        return "Gold to add";
+    std::string label(currency);
+    label[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(label[0])));
+    return label + " to add";
+}
+
+std::string goldNotice(std::string_view currency, int count)
+{
+    if (currency.empty())
+        return count > 0 ? trf("Added {} gold", count) : trf("Removed {} gold", -count);
+    const std::string text = std::format("{} {{}} {}", count > 0 ? "Added" : "Removed", currency);
+    const int amount = count > 0 ? count : -count;
+    return std::vformat(tr(text.c_str()), std::make_format_args(amount));
 }
 
 std::string at(int number, std::string_view text)

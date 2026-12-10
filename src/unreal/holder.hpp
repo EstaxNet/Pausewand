@@ -25,6 +25,9 @@ struct Access {
     std::function<bool(std::uintptr_t address, void* out, std::size_t size)> read;
     std::function<bool(std::uintptr_t address, const void* data, std::size_t size)> write;
     std::function<void(const std::string& text)> log;
+    // A class loaded by its path ("/Game/.../GE_X.GE_X_C"), 0 if it cannot be; the game waits for it. Optional: an
+    // effect's class given by path is then only found once the game loaded it itself.
+    std::function<std::uintptr_t(const Reader& ue, const std::string& path)> loadClass;
 };
 
 class Holder {

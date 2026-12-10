@@ -210,6 +210,7 @@ struct ManifestInventory {
     std::vector<std::pair<std::string, std::vector<std::string>>> unique;
     ManifestCall give, remove;
     ManifestCall gold; // optional: function empty if not given
+    std::string currency; // the manifest's `currency <word>` (Manifest::currency), given by the module
     // Object model.
     std::string array;
     std::string definitionClass, definitionField;
@@ -509,6 +510,7 @@ struct Manifest {
     // ("requires 0.2.0"): an older menu refuses it, saying so, rather than stopping at a line it does not know.
     std::string supportVersion, requiredMenu;
     std::optional<ManifestInventory> inventory;
+    std::string currency; // `currency <word>`: the money's name ("groschen"), "" for gold
     std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
     std::string translations; // the game's own texts in the player's languages: a file next to the manifest, "" for none
     std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told

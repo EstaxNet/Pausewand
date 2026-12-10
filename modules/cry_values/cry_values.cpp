@@ -3,6 +3,7 @@
 
 #include "core/build.hpp"
 #include "core/i18n.hpp"
+#include "core/manifest_syntax.hpp"
 #include "cry/manifest.hpp"
 #include "overlay.hpp"
 #include "cry/pak.hpp"
@@ -375,13 +376,15 @@ void addPlayerPage(const PwHost* host)
         char kept[sizeof(amount)] = {};
         if (const std::size_t size = g_host->fileRead(file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
             std::memcpy(amount, kept, sizeof(kept));
-        host->text(page, "Gold to add", amount, sizeof(amount), [](void*) {
+        static const std::string label = xm::syntax::goldLabel(manifest.currency);
+        host->text(page, label.c_str(), amount, sizeof(amount), [](void*) {
             if (const int count = std::atoi(amount))
-                runAction(xm::cry::fill(g_manifest->gold, {{"count", std::to_string(count)}}), "Gold to add",
-                          count > 0 ? xm::trf("Added {} gold", count) : xm::trf("Removed {} gold", -count));
+                runAction(xm::cry::fill(g_manifest->gold, {{"count", std::to_string(count)}}), label.c_str(),
+                          xm::syntax::goldNotice(g_manifest->currency, count));
             g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
         }, nullptr);
-        host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
+        host->describe(page, manifest.currency.empty() ? "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away)."
+                                                     : "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes some away).");
     }
     if (!manifest.levels.empty()) {
         g_levels = std::make_unique<Level[]>(manifest.levels.size());

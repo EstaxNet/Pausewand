@@ -2619,6 +2619,10 @@ static void manifestSyntax()
     CHECK(!xm::syntax::row("world", xm::syntax::Pages::PlayerOrWorld, error) && error.find("label") != std::string::npos);
     // An error said with its line.
     CHECK(xm::syntax::at(12, "no value") == "line 12: no value");
+    // A manifest's currency word names the money row and its notices; without one, the menu's own gold texts.
+    CHECK(xm::syntax::goldLabel("") == "Gold to add" && xm::syntax::goldLabel("groschen") == "Groschen to add" &&
+          xm::syntax::goldNotice("dust", 50) == "Added 50 dust" && xm::syntax::goldNotice("dust", -5) == "Removed 5 dust" &&
+          xm::syntax::goldNotice("", 7) == "Added 7 gold");
 }
 
 // REDengine 4: the player's movement keys, from UserSettings.json as the game writes it (a player on E S D F, Q to jump).

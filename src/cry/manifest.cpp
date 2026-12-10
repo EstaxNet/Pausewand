@@ -17,7 +17,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"game", &Manifest::game},       {"exe", &Manifest::exe},         {"engine", &Manifest::engine},
     {"script", &Manifest::script},   {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme},
     {"translations", &Manifest::translations}, {"build", &Manifest::build}, {"define", &Manifest::define},
-    {"ready", &Manifest::ready},     {"playing", &Manifest::playing}, {"title", &Manifest::title}, {"holddrawing", &Manifest::holdDrawing}, {"gold", &Manifest::gold},       {"carried", &Manifest::carried},
+    {"ready", &Manifest::ready},     {"playing", &Manifest::playing}, {"title", &Manifest::title}, {"holddrawing", &Manifest::holdDrawing}, {"gold", &Manifest::gold}, {"currency", &Manifest::currency},       {"carried", &Manifest::carried},
     {"catalog", &Manifest::catalog}, {"give", &Manifest::give},       {"remove", &Manifest::remove},
     {"speed", &Manifest::speed},     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},   {"camera", &Manifest::camera},

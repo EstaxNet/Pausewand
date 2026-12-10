@@ -637,6 +637,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.theme = rest;
         } else if (key == "translations") {
             manifest.translations = rest;
+        } else if (key == "currency") {
+            manifest.currency = rest;
         } else if (key == "build") { // build <id> [the version its publisher gives it]
             const std::size_t space = rest.find_first_of(" 	");
             manifest.build = rest.substr(0, space);

@@ -87,6 +87,7 @@ longer Lua stays readable.
 | `button [world] <label> <Lua>` | A button on the Player page, or with `world` the World page (the time of day...). |
 | `show <label> <Lua>` | A value read once a second, shown on the Player page (and pinnable). |
 | `gold <Lua>` | Adds `{count}` money: the Player page's *Gold to add*. A negative count takes some away, when the Lua says how. |
+| `currency <word>` | The money's name, in the game's words (`groschen`, `dust`): the gold line's row becomes *Groschen to add* and its notices *Added 50 groschen*, *Removed 5 groschen*. These texts go in the game's translations file. Without it, *Gold to add*. |
 | `describe <row> <text>` | The explanation under that row. |
 | `section <title> <row text>...` | Those rows under a heading the player opens and closes, on the page they are on (several lines with the same title add to it; on a page in sections, the rows none names show under "Other"). The title is translated like a row's text. See [sections](manifest.md#sections). |
 | `speed <Lua>` | The World page's *Game speed*, x0.25 to x4: sets the game's speed to `{speed}`, given again after each load. |

@@ -228,7 +228,15 @@ void Holder::resolveEffect(const Reader& ue, std::uintptr_t pawn, Item& item)
 {
     const ManifestEffect& effect = *item.effect;
     item.owner = ownerOf(ue, pawn, effect.owner, &item.parent);
-    const std::uintptr_t effectClass = ue.findClass(effect.effectClass);
+    // A class given by its path ("/Game/.../GE_X.GE_X_C") is found by its name after the last dot, or loaded while the
+    // switch is on: a debug effect the game never loads by itself.
+    const bool byPath = effect.effectClass.starts_with('/');
+    const std::string name = byPath ? effect.effectClass.substr(effect.effectClass.rfind('.') + 1) : effect.effectClass;
+    std::uintptr_t effectClass = ue.findClass(name);
+    if (!effectClass && byPath && item.on && access_.loadClass) {
+        effectClass = access_.loadClass(ue, effect.effectClass);
+        access_.log(std::format("{}: {} {}", effect.label, effect.effectClass, effectClass ? "loaded" : "could not be loaded"));
+    }
     item.function = item.owner ? ue.findFunction(ue.classOf(item.owner), "RemoveActiveGameplayEffectBySourceEffect") : 0;
     item.params.clear();
     if (item.function && effectClass) {

@@ -22,6 +22,7 @@
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
+#include "core/manifest_syntax.hpp"
 #include "pack/pack.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
@@ -939,7 +940,7 @@ void reportMissing(const std::vector<std::string>& features)
             g_host->unavailable("Add items", kMissing); // the page's entry
             g_host->unavailable("Add", kMissing);       // its command, and the inventory's
         } else if (feature == "Gold") {
-            g_host->unavailable("Gold to add", kMissing);
+            g_host->unavailable(xm::syntax::goldLabel(g_manifest ? g_manifest->currency : "").c_str(), kMissing);
         } else if (feature == "Remove") {
             g_host->unavailable("Remove", kMissing);
         } // "Item pictures": tiles keep their letter, nothing to grey
@@ -1179,13 +1180,15 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
             if (const std::size_t size = g_host->fileRead(file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
                 std::memcpy(amount, kept, sizeof(kept));
         }
-        host->text(page, "Gold to add", amount, sizeof(amount), [](void*) {
+        static const std::string label = xm::syntax::goldLabel(manifest.currency);
+        host->text(page, label.c_str(), amount, sizeof(amount), [](void*) {
             if (const int count = std::atoi(amount))
                 g_inventory->addGold(count);
             if (PW_HAS(g_host, fileWrite))
                 g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
         }, nullptr);
-        host->describe(page, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
+        host->describe(page, manifest.currency.empty() ? "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away)."
+                                                     : "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes some away).");
     }
     std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
     std::unordered_set<const float*> factorShown;
@@ -1364,7 +1367,13 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
         say("inventory ignored: the manifest gives no processevent slot");
     if (manifest.inventory && manifest.processEventSlot >= 0) {
         g_inventory = new xm::unreal::Inventory(
-            gameAccess(), [](const std::string& text) { g_host->notify(text.c_str()); }, *manifest.inventory, manifest.processEventSlot);
+            gameAccess(), [](const std::string& text) { g_host->notify(text.c_str()); },
+            [&] {
+                xm::ManifestInventory inventory = *manifest.inventory;
+                inventory.currency = manifest.currency;
+                return inventory;
+            }(),
+            manifest.processEventSlot);
         PwPage* carried = host->grid(host->root, "Inventory", "Add", fillCarried, addCarried, nullptr);
         host->alternate(carried, "Remove", removeCarried, nullptr);
         host->decorate(carried, "inventory", "");
@@ -1448,7 +1457,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         }
     }
 
-    g_holder = new xm::unreal::Holder(gameAccess());
+    xm::unreal::Access access = gameAccess();
+    access.loadClass = [](const xm::unreal::Reader& ue, const std::string& path) { return objects::loadAsset(ue, *g_host, path, true); };
+    g_holder = new xm::unreal::Holder(std::move(access));
     const PwHost* gathering = rows::recorder(host); // the Player page's rows, shown in order below
     PwPage* page = addPlayerPage(gathering, *manifest);
     if (manifest->enemies)
