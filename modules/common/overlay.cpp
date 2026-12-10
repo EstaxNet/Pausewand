@@ -119,15 +119,17 @@ void readPoints()
     for (;;) {
         // Registered only once the save's loading is over: a first drawing before that (the game's main menu, its
         // loading screen) leaves the menu invisible for the session in one CryEngine game (CHANGELOG, known issues).
-        if (const bool wanted = g_switches.isOn() && g_source.ready(); wanted != drawing) {
+        const bool crosshair = g_source.crosshairOn && g_source.crosshairOn();
+        if (const bool wanted = (g_switches.isOn() || crosshair) && g_source.ready(); wanted != drawing) {
             drawing = wanted;
             g_host->overlay(drawing ? [](PwCanvas* canvas, void*) { draw(canvas); } : nullptr, nullptr);
         }
-        if (!drawing) {
+        if (drawing)
+            g_gameHides = g_source.hides && g_source.hides(); // the game's photo mode, its pauses: nothing over them
+        if (!drawing || !g_switches.isOn()) { // no marks to read (the crosshair alone needs none)
             std::this_thread::sleep_for(kIdle);
             continue;
         }
-        g_gameHides = g_source.hides && g_source.hides(); // the game's photo mode, its pauses: nothing over them
         std::vector<Point> points;
         std::vector<bool> read(g_source.marks.size()); // the lines that answered this time
         const double range = g_switches.rangeMetres();
@@ -221,9 +223,24 @@ screen::Mark markOf(const Point& point)
 } // namespace
 
 // At each frame the menu is closed: each point where the camera sees it, or the closest of its line as an arrow.
+// A crosshair at the screen's centre: a dot in a dark ring, readable on light and dark ground.
+void drawCrosshair(PwCanvas* canvas)
+{
+    constexpr float kDot = 2.5f, kRing = 4.0f, kRingWeight = 1.5f;
+    constexpr std::uint32_t kLight = 0xE6FFFFFF, kDark = 0x99000000; // ABGR: white, mostly opaque; black, half
+    float width = 0, height = 0, scale = 1;
+    g_host->canvasInfo(canvas, &width, &height, &scale);
+    g_host->drawCircle(canvas, width / 2, height / 2, kRing * scale, kDark, kRingWeight * scale);
+    g_host->drawCircle(canvas, width / 2, height / 2, kDot * scale, kLight, 0);
+}
+
 void draw(PwCanvas* canvas)
 {
-    if (!g_switches.isOn() || cursorShown() || g_gameHides.load() || nowMs() - g_viewAt > kViewFreshMs)
+    if (cursorShown() || g_gameHides.load())
+        return;
+    if (g_source.crosshair && g_source.crosshair())
+        drawCrosshair(canvas);
+    if (!g_switches.isOn() || nowMs() - g_viewAt > kViewFreshMs)
         return;
     std::vector<Point> points;
     View view{};

@@ -327,6 +327,35 @@ void applyTimerHolds(const xm::cry::Manifest& manifest)
     }
 }
 
+// ---- Crosshairs (crosshair lines): a crosshair drawn by the overlay while the switch is on and the line's Lua true.
+
+std::unique_ptr<bool[]> g_crosshairs;         // one per crosshair line, the menu's
+std::atomic<bool> g_crosshairShown = false;   // one of them on and its Lua true, read by the overlay at each frame
+
+// One crosshair line's switch on (the overlay registered then), any thread.
+bool crosshairSwitchOn()
+{
+    for (std::size_t i = 0; i < g_manifest->crosshairs.size(); ++i)
+        if (std::atomic_ref(g_crosshairs[i]).load())
+            return true;
+    return false;
+}
+
+void applyCrosshairs(const xm::cry::Manifest& manifest)
+{
+    constexpr auto kEvery = std::chrono::milliseconds(150); // a bow drawn shows its crosshair this soon
+    static auto next = std::chrono::steady_clock::now();
+    if (manifest.crosshairs.empty() || std::chrono::steady_clock::now() < next)
+        return;
+    next = std::chrono::steady_clock::now() + kEvery;
+    bool shown = false;
+    for (std::size_t i = 0; i < manifest.crosshairs.size() && !shown && g_playing.load(); ++i) {
+        std::string out;
+        shown = std::atomic_ref(g_crosshairs[i]).load() && lua(manifest.crosshairs[i].lua, out) && out == "true";
+    }
+    g_crosshairShown = shown;
+}
+
 void applyParamMultipliers(const xm::cry::Manifest& manifest)
 {
     static std::vector<std::string> lastError(manifest.paramMultipliers.size());
@@ -497,6 +526,11 @@ void addPlayerPage(const PwHost* host)
         const std::string& label = manifest.paramSwitches[i].label;
         host->toggle(page, label.c_str(), &g_paramSwitches[i]);
         host->describe(page, describedOr(label, "The game's own parameters, as a mod of its tables sets them: given back when switched off."));
+    }
+    for (std::size_t i = 0; i < manifest.crosshairs.size(); ++i) {
+        const std::string& label = manifest.crosshairs[i].label;
+        host->toggle(page, label.c_str(), &g_crosshairs[i]);
+        host->describe(page, describedOr(label, "A dot at the screen's centre while you aim."));
     }
     for (std::size_t i = 0; i < manifest.timerHolds.size(); ++i) {
         const std::string& label = manifest.timerHolds[i].label;
@@ -1304,8 +1338,10 @@ void work()
         if (std::string title; !manifest.title.empty() && lua(manifest.title, title)) // no answer (a long frame): as it was
             g_title.tell(g_host, title == "true");
         holdUntilPlaying(manifest);
-        if (checkReady(manifest) != true)
+        if (checkReady(manifest) != true) {
+            g_crosshairShown = false; // a load: its Lua unanswered, the last answer no longer holds
             continue;
+        }
         checkPlaying(manifest);
         hold(manifest);
         applySpeed(manifest);
@@ -1313,6 +1349,7 @@ void work()
         applyParamSwitches(manifest);
         applyParamMultipliers(manifest);
         applyTimerHolds(manifest);
+        applyCrosshairs(manifest);
         holdFieldOfView(manifest);
         if (runQueued())
             lastCarried = 0; // what an action changed, read at once
@@ -1389,6 +1426,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     holdUntilPlaying(*g_manifest); // held from the start: the menu then offers no title screen's logo (worker not started)
     g_paramSwitches = std::make_unique<bool[]>(g_manifest->paramSwitches.size());
     g_timerHolds = std::make_unique<bool[]>(g_manifest->timerHolds.size());
+    g_crosshairs = std::make_unique<bool[]>(g_manifest->crosshairs.size());
     g_paramSet.assign(g_manifest->paramSwitches.size(), -1);
     g_paramOwn.assign(g_manifest->paramSwitches.size(), {});
     g_multiplierChosen = std::make_unique<int[]>(g_manifest->paramMultipliers.size());
@@ -1402,7 +1440,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addWorldPage(host);
     addFieldOfView(host);
     // The overlay waits for the loading's end: a first drawing before it leaves the menu invisible in one game.
-    cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say});
+    cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say,
+                                          g_manifest->crosshairs.empty() ? std::function<bool()>() : [] { return g_crosshairShown.load(); },
+                                          g_manifest->crosshairs.empty() ? std::function<bool()>() : crosshairSwitchOn});
     if (g_manifest->inventory())
         addInventory(host);
     if (!g_manifest->summons.empty())

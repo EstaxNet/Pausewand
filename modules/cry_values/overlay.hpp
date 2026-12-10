@@ -17,6 +17,8 @@ struct Calls {
     std::function<bool(const std::string& chunk, std::string& out)> lua; // a chunk on the game's main thread
     std::function<bool()> ready;                                         // a save is in, its loading over, helpers defined
     std::function<void(const std::string&)> say;                         // to the log
+    std::function<bool()> crosshair;                                     // a crosshair wanted now; may be empty
+    std::function<bool()> crosshairOn;                                   // a crosshair's switch on; may be empty
 };
 
 // Adds the page and starts its threads. Nothing without mark lines, or with a menu older than SDK 1.2.

@@ -47,6 +47,10 @@ struct Source {
     std::function<bool()> ready;                 // a save is in and its loading over: nothing drawn before
     std::function<bool()> hides;                 // true while nothing may be drawn over the game; may be empty
     std::function<void(const std::string&)> say; // to the log
+    // True while a crosshair is wanted at the screen's centre (a bow drawn), asked at each frame: cheap; may be empty.
+    std::function<bool()> crosshair;
+    // True while a crosshair's switch is on: the overlay is drawn then, its marks' switches off too; may be empty.
+    std::function<bool()> crosshairOn;
 };
 
 // Adds the page and starts its threads. Nothing without marks, or with a menu older than SDK 1.2.

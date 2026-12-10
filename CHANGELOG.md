@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- CryEngine: `crosshair <label> <Lua>`, a switch drawing a dot at the screen's centre while the Lua is true (a bow drawn).
 - CryEngine: `timerhold`, a switch keeping native timed effects (KCD2's potions) from running out: a static pointer to their manager, its map's offsets, the owner's id from Lua.
 - REDengine 4: `set` writes handle properties too (a command's target), and a Variant names a handle type the registry does not (`whandle:gameObject:player`).
 - REDengine 4: `$name = New(<Class>)`, an object made and kept for a row's next calls (set up, then handed on).

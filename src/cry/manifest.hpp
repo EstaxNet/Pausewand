@@ -139,6 +139,14 @@ struct TimerHold {
     std::string whose; // Lua giving the owner's id
 };
 
+// A Player page switch drawing a crosshair at the screen's centre while its Lua returns true (a bow drawn), asked a few
+// times a second: crosshair <label> <Lua>. Needs mark lines (the Overlay page draws it).
+struct Crosshair {
+    std::string label;
+    bool whole = false;
+    std::string lua;
+};
+
 // A creature the Summon page makes, as the engine's own spawners do: its group ("Beasts"), its title, its entity class
 // ("Wolf", "NPC"), its soul's GUID, and its picture (a DDS's path in the pictures line's pak; "" for none).
 struct Summon {
@@ -166,6 +174,7 @@ struct Manifest {
     std::vector<Summon> summons;
     std::vector<ParamSwitch> paramSwitches;
     std::vector<TimerHold> timerHolds;
+    std::vector<Crosshair> crosshairs;
     std::vector<ParamMultiplier> paramMultipliers;
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;

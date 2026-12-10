@@ -132,6 +132,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (param.values.empty())
                 return bad("paramswitch <label> <key>=<value>...");
             manifest.paramSwitches.push_back(std::move(param));
+        } else if (key == "crosshair") {
+            Crosshair crosshair;
+            crosshair.whole = rest.starts_with('"');
+            if (!syntax::firstWord(rest, crosshair.label, crosshair.lua) || crosshair.lua.empty())
+                return bad("crosshair <label> <Lua>");
+            manifest.crosshairs.push_back(std::move(crosshair));
         } else if (key == "timerhold") {
             constexpr const char* usage = "timerhold <label> <module>+<offset> list=<o> item=<o> owner=<o>,<o> kind=<o>,<o>=<n> "
                                           "elapsed=<o> duration=<o> whose <Lua>";
@@ -256,6 +262,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     }
     if (!manifest.marks.empty() && manifest.camera.empty()) {
         error = "mark lines need a camera line";
+        return std::nullopt;
+    }
+    if (!manifest.crosshairs.empty() && manifest.marks.empty()) {
+        error = "crosshair lines need mark lines: the Overlay page draws them";
         return std::nullopt;
     }
     if (manifest.fov.empty() != manifest.setFov.empty()) {

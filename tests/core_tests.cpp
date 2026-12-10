@@ -3398,6 +3398,12 @@ static void cryManifest()
           params->paramSwitches[0].values[1].second == 9999999.0f);
     CHECK(!cryLines("paramswitch Carry BaseInventoryCapacity\n"));
     CHECK(!cryLines("paramswitch Carry =5\n"));
+    // A crosshair line: its label, then its Lua; one without Lua refused.
+    CHECK(!cryLines("crosshair Aim return true\n") && error.contains("mark lines"));
+    const auto aimed = cryLines("camera return 0\nmark Chests icon=chest return {}\ncrosshair \"Bow crosshair\" return __pw.rangedDrawn()\n");
+    CHECK(aimed && aimed->crosshairs.size() == 1 && aimed->crosshairs[0].label == "Bow crosshair" &&
+          aimed->crosshairs[0].lua == "return __pw.rangedDrawn()");
+    CHECK(!cryLines("crosshair Aim\n"));
     // A timerhold line: its static pointer, the list's and the effects' offsets, and the Lua giving the owner's id.
     const auto timers = cryLines("timerhold \"Potions never wear off\" WHGame.dll+0x548E360 list=0x30 item=0x18 owner=0x88,0x30 "
                                  "kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8 whose return tostring(player.soul.__ThisWUID)\n");
