@@ -60,6 +60,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
+            if (key == "currency" && !syntax::currencyWord(rest))
+                return bad("currency <one word of letters>");
             *single = rest;
         } else if (key == "requires") {
             manifest.requiredMenu = rest;

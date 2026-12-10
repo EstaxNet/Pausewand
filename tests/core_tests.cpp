@@ -1932,6 +1932,12 @@ static void eachLines()
           tagged->eaches[0].objectClass == "BP_Hero_C" && tagged->eaches[0].restores &&
           toText(*tagged).contains("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n"));
     CHECK(!parseManifest("tag Perfect BP_Hero_C State.A extra\n", error) && error.starts_with("line 1: tag"));
+    CHECK(!parseManifest("tag Perfect BP_Hero_C State.A,,State.B\n", error) && error.starts_with("line 1: tag"));
+    CHECK(!parseManifest("tag Perfect BP_Hero_C {State.A}\n", error) && error.starts_with("line 1: tag"));
+    // A currency is one word of letters: it goes into the notices' format.
+    CHECK(parseManifest("currency groschen\n", error) && parseManifest("currency groschen\n", error)->currency == "groschen");
+    CHECK(!parseManifest("currency {coins}\n", error) && error.starts_with("line 1: currency"));
+    CHECK(!parseManifest("currency two words\n", error) && error.starts_with("line 1: currency"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent\n", error) && error.starts_with("line 1: each"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when\n", error) && error.starts_with("line 1: each"));
     // "when not" with arguments: a flag the game clears, set again (and the line written back the same).

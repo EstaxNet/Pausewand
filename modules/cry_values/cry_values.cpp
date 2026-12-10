@@ -383,8 +383,7 @@ void addPlayerPage(const PwHost* host)
                           xm::syntax::goldNotice(g_manifest->currency, count));
             g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
         }, nullptr);
-        host->describe(page, manifest.currency.empty() ? "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away)."
-                                                     : "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes some away).");
+        host->describe(page, xm::syntax::goldHelp(manifest.currency));
     }
     if (!manifest.levels.empty()) {
         g_levels = std::make_unique<Level[]>(manifest.levels.size());

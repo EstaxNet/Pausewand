@@ -57,6 +57,7 @@ struct Holder::Item {
     std::uintptr_t mapField = 0, mapData = 0;
     std::vector<std::uint8_t> params;
     std::string lastReport; // logged only when it changes: an effect's lookup is retried every 2 s
+    std::uintptr_t loadTriedFor = 0; // effect by path: the character its load failed for, not tried again until another
     // value with a number: what the field held before the switch went on, given back when it goes off (the game does
     // not compute a multiplier or a speed again by itself). 8 bytes: an attribute's base and current values.
     std::uintptr_t savedAt = 0;
@@ -233,8 +234,12 @@ void Holder::resolveEffect(const Reader& ue, std::uintptr_t pawn, Item& item)
     const bool byPath = effect.effectClass.starts_with('/');
     const std::string name = byPath ? effect.effectClass.substr(effect.effectClass.rfind('.') + 1) : effect.effectClass;
     std::uintptr_t effectClass = ue.findClass(name);
-    if (!effectClass && byPath && item.on && access_.loadClass) {
+    if (!effectClass && byPath && item.on && access_.loadClass && item.loadTriedFor != pawn) {
+        // Kept for the session: the items hold its address, and nothing of the game's refers to it once taken off.
         effectClass = access_.loadClass(ue, effect.effectClass);
+        if (effectClass)
+            calls::keep(ue, effectClass);
+        item.loadTriedFor = effectClass ? 0 : pawn; // a load failed: tried again after the next load of a save
         access_.log(std::format("{}: {} {}", effect.label, effect.effectClass, effectClass ? "loaded" : "could not be loaded"));
     }
     item.function = item.owner ? ue.findFunction(ue.classOf(item.owner), "RemoveActiveGameplayEffectBySourceEffect") : 0;

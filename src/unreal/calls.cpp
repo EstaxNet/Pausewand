@@ -917,7 +917,7 @@ std::optional<std::vector<std::uint8_t>> findKeyedText(const xm::unreal::Reader&
 namespace {
 
 // A name's index in the game's name table, 0 if it has none: a gameplay tag is its name. Looked up once (the whole
-// table is read), then kept.
+// table is read), then kept, a miss too.
 std::uint32_t nameIndex(const xm::unreal::Reader& ue, const std::string& text)
 {
     static std::mutex lock;
@@ -932,8 +932,7 @@ std::uint32_t nameIndex(const xm::unreal::Reader& ue, const std::string& text)
         index = at;
         return false;
     });
-    if (index)
-        known.emplace(text, index);
+    known.emplace(text, index);
     return index;
 }
 

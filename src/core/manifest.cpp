@@ -638,6 +638,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "translations") {
             manifest.translations = rest;
         } else if (key == "currency") {
+            if (!syntax::currencyWord(rest)) {
+                error = std::format("line {}: currency <one word of letters>", number);
+                return std::nullopt;
+            }
             manifest.currency = rest;
         } else if (key == "build") { // build <id> [the version its publisher gives it]
             const std::size_t space = rest.find_first_of(" 	");
@@ -999,7 +1003,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto command = parseCommand(key, rest, number, error);
             if (!command)
                 return std::nullopt;
-            if (!command->args.empty()) {
+            const std::string& tags = command->function;
+            const bool emptyTag = tags.starts_with(',') || tags.ends_with(',') || tags.contains(",,");
+            if (!command->args.empty() || emptyTag || tags.find_first_of("{}") != std::string::npos) {
                 error = std::format("line {}: tag <label> <class> <gameplay tag>[,<gameplay tag>...]", number);
                 return std::nullopt;
             }

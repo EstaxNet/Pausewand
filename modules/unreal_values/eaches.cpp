@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <set>
 #include <format>
 #include <string>
 #include <thread>
@@ -141,7 +142,8 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
                                                 : calls::fillParams(ue, read, function, {std::format("{:X}", object), "tags:" + line.tags, "false"}, params);
     if (failed.empty())
         failed = calls::call(defaults, function, params.data());
-    if (!failed.empty())
+    static std::set<std::string> told; // the lines whose failure was said: once each (retried every 2 s)
+    if (!failed.empty() && told.insert(line.label).second)
         g_host->log(g_host, std::format("{}: {} on {}: {}", line.label, name, ue.nameOf(object), failed).c_str());
     return failed.empty();
 }
@@ -149,8 +151,13 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
 // The line's call on the object: its function with the on or off arguments, or a tag line's.
 void act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on)
 {
-    if (!line.tags.empty())
-        tagCall(ue, object, line, on);
+    // Loose tags count their adds, and the work acts on an object again (every 2 s, after a load): taken off first
+    // (a count never goes below 0), so that one add stays and one removal undoes it.
+    if (!line.tags.empty()) {
+        const bool taken = tagCall(ue, object, line, false);
+        if (on && taken)
+            tagCall(ue, object, line, true);
+    }
     else
         callOn(ue, object, line.label, line.function, on ? line.onArgs : line.offArgs);
 }

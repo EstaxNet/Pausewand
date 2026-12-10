@@ -271,6 +271,11 @@ std::string factorsText(const std::vector<float>& factors)
     return text;
 }
 
+bool currencyWord(std::string_view word)
+{
+    return !word.empty() && std::ranges::all_of(word, [](char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '-'; });
+}
+
 std::string goldLabel(std::string_view currency)
 {
     if (currency.empty())
@@ -278,6 +283,12 @@ std::string goldLabel(std::string_view currency)
     std::string label(currency);
     label[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(label[0])));
     return label + " to add";
+}
+
+const char* goldHelp(std::string_view currency)
+{
+    return currency.empty() ? "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away)."
+                            : "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes some away).";
 }
 
 std::string goldNotice(std::string_view currency, int count)

@@ -120,7 +120,9 @@ std::optional<std::pair<std::string, std::string>> onOff(std::string_view text);
 // The money row's label and notices, from a manifest's `currency <word>` ("groschen"): "Groschen to add",
 // "Added 50 groschen", translated by the game's translations file; the menu's own gold texts without a word.
 std::string goldLabel(std::string_view currency);
+bool currencyWord(std::string_view word); // what a currency line may hold: letters (and '-'), one word
 std::string goldNotice(std::string_view currency, int count); // count < 0: removed
+const char* goldHelp(std::string_view currency);              // the row's line, English (the menu translates it)
 
 // An error said with its line: "line 12: <text>".
 std::string at(int number, std::string_view text);

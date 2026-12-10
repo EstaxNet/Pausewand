@@ -92,6 +92,7 @@ xm::unreal::Access gameAccess()
 }
 
 constexpr const char* kMissing = "Not available in this game version";
+std::string g_goldLabel = "Gold to add"; // the money row's text (a manifest's currency names it), greyed when missing
 
 // ---- Character: the manifest's show and call lines, game functions called on the holder's thread.
 
@@ -940,7 +941,7 @@ void reportMissing(const std::vector<std::string>& features)
             g_host->unavailable("Add items", kMissing); // the page's entry
             g_host->unavailable("Add", kMissing);       // its command, and the inventory's
         } else if (feature == "Gold") {
-            g_host->unavailable(xm::syntax::goldLabel(g_manifest ? g_manifest->currency : "").c_str(), kMissing);
+            g_host->unavailable(g_goldLabel.c_str(), kMissing);
         } else if (feature == "Remove") {
             g_host->unavailable("Remove", kMissing);
         } // "Item pictures": tiles keep their letter, nothing to grey
@@ -1180,15 +1181,14 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
             if (const std::size_t size = g_host->fileRead(file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
                 std::memcpy(amount, kept, sizeof(kept));
         }
-        static const std::string label = xm::syntax::goldLabel(manifest.currency);
-        host->text(page, label.c_str(), amount, sizeof(amount), [](void*) {
+        g_goldLabel = xm::syntax::goldLabel(manifest.currency);
+        host->text(page, g_goldLabel.c_str(), amount, sizeof(amount), [](void*) {
             if (const int count = std::atoi(amount))
                 g_inventory->addGold(count);
             if (PW_HAS(g_host, fileWrite))
                 g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
         }, nullptr);
-        host->describe(page, manifest.currency.empty() ? "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away)."
-                                                     : "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes some away).");
+        host->describe(page, xm::syntax::goldHelp(manifest.currency));
     }
     std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
     std::unordered_set<const float*> factorShown;
