@@ -121,6 +121,7 @@ struct Renderer {
     std::atomic<long> heldDx = 0, heldDy = 0; // the mouse motion kept for it meanwhile
     std::atomic<int> picturesMade = 0; // game pictures turned into the menu's (copies, views): for the hitch log
     NavInput input;
+    std::string menuKeyName; // the menu key's name (Pausewand.ini [keys] menu, setMenuKey), empty for Insert
     Clock::time_point start = Clock::now();
     Clock::time_point last = start;
     Clock::time_point refilled = start; // last Menu::refill
@@ -679,11 +680,11 @@ void applyInput(Menu& menu, HWND window, Clock::time_point now)
     const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), inFront, menu.editing());
     // The menu's key pressed while another program is in front: said once, with what is in front (a report's clue).
     static bool keyOutOfFrontSaid = false;
-    if (!inFront && !keyOutOfFrontSaid && (GetAsyncKeyState(VK_INSERT) & 0x8000)) {
+    if (!inFront && !keyOutOfFrontSaid && (GetAsyncKeyState(g.input.menuKey() & 0xFF) & 0x8000)) {
         keyOutOfFrontSaid = true;
         char title[128] = {};
         GetWindowTextA(GetForegroundWindow(), title, sizeof(title));
-        log("Insert pressed while another window is in front: \"{}\"", title);
+        log("{} pressed while another window is in front: \"{}\"", g.menuKeyName.empty() ? "Insert" : g.menuKeyName, title);
     }
     if (g.drawingHeld) { // a module holds the drawing (holdDrawing): its keys and shortcuts not taken (shut by prepareFrame)
         // The menu's key is kept, though: the menu opens as soon as it can be drawn; pressed again, it no longer will. Not
@@ -990,7 +991,7 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
     if (frame.menu->isOpen())
         drawMenu(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area,
                  {g.game, g.modules, frame.activity, frame.notice, std::function<unsigned long long(void*)>(g.device11 ? picture11 : picture12), &g.theme,
-                  g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion(), supportVersion(), g.themeBackdrop, g.themeOrnament, g.themeBrand},
+                  g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion(), supportVersion(), g.themeBackdrop, g.themeOrnament, g.themeBrand, g.menuKeyName},
                  &g.spots);
     else if (frame.menu->showPinned())
         drawPinned(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area);
@@ -2111,6 +2112,12 @@ void heldPointerMotion(long* dx, long* dy)
         *dx = x;
     if (dy)
         *dy = y;
+}
+
+void setMenuKey(Shortcut key)
+{
+    g.menuKeyName = shortcutName(key);
+    g.input.setMenuKey(key);
 }
 
 bool menuIsOpen()

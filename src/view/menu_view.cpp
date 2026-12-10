@@ -575,13 +575,14 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
     x += chipWidth + 10.0f * s;
 
     // Closing: the key, as a reminder.
+    const std::string closeHint = chrome.menuKey.empty() ? std::string(tr("Insert to close")) : trf("{} to close", chrome.menuKey);
     const float h = 42.0f * s;
     const float right = box.x1;
     // The theme's logo in the middle, at its own shape, as large as the band and the room beside the chips allow.
     if (const auto ref = themePicture(chrome.themeLogo)) {
         const ImTextureData* logo = chrome.themeLogo;
         const float cx = (box.x0 + box.x1) / 2.0f;
-        const float rightStart = right - h - 14.0f * s - keyPen.width(tr("Insert to close")) - 24.0f * s;
+        const float rightStart = right - h - 14.0f * s - keyPen.width(closeHint) - 24.0f * s;
         const float room = 2.0f * std::min(cx - x - 14.0f * s, rightStart - cx);
         const float aspect = static_cast<float>(logo->Width) / static_cast<float>(logo->Height);
         float lh = box.height() * 0.8f, lw = lh * aspect;
@@ -595,7 +596,7 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
     card(draw, {right - h, mid - h / 2.0f, right, mid + h / 2.0f}, th().radiusChip * s, IM_COL32(0, 0, 0, 0), th().borderStrong, 1.0f);
     spot({right - h, mid - h / 2.0f, right, mid + h / 2.0f}, Spot::Close, 0);
     icon(draw, "close", right - h / 2.0f, mid, 16.0f * s, th().text);
-    keyPen.right(right - h - 14.0f * s, mid - h / 2.0f, h, th().muted, tr("Insert to close"));
+    keyPen.right(right - h - 14.0f * s, mid - h / 2.0f, h, th().muted, closeHint);
 }
 
 // The sections: the rows of the home page. The one open is filled; at home, the selected one has the focus ring.
@@ -780,7 +781,7 @@ void sectionHeading(ImDrawList& draw, const Fonts& fonts, const Page& page, cons
     // before the "N on" pill.
     constexpr float kChevronRoom = 44.0f, kMarkerRoom = 22.0f, kRightPad = 20.0f, kCountGap = 10.0f, kRuleWeight = 2.0f;
     constexpr float kRuleGap = 16.0f, kTabTop = 8.0f, kCellPad = 8.0f, kCellInset = 6.0f, kPillGap = 12.0f;
-    constexpr float kBandSolid = 0.5f; // share of a band's width at its full color, the rest fading out
+    constexpr float kBandSolid = 0.5f; // least share of a band's width at its full color, the rest fading out
     constexpr int kBandFadeTo = 40;    // a band's alpha at its right end, of 255 at its left
     const SectionStyle style = th().sectionStyle;
     const bool plate = style == SectionStyle::Plate, tab = style == SectionStyle::Tab || plate; // a plate: a tab line-wide
@@ -814,7 +815,8 @@ void sectionHeading(ImDrawList& draw, const Fonts& fonts, const Page& page, cons
         listCard(draw, line, focused, s, fill);
         break;
     case SectionStyle::Band: {
-        const float solid = line.x0 + line.width() * kBandSolid;
+        // Solid at least under the title and its count: their contrast is checked on the full fill (contrast.py).
+        const float solid = std::min(line.x1, std::max(line.x0 + line.width() * kBandSolid, countEnd + kCountGap * s));
         draw.AddRectFilled({line.x0, line.y0}, {solid, line.y1}, fill);
         const ImU32 faded = withAlpha(fill, static_cast<int>(fill >> 24) * kBandFadeTo / 255);
         draw.AddRectFilledMultiColor({solid, line.y0}, {line.x1, line.y1}, fill, faded, faded, fill);

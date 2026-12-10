@@ -41,6 +41,26 @@ Not sure which executable runs? Start the game, open the Task Manager, right-cli
 
 Mod managers (Vortex, Mod Organizer 2) install an archive laid out from the game's root folder the same way.
 
+Some ASI loaders only load `.asi` files from a `plugins` or `scripts` folder beside the executable (a `global.ini`
+beside the loader with `LoadFromScriptsOnly=1`, as some modding tools set up). Then put `Pausewand.asi` and
+`Pausewand.pak` in that folder, together: the menu looks for its `.pak` next to its `.asi` and writes its log there.
+
+## Another key for the menu
+
+If **Insert** does nothing (another program, such as a keyboard tool or a key remapper, may keep it for itself), choose
+another key in a `Pausewand.ini` file next to `Pausewand.asi`:
+
+```ini
+[keys]
+menu=F8
+```
+
+Keys are named as the menu names its shortcuts, in any case: `F1` to `F12`, `Home`, `End`, `Page Up`, `Page Down`,
+with `Ctrl+`, `Shift+` or `Alt+` in front if you like (`Ctrl+F8`). A key that types (a letter, a digit, a key of the
+numeric keypad such as `Num 0`) needs `Ctrl+` or `Alt+`, so that it still types in a search: `Ctrl+M`, `Alt+0`. `K`,
+`P`, `Ctrl+F` and `Ctrl+S` are the menu's own. The key replaces Insert and can no longer be a row's shortcut; the
+gamepad's LB + D-pad down still works. `Pausewand.log` says which key it read, or why it kept Insert.
+
 ## Update
 
 Replace `Pausewand.asi` and `Pausewand.pak` with the new ones. The menu never writes `Pausewand.pak`: what you set
@@ -57,6 +77,8 @@ which can be deleted at any time.
 
 ## If something goes wrong
 
+- No `Pausewand.log` at all: the game never loaded `Pausewand.asi`. Check the ASI loader's name and its `global.ini`
+  (above, the `plugins` folder).
 - `Pausewand.log`, next to `Pausewand.asi`, says what the menu found: the graphics API, the modules started, and why a
   module or a feature was not.
 - The menu's **Pausewand > Report a bug** page writes a report: the versions, the game's executable size and date, the
@@ -64,6 +86,9 @@ which can be deleted at any time.
   GitHub** opens the bug page in your browser with the ticket already written, for you to check and send; **Copy the
   report** puts it on the clipboard, to paste anywhere else. A copy is kept in a `Pausewand\diagnostics` folder next to
   `Pausewand.asi`. The menu itself sends nothing.
+- **Where to report a bug:** first through **Report a bug** in the menu. If the menu itself does not work, open an
+  issue on [GitHub](https://github.com/EstaxNet/Pausewand/issues) and attach `Pausewand.log` if there is one. Please do
+  not report bugs on Nexus Mods: they would be missed there.
 - A game update can move what a module relies on. A row the game no longer allows is greyed out with the reason, and
   the menu says when the game changed since its module was made.
 - Back up your saves before trying new features.

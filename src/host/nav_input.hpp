@@ -25,10 +25,16 @@ class NavInput {
 public:
     // `typing`: a text row is being edited, so minus and plus are text, not a quantity.
     NavFrame poll(double now, bool focused, bool typing = false);
+    // The key that opens and closes the menu (Pausewand.ini [keys] menu), with the modifiers it needs; Insert by default.
+    // Never one that types (readMenuKey), nor a row's shortcut (reserveShortcut).
+    void setMenuKey(Shortcut key) { menuKey_ = key; }
+    Shortcut menuKey() const { return menuKey_; }
 
 private:
     Repeater repeater_;
     bool toggleHeld_ = false;
+    static constexpr Shortcut kInsert = 0x2D; // VK_INSERT
+    Shortcut menuKey_ = kInsert;
     std::array<bool, 256> keys_{}; // last state of each virtual key, to find presses
     std::uint16_t buttons_ = 0;
     bool triggers_[2] = {};

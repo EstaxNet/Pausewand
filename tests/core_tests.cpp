@@ -241,6 +241,12 @@ static void shortcuts()
     CHECK(shortcutName('K').empty() && shortcutName('P').empty() && shortcutName(kCtrl | 'F').empty() && shortcutName(kCtrl | 'S').empty());
     CHECK(shortcutName(kShift | 'K') == "Shift+K" && shortcutName('F') == "F");
     CHECK(shortcutName(0x61) == "Num 1" && shortcutName(0x2D).empty() && shortcutNamed("Insert") == 0); // Insert opens the menu
+    // Pausewand.ini's spellings: any case, modifiers in any order, a key holding '+' of its own.
+    CHECK(shortcutNamed("f8") == 0x77 && shortcutNamed(" shift + ctrl+F12 ") == (kCtrl | kShift | 0x7B) &&
+          shortcutNamed("ctrl+num +") == (kCtrl | 0x6B) && shortcutNamed("Num +") == 0x6B && shortcutNamed("Ctrl+") == 0);
+    reserveShortcut(0x77); // F8 opens the menu: no row may take it
+    CHECK(shortcutName(0x77).empty() && shortcutName(kCtrl | 0x77) == "Ctrl+F8" && shortcutNamed("F8") == 0);
+    reserveShortcut(0);
 
     const auto build = [](Menu& menu, bool& god, int& heals, float& speed) {
         Page& player = menu.page("Player");

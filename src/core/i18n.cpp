@@ -31,6 +31,7 @@ const Entry kTable[] = {
     // ---- The frame
     {"MODS FOR SOLO GAMES", {nullptr, "MODS POUR JEUX SOLO", "MODS FÜR EINZELSPIELERSPIELE", "MODS PARA JUEGOS DE UN JUGADOR", "MOD PER GIOCHI IN SINGOLO", "MODY DO GIER JEDNOOSOBOWYCH", "МОДЫ ДЛЯ ОДИНОЧНЫХ ИГР", "シングルプレイ用MOD", "싱글 플레이 게임용 모드", "单人游戏模组"}},
     {"Modules: {}", {nullptr, "Modules : {}", "Module: {}", "Módulos: {}", "Moduli: {}", "Moduły: {}", "Модули: {}", "モジュール: {}", "모듈: {}", "模块：{}"}},
+    {"{} to close", {nullptr, "{} pour fermer", "{} zum Schließen", "{} para cerrar", "{} per chiudere", "{}, aby zamknąć", "{} — закрыть", "{}で閉じる", "{} 키로 닫기", "按 {} 关闭"}},
     {"Insert to close", {nullptr, "Inser pour fermer", "Einfg zum Schließen", "Insert para cerrar", "Ins per chiudere", "Insert, aby zamknąć", "Insert — закрыть", "Insertで閉じる", "Insert로 닫기", "按 Insert 关闭"}},
     {"Opens with Enter", {nullptr, "S'ouvre avec Entrée", "Mit Eingabe öffnen", "Se abre con Intro", "Si apre con Invio", "Otwórz klawiszem Enter", "Открывается клавишей Enter", "Enterで開く", "Enter로 열기", "按 Enter 打开"}},
     {"Nothing here yet", {nullptr, "Rien ici pour l'instant", "Hier ist noch nichts", "Aún no hay nada aquí", "Ancora niente qui", "Na razie nic tu nie ma", "Здесь пока пусто", "まだ何もありません", "아직 아무것도 없습니다", "这里还没有内容"}},

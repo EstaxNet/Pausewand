@@ -169,6 +169,33 @@ void playDebugScript(xm::Menu& menu, const std::filesystem::path& dir)
         xm::log("unknown script letter: {}", unknown);
 }
 
+// Pausewand.ini's [keys] menu: the key that opens the menu in place of Insert (another program may keep Insert for
+// itself), named as the menu names shortcuts, any case: "F8", "Ctrl+F8", "Page Up". A key that types (letters, digits,
+// the numeric keypad) needs Ctrl or Alt, not both: alone, it would close the menu while the player types a search.
+// Insert kept when absent or refused.
+void readMenuKey(const std::filesystem::path& dir)
+{
+    wchar_t text[64] = {};
+    GetPrivateProfileStringW(L"keys", L"menu", L"", text, 64, (dir / L"Pausewand.ini").wstring().c_str());
+    std::string name;
+    for (const wchar_t* letter = text; *letter && *letter != L';'; ++letter) // an inline comment left out
+        name += *letter < 0x80 ? static_cast<char>(*letter) : '?';          // key names are ASCII
+    if (name.find_first_not_of(" \t") == std::string::npos)
+        return;
+    const xm::Shortcut key = xm::shortcutNamed(name);
+    const int code = key & 0xFF;
+    const bool types = (code >= '0' && code <= '9') || (code >= 'A' && code <= 'Z') || (code >= VK_NUMPAD0 && code <= VK_DIVIDE);
+    if (!key)
+        xm::log("menu key \"{}\" in Pausewand.ini is not a key name (F8, Ctrl+F8, Page Up...): Insert kept", name);
+    else if (types && !(key & xm::kCtrl) == !(key & xm::kAlt)) // neither, or both: AltGr, which types too
+        xm::log("menu key \"{}\" in Pausewand.ini types text: give it Ctrl+ or Alt+ (one of them); Insert kept", name);
+    else {
+        xm::log("menu key: {} (Pausewand.ini)", xm::shortcutName(key));
+        xm::setMenuKey(key);
+        xm::reserveShortcut(key); // after its name is taken: reserved, it has none
+    }
+}
+
 DWORD WINAPI start(LPVOID module)
 {
     wchar_t path[MAX_PATH];
@@ -188,6 +215,7 @@ DWORD WINAPI start(LPVOID module)
         xm::enableCompositeTest();
     if (GetPrivateProfileIntW(L"debug", L"clear", 0, (dir / L"Pausewand.ini").wstring().c_str()))
         xm::enableClearTest();
+    readMenuKey(dir);
     if (!xm::installD3D12Overlay())
         return 0;
     // The ASI is also loaded by processes that render nothing (crashpad_handler.exe, launch

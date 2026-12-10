@@ -35,8 +35,10 @@ using Shortcut = std::uint16_t;
 inline constexpr Shortcut kCtrl = 0x100, kShift = 0x200, kAlt = 0x400;
 // "Ctrl+F5", "Num 1"; empty for 0 or a key that cannot be a shortcut (the menu's own keys, layout-dependent ones).
 std::string shortcutName(Shortcut shortcut);
-// The shortcut a name gives, or 0.
+// The shortcut a name gives, or 0: any case, the modifiers in any order ("ctrl+f8", "Shift+Ctrl+F8").
 Shortcut shortcutNamed(std::string_view name);
+// The key that opens the menu in place of Insert (Pausewand.ini): no row may have it as a shortcut. Before any menu.
+void reserveShortcut(Shortcut shortcut);
 
 class Page;
 

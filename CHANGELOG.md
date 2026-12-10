@@ -11,6 +11,9 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- `Pausewand.ini`'s `[keys] menu=F8` (or `Ctrl+F8`, `Page Up`, `Alt+M`...): another key opens the menu in place of Insert, for a player whose Insert is kept by another program. Any case, modifiers in any order; a key that types needs Ctrl or Alt; the key is no row's shortcut. The close reminder names it; the log says which key it read.
+- Unreal: objects made from a class's default object a `set` line changed get the default's own value back when the switch goes off, not the one set.
+
 - REDengine 3: `factor [world] <label> base=<number> [+divide] <factors> <command>`, a choice of factors running a console command with `{value}`, the game's own value times the factor chosen (or divided by it), given again after each load.
 - Unreal: `set` and `choice ... times` lines write double fields too (a game's combat settings kept as doubles).
 - CryEngine: `switch [world] <label> +console <on command> / <off command>`, a switch running the game's console commands with the engine's dev mode on (cheat-protected settings); `parammultiplier` factors may go down to 0 (no key divided).

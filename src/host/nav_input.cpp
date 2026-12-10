@@ -44,7 +44,10 @@ NavFrame NavInput::poll(double now, bool focused, bool typing)
     const auto buttonPressed = [&](WORD mask) { return button(mask) && !(buttons_ & mask); };
 
     const bool modifier = button(XINPUT_GAMEPAD_LEFT_SHOULDER);
-    const bool toggle = key(VK_INSERT) || (modifier && button(XINPUT_GAMEPAD_DPAD_DOWN));
+    // Insert with any modifier; a key of Pausewand.ini's with exactly its own, so Ctrl+F8 stays a row's with menu=F8.
+    const Shortcut modifiersHeld = (key(VK_CONTROL) ? kCtrl : 0) | (key(VK_SHIFT) ? kShift : 0) | (key(VK_MENU) ? kAlt : 0);
+    const bool menuKeyDown = key(menuKey_ & 0xFF) && (menuKey_ == kInsert || modifiersHeld == (menuKey_ & (kCtrl | kShift | kAlt)));
+    const bool toggle = menuKeyDown || (modifier && button(XINPUT_GAMEPAD_DPAD_DOWN));
 
     std::optional<Nav> held;
     if (!modifier) {

@@ -93,6 +93,9 @@ struct Line {
     std::vector<std::uint64_t> allowed;  // a choice's field by its offset: what it may hold to be written (the label's values)
     std::unordered_map<std::uintptr_t, Target> targets;     // per class
     std::unordered_map<std::uintptr_t, Original> originals; // per object
+    // Per class, its default object's own value, from the walk after the one that set it: an object made since copies
+    // the value set, and gets this one back rather than it.
+    std::unordered_map<std::uintptr_t, std::uint64_t> defaults;
     bool told = false;
     std::size_t setInWalk = 0; // the objects the walk under way set
 };
@@ -353,6 +356,7 @@ void giveBack(Group& group, const xm::unreal::Reader& ue)
                     put(object, target, original.value);
                 }
         line.originals.clear();
+        line.defaults.clear();
     }
 }
 
@@ -365,6 +369,12 @@ void work(Group& group, const xm::unreal::Reader& ue)
     }
     group.applied = true;
     const auto started = std::chrono::steady_clock::now();
+    struct MadeDefault {
+        Line* line;
+        std::uintptr_t structure;
+        std::uint64_t value;
+    };
+    std::vector<MadeDefault> madeDefaults; // the default objects this walk sets: known to the next walks
     for (Line& line : group.lines) {
         // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
         // put its own back.
@@ -386,7 +396,8 @@ void work(Group& group, const xm::unreal::Reader& ue)
             // get them twice.
             // Nor fields by their offset (a choice's): the default object holds none of what the game copies at start.
             // Nor factors: an object loaded later from a multiplied default would be multiplied twice.
-            if ((line.adds || line.offset >= 0 || line.times != 0) && ue.nameOf(object).starts_with("Default__"))
+            const bool isDefault = ue.nameOf(object).starts_with("Default__"); // a name is slow to read: once
+            if ((line.adds || line.offset >= 0 || line.times != 0) && isDefault)
                 continue;
             const Target target = targetOf(line, ue, structure);
             const auto now = target.size ? fieldOf(object, target) : std::nullopt;
@@ -400,12 +411,20 @@ void work(Group& group, const xm::unreal::Reader& ue)
                 giveBack(group, ue);
                 return;
             }
-            Original& original = line.originals[object] = {bitsOf(target, *now), objects::indexOf(*g_host, object)};
+            std::uint64_t own = bitsOf(target, *now);
+            if (isDefault)
+                madeDefaults.push_back({&line, structure, own});
+            else if (const auto made = line.defaults.find(structure);
+                     made != line.defaults.end() && own == bitsOf(target, valueOf(group, line, target, own)))
+                own = made->second; // made from the default set: its value is ours, the default's own is the object's
+            Original& original = line.originals[object] = {own, objects::indexOf(*g_host, object)};
             ++line.setInWalk;
             original.written = valueOf(group, line, target, original.value);
             put(object, target, original.written);
         }
     }
+    for (const MadeDefault& made : madeDefaults)
+        made.line->defaults.try_emplace(made.structure, made.value);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     // Degrees given and nothing to give them to (a class an update renamed): said once, the choice would do nothing.
     if (group.degrees && std::ranges::all_of(group.lines, [](const Line& line) { return line.originals.empty(); }) &&

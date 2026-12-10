@@ -1245,9 +1245,52 @@ std::string initialOf(std::string_view title)
 
 namespace xm {
 
+namespace {
+
+Shortcut g_reserved = 0; // reserveShortcut's
+
+// A shortcut's name in one spelling: lower case, the modifiers in the order shortcutName writes them.
+std::string canonical(std::string_view name)
+{
+    const auto trimmed = [](std::string_view text) {
+        while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
+            text.remove_prefix(1);
+        while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
+            text.remove_suffix(1);
+        std::string lower(text);
+        for (char& c : lower)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return lower;
+    };
+    bool ctrl = false, shift = false, alt = false;
+    // Modifiers lead, each before a '+'; what follows the last is the key ("Num +" keeps its own).
+    for (std::size_t plus = name.find('+'); plus != std::string_view::npos; plus = name.find('+')) {
+        const std::string part = trimmed(name.substr(0, plus));
+        if (part == "ctrl" || part == "control")
+            ctrl = true;
+        else if (part == "shift")
+            shift = true;
+        else if (part == "alt")
+            alt = true;
+        else
+            break;
+        name.remove_prefix(plus + 1);
+    }
+    return std::string(ctrl ? "ctrl+" : "") + (shift ? "shift+" : "") + (alt ? "alt+" : "") + trimmed(name);
+}
+
+} // namespace
+
+void reserveShortcut(Shortcut shortcut)
+{
+    g_reserved = shortcut;
+}
+
 std::string shortcutName(Shortcut shortcut)
 {
     const int key = shortcut & 0xFF;
+    if (shortcut == g_reserved)
+        return {};
     const int modifiers = shortcut & (kCtrl | kShift | kAlt);
     // The menu's own keys, which binding would also act on: K binds, P pins, Ctrl+F favorites, Ctrl+S sorts.
     if (((key == 'K' || key == 'P') && !modifiers) || ((key == 'F' || key == 'S') && modifiers == kCtrl))
@@ -1279,8 +1322,9 @@ std::string shortcutName(Shortcut shortcut)
 
 Shortcut shortcutNamed(std::string_view name)
 {
+    const std::string wanted = canonical(name);
     for (Shortcut code = 1; code < 0x800; ++code)
-        if ((code & 0xFF) && shortcutName(code) == name)
+        if (const std::string known = (code & 0xFF) ? shortcutName(code) : ""; !known.empty() && canonical(known) == wanted)
             return code;
     return 0;
 }

@@ -66,7 +66,12 @@ module driven by a text manifest. [How it works](docs/architecture.md) follows a
 - Rows a game version lacks are greyed out, with the reason; a bug can be reported from the menu, the
   ticket written for the player with the log's end.
 
-The menu opens with **Insert**, or **LB + D-pad down** on a gamepad.
+To report a bug: first **Report a bug** on the menu's Pausewand page. If the menu itself does not work, open an issue on
+[GitHub](https://github.com/EstaxNet/Pausewand/issues) and attach `Pausewand.log` (next to `Pausewand.asi`) if there is
+one. Please do not report bugs on Nexus Mods.
+
+The menu opens with **Insert**, or **LB + D-pad down** on a gamepad. Another key can take Insert's place
+([Pausewand.ini](docs/installing.md#another-key-for-the-menu)).
 
 ![An item grid: search, groups, quantities and the item's details](docs/images/menu-grid.png)
 

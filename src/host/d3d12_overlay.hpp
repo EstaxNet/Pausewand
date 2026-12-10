@@ -52,6 +52,8 @@ GameShown gameShown();
 void onFrame(std::function<void()> hook);
 // Banner shown for a few seconds, even with the menu closed. Usable from any thread.
 void notify(std::string text);
+// The key that opens and closes the menu in place of Insert (Pausewand.ini [keys] menu). Before showMenu.
+void setMenuKey(Shortcut key);
 // The menu is open (any thread; a frame late at most).
 bool menuIsOpen();
 // While held, the game gets neither keyboard nor mouse, as when the menu is open; the mouse motion is kept for

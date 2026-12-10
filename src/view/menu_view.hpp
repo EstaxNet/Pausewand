@@ -47,6 +47,8 @@ struct Chrome {
     ImTextureData* themeOrnament = nullptr;
     // The theme's picture in place of the brand mark, or null.
     ImTextureData* themeBrand = nullptr;
+    // The key that closes the menu, as the player named it (Pausewand.ini [keys] menu); Insert when empty.
+    std::string menuKey;
 };
 
 // A font file loaded into ImGui's atlas, with Windows' own fonts merged behind it for what it lacks: Segoe UI (Latin,
