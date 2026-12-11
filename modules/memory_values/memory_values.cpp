@@ -123,6 +123,17 @@ struct RaiseState {
 };
 std::unique_ptr<RaiseState[]> g_raised;
 
+// The raise line whose switch line i follows: the first with its label (lines of one label make one switch, a table
+// each).
+std::size_t switchOf(std::size_t i)
+{
+    const auto& raises = g_manifest->raises;
+    for (std::size_t first = 0; first < i; ++first)
+        if (raises[first].label == raises[i].label)
+            return first;
+    return i;
+}
+
 std::optional<std::uint32_t> fieldAt(std::uintptr_t address, const xm::memory::RaisedField& field)
 {
     std::uint32_t value = 0;
@@ -166,7 +177,7 @@ void applyRaises()
     for (std::size_t i = 0; i < g_manifest->raises.size(); ++i) {
         const xm::memory::Raise& line = g_manifest->raises[i];
         RaiseState& state = g_raised[i];
-        const bool on = std::atomic_ref(state.on).load();
+        const bool on = std::atomic_ref(g_raised[switchOf(i)].on).load();
         if (on && !state.applied) {
             state.applied = raiseTable(line, state);
             if (!state.applied && !state.saidMissing) {
@@ -361,6 +372,7 @@ void work()
     setWorkerThread();
     findAllBases();
     hookTick();
+    catalog::hookSummonKeep();
     auto nextShown = std::chrono::steady_clock::now();
     for (;;) {
         runLater();
@@ -395,6 +407,8 @@ void addPages(const PwHost* host)
     }
     g_raised = std::make_unique<RaiseState[]>(manifest.raises.size());
     for (std::size_t i = 0; i < manifest.raises.size(); ++i) {
+        if (switchOf(i) != i)
+            continue; // its label's switch already given
         const std::string& label = manifest.raises[i].label;
         host->toggle(player, label.c_str(), &g_raised[i].on);
         host->describe(player, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));

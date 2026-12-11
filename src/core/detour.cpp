@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <vector>
 
 namespace xm::detour {
@@ -210,6 +211,102 @@ constexpr std::size_t kCodeRead = kPatchMost; // the function's first bytes read
 constexpr std::size_t kStubMemory = 512;   // the stub, then the trampoline
 constexpr std::size_t kTrampolineAt = 256; // where the trampoline starts in it
 
+// The function at `target` detoured through a stub of ours that `writeStub` writes (given the stub's memory and the
+// trampoline running the function's moved first bytes): its start a jump to a relay near it, which jumps to the stub.
+// "" on success, else what failed.
+std::string detourThrough(std::uintptr_t target, const std::function<void(std::uint8_t* stub, std::uintptr_t trampoline)>& writeStub)
+{
+    std::uint8_t code[kCodeRead] = {};
+    SIZE_T done = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(target), code, sizeof(code), &done) || done != sizeof(code))
+        return std::format("error: cannot read the code at 0x{:X}", target);
+    const Relay relay = relayNear(target);
+    if (!relay.at)
+        return "error: no memory within 2 GB of the function, and no padding in the game's code to use";
+    auto* stub = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kStubMemory, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!stub) {
+        releaseRelay(relay);
+        return "error: VirtualAlloc";
+    }
+    // On failure: the stub freed, the relay given back, what failed said.
+    const auto giveBack = [&](std::string failed) {
+        VirtualFree(stub, 0, MEM_RELEASE);
+        releaseRelay(relay);
+        return failed;
+    };
+    std::uint8_t* trampoline = stub + kTrampolineAt;
+    std::size_t length = 0;
+    if (std::string failed = buildTrampoline(code, sizeof(code), target, kRelativeJump, trampoline, length); !failed.empty())
+        return giveBack(failed);
+    writeStub(stub, reinterpret_cast<std::uintptr_t>(trampoline));
+    FlushInstructionCache(GetCurrentProcess(), stub, kStubMemory);
+    if (!aimRelay(relay, reinterpret_cast<std::uintptr_t>(stub)))
+        return giveBack("error: cannot write the relay");
+    std::uint8_t patch[kPatchMost];
+    patchToRelay(target, relay, patch);
+    if (writePatch(target, patch, length))
+        return "";
+    return giveBack("error: a thread kept running the function's first bytes");
+}
+
+// Bytes written one after the other into a stub.
+struct StubWriter {
+    std::uint8_t* at;
+    void put(const void* bytes, std::size_t size)
+    {
+        std::memcpy(at, bytes, size);
+        at += size;
+    }
+    void address(std::uintptr_t value) { put(&value, sizeof(value)); }
+};
+
+// callAfter's stub around the call: the function's first argument kept, the function called with every register as it
+// came but rax (it returns here), its result kept (rax, all of xmm0), `after` called with that argument, the result
+// given back.
+constexpr std::uint8_t kAfterEnter[] = {
+    0x51,                   // push rcx (the first argument; rsp aligned to 16 from here)
+    0x48, 0x83, 0xEC, 0x40, // sub rsp, 0x40 (shadow space, the result's room)
+    0x48, 0xB8,             // mov rax, <trampoline> (8 bytes follow)
+};
+constexpr std::uint8_t kAfterCalled[] = {
+    0xFF, 0xD0,                         // call rax
+    0x48, 0x89, 0x44, 0x24, 0x20,       // mov [rsp+0x20], rax
+    0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x30, // movdqu [rsp+0x30], xmm0 (a vector returned too)
+    0x48, 0x8B, 0x4C, 0x24, 0x40,       // mov rcx, [rsp+0x40] (the first argument)
+    0x48, 0xB8,                         // mov rax, <after> (8 bytes follow)
+};
+constexpr std::uint8_t kAfterLeave[] = {
+    0xFF, 0xD0,                         // call rax
+    0x48, 0x8B, 0x44, 0x24, 0x20,       // mov rax, [rsp+0x20]
+    0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x30, // movdqu xmm0, [rsp+0x30]
+    0x48, 0x83, 0xC4, 0x40,             // add rsp, 0x40
+    0x59,                               // pop rcx
+    0xC3,                               // ret
+};
+// Entered by a jump from the function's start (rsp 8 past a 16-byte boundary): the push and 0x40 align it.
+static_assert((8 + 8 + 0x40) % 16 == 0);
+
+// The unwind data of callAfter's frame (the game's function runs under it: an exception or a stack walk crossing it
+// must find where the caller's frame is). Version 1, its prologue (push rcx; sub rsp, 0x40) 5 bytes, two codes, the
+// last instruction's first: at 5, UWOP_ALLOC_SMALL of (7 + 1) * 8 bytes; at 1, UWOP_PUSH_NONVOL of rcx (register 1).
+constexpr std::uint8_t kAfterUnwind[] = {0x01, 0x05, 0x02, 0x00, 0x05, 0x72, 0x01, 0x10};
+constexpr std::size_t kAfterUnwindAt = 192; // in the stub's memory, after its code, before the trampoline: the table, then the data
+
+// callAfter's frame described to Windows' unwinder (its table and data in the stub's memory, after `length` bytes of
+// code); the table, null when it could not be added.
+PRUNTIME_FUNCTION describeFrame(std::uint8_t* stub, std::size_t length)
+{
+    static_assert(kAfterUnwindAt % alignof(RUNTIME_FUNCTION) == 0 && kAfterUnwindAt + sizeof(RUNTIME_FUNCTION) + sizeof(kAfterUnwind) <= kTrampolineAt);
+    if (length > kAfterUnwindAt)
+        return nullptr;
+    auto* table = reinterpret_cast<PRUNTIME_FUNCTION>(stub + kAfterUnwindAt);
+    const auto unwindAt = static_cast<DWORD>(kAfterUnwindAt + sizeof(RUNTIME_FUNCTION));
+    std::memcpy(stub + unwindAt, kAfterUnwind, sizeof(kAfterUnwind));
+    *table = {0, static_cast<DWORD>(length), unwindAt};
+    return RtlAddFunctionTable(table, 1, reinterpret_cast<DWORD64>(stub)) ? table : nullptr;
+}
+
+
 } // namespace
 
 Relay relayNear(std::uintptr_t target)
@@ -252,51 +349,32 @@ void patchToRelay(std::uintptr_t target, const Relay& relay, std::uint8_t (&patc
 
 std::string callBefore(std::uintptr_t target, void (*before)())
 {
-    std::uint8_t code[kCodeRead] = {};
-    SIZE_T done = 0;
-    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(target), code, sizeof(code), &done) || done != sizeof(code))
-        return std::format("error: cannot read the code at 0x{:X}", target);
-    const Relay relay = relayNear(target);
-    if (!relay.at)
-        return "error: no memory within 2 GB of the function, and no padding in the game's code to use";
-    auto* stub = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kStubMemory, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    if (!stub) {
-        releaseRelay(relay);
-        return "error: VirtualAlloc";
-    }
-    std::uint8_t* trampoline = stub + kTrampolineAt;
-    std::size_t length = 0;
-    if (std::string failed = buildTrampoline(code, sizeof(code), target, kRelativeJump, trampoline, length); !failed.empty()) {
-        VirtualFree(stub, 0, MEM_RELEASE);
-        releaseRelay(relay);
-        return failed;
-    }
     // The stub: save, call `before`, restore, then the trampoline.
-    std::size_t at = 0;
-    const auto put = [&](const void* bytes, std::size_t size) {
-        std::memcpy(stub + at, bytes, size);
-        at += size;
-    };
-    const auto beforeAddress = reinterpret_cast<std::uintptr_t>(before);
-    const auto trampolineAddress = reinterpret_cast<std::uintptr_t>(trampoline);
-    put(kSave, sizeof(kSave));
-    put(&beforeAddress, sizeof(beforeAddress));
-    put(kRestore, sizeof(kRestore));
-    put(kJumpAbsolute, sizeof(kJumpAbsolute));
-    put(&trampolineAddress, sizeof(trampolineAddress));
-    FlushInstructionCache(GetCurrentProcess(), stub, kStubMemory);
-    if (!aimRelay(relay, reinterpret_cast<std::uintptr_t>(stub))) {
-        VirtualFree(stub, 0, MEM_RELEASE);
-        releaseRelay(relay);
-        return "error: cannot write the relay";
-    }
-    std::uint8_t patch[kPatchMost];
-    patchToRelay(target, relay, patch);
-    if (writePatch(target, patch, length))
-        return "";
-    VirtualFree(stub, 0, MEM_RELEASE);
-    releaseRelay(relay);
-    return "error: a thread kept running the function's first bytes";
+    return detourThrough(target, [&](std::uint8_t* stub, std::uintptr_t trampoline) {
+        StubWriter writer{stub};
+        writer.put(kSave, sizeof(kSave));
+        writer.address(reinterpret_cast<std::uintptr_t>(before));
+        writer.put(kRestore, sizeof(kRestore));
+        writer.put(kJumpAbsolute, sizeof(kJumpAbsolute));
+        writer.address(trampoline);
+    });
+}
+
+std::string callAfter(std::uintptr_t target, void (*after)(void* firstArgument))
+{
+    PRUNTIME_FUNCTION table = nullptr;
+    std::string failed = detourThrough(target, [&](std::uint8_t* stub, std::uintptr_t trampoline) {
+        StubWriter writer{stub};
+        writer.put(kAfterEnter, sizeof(kAfterEnter));
+        writer.address(trampoline);
+        writer.put(kAfterCalled, sizeof(kAfterCalled));
+        writer.address(reinterpret_cast<std::uintptr_t>(after));
+        writer.put(kAfterLeave, sizeof(kAfterLeave));
+        table = describeFrame(stub, static_cast<std::size_t>(writer.at - stub)); // before the function can run through it
+    });
+    if (!failed.empty() && table)
+        RtlDeleteFunctionTable(table); // the stub freed: its frame no longer described
+    return failed;
 }
 
 } // namespace xm::detour

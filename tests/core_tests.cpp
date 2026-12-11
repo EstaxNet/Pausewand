@@ -37,6 +37,9 @@
 
 #include <pausewand.h>
 
+#include <emmintrin.h>
+#include <excpt.h>
+
 #include <cmath>
 #include <cstdlib>
 #include <bit>
@@ -3057,6 +3060,17 @@ static void beforeCall()
     g_clobber = a;
 }
 
+// Two small functions written into executable memory to detour: at `code`, long long plusOne(long long x) (mov rax, rcx;
+// add rax, 1; ret: 7 bytes before the ret, enough to move); 64 bytes on, float plusTwice(float x, float y) (addss xmm0,
+// xmm1 twice; ret).
+static void writeTestFunctions(std::uint8_t* code)
+{
+    const std::uint8_t plusOne[] = {0x48, 0x89, 0xC8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+    const std::uint8_t plusTwice[] = {0xF3, 0x0F, 0x58, 0xC1, 0xF3, 0x0F, 0x58, 0xC1, 0xC3};
+    std::memcpy(code, plusOne, sizeof(plusOne));
+    std::memcpy(code + 64, plusTwice, sizeof(plusTwice));
+}
+
 // core/detour's callBefore on small functions written in memory: `before` runs first, the arguments are kept.
 static void detourCallBefore()
 {
@@ -3065,12 +3079,7 @@ static void detourCallBefore()
     CHECK(code != nullptr);
     if (!code)
         return;
-    // long long plusOne(long long x): mov rax, rcx; add rax, 1; ret (7 bytes before the ret: enough to move)
-    const std::uint8_t plusOne[] = {0x48, 0x89, 0xC8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
-    // float plusTwice(float x, float y): addss xmm0, xmm1; addss xmm0, xmm1; ret
-    const std::uint8_t plusTwice[] = {0xF3, 0x0F, 0x58, 0xC1, 0xF3, 0x0F, 0x58, 0xC1, 0xC3};
-    std::memcpy(code, plusOne, sizeof(plusOne));
-    std::memcpy(code + 64, plusTwice, sizeof(plusTwice));
+    writeTestFunctions(code);
     const auto integer = reinterpret_cast<long long (*)(long long)>(code);
     const auto floating = reinterpret_cast<float (*)(float, float)>(code + 64);
     CHECK(integer(41) == 42 && floating(1.0f, 2.0f) == 5.0f && g_beforeCalls == 0);
@@ -3079,6 +3088,57 @@ static void detourCallBefore()
     CHECK(integer(41) == 42 && g_beforeCalls == 1);
     CHECK(floating(1.0f, 2.0f) == 5.0f && g_beforeCalls == 2);
     CHECK(code[0] == 0xE9); // the start is now a jump
+}
+
+static void* g_afterFirst = nullptr;
+static int g_afterCalls = 0;
+static void afterCall(void* first)
+{
+    g_afterFirst = first;
+    ++g_afterCalls;
+}
+
+// `function` called, a fault in it caught here (no C++ object: __try allows none).
+static bool faultCaught(long long (*function)(long long))
+{
+    __try {
+        function(0);
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+
+// core/detour: callAfter runs after the function, with its first argument; what the function returns is kept.
+static void detourCallAfter()
+{
+    constexpr std::size_t kPage = 4096;
+    std::uint8_t* code = xm::detour::allocateNear(reinterpret_cast<std::uintptr_t>(&afterCall), kPage); // executable
+    CHECK(code != nullptr);
+    if (!code)
+        return;
+    writeTestFunctions(code);
+    const auto integer = reinterpret_cast<long long (*)(long long)>(code);
+    const auto floating = reinterpret_cast<float (*)(float, float)>(code + 64);
+    CHECK(xm::detour::callAfter(reinterpret_cast<std::uintptr_t>(code), afterCall).empty());
+    CHECK(xm::detour::callAfter(reinterpret_cast<std::uintptr_t>(code + 64), afterCall).empty());
+    CHECK(integer(41) == 42 && g_afterCalls == 1 && g_afterFirst == reinterpret_cast<void*>(41));
+    CHECK(floating(1.0f, 2.0f) == 5.0f && g_afterCalls == 2);
+    // __m128i loaded(const void* p): movdqu xmm0, [rcx]; nop; ret (all of xmm0 given back)
+    const std::uint8_t loaded[] = {0xF3, 0x0F, 0x6F, 0x01, 0x90, 0xC3};
+    std::memcpy(code + 128, loaded, sizeof(loaded));
+    CHECK(xm::detour::callAfter(reinterpret_cast<std::uintptr_t>(code + 128), afterCall).empty());
+    alignas(16) const std::uint32_t lanes[4] = {1, 2, 3, 4};
+    const __m128i vector = reinterpret_cast<__m128i (*)(const void*)>(code + 128)(lanes);
+    std::uint32_t back[4] = {};
+    std::memcpy(back, &vector, sizeof(back));
+    CHECK(std::memcmp(back, lanes, sizeof(back)) == 0 && g_afterCalls == 3);
+    // A fault in the function caught by its caller: the unwinder crosses the stub's frame.
+    // long long faults(long long x): mov rax, rcx; add rax, 1; ud2
+    const std::uint8_t faulting[] = {0x48, 0x89, 0xC8, 0x48, 0x83, 0xC0, 0x01, 0x0F, 0x0B};
+    std::memcpy(code + 192, faulting, sizeof(faulting));
+    CHECK(xm::detour::callAfter(reinterpret_cast<std::uintptr_t>(code + 192), afterCall).empty());
+    CHECK(faultCaught(reinterpret_cast<long long (*)(long long)>(code + 192)) && g_afterCalls == 3);
 }
 
 // memory/archives: a name's hash, then an index, a container, a compressed file and a texture file built by hand.
@@ -3222,6 +3282,45 @@ static void memoryCatalog()
     const auto expanded = memoryLines(catalogHead + "items Swords names=11,310 captions=25,312 kind=0 Weapons\n");
     CHECK(expanded && expanded->items.at(0).names == std::vector<int>({11, 310}) && expanded->items[0].captions == std::vector<int>({25, 312}));
     CHECK(!memoryLines(catalogHead + "items Swords names=11,,310 kind=0 Weapons\n") && error.contains("items"));
+    // The Summon page: the fields written in order, a keep after the game's function, Remove's fields.
+    const std::string summonHead = catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nbase Range +code 40 55 56\ntick Spawn\n"
+                                                 "items Spirits names=10 kind=40000000 Goods byte@3E=7\n";
+    CHECK(!memoryLines(catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nitems Spirits names=10 kind=40000000 Goods byte@3E=7\n"
+                                     "summon Spirits World 1E538 0 20=int:1\n") &&
+          error.contains("need a tick line"));
+    const auto summoned = memoryLines(summonHead + "position World 1E508 190 68 70\narea World 1E508 6D0\n"
+                                                   "summon Spirits World 1E538 0 A0=position+1.5,0,1.5 3C=int:0 E0=int:{id} 20=int:{row@4}\n"
+                                                   "summonkeep Range B5=byte:1 B7=byte:0 while 3C=int:0 E4=int:{id}\n"
+                                                   "unsummon World 1E538 0 28=byte:1\n");
+    CHECK(summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon);
+    if (summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon) {
+        using Source = xm::memory::SummonField::Source;
+        const xm::memory::Summon& summon = summoned->summons[0];
+        CHECK(summon.group == "Spirits" && summon.place.hops == std::vector<std::uint32_t>({0x1E538, 0}) && summon.fields.size() == 4);
+        CHECK(summon.fields.size() == 4 && summon.fields[0].source == Source::Position && summon.fields[0].at == 0xA0 &&
+              summon.fields[0].moved[0] == 1.5f && summon.fields[0].moved[2] == 1.5f && summon.fields[1].source == Source::Number &&
+              summon.fields[1].number == 0 && summon.fields[2].source == Source::Id && summon.fields[3].source == Source::RowInt &&
+              summon.fields[3].rowAt == 4);
+        CHECK(summoned->summonKeep->function == "Range" && summoned->summonKeep->fields.size() == 2 &&
+              summoned->summonKeep->fields[0].kind == xm::memory::Kind::Byte && summoned->summonKeep->conditions.size() == 2 &&
+              summoned->summonKeep->conditions[1].source == Source::Id);
+        CHECK(summoned->unsummon->fields.size() == 1 && summoned->unsummon->fields[0].at == 0x28 && summoned->unsummon->fields[0].number == 1);
+    }
+    CHECK(!memoryLines(summonHead + "summon Other World 1E538 0 20=int:1\n") && error.contains("no items line of that group"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 A0=position\n") && error.contains("needs a position line"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0\n") && error.contains("summon <Group>"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=float:{id}\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{row@x}\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 A0=position+1,2\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "unsummon World 1E538 0 28=byte:1\n") && error.contains("need a summon line"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nunsummon World 1E538 0 A0=position\n") &&
+          error.contains("unsummon: position needs a position line"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Range B5=byte:1\n") &&
+          error.contains("summonkeep <function>"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep World B5=byte:1 while 3C=int:0\n") &&
+          error.contains("no function"));
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Missing B5=byte:1 while 3C=int:0\n") &&
+          error.contains("no base line names Missing"));
     // The Inventory page: the entries' place and form, and how many are used.
     const auto carried = memoryLines(catalogHead + "items X names=10 kind=0 Goods\n"
                                                    "inventory size=24 item=4 quantity=8 levels=100 Texts 8 418\ninventorycount Texts 8 420\n");
@@ -4027,6 +4126,7 @@ int main()
     memoryTexts();
     memoryArchives();
     detourCallBefore();
+    detourCallAfter();
     red4Bindings();
     red4Resources();
     red4Manifest();

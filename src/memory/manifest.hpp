@@ -51,8 +51,9 @@
 //     raise <label> [above=<m>] <Table> <byte|u16>@<hex>=<n>...   a switch on the Player page raising that field of
 //                                       every row of the table (params line) to at least n while on ("u16@3A=999":
 //                                       each item's most carried), only where the row's own is above m (0 without
-//                                       above: a row at 0 stays; "above=1": a unique item stays unique); a row's own given back when off,
-//                                       where the game left n
+//                                       above: a row at 0 stays; "above=1": a unique item stays unique); a row's
+//                                       own given back when off, where the game left n. Lines of one label make one
+//                                       switch (a table each)
 //     give <function> <place>           gives items: the base's function (+code) called with the pointer the place
 //                                       holds, a request (1, the item, its quantity, -1, -1), a word to write and 0
 //     archives <name>...                the game's archives beside its executable, each an index (<name>.bhd) whose blocks
@@ -72,6 +73,17 @@
 //     storage <place>                   what the character stored (its chest), entries as the inventory's; with
 //     storagecount <place>              how many are used: with a tick line, a give the game refused is then told
 //                                       apart (nothing more carried nor stored), rather than said added
+// The Summon page (with the Add items page's lines): the items of a group summoned by writing the game's own request.
+//     summon <Group> <place> <field>=<value>...   the page offers the items of that items line's group; Enter writes the
+//                                       fields at the place, in their order, on the game's thread (a tick line). A field is
+//                                       <hex>=<byte|int|float>:<value>, the value a number, {id} (the item's row) or
+//                                       {row@<hex>} (an int of its row's data); or <hex>=position[+<x>,<y>,<z>]: the
+//                                       position line's three floats, moved by those
+//     summonkeep <function> <field>=<value>... while <field>=<value>...   after each call of the function (+code, its
+//                                       arguments all in registers), when its first argument is a summon line's
+//                                       place and every while field holds (relative to it, {id} the last summoned),
+//                                       the fields are written there: what the game would undo kept
+//     unsummon <place> <field>=<value>...   the Summon page's Remove: those fields written at the place
 //     describe <row text> <line>        an explanation under that row
 //     section <title> <row text>...     those rows under a heading the player opens and closes
 //
@@ -185,6 +197,32 @@ struct Raise {
     std::uint32_t above = 0; // only fields whose own value is above it raised (above=)
 };
 
+// A field a summon, summonkeep or unsummon line writes, or a while condition reads.
+struct SummonField {
+    enum class Source { Number, Id, RowInt, Position } source = Source::Number;
+    std::uint32_t at = 0;     // in the place
+    Kind kind = Kind::Int;
+    std::uint32_t number = 0; // Number: its bits (a float's too)
+    std::uint32_t rowAt = 0;  // RowInt: the int's offset in the item's row
+    float moved[3] = {};      // Position: added to the position's x, y and z
+};
+
+struct Summon {
+    std::string group; // an items line's
+    Place place;
+    std::vector<SummonField> fields;
+};
+
+struct SummonKeep {
+    std::string function; // a base, +code
+    std::vector<SummonField> fields, conditions;
+};
+
+struct Unsummon {
+    Place place;
+    std::vector<SummonField> fields;
+};
+
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu;
     std::vector<Base> bases;
@@ -211,6 +249,9 @@ struct Manifest {
         std::string index, data, name;
     };
     std::optional<Pictures> pictures;     // pictures line
+    std::vector<Summon> summons;          // summon lines: with the Add items page's lines
+    std::optional<SummonKeep> summonKeep; // summonkeep line: with a summon line
+    std::optional<Unsummon> unsummon;     // unsummon line: with a summon line
     std::optional<Inventory> inventory;   // inventory line
     std::optional<Place> inventoryCount;  // inventorycount line
     std::optional<Place> storage, storageCount; // storage and storagecount lines: both, with inventory

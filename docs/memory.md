@@ -22,6 +22,11 @@ an [Unreal manifest](manifest.md).
   filters let through, a name once per group, with its description. Names come in the language the game runs in.
   Pressing Add calls the game's function on the game's own thread with a `tick` line (before a function the game
   calls often there, detoured), else on the module's own thread; never during a frame.
+- **Summon.** With `summon` lines, a Summon page offers the items of an `items` line's group; Enter writes the game's
+  own request for one, field by field, on the game's thread (a `tick` line). What the game undoes on its own each frame
+  (a rule tying a summon to a place, say) is kept by a `summonkeep` line: right after the game's function that undoes
+  it, the fields are written again, only while the request is still the one summoned. Remove writes the `unsummon`
+  line's fields: the game's own dismissal.
 
 ## Lines
 
@@ -45,7 +50,7 @@ hold Invincible Flags+C byte:1
 | `base <name> [disp=<n>] [next=<n>] <signature>` | A global's address: the signature's first match, plus `next` (the instruction's end, 7 by default), plus the 32-bit displacement `disp` bytes into the match (3 by default). |
 | `hold <label> <place> <byte:<n>\|int:<n>\|float:<x>\|bit:<n>>` | A switch on the Player page keeping that value there while on (one byte, or four; `bit`: only that bit of the byte set, 0 the lowest, the others as the game has them), written again a few times a second (a load remakes the object); the game's own given back when off. |
 | `multiplier [world] <label> <factors> <place>` | A choice on the Player page, or the World page, multiplying the float there by the one chosen (factors above 0, one of them 1, the default: `1,1.5,2` or `0.25,0.5,1,2,4`): the game's own times it, written again a few times a second; ×1 gives it back. |
-| `raise <label> [above=<m>] <Table> <byte\|u16>@<hex>=<n>...` | A switch on the Player page raising that field of every row of a table (with a `params` line) to at least n while on: `u16@3A=999` for each item's most carried. Only rows whose own value is above m are raised: 0 without `above` (a row at 0 stays 0), `above=1` keeps a unique item unique. When off, each row gets its own back, unless the game changed it since. |
+| `raise <label> [above=<m>] <Table> <byte\|u16>@<hex>=<n>...` | A switch on the Player page raising that field of every row of a table (with a `params` line) to at least n while on: `u16@3A=999` for each item's most carried. Only rows whose own value is above m are raised: 0 without `above` (a row at 0 stays 0), `above=1` keeps a unique item unique. When off, each row gets its own back, unless the game changed it since. Several raise lines with the same label make one switch, each changing its own table. |
 | `show <label> <byte\|int\|float> <place>` | A value at the top of the Player page, read once a second. |
 | `amount <label> default=<n> <place>` | An amount typed on the Player page, added to the int there at each Enter (a negative one takes away; never below 0). |
 | `position <place>` | Where the character stands: three floats there, x, y and z. With `area`, the World page's saved positions: saved, gone back to (written there), named. |
@@ -63,6 +68,9 @@ hold Invincible Flags+C byte:1
 | `inventorycount <place>` | How many entries are used (an int), from the first. |
 | `storage <place>` | What the character stored (a chest): the place holds a pointer to its entries, laid out as the inventory line's. With `storagecount`. |
 | `storagecount <place>` | How many of those entries are used. With both and a `tick` line, a give the game refuses (its limit: nothing more carried nor stored after the call) is said as not added, rather than added. |
+| `summon <Group> <place> <field>=<value>...` | The Summon page offers the items of that `items` line's group; Enter writes the fields at the place in their order, on the game's thread. A field is `<hex>=<byte\|int\|float>:<value>`: a number, `{id}` (the item's row id) or `{row@<hex>}` (an int of its row's data); or `<hex>=position[+<x>,<y>,<z>]`: the `position` line's three floats, moved by those. Needs the Add items page's lines and a `tick` line. |
+| `summonkeep <function> <field>=<value>... while <field>=<value>...` | After each call of the game's function (a `+code` base, its arguments all in registers), when its first argument is the last summon's place and every `while` field holds there (`{id}` the last summoned), the fields are written there again. |
+| `unsummon <place> <field>=<value>...` | The Summon page's Remove: those fields written at the place. |
 | `describe <row text> <line>` | An explanation under that row. |
 | `section <title> <row text>...` | Those rows under a heading the player opens and closes. |
 

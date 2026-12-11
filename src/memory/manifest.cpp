@@ -413,6 +413,128 @@ std::string raiseOverlap(const std::vector<Raise>& raises)
     return {};
 }
 
+constexpr std::string_view kSummonUsage = "summon <Group> <place> <hex>=<byte|int|float>:<number|{id}|{row@<hex>}>|position[+<x>,<y>,<z>]...";
+constexpr std::string_view kSummonKeepUsage = "summonkeep <function> <hex>=<kind>:<value>... while <hex>=<kind>:<value>...";
+constexpr std::string_view kUnsummonUsage = "unsummon <place> <hex>=<kind>:<value>...";
+
+// A summon line's field, "E0=int:{id}", "20=int:{row@4}", "28=byte:1" or "A0=position+1.5,0,1.5"; none when it does
+// not read.
+std::optional<SummonField> summonFieldOf(std::string_view word)
+{
+    const std::size_t equal = word.find('=');
+    if (equal == std::string_view::npos)
+        return std::nullopt;
+    const auto at = wholeNumber<std::uint32_t>(word.substr(0, equal), 16);
+    if (!at)
+        return std::nullopt;
+    SummonField field{.at = *at};
+    std::string_view value = word.substr(equal + 1);
+    constexpr std::string_view kPosition = "position";
+    if (value.starts_with(kPosition)) {
+        field.source = SummonField::Source::Position;
+        field.kind = Kind::Float;
+        value.remove_prefix(kPosition.size());
+        if (value.empty())
+            return field;
+        if (value.front() != '+')
+            return std::nullopt;
+        const auto parts = syntax::commaParts(value.substr(1)); // x, y, z: any finite numbers, alike or not
+        constexpr std::size_t kAxes = 3;
+        if (!parts || parts->size() != kAxes)
+            return std::nullopt;
+        for (std::size_t axis = 0; axis < kAxes; ++axis) {
+            const auto number = wholeNumber<float>((*parts)[axis]);
+            if (!number || !std::isfinite(*number))
+                return std::nullopt;
+            field.moved[axis] = *number;
+        }
+        return field;
+    }
+    const std::size_t colon = value.find(':');
+    const auto kind = colon == std::string_view::npos ? std::nullopt : kindOf(value.substr(0, colon));
+    if (!kind)
+        return std::nullopt;
+    field.kind = *kind;
+    const std::string_view what = value.substr(colon + 1);
+    constexpr std::string_view kId = "{id}", kRow = "{row@";
+    if (what == kId || what.starts_with(kRow)) {
+        if (*kind == Kind::Float)
+            return std::nullopt; // an id is whole
+        if (what == kId) {
+            field.source = SummonField::Source::Id;
+            return field;
+        }
+        if (!what.ends_with('}'))
+            return std::nullopt;
+        const auto rowAt = wholeNumber<std::uint32_t>(what.substr(kRow.size(), what.size() - kRow.size() - 1), 16);
+        if (!rowAt)
+            return std::nullopt;
+        field.source = SummonField::Source::RowInt;
+        field.rowAt = *rowAt;
+        return field;
+    }
+    const auto held = heldValue(value);
+    if (!held)
+        return std::nullopt;
+    field.number = held->second;
+    return field;
+}
+
+// Words read as fields from `from` on; false with `why` at the first that does not read.
+bool summonFieldsOf(const std::vector<std::string>& words, std::size_t from, std::vector<SummonField>& fields, std::string& why)
+{
+    for (std::size_t k = from; k < words.size(); ++k) {
+        const auto field = summonFieldOf(words[k]);
+        if (!field) {
+            why = words[k] + ": not a field";
+            return false;
+        }
+        fields.push_back(*field);
+    }
+    if (fields.empty())
+        why = "at least one field";
+    return !fields.empty();
+}
+
+// The words before the first field (a place), the rest fields.
+std::size_t firstField(const std::vector<std::string>& words)
+{
+    const auto found = std::ranges::find_if(words, [](const std::string& word) { return word.find('=') != std::string::npos; });
+    return static_cast<std::size_t>(found - words.begin());
+}
+
+bool usesPosition(const std::vector<SummonField>& fields)
+{
+    return std::ranges::any_of(fields, [](const SummonField& field) { return field.source == SummonField::Source::Position; });
+}
+
+// What the summon, summonkeep and unsummon lines need of the others; "" when they hold.
+std::string summonError(const Manifest& manifest)
+{
+    if (!manifest.summons.empty() && !manifest.catalog())
+        return "summon lines need the Add items page's lines (their items)";
+    if (!manifest.summons.empty() && manifest.tick.empty())
+        return "summon lines need a tick line (the request written on the game's thread, never beside it)";
+    for (const Summon& summon : manifest.summons) {
+        if (std::ranges::none_of(manifest.items, [&](const ItemGroup& group) { return group.group == summon.group; }))
+            return std::format("summon {}: no items line of that group", summon.group);
+        if (!manifest.position && usesPosition(summon.fields))
+            return std::format("summon {}: position needs a position line", summon.group);
+    }
+    if ((manifest.summonKeep || manifest.unsummon) && manifest.summons.empty())
+        return "summonkeep and unsummon lines need a summon line";
+    if (manifest.unsummon && !manifest.position && usesPosition(manifest.unsummon->fields))
+        return "unsummon: position needs a position line";
+    if (manifest.summonKeep) {
+        const auto function = std::ranges::find(manifest.bases, manifest.summonKeep->function, &Base::name);
+        if (function != manifest.bases.end() && !function->code)
+            return std::format("summonkeep: base {} is no function (+code)", manifest.summonKeep->function);
+        if (usesPosition(manifest.summonKeep->fields) || usesPosition(manifest.summonKeep->conditions))
+            return "summonkeep: no position there (its fields are the place's own)";
+    }
+    return {};
+}
+
 // What the lines say together that no single one does: every base named exists, each page's lines are all there, the
 // functions are code; "" when the manifest holds.
 std::string crossLineError(const Manifest& manifest, const std::vector<std::pair<int, std::string>>& placeBases)
@@ -435,6 +557,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "raise lines need a params line: the tables they change";
     if (std::string overlap = raiseOverlap(manifest.raises); !overlap.empty())
         return overlap;
+    if (std::string summon = summonError(manifest); !summon.empty())
+        return summon;
     if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
         return "pictures needs an archives line and the Add items page's lines";
     if (manifest.located && !manifest.position)
@@ -476,6 +600,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (place)
                 placeBases.emplace_back(line.number, place->base);
             return place;
+        };
+        // A summon or unsummon line's words: a place, then fields; false when either does not read.
+        const auto placeThenFields = [&](const std::vector<std::string>& words, Place& place, std::vector<SummonField>& fields) {
+            const auto fieldsAt = static_cast<std::ptrdiff_t>(firstField(words));
+            const auto read = placed(std::vector<std::string>(words.begin(), words.begin() + fieldsAt));
+            if (read)
+                place = *read;
+            return read && summonFieldsOf(words, static_cast<std::size_t>(fieldsAt), fields, why);
         };
         std::string* single = nullptr;
         for (const auto& [name, field] : kSingleKeys)
@@ -571,6 +703,31 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage);
             manifest.giveManager = *place;
             placeBases.emplace_back(line.number, manifest.giveFunction);
+        } else if (key == "summon") {
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+                return bad(std::string(kSummonUsage));
+            Summon summon{row->label, {}, {}};
+            if (!placeThenFields(wordsOf(row->payload), summon.place, summon.fields))
+                return bad(std::string(kSummonUsage));
+            manifest.summons.push_back(std::move(summon));
+        } else if (key == "summonkeep") {
+            const std::vector<std::string> words = wordsOf(rest);
+            const auto whileAt = std::ranges::find(words, "while");
+            SummonKeep keep;
+            const std::vector<std::string> before(words.begin(), whileAt);
+            if (words.size() < 2 || whileAt == words.end() ||
+                !summonFieldsOf(before, 1, keep.fields, why) ||
+                !summonFieldsOf(std::vector<std::string>(whileAt + 1, words.end()), 0, keep.conditions, why))
+                return bad(std::string(kSummonKeepUsage));
+            keep.function = words.front();
+            placeBases.emplace_back(line.number, keep.function);
+            manifest.summonKeep = std::move(keep);
+        } else if (key == "unsummon") {
+            Unsummon unsummon;
+            if (!placeThenFields(wordsOf(rest), unsummon.place, unsummon.fields))
+                return bad(std::string(kUnsummonUsage));
+            manifest.unsummon = std::move(unsummon);
         } else if (key == "raise") {
             auto raise = raiseOf(rest, why);
             if (!raise)

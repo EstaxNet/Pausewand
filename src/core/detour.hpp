@@ -58,4 +58,9 @@ bool writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t le
 // arguments (integer and floating) untouched. For the process's life. "" on success, else what failed.
 std::string callBefore(std::uintptr_t target, void (*before)());
 
+// Makes the game's function at `target` call `after(its first argument)` once it has run, on the thread that calls it;
+// what it returns (rax, all of xmm0) given back. Only for a function of at most four arguments, all in registers (it is called
+// from a frame of ours: arguments on the stack would be lost). For the process's life. "" on success, else what failed.
+std::string callAfter(std::uintptr_t target, void (*after)(void* firstArgument));
+
 } // namespace xm::detour

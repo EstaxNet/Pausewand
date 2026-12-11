@@ -2,6 +2,7 @@
 // code by signatures, then followed through pointers. The counterpart of the other engines' modules, for an engine
 // with no names to read.
 
+#include "core/detour.hpp"
 #include "core/i18n.hpp"
 #include "memory/manifest.hpp"
 #include "memory/texts.hpp"
@@ -49,6 +50,8 @@ struct Item {
     std::string title, group, description;
     std::optional<std::uint32_t> icon; // its picture's number in the game's icons (icon=), none without
     std::uint32_t id = 0; // the group's kind plus the row's id
+    std::uint64_t row = 0;     // its row's id
+    std::uintptr_t data = 0;   // its row's data (the game's tables stay where they are once loaded)
 };
 using Catalog = std::shared_ptr<const std::vector<Item>>;
 using Names = std::shared_ptr<const std::unordered_map<std::uint32_t, Item>>; // every named row by item id, its group
@@ -123,7 +126,7 @@ void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTex
         const std::u16string* name = texts.named(group.names, id);
         if (!name)
             continue;
-        Item item{.title = utf8(*name), .id = group.kind + static_cast<std::uint32_t>(id)};
+        Item item{.title = utf8(*name), .id = group.kind + static_cast<std::uint32_t>(id), .row = id, .data = data};
         if (group.icon)
             if (const auto icon = readAs<std::uint16_t>(data + *group.icon))
                 item.icon = *icon;
@@ -290,15 +293,21 @@ void showItem(PwPage* page, const Item& item, const std::string& count)
     g_pictures.show(g_host, page, pictureKey(item));
 }
 
+constexpr const char* kReadingCatalog = "Reading the catalog"; // a grid's loading line until the catalog is read
+
+// The catalog as read so far (shared, not copied); null before.
+Catalog currentCatalog()
+{
+    std::lock_guard lock(g_itemsLock);
+    return g_catalog;
+}
+
 void fillCatalog(PwPage* page, void*)
 {
-    {
-        std::lock_guard lock(g_itemsLock);
-        g_catalogShown = g_catalog; // shared, not copied
-    }
+    g_catalogShown = currentCatalog();
     if (!g_catalogShown) {
         g_host->decorate(page, "add", "");
-        g_host->loading(page, "Reading the catalog");
+        g_host->loading(page, kReadingCatalog);
         return;
     }
     g_host->decorate(page, "add", xm::later("Items in the catalog: {}", g_catalogShown->size()).c_str());
@@ -345,6 +354,10 @@ void giveOne(GiveFunction function, void* manager, const Item& item, std::uint32
     if (called && before && after && *after == *before) {
         say(std::format("give: the game refused {:08X} x{} (its limit)", item.id, n));
         g_host->notify(xm::trf("Could not add {}", named).c_str());
+    } else if (called && before && after && *after > *before && *after - *before < n) {
+        const std::uint64_t given = *after - *before; // the rest past the game's limit, said on screen by the game
+        say(std::format("give: the game took {} of {:08X} x{} (its limit)", given, item.id, n));
+        g_host->notify(xm::trf("Added {}", given > 1 ? std::format("{} x{}", item.title, given) : item.title).c_str());
     } else if (called) {
         g_host->notify(xm::trf("Added {}", named).c_str());
     } else {
@@ -394,6 +407,204 @@ void addCatalog(const PwHost* host)
 {
     PwPage* page = host->grid(host->root, "Add items", "Add", fillCatalog, giveItems, nullptr);
     host->decorate(page, "add", "");
+}
+
+// ---- Summon (summon, summonkeep and unsummon lines): the items of a summon line's group summoned by writing the game's
+// own request on its thread; what the game would undo (summonkeep) written again after its function each time; Remove
+// writes the unsummon line's fields.
+
+struct Summonable {
+    Item item;
+    const xm::memory::Summon* line = nullptr;
+};
+std::vector<Summonable> g_summonShown;            // what the page shows, in tile order (the render thread)
+// The last summon: read each frame by summonkeep on the game's thread, written by a summon there too.
+struct Summoned {
+    std::atomic<std::uintptr_t> place{0}; // its place: summonkeep acts only on it
+    std::atomic<std::uint64_t> row{0};    // its item's row id ({id})
+    std::atomic<std::uintptr_t> data{0};  // its item's row data ({row@<hex>})
+    std::atomic<bool> out{false};         // asked for, not removed since: cleared while another is written
+    std::string title;                    // for Remove's notice (under g_itemsLock)
+};
+Summoned g_summoned;
+
+// A field's value for an item (row id and data): none when its row cannot be read.
+std::optional<std::uint32_t> fieldValue(const xm::memory::SummonField& field, std::uint64_t row, std::uintptr_t data)
+{
+    using Source = xm::memory::SummonField::Source;
+    switch (field.source) {
+    case Source::Id:
+        return static_cast<std::uint32_t>(row);
+    case Source::RowInt:
+        return readAs<std::uint32_t>(data + field.rowAt);
+    default:
+        return field.number;
+    }
+}
+
+// A field's bytes: a value, or the position line's three floats moved.
+struct FieldBytes {
+    std::uint8_t bytes[3 * sizeof(float)] = {}; // a position's three floats at most
+    std::size_t size = 0;
+};
+
+// A field's bytes for an item (row id and data); none when they cannot be read.
+std::optional<FieldBytes> fieldBytes(const xm::memory::SummonField& field, std::uint64_t row, std::uintptr_t data)
+{
+    FieldBytes out;
+    if (field.source == xm::memory::SummonField::Source::Position) {
+        const auto at = addressOf(*g_manifest->position);
+        float position[3] = {};
+        if (!at || !readBytes(*at, position, sizeof(position)))
+            return std::nullopt;
+        for (std::size_t axis = 0; axis < std::size(position); ++axis)
+            position[axis] += field.moved[axis];
+        std::memcpy(out.bytes, position, sizeof(position));
+        out.size = sizeof(position);
+        return out;
+    }
+    const auto value = fieldValue(field, row, data);
+    if (!value)
+        return std::nullopt;
+    std::memcpy(out.bytes, &*value, sizeof(*value));
+    out.size = xm::memory::sizeOf(field.kind);
+    return out;
+}
+
+// A field written at `place`; false when it cannot be.
+bool writeField(std::uintptr_t place, const xm::memory::SummonField& field, std::uint64_t row, std::uintptr_t data)
+{
+    const auto bytes = fieldBytes(field, row, data);
+    return bytes && writeBytes(place + field.at, bytes->bytes, bytes->size);
+}
+
+// On the game's thread: the item summoned through its line's fields, written in their order once every one is read (no
+// request half written).
+void summonNow(const Item& item, const xm::memory::Summon& line)
+{
+    const auto place = addressOf(line.place);
+    if (!place || !g_saveLoaded()) {
+        g_host->notify(xm::tr("Load a save first"));
+        return;
+    }
+    const auto refuse = [&](std::uint32_t at, std::string_view what) {
+        say(std::format("summon: field {:X} of {} not {}", at, item.title, what));
+        g_host->notify(xm::trf("{} cannot be summoned", item.title).c_str());
+    };
+    std::vector<FieldBytes> values;
+    for (const xm::memory::SummonField& field : line.fields) {
+        const auto bytes = fieldBytes(field, item.row, item.data);
+        if (!bytes)
+            return refuse(field.at, "read");
+        values.push_back(*bytes);
+    }
+    g_summoned.out = false; // the keep leaves the place alone while the request changes
+    for (std::size_t i = 0; i < values.size(); ++i)
+        if (!writeBytes(*place + line.fields[i].at, values[i].bytes, values[i].size))
+            return refuse(line.fields[i].at, "written");
+    g_summoned.place = *place;
+    g_summoned.row = item.row;
+    g_summoned.data = item.data;
+    g_summoned.out = true;
+    {
+        std::lock_guard lock(g_itemsLock);
+        g_summoned.title = item.title;
+    }
+    g_host->notify(xm::trf("Summoned: {}", item.title).c_str());
+}
+
+// A value as a field of that kind holds it (a byte: its low 8 bits).
+std::uint32_t asKind(std::uint32_t value, xm::memory::Kind kind)
+{
+    constexpr std::uint32_t kByteBits = 0xFF;
+    return kind == xm::memory::Kind::Byte ? value & kByteBits : value;
+}
+
+// After the summonkeep line's function (the game's thread): its fields written again where its first argument is the
+// last summon's place and every while field holds.
+void keepSummon(void* first)
+{
+    const auto place = reinterpret_cast<std::uintptr_t>(first);
+    if (!g_summoned.out.load(std::memory_order_relaxed) || place == 0 || place != g_summoned.place.load(std::memory_order_relaxed))
+        return;
+    const xm::memory::SummonKeep& keep = *g_manifest->summonKeep;
+    const std::uint64_t row = g_summoned.row.load(std::memory_order_relaxed);
+    const std::uintptr_t data = g_summoned.data.load(std::memory_order_relaxed);
+    for (const xm::memory::SummonField& condition : keep.conditions) {
+        std::uint32_t now = 0;
+        const auto wanted = fieldValue(condition, row, data);
+        if (!wanted || !readBytes(place + condition.at, &now, xm::memory::sizeOf(condition.kind)) || now != asKind(*wanted, condition.kind))
+            return;
+    }
+    for (const xm::memory::SummonField& field : keep.fields)
+        writeField(place, field, row, data);
+}
+
+void fillSummons(PwPage* page, void*)
+{
+    g_summonShown.clear();
+    const Catalog catalog = currentCatalog();
+    g_host->decorate(page, "summon", "");
+    if (!catalog) {
+        g_host->loading(page, kReadingCatalog);
+        return;
+    }
+    for (const Item& item : *catalog)
+        for (const xm::memory::Summon& line : g_manifest->summons)
+            if (item.group == line.group)
+                g_summonShown.push_back({item, &line});
+    for (const Summonable& summonable : g_summonShown)
+        showItem(page, summonable.item, "");
+    g_pictures.loading(g_host, page);
+}
+
+// The page's Enter (render thread): the first tile picked summoned (the game keeps one at a time).
+void summonTiles(void*, const size_t* tiles, size_t count, int)
+{
+    if (count == 0 || tiles[0] >= g_summonShown.size())
+        return;
+    const Summonable picked = g_summonShown[tiles[0]];
+    onGameThread([picked] { summonNow(picked.item, *picked.line); });
+}
+
+// On the game's thread: the unsummon line's fields written; the summon said removed only when they all are, and once.
+void unsummonNow()
+{
+    const xm::memory::Unsummon& line = *g_manifest->unsummon;
+    const auto place = addressOf(line.place);
+    if (!place || !g_saveLoaded()) {
+        g_host->notify(xm::tr("Load a save first"));
+        return;
+    }
+    bool written = true;
+    for (const xm::memory::SummonField& field : line.fields)
+        written = writeField(*place, field, g_summoned.row.load(), g_summoned.data.load()) && written;
+    std::string title;
+    {
+        std::lock_guard lock(g_itemsLock);
+        title = g_summoned.title;
+    }
+    if (!written) {
+        say("unsummon: a field not written");
+        g_host->notify(xm::trf("Could not remove {}", title).c_str());
+        return;
+    }
+    if (g_summoned.out.exchange(false) && !title.empty())
+        g_host->notify(xm::trf("Removed {}", title).c_str());
+}
+
+// The page's Remove.
+void unsummonTiles(void*, const size_t*, size_t, int)
+{
+    onGameThread(unsummonNow);
+}
+
+void addSummons(const PwHost* host)
+{
+    PwPage* page = host->grid(host->root, "Summon", "Summon", fillSummons, summonTiles, nullptr);
+    if (g_manifest->unsummon)
+        host->alternate(page, "Remove", unsummonTiles, nullptr);
+    host->decorate(page, "summon", "");
 }
 
 // ---- Inventory (inventory and inventorycount lines): what the character carries among what the catalog offers (key
@@ -561,6 +772,18 @@ void addPages(const PwHost* host, std::function<bool()> saveLoaded)
         addInventory(host);
     if (g_manifest->catalog())
         addCatalog(host);
+    if (!g_manifest->summons.empty())
+        addSummons(host);
+}
+
+void hookSummonKeep()
+{
+    if (!g_manifest->summonKeep)
+        return;
+    const std::string& name = g_manifest->summonKeep->function;
+    const std::uintptr_t code = baseNamed(name);
+    const std::string failed = code ? xm::detour::callAfter(code, keepSummon) : "its signature was not found";
+    say(failed.empty() ? "summonkeep " + name + " detoured" : "summonkeep " + name + " not detoured (summons not kept): " + failed);
 }
 
 void pass()
