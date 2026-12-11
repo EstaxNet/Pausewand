@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-11
+
 ### Added
 
 - Themes: `text.scale` makes running text larger (0.8 to 1.5 times), for a narrow or small font.
