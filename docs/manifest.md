@@ -405,6 +405,17 @@ whether an item is used up:
 set "Unlimited item use" ItemDataAsset ConsumedOnUse false
 ```
 
+The field may also lead through containers: `Name[]` for each element of an array, `Name{}` for each value of a map,
+the last name the field itself in each of them. After the value (after `times` on a choice's line, see below),
+`where <field>=<name>[,<name>...]` keeps to the elements whose field of that name, beside the last one, is an object of
+one of those names, or holds such a name or gameplay tag; `where key=...` keeps to a map's values whose key is. A
+store's money held in its stock, among its items:
+
+```
+choice "Rich merchants" 1,2,5 StoreAsset Sets[].Groups[].Items[].MaxQuantity times where Item=ITM_Coin
+set "Fewer shouts" ReactionsConfig Overrides{}.Limit 0 where key=VoiceSet.Danger.Base
+```
+
 New objects of the class are looked for every 15 s (definitions load rarely); with `watch` after the value, every
 second, for objects the game makes again and again, such as a menu's widgets at each opening:
 
@@ -542,6 +553,14 @@ for every 5 s until it is loaded: a screen's blueprint may load the first time t
 
 ```
 literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
+```
+
+The value may be a number instead, for a float constant: a timer's time. A function called from many places (the
+engine's `K2_SetTimer`) is narrowed by `with <text>`: only the calls that also pass that text as a constant (the timer's
+function name) are changed:
+
+```
+literal "Easy parry" CombatModule_C KismetSystemLibrary.K2_SetTimer Time 0.3 with ParryWindowOff
 ```
 
 ## Marking what is around the player

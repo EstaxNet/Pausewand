@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstring>
 #include <deque>
 #include <format>
 #include <map>
@@ -63,58 +62,18 @@ struct Chance {
 
 bool read(std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); }
 
-constexpr std::int32_t kMostElements = 4096; // of one container: more is a misread count
-
-// A TArray in the game's memory: where its elements are, how many, how many it has room for.
-struct ArrayHeader {
-    std::uintptr_t data;
-    std::int32_t count, max;
-};
-
-// The elements of the TMap at `at` (each `stride` bytes), the free slots of removed ones skipped. Its sparse array: the
-// elements' TArray (16 bytes), the TBitArray of the slots taken (4 words inline, a pointer to more, its bit count and
-// capacity: 32 bytes), then its first free slot and its number of free slots (+0x34).
-std::vector<std::uintptr_t> mapElements(std::uintptr_t at, std::int32_t stride)
-{
-    struct {
-        ArrayHeader elements;
-        std::uint32_t inlineBits[4];
-        std::uintptr_t moreBits;
-        std::int32_t bitCount, bitMax, firstFree, freeCount;
-    } map{};
-    std::vector<std::uintptr_t> out;
-    if (!read(at, &map, sizeof(map)) || !map.elements.data)
-        return out;
-    const std::int32_t count = std::clamp(map.elements.count, 0, kMostElements);
-    std::vector<std::uint32_t> taken;
-    if (map.freeCount > 0) { // holes: which slots are taken, from the bits
-        taken.resize(static_cast<std::size_t>(count + 31) / 32);
-        if (map.moreBits)
-            read(map.moreBits, taken.data(), taken.size() * 4);
-        else
-            std::memcpy(taken.data(), map.inlineBits, std::min(taken.size(), std::size(map.inlineBits)) * 4);
-    }
-    for (std::int32_t i = 0; i < count; ++i)
-        if (taken.empty() || (taken[static_cast<std::size_t>(i) / 32] >> (i % 32) & 1))
-            out.push_back(map.elements.data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(stride));
-    return out;
-}
-
 // The rows the path's steps lead to from `at`, a `structure`: "Name{}" each value of a map, "Name[]" each element of an
 // array, "Name" a structure held; the last, a map of byte or int keys to floats, is a row.
 void walk(const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, std::span<const std::string> steps,
           std::vector<std::vector<Chance>>& rows)
 {
-    std::string name = steps.front();
-    const bool eachValue = name.ends_with("{}"), eachElement = name.ends_with("[]");
-    if (eachValue || eachElement)
-        name.resize(name.size() - 2);
+    const auto [name, eachValue, eachElement] = objects::stepOf(steps.front());
     const auto field = objects::fieldOf(ue, structure, name);
     if (!field || field->offset < 0)
         return;
     const std::uintptr_t fieldAt = at + static_cast<std::uintptr_t>(field->offset);
     const bool isMap = field->type == "MapProperty" && field->mapStride > 0;
-    const std::vector<std::uintptr_t> elements = isMap ? mapElements(fieldAt, field->mapStride) : std::vector<std::uintptr_t>{};
+    const std::vector<std::uintptr_t> elements = isMap ? objects::mapElements(*g_host, fieldAt, field->mapStride) : std::vector<std::uintptr_t>{};
     if (steps.size() == 1) {
         if (!isMap || field->elementType != "FloatProperty" || (field->keySize != 1 && field->keySize != 4))
             return;
@@ -133,10 +92,8 @@ void walk(const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t struct
         for (const std::uintptr_t element : elements)
             walk(ue, element + static_cast<std::uintptr_t>(field->valueOffset), field->elementStructure, rest, rows);
     else if (eachElement && field->type == "ArrayProperty" && field->elementStructure) {
-        ArrayHeader array{};
-        if (read(fieldAt, &array, sizeof(array)) && array.data)
-            for (std::int32_t i = 0; i < std::clamp(array.count, 0, kMostElements); ++i)
-                walk(ue, array.data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(field->elementSize), field->elementStructure, rest, rows);
+        for (const std::uintptr_t element : objects::arrayElements(*g_host, fieldAt, field->elementSize))
+            walk(ue, element, field->elementStructure, rest, rows);
     }
     else if (!eachValue && !eachElement && field->type == "StructProperty" && field->structure)
         walk(ue, fieldAt, field->structure, rest, rows);
@@ -219,11 +176,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             Group& made = g_groups.emplace_back();
             made.owner = line.owner;
             made.path = line.path;
-            for (std::size_t from = 0; from <= line.path.size();) {
-                const std::size_t dot = std::min(line.path.find('.', from), line.path.size());
-                made.steps.push_back(line.path.substr(from, dot - from));
-                from = dot + 1;
-            }
+            made.steps = objects::pathSteps(line.path);
             group = std::prev(g_groups.end());
         }
         if (line.tilt) {

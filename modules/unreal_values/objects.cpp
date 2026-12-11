@@ -1,5 +1,7 @@
 #include "objects.hpp"
 
+#include "core/manifest.hpp"
+
 #include "unreal/calls.hpp"
 #include "unreal/map_entry.hpp"
 
@@ -136,6 +138,75 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
     return std::nullopt;
 }
 
+namespace {
+constexpr std::int32_t kMostElements = 4096; // of one container: more is a misread count
+
+// A TArray in the game's memory: where its elements are, how many, how many it has room for.
+struct ArrayHeader {
+    std::uintptr_t data;
+    std::int32_t count, max;
+};
+} // namespace
+
+std::vector<std::string> pathSteps(std::string_view path)
+{
+    std::vector<std::string> steps;
+    for (std::size_t from = 0; from <= path.size();) {
+        const std::size_t dot = std::min(path.find('.', from), path.size());
+        steps.emplace_back(path.substr(from, dot - from));
+        from = dot + 1;
+    }
+    return steps;
+}
+
+Step stepOf(std::string_view text)
+{
+    using xm::ManifestSet;
+    Step step{.eachValue = text.ends_with(ManifestSet::kEachValue), .eachElement = text.ends_with(ManifestSet::kEachElement)};
+    const std::size_t marker = step.eachValue ? ManifestSet::kEachValue.size() : step.eachElement ? ManifestSet::kEachElement.size() : 0;
+    step.name = text.substr(0, text.size() - marker);
+    return step;
+}
+
+std::vector<std::uintptr_t> arrayElements(const PwHost& host, std::uintptr_t at, std::int32_t elementSize)
+{
+    ArrayHeader array{};
+    std::vector<std::uintptr_t> out;
+    if (elementSize <= 0 || !host.read(at, &array, sizeof(array)) || !array.data)
+        return out;
+    for (std::int32_t i = 0; i < std::clamp(array.count, 0, kMostElements); ++i)
+        out.push_back(array.data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(elementSize));
+    return out;
+}
+
+// Its sparse array: the elements' TArray (16 bytes), the TBitArray of the slots taken (4 words inline, a pointer to
+// more, its bit count and capacity: 32 bytes), then its first free slot and its number of free slots (+0x34).
+std::vector<std::uintptr_t> mapElements(const PwHost& host, std::uintptr_t at, std::int32_t stride)
+{
+    struct {
+        ArrayHeader elements;
+        std::uint32_t inlineBits[4];
+        std::uintptr_t moreBits;
+        std::int32_t bitCount, bitMax, firstFree, freeCount;
+    } map{};
+    std::vector<std::uintptr_t> out;
+    if (stride <= 0 || !host.read(at, &map, sizeof(map)) || !map.elements.data)
+        return out;
+    const std::int32_t count = std::clamp(map.elements.count, 0, kMostElements);
+    std::vector<std::uint32_t> taken;
+    if (map.freeCount > 0) { // holes: which slots are taken, from the bits
+        taken.resize(static_cast<std::size_t>(count + 31) / 32);
+        if (map.moreBits)
+            host.read(map.moreBits, taken.data(), taken.size() * 4);
+        else
+            std::memcpy(taken.data(), map.inlineBits, std::min(taken.size(), std::size(map.inlineBits)) * 4);
+    }
+    for (std::int32_t i = 0; i < count; ++i)
+        if (taken.empty() || (taken[static_cast<std::size_t>(i) / 32] >> (i % 32) & 1))
+            out.push_back(map.elements.data + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(stride));
+    return out;
+}
+
 std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path)
 {
     const std::uintptr_t at = path.empty() ? 0 : fieldAddress(ue, host, object, path);
@@ -265,7 +336,7 @@ std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintpt
 std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address, std::int32_t space, std::int32_t key)
 {
     constexpr std::int32_t kLongestKey = 255;
-    std::uint8_t spaceBytes[16]{}, keyBytes[16]{};
+    std::uint8_t spaceBytes[kFStringBytes]{}, keyBytes[kFStringBytes]{};
     if (space < 0 || key < 0 || !host.read(address + static_cast<std::uintptr_t>(space), spaceBytes, 16) ||
         !host.read(address + static_cast<std::uintptr_t>(key), keyBytes, 16))
         return {};

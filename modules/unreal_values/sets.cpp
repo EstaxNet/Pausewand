@@ -27,6 +27,7 @@
 #include <deque>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -98,6 +99,17 @@ struct Line {
     std::unordered_map<std::uintptr_t, std::uint64_t> templates;
     bool told = false;
     std::size_t setInWalk = 0; // the objects the walk under way set
+    // A field through containers ("Sets[].Items[].MaxQuantity"): its steps; the objects walked are kept in originals
+    // (their value unused), each instance of the field set in spots, per object, in the order the walk finds them.
+    std::vector<std::string> steps;
+    struct Spotted {
+        std::uintptr_t address = 0; // where it was when written
+        std::uint64_t original = 0, written = 0;
+    };
+    std::unordered_map<std::uintptr_t, std::vector<Spotted>> spots;
+    bool templateOnly = false;  // the walk under way met its class's template, which a line through containers leaves
+    bool toldTemplate = false;  // said once that only a template holds it
+    bool nested() const { return !steps.empty(); }
 };
 
 // The object as it was set: still alive, at the same index.
@@ -247,6 +259,22 @@ Target encode(const xm::unreal::Field& field, const std::string& text)
     return target;
 }
 
+// The bytes to write in the line's last field (at its offset in its structure); size 0, said once, when it cannot be.
+// A line that multiplies: an int, a float or a double, its value its own times the factor (any number encodes it).
+Target encodeLast(Line& line, const xm::unreal::Field& found)
+{
+    const bool multiplies = line.times != 0;
+    Target target = encode(found, multiplies ? "0" : line.set.value);
+    target.whole = found.type == "IntProperty";
+    target.wide = found.type == "DoubleProperty";
+    if ((line.adds && found.type != "FloatProperty") || (multiplies && found.type != "FloatProperty" && !target.whole && !target.wide))
+        target.size = 0;
+    if (!target.size && !std::exchange(line.told, true))
+        g_host->log(g_host, std::format("{}: {} cannot be set to {} ({}{})", line.set.label, line.set.field, line.set.value, found.type,
+                                        found.type == "BoolProperty" && !found.boolMask ? ", its bit unread" : "").c_str());
+    return target;
+}
+
 // The field in this class or a parent, or inside a structure field of it ("Config.RunScale"). A bool of a bit field
 // changes its own bit only; one whose bit could not be read is refused.
 Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structure)
@@ -285,24 +313,112 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
             start = dot + 1;
             continue;
         }
-        // A line that multiplies: an int, a float or a double, its value its own times the factor (any number encodes the
-        // field).
-        const bool multiplies = line.times != 0;
-        target = encode(*found, multiplies ? "0" : line.set.value);
-        target.whole = found->type == "IntProperty";
-        target.wide = found->type == "DoubleProperty";
-        if ((line.adds && found->type != "FloatProperty") ||
-            (multiplies && found->type != "FloatProperty" && !target.whole && !target.wide))
-            target.size = 0;
+        target = encodeLast(line, *found);
         target.offset += base;
-        if (!target.size && !line.told) {
-            line.told = true;
-            g_host->log(g_host, std::format("{}: {} cannot be set to {} ({}{})", line.set.label, line.set.field, line.set.value,
-                                            found->type, found->type == "BoolProperty" && !found->boolMask ? ", its bit unread" : "").c_str());
-        }
         break;
     }
     return line.targets[objectClass] = target;
+}
+
+// A field reached through containers: where one of its instances is, and its bytes (offset 0 from there).
+struct Spot {
+    std::uintptr_t address;
+    Target target;
+};
+
+// The key of the map whose value an element is: where it is, and its property's type; none (0) out of a map.
+struct MapKey {
+    std::uintptr_t address = 0;
+    std::string type;
+};
+
+// The name the element at `at` (a `structure`, maybe a map's value under `key`) gives its where field: an object's, an
+// FName's or a gameplay tag's (an FName first), a text key's; "" if none.
+std::string whereName(const Line& line, const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, const MapKey& key)
+{
+    constexpr std::int32_t kMostKeyCharacters = 256;
+    if (line.set.whereField == xm::ManifestSet::kWhereKey && key.type == "StrProperty") { // an FString key: its text
+        std::uint8_t fstring[objects::kFStringBytes] = {};
+        return key.address && g_host->read(key.address, fstring, sizeof(fstring)) ? objects::stringOf(*g_host, fstring, kMostKeyCharacters) : std::string{};
+    }
+    std::uintptr_t there = key.address;
+    std::string type = key.type;
+    if (line.set.whereField != xm::ManifestSet::kWhereKey) {
+        const auto field = objects::fieldOf(ue, structure, line.set.whereField);
+        if (!field || field->offset < 0)
+            return {};
+        there = at + static_cast<std::uintptr_t>(field->offset);
+        type = field->type;
+    }
+    const bool object = type == "ObjectProperty";
+    if (!object && type != "NameProperty" && type != "StructProperty") // a number's key names nothing
+        return {};
+    std::uint64_t held = 0; // an object's address, or an FName: its index, then its number ("Coin_1")
+    if (!there || !g_host->read(there, &held, sizeof(held)) || !held)
+        return {};
+    return object ? ue.nameOf(static_cast<std::uintptr_t>(held))
+                  : ue.name(static_cast<std::uint32_t>(held), static_cast<std::uint32_t>(held >> 32));
+}
+
+// Whether the line's where (none: every element) keeps the element at `at`, as whereName names it.
+bool chosen(const Line& line, const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, const MapKey& key)
+{
+    return line.set.whereField.empty() || std::ranges::contains(line.set.whereNames, whereName(line, ue, at, structure, key));
+}
+
+// The elements themselves of an array or a map of numbers at `fieldAt` ("Cooldowns{}"): each a spot, a map's values among
+// those whose key its where line chooses.
+void elementSpots(Line& line, const xm::unreal::Reader& ue, const xm::unreal::Field& container, std::uintptr_t fieldAt, std::vector<Spot>& out)
+{
+    const bool isMap = container.type == "MapProperty";
+    const xm::unreal::Field element{.offset = 0, .type = container.elementType, .name = container.name, .size = container.elementSize};
+    const auto elements = isMap ? objects::mapElements(*g_host, fieldAt, container.mapStride)
+                                : objects::arrayElements(*g_host, fieldAt, container.elementSize);
+    for (const std::uintptr_t each : elements) {
+        if (!chosen(line, ue, 0, 0, isMap ? MapKey{each, container.keyType} : MapKey{}))
+            continue;
+        if (Target target = encodeLast(line, element); target.size)
+            out.push_back({each + static_cast<std::uintptr_t>(isMap ? container.valueOffset : 0), target});
+    }
+}
+
+// Every instance of the line's field the steps lead to from `at`, a `structure`: "Name[]" each element of an array,
+// "Name{}" each value of a map, "Name" a structure held; the last the field itself, in elements its where line chooses.
+void spotsIn(Line& line, const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, std::span<const std::string> steps,
+             const MapKey& key, std::vector<Spot>& out)
+{
+    const auto [name, eachValue, eachElement] = objects::stepOf(steps.front());
+    const auto field = objects::fieldOf(ue, structure, name);
+    if (!field || field->offset < 0)
+        return;
+    const std::uintptr_t fieldAt = at + static_cast<std::uintptr_t>(field->offset);
+    const bool isMap = field->type == "MapProperty";
+    if (steps.size() == 1 && (eachValue || eachElement)) {
+        const bool fits = isMap ? eachValue : eachElement && field->type == "ArrayProperty";
+        if (fits && !field->elementStructure)
+            elementSpots(line, ue, *field, fieldAt, out);
+        return;
+    }
+    if (steps.size() == 1) {
+        if (!chosen(line, ue, at, structure, key))
+            return;
+        Target target = encodeLast(line, *field);
+        if (target.size) {
+            const std::uintptr_t address = at + static_cast<std::uintptr_t>(target.offset);
+            target.offset = 0;
+            out.push_back({address, target});
+        }
+        return;
+    }
+    const auto rest = steps.subspan(1);
+    if (eachValue && isMap && field->elementStructure)
+        for (const std::uintptr_t element : objects::mapElements(*g_host, fieldAt, field->mapStride))
+            spotsIn(line, ue, element + static_cast<std::uintptr_t>(field->valueOffset), field->elementStructure, rest, MapKey{element, field->keyType}, out);
+    else if (eachElement && field->type == "ArrayProperty" && field->elementStructure)
+        for (const std::uintptr_t element : objects::arrayElements(*g_host, fieldAt, field->elementSize))
+            spotsIn(line, ue, element, field->elementStructure, rest, MapKey{}, out);
+    else if (!eachValue && !eachElement && field->type == "StructProperty" && field->structure)
+        spotsIn(line, ue, fieldAt, field->structure, rest, key, out);
 }
 
 // A line that adds: whether its field may be written. One by offset must hold what a view could be: after a game update
@@ -342,13 +458,59 @@ void hold(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t
     put(object, target, original.written);
 }
 
+// Each instance of a line through containers in the object, where it is now: a container the game grew or rebuilt
+// holds its elements elsewhere, the old addresses freed (never written to again).
+std::vector<Spot> spotsOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t structure)
+{
+    std::vector<Spot> found;
+    spotsIn(line, ue, object, structure, line.steps, MapKey{}, found);
+    return found;
+}
+
+// Which element kept before each one found now is: the one at the same address (an element added or removed elsewhere
+// moves no other in a map, nor those before it in an array), or, when no address is left (the container rebuilt or
+// grown elsewhere), the one at the same place in the walk. None: an element new to us.
+std::vector<std::optional<std::size_t>> matchSpots(const std::vector<Spot>& found, const std::vector<Line::Spotted>& kept)
+{
+    std::unordered_map<std::uintptr_t, std::size_t> at;
+    for (std::size_t k = 0; k < kept.size(); ++k)
+        at.emplace(kept[k].address, k);
+    const bool moved = std::ranges::none_of(found, [&](const Spot& spot) { return at.contains(spot.address); });
+    std::vector<std::optional<std::size_t>> match(found.size());
+    for (std::size_t i = 0; i < found.size(); ++i)
+        if (const auto same = at.find(found[i].address); same != at.end())
+            match[i] = same->second;
+        else if (moved && i < kept.size())
+            match[i] = i;
+    return match;
+}
+
+// A line through containers: the object's own values put back where the walk finds them still holding what was
+// written (matched as matchSpots says).
+void giveSpotsBack(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
+{
+    const auto kept = line.spots.find(object);
+    if (kept == line.spots.end())
+        return;
+    const std::vector<Spot> found = spotsOf(line, ue, object, ue.classOf(object));
+    const std::vector<std::optional<std::size_t>> match = matchSpots(found, kept->second);
+    for (std::size_t i = 0; i < found.size(); ++i)
+        if (const auto now = fieldOf(found[i].address, found[i].target);
+            match[i] && now && bitsOf(found[i].target, *now) == bitsOf(found[i].target, kept->second[*match[i]].written))
+            put(found[i].address, found[i].target, kept->second[*match[i]].original);
+}
+
 // The objects' own values put back, for every line of the group.
 void giveBack(Group& group, const xm::unreal::Reader& ue)
 {
     group.applied = false;
     for (Line& line : group.lines) {
         for (const auto& [object, original] : line.originals)
-            if (same(ue, object, original))
+            if (line.nested() && same(ue, object, original))
+                giveSpotsBack(line, ue, object);
+        line.spots.clear();
+        for (const auto& [object, original] : line.originals)
+            if (!line.nested() && same(ue, object, original))
                 if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size) {
                     // A line that adds: a value the game wrote since our last is its own, and stays.
                     if (line.adds && (!fieldOf(object, target) || gameWrote(object, target, original)))
@@ -358,6 +520,32 @@ void giveBack(Group& group, const xm::unreal::Reader& ue)
         line.originals.clear();
         line.templates.clear();
     }
+}
+
+// A line through containers: each instance of its field in the object set, walked again at each pass (elements moved,
+// added). Matched as matchSpots says: one still holding what was written keeps its own value, another is the game's (a
+// new element, a container rebuilt).
+void setSpots(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t structure)
+{
+    const std::vector<Spot> found = spotsOf(line, ue, object, structure);
+    std::vector<Line::Spotted>& kept = line.spots[object];
+    const std::vector<std::optional<std::size_t>> match = matchSpots(found, kept);
+    std::vector<Line::Spotted> spots(found.size());
+    for (std::size_t i = 0; i < found.size(); ++i) {
+        const Spot& spot = found[i];
+        spots[i].address = spot.address;
+        const auto now = fieldOf(spot.address, spot.target);
+        if (!now)
+            continue; // left as 0, 0: unread, so never given back over
+        const std::uint64_t own = bitsOf(spot.target, *now);
+        const bool ours = match[i] && own == bitsOf(spot.target, kept[*match[i]].written);
+        spots[i].original = ours ? kept[*match[i]].original : own;
+        spots[i].written = valueOf(group, line, spot.target, spots[i].original);
+        put(spot.address, spot.target, spots[i].written);
+        if (!match[i])
+            ++line.setInWalk;
+    }
+    kept = std::move(spots);
 }
 
 // One walk of the object table for all the lines; the objects already set looked at first.
@@ -379,6 +567,12 @@ void work(Group& group, const xm::unreal::Reader& ue)
         // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
         // put its own back.
         std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, entry.first, entry.second); });
+        if (line.nested()) {
+            std::erase_if(line.spots, [&](const auto& entry) { return !line.originals.contains(entry.first); });
+            for (const auto& [object, original] : line.originals)
+                setSpots(group, line, ue, object, ue.classOf(object));
+            continue;
+        }
         for (auto& [object, original] : line.originals)
             hold(group, line, ue, object, original);
     }
@@ -398,8 +592,15 @@ void work(Group& group, const xm::unreal::Reader& ue)
             // Nor factors: an object loaded later from a multiplied default would be multiplied twice.
             const std::string name = ue.nameOf(object); // slow to read: once
             const bool isTemplate = name.starts_with("Default__") || name.ends_with("_GEN_VARIABLE"); // what objects are made from
-            if ((line.adds || line.offset >= 0 || line.times != 0) && isTemplate)
+            if ((line.adds || line.offset >= 0 || line.times != 0 || line.nested()) && isTemplate) {
+                line.templateOnly |= line.nested();
                 continue;
+            }
+            if (line.nested()) { // each instance of the field in the object's containers
+                line.originals[object] = {0, objects::indexOf(*g_host, object)};
+                setSpots(group, line, ue, object, structure);
+                continue;
+            }
             const Target target = targetOf(line, ue, structure);
             const auto now = target.size ? fieldOf(object, target) : std::nullopt;
             if (!now || (line.adds && !plausible(line, bitsOf(target, *now))))
@@ -426,6 +627,12 @@ void work(Group& group, const xm::unreal::Reader& ue)
     }
     for (const SetTemplate& set : setTemplates)
         set.line->templates.try_emplace(set.structure, set.value);
+    // A line through containers whose class has only its template (settings read from their default object): said
+    // once, it sets nothing.
+    for (Line& line : group.lines)
+        if (std::exchange(line.templateOnly, false) && line.originals.empty() && !std::exchange(line.toldTemplate, true))
+            g_host->log(g_host, std::format("{}: only the default object of {} holds {}, and a line through containers leaves it alone",
+                                            line.set.label, line.objectClass, line.set.field).c_str());
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     // Degrees given and nothing to give them to (a class an update renamed): said once, the choice would do nothing.
     if (group.degrees && std::ranges::all_of(group.lines, [](const Line& line) { return line.originals.empty(); }) &&
@@ -445,6 +652,8 @@ Line& lineOf(Group& group, const xm::ManifestSet& line)
 {
     Line& added = group.lines.emplace_back();
     added.set = line;
+    if (line.nested())
+        added.steps = objects::pathSteps(line.field);
     const std::size_t colon = line.objectClass.find(':');
     added.objectClass = line.objectClass.substr(0, colon);
     if (colon != std::string::npos)

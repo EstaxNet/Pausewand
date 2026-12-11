@@ -497,20 +497,36 @@ std::size_t simpleExpression(const std::vector<std::uint8_t>& script, std::size_
 
 } // namespace
 
-std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following)
+namespace {
+
+// The first constant of a call's arguments from `start` (a bool's, or a float's), followed by `following` simple
+// arguments and the end of the call; none if there is none so.
+std::optional<std::size_t> constantArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following, bool isFloat)
 {
     constexpr std::size_t kReach = 256; // a call's arguments, at most
     for (std::size_t at = start; at < script.size() && at < start + kReach; ++at) {
-        if (script[at] != 0x27 && script[at] != 0x28)
+        if (isFloat ? script[at] != kExFloatConst : script[at] != kExTrue && script[at] != kExFalse)
             continue;
-        std::size_t next = at + 1;
+        std::size_t next = at + kExOpcodeBytes + (isFloat ? kExFloatBytes : 0);
         int read = 0;
         for (std::size_t size = 0; read < following && (size = simpleExpression(script, next)) != 0; ++read)
             next += size;
-        if (read == following && next < script.size() && script[next] == 0x16)
+        if (read == following && next < script.size() && script[next] == kExEndFunctionParms)
             return at;
     }
     return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following)
+{
+    return constantArgument(script, start, following, false);
+}
+
+std::optional<std::size_t> floatArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following)
+{
+    return constantArgument(script, start, following, true);
 }
 
 std::vector<std::uint8_t> Reader::script(std::uintptr_t function) const

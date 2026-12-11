@@ -99,6 +99,9 @@ inline double rangeCount(double lowest, double highest, double step)
     return std::round((highest - lowest) / step) + 1;
 }
 
+// A comma-separated list's parts ("a,b,c"), in order; none when one is empty ("a,,b", "a,", "").
+std::optional<std::vector<std::string_view>> commaParts(std::string_view text);
+
 // Numbers, comma-separated ("0,50,100"): two to kMostFactors, each finite and different from the ones before; none for
 // anything else.
 std::optional<std::vector<float>> numbers(std::string_view text);

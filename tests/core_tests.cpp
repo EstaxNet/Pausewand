@@ -1761,6 +1761,10 @@ static void reviewedFileCases()
     // Not a number of pixels nor ems.
     CHECK(!parseTheme("radius.card nan\n", error) && error.starts_with("line 1: radius.card"));
     CHECK(!parseTheme("display.tracking nan\n", error) && error.starts_with("line 1: display.tracking"));
+    // Running text larger for a narrow face; out of 0.8 to 1.5 refused.
+    const auto larger = parseTheme("text.scale 1.07\n", error);
+    CHECK(larger && larger->textScale == 1.07f);
+    CHECK(!parseTheme("text.scale 3\n", error) && error.starts_with("line 1: text.scale"));
     // Trailing spaces after a manifest value are not part of it.
     const auto spaced = parseManifest("game Test \nexe Game.exe \nengine unreal5\nprocessevent 76 \n", error);
     CHECK(spaced && spaced->exe == "Game.exe" && spaced->game == "Test" && spaced->processEventSlot == 76);
@@ -2209,6 +2213,15 @@ static void literalLines()
     CHECK(parseManifest(toText(*manifest), error)->literals[0].label == "Free crafting");
     CHECK(!parseManifest("literal Free CraftingScreen_C CraftItem bFree true\n", error)); // no class before the function
     CHECK(!parseManifest("literal Free CraftingScreen_C CraftingSystem.CraftItem bFree yes\n", error));
+    // A float constant, in the calls that also pass a text (a timer's function name).
+    const auto timer = parseManifest("literal \"Easy parry\" Combat_C Lib.K2_SetTimer Time 0.3 with ParryOff\n", error);
+    CHECK(timer && timer->literals[0].number && *timer->literals[0].number == 0.3f && timer->literals[0].with == "ParryOff");
+    CHECK(timer && toText(*timer).contains("Time 0.3 with ParryOff\n") && parseManifest(toText(*timer), error));
+    CHECK(manifest && !manifest->literals[0].number && manifest->literals[0].with.empty());
+    CHECK(!parseManifest("literal Parry Combat_C Lib.K2_SetTimer Time 0.3 with\n", error));         // with no text
+    CHECK(!parseManifest("literal Parry Combat_C Lib.K2_SetTimer Time 0.3 within ParryOff\n", error));
+    CHECK(!parseManifest("literal Parry Combat_C Lib.K2_SetTimer Time 0.3x\n", error));
+    CHECK(!parseManifest("literal Parry Combat_C Lib.K2_SetTimer Time 1e40\n", error)); // past a float: not 0
 }
 
 static void boolArguments()
@@ -2221,6 +2234,11 @@ static void boolArguments()
     const std::vector<std::uint8_t> last{0x00, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x27, 0x16};
     CHECK(boolArgument(last, 0, 0) == 9u); // a byte 0x28 of a pointer is no constant: what follows it is no end
     CHECK(!boolArgument(std::vector<std::uint8_t>{0x28, 0x99, 0x16}, 0, 1)); // an expression of unknown size
+    // A timer's time, as a game's bytecode had it: the name, 0.1, then bLooping false and two float delays.
+    const std::vector<std::uint8_t> timer{0x17, 0x1F, 'O', 'f', 'f', 0x00, 0x1E, 0xCD, 0xCC, 0xCC, 0x3D, 0x28,
+                                          0x1E, 0, 0, 0, 0, 0x1E, 0, 0, 0, 0, 0x16};
+    CHECK(xm::unreal::floatArgument(timer, 0, 3) == 6u);
+    CHECK(xm::unreal::floatArgument(timer, 0, 1) == 12u); // by its place: the first delay, one argument before the end
 }
 
 static void orderLines()
@@ -2349,6 +2367,29 @@ static void setLines()
     CHECK(watched && watched->sets[0].watch && watched->sets[0].value == "true" && !manifest->sets[0].watch);
     CHECK(toText(*watched).contains("set \"Travel anywhere\" MapScreen TravelEnabled true watch\n"));
     CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 watch extra\n", error));
+    // A field through containers, and the elements chosen by a field beside it (an object's, a name's) or a map's key.
+    const auto nested = parseManifest("set Quiet Config Overrides{}.Limit 0 where key=Tag.A,Tag.B watch\n"
+                                      "choice Rich 1,2,5 StoreAsset Sets[].Items[].MaxQuantity times where Item=ITM_Coin\n"
+                                      "choice More 1,2 LootAsset Levels[].MaxCurrency times\n", error);
+    const std::vector<std::string> tags{"Tag.A", "Tag.B"};
+    CHECK(nested && nested->sets[0].nested() && nested->sets[0].whereField == "key" && nested->sets[0].watch &&
+          nested->sets[0].whereNames == tags);
+    CHECK(nested && nested->choices[0].set.whereField == "Item" && nested->choices[0].set.whereNames.size() == 1 &&
+          nested->choices[1].set.whereField.empty() && nested->choices[1].set.nested());
+    CHECK(nested && toText(*nested).contains("set Quiet Config Overrides{}.Limit 0 where key=Tag.A,Tag.B watch\n") &&
+          toText(*nested).contains("times where Item=ITM_Coin\n"));
+    CHECK(!parseManifest("set Quiet Config Limit 0 where key=Tag.A\n", error) && error.starts_with("line 1: set")); // no container
+    CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key\n", error) && error.starts_with("line 1: set"));   // no names
+    CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key=A,,B\n", error));                                 // an empty name
+    CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where =A\n", error) && error.starts_with("line 1: set"));     // no field
+    CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key=\n", error) && error.starts_with("line 1: set"));   // no name
+    CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key=A,\n", error) && error.starts_with("line 1: set")); // the last empty
+    // A where that could never match: a key with no map as the last container, a field beside elements themselves.
+    CHECK(!parseManifest("set Quiet Config A[].Limit 0 where key=A\n", error) && error.starts_with("line 1: set"));
+    CHECK(!parseManifest("set Quiet Config A{}.B[].Limit 0 where key=A\n", error) && error.starts_with("line 1: set"));
+    CHECK(!parseManifest("set Quiet Config Cooldowns{} 0 where Item=A\n", error) && error.starts_with("line 1: set"));
+    CHECK(parseManifest("set Quiet Config Cooldowns{} 0 where key=A\n", error) && parseManifest("set Quiet Config A[].B{}.C 0 where key=A\n", error));
+    CHECK(!parseManifest("choice Rich 2 Store Sets[].Max 5 where Item=Coin\n", error) && error.starts_with("line 1: choice"));
 }
 
 static void blockLines()

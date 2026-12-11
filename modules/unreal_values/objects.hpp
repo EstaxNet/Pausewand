@@ -51,6 +51,21 @@ struct FieldAt {
 };
 std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
 
+// A manifest's path of fields joined by dots ("Sets[].Items[].MaxQuantity"): its steps, in order.
+std::vector<std::string> pathSteps(std::string_view path);
+// One step of such a path: its field's name, and whether it goes into each value of a map ("Name{}") or each element of
+// an array ("Name[]").
+struct Step {
+    std::string name;
+    bool eachValue = false, eachElement = false;
+};
+Step stepOf(std::string_view text);
+
+// Where the elements of the TArray at `at` are, each `elementSize` bytes; none if unreadable or misread.
+std::vector<std::uintptr_t> arrayElements(const PwHost& host, std::uintptr_t at, std::int32_t elementSize);
+// Where the elements of the TMap at `at` are (each `stride` bytes: its key, then its value), removed ones skipped.
+std::vector<std::uintptr_t> mapElements(const PwHost& host, std::uintptr_t at, std::int32_t stride);
+
 // The object a path of object fields ("AgentComponent/Agent", or its names one by one) leads to; 0 if a step is missing.
 std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
 std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::span<const std::string> path);
@@ -66,6 +81,9 @@ std::vector<std::uint8_t> softReference(const xm::unreal::Reader& ue, const PwHo
 std::uintptr_t loadAsset(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass);
 // The same from a soft reference at `soft` (ours, or a field in the game's memory, as a DataTable row's).
 std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const PwHost& host, const void* soft, bool isClass);
+
+// An FString's size: its data pointer, its count, its capacity.
+inline constexpr std::size_t kFStringBytes = 16;
 
 // The text of an FString (its 16 bytes at `fstring`, in our memory: its data pointer into the game's, its count with
 // the final zero, its capacity) in UTF-8; "" when empty, unreadable, or longer than `most` characters.

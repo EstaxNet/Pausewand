@@ -213,21 +213,33 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
     return true;
 }
 
-std::optional<std::vector<float>> numbers(std::string_view text)
+std::optional<std::vector<std::string_view>> commaParts(std::string_view text)
 {
-    std::vector<float> found;
+    std::vector<std::string_view> parts;
     for (std::size_t start = 0;;) {
         const std::size_t comma = text.find(',', start);
-        const std::string_view part = text.substr(start, comma - start); // empty for a comma ending the list: refused
+        parts.push_back(text.substr(start, comma - start));
+        if (parts.back().empty())
+            return std::nullopt;
+        if (comma == std::string_view::npos)
+            return parts;
+        start = comma + 1;
+    }
+}
+
+std::optional<std::vector<float>> numbers(std::string_view text)
+{
+    const auto parts = commaParts(text);
+    if (!parts)
+        return std::nullopt;
+    std::vector<float> found;
+    for (const std::string_view part : *parts) {
         float number = 0;
         const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), number);
         if (error != std::errc{} || end != part.data() + part.size() || !std::isfinite(number) ||
             std::ranges::find(found, number) != found.end())
             return std::nullopt;
         found.push_back(number);
-        if (comma == std::string_view::npos)
-            break;
-        start = comma + 1;
     }
     if (found.size() < 2 || found.size() > kMostFactors)
         return std::nullopt;

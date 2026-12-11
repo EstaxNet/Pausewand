@@ -27,6 +27,17 @@ std::string labelWord(const std::string& label)
     return label.contains(' ') ? "\"" + label + "\"" : label;
 }
 
+// A set line's " where <field>=<names>" as written, empty without one.
+std::string whereText(const ManifestSet& set)
+{
+    if (set.whereField.empty())
+        return {};
+    std::string text = " where " + set.whereField + "=";
+    for (std::size_t i = 0; i < set.whereNames.size(); ++i)
+        text += (i ? "," : "") + set.whereNames[i];
+    return text;
+}
+
 constexpr std::string_view kBlank = " \t\n"; // between a line's words (\n: a line continued on the next one)
 
 // The next word in quotes ("Free camera"), taken from the front of `remaining`; false if there is none.
@@ -88,6 +99,54 @@ bool takeWord(std::string_view& remaining, std::string& out)
     out = std::string(remaining.substr(0, end));
     remaining.remove_prefix(end);
     return !out.empty();
+}
+
+// Whether a where can choose among the elements the set line's field leads through: by key, the last container is a
+// map; by a field beside the last one, the path does not end on the elements themselves (numbers have no fields).
+bool whereFits(const ManifestSet& set)
+{
+    const std::size_t map = set.field.rfind(ManifestSet::kEachValue), array = set.field.rfind(ManifestSet::kEachElement);
+    const bool lastIsMap = map != std::string::npos && (array == std::string::npos || array < map);
+    if (set.whereField == ManifestSet::kWhereKey)
+        return lastIsMap;
+    return !set.field.ends_with(ManifestSet::kEachElement) && !set.field.ends_with(ManifestSet::kEachValue);
+}
+
+// A set line's "where <field>=<name>[,<name>...]" after its value, taken off `remaining` when there: false when it is
+// malformed, or given to a field that leads through no container (nothing there to choose among). A key chooses among
+// the values of the last container, a map; another field, among structures beside the last field (not elements, a
+// path ending on "[]" or "{}"): another where would never match.
+bool takeWhere(std::string_view& remaining, ManifestSet& set)
+{
+    std::string_view ahead = remaining;
+    std::string word, condition;
+    if (!takeWord(ahead, word) || word != "where")
+        return true;
+    remaining = ahead;
+    const std::size_t equal = takeWord(remaining, condition) ? condition.find('=') : std::string::npos;
+    if (equal == std::string::npos || equal == 0 || !set.nested()) // no names after "=": refused with the names below
+        return false;
+    set.whereField = condition.substr(0, equal);
+    if (!whereFits(set))
+        return false;
+    const auto names = syntax::commaParts(std::string_view(condition).substr(equal + 1));
+    if (!names)
+        return false; // an empty name
+    set.whereNames.assign(names->begin(), names->end());
+    return true;
+}
+
+// A literal line's value into it: true, false, or a finite number that fits a float (one out of range is refused, not 0).
+bool literalValue(const std::string& value, ManifestLiteral& literal)
+{
+    literal.value = value == "true";
+    float given = 0;
+    const auto [end, failed] = std::from_chars(value.data(), value.data() + value.size(), given);
+    if (failed == std::errc{} && end == value.data() + value.size() && std::isfinite(given)) {
+        literal.number = given;
+        return true;
+    }
+    return value == "true" || value == "false";
 }
 
 // What a summon line has after its path: an optional title in quotes, then optionally "row <name>", nothing else.
@@ -851,13 +910,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             ManifestLiteral literal;
             const bool quoted = takeQuoted(remaining, literal.label);
             std::istringstream parts{std::string(remaining)};
-            std::string value, extra;
-            if (!((quoted || parts >> literal.label) && parts >> literal.blueprintClass >> literal.callee >> literal.parameter >> value) ||
-                (value != "true" && value != "false") || !literal.callee.contains('.') || parts >> extra) {
-                error = std::format("line {}: literal <label> <blueprint class> <Class.Function> <parameter> <true or false>", number);
+            std::string value, word, extra;
+            bool parsed = (quoted || parts >> literal.label) && parts >> literal.blueprintClass >> literal.callee >> literal.parameter >> value;
+            if (parts >> word) // with <text>
+                parsed = parsed && word == "with" && parts >> literal.with;
+            if (!parsed || !literalValue(value, literal) || !literal.callee.contains('.') || parts >> extra) {
+                error = std::format("line {}: literal <label> <blueprint class> <Class.Function> <parameter> <true, false or a number> [with <text>]", number);
                 return std::nullopt;
             }
-            literal.value = value == "true";
             manifest.literals.push_back(std::move(literal));
         } else if (key == "weights") {
             auto weights = parseWeights(rest, number, error);
@@ -879,17 +939,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.tableScales.push_back(std::move(scale));
         } else if (key == "set") {
-            // set <label> <class> <field> <value> [watch]: label and field quoted when they have spaces (a blueprint's
-            // "Perfect Window Frames")
+            // set <label> <class> <field> <value> [where <field>=<names>] [watch]: label and field quoted when they have
+            // spaces (a blueprint's "Perfect Window Frames")
             std::string_view remaining = rest;
             ManifestSet set;
-            const bool parsed = takeWord(remaining, set.label) && takeWord(remaining, set.objectClass) &&
-                                takeWord(remaining, set.field) && takeWord(remaining, set.value);
+            bool parsed = takeWord(remaining, set.label) && takeWord(remaining, set.objectClass) &&
+                          takeWord(remaining, set.field) && takeWord(remaining, set.value);
+            parsed = parsed && takeWhere(remaining, set) && !(set.nested() && set.field.starts_with("0x"));
             std::string option, extra;
             if (parsed && takeWord(remaining, option))
                 set.watch = option == "watch";
             if (!parsed || (!option.empty() && !set.watch) || takeWord(remaining, extra)) {
-                error = std::format("line {}: set <label> <class> <field> <true, false or a number> [watch]", number);
+                error = std::format("line {}: set <label> <class> <field> <true, false or a number> [where <field>=<names>] [watch]"
+                                    " (where: for a field through [] or {{}})", number);
                 return std::nullopt;
             }
             manifest.sets.push_back(std::move(set));
@@ -909,9 +971,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string_view remaining = rest;
             ManifestChoice choice;
             std::string extra;
-            const bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option) &&
-                                takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
-                                takeWord(remaining, choice.set.value) && !takeWord(remaining, extra);
+            bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option) &&
+                          takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
+                          takeWord(remaining, choice.set.value);
+            // A times line may choose among a container's elements (where ...); an option's line takes no where.
+            parsed = parsed && (choice.set.value != kTimesChoice || takeWhere(remaining, choice.set)) && !takeWord(remaining, extra);
             // A field by offset: well formed, and given a whole number (the bytes written).
             const std::string& value = choice.set.value;
             std::int64_t given = 0;
@@ -929,7 +993,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             if (!parsed || (!times && choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric))) {
                 error = std::format("line {}: choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
-                                    "choice <label> <factors> <class> <field> times", number);
+                                    "choice <label> <factors> <class> <field> times [where <field>=<names>]", number);
                 return std::nullopt;
             }
             manifest.choices.push_back(std::move(choice));
@@ -1425,8 +1489,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestStop& stop : manifest.stops)
         text += std::format("stop \"{}\" {} 0x{:X}\n", stop.label, stop.objectClass, stop.offset);
     for (const ManifestLiteral& literal : manifest.literals)
-        text += std::format("literal \"{}\" {} {} {} {}\n", literal.label, literal.blueprintClass, literal.callee, literal.parameter,
-                            literal.value ? "true" : "false");
+        text += std::format("literal \"{}\" {} {} {} {}{}\n", literal.label, literal.blueprintClass, literal.callee, literal.parameter,
+                            literal.number ? std::format("{}", *literal.number) : literal.value ? "true" : "false",
+                            literal.with.empty() ? "" : " with " + literal.with);
     for (const std::string& label : manifest.order)
         text += std::format("order {}\n", labelWord(label));
     for (const std::string& label : manifest.world)
@@ -1440,12 +1505,12 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const auto& [label, line] : manifest.descriptions)
         text += std::format("describe {} \"{}\"\n", labelWord(label), line);
     for (const ManifestSet& set : manifest.sets)
-        text += std::format("set {} {} {} {}{}\n", labelWord(set.label), set.objectClass,
-                            labelWord(set.field), set.value, set.watch ? " watch" : "");
+        text += std::format("set {} {} {} {}{}{}\n", labelWord(set.label), set.objectClass,
+                            labelWord(set.field), set.value, whereText(set), set.watch ? " watch" : "");
     for (const ManifestChoice& choice : manifest.choices)
-        text += std::format("choice {} {} {} {} {}\n", labelWord(choice.set.label),
+        text += std::format("choice {} {} {} {} {}{}\n", labelWord(choice.set.label),
                             choice.factors.empty() ? labelWord(choice.option) : syntax::factorsText(choice.factors),
-                            choice.set.objectClass, labelWord(choice.set.field), choice.set.value);
+                            choice.set.objectClass, labelWord(choice.set.field), choice.set.value, whereText(choice.set));
     for (const ManifestRefresh& refresh : manifest.refreshes)
         text += std::format("refresh {} {} {}\n", labelWord(refresh.label), refresh.objectClass, labelWord(refresh.function));
     for (const ManifestWeights& weights : manifest.weights) {

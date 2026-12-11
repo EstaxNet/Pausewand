@@ -71,11 +71,22 @@ struct ObjectArray {
 // Recognized by consistent counts and by its first two objects holding indexes 0 and 1.
 ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end);
 
+// Blueprint bytecode's opcodes (Unreal's EExprToken) that the readers of constants look for.
+inline constexpr std::uint8_t kExEndFunctionParms = 0x16; // the end of a call's arguments
+inline constexpr std::uint8_t kExFloatConst = 0x1E;       // a float constant, its 4 bytes after it
+inline constexpr std::uint8_t kExStringConst = 0x1F;      // an ANSI string constant, its characters then a 0
+inline constexpr std::uint8_t kExTrue = 0x27;             // the constant true
+inline constexpr std::uint8_t kExFalse = 0x28;            // the constant false
+inline constexpr std::size_t kExOpcodeBytes = 1;          // an opcode's own size, before what it carries
+inline constexpr std::size_t kExFloatBytes = 4;           // what a float constant carries
+
 // In blueprint bytecode, the bool constant (0x27 true, 0x28 false) passed as a call's argument that `following` other
 // arguments follow, the call's arguments starting at `start` (right after the called function's pointer): its index in
 // `script`, or none. Found by its place before the end of the arguments: those after it must be constants or variables
 // whose size is known, then the end mark (0x16); the arguments before it are not read.
 std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following);
+// The same for a float constant (0x1E, then its 4 bytes): the index of its 0x1E.
+std::optional<std::size_t> floatArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following);
 
 class Reader {
 public:

@@ -1267,7 +1267,7 @@ void tellGameVersion(const PwHost* host)
             if (!settings || ue.nameOf(settings) != "Default__GeneralProjectSettings")
                 continue;
             const std::int32_t at = ue.offsetOf(ue.classOf(settings), "ProjectVersion");
-            std::uint8_t text[16] = {}; // an FString
+            std::uint8_t text[objects::kFStringBytes] = {};
             constexpr std::int32_t kLongest = 63;
             const std::string version = at >= 0 && g_host->read(settings + static_cast<std::uintptr_t>(at), text, sizeof(text))
                                             ? objects::stringOf(*g_host, text, kLongest)
@@ -1307,7 +1307,7 @@ std::string textField(const xm::unreal::Reader& ue, std::uintptr_t object, std::
     const std::uintptr_t address = object + static_cast<std::uintptr_t>(found->offset);
     if (found->type == "TextProperty")
         return objects::textOf(ue, *g_host, address);
-    std::uint8_t text[16] = {}; // an FString
+    std::uint8_t text[objects::kFStringBytes] = {};
     if (found->type == "StrProperty" && g_host->read(address, text, sizeof(text)))
         return objects::stringOf(*g_host, text, 255);
     return {};

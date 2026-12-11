@@ -306,12 +306,17 @@ struct ManifestBlock {
 // blueprint class, each call to `callee` ("Class.Function") gets `value` for `parameter` instead of the constant
 // written there.
 //     literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
+// The value may be a number instead, for a float constant (a timer's time); `with <text>` keeps to the calls that also
+// pass that text constant (the timer's function name), among a function called from many places.
+//     literal "Easy parry" Combat_C KismetSystemLibrary.K2_SetTimer Time 0.3 with ParryOff
 struct ManifestLiteral {
     std::string label;
     std::string blueprintClass;
     std::string callee;
     std::string parameter;
     bool value = true;
+    std::optional<float> number; // a float constant's value, in place of the bool
+    std::string with;            // empty: every call
 };
 
 // A switch that, while on, makes one of a class's own C++ functions do nothing (it returns at once, giving 0): the one
@@ -400,12 +405,25 @@ struct ManifestSummon {
     std::string shownTitle() const;
 };
 
+// set <label> <class> <field> <value> [where <field>=<name>[,<name>...]] [watch]. The field may lead through containers:
+// "Name[]" each element of an array, "Name{}" each value of a map ("ItemSets[].Items[].MaxQuantity"); after `where`,
+// only the elements whose field there (beside the last one) is an object, a name or a gameplay tag of one of those
+// names, or, with `key`, the map values whose key is.
+//     set "No panic shouts" ReactionsConfig Overrides{}.Limit 0 where key=VoiceSet.Danger.Base
 struct ManifestSet {
     std::string label;
     std::string objectClass;
     std::string field;
     std::string value;
     bool watch = false; // "watch": new objects looked for every second (a menu's widgets, made at each opening), not 15 s
+    std::string whereField;              // empty: every element
+    std::vector<std::string> whereNames; // what that field names, one of them
+    static constexpr std::string_view kWhereKey = "key"; // the where field that names a map value's key
+
+    // Whether the field leads through an array or a map ("[]", "{}").
+    static constexpr std::string_view kEachValue = "{}";   // after a map's name: each of its values
+    static constexpr std::string_view kEachElement = "[]"; // after an array's name: each of its elements
+    bool nested() const { return field.find(kEachElement) != std::string::npos || field.find(kEachValue) != std::string::npos; }
 };
 
 // choice <label> <option> <class> <field> <value>: one option of a choice row, the set line its option gives while

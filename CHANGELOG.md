@@ -7,6 +7,14 @@ games repository, with the game version they were made on.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A published version gets its number and
 date; until then, everything is under "Unreleased".
 
+## [Unreleased]
+
+### Added
+
+- Themes: `text.scale` makes running text larger (0.8 to 1.5 times), for a narrow or small font.
+- Unreal: `set` and `choice ... times` reach a field through arrays and maps (`Sets[].Items[].MaxQuantity`, `Overrides{}.Limit`), and `where <field>=<names>` keeps to the elements whose object, name or gameplay tag there (or map key, `where key=`) is one of them: a store's coins among its stock. A path may end on the elements themselves (`Cooldowns{}`, a map of numbers), and `where key=` reads text keys too.
+- Unreal: `literal` changes a float constant too (a number in place of true or false: a timer's time), and `with <text>` keeps to the calls that also pass that text (the timer's function name).
+
 ## [0.7.0] - 2026-12-10
 
 ### Added
