@@ -35,6 +35,7 @@ logo night-market-logo.png
 | `font.display`, `font.body`, `font.strong` | A TrueType file: titles, running text, emphasis. |
 | `display.case` | `upper` or `normal`: the case of titles. |
 | `display.tracking` | Letter spacing of titles, in ems (`0.12`). |
+| `text.scale` | Running text (not titles) this many times its size, 0.8 to 1.5 (`1`): for a narrow or small face. Pausewand 0.7.1 on. |
 | `title.gradient` | Two colors, top and bottom, for titles. |
 | `motif` | `plain`, `diamond`, `ring` or `notch`: how focus, checks, the chosen group and the brand mark are drawn. |
 | `radius.frame`, `radius.card`, `radius.tile`, `radius.chip`, `radius.button` | Corner radii, in pixels at 1080 lines. |

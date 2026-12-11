@@ -64,6 +64,7 @@ struct Theme {
     std::string brand; // a picture in place of the brand mark, left of the menu's name (the game's own icon); empty: the motif's
     bool displayUpper = false;     // titles in capitals
     float displayTracking = 0.0f;  // extra space between title letters, in ems
+    float textScale = 1.0f;        // running text (not titles) this many times its size, 0.8 to 1.5
     std::optional<std::uint32_t> titleTop, titleBottom; // a vertical gradient on titles instead of `title`
 
     Motif motif = Motif::Plain;

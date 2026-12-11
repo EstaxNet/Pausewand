@@ -188,6 +188,11 @@ std::optional<std::string> setThemeKey(Theme& theme, const std::string& key, con
         if (!tracking || *tracking > 1)
             return std::string("takes ems, 0 to 1");
         theme.displayTracking = *tracking;
+    } else if (key == "text.scale") {
+        const auto scale = parseNumber(value);
+        if (!scale || *scale < 0.8 || *scale > 1.5)
+            return std::string("takes a factor, 0.8 to 1.5");
+        theme.textScale = static_cast<float>(*scale);
     } else if (key == "title.gradient" || key == "panel.gradient") {
         const auto [first, second] = twoWords(value);
         const auto top = parseColor(first), bottom = parseColor(second);

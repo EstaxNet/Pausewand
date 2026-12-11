@@ -83,6 +83,12 @@ struct Pen {
     bool display = false; // a title: the theme's capitals, letter spacing and gradient
     bool gradient = true; // a title in the theme's gradient, when it has one; false: in the color it is given
 
+    // Running text at the theme's text scale (a narrow face may need it larger); titles at the size given.
+    Pen(ImDrawList& on, ImFont* face, float px, bool title = false, bool titleGradient = true)
+        : draw(on), font(face), size(title ? px : px * th().textScale), display(title), gradient(titleGradient)
+    {
+    }
+
     std::string shown(const std::string& text) const { return display && th().displayUpper ? upper(text) : text; }
     float tracking() const { return display ? th().displayTracking * size : 0.0f; }
     // Each glyph of UTF-8 text, for letter spacing.
@@ -956,7 +962,7 @@ float detailHead(ImDrawList& draw, const Pen& name, const Pen& small, const Box&
     draw.PushClipRect({detailBox.x0, detailBox.y0}, {detailBox.x1 - pad, detailBox.y1}, true);
     name.at(ix + 62.0f * s, iy + 3.0f * s, th().text, fitted(name, title, detailBox.x1 - pad - (ix + 62.0f * s)));
     draw.PopClipRect();
-    small.at(ix + 62.0f * s, iy + 29.0f * s, th().muted, kind);
+    small.at(ix + 62.0f * s, iy + 9.0f * s + name.size, th().muted, kind); // under the name, at the theme's text scale too
     return iy + 62.0f * s;
 }
 
