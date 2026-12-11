@@ -25,21 +25,33 @@
 namespace xm::modules {
 
 // What a sealed pack holds, opened with the keys this module was built with; nullopt if it has none.
+// A debugger is attached to this process: a sealed pack is not opened then (someone reading the module as it runs would
+// see the key and the manifest). Not a lock: it is turned off in minutes; it keeps a casual look out.
+inline bool beingDebugged()
+{
+    return IsDebuggerPresent() != FALSE;
+}
+
 inline std::optional<xm::pack::Files> openPack(const std::string& content, std::string& error)
 {
 #ifdef XM_PACK_KEYS
+    if (beingDebugged()) {
+        error = "a debugger is attached: sealed packs are not opened";
+        return std::nullopt;
+    }
     const xm::pack::Bytes bytes(content.begin(), content.end());
-    std::array<std::uint8_t, 32> secret{}; // kept as two halves; whole only here, on the stack
-    for (std::size_t i = 0; i < secret.size(); ++i)
-        secret[i] = xm::packkeys::kSecretA[i] ^ xm::packkeys::kSecretB[i];
+    std::array<std::uint8_t, 32> secret{}; // kept as shares that XOR back to it; whole only here, on the stack
+    for (const auto& share : xm::packkeys::kSecretShares)
+        for (std::size_t i = 0; i < secret.size(); ++i)
+            secret[i] ^= share[i];
     auto key = xm::pack::versionSecret(secret, xm::menuVersion()); // packs are sealed for one menu version
-    secret.fill(0);
+    SecureZeroMemory(secret.data(), secret.size());
     if (!key) {
         error = "no key for this menu's version";
         return std::nullopt;
     }
     auto files = xm::pack::open(bytes, *key, xm::packkeys::kPublic, error);
-    key->fill(0);
+    SecureZeroMemory(key->data(), key->size());
     if (!files && error.starts_with(xm::pack::kCannotDecrypt))
         error = std::format("sealed for another Pausewand version than this one ({}), or with other keys: its pack needs sealing again",
                             xm::menuVersion());
@@ -87,8 +99,11 @@ auto findManifest(const PwHost* host, Parse parse, const std::function<bool(std:
 {
     const auto say = [host](const std::string& text) { host->log(host, text.c_str()); };
     const auto names = storedNames(host, "modules/");
+    const bool debugging = beingDebugged(); // sealed packs are not opened then; said once, not per pack
+    if (debugging)
+        say("a debugger is attached: sealed packs are not opened (plain manifests still are)");
     for (const std::string& name : names) {
-        if (!endsWith(name, ".pwpack"))
+        if (debugging || !endsWith(name, ".pwpack"))
             continue;
         std::string error;
         const auto content = stored(host, name);

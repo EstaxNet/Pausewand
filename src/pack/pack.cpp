@@ -114,6 +114,11 @@ std::optional<std::array<std::uint8_t, 32>> versionSecret(std::span<const std::u
     return key;
 }
 
+bool randomBytes(std::uint8_t* out, std::size_t size)
+{
+    return random(out, size);
+}
+
 std::optional<KeyPair> newKeys(std::string& error)
 {
     KeyPair keys;

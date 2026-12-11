@@ -30,6 +30,9 @@ struct KeyPair {
     Bytes publicKey;                       // BCRYPT_ECCPUBLIC_BLOB: in modules
 };
 
+// Random bytes from the system RNG (BCryptGenRandom); false if Windows refuses.
+bool randomBytes(std::uint8_t* out, std::size_t size);
+
 // New random keys. nullopt and `error` set if Windows refuses.
 std::optional<KeyPair> newKeys(std::string& error);
 
