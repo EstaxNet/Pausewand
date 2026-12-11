@@ -101,6 +101,19 @@ bool importKey(Algorithm& ecdsa, Key& key, LPCWSTR type, std::span<const std::ui
 
 } // namespace
 
+std::optional<std::array<std::uint8_t, 32>> versionSecret(std::span<const std::uint8_t, 32> secret, std::string_view menuVersion)
+{
+    if (menuVersion.empty())
+        return std::nullopt;
+    constexpr std::string_view kLabel = "Pausewand packs ";
+    Bytes material(secret.begin(), secret.end());
+    material.insert(material.end(), kLabel.begin(), kLabel.end());
+    material.insert(material.end(), menuVersion.begin(), menuVersion.end());
+    auto key = sha256(material);
+    SecureZeroMemory(material.data(), material.size()); // the secret's copy (a plain fill before the free may be dropped)
+    return key;
+}
+
 std::optional<KeyPair> newKeys(std::string& error)
 {
     KeyPair keys;
@@ -200,7 +213,7 @@ std::optional<Files> open(std::span<const std::uint8_t> pack, std::span<const st
         ~Wipe() { SecureZeroMemory(bytes.data(), bytes.size()); }
     } wipePlain{plain};
     if (!gcm(false, secret, nonce.data(), tag.data(), pack.data() + kHeader, plain.data(), size)) {
-        error = "cannot decrypt: sealed with another key";
+        error = std::string(kCannotDecrypt) + ": sealed with another key";
         return std::nullopt;
     }
     Files files;

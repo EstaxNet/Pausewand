@@ -5,6 +5,7 @@
 // modules of every engine; each passes its own parser. Header only: a module that opens packs includes its keys
 // (pack_keys.inc, XM_PACK_KEYS) before this file, so that they stay in its own code.
 
+#include "core/manifest.hpp"
 #include "pack/pack.hpp"
 #include "stored.hpp"
 
@@ -31,8 +32,17 @@ inline std::optional<xm::pack::Files> openPack(const std::string& content, std::
     std::array<std::uint8_t, 32> secret{}; // kept as two halves; whole only here, on the stack
     for (std::size_t i = 0; i < secret.size(); ++i)
         secret[i] = xm::packkeys::kSecretA[i] ^ xm::packkeys::kSecretB[i];
-    auto files = xm::pack::open(bytes, secret, xm::packkeys::kPublic, error);
+    auto key = xm::pack::versionSecret(secret, xm::menuVersion()); // packs are sealed for one menu version
     secret.fill(0);
+    if (!key) {
+        error = "no key for this menu's version";
+        return std::nullopt;
+    }
+    auto files = xm::pack::open(bytes, *key, xm::packkeys::kPublic, error);
+    key->fill(0);
+    if (!files && error.starts_with(xm::pack::kCannotDecrypt))
+        error = std::format("sealed for another Pausewand version than this one ({}), or with other keys: its pack needs sealing again",
+                            xm::menuVersion());
     return files;
 #else
     (void)content;

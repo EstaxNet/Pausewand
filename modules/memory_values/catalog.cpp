@@ -359,16 +359,13 @@ void giveOne(GiveFunction function, void* manager, const Item& item, std::uint32
 // worker's (never during a frame).
 void giveNow(const std::vector<Item>& picked, std::uint32_t n)
 {
-    const xm::memory::Manifest& manifest = *g_manifest;
-    const std::uintptr_t code = baseNamed(manifest.giveFunction);
-    const auto at = addressOf(*manifest.giveManager);
-    const auto manager = at ? readPointer(*at) : std::nullopt;
-    if (!code || !manager || !*manager || !g_saveLoaded()) {
+    const auto give = gameFunction(g_manifest->giveFunction, *g_manifest->giveManager);
+    if (!give || !g_saveLoaded()) {
         g_host->notify(xm::tr("Load a save first"));
         return;
     }
     for (const Item& item : picked)
-        giveOne(reinterpret_cast<GiveFunction>(code), reinterpret_cast<void*>(*manager), item, n);
+        giveOne(reinterpret_cast<GiveFunction>(give->code), give->object, item, n);
 }
 
 // A grid's Add (render thread): the items of the tiles picked, `itemAt` naming each, given on the game's thread.

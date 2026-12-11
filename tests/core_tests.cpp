@@ -848,7 +848,17 @@ static void sealedPacks()
     // Other keys: refused, by the signature or by the encryption.
     const auto other = pack::newKeys(error);
     CHECK(other && !pack::open(sealed, keys->secret, other->publicKey, error) && error.starts_with("signature"));
-    CHECK(other && !pack::open(sealed, other->secret, keys->publicKey, error) && error.starts_with("cannot decrypt"));
+    CHECK(other && !pack::open(sealed, other->secret, keys->publicKey, error) && error.starts_with(pack::kCannotDecrypt));
+    // A key per menu version: a pack sealed for 0.7.1 opens with 0.7.1's key only, not 0.7.2's nor the plain secret.
+    const auto v071 = pack::versionSecret(keys->secret, "0.7.1"), v072 = pack::versionSecret(keys->secret, "0.7.2");
+    CHECK(v071 && v072 && *v071 != *v072 && *v071 != keys->secret && pack::versionSecret(keys->secret, "0.7.1") == v071 &&
+          !pack::versionSecret(keys->secret, ""));
+    if (v071 && v072) {
+        const pack::Bytes forVersion = pack::seal(files, *v071, keys->privateKey, error);
+        CHECK(pack::open(forVersion, *v071, keys->publicKey, error));
+        CHECK(!pack::open(forVersion, *v072, keys->publicKey, error) && error.starts_with(pack::kCannotDecrypt));
+        CHECK(!pack::open(forVersion, keys->secret, keys->publicKey, error));
+    }
     // Not a pack, truncated.
     CHECK(!pack::open(pack::Bytes{'g', 'a', 'm', 'e'}, keys->secret, keys->publicKey, error) && error == "not a pack");
     CHECK(!pack::open(std::span(sealed).first(sealed.size() - 1), keys->secret, keys->publicKey, error));
@@ -3313,6 +3323,11 @@ static void memoryCatalog()
     CHECK(killing && killing->kill == "Foes near");
     CHECK(!memoryLines(killHead + "kill People\n") && error.contains("no +hostile mark line People"));
     CHECK(!memoryLines(killHead + "kill Foes near\n") && error.contains("kill <mark label>"));
+    const auto hidden = memoryLines(killHead + "base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD bit:1\noverlayhide Menus AC bit:1\n");
+    CHECK(hidden && hidden->overlayHides.size() == 2 && hidden->overlayHides[0].place.hops.back() == 0xCD && hidden->overlayHides[0].bit == 1);
+    CHECK(!memoryLines(killHead + "base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD bit:8\n") && error.contains("overlayhide"));
+    CHECK(!memoryLines(killHead + "base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD\n") && error.contains("overlayhide"));
+    CHECK(!memoryLines("base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD bit:1\n") && error.contains("overlayhide lines need"));
     CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\n") && error.contains("go together"));
     CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10\n") && error.contains("camera <place>"));
     CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 +zup\n") && error.contains("camera <place>"));
@@ -3326,6 +3341,28 @@ static void memoryCatalog()
     CHECK(!memoryLines(overlayHead + "mark Enemies icon=swords\n") && error.contains("mark <label>"));
     CHECK(!memoryLines("camera Missing 0 matrix=10 fov=50\ncharacters Missing 0 entry=10 position=0\nmark A icon=ring byte@6C=6\n") &&
           error.contains("no base line names Missing"));
+
+    // amount ... with: the same amount added to a second int (a level).
+    const auto leveled = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\namount \"Vigor to add\" default=1 Data 8 3C with Data 8 68\n");
+    CHECK(leveled && leveled->amounts.size() == 1 && leveled->amounts[0].with && leveled->amounts[0].with->hops.back() == 0x68 &&
+          leveled->amounts[0].place.hops.back() == 0x3C);
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\namount V default=1 Data 8 3C with\n") && error.contains("[with"));
+
+    // flags: a button setting event flags through the game's function.
+    const std::string flagsHead = "base Flags 48 8B 3D ?? ?? ?? ??\nbase SetFlag +code 48 89 5C 24 08\nbase Tick +code 40 53\ntick Tick\n";
+    const auto flagged = memoryLines(flagsHead + "flags world \"Reveal the map\" SetFlag Flags 62004-62006,82001\n");
+    CHECK(flagged && flagged->flagButtons.size() == 1);
+    if (flagged && flagged->flagButtons.size() == 1)
+        CHECK(flagged->flagButtons[0].world && flagged->flagButtons[0].label == "Reveal the map" && flagged->flagButtons[0].function == "SetFlag" &&
+              flagged->flagButtons[0].manager.base == "Flags" && flagged->flagButtons[0].flags == std::vector<std::uint32_t>({62004, 62005, 62006, 82001}));
+    CHECK(!memoryLines(flagsHead + "flags B SetFlag Flags 5-3\n") && error.contains("a number or a range"));
+    CHECK(!memoryLines("base Flags 48 8B 3D ?? ?? ?? ??\nbase SetFlag +code 48 89 5C 24 08\nflags B SetFlag Flags 5\n") &&
+          error.contains("flags lines need a tick line"));
+    const auto highest = memoryLines(flagsHead + "flags B SetFlag Flags 4294967294-4294967295\n");
+    CHECK(highest && highest->flagButtons.size() == 1 && highest->flagButtons[0].flags.size() == 2);
+    CHECK(!memoryLines(flagsHead + "flags B SetFlag 5\n") && error.contains("flags [world]"));
+    CHECK(!memoryLines(flagsHead + "flags B Flags Flags 5\n") && error.contains("no function"));
+    CHECK(!memoryLines(flagsHead + "flags B Missing Flags 5\n") && error.contains("no base line names Missing"));
 
     // The Summon page: the fields written in order, a keep after the game's function, Remove's fields.
     const std::string summonHead = catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nbase Range +code 40 55 56\ntick Spawn\n"

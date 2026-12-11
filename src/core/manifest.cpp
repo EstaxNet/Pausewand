@@ -627,6 +627,15 @@ bool needsNewerMenu(std::string_view text, std::string& error)
 
 } // namespace
 
+std::string_view menuVersion()
+{
+#ifdef PAUSEWAND_MENU_VERSION
+    return PAUSEWAND_MENU_VERSION;
+#else
+    return {};
+#endif
+}
+
 std::string newerMenuNeeded(std::string_view wanted)
 {
 #ifdef PAUSEWAND_MENU_VERSION

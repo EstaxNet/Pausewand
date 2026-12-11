@@ -24,8 +24,9 @@
 //                                       "1,1.5,2" or "0.25,0.5,1,2,4"): the game's own times it, written again a few
 //                                       times a second (a load remakes it); 1 gives it back
 //     show <label> <byte|int|float> <place>   a value shown at the top of the Player page
-//     amount <label> default=<n> <place>   an amount typed on the Player page, added to the int there at each Enter
-//                                       (a negative one takes away; never below 0)
+//     amount <label> default=<n> <place> [with <place>]   an amount typed on the Player page, added to the int there at
+//                                       each Enter (a negative one takes away; never below 0); with: what was added is
+//                                       added to that int too (a level counting the attributes)
 //     position <place>                  where the character stands: three floats there, x, y and z, read and written
 //                                       (the World page's saved positions; with area)
 //     area [tile=<size>] <place>        the int naming the map those coordinates belong to: a position is only gone
@@ -99,12 +100,18 @@
 //     mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...   one switch of the page: the
 //                                       characters whose fields (in the character itself) hold one of the values;
 //                                       +hostile: enemies (health bars, the threat alert), a dead one not marked
+//     overlayhide <place> bit:<n>        the Overlay page draws nothing while that bit of the byte there is set (one of
+//                                       the game's menus or its map showing); several lines: any of them
 //     kill <mark label>                 the Player page's Kill nearby enemies: the characters of that +hostile mark
 //                                       line within 40 m of the position line's place get no health left (the
 //                                       game's own death follows); with the characters line's health
 //     fov <Table> <hex>                 the Pausewand page's Field of view: degrees added to the float at that offset
 //                                       of every row of the table (params line), each row's own kept and given back
 //                                       at +0°
+//     flags [world] <label> <function> <place> <n>[-<n>],...   a button on the Player page, or the World page, setting
+//                                       each event flag listed through the game's function (+code) on its thread (a
+//                                       tick line):
+//                                       called with the pointer the place holds, the flag's number's address and 1
 //     describe <row text> <line>        an explanation under that row
 //     section <title> <row text>...     those rows under a heading the player opens and closes
 //
@@ -199,6 +206,7 @@ struct Amount {
     std::string label;
     std::string amount; // its default, as written
     Place place;
+    std::optional<Place> with; // with: the same amount added there too
 };
 
 struct Multiplier {
@@ -303,7 +311,19 @@ struct Manifest {
     std::optional<Pictures> pictures;     // pictures line
     std::optional<Camera> camera;         // camera line: with characters and mark lines
     std::optional<Characters> characters; // characters line
+    struct OverlayHide {
+        Place place;
+        std::uint8_t bit = 0;
+    };
+    std::vector<OverlayHide> overlayHides; // overlayhide lines: with the camera line
     std::vector<MarkLine> marks;          // mark lines
+    struct FlagButton {
+        bool world = false; // on the World page
+        std::string label, function;
+        Place manager;
+        std::vector<std::uint32_t> flags;
+    };
+    std::vector<FlagButton> flagButtons;  // flags lines
     std::string kill;                     // the kill line's mark label, "" without
     struct FieldOfView {
         std::string table;

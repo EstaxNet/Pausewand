@@ -276,6 +276,13 @@ void start(const PwHost* host, std::function<bool()> ready)
     source.points = points;
     source.ready = std::move(ready);
     source.say = say;
+    if (!g_manifest->overlayHides.empty())
+        source.hides = [] { // the game's map, its menus: nothing over them
+            return std::ranges::any_of(g_manifest->overlayHides, [](const xm::memory::Manifest::OverlayHide& line) {
+                const auto byte = valueAt(line.place, xm::memory::Kind::Byte);
+                return byte && (*byte >> line.bit & 1u) != 0;
+            });
+        };
     overlay::start(host, std::move(source));
 }
 

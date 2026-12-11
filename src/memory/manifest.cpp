@@ -65,7 +65,7 @@ std::optional<Kind> kindOf(std::string_view word)
 // A hold line's value, "byte:1", "int:-5", "float:2.5": its kind and its bits; nothing for anything else (a byte
 // beyond 0..255 too).
 constexpr std::uint32_t kBitsInByte = 8;
-constexpr std::string_view kBitValue = "bit:";    // a hold line's value as one bit of a byte
+constexpr std::string_view kBitValue = "bit:";    // one bit of a byte (hold and overlayhide lines)
 constexpr std::string_view kIconField = "{icon";  // a pictures line's name: where an item's icon number goes
 
 std::optional<std::pair<Kind, std::uint32_t>> heldValue(std::string_view text)
@@ -83,6 +83,15 @@ std::optional<std::pair<Kind, std::uint32_t>> heldValue(std::string_view text)
     if (!value || (*kind == Kind::Byte && (*value < 0 || *value > std::numeric_limits<std::uint8_t>::max())))
         return std::nullopt;
     return std::pair{*kind, static_cast<std::uint32_t>(*value)};
+}
+
+// A "bit:<n>" word's bit, 0 to 7; none for another word, or a bit past a byte's.
+std::optional<std::uint8_t> bitOf(std::string_view word)
+{
+    if (!word.starts_with(kBitValue))
+        return std::nullopt;
+    const auto n = wholeNumber<std::uint32_t>(word.substr(kBitValue.size()));
+    return n && *n < kBitsInByte ? std::optional(static_cast<std::uint8_t>(*n)) : std::nullopt;
 }
 
 // A place's words, "Flags+C" or "Data 8 6C"; nothing when a word is not a name or hexadecimal.
@@ -523,6 +532,8 @@ std::string overlayError(const Manifest& manifest)
     if ((manifest.camera || manifest.characters || !manifest.marks.empty()) &&
         !(manifest.camera && manifest.characters && !manifest.marks.empty()))
         return "camera, characters and mark lines go together: the view, what is around, and the page's switches";
+    if (!manifest.overlayHides.empty() && !manifest.camera)
+        return "overlayhide lines need the Overlay page's lines (camera, characters, mark)";
     if (!manifest.kill.empty()) {
         const auto mark = std::ranges::find(manifest.marks, manifest.kill, &MarkLine::label);
         if (mark == manifest.marks.end() || !mark->hostile)
@@ -706,6 +717,32 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
     return mark;
 }
 
+constexpr std::string_view kFlagsUsage = "flags [world] <label> <function> <place> <n>[-<n>],...";
+
+// A list of numbers and ranges ("62004-62012,82001"); none with `why` when a part is neither, or past `most` numbers.
+std::optional<std::vector<std::uint32_t>> numbersOf(std::string_view text, std::size_t most, std::string& why)
+{
+    const auto parts = syntax::commaParts(text);
+    if (!parts)
+        return std::nullopt;
+    std::vector<std::uint32_t> numbers;
+    for (const std::string_view part : *parts) {
+        const std::size_t dash = part.find('-');
+        const auto first = wholeNumber<std::uint32_t>(part.substr(0, dash));
+        const auto last = dash == std::string_view::npos ? first : wholeNumber<std::uint32_t>(part.substr(dash + 1));
+        if (!first || !last || *last < *first || numbers.size() + (*last - *first) >= most) {
+            why = std::format("{}: a number or a range, at most {} numbers", part, most);
+            return std::nullopt;
+        }
+        for (std::uint32_t n = *first;; ++n) { // stops at last: n <= last never fails at the type's most
+            numbers.push_back(n);
+            if (n == *last)
+                break;
+        }
+    }
+    return numbers;
+}
+
 // What the lines say together that no single one does: every base named exists, each page's lines are all there, the
 // functions are code; "" when the manifest holds.
 std::string crossLineError(const Manifest& manifest, const std::vector<std::pair<int, std::string>>& placeBases)
@@ -730,6 +767,13 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "raise lines need a params line: the tables they change";
     if (std::string overlap = raiseOverlap(manifest.raises); !overlap.empty())
         return overlap;
+    if (!manifest.flagButtons.empty() && manifest.tick.empty())
+        return "flags lines need a tick line (the game's function called on its thread, never beside it)";
+    for (const Manifest::FlagButton& button : manifest.flagButtons) {
+        const auto function = std::ranges::find(manifest.bases, button.function, &Base::name);
+        if (function != manifest.bases.end() && !function->code)
+            return std::format("flags {}: base {} is no function (+code)", button.label, button.function);
+    }
     if (std::string overlay = overlayError(manifest); !overlay.empty())
         return overlay;
     if (std::string summon = summonError(manifest); !summon.empty())
@@ -803,10 +847,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             // bit:<n>: one bit of a byte, 0 to 7; held as the byte kind, its value 1.
             std::optional<std::uint8_t> bit;
             if (row && row->second.size() >= 2 && row->second.back().starts_with(kBitValue)) {
-                const auto n = wholeNumber<std::uint32_t>(std::string_view(row->second.back()).substr(kBitValue.size()));
-                if (!n || *n >= kBitsInByte)
+                bit = bitOf(row->second.back());
+                if (!bit)
                     return bad(usage + ": a bit is 0 to 7");
-                bit = static_cast<std::uint8_t>(*n);
                 row->second.back() = "byte:1";
             }
             const auto value = !row || row->second.size() < 2 ? std::nullopt : heldValue(row->second.back());
@@ -840,13 +883,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage);
             manifest.multipliers.push_back({row->first.page == syntax::Page::World, row->first.label, *factors, *place});
         } else if (key == "amount") {
-            const std::string usage = std::format("amount <label> default=<n> {}", kPlaceUsage);
+            const std::string usage = std::format("amount <label> default=<n> {} [with {}]", kPlaceUsage, kPlaceUsage);
             const auto row = placeRow({"default"});
             const bool counted = row && wholeNumber<std::int32_t>(row->first.option("default"));
-            const auto place = counted ? placed(row->second) : std::nullopt;
-            if (!place)
+            const auto withAt = counted ? std::ranges::find(row->second, "with") : std::vector<std::string>::const_iterator{};
+            const auto place = counted ? placed(std::vector<std::string>(row->second.cbegin(), withAt)) : std::nullopt;
+            const bool hasWith = counted && withAt != row->second.cend();
+            const auto with = hasWith ? placed(std::vector<std::string>(withAt + 1, row->second.cend())) : std::nullopt;
+            if (!place || (hasWith && !with))
                 return bad(usage);
-            manifest.amounts.push_back({row->first.label, row->first.option("default"), *place});
+            manifest.amounts.push_back({row->first.label, row->first.option("default"), *place, with});
         } else if (key == "position" || key == "area" || key == "located") {
             std::vector<std::string> words = wordsOf(rest);
             constexpr std::string_view kTile = "tile=";
@@ -901,6 +947,28 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!at)
                 return bad("fov <Table> <hex>");
             manifest.fov = Manifest::FieldOfView{words[0], *at};
+        } else if (key == "flags") {
+            constexpr std::size_t kMostFlags = 1000; // a longer list is a typo in a range
+            const auto row = placeRow({}, syntax::Pages::PlayerOrWorld);
+            constexpr std::size_t kLeastWords = 3; // a function, a place, the numbers
+            if (!row || row->second.size() < kLeastWords)
+                return bad(std::string(kFlagsUsage));
+            const std::vector<std::string>& words = row->second;
+            const auto numbers = numbersOf(words.back(), kMostFlags, why);
+            const auto place = numbers ? placed(std::vector<std::string>(words.begin() + 1, words.end() - 1)) : std::nullopt;
+            if (!place)
+                return bad(std::string(kFlagsUsage));
+            manifest.flagButtons.push_back({row->first.page == syntax::Page::World, row->first.label, words.front(), *place, *numbers});
+            placeBases.emplace_back(line.number, words.front());
+        } else if (key == "overlayhide") {
+            std::vector<std::string> words = wordsOf(rest);
+            const auto bit = words.size() >= 2 ? bitOf(words.back()) : std::nullopt;
+            if (bit)
+                words.pop_back();
+            const auto place = bit ? placed(words) : std::nullopt;
+            if (!place)
+                return bad(std::format("overlayhide {} bit:<0 to 7>", kPlaceUsage));
+            manifest.overlayHides.push_back({*place, *bit});
         } else if (key == "kill") {
             std::string after;
             if (!syntax::firstWord(rest, manifest.kill, after) || !after.empty())

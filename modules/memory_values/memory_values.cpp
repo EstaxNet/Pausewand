@@ -349,13 +349,21 @@ void giveAmount(void* user)
     g_host->fileWrite(row->file.c_str(), row->text, std::strlen(row->text));
     const int count = std::atoi(row->text);
     const auto now = valueAt(row->line->place, xm::memory::Kind::Int);
-    if (!count || !now) {
+    // Both read before anything is written: the with int never left behind. A negative int is no save's (garbage).
+    const auto other = row->line->with ? valueAt(*row->line->with, xm::memory::Kind::Int) : std::nullopt;
+    const std::int32_t before = now ? static_cast<std::int32_t>(*now) : 0;
+    if (!count || !now || before < 0 || (row->line->with && !other)) {
         if (count)
             g_host->notify(xm::tr("Load a save first"));
         return;
     }
-    if (setValue(row->line->place, xm::memory::Kind::Int, static_cast<std::uint32_t>(added(static_cast<std::int32_t>(*now), count))))
-        g_host->notify(std::format("{} {:+}", xm::tr(row->line->label.c_str()), count).c_str());
+    const std::int32_t after = added(before, count);
+    const std::int32_t delta = after - before; // what was really added: none below 0
+    if (!setValue(row->line->place, xm::memory::Kind::Int, static_cast<std::uint32_t>(after)))
+        return;
+    if (other)
+        setValue(*row->line->with, xm::memory::Kind::Int, static_cast<std::uint32_t>(added(static_cast<std::int32_t>(*other), delta)));
+    g_host->notify(std::format("{} {:+}", xm::tr(row->line->label.c_str()), delta).c_str());
 }
 
 void addAmount(const PwHost* host, PwPage* page, const xm::memory::Amount& line)
@@ -428,6 +436,58 @@ bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
     return false;
 }
 
+// A save is in: the character stands somewhere (without a position line, as soon as the game runs).
+bool saveLoaded()
+{
+    return !g_manifest->position || characterPlace().has_value();
+}
+
+// ---- Flag buttons (flags lines): the game's function setting each event flag listed, on its thread.
+
+using SetFlagFunction = void (*)(void* manager, const std::uint32_t* flag, std::uint8_t value);
+
+// The call, an exception in it caught (no C++ object here: __try allows none).
+bool callSetFlag(SetFlagFunction function, void* manager, std::uint32_t flag)
+{
+    __try {
+        function(manager, &flag, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void setFlags(const xm::memory::Manifest::FlagButton& button)
+{
+    const auto set = gameFunction(button.function, button.manager);
+    if (!set || !saveLoaded()) {
+        g_host->notify(xm::tr("Load a save first"));
+        return;
+    }
+    int failed = 0;
+    for (const std::uint32_t flag : button.flags)
+        if (!callSetFlag(reinterpret_cast<SetFlagFunction>(set->code), set->object, flag))
+            ++failed;
+    say(std::format("flags {}: {} set, {} calls failed", button.label, button.flags.size() - static_cast<std::size_t>(failed), failed));
+    g_host->notify(failed ? xm::trf("{}: the game refused it", xm::tr(button.label.c_str())).c_str() : xm::tr(button.label.c_str()));
+}
+
+void addFlagButtons(const PwHost* host)
+{
+    for (const xm::memory::Manifest::FlagButton& button : g_manifest->flagButtons) {
+        PwPage* page = host->page(host->root, button.world ? "World" : "Player");
+        host->action(page, button.label.c_str(), [](void* user) {
+            const auto* line = static_cast<const xm::memory::Manifest::FlagButton*>(user);
+            if (!tickHooked()) { // onGameThread would run it on the worker, beside the game's thread
+                g_host->notify(xm::tr("Load a save first"));
+                return;
+            }
+            onGameThread([line] { setFlags(*line); });
+        }, const_cast<xm::memory::Manifest::FlagButton*>(&button));
+        host->describe(page, describedOr(button.label, "Done through the game's own functions."));
+    }
+}
+
 constexpr auto kPass = std::chrono::milliseconds(250);
 
 void work()
@@ -490,7 +550,8 @@ void addPages(const PwHost* host)
         }
     };
     addMultipliers(player, false);
-    if (!manifest.position && std::ranges::none_of(manifest.multipliers, &xm::memory::Multiplier::world))
+    if (!manifest.position && std::ranges::none_of(manifest.multipliers, &xm::memory::Multiplier::world) &&
+        std::ranges::none_of(manifest.flagButtons, &xm::memory::Manifest::FlagButton::world))
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
@@ -527,9 +588,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     makeBases();
     addPages(host);
     addFieldOfView(host);
-    catalog::addPages(host, [] { return !g_manifest->position || characterPlace().has_value(); });
+    addFlagButtons(host);
+    catalog::addPages(host, saveLoaded);
     if (g_manifest->camera)
-        marks::start(host, [] { return !g_manifest->position || characterPlace().has_value(); });
+        marks::start(host, saveLoaded);
     std::thread(work).detach();
     return true;
 }

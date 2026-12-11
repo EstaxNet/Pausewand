@@ -261,7 +261,9 @@ share, compiled into each:
 A manifest and theme can ship as a sealed pack (`.pwpack`, `src/pack/`): encrypted with AES-256-GCM and signed with
 ECDSA P-256 over SHA-256, with Windows CNG. The module that opens them holds the key, built in from a folder outside
 the repository. This keeps a manifest from being copied or edited in a text editor; it does not stop someone who reads
-the module's memory, and is not meant to.
+the module's memory, and is not meant to. Each pack is sealed for one version of the menu: its key is the secret hashed
+with that version (`versionSecret`), so that a pack opens with the menu it was made for only, and a newer menu needs its
+packs sealed again; a copy taken from one menu goes stale with the next.
 
 ## What Pausewand does not do
 

@@ -595,6 +595,9 @@ std::optional<std::vector<int>> versionNumbers(std::string_view text);
 // Why this menu cannot run a support that `requires` the menu version `wanted` ("this game's support needs Pausewand
 // 0.4.0 or later (this one is 0.3.0)"); empty when it can, or when `wanted` is not a version (the line's own check).
 std::string newerMenuNeeded(std::string_view wanted);
+
+// The menu's own version ("0.7.1"), "" in a build without it.
+std::string_view menuVersion();
 // The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.
 std::string toText(const Manifest& manifest, const std::vector<std::string>& header = {});
 // One "hold" line (a value, or with +effect or +grant an effect), without its end of line.

@@ -334,6 +334,16 @@ bool tickHooked()
     return g_tickHooked.load();
 }
 
+std::optional<GameFunction> gameFunction(const std::string& base, const xm::memory::Place& objectPointer)
+{
+    const std::uintptr_t code = baseNamed(base);
+    const auto at = addressOf(objectPointer);
+    const auto object = at ? readPointer(*at) : std::nullopt;
+    if (!code || !object || !*object)
+        return std::nullopt;
+    return GameFunction{code, reinterpret_cast<void*>(*object)};
+}
+
 void makeBases()
 {
     g_bases = std::make_unique<std::atomic<std::uintptr_t>[]>(g_manifest->bases.size());

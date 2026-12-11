@@ -55,6 +55,14 @@ using ParamRows = std::vector<std::pair<std::uint64_t, std::uintptr_t>>;
 std::optional<ParamRows> tableRows(std::uintptr_t list, const std::string& table); // from the params list there
 std::optional<ParamRows> tableRows(const std::string& table);
 
+// A function of the game and the object it is called on: a +code base and a place holding the object's pointer; none
+// before both are there.
+struct GameFunction {
+    std::uintptr_t code = 0;
+    void* object = nullptr;
+};
+std::optional<GameFunction> gameFunction(const std::string& base, const xm::memory::Place& objectPointer);
+
 // Jobs: on the worker (later, run by runLater at each of its passes), or on the game's own thread once the tick line's
 // function is detoured (hookTick), else on the worker; those the game did not take dropped (dropStaleGameJobs).
 void later(std::function<void()> job);

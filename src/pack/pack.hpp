@@ -2,7 +2,8 @@
 
 // Sealed packs: a game's manifest and theme, encrypted (AES-256-GCM) and signed (ECDSA P-256 over SHA-256), so that a
 // player module ships them unreadable in a text editor and refuses them once modified. The module holds the decryption
-// key: this deters copying and editing, it does not stop someone who reads the module's memory. Windows CNG (bcrypt),
+// key: this deters copying and editing, it does not stop someone who reads the module's memory. A pack is sealed for one
+// menu version (versionSecret): a newer menu opens only packs sealed again for it. Windows CNG (bcrypt),
 // no other dependency. No key lives in this code: tools pass them in.
 //
 // Layout: "XMPK", version (u32), nonce (12), tag (16), ciphertext size (u32), ciphertext, signature (64: r then s).
@@ -32,8 +33,16 @@ struct KeyPair {
 // New random keys. nullopt and `error` set if Windows refuses.
 std::optional<KeyPair> newKeys(std::string& error);
 
+// The key packs are sealed with for one version of the menu ("0.7.1"): `secret` hashed with that version, so that a pack
+// opens with that menu only, a newer one needing its packs sealed again (a copy taken from one menu goes stale with the
+// next). None for an empty version, or when Windows refuses.
+std::optional<std::array<std::uint8_t, 32>> versionSecret(std::span<const std::uint8_t, 32> secret, std::string_view menuVersion);
+
 // The files encrypted with `secret` and signed with `privateKey`. Empty and `error` set on failure.
 Bytes seal(const Files& files, std::span<const std::uint8_t, 32> secret, std::span<const std::uint8_t> privateKey, std::string& error);
+
+// How open()'s error starts when the signature holds but the encryption does not: another key, or another menu version's.
+inline constexpr std::string_view kCannotDecrypt = "cannot decrypt";
 
 // The files of a pack, once its signature (`publicKey`) and its encryption (`secret`) both hold; nullopt and `error` set
 // otherwise (not a pack, modified, sealed with other keys).
