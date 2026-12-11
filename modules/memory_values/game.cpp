@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "game.hpp"
+#include "memory/texts.hpp"
 
 namespace game {
 
@@ -303,6 +304,18 @@ std::optional<ParamRows> rowsOf(std::uintptr_t data)
 }
 
 } // namespace
+
+// The text file (FMG) at `fmg` in the game's memory: its texts by id (memory/texts).
+Texts readTexts(std::uintptr_t fmg)
+{
+    const auto size = readAs<std::uint32_t>(fmg + xm::memory::kTextsSizeAt);
+    if (!size || *size < xm::memory::kTextsHeader || *size > xm::memory::kTextsMostBytes)
+        return {};
+    std::vector<std::uint8_t> data(*size);
+    if (!readBytes(fmg, data.data(), data.size()))
+        return {};
+    return xm::memory::parseTexts(data, fmg);
+}
 
 std::optional<ParamRows> tableRows(std::uintptr_t list, const std::string& table)
 {

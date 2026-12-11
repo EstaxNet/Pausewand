@@ -22,6 +22,10 @@ an [Unreal manifest](manifest.md).
   filters let through, a name once per group, with its description. Names come in the language the game runs in.
   Pressing Add calls the game's function on the game's own thread with a `tick` line (before a function the game
   calls often there, detoured), else on the module's own thread; never during a frame.
+- **Overlay.** With `camera`, `characters` and `mark` lines, the Overlay page every engine shares marks the characters
+  around the player: the camera read about once a frame (its matrix and field of view, the game's axes turned into the
+  page's), the characters from a list the game keeps, each `mark` line one switch keeping those whose fields hold its
+  values; an enemy line (`+hostile`) gets health bars and the threat alert, its dead left out.
 - **Summon.** With `summon` lines, a Summon page offers the items of an `items` line's group; Enter writes the game's
   own request for one, field by field, on the game's thread (a `tick` line). What the game undoes on its own each frame
   (a rule tying a summon to a place, say) is kept by a `summonkeep` line: right after the game's function that undoes
@@ -68,6 +72,11 @@ hold Invincible Flags+C byte:1
 | `inventorycount <place>` | How many entries are used (an int), from the first. |
 | `storage <place>` | What the character stored (a chest): the place holds a pointer to its entries, laid out as the inventory line's. With `storagecount`. |
 | `storagecount <place>` | How many of those entries are used. With both and a `tick` line, a give the game refuses (its limit: nothing more carried nor stored after the call) is said as not added, rather than added. |
+| `camera <place> matrix=<hex> fov=<hex> [+yup]` | The game's camera: at `matrix`, four rows of four floats (its right, up and forward, then its place); at `fov`, its vertical field of view in radians. `+yup`: the game's y is up and its axes left-handed. With `characters` and `mark` lines. |
+| `characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>]` | The characters around the player: the place holds a list's begin and end pointers, entries of that size with a character's pointer first. From an entry, comma-separated hexadecimal hops (as a place's, the first reading the character's pointer) reach its three floats, and its health and most health (ints). `name`: the int at that offset of the character is a row of the table (a `params` line), whose int at that offset is a text of category n (a `messages` line): the marker says that name, else the line's label. |
+| `mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...\|u16@<hex>=<n>,...>...` | One switch of the Overlay page: the characters whose fields (in the character itself) hold one of the values. `+hostile`: enemies, with health bars and the threat alert; a dead one is not marked. |
+| `fov <Table> <hex>` | The Pausewand page's Field of view: degrees added to the float at that offset of every row of the table (a `params` line: each camera setting's view, say), each row's own read once and given back at +0°. |
+| `kill <mark label>` | The Player page's Kill nearby enemies: the characters of that `+hostile` mark line within 40 m of the `position` line's place get no health left, and the game's own death follows. Needs the `characters` line's health. |
 | `summon <Group> <place> <field>=<value>...` | The Summon page offers the items of that `items` line's group; Enter writes the fields at the place in their order, on the game's thread. A field is `<hex>=<byte\|int\|float>:<value>`: a number, `{id}` (the item's row id) or `{row@<hex>}` (an int of its row's data); or `<hex>=position[+<x>,<y>,<z>]`: the `position` line's three floats, moved by those. Needs the Add items page's lines and a `tick` line. |
 | `summonkeep <function> <field>=<value>... while <field>=<value>...` | After each call of the game's function (a `+code` base, its arguments all in registers), when its first argument is the last summon's place and every `while` field holds there (`{id}` the last summoned), the fields are written there again. |
 | `unsummon <place> <field>=<value>...` | The Summon page's Remove: those fields written at the place. |

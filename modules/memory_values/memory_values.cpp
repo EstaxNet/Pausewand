@@ -12,6 +12,7 @@
 #include "../common/manifest_start.hpp"
 #include "../common/positions.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/fov.hpp"
 #include "../common/sections.hpp"
 
 #include <pausewand.h>
@@ -36,6 +37,7 @@
 #include <vector>
 
 #include "catalog.hpp"
+#include "marks.hpp"
 #include "game.hpp"
 
 namespace {
@@ -189,6 +191,67 @@ void applyRaises()
             state.applied = false;
         }
     }
+}
+
+// ---- Field of view (fov line): the Pausewand page's choice of degrees added to a float of every row of a table (each
+// camera's view), the rows' own kept the first time and given back at +0°; written again when the choice changes or
+// the table is found.
+
+int g_fovChoice = xm::modules::fov::kNone; // the menu keeps the player's choice
+
+// The worker's: each row's address and own view, read once.
+struct FieldOfView {
+    struct Row {
+        std::uintptr_t address = 0;
+        float own = 0;
+    };
+    std::vector<Row> rows;
+    bool read = false;                        // the table read (even with no view in it: read and said once)
+    int written = xm::modules::fov::kNone;    // the choice last written
+};
+FieldOfView g_fov;
+constexpr double kNarrowest = 1, kWidest = 179; // degrees: a view written stays one
+
+// The table's rows' own views, read once the game has the table; false before.
+bool readFovRows()
+{
+    const auto rows = tableRows(g_manifest->fov->table);
+    if (!rows || rows->empty())
+        return false; // the tables not loaded yet
+    g_fov.read = true;
+    for (const auto& [id, data] : *rows)
+        if (const auto own = readAs<float>(data + g_manifest->fov->at); own && *own > xm::modules::fov::kLeast && *own < xm::modules::fov::kMost)
+            g_fov.rows.push_back({data + g_manifest->fov->at, *own});
+    say(std::format("fov: {} views of {}", g_fov.rows.size(), g_manifest->fov->table));
+    g_fov.written = xm::modules::fov::kNone;
+    return true;
+}
+
+void applyFieldOfView()
+{
+    if (!g_manifest->fov)
+        return;
+    const int choice = std::atomic_ref(g_fovChoice).load();
+    if (!g_fov.read && (choice == xm::modules::fov::kNone || !readFovRows()))
+        return; // nothing to add yet (the table left alone), or the table not loaded
+    if (choice == g_fov.written || choice < 0 || choice >= static_cast<int>(std::size(xm::modules::fov::kDegrees)))
+        return;
+    const double degrees = xm::modules::fov::kDegrees[choice];
+    for (const FieldOfView::Row& row : g_fov.rows) {
+        const float view = static_cast<float>(std::clamp(row.own + degrees, kNarrowest, kWidest));
+        writeBytes(row.address, &view, sizeof(view));
+    }
+    g_fov.written = choice;
+}
+
+void addFieldOfView(const PwHost* host)
+{
+    if (!g_manifest->fov)
+        return;
+    PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, as in the other engines' games
+    namespace fov = xm::modules::fov;
+    host->choice(own, "Field of view", &g_fovChoice, fov::kNames, static_cast<int>(std::size(fov::kNames)));
+    host->describe(own, describedOr("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
 }
 
 // ---- Multipliers (multiplier lines): the float there kept at the game's own times the factor chosen, at each pass;
@@ -380,6 +443,7 @@ void work()
         catalog::pass();
         applyHolds();
         applyRaises();
+        applyFieldOfView();
         applyMultipliers();
         if (const auto now = std::chrono::steady_clock::now(); now >= nextShown) {
             nextShown = now + kShownEvery;
@@ -413,6 +477,8 @@ void addPages(const PwHost* host)
         host->toggle(player, label.c_str(), &g_raised[i].on);
         host->describe(player, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
     }
+    if (!manifest.kill.empty())
+        marks::addKill(host, player);
     g_multipliers = std::make_unique<MultiplierState[]>(manifest.multipliers.size());
     const auto addMultipliers = [&](PwPage* page, bool world) {
         for (std::size_t i = 0; i < manifest.multipliers.size(); ++i) {
@@ -460,7 +526,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     // Before the rows that read it and the worker that writes it.
     makeBases();
     addPages(host);
+    addFieldOfView(host);
     catalog::addPages(host, [] { return !g_manifest->position || characterPlace().has_value(); });
+    if (g_manifest->camera)
+        marks::start(host, [] { return !g_manifest->position || characterPlace().has_value(); });
     std::thread(work).detach();
     return true;
 }

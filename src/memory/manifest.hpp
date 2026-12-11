@@ -84,6 +84,27 @@
 //                                       place and every while field holds (relative to it, {id} the last summoned),
 //                                       the fields are written there: what the game would undo kept
 //     unsummon <place> <field>=<value>...   the Summon page's Remove: those fields written at the place
+// The Overlay page (camera, characters and mark lines together): markers over the characters around the player.
+//     camera <place> matrix=<hex> fov=<hex> [+yup]   the game's camera: at matrix, four rows of four floats (its right,
+//                                       up and forward, then its place), at fov its vertical field of view in
+//                                       radians; +yup: the game's y is up and its axes left-handed (turned into the
+//                                       page's z up)
+//     characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>]   the
+//                                       characters around the player: the place holds a list's begin and end
+//                                       pointers, entries of that size with a character's pointer first; from an
+//                                       entry, comma-separated hops (as a place's) reach the character's three
+//                                       floats, and its health and most health (ints). name: the int at that offset
+//                                       of the character is a row of the table (params line), whose int at that
+//                                       offset is a text of category n (messages line): its name, when it has one
+//     mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...   one switch of the page: the
+//                                       characters whose fields (in the character itself) hold one of the values;
+//                                       +hostile: enemies (health bars, the threat alert), a dead one not marked
+//     kill <mark label>                 the Player page's Kill nearby enemies: the characters of that +hostile mark
+//                                       line within 40 m of the position line's place get no health left (the
+//                                       game's own death follows); with the characters line's health
+//     fov <Table> <hex>                 the Pausewand page's Field of view: degrees added to the float at that offset
+//                                       of every row of the table (params line), each row's own kept and given back
+//                                       at +0°
 //     describe <row text> <line>        an explanation under that row
 //     section <title> <row text>...     those rows under a heading the player opens and closes
 //
@@ -136,6 +157,10 @@ struct ItemGroup {
 // Whether a row (its id, and its data read by `byteAt`/`u16At`) passes every filter.
 bool kept(const ItemGroup& group, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
           const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At);
+// Whether every filter holds: byte@ and u16@ read through `byteAt` and `u16At`, id% and digit on `id` (an items line's
+// rows, a mark line's characters).
+bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
+              const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At);
 // A pictures line's name for an icon number: {icon} replaced by it, {icon:<n>} padded with zeros to n digits.
 std::string pictureName(const std::string& pattern, std::uint32_t icon);
 // Whether a name ends " +<digits>" (a better copy of another item).
@@ -223,6 +248,33 @@ struct Unsummon {
     std::vector<SummonField> fields;
 };
 
+struct Camera {
+    Place place;
+    std::uint32_t matrix = 0, fov = 0;
+    bool yUp = false;
+};
+
+// A character's name: its row id (an int in the character), the table's int naming it, its text category.
+struct CharacterName {
+    std::uint32_t at = 0;
+    std::string table;
+    std::uint32_t rowAt = 0;
+    int category = 0;
+};
+
+struct Characters {
+    Place list;
+    std::uint32_t entry = 0;
+    Place position, health, most; // from an entry (no base): hops, the first reading the character's pointer
+    std::optional<CharacterName> name;
+};
+
+struct MarkLine {
+    std::string label, icon;
+    bool hostile = false;
+    std::vector<ItemFilter> filters; // byte@ / u16@ of the character
+};
+
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu;
     std::vector<Base> bases;
@@ -249,6 +301,15 @@ struct Manifest {
         std::string index, data, name;
     };
     std::optional<Pictures> pictures;     // pictures line
+    std::optional<Camera> camera;         // camera line: with characters and mark lines
+    std::optional<Characters> characters; // characters line
+    std::vector<MarkLine> marks;          // mark lines
+    std::string kill;                     // the kill line's mark label, "" without
+    struct FieldOfView {
+        std::string table;
+        std::uint32_t at = 0;
+    };
+    std::optional<FieldOfView> fov;       // fov line: with params
     std::vector<Summon> summons;          // summon lines: with the Add items page's lines
     std::optional<SummonKeep> summonKeep; // summonkeep line: with a summon line
     std::optional<Unsummon> unsummon;     // unsummon line: with a summon line

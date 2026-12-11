@@ -8,6 +8,9 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <array>
+#include <set>
+#include <map>
 #include <initializer_list>
 #include <limits>
 #include <sstream>
@@ -215,7 +218,13 @@ std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
 bool kept(const ItemGroup& group, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
           const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At)
 {
-    for (const ItemFilter& filter : group.filters) {
+    return holdsAll(group.filters, id, byteAt, u16At);
+}
+
+bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
+              const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At)
+{
+    for (const ItemFilter& filter : filters) {
         std::optional<std::int64_t> value;
         switch (filter.field) {
         case ItemFilter::Field::Byte:
@@ -508,6 +517,24 @@ bool usesPosition(const std::vector<SummonField>& fields)
     return std::ranges::any_of(fields, [](const SummonField& field) { return field.source == SummonField::Source::Position; });
 }
 
+// What the camera, characters, mark and kill lines need of each other and the rest; "" when they hold.
+std::string overlayError(const Manifest& manifest)
+{
+    if ((manifest.camera || manifest.characters || !manifest.marks.empty()) &&
+        !(manifest.camera && manifest.characters && !manifest.marks.empty()))
+        return "camera, characters and mark lines go together: the view, what is around, and the page's switches";
+    if (!manifest.kill.empty()) {
+        const auto mark = std::ranges::find(manifest.marks, manifest.kill, &MarkLine::label);
+        if (mark == manifest.marks.end() || !mark->hostile)
+            return std::format("kill: no +hostile mark line {}", manifest.kill);
+        if (manifest.characters->health.hops.empty() || !manifest.position)
+            return "kill: needs the characters line's health and a position line";
+    }
+    if (manifest.characters && manifest.characters->name && (!manifest.messages || !manifest.params))
+        return "characters: name= needs messages and params lines (the table and texts naming them)";
+    return {};
+}
+
 // What the summon, summonkeep and unsummon lines need of the others; "" when they hold.
 std::string summonError(const Manifest& manifest)
 {
@@ -535,6 +562,150 @@ std::string summonError(const Manifest& manifest)
     return {};
 }
 
+constexpr std::string_view kCameraUsage = "camera <place> matrix=<hex> fov=<hex> [+yup]";
+constexpr std::string_view kCharactersUsage = "characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>]";
+constexpr std::string_view kMarkUsage = "mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...";
+
+// A characters line's hops ("190,68,70"): hexadecimal, comma-separated; none when one is not.
+std::optional<Place> hopsOf(std::string_view text)
+{
+    const auto parts = syntax::commaParts(text);
+    if (!parts)
+        return std::nullopt;
+    Place place;
+    for (const std::string_view part : *parts) {
+        const auto hop = wholeNumber<std::uint32_t>(part, 16);
+        if (!hop)
+            return std::nullopt;
+        place.hops.push_back(*hop);
+    }
+    return place;
+}
+
+// A word's option: its name and value ("entry=10": "entry", "10"); both empty when the word is no option.
+std::pair<std::string_view, std::string_view> optionOf(std::string_view word)
+{
+    const std::size_t equal = word.find('=');
+    if (equal == std::string_view::npos || equal == 0 || equal + 1 == word.size())
+        return {};
+    return {word.substr(0, equal), word.substr(equal + 1)};
+}
+
+// A line's words split: its options ("entry=10") by name, its flags ("+yup"), the rest (a place's words) in order.
+struct Options {
+    std::map<std::string, std::string, std::less<>> named;
+    std::set<std::string, std::less<>> flags;
+    std::vector<std::string> rest;
+};
+Options optionsOf(const std::vector<std::string>& words)
+{
+    Options options;
+    for (const std::string& word : words)
+        if (const auto [name, value] = optionOf(word); !name.empty())
+            options.named[std::string(name)] = value;
+        else if (word.starts_with('+'))
+            options.flags.insert(word.substr(1));
+        else
+            options.rest.push_back(word);
+    return options;
+}
+
+// The camera line's camera; none with `why` when it does not read. Its place's words are the ones without "=" nor "+".
+std::optional<Camera> cameraOf(const std::vector<std::string>& words, std::string& why)
+{
+    const Options options = optionsOf(words);
+    constexpr int kHex = 16;
+    const auto number = [&](std::string_view name) {
+        const auto found = options.named.find(name);
+        return found == options.named.end() ? std::nullopt : wholeNumber<std::uint32_t>(found->second, kHex);
+    };
+    const auto place = placeOf(options.rest);
+    const auto matrix = number("matrix"), fov = number("fov");
+    if (!place || !matrix || !fov || options.named.size() != 2 || std::ranges::any_of(options.flags, [](const std::string& flag) { return flag != "yup"; })) {
+        why = "a place, matrix and fov";
+        return std::nullopt;
+    }
+    return Camera{*place, *matrix, *fov, options.flags.contains("yup")};
+}
+
+// A characters line's name= ("60:NpcParam@C:18"); none when it does not read.
+std::optional<CharacterName> characterNameOf(std::string_view text)
+{
+    const std::size_t first = text.find(':'), last = text.rfind(':');
+    if (first == std::string_view::npos || last == first)
+        return std::nullopt;
+    const std::string_view row = text.substr(first + 1, last - first - 1);
+    const std::size_t at = row.find('@');
+    constexpr int kHex = 16;
+    const auto chrAt = wholeNumber<std::uint32_t>(text.substr(0, first), kHex);
+    const auto rowAt = at == std::string_view::npos ? std::nullopt : wholeNumber<std::uint32_t>(row.substr(at + 1), kHex);
+    const auto category = wholeNumber<int>(text.substr(last + 1));
+    if (!chrAt || !rowAt || at == 0 || !category || *category < 0)
+        return std::nullopt;
+    return CharacterName{*chrAt, std::string(row.substr(0, at)), *rowAt, *category};
+}
+
+// The characters line's list; none with `why` when it does not read.
+std::optional<Characters> charactersOf(const std::vector<std::string>& words, std::string& why)
+{
+    const Options options = optionsOf(words);
+    const auto option = [&](std::string_view name) {
+        const auto found = options.named.find(name);
+        return found == options.named.end() ? std::optional<std::string>() : std::optional(found->second);
+    };
+    constexpr int kHex = 16;
+    const auto entry = option("entry") ? wholeNumber<std::uint32_t>(*option("entry"), kHex) : std::nullopt;
+    const auto position = option("position") ? hopsOf(*option("position")) : std::nullopt;
+    const auto health = option("health") ? hopsOf(*option("health")) : std::nullopt;
+    const auto most = option("most") ? hopsOf(*option("most")) : std::nullopt;
+    const auto list = placeOf(options.rest);
+    Characters characters;
+    if (const auto name = option("name")) {
+        characters.name = characterNameOf(*name);
+        if (!characters.name) {
+            why = *name + ": name=<hex>:<Table>@<hex>:<category>";
+            return std::nullopt;
+        }
+    }
+    constexpr std::uint32_t kPointer = sizeof(std::uint64_t), kMostEntry = 0x1000;
+    const bool known = std::ranges::all_of(options.named, [](const auto& pair) {
+        return std::ranges::contains(std::array{"entry", "position", "health", "most", "name"}, std::string_view(pair.first));
+    });
+    if (!list || !entry || *entry < kPointer || *entry > kMostEntry || !position || health.has_value() != most.has_value() ||
+        !known || !options.flags.empty()) {
+        why = "a place, entry (8 to 0x1000 bytes), position, and health with most";
+        return std::nullopt;
+    }
+    characters.list = *list;
+    characters.entry = *entry;
+    characters.position = *position;
+    characters.health = health.value_or(Place{});
+    characters.most = most.value_or(Place{});
+    return characters;
+}
+
+// A mark line's switch; none with `why` when it does not read.
+std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
+{
+    const auto row = syntax::row(rest, syntax::Pages::Player, why);
+    if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile"}, why))
+        return std::nullopt;
+    MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
+    if (mark.icon.empty()) {
+        why = "an icon";
+        return std::nullopt;
+    }
+    for (const std::string& word : wordsOf(row->payload)) {
+        const auto filter = filterOf(word);
+        if (!filter || (filter->field != ItemFilter::Field::Byte && filter->field != ItemFilter::Field::U16)) {
+            why = word + ": byte@<hex>=<n>,... or u16@<hex>=<n>,...";
+            return std::nullopt;
+        }
+        mark.filters.push_back(*filter);
+    }
+    return mark;
+}
+
 // What the lines say together that no single one does: every base named exists, each page's lines are all there, the
 // functions are code; "" when the manifest holds.
 std::string crossLineError(const Manifest& manifest, const std::vector<std::pair<int, std::string>>& placeBases)
@@ -553,10 +724,14 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         if (!name.empty() && function != manifest.bases.end() && !function->code)
             return std::format("{}: base {} is no function (+code)", use, name);
     }
+    if (manifest.fov && !manifest.params)
+        return "fov needs a params line: the table it changes";
     if (!manifest.raises.empty() && !manifest.params)
         return "raise lines need a params line: the tables they change";
     if (std::string overlap = raiseOverlap(manifest.raises); !overlap.empty())
         return overlap;
+    if (std::string overlay = overlayError(manifest); !overlay.empty())
+        return overlay;
     if (std::string summon = summonError(manifest); !summon.empty())
         return summon;
     if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
@@ -703,6 +878,33 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage);
             manifest.giveManager = *place;
             placeBases.emplace_back(line.number, manifest.giveFunction);
+        } else if (key == "camera") {
+            auto camera = cameraOf(wordsOf(rest), why);
+            if (!camera)
+                return bad(std::string(kCameraUsage));
+            placeBases.emplace_back(line.number, camera->place.base);
+            manifest.camera = std::move(*camera);
+        } else if (key == "characters") {
+            auto characters = charactersOf(wordsOf(rest), why);
+            if (!characters)
+                return bad(std::string(kCharactersUsage));
+            placeBases.emplace_back(line.number, characters->list.base);
+            manifest.characters = std::move(*characters);
+        } else if (key == "mark") {
+            auto mark = markOf(rest, why);
+            if (!mark)
+                return bad(std::string(kMarkUsage));
+            manifest.marks.push_back(std::move(*mark));
+        } else if (key == "fov") {
+            const std::vector<std::string> words = wordsOf(rest);
+            const auto at = words.size() == 2 ? wholeNumber<std::uint32_t>(words[1], 16) : std::nullopt;
+            if (!at)
+                return bad("fov <Table> <hex>");
+            manifest.fov = Manifest::FieldOfView{words[0], *at};
+        } else if (key == "kill") {
+            std::string after;
+            if (!syntax::firstWord(rest, manifest.kill, after) || !after.empty())
+                return bad("kill <mark label>");
         } else if (key == "summon") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {}, {}, why))

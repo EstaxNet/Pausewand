@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -44,6 +45,10 @@ bool setValue(const xm::memory::Place& place, xm::memory::Kind kind, std::uint32
 
 // The game's text as UTF-8.
 std::string utf8(std::u16string_view text);
+
+// A text file's texts by id (FMG, from the messages line's table), none when unread.
+using Texts = std::map<std::int32_t, std::u16string>;                  // a text file's texts by id
+Texts readTexts(std::uintptr_t fmg);
 
 // A table's rows (params line): each its id and where its data lies; none before the game has it.
 using ParamRows = std::vector<std::pair<std::uint64_t, std::uintptr_t>>;

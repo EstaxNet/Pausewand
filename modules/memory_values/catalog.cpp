@@ -62,19 +62,7 @@ Names g_names;              // read with it (under g_itemsLock)
 Catalog g_catalogShown;     // what the page shows, in tile order (the render thread)
 constexpr auto kCatalogRetry = std::chrono::seconds(5);
 
-using Texts = std::map<std::int32_t, std::u16string>;                  // a text file's texts by id
 
-// The text file (FMG) at `fmg` in the game's memory: its texts by id (memory/texts).
-Texts readTexts(std::uintptr_t fmg)
-{
-    const auto size = readAs<std::uint32_t>(fmg + xm::memory::kTextsSizeAt);
-    if (!size || *size < xm::memory::kTextsHeader || *size > xm::memory::kTextsMostBytes)
-        return {};
-    std::vector<std::uint8_t> data(*size);
-    if (!readBytes(fmg, data.data(), data.size()))
-        return {};
-    return xm::memory::parseTexts(data, fmg);
-}
 
 // Why the catalog is not read yet, said once each.
 void sayCatalogWaits(const std::string& why)

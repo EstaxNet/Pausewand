@@ -170,7 +170,7 @@ target_include_directories(xm_memory PUBLIC src)
 target_link_libraries(xm_memory PUBLIC xm_core)
 
 # Player module for games read through their memory: the Player page, from a memory manifest.
-pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/packed.cpp)
+pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/marks.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(memory_values PRIVATE xm_core xm_memory xm_pack xm_cry) # xm_cry: its decoder of pixels, for the pictures
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).

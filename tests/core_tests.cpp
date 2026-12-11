@@ -3282,6 +3282,51 @@ static void memoryCatalog()
     const auto expanded = memoryLines(catalogHead + "items Swords names=11,310 captions=25,312 kind=0 Weapons\n");
     CHECK(expanded && expanded->items.at(0).names == std::vector<int>({11, 310}) && expanded->items[0].captions == std::vector<int>({25, 312}));
     CHECK(!memoryLines(catalogHead + "items Swords names=11,,310 kind=0 Weapons\n") && error.contains("items"));
+    // The Overlay page: the camera, the characters around, a switch per mark line.
+    const std::string overlayHead = "base World 48 8B 05 ?? ?? ?? ??\n";
+    const auto marked = memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 +yup\n"
+                                                  "characters World 1F1E8 entry=10 position=190,68,70 health=190,0,138 most=190,0,13C\n"
+                                                  "mark Enemies icon=swords +hostile byte@6C=6,7\nmark \"Other characters\" icon=ring byte@68=5\n");
+    CHECK(marked && marked->camera && marked->characters && marked->marks.size() == 2);
+    if (marked && marked->camera && marked->characters && marked->marks.size() == 2) {
+        CHECK(marked->camera->matrix == 0x10 && marked->camera->fov == 0x50 && marked->camera->yUp &&
+              marked->camera->place.hops == std::vector<std::uint32_t>({0x1ECF0, 0}));
+        CHECK(marked->characters->entry == 0x10 && marked->characters->position.hops == std::vector<std::uint32_t>({0x190, 0x68, 0x70}) &&
+              marked->characters->most.hops == std::vector<std::uint32_t>({0x190, 0, 0x13C}));
+        CHECK(marked->marks[0].label == "Enemies" && marked->marks[0].icon == "swords" && marked->marks[0].hostile &&
+              marked->marks[0].filters.size() == 1 && marked->marks[0].filters[0].at == 0x6C && !marked->marks[1].hostile &&
+              marked->marks[1].filters.size() == 1);
+    }
+    const auto named = memoryLines(overlayHead + "base Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8 0\nparams World+18\n"
+                                                 "camera World 1ECF0 0 matrix=10 fov=50\n"
+                                                 "characters World 1F1E8 entry=10 position=190,68,70 name=60:NpcParam@C:18\n"
+                                                 "mark Enemies icon=swords +hostile byte@6C=6,7\n");
+    CHECK(named && named->characters && named->characters->name && named->characters->name->at == 0x60 &&
+          named->characters->name->table == "NpcParam" && named->characters->name->rowAt == 0xC && named->characters->name->category == 18);
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\ncharacters World 1F1E8 entry=10 position=0 name=60:NpcParam@C:18\n"
+                                     "mark Enemies icon=swords byte@6C=6\n") && error.contains("needs messages and params"));
+    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=0 name=60:NpcParam:18\n") && error.contains("name=<hex>"));
+    const std::string killHead = overlayHead + "position World 1E508 190 68 70\narea World 1E508 6D0\ncamera World 1ECF0 0 matrix=10 fov=50\n"
+                                               "characters World 1F1E8 entry=10 position=190,68,70 health=190,0,138 most=190,0,13C\n"
+                                               "mark \"Foes near\" icon=swords +hostile byte@6C=6,7\nmark People icon=ring byte@6C=0\n";
+    const auto killing = memoryLines(killHead + "kill \"Foes near\"\n");
+    CHECK(killing && killing->kill == "Foes near");
+    CHECK(!memoryLines(killHead + "kill People\n") && error.contains("no +hostile mark line People"));
+    CHECK(!memoryLines(killHead + "kill Foes near\n") && error.contains("kill <mark label>"));
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\n") && error.contains("go together"));
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10\n") && error.contains("camera <place>"));
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 +zup\n") && error.contains("camera <place>"));
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 near=1\n") && error.contains("camera <place>"));
+    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=190 speed=4\n") && error.contains("characters <place>"));
+    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=4 position=190\n") && error.contains("characters <place>"));
+    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=190 health=190,0,138\n") && error.contains("health with most"));
+    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=19x\n") && error.contains("characters <place>"));
+    CHECK(!memoryLines(overlayHead + "mark Enemies +hostile byte@6C=6\n") && error.contains("an icon"));
+    CHECK(!memoryLines(overlayHead + "mark Enemies icon=swords id%2=1\n") && error.contains("mark <label>"));
+    CHECK(!memoryLines(overlayHead + "mark Enemies icon=swords\n") && error.contains("mark <label>"));
+    CHECK(!memoryLines("camera Missing 0 matrix=10 fov=50\ncharacters Missing 0 entry=10 position=0\nmark A icon=ring byte@6C=6\n") &&
+          error.contains("no base line names Missing"));
+
     // The Summon page: the fields written in order, a keep after the game's function, Remove's fields.
     const std::string summonHead = catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nbase Range +code 40 55 56\ntick Spawn\n"
                                                  "items Spirits names=10 kind=40000000 Goods byte@3E=7\n";
@@ -3399,6 +3444,12 @@ static void memoryManifest()
     CHECK(!memoryLines("base D 48 8B 05 ?? ?? ?? ??\nstorage D 8 8D0 10\nstoragecount D 8 8D0 18\n") &&
           error.contains("with the inventory lines"));
     CHECK(!memoryLines("storagecount\n") && error.contains("storagecount <base>"));
+
+    // fov: degrees added to a float of every row of a table.
+    const auto viewed = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\nfov LockCamParam 14\n");
+    CHECK(viewed && viewed->fov && viewed->fov->table == "LockCamParam" && viewed->fov->at == 0x14);
+    CHECK(!memoryLines("fov LockCamParam 14\n") && error.contains("fov needs a params line"));
+    CHECK(!memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\nfov LockCamParam\n") && error.contains("fov <Table> <hex>"));
 
     // raise: a table's fields raised, with params; above= keeps unique rows unique.
     const auto raised = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\n"
