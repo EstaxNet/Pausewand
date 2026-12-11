@@ -1,7 +1,6 @@
 // "Game values" module for REDengine 3 games: the Player and World pages from a manifest whose lines are the game's own
 // console commands (red3/console, red3/manifest). The counterpart of unreal_values and cry_values.
 
-#include "core/build.hpp"
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "pack/pack.hpp"
@@ -18,6 +17,7 @@
 #include "../common/title_state.hpp"
 #include "../common/free_camera.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/manifest_start.hpp"
 #include "../common/item_details.hpp"
 #include "../common/overlay.hpp"
 #include "../common/pictures.hpp"
@@ -72,8 +72,7 @@ constexpr const char* kThroughConsole = "Through the game's own console command.
 
 const char* describedOr(const std::string& row, const char* fallback)
 {
-    const auto found = g_manifest->descriptions.find(row);
-    return found != g_manifest->descriptions.end() ? found->second.c_str() : fallback;
+    return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
 }
 
 // ---- Commands: run by the worker (red3::run waits for the engine's next tick), never from the menu's thread.
@@ -453,7 +452,7 @@ void work()
 struct HeldState {
     bool on = false;                  // the menu's switch, on its label's first entry (read through atomic_ref)
     std::size_t switchAt = 0;         // that first entry (a line holding several properties gives one entry each)
-    std::optional<std::uint32_t> own; // the game's own value, read before the first write (the worker's)
+    std::optional<std::uint32_t> own; // the game's own, the first value seen that is not the line's (the worker's)
     bool given = false;               // the line's value is in the game (the worker's)
 };
 std::unique_ptr<HeldState[]> g_heldFlags;
@@ -477,7 +476,7 @@ void applyHeldFlags()
         const std::optional<std::uint32_t> now = xm::red3::objects::value(line.path, line.size);
         if (!now)
             continue; // no character yet (a load): written once it is there
-        if (!held.given && *now != line.value)
+        if (!held.own && *now != line.value) // already the line's value when switched on: the game's own taken when it differs
             held.own = now;
         if (*now != line.value)
             xm::red3::objects::setValue(line.path, line.value, line.size);
@@ -825,12 +824,7 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red3::Line& line, con
 {
     auto amount = std::make_unique<Amount>();
     amount->line = &line;
-    // The label as a file name: what a name cannot hold replaced.
-    std::string name = line.label;
-    for (char& c : name)
-        if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 32)
-            c = '_';
-    amount->file = std::format("amounts/{}/{}.txt", std::filesystem::path(g_manifest->exe).stem().string(), name);
+    amount->file = xm::modules::amountFile(g_manifest->exe, line.label);
     std::snprintf(amount->text, sizeof(amount->text), "%s", line.amount.c_str());
     char kept[sizeof(amount->text)] = {};
     if (const std::size_t size = g_host->fileRead(amount->file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
@@ -1320,30 +1314,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         return false;
     }
     g_manifest = new xm::red3::Manifest(std::move(*manifest));
-    if (!sealedTheme.empty() || !g_manifest->theme.empty()) {
-        const std::string text = xm::modules::packFile(host, sealedTheme, g_manifest->theme).value_or("");
-        if (text.empty())
-            say("theme " + g_manifest->theme + " not found in modules/");
-        else if (!host->theme(text.c_str(), "modules"))
-            say("theme " + g_manifest->theme + " refused (see the line above)");
-    }
-    if (!sealedTranslations.empty() || !g_manifest->translations.empty()) {
-        if (const auto file = xm::modules::packFile(host, sealedTranslations, g_manifest->translations); file && !file->empty()) {
-            xm::addTranslations(*file);
-            if (PW_HAS(host, addTranslations))
-                host->addTranslations(file->c_str());
-        } else {
-            say("translations " + g_manifest->translations + " not found in modules/");
-        }
-    }
-    if (!g_manifest->build.empty()) {
-        wchar_t path[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, path, MAX_PATH);
-        if (const std::string build = xm::exeBuild(path); build != g_manifest->build) {
-            say(std::format("game updated since its manifest: made on build {}, running {}", g_manifest->build, build));
-            host->notify(xm::tr("This game was updated since its menu was made: some of it may no longer work"));
-        }
-    }
+    xm::modules::giveTheme(host, sealedTheme, g_manifest->theme);
+    xm::modules::giveTranslations(host, sealedTranslations, g_manifest->translations);
+    xm::modules::sayIfUpdated(host, xm::modules::executablePath(), g_manifest->build);
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
     if (const std::string error = xm::red3::install(); !error.empty())

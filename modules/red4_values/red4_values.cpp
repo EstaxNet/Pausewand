@@ -1,7 +1,6 @@
 // "Game values" module for REDengine 4 games: the Player and World pages from a manifest whose lines are calls of the
 // game's own functions (red4/engine, red4/manifest). The counterpart of red3_values.
 
-#include "core/build.hpp"
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "red4/bindings.hpp"
@@ -17,6 +16,7 @@
 #include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/manifest_start.hpp"
 #include "../common/overlay.hpp"
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
@@ -75,8 +75,7 @@ constexpr const char* kGivesAmount = "Enter, then Enter again, gives this amount
 
 const char* describedOr(const std::string& row, const char* fallback)
 {
-    const auto it = g_manifest->descriptions.find(row);
-    return it == g_manifest->descriptions.end() ? fallback : it->second.c_str();
+    return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
 }
 
 // ---- Calls: run by the worker (red4::run waits for the game's next tick), never from the menu's thread.
@@ -1688,11 +1687,7 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red4::Line& line, con
 {
     auto amount = std::make_unique<Amount>();
     amount->line = &line;
-    std::string name = line.label; // the label as a file name: what a name cannot hold replaced
-    for (char& c : name)
-        if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 32)
-            c = '_';
-    amount->file = std::format("amounts/{}/{}.txt", std::filesystem::path(g_manifest->exe).stem().string(), name);
+    amount->file = xm::modules::amountFile(g_manifest->exe, line.label);
     std::snprintf(amount->text, sizeof(amount->text), "%s", line.amount.c_str());
     char kept[sizeof(amount->text)] = {};
     if (const std::size_t size = g_host->fileRead(amount->file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
@@ -1778,30 +1773,11 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         return false;
     }
     g_manifest = new xm::red4::Manifest(std::move(*manifest));
-    if (!sealedTheme.empty() || !g_manifest->theme.empty()) {
-        const std::string text = xm::modules::packFile(host, sealedTheme, g_manifest->theme).value_or("");
-        if (text.empty())
-            say("theme " + g_manifest->theme + " not found in modules/");
-        else if (!host->theme(text.c_str(), "modules"))
-            say("theme " + g_manifest->theme + " refused (see the line above)");
-    }
-    if (!sealedTranslations.empty() || !g_manifest->translations.empty()) {
-        if (const auto file = xm::modules::packFile(host, sealedTranslations, g_manifest->translations); file && !file->empty()) {
-            xm::addTranslations(*file);
-            if (PW_HAS(host, addTranslations))
-                host->addTranslations(file->c_str());
-        } else {
-            say("translations " + g_manifest->translations + " not found in modules/");
-        }
-    }
+    xm::modules::giveTheme(host, sealedTheme, g_manifest->theme);
+    xm::modules::giveTranslations(host, sealedTranslations, g_manifest->translations);
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    if (!g_manifest->build.empty()) {
-        if (const std::string build = xm::exeBuild(exe); build != g_manifest->build) {
-            say(std::format("game updated since its manifest: made on build {}, running {}", g_manifest->build, build));
-            host->notify(xm::tr("This game was updated since its menu was made: some of it may no longer work"));
-        }
-    }
+    xm::modules::sayIfUpdated(host, exe, g_manifest->build);
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
     addPages(host);

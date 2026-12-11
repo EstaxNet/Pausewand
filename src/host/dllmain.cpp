@@ -1,12 +1,14 @@
 #include "host/d3d12_overlay.hpp"
 #include "host/diagnostic.hpp"
 
+#include "core/anticheat.hpp"
 #include "core/i18n.hpp"
 #include "host/files.hpp"
 #include "host/log.hpp"
 #include "host/modules.hpp"
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <chrono>
 #include <cmath>
@@ -14,6 +16,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -196,6 +199,36 @@ void readMenuKey(const std::filesystem::path& dir)
     }
 }
 
+// A snapshot of the game's own modules; INVALID_HANDLE_VALUE when none could be taken.
+HANDLE moduleSnapshot()
+{
+    constexpr int kSnapshotTries = 10; // ERROR_BAD_LENGTH: a module loading meanwhile, the snapshot is asked again
+    HANDLE modules = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < kSnapshotTries && modules == INVALID_HANDLE_VALUE; ++i)
+        if ((modules = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0)) == INVALID_HANDLE_VALUE && GetLastError() != ERROR_BAD_LENGTH)
+            break;
+    return modules;
+}
+
+// The anti-cheat loaded in the game's own process, if any (its modules only: no other process is looked at), said in
+// the log; Pausewand then stays off, as it is for single-player play only.
+bool antiCheatLoaded()
+{
+    const HANDLE modules = moduleSnapshot();
+    if (modules == INVALID_HANDLE_VALUE) {
+        xm::log("the game's modules could not be listed: an anti-cheat loaded in it is not known");
+        return false;
+    }
+    MODULEENTRY32W entry{.dwSize = sizeof(entry)};
+    std::optional<std::string> found;
+    for (BOOL more = Module32FirstW(modules, &entry); more && !found; more = Module32NextW(modules, &entry))
+        if ((found = xm::antiCheatOf(xm::utf8(std::filesystem::path(entry.szModule)))))
+            xm::log("{} is loaded in the game ({}): it can be online, and Pausewand is for single-player play only: it stays off",
+                    *found, xm::utf8(std::filesystem::path(entry.szModule)));
+    CloseHandle(modules);
+    return found.has_value();
+}
+
 DWORD WINAPI start(LPVOID module)
 {
     wchar_t path[MAX_PATH];
@@ -216,11 +249,17 @@ DWORD WINAPI start(LPVOID module)
     if (GetPrivateProfileIntW(L"debug", L"clear", 0, (dir / L"Pausewand.ini").wstring().c_str()))
         xm::enableClearTest();
     readMenuKey(dir);
-    if (!xm::installD3D12Overlay())
+    if (antiCheatLoaded() || !xm::installD3D12Overlay())
         return 0;
     // The ASI is also loaded by processes that render nothing (crashpad_handler.exe, launch
     // relays): modules never start there.
     xm::waitForSwapchain();
+    // Looked at again once the game draws: an anti-cheat may load after Pausewand. The overlay hooked meanwhile shows
+    // nothing without a menu; it has no way to be taken out, and stays until the game closes.
+    if (antiCheatLoaded()) {
+        xm::log("no menu and no module start; the drawing hook made before it loaded stays until the game closes");
+        return 0;
+    }
 
     // What is shipped, in one compressed file next to the ASI (modules, packs, fonts, images), and what the player makes
     // (settings, saved positions), in a store of their own that no update replaces.

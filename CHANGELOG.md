@@ -9,6 +9,15 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Pausewand stays off in a game that loads an anti-cheat into its process (Easy Anti-Cheat, BattlEye, EA anticheat), looked at when it starts (then nothing is hooked) and again once the game draws (then no menu and no module start; the drawing hook made before stays until the game closes): such a game can be online, and Pausewand is for single-player play only. The log says which.
+- Memory kit (`memory_values`, [memory manifests](docs/memory.md)): a game with no names to read gets its menu from values found by signatures in its executable, then followed through pointers: `base`, `hold`, `show` and `amount` lines.
+
+### Fixed
+
+- REDengine 3: a `hold` switch turned on while the game already had its value gives the game's own back when turned off, once the game changed it meanwhile (it was kept at the held value).
+
 ## [0.7.1] - 2026-12-11
 
 ### Added

@@ -1,3 +1,4 @@
+#include "core/anticheat.hpp"
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
@@ -19,6 +20,7 @@
 #include "red3/files.hpp"
 #include "red3/bindings.hpp"
 #include "red3/manifest.hpp"
+#include "memory/manifest.hpp"
 #include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
 #include "red4/resources.hpp"
@@ -2204,6 +2206,15 @@ static void stopLines()
     CHECK(!parseManifest("stop Clock ClockSystem 310\n", error) && error.starts_with("line 1: stop"));
 }
 
+static void antiCheats()
+{
+    CHECK(xm::antiCheatOf("EasyAntiCheat_EOS.dll") == "Easy Anti-Cheat");
+    CHECK(xm::antiCheatOf("easyanticheat_x64.dll") == "Easy Anti-Cheat"); // any case
+    CHECK(xm::antiCheatOf("BEClient_x64.dll") == "BattlEye");
+    CHECK(!xm::antiCheatOf("EOSSDK-Win64-Shipping.dll")); // Epic's online services, not its anti-cheat
+    CHECK(!xm::antiCheatOf("dinput8.dll") && !xm::antiCheatOf(""));
+}
+
 static void literalLines()
 {
     std::string error;
@@ -3032,6 +3043,52 @@ static void red4Manifest()
     CHECK(xm::red4::nameHash("") == 0xCBF29CE484222325ull && xm::red4::nameHash("a") == 0xAF63DC4C8601EC8Cull);
 }
 
+static void memoryManifest()
+{
+    std::string error;
+    const auto memoryLines = [&](const std::string& lines) {
+        return xm::memory::parseManifest("game G\nexe G.exe\nengine memory\n" + lines, error);
+    };
+    const auto parsed = memoryLines("base Data 48 8B 05 ?? ?? ?? ?? 48 85 C0\nbase Flags disp=2 next=6 80 3D ?? ?? ?? ?? 00\n"
+                                    "hold \"No death\" Flags+1 byte:1\nhold Fast Data 8 F0 float:2.5\n"
+                                    "show Runes int Data 8 6C\namount Runes default=1000 Data 8 6C\n");
+    CHECK(parsed);
+    if (parsed) {
+        CHECK(parsed->bases.size() == 2 && parsed->bases[0].displacement == 3 && parsed->bases[0].next == 7 &&
+              parsed->bases[1].displacement == 2 && parsed->bases[1].next == 6);
+        const auto& death = parsed->holds.at(0);
+        CHECK(death.label == "No death" && death.place.base == "Flags" && death.place.offset == 1 && death.place.hops.empty() &&
+              death.kind == xm::memory::Kind::Byte && death.value == 1);
+        const auto& fast = parsed->holds.at(1);
+        CHECK(fast.kind == xm::memory::Kind::Float && fast.value == std::bit_cast<std::uint32_t>(2.5f) &&
+              fast.place.hops == std::vector<std::uint32_t>({0x8, 0xF0}));
+        CHECK(parsed->shows.at(0).kind == xm::memory::Kind::Int && parsed->amounts.at(0).amount == "1000" &&
+              parsed->amounts.at(0).place.hops.back() == 0x6C);
+        // Data at 0x1000 points at 0x2000, whose 8th byte points at 0x3000: the runes at 0x306C.
+        const std::map<std::uintptr_t, std::uintptr_t> memory{{0x1000, 0x2000}, {0x2008, 0x3000}};
+        const auto readPointer = [&](std::uintptr_t at) -> std::optional<std::uintptr_t> {
+            const auto found = memory.find(at);
+            return found == memory.end() ? std::nullopt : std::optional(found->second);
+        };
+        CHECK(xm::memory::follow(0x1000, parsed->shows[0].place, readPointer) == 0x306C);
+        CHECK(xm::memory::follow(0x5000, parsed->holds[0].place, readPointer) == 0x5001); // no hop: the global itself
+        CHECK(!xm::memory::follow(0x1100, parsed->shows[0].place, readPointer));          // nothing there yet
+        CHECK(xm::memory::baseAddress(0x400, parsed->bases[0], -0x10) == 0x400 + 7 - 0x10);
+    }
+    CHECK(!memoryLines("show Runes int Nowhere 8\n") && error.contains("no base line names Nowhere"));
+    CHECK(!memoryLines("base Data 48 8B\n") && error.contains("beyond the signature"));
+    CHECK(!memoryLines("base Data 48 ZZ 05 ?? ?? ?? ??\n") && error.contains("hexadecimal"));
+    CHECK(!memoryLines("base Data next=16 48 8B 05 ?? ?? ?? ??\n") && error.contains("0 to 15"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nbase Data 48 8B 0D ?? ?? ?? ??\n") && error.contains("given twice"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data byte:256\n") && error.contains("hold"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data G float:1\n") && error.contains("hold"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nshow X long Data\n") && error.contains("show"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\namount X default=many Data\n") && error.contains("amount"));
+    CHECK(!xm::memory::parseManifest("game G\nexe G.exe\nengine redengine3\n", error) && error.contains("memory"));
+    CHECK(!xm::memory::parseManifest("game G\nengine memory\n", error) && error.contains("exe"));
+    CHECK(!xm::memory::parseManifest("exe G.exe\nengine memory\n", error) && error.contains("game"));
+}
+
 static void red3Manifest()
 {
     std::string error;
@@ -3690,6 +3747,7 @@ int main()
     sdkFieldsAdded();
     manifestSyntax();
     red3Manifest();
+    memoryManifest();
     red4Bindings();
     red4Resources();
     red4Manifest();
@@ -3713,6 +3771,7 @@ int main()
     menuSections();
     boolArguments();
     literalLines();
+    antiCheats();
     stopLines();
     detectLines();
     recipesLine();

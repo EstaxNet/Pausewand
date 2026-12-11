@@ -79,6 +79,8 @@ which can be deleted at any time.
 
 - No `Pausewand.log` at all: the game never loaded `Pausewand.asi`. Check the ASI loader's name and its `global.ini`
   (above, the `plugins` folder).
+- `Pausewand.log` says an anti-cheat is loaded and Pausewand stays off: the game is running with its online
+  protection, and Pausewand only works in a game played offline, without it. Pausewand never turns an anti-cheat off.
 - `Pausewand.log`, next to `Pausewand.asi`, says what the menu found: the graphics API, the modules started, and why a
   module or a feature was not.
 - The menu's **Pausewand > Report a bug** page writes a report: the versions, the game's executable size and date, the

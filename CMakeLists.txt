@@ -25,7 +25,7 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_compile_options(imgui PRIVATE /W0)
 
-add_library(xm_core STATIC src/core/build.cpp src/core/manifest.cpp src/core/manifest_syntax.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp src/core/weights.cpp)
+add_library(xm_core STATIC src/core/anticheat.cpp src/core/build.cpp src/core/manifest.cpp src/core/manifest_syntax.cpp src/core/menu.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/i18n.cpp src/core/theme.cpp src/core/unreal.cpp src/core/weights.cpp)
 target_include_directories(xm_core PUBLIC src)
 
 # Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).
@@ -162,6 +162,16 @@ target_compile_definitions(xm_red4 PRIVATE NOMINMAX)
 pausewand_player_module(red4_values modules/red4_values/red4_values.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(red4_values PRIVATE xm_core xm_red4 xm_pack)
 
+# Memory kit: manifests of values found from the executable's code by signatures, then followed through pointers
+# (src/memory), for an engine with no names to read.
+add_library(xm_memory STATIC src/memory/manifest.cpp)
+target_include_directories(xm_memory PUBLIC src)
+target_link_libraries(xm_memory PUBLIC xm_core)
+
+# Player module for games read through their memory: the Player page, from a memory manifest.
+pausewand_player_module(memory_values modules/memory_values/memory_values.cpp)
+target_link_libraries(memory_values PRIVATE xm_core xm_memory xm_pack)
+
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
 pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
@@ -178,10 +188,10 @@ enable_testing()
 
 # A game's manifest and translations read as the kits read them, without the game (tools/pwcheck).
 add_executable(pwcheck tools/pwcheck/pwcheck.cpp)
-target_link_libraries(pwcheck PRIVATE xm_core xm_cry xm_red3 xm_red4)
+target_link_libraries(pwcheck PRIVATE xm_core xm_cry xm_red3 xm_red4 xm_memory)
 
 add_executable(core_tests tests/core_tests.cpp)
-target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_red3 xm_red4 xm_pack xm_store)
+target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_red3 xm_red4 xm_memory xm_pack xm_store)
 target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)
 

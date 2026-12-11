@@ -30,6 +30,7 @@
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/manifest_start.hpp"
 #include "camera.hpp"
 #include "positions.hpp"
 #include "unreal/calls.hpp"
@@ -1411,30 +1412,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     }
     descriptions::g_byLabel = manifest->descriptions; // before any page is built
     // The game's look: the theme sealed with the manifest, else the theme file the manifest names, in modules/ too.
-    // Fonts are relative to modules/.
-    if (!sealedTheme.empty() || !manifest->theme.empty()) {
-        const std::string text = xm::modules::packFile(host, sealedTheme, manifest->theme).value_or("");
-        if (text.empty())
-            say("theme " + manifest->theme + " not found in modules/");
-        else if (!host->theme(text.c_str(), "modules"))
-            say("theme " + manifest->theme + " refused (see the line above)");
-    }
-    // The game's own texts (its places, its items' kinds), sealed with the manifest or the file it names: to the menu,
-    // which shows them, and to this module's copy of the translations, for what it says itself.
-    if (!sealedTranslations.empty() || !manifest->translations.empty()) {
-        const std::optional<std::string> file = xm::modules::packFile(host, sealedTranslations, manifest->translations);
-        if (!file)
-            say("translations " + manifest->translations + " not found in modules/");
-        else if (file->empty())
-            say("translations " + manifest->translations + " is empty");
-        else {
-            xm::addTranslations(*file); // this module's own messages, whatever the menu's version
-            if (PW_HAS(host, addTranslations))
-                host->addTranslations(file->c_str());
-            else
-                say("translations shown in English by this menu, older than SDK 1.4");
-        }
-    }
+    xm::modules::giveTheme(host, sealedTheme, manifest->theme);
+    xm::modules::giveTranslations(host, sealedTranslations, manifest->translations);
     if (manifest->engine != "unreal5" && manifest->engine != "unreal4") { // the same reader works on 4.27 (seen in an RPG)
         say("manifest engine " + manifest->engine + " not handled by this module");
         return false;

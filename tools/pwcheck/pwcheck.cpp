@@ -2,13 +2,14 @@
 //
 //     pwcheck <manifest>...
 //
-// For each: the engine line picks the parser (unreal4/unreal5, cryengine, redengine3, redengine4); the translations line's
+// For each: the engine line picks the parser (unreal4/unreal5, cryengine, redengine3, redengine4, memory); the translations line's
 // file is read as the menu reads it. Prints "ok" or what is wrong; exits 1 when anything is.
 
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
 #include "core/manifest_syntax.hpp"
 #include "cry/manifest.hpp"
+#include "memory/manifest.hpp"
 #include "red3/manifest.hpp"
 #include "red4/manifest.hpp"
 
@@ -55,6 +56,8 @@ std::string parsed(std::string_view text, const std::string& engine)
         read = xm::red3::parseManifest(text, error).has_value();
     else if (engine == "redengine4")
         read = xm::red4::parseManifest(text, error).has_value();
+    else if (engine == "memory")
+        read = xm::memory::parseManifest(text, error).has_value();
     else
         return "no kit for engine \"" + engine + "\"";
     return read ? "" : error.empty() ? "refused" : error;

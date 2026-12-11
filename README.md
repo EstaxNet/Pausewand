@@ -16,8 +16,8 @@ functions to call), and the module builds the menu from it. CryEngine games (`cr
 REDengine 3 games (`red3_values`, the game's own console commands and reflection) and REDengine 4 games (`red4_values`,
 the game's own functions through its engine's registry) are supported the same way.
 
-**Single-player only.** Pausewand is not meant for online games, and does not bypass anti-cheat or DRM. The runtime
-never connects to the network.
+**Single-player only.** Pausewand is not meant for online games, and does not bypass anti-cheat or DRM. When an
+anti-cheat is loaded in the game, Pausewand stays off. The runtime never connects to the network.
 
 ![The menu's Player page, in the test host](docs/images/menu-player.png)
 
@@ -45,6 +45,7 @@ module driven by a text manifest. [How it works](docs/architecture.md) follows a
 | Support an Unreal game without code | [Unreal manifests](docs/manifest.md), a tutorial then the reference |
 | Support a CryEngine game without code | [CryEngine manifests](docs/cryengine.md): lines of Lua the game runs |
 | Support a REDengine 3 game without code | [REDengine 3 manifests](docs/redengine3.md): the game's console commands and reflection |
+| Support a game with no names to read | [Memory manifests](docs/memory.md): values found by signatures, then pointers |
 | Support a REDengine 4 game without code | [REDengine 4 manifests](docs/redengine4.md): calls of the game's own functions |
 | Write a module for any game | [Writing a module](docs/sdk.md), a first module in four steps |
 | Give a game its look | [Themes](docs/themes.md) |

@@ -1,7 +1,6 @@
 // "Game values" module for CryEngine games: infinite health, stamina..., money and the inventory, from a manifest whose
 // lines are Lua the game's own script system runs (cry/script, cry/manifest). The counterpart of unreal_values.
 
-#include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
 #include "cry/manifest.hpp"
@@ -18,6 +17,7 @@
 #include "../common/fov.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
+#include "../common/manifest_start.hpp"
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 
@@ -162,8 +162,7 @@ void shownValue(void* user, char* buffer, std::size_t size)
 
 const char* describedOr(const std::string& row, const char* fallback)
 {
-    const auto found = g_manifest->descriptions.find(row);
-    return found != g_manifest->descriptions.end() ? found->second.c_str() : fallback;
+    return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
 }
 
 // The switch lines: each given to the game when it changes, and again after each load while on (by the worker). One
@@ -1393,33 +1392,17 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         return false;
     }
     g_manifest = new xm::cry::Manifest(std::move(*manifest));
-    if (!sealedTheme.empty() || !g_manifest->theme.empty()) {
-        const std::string text = xm::modules::packFile(host, sealedTheme, g_manifest->theme).value_or("");
-        if (text.empty())
-            say("theme " + g_manifest->theme + " not found in modules/");
-        else if (!host->theme(text.c_str(), "modules"))
-            say("theme " + g_manifest->theme + " refused (see the line above)");
-    }
-    if (!sealedTranslations.empty() || !g_manifest->translations.empty()) {
-        if (const auto file = xm::modules::packFile(host, sealedTranslations, g_manifest->translations); file && !file->empty()) {
-            xm::addTranslations(*file);
-            if (PW_HAS(host, addTranslations))
-                host->addTranslations(file->c_str());
-        } else {
-            say("translations " + g_manifest->translations + " not found in modules/");
-        }
-    }
+    xm::modules::giveTheme(host, sealedTheme, g_manifest->theme);
+    xm::modules::giveTranslations(host, sealedTranslations, g_manifest->translations);
     // The game's code is in the script DLL: its build tells an update, not the small launcher executable.
     if (!g_manifest->build.empty()) {
         wchar_t path[MAX_PATH] = {};
         const HMODULE script = g_manifest->script.empty() ? nullptr : GetModuleHandleA(g_manifest->script.c_str());
         GetModuleFileNameW(script, path, MAX_PATH);
-        if (!g_manifest->script.empty() && !script) {
+        if (!g_manifest->script.empty() && !script)
             say(g_manifest->script + " not loaded yet: the game's build not checked");
-        } else if (const std::string build = xm::exeBuild(path); build != g_manifest->build) {
-            say(std::format("game updated since its manifest: made on build {}, running {}", g_manifest->build, build));
-            host->notify(xm::tr("This game was updated since its menu was made: some of it may no longer work"));
-        }
+        else
+            xm::modules::sayIfUpdated(host, path, g_manifest->build);
     }
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
