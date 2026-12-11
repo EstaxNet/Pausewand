@@ -1,0 +1,63 @@
+#pragma once
+
+// The memory_values module's access to the game: its memory (read and written through the process's own handle), the
+// manifest's bases found by their signatures, the places followed from them, and the jobs run beside the game (its
+// worker) or in it (the tick line's function). Shared by the module's parts.
+
+#include "memory/manifest.hpp"
+
+#include <pausewand.h>
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace game {
+
+// Set once by pw_module_start, before any thread of the module: read-only after.
+extern const PwHost* g_host;
+extern const xm::memory::Manifest* g_manifest; // lives as long as the game: rows point into it
+
+void say(const std::string& text);
+
+bool readBytes(std::uintptr_t address, void* out, std::size_t size);
+bool writeBytes(std::uintptr_t address, const void* in, std::size_t size);
+std::optional<std::uintptr_t> readPointer(std::uintptr_t address);
+template <typename T>
+std::optional<T> readAs(std::uintptr_t address)
+{
+    T value{};
+    return readBytes(address, &value, sizeof(value)) ? std::optional(value) : std::nullopt;
+}
+
+// The bases: made before the worker starts, then looked for by it (findAllBases), each usable once found.
+void makeBases();
+void findAllBases();
+std::uintptr_t baseNamed(const std::string& name);
+std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place);
+std::optional<std::uint32_t> valueAt(const xm::memory::Place& place, xm::memory::Kind kind);
+bool setValue(const xm::memory::Place& place, xm::memory::Kind kind, std::uint32_t value);
+
+// The game's text as UTF-8.
+std::string utf8(std::u16string_view text);
+
+// A table's rows (params line): each its id and where its data lies; none before the game has it.
+using ParamRows = std::vector<std::pair<std::uint64_t, std::uintptr_t>>;
+std::optional<ParamRows> tableRows(std::uintptr_t list, const std::string& table); // from the params list there
+std::optional<ParamRows> tableRows(const std::string& table);
+
+// Jobs: on the worker (later, run by runLater at each of its passes), or on the game's own thread once the tick line's
+// function is detoured (hookTick), else on the worker; those the game did not take dropped (dropStaleGameJobs).
+void later(std::function<void()> job);
+void runLater();
+void onGameThread(std::function<void()> job);
+void dropStaleGameJobs();
+void hookTick();
+bool tickHooked(); // gives run on the game's own thread (synchronous with its state)
+void setWorkerThread(); // the worker's id, for the log
+
+} // namespace game

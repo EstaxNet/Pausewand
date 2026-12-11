@@ -14,12 +14,64 @@
 //                                       signature's first match in the executable ("48 8B 05 ?? ?? ?? ?? 48 85 C0",
 //                                       ?? any byte), the 32-bit displacement at disp bytes into it (3 by default)
 //                                       added to the match's address plus next (7 by default: the instruction's end)
-//     hold <label> <place> <byte:<n>|int:<n>|float:<x>>   a switch on the Player page keeping that value there while
-//                                       on (one byte, or four), written again a few times a second (a load remakes
-//                                       it); the game's own given back when off
+//     base <name> +code <signature>     a function's address: the signature's match itself (for give)
+//     hold <label> <place> <byte:<n>|int:<n>|float:<x>|bit:<n>>   a switch on the Player page keeping that value there
+//                                       while on (one byte, or four; bit: only that bit of the byte set, 0 the
+//                                       lowest, the others left as the game has them), written again a few times a
+//                                       second (a load remakes it); the game's own given back when off
+//     multiplier [world] <label> <factors> <place>   a choice on the Player page, or the World page, multiplying the
+//                                       float there by the one chosen (factors above 0, one of them 1, the default:
+//                                       "1,1.5,2" or "0.25,0.5,1,2,4"): the game's own times it, written again a few
+//                                       times a second (a load remakes it); 1 gives it back
 //     show <label> <byte|int|float> <place>   a value shown at the top of the Player page
 //     amount <label> default=<n> <place>   an amount typed on the Player page, added to the int there at each Enter
 //                                       (a negative one takes away; never below 0)
+//     position <place>                  where the character stands: three floats there, x, y and z, read and written
+//                                       (the World page's saved positions; with area)
+//     area [tile=<size>] <place>        the int naming the map those coordinates belong to: a position is only gone
+//                                       back to on the same one. With tile, a map cut into square tiles of that size:
+//                                       the int's bytes, high to low, are the map, the tile's column and row, and a
+//                                       part; the map is its first byte, and coordinates count from the map's corner
+//                                       (x plus column times size, z plus row times size), across its tiles
+//     located <place>                   where the character stands in the area's own frame, three floats, when the
+//                                       position line's are in another (a physics block's): positions are saved from
+//                                       these, and going back moves the position by the difference
+// The Add items page, from the game's own tables and texts in memory (messages, params, items and give together):
+//     messages <place>                  the game's texts: the place holds a pointer to a table of text files (FMG,
+//                                       version 2), one per category, in the language the game runs in
+//     params <place>                    the game's tables: the place holds the list of their entries (begin, end), each
+//                                       its name and its rows (id, data)
+//     items <Group> names=<n>[,<n>...] [captions=<n>[,<n>...]] kind=<hex> [icon=<hex>] [+nolevels] <Table> [filter]...   a group of
+//                                       the page: the rows of that table named in a text category n (the first naming
+//                                       it; an expansion's texts lie apart), captions their descriptions; given
+//                                       as kind plus the row's id; +nolevels leaves out the names ending " +<n>" (a
+//                                       better copy of another); a filter keeps the rows whose byte@<hex>, u16@<hex>
+//                                       (in the row's data), id%<m> (the id modulo m) or digit<k> (the id's decimal
+//                                       digit k, 0 the units) is one of the values given ("byte@3E=7,8")
+//     raise <label> [above=<m>] <Table> <byte|u16>@<hex>=<n>...   a switch on the Player page raising that field of
+//                                       every row of the table (params line) to at least n while on ("u16@3A=999":
+//                                       each item's most carried), only where the row's own is above m (0 without
+//                                       above: a row at 0 stays; "above=1": a unique item stays unique); a row's own given back when off,
+//                                       where the game left n
+//     give <function> <place>           gives items: the base's function (+code) called with the pointer the place
+//                                       holds, a request (1, the item, its quantity, -1, -1), a word to write and 0
+//     archives <name>...                the game's archives beside its executable, each an index (<name>.bhd) whose blocks
+//                                       its RSA public key (PEM, in the executable: tried in turn) decrypts, and its data
+//                                       (<name>.bdt)
+//     pictures <index> <data> <name>    the items' pictures: a container (its index and data's paths in the archives),
+//                                       each picture a compressed texture file named so, {icon} its items line's icon
+//                                       number ({icon:5}: padded with zeros to 5 digits)
+//     tick <function>                   a function the game calls often on its own thread (+code): gives run there, in
+//                                       the game's own flow, rather than on the module's thread beside it
+// The Inventory page (with the Add items page's lines):
+//     inventory size=<n> item=<hex> quantity=<hex> [levels=<n>] <place>   what the character carries: the place holds a
+//                                       pointer to its entries, n bytes each, the item's id (as give takes it) and its
+//                                       quantity at those offsets (32 bits each); levels: an item whose id is not in the
+//                                       catalog is named after the one levels below it, its id modulo levels its "+"
+//     inventorycount <place>            how many entries are used (an int), from the first
+//     storage <place>                   what the character stored (its chest), entries as the inventory's; with
+//     storagecount <place>              how many are used: with a tick line, a give the game refused is then told
+//                                       apart (nothing more carried nor stored), rather than said added
 //     describe <row text> <line>        an explanation under that row
 //     section <title> <row text>...     those rows under a heading the player opens and closes
 //
@@ -49,7 +101,35 @@ struct Base {
     std::string signature;
     int displacement = kDefaultDisplacement;
     int next = kDefaultNext;
+    bool code = false; // +code: the match itself, a function
 };
+
+// An items line's filter: which field of a row, and the values kept.
+struct ItemFilter {
+    enum class Field { Byte, U16, IdModulo, Digit } field = Field::Byte;
+    std::uint32_t at = 0; // the byte's or u16's offset in the row, the modulo, or the digit's rank
+    std::vector<std::int64_t> values;
+};
+
+struct ItemGroup {
+    std::string group;
+    std::string table;
+    std::vector<int> names, captions; // text categories, the first naming a row winning
+    std::uint32_t kind = 0;         // added to a row's id to name the item to give
+    bool noLevels = false;
+    std::optional<std::uint32_t> icon; // icon=<hex>: where a row's picture number lies (16 bits)
+    std::vector<ItemFilter> filters;
+};
+
+// Whether a row (its id, and its data read by `byteAt`/`u16At`) passes every filter.
+bool kept(const ItemGroup& group, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
+          const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At);
+// A pictures line's name for an icon number: {icon} replaced by it, {icon:<n>} padded with zeros to n digits.
+std::string pictureName(const std::string& pattern, std::uint32_t icon);
+// Whether a name ends " +<digits>" (a better copy of another item).
+bool leveled(std::u16string_view name);
+// Whether the game names nothing: no text, a placeholder ("[ERROR]..."), or only spaces.
+bool unnamed(std::u16string_view name);
 
 // Where a value lies: a base's address plus offset, then each hop read through a pointer and added to.
 struct Place {
@@ -68,7 +148,8 @@ struct Hold {
     std::string label;
     Place place;
     Kind kind = Kind::Byte;
-    std::uint32_t value = 0; // its bits (a float's too)
+    std::uint32_t value = 0;         // its bits (a float's too)
+    std::optional<std::uint8_t> bit; // bit:<n>: only that bit of the byte set (value 1)
 };
 
 struct Show {
@@ -83,12 +164,56 @@ struct Amount {
     Place place;
 };
 
+struct Multiplier {
+    bool world = false; // on the World page
+    std::string label;
+    std::vector<float> factors;
+    Place place;
+};
+
+// A raise line's field: a byte or 16 bits at `at` in each row, raised to `least`.
+struct RaisedField {
+    bool wide = false; // 16 bits, else a byte
+    std::uint32_t at = 0;
+    std::uint32_t least = 0;
+    std::uint32_t size() const { return wide ? sizeof(std::uint16_t) : sizeof(std::uint8_t); } // its bytes
+};
+
+struct Raise {
+    std::string label, table;
+    std::vector<RaisedField> fields;
+    std::uint32_t above = 0; // only fields whose own value is above it raised (above=)
+};
+
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu;
     std::vector<Base> bases;
     std::vector<Hold> holds;
     std::vector<Show> shows;
     std::vector<Amount> amounts;
+    std::vector<Multiplier> multipliers;
+    std::vector<Raise> raises;           // raise lines: with params
+    std::optional<Place> position, area; // position and area lines: both or neither
+    std::optional<Place> located;        // the located line: with position
+    std::uint32_t tile = 0;              // the area line's tile size, 0 without
+    std::optional<Place> messages, params; // messages and params lines
+    std::vector<ItemGroup> items;          // items lines, in the page's order
+    std::string giveFunction;               // the give line's base (+code)
+    std::optional<Place> giveManager;       // and its place
+    bool catalog() const { return messages && params && giveManager && !items.empty(); }
+    struct Inventory {
+        Place entries;
+        std::uint32_t size = 0, item = 0, quantity = 0, levels = 0;
+    };
+    std::string tick;                     // the tick line's base (+code), "" without
+    std::vector<std::string> archives;    // archives line
+    struct Pictures {
+        std::string index, data, name;
+    };
+    std::optional<Pictures> pictures;     // pictures line
+    std::optional<Inventory> inventory;   // inventory line
+    std::optional<Place> inventoryCount;  // inventorycount line
+    std::optional<Place> storage, storageCount; // storage and storagecount lines: both, with inventory
     std::map<std::string, std::string> descriptions; // describe lines: row text -> its line
     std::vector<syntax::Section> sections;
 };

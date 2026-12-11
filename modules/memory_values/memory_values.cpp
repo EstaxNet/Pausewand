@@ -10,129 +10,41 @@
 #endif
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
+#include "../common/positions.hpp"
+#include "../common/factor_choice.hpp"
 #include "../common/sections.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "catalog.hpp"
+#include "game.hpp"
+
 namespace {
 
-const PwHost* g_host = nullptr;
-const xm::memory::Manifest* g_manifest = nullptr; // lives as long as the game: rows point into it
-
-void say(const std::string& text)
-{
-    g_host->log(g_host, text.c_str());
-}
+using namespace game;
 
 const char* describedOr(const std::string& row, const char* fallback)
 {
     return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
-}
-
-// ---- The game's memory, read and written through the process's own handle: a page that is not there (an object
-// freed meanwhile) fails the call instead of crashing the game.
-
-bool readBytes(std::uintptr_t address, void* out, std::size_t size)
-{
-    SIZE_T done = 0;
-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, size, &done) && done == size;
-}
-
-bool writeBytes(std::uintptr_t address, const void* in, std::size_t size)
-{
-    SIZE_T done = 0;
-    return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), in, size, &done) && done == size;
-}
-
-std::optional<std::uintptr_t> readPointer(std::uintptr_t address)
-{
-    std::uintptr_t pointer = 0;
-    return readBytes(address, &pointer, sizeof(pointer)) ? std::optional(pointer) : std::nullopt;
-}
-
-// ---- Bases: each signature looked for in the executable's code (the host's find); again every few seconds until all
-// are found or kBasesSaid went by (some games put parts of their code in place only once they run).
-
-// One per base line, 0 not found yet: written once by the worker, read by the render thread too (each atomic).
-std::unique_ptr<std::atomic<std::uintptr_t>[]> g_bases;
-
-constexpr auto kBasesRetry = std::chrono::seconds(5);
-constexpr auto kBasesSaid = std::chrono::minutes(2); // still missing after this long: given up, said once in the log
-
-// The bases not found yet looked for once more; true when all are found.
-bool findBases()
-{
-    const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    bool all = true;
-    for (std::size_t i = 0; i < g_manifest->bases.size(); ++i) {
-        if (g_bases[i])
-            continue;
-        const xm::memory::Base& base = g_manifest->bases[i];
-        const std::uintptr_t match = g_host->find(base.signature.c_str());
-        std::int32_t displacement = 0;
-        if (!match || !readBytes(match + base.displacement, &displacement, sizeof(displacement))) {
-            all = false;
-            continue;
-        }
-        g_bases[i] = xm::memory::baseAddress(match, base, displacement); // its rows work from now on
-        say(std::format("base {}: at +{:#x}", base.name, g_bases[i] - image));
-    }
-    return all;
-}
-
-// The bases looked for until all are found; those missing after kBasesSaid said once (their rows do nothing).
-void findAllBases()
-{
-    const auto giveUp = std::chrono::steady_clock::now() + kBasesSaid;
-    while (!findBases()) {
-        if (std::chrono::steady_clock::now() >= giveUp) {
-            for (std::size_t i = 0; i < g_manifest->bases.size(); ++i)
-                if (!g_bases[i])
-                    say("base " + g_manifest->bases[i].name + ": its signature is not in this game's executable (a game update?)");
-            break;
-        }
-        std::this_thread::sleep_for(kBasesRetry);
-    }
-}
-
-// Where a place lies now; none before its base is found, or while the game has not made it.
-std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place)
-{
-    for (std::size_t i = 0; i < g_manifest->bases.size(); ++i)
-        if (g_manifest->bases[i].name == place.base) {
-            const std::uintptr_t base = g_bases[i];
-            return base ? xm::memory::follow(base, place, readPointer) : std::nullopt;
-        }
-    return std::nullopt;
-}
-
-std::optional<std::uint32_t> valueAt(const xm::memory::Place& place, xm::memory::Kind kind)
-{
-    std::uint32_t value = 0;
-    const auto address = addressOf(place);
-    return address && readBytes(*address, &value, xm::memory::sizeOf(kind)) ? std::optional(value) : std::nullopt;
-}
-
-bool setValue(const xm::memory::Place& place, xm::memory::Kind kind, std::uint32_t value)
-{
-    const auto address = addressOf(place);
-    return address && writeBytes(*address, &value, xm::memory::sizeOf(kind));
 }
 
 // ---- Held values (hold lines): kept at the line's value while on, written again at each pass where the game has
@@ -145,11 +57,38 @@ struct HeldState {
 };
 std::unique_ptr<HeldState[]> g_held;
 
+// A bit:<n> hold: only that bit kept set, its own state (0 or 1) given back when off, the byte's others as they are.
+void applyBitHold(const xm::memory::Hold& line, HeldState& held, bool on)
+{
+    const auto now = valueAt(line.place, xm::memory::Kind::Byte);
+    if (!now)
+        return; // not made yet (a load)
+    const std::uint32_t mask = 1u << *line.bit;
+    const std::uint32_t bit = (*now & mask) ? 1 : 0;
+    if (!on) {
+        if (held.given && held.own && bit != *held.own &&
+            !setValue(line.place, xm::memory::Kind::Byte, *held.own ? *now | mask : *now & ~mask))
+            return; // the write failed: tried again at the next pass
+        held.given = false;
+        held.own.reset();
+        return;
+    }
+    if (!held.own && !bit) // already set when switched on: the game's own taken when it differs
+        held.own = 0u;
+    if (!bit)
+        setValue(line.place, xm::memory::Kind::Byte, *now | mask);
+    held.given = true;
+}
+
 void applyHolds()
 {
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i) {
         const xm::memory::Hold& line = g_manifest->holds[i];
         HeldState& held = g_held[i];
+        if (line.bit) {
+            applyBitHold(line, held, std::atomic_ref(held.on).load());
+            continue;
+        }
         if (!std::atomic_ref(held.on).load()) {
             if (held.given && held.own && !setValue(line.place, line.kind, *held.own) && valueAt(line.place, line.kind))
                 continue; // there, the write failed: tried again at the next pass
@@ -165,6 +104,114 @@ void applyHolds()
         if (*now != line.value)
             setValue(line.place, line.kind, line.value);
         held.given = true;
+    }
+}
+
+// ---- Raised tables (raise lines): while on, each field of a table's rows raised to the line's least once the game has
+// the table (its tables stay where they are once loaded); each row's own given back when off.
+
+struct RaisedRow {
+    std::uintptr_t address = 0;                     // the field's, in one row
+    const xm::memory::RaisedField* field = nullptr; // its line's (the manifest lives as long as the game)
+    std::uint32_t own = 0;
+};
+struct RaiseState {
+    bool on = false;              // the menu's switch (read through atomic_ref)
+    std::vector<RaisedRow> given; // the fields raised (the worker's)
+    bool applied = false;         // the worker's
+    bool saidMissing = false;     // the worker's
+};
+std::unique_ptr<RaiseState[]> g_raised;
+
+std::optional<std::uint32_t> fieldAt(std::uintptr_t address, const xm::memory::RaisedField& field)
+{
+    std::uint32_t value = 0;
+    return readBytes(address, &value, field.size()) ? std::optional(value) : std::nullopt;
+}
+
+bool setField(std::uintptr_t address, const xm::memory::RaisedField& field, std::uint32_t value)
+{
+    return writeBytes(address, &value, field.size());
+}
+
+// Every row's fields below the line's least (and above its floor) raised, each own kept; false before the game has the
+// table.
+bool raiseTable(const xm::memory::Raise& line, RaiseState& state)
+{
+    const auto rows = tableRows(line.table);
+    if (!rows || rows->empty())
+        return false;
+    for (const auto& [id, data] : *rows)
+        for (const xm::memory::RaisedField& field : line.fields) {
+            const std::uintptr_t address = data + field.at;
+            const auto own = fieldAt(address, field);
+            if (own && *own > line.above && *own < field.least && setField(address, field, field.least))
+                state.given.push_back({address, &field, *own});
+        }
+    say(std::format("{}: {} fields of {} raised", line.label, state.given.size(), line.table));
+    return true;
+}
+
+// Each field raised given its own back, unless the game changed it since.
+void lowerTable(RaiseState& state)
+{
+    for (const RaisedRow& row : state.given)
+        if (fieldAt(row.address, *row.field) == row.field->least)
+            setField(row.address, *row.field, row.own);
+    state.given.clear();
+}
+
+void applyRaises()
+{
+    for (std::size_t i = 0; i < g_manifest->raises.size(); ++i) {
+        const xm::memory::Raise& line = g_manifest->raises[i];
+        RaiseState& state = g_raised[i];
+        const bool on = std::atomic_ref(state.on).load();
+        if (on && !state.applied) {
+            state.applied = raiseTable(line, state);
+            if (!state.applied && !state.saidMissing) {
+                state.saidMissing = true;
+                say(line.label + ": no table " + line.table + " among the params yet");
+            }
+        } else if (!on && state.applied) {
+            lowerTable(state);
+            state.applied = false;
+        }
+    }
+}
+
+// ---- Multipliers (multiplier lines): the float there kept at the game's own times the factor chosen, at each pass;
+// ×1 gives the game's own back.
+
+struct MultiplierState {
+    int chosen = 0;                    // the menu's choice (read through atomic_ref)
+    std::optional<std::uint32_t> own;  // the game's own value's bits, read before the first write (the worker's)
+    std::uint32_t written = 0;         // the bits last written there, to tell them from a new value of the game's (the worker's)
+    xm::modules::FactorChoice row;     // the choice's options, kept for the host
+};
+std::unique_ptr<MultiplierState[]> g_multipliers;
+
+void applyMultipliers()
+{
+    for (std::size_t i = 0; i < g_manifest->multipliers.size(); ++i) {
+        const xm::memory::Multiplier& line = g_manifest->multipliers[i];
+        MultiplierState& state = g_multipliers[i];
+        const float factor = state.row.factor(std::atomic_ref(state.chosen).load());
+        const auto now = valueAt(line.place, xm::memory::Kind::Float);
+        if (!now)
+            continue; // not made yet (a load): written once it is there
+        if (factor == 1.0f) { // the game's own
+            // Given back only over the value written: another one there is the game's own since.
+            if (state.own && (*now != state.written || setValue(line.place, xm::memory::Kind::Float, *state.own)))
+                state.own.reset(); // read again at the next choice: an older one would undo the game's own since
+            continue;
+        }
+        // Neither the game's own known nor the last value written: the game set a new one of its own, multiplied from now.
+        if (!state.own || (*now != *state.own && *now != state.written))
+            state.own = now;
+        const auto wanted = std::bit_cast<std::uint32_t>(std::bit_cast<float>(*state.own) * factor);
+        if (*now != wanted && setValue(line.place, xm::memory::Kind::Float, wanted))
+            state.written = wanted;
     }
 }
 
@@ -251,14 +298,77 @@ void addAmount(const PwHost* host, PwPage* page, const xm::memory::Amount& line)
     g_amounts.push_back(std::move(row));
 }
 
+// ---- Saved positions (position and area lines): the World page's, read and moved on the worker.
+
+constexpr std::size_t kCoordinates = 3; // x, y, z: floats one after the other
+
+using Coordinates = std::array<float, kCoordinates>;
+
+std::optional<Coordinates> coordinatesAt(const xm::memory::Place& place)
+{
+    Coordinates xyz{};
+    const auto at = addressOf(place);
+    return at && readBytes(*at, xyz.data(), sizeof(xyz)) ? std::optional(xyz) : std::nullopt;
+}
+
+// An area line's int with tiles: its bytes, high to low, the map, the tile's column and row, a part.
+constexpr unsigned kMapShift = 24, kColumnShift = 16, kRowShift = 8, kByteMask = 0xFF;
+
+// Where the character stands in the area's frame: the located line's coordinates, else the position line's; with
+// tiles, the map alone and coordinates from its corner (column and row times the tile's size added).
+std::optional<xm::modules::positions::Place> characterPlace()
+{
+    const auto xyz = coordinatesAt(g_manifest->located ? *g_manifest->located : *g_manifest->position);
+    const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
+    if (!xyz || !area)
+        return std::nullopt;
+    if (!g_manifest->tile)
+        return xm::modules::positions::Place{std::format("{:08X}", *area), (*xyz)[0], (*xyz)[1], (*xyz)[2]};
+    const double size = g_manifest->tile;
+    const unsigned column = (*area >> kColumnShift) & kByteMask, row = (*area >> kRowShift) & kByteMask;
+    return xm::modules::positions::Place{std::format("{:02X}", *area >> kMapShift), (*xyz)[0] + column * size, (*xyz)[1],
+                                         (*xyz)[2] + row * size};
+}
+
+// The position line's coordinates set so that the character stands at `place`: written as they are, or with a
+// located line or tiles, moved by the difference between `place` and where it stands now (the two frames differ).
+bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
+{
+    const Coordinates target{static_cast<float>(place.x), static_cast<float>(place.y), static_cast<float>(place.z)};
+    auto xyz = target;
+    if (g_manifest->located || g_manifest->tile) {
+        const auto here = characterPlace(); // in the same frame as `place`
+        const auto moved = coordinatesAt(*g_manifest->position);
+        if (!here || !moved) {
+            why = "the character is not there yet";
+            return false;
+        }
+        const double difference[kCoordinates] = {place.x - here->x, place.y - here->y, place.z - here->z};
+        for (std::size_t i = 0; i < kCoordinates; ++i)
+            xyz[i] = static_cast<float>((*moved)[i] + difference[i]);
+    }
+    const auto at = addressOf(*g_manifest->position);
+    if (at && writeBytes(*at, xyz.data(), sizeof(xyz)))
+        return true;
+    why = "the character is not there yet";
+    return false;
+}
+
 constexpr auto kPass = std::chrono::milliseconds(250);
 
 void work()
 {
+    setWorkerThread();
     findAllBases();
+    hookTick();
     auto nextShown = std::chrono::steady_clock::now();
     for (;;) {
+        runLater();
+        dropStaleGameJobs();
+        catalog::pass();
         applyHolds();
+        applyRaises();
+        applyMultipliers();
         if (const auto now = std::chrono::steady_clock::now(); now >= nextShown) {
             nextShown = now + kShownEvery;
             readShown();
@@ -283,6 +393,32 @@ void addPages(const PwHost* host)
         host->toggle(player, label.c_str(), &g_held[i].on);
         host->describe(player, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
     }
+    g_raised = std::make_unique<RaiseState[]>(manifest.raises.size());
+    for (std::size_t i = 0; i < manifest.raises.size(); ++i) {
+        const std::string& label = manifest.raises[i].label;
+        host->toggle(player, label.c_str(), &g_raised[i].on);
+        host->describe(player, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
+    }
+    g_multipliers = std::make_unique<MultiplierState[]>(manifest.multipliers.size());
+    const auto addMultipliers = [&](PwPage* page, bool world) {
+        for (std::size_t i = 0; i < manifest.multipliers.size(); ++i) {
+            const xm::memory::Multiplier& line = manifest.multipliers[i];
+            if (line.world != world)
+                continue;
+            g_multipliers[i].row.add(host, page, line.label, &g_multipliers[i].chosen, line.factors);
+            host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
+        }
+    };
+    addMultipliers(player, false);
+    if (!manifest.position && std::ranges::none_of(manifest.multipliers, &xm::memory::Multiplier::world))
+        return;
+    PwPage* world = host->page(host->root, "World");
+    host->decorate(world, "world", "");
+    xm::modules::giveSections(host, world, manifest.sections);
+    addMultipliers(world, true);
+    if (manifest.position)
+        xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
+                                    {characterPlace, moveCharacter, [](std::function<void()> job) { later(std::move(job)); }});
 }
 
 } // namespace
@@ -308,8 +444,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
         host->supportVersion(g_manifest->supportVersion.c_str());
     // Before the rows that read it and the worker that writes it.
-    g_bases = std::make_unique<std::atomic<std::uintptr_t>[]>(g_manifest->bases.size());
+    makeBases();
     addPages(host);
+    catalog::addPages(host, [] { return !g_manifest->position || characterPlace().has_value(); });
     std::thread(work).detach();
     return true;
 }

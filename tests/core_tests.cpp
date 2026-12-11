@@ -21,6 +21,9 @@
 #include "red3/bindings.hpp"
 #include "red3/manifest.hpp"
 #include "memory/manifest.hpp"
+#include "memory/texts.hpp"
+#include "memory/archives.hpp"
+#include "core/detour.hpp"
 #include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
 #include "red4/resources.hpp"
@@ -3043,6 +3046,223 @@ static void red4Manifest()
     CHECK(xm::red4::nameHash("") == 0xCBF29CE484222325ull && xm::red4::nameHash("a") == 0xAF63DC4C8601EC8Cull);
 }
 
+static int g_beforeCalls = 0;
+static volatile float g_clobber = 0; // written from the floating registers, so that `before` does use them
+static void beforeCall()
+{
+    ++g_beforeCalls;
+    float a = 3.5f, b = g_clobber;
+    for (int i = 0; i < 4; ++i)
+        a = a * 1.5f + b; // xmm registers in use: the stub must put the arguments back
+    g_clobber = a;
+}
+
+// core/detour's callBefore on small functions written in memory: `before` runs first, the arguments are kept.
+static void detourCallBefore()
+{
+    constexpr std::size_t kPage = 4096;
+    std::uint8_t* code = xm::detour::allocateNear(reinterpret_cast<std::uintptr_t>(&beforeCall), kPage); // executable
+    CHECK(code != nullptr);
+    if (!code)
+        return;
+    // long long plusOne(long long x): mov rax, rcx; add rax, 1; ret (7 bytes before the ret: enough to move)
+    const std::uint8_t plusOne[] = {0x48, 0x89, 0xC8, 0x48, 0x83, 0xC0, 0x01, 0xC3};
+    // float plusTwice(float x, float y): addss xmm0, xmm1; addss xmm0, xmm1; ret
+    const std::uint8_t plusTwice[] = {0xF3, 0x0F, 0x58, 0xC1, 0xF3, 0x0F, 0x58, 0xC1, 0xC3};
+    std::memcpy(code, plusOne, sizeof(plusOne));
+    std::memcpy(code + 64, plusTwice, sizeof(plusTwice));
+    const auto integer = reinterpret_cast<long long (*)(long long)>(code);
+    const auto floating = reinterpret_cast<float (*)(float, float)>(code + 64);
+    CHECK(integer(41) == 42 && floating(1.0f, 2.0f) == 5.0f && g_beforeCalls == 0);
+    CHECK(xm::detour::callBefore(reinterpret_cast<std::uintptr_t>(code), beforeCall).empty());
+    CHECK(xm::detour::callBefore(reinterpret_cast<std::uintptr_t>(code + 64), beforeCall).empty());
+    CHECK(integer(41) == 42 && g_beforeCalls == 1);
+    CHECK(floating(1.0f, 2.0f) == 5.0f && g_beforeCalls == 2);
+    CHECK(code[0] == 0xE9); // the start is now a jump
+}
+
+// memory/archives: a name's hash, then an index, a container, a compressed file and a texture file built by hand.
+static void memoryArchives()
+{
+    namespace archives = xm::memory::archives;
+    CHECK(archives::pathHash("/menu/hi/00_solo.tpfbhd") == 0x3B290BF084279A35ull); // as the game's index holds it
+    CHECK(archives::pathHash("MENU\\HI\\00_solo.tpfbhd") == archives::pathHash("/menu/hi/00_solo.tpfbhd"));
+
+    std::vector<std::uint8_t> bytes;
+    const auto put = [&](std::size_t at, auto value) {
+        if (bytes.size() < at + sizeof(value))
+            bytes.resize(at + sizeof(value));
+        std::memcpy(bytes.data() + at, &value, sizeof(value));
+    };
+    // BHD5: one bucket of one file, its AES at 0x60 (a key, one range and one unused).
+    bytes.assign(0x90, 0);
+    std::memcpy(bytes.data(), "BHD5", 4);
+    put(0x10, std::uint32_t{1});
+    put(0x14, std::uint32_t{0x20});
+    put(0x20, std::uint32_t{1});
+    put(0x24, std::uint32_t{0x30});
+    put(0x30, std::uint64_t{0xABCDEF});
+    put(0x38, std::uint32_t{0x200});
+    put(0x3C, std::uint32_t{0x1F0});
+    put(0x40, std::uint64_t{0x1000});
+    put(0x50, std::uint64_t{0x60});
+    for (int i = 0; i < 16; ++i)
+        bytes[0x60 + i] = static_cast<std::uint8_t>(i);
+    put(0x70, std::int32_t{2});
+    put(0x74, std::int64_t{0x10});
+    put(0x7C, std::int64_t{0x40});
+    put(0x84, std::int64_t{-1});
+    put(0x8C, std::int64_t{-1});
+    CHECK(archives::isArchiveIndex(bytes) && !archives::isArchiveIndex(std::span(bytes).subspan(1)));
+    const auto files = archives::archiveFiles(bytes);
+    CHECK(files && files->size() == 1 && files->at(0xABCDEF).size == 0x1F0 && files->at(0xABCDEF).offset == 0x1000 &&
+          files->at(0xABCDEF).aesAt == 0x60);
+    const auto aes = archives::aesRanges(bytes, 0x60);
+    const auto firstRange = std::pair<std::uint64_t, std::uint64_t>(0x10, 0x40);
+    CHECK(aes && aes->key[15] == 15 && aes->ranges.size() == 1 && aes->ranges[0] == firstRange);
+    CHECK(!archives::archiveFiles(std::span<const std::uint8_t>(bytes.data(), 8)));
+
+    // BHF4: one file named "A.tpf", 36-byte headers, UTF-16 names.
+    bytes.assign(0x80, 0);
+    std::memcpy(bytes.data(), "BHF4", 4);
+    put(0x0C, std::uint32_t{1});
+    put(0x20, std::uint64_t{36});
+    bytes[0x30] = 1;
+    put(0x40 + 8, std::uint64_t{123});
+    put(0x40 + 24, std::uint32_t{0x30});
+    put(0x40 + 32, std::uint32_t{0x70});
+    put(0x70, u'A'); put(0x72, u'.'); put(0x74, u't'); put(0x76, u'p'); put(0x78, u'f');
+    const auto contained = archives::containedFiles(bytes);
+    CHECK(contained && contained->size() == 1 && contained->at(0).name == "A.tpf" && contained->at(0).size == 123 &&
+          contained->at(0).offset == 0x30);
+
+    // DCX: 4 compressed bytes, "KRAK", 8 when unpacked (sizes big-endian).
+    bytes.assign(0x50, 0);
+    std::memcpy(bytes.data(), "DCX\0", 4);
+    bytes[0x1F] = 8;
+    bytes[0x23] = 4;
+    std::memcpy(bytes.data() + 0x28, "KRAK", 4);
+    const auto packed = archives::compressed(bytes);
+    CHECK(packed && packed->format == "KRAK" && packed->size == 8 && packed->body.size() == 4);
+    bytes[0x23] = 9; // more compressed bytes than the file holds
+    CHECK(!archives::compressed(bytes));
+
+    // TPF: one texture, 4 bytes at 0x20.
+    bytes.assign(0x24, 0);
+    std::memcpy(bytes.data(), "TPF\0", 4);
+    put(8, std::uint32_t{1});
+    put(0x10, std::uint32_t{0x20});
+    put(0x14, std::uint32_t{4});
+    std::memcpy(bytes.data() + 0x20, "DDS ", 4);
+    const auto texture = archives::firstTexture(bytes);
+    CHECK(texture && texture->size() == 4 && (*texture)[0] == 'D');
+    put(0x14, std::uint32_t{5});
+    CHECK(!archives::firstTexture(bytes));
+}
+
+static void memoryTexts()
+{
+    // A text file of one group, ids 10 and 11: its offsets one a pointer (loaded at 0x1000), one still an offset.
+    constexpr std::uint64_t kLoadedAt = 0x1000;
+    std::vector<std::uint8_t> file(0x60, 0);
+    const auto put = [&](std::size_t at, auto value) { std::memcpy(file.data() + at, &value, sizeof(value)); };
+    put(4, std::uint32_t{0x60});
+    put(0xC, std::uint32_t{1});              // groups
+    put(0x10, std::uint32_t{2});             // texts
+    put(0x18, std::uint64_t{kLoadedAt + 0x38}); // the offsets table, as a pointer
+    put(0x28, std::int32_t{0});              // the group: its first offset's index, its first and last ids
+    put(0x2C, std::int32_t{10});
+    put(0x30, std::int32_t{11});
+    put(0x38, std::uint64_t{kLoadedAt + 0x48}); // id 10: a pointer
+    put(0x40, std::uint64_t{0x50});             // id 11: an offset
+    put(0x48, u'A'); put(0x4A, u'b');
+    put(0x50, u'C');
+    const auto texts = xm::memory::parseTexts(file, kLoadedAt);
+    CHECK(texts.size() == 2 && texts.at(10) == u"Ab" && texts.at(11) == u"C");
+    put(0x30, std::int32_t{0x7FFFFFFF}); // a group past the count of texts: not a text file, nothing read
+    CHECK(xm::memory::parseTexts(file, kLoadedAt).empty());
+    CHECK(xm::memory::parseTexts(std::span<const std::uint8_t>(file.data(), 8), kLoadedAt).empty()); // no header
+}
+
+// The Add items page's lines: texts, tables, groups and the function giving them, and the catalog's naming rules.
+static void memoryCatalog()
+{
+    std::string error;
+    const auto memoryLines = [&](const std::string& lines) {
+        return xm::memory::parseManifest("game G\nexe G.exe\nengine memory\n" + lines, error);
+    };
+    // The Add items page: texts, tables, groups and the function giving them.
+    const std::string catalogHead = "base Texts 48 8B 3D ?? ?? ?? ??\nbase Tables 48 8B 0D ?? ?? ?? ??\n"
+                                    "base Items 48 8B 0D ?? ?? ?? ?? C7\nbase Spawn +code 48 8B C4 56 57\n"
+                                    "messages Texts 8 0\nparams Tables+18\ngive Spawn Items\n";
+    const auto catalog = memoryLines(catalogHead + "items Spirits names=10 captions=24 kind=40000000 +nolevels Goods byte@3E=7,8\n"
+                                                   "items Daggers names=11 kind=0 Weapons id%10000=0 u16@1A6=1\n"
+                                                   "items Helms names=12 kind=10000000 Armor digit2=0\n");
+    CHECK(catalog && catalog->catalog() && catalog->items.size() == 3 && catalog->bases[3].code && !catalog->bases[0].code &&
+          catalog->giveFunction == "Spawn" && catalog->giveManager->base == "Items");
+    if (catalog) {
+        const auto& spirits = catalog->items[0];
+        CHECK(spirits.group == "Spirits" && spirits.table == "Goods" && spirits.names == std::vector<int>({10}) &&
+              spirits.captions == std::vector<int>({24}) &&
+              spirits.kind == 0x40000000 && spirits.noLevels && spirits.filters.size() == 1 &&
+              spirits.filters[0].field == xm::memory::ItemFilter::Field::Byte && spirits.filters[0].at == 0x3E &&
+              spirits.filters[0].values == std::vector<std::int64_t>({7, 8}));
+        const auto row = [](std::uint8_t byte, std::uint16_t word) {
+            return std::pair{std::function<std::optional<std::uint8_t>(std::uint32_t)>([=](std::uint32_t) { return std::optional(byte); }),
+                             std::function<std::optional<std::uint16_t>(std::uint32_t)>([=](std::uint32_t) { return std::optional(word); })};
+        };
+        const auto [goodsByte, goodsWord] = row(8, 0);
+        CHECK(xm::memory::kept(spirits, 200000, goodsByte, goodsWord));
+        const auto [otherByte, otherWord] = row(1, 0);
+        CHECK(!xm::memory::kept(spirits, 200000, otherByte, otherWord));
+        const auto [dagByte, dagWord] = row(0, 1);
+        CHECK(xm::memory::kept(catalog->items[1], 1010000, dagByte, dagWord) && !xm::memory::kept(catalog->items[1], 1010100, dagByte, dagWord));
+        CHECK(xm::memory::kept(catalog->items[2], 40000, dagByte, dagWord) && !xm::memory::kept(catalog->items[2], 40100, dagByte, dagWord));
+    }
+    const auto expanded = memoryLines(catalogHead + "items Swords names=11,310 captions=25,312 kind=0 Weapons\n");
+    CHECK(expanded && expanded->items.at(0).names == std::vector<int>({11, 310}) && expanded->items[0].captions == std::vector<int>({25, 312}));
+    CHECK(!memoryLines(catalogHead + "items Swords names=11,,310 kind=0 Weapons\n") && error.contains("items"));
+    // The Inventory page: the entries' place and form, and how many are used.
+    const auto carried = memoryLines(catalogHead + "items X names=10 kind=0 Goods\n"
+                                                   "inventory size=24 item=4 quantity=8 levels=100 Texts 8 418\ninventorycount Texts 8 420\n");
+    CHECK(carried && carried->inventory && carried->inventory->size == 24 && carried->inventory->item == 4 &&
+          carried->inventory->quantity == 8 && carried->inventory->levels == 100 && carried->inventory->entries.hops.back() == 0x418 &&
+          carried->inventoryCount && carried->inventoryCount->hops.back() == 0x420);
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\ninventory size=24 item=4 quantity=8 Texts 8 418\n") &&
+          error.contains("go together"));
+    const auto stored = memoryLines(catalogHead + "items X names=10 kind=0 Goods\ninventory size=24 item=4 quantity=8 Texts 8 418\n"
+                                                  "inventorycount Texts 8 420\nstorage Texts 8 8D0 10\nstoragecount Texts 8 8D0 18\n");
+    CHECK(stored && stored->storage && stored->storage->hops.back() == 0x10 && stored->storageCount &&
+          stored->storageCount->hops.back() == 0x18);
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\ninventory size=8 item=4 quantity=8 Texts 8\ninventorycount Texts 8\n") &&
+          error.contains("lie in the entry"));
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\ninventory size=24 item=FFFFFFFE quantity=8 Texts 8\ninventorycount Texts 8\n") &&
+          error.contains("lie in the entry")); // no wrap past 32 bits
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\ninventory size=99999 item=4 quantity=8 Texts 8\ninventorycount Texts 8\n") &&
+          error.contains("lie in the entry"));
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods digit20=0\n") && error.contains("filter"));
+    const auto ticked = memoryLines(catalogHead + "items X names=10 kind=0 Goods\ntick Spawn\n");
+    CHECK(ticked && ticked->tick == "Spawn");
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\ntick Texts\n") && error.contains("tick: base Texts is no function"));
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\ntick Nowhere\n") && error.contains("no base line names Nowhere"));
+    // The items' pictures: the archives, the container and each picture's name; a group's icon field.
+    const auto pictured = memoryLines(catalogHead + "items X names=10 kind=0 icon=2C Goods\narchives Data0 Data1\n"
+                                                    "pictures /menu/a.tpfbhd /menu/a.tpfbdt Icon_{icon:5}.tpf.dcx\n");
+    CHECK(pictured && pictured->items.at(0).icon == 0x2Cu && pictured->archives == std::vector<std::string>({"Data0", "Data1"}) &&
+          pictured->pictures && pictured->pictures->data == "/menu/a.tpfbdt");
+    CHECK(xm::memory::pictureName("Icon_{icon:5}.tpf.dcx", 42) == "Icon_00042.tpf.dcx" &&
+          xm::memory::pictureName("{icon}.dds", 123456) == "123456.dds");
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\npictures a b c\n") && error.contains("pictures"));
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods\npictures a b Icon_{icon}.dds\n") && error.contains("archives line"));
+    CHECK(xm::memory::unnamed(u"") && xm::memory::unnamed(u"[ERROR]") && xm::memory::unnamed(u" \n") && !xm::memory::unnamed(u"Dague"));
+    CHECK(xm::memory::leveled(u"Tyché +10") && !xm::memory::leveled(u"Pierre de forge (1)") && !xm::memory::leveled(u"+3"));
+    CHECK(!memoryLines(catalogHead + "items X names=10 kind=0 Goods byte@3E\n") && error.contains("filter"));
+    CHECK(!memoryLines("base Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8 0\nitems X names=10 kind=0 Goods\n") &&
+          error.contains("need messages, params and give"));
+    CHECK(!memoryLines("base Items 48 8B 0D ?? ?? ?? ??\nbase Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8\nparams Texts\n"
+                       "give Items Items\nitems X names=10 kind=0 Goods\n") && error.contains("no function"));
+}
+
 static void memoryManifest()
 {
     std::string error;
@@ -3075,11 +3295,66 @@ static void memoryManifest()
         CHECK(!xm::memory::follow(0x1100, parsed->shows[0].place, readPointer));          // nothing there yet
         CHECK(xm::memory::baseAddress(0x400, parsed->bases[0], -0x10) == 0x400 + 7 - 0x10);
     }
+    // storage: with storagecount and the inventory lines.
+    CHECK(!memoryLines("base D 48 8B 05 ?? ?? ?? ??\nstorage D 8 8D0 10\n") && error.contains("storage and storagecount go together"));
+    CHECK(!memoryLines("base D 48 8B 05 ?? ?? ?? ??\nstorage D 8 8D0 10\nstoragecount D 8 8D0 18\n") &&
+          error.contains("with the inventory lines"));
+    CHECK(!memoryLines("storagecount\n") && error.contains("storagecount <base>"));
+
+    // raise: a table's fields raised, with params; above= keeps unique rows unique.
+    const auto raised = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\n"
+                                    "raise \"Unlimited inventory\" above=1 EquipParamGoods u16@3A=999 byte@4=7\n");
+    CHECK(raised && raised->raises.size() == 1);
+    if (raised && raised->raises.size() == 1) {
+        const xm::memory::Raise& raise = raised->raises[0];
+        CHECK(raise.label == "Unlimited inventory" && raise.table == "EquipParamGoods" && raise.above == 1 && raise.fields.size() == 2);
+        CHECK(raise.fields.size() == 2 && raise.fields[0].wide && raise.fields[0].at == 0x3A && raise.fields[0].least == 999 &&
+              !raise.fields[1].wide && raise.fields[1].at == 4 && raise.fields[1].least == 7);
+    }
+    CHECK(!memoryLines("raise X EquipParamGoods u16@3A=999\n") && error.contains("need a params line"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods\n") && error.contains("raise <label>"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=300\n") && error.contains("0 to 255"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=1,2\n") && error.contains("u16@"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods id%2=1\n"));
+    // A field raised twice (one line or two, bytes overlapping): refused, its own could not be given back.
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=7 byte@4=9\n") &&
+          error.contains("another raise already changes"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=9\nraise Y EquipParamGoods byte@3B=7\n") &&
+          error.contains("another raise already changes"));
+    CHECK(memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=9\nraise Y OtherParam u16@3A=7 byte@3C=1\n"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X above=x EquipParamGoods u16@3A=9\n") &&
+          error.contains("above is a whole number"));
+
+    const auto placed = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 190 68 70\narea World 1E508 6D0\n");
+    CHECK(placed && placed->position && placed->area && placed->position->hops == std::vector<std::uint32_t>({0x1E508, 0x190, 0x68, 0x70}) &&
+          placed->area->hops.back() == 0x6D0);
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 70\n") && error.contains("go together"));
+    const auto located = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 190 68 70\narea World 1E508 6D0\n"
+                                     "located World 1E508 6C0\n");
+    CHECK(located && located->located && located->located->hops.back() == 0x6C0 && located->tile == 0);
+    const auto multiplied = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 1,1.5,2 World 1E508 190 28 17C8\n");
+    CHECK(multiplied && multiplied->multipliers.size() == 1 && multiplied->multipliers[0].factors == std::vector<float>({1.0f, 1.5f, 2.0f}) &&
+          multiplied->multipliers[0].place.hops.back() == 0x17C8);
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 2,3 World 70\n") && error.contains("multiplier"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 1,2\n") && error.contains("multiplier"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 0,1,2 World 70\n") && error.contains("multiplier"));
+    const auto slowed = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier world \"Game speed\" 0.25,0.5,1,2,4 World 2CC\n");
+    CHECK(slowed && slowed->multipliers.at(0).world && slowed->multipliers[0].label == "Game speed" &&
+          slowed->multipliers[0].factors.front() == 0.25f && multiplied && !multiplied->multipliers[0].world);
+    const auto tiled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=256 World 1E508 6D0\n");
+    CHECK(tiled && tiled->tile == 256 && tiled->area->hops.back() == 0x6D0);
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=0 World 6D0\n") && error.contains("above 0"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nlocated World 1E508 6C0\n") && error.contains("needs a position"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\narea Nowhere 6D0\nposition World 70\n") && error.contains("no base line names Nowhere"));
     CHECK(!memoryLines("show Runes int Nowhere 8\n") && error.contains("no base line names Nowhere"));
     CHECK(!memoryLines("base Data 48 8B\n") && error.contains("beyond the signature"));
     CHECK(!memoryLines("base Data 48 ZZ 05 ?? ?? ?? ??\n") && error.contains("hexadecimal"));
     CHECK(!memoryLines("base Data next=16 48 8B 05 ?? ?? ?? ??\n") && error.contains("0 to 15"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nbase Data 48 8B 0D ?? ?? ?? ??\n") && error.contains("given twice"));
+    const auto bits = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Fly Data 190 68 1D3 bit:0\nhold Ghost Data 58 F0 bit:3\n");
+    CHECK(bits && bits->holds.at(0).bit == 0 && bits->holds[1].bit == 3 && bits->holds[0].kind == xm::memory::Kind::Byte &&
+          bits->holds[0].value == 1 && bits->holds[0].place.hops.back() == 0x1D3);
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:8\n") && error.contains("a bit is 0 to 7"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data byte:256\n") && error.contains("hold"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data G float:1\n") && error.contains("hold"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nshow X long Data\n") && error.contains("show"));
@@ -3748,6 +4023,10 @@ int main()
     manifestSyntax();
     red3Manifest();
     memoryManifest();
+    memoryCatalog();
+    memoryTexts();
+    memoryArchives();
+    detourCallBefore();
     red4Bindings();
     red4Resources();
     red4Manifest();

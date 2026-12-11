@@ -1,0 +1,572 @@
+// "Game values" module for games read through their memory (memory/manifest): values found from the executable's own
+// code by signatures, then followed through pointers. The counterpart of the other engines' modules, for an engine
+// with no names to read.
+
+#include "core/i18n.hpp"
+#include "memory/manifest.hpp"
+#include "memory/texts.hpp"
+#ifdef XM_PACK_KEYS
+#include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
+#endif
+#include "../common/manifest_start.hpp" // executablePath
+#include "../common/pictures.hpp"
+#include "packed.hpp"
+#include "cry/pak.hpp"
+
+#include <pausewand.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <cstring>
+#include <format>
+#include <map>
+#include <set>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "catalog.hpp"
+#include "game.hpp"
+
+namespace catalog {
+namespace {
+
+using namespace game;
+std::function<bool()> g_saveLoaded; // set once by addPages
+
+// ---- Add items (messages, params, items and give lines): a catalog read from the game's own tables (its params) and
+// texts (its FMG files) in memory, in the language it runs in, by the worker; items given by calling its function.
+
+struct Item {
+    std::string title, group, description;
+    std::optional<std::uint32_t> icon; // its picture's number in the game's icons (icon=), none without
+    std::uint32_t id = 0; // the group's kind plus the row's id
+};
+using Catalog = std::shared_ptr<const std::vector<Item>>;
+using Names = std::shared_ptr<const std::unordered_map<std::uint32_t, Item>>; // every named row by item id, its group
+                                                                               // its items line's if one keeps it
+std::mutex g_itemsLock;
+Catalog g_catalog;          // once read (under g_itemsLock)
+Names g_names;              // read with it (under g_itemsLock)
+Catalog g_catalogShown;     // what the page shows, in tile order (the render thread)
+constexpr auto kCatalogRetry = std::chrono::seconds(5);
+
+using Texts = std::map<std::int32_t, std::u16string>;                  // a text file's texts by id
+
+// The text file (FMG) at `fmg` in the game's memory: its texts by id (memory/texts).
+Texts readTexts(std::uintptr_t fmg)
+{
+    const auto size = readAs<std::uint32_t>(fmg + xm::memory::kTextsSizeAt);
+    if (!size || *size < xm::memory::kTextsHeader || *size > xm::memory::kTextsMostBytes)
+        return {};
+    std::vector<std::uint8_t> data(*size);
+    if (!readBytes(fmg, data.data(), data.size()))
+        return {};
+    return xm::memory::parseTexts(data, fmg);
+}
+
+// Why the catalog is not read yet, said once each.
+void sayCatalogWaits(const std::string& why)
+{
+    static std::set<std::string> said;
+    if (said.insert(why).second)
+        say("catalog not read yet: " + why);
+}
+
+// The catalog from the game's tables and texts; none while they are not there yet (why said once).
+// The game's texts by category (the messages line's table), each read once, for one reading of the catalog.
+class GameTexts {
+public:
+    explicit GameTexts(std::uintptr_t table) : table_(table) {}
+
+    const Texts& category(int n)
+    {
+        if (!read_.contains(n)) {
+            const auto fmg = readPointer(table_ + static_cast<std::uintptr_t>(n) * sizeof(std::uintptr_t));
+            read_[n] = fmg && *fmg ? readTexts(*fmg) : Texts{};
+        }
+        return read_[n];
+    }
+
+    // The text of `id` in the first of these categories naming it; null when none does.
+    const std::u16string* named(const std::vector<int>& from, std::uint64_t id)
+    {
+        for (const int n : from) {
+            const Texts& texts = category(n);
+            if (const auto found = texts.find(static_cast<std::int32_t>(id)); found != texts.end() && !xm::memory::unnamed(found->second))
+                return &found->second;
+        }
+        return nullptr;
+    }
+
+private:
+    std::uintptr_t table_;
+    std::map<int, Texts> read_;
+};
+
+// A group's items among its table's rows: named, kept by its filters, a name once.
+// A group's items among its table's rows: named, kept by its filters, a name once. Every named row also goes to
+// `names` (the Inventory page's), its group the first items line keeping it.
+void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTexts& texts, std::vector<Item>& items,
+              std::unordered_map<std::uint32_t, Item>& names)
+{
+    std::set<std::u16string> seen; // a name twice in a group: one tile
+    for (const auto& [id, data] : rows) {
+        const std::u16string* name = texts.named(group.names, id);
+        if (!name)
+            continue;
+        Item item{.title = utf8(*name), .id = group.kind + static_cast<std::uint32_t>(id)};
+        if (group.icon)
+            if (const auto icon = readAs<std::uint16_t>(data + *group.icon))
+                item.icon = *icon;
+        if (const std::u16string* caption = texts.named(group.captions, id))
+            item.description = utf8(*caption);
+        Item& known = names.try_emplace(item.id, item).first->second;
+        const auto byteAt = [&](std::uint32_t at) { return readAs<std::uint8_t>(data + at); };
+        const auto u16At = [&](std::uint32_t at) { return readAs<std::uint16_t>(data + at); };
+        // Filtered first: a row the filters leave out must not hide a kept one of the same name.
+        if (!xm::memory::kept(group, id, byteAt, u16At))
+            continue;
+        if (known.group.empty())
+            known.group = group.group; // a leveled one too: carried, it shows on the Inventory page
+        if ((group.noLevels && xm::memory::leveled(*name)) || !seen.insert(*name).second)
+            continue;
+        item.group = group.group;
+        items.push_back(std::move(item));
+    }
+}
+
+std::optional<std::pair<std::vector<Item>, std::unordered_map<std::uint32_t, Item>>> readCatalog()
+{
+    const xm::memory::Manifest& manifest = *g_manifest;
+    const auto where = addressOf(*manifest.messages);
+    const auto table = where ? readPointer(*where) : std::nullopt;
+    const auto params = addressOf(*manifest.params);
+    if (!table || !*table || !params) {
+        sayCatalogWaits(!params ? "the params line's place is not there" : "the messages line's place is not there");
+        return std::nullopt;
+    }
+    GameTexts texts(*table);
+    std::vector<Item> items;
+    std::unordered_map<std::uint32_t, Item> names;
+    for (const xm::memory::ItemGroup& group : manifest.items) {
+        const auto rows = tableRows(*params, group.table);
+        if (!rows) {
+            sayCatalogWaits("no table " + group.table + " among the params");
+            return std::nullopt; // the tables not loaded yet
+        }
+        if (texts.category(group.names.front()).empty()) {
+            sayCatalogWaits(std::format("no texts in category {}", group.names.front()));
+            return std::nullopt;
+        }
+        addGroup(group, *rows, texts, items, names);
+    }
+    return std::pair{std::move(items), std::move(names)};
+}
+
+void readPictures(Catalog catalog); // the items' pictures, below: started once the catalog is read
+
+void readCatalogLater()
+{
+    static std::chrono::steady_clock::time_point next;
+    if (!g_manifest->catalog() || std::chrono::steady_clock::now() < next)
+        return;
+    {
+        std::lock_guard lock(g_itemsLock);
+        if (g_catalog)
+            return;
+    }
+    next = std::chrono::steady_clock::now() + kCatalogRetry;
+    if (auto read = readCatalog()) {
+        say(std::format("catalog: {} items ({} named in all)", read->first.size(), read->second.size()));
+        std::lock_guard lock(g_itemsLock);
+        g_catalog = std::make_shared<const std::vector<Item>>(std::move(read->first));
+        if (g_manifest->pictures)
+            std::thread(readPictures, g_catalog).detach(); // long: thousands of textures
+        g_names = std::make_shared<const std::unordered_map<std::uint32_t, Item>>(std::move(read->second));
+    }
+}
+
+// ---- The items' pictures (archives and pictures lines): read from the game's own archives on a thread of their
+// own, once the catalog is read, each its texture made small; handed to the menu as tiles show them.
+
+xm::modules::pictures::Store g_pictures;
+
+// An icon's picture's key in the store and the menu.
+std::string iconKey(std::uint32_t icon)
+{
+    return std::format("icon{}", icon);
+}
+
+// An item's picture's key, "" without one.
+std::string pictureKey(const Item& item)
+{
+    return item.icon ? iconKey(*item.icon) : std::string();
+}
+constexpr int kPictureSize = 128; // pixels each way: thousands of them held
+
+using Contained = std::unordered_map<std::string, const xm::memory::archives::ContainedFile*>; // by name, no folder
+
+// A container's files by their names less any folder.
+Contained byFileName(const std::vector<xm::memory::archives::ContainedFile>& files)
+{
+    Contained byName;
+    for (const auto& file : files)
+        byName[file.name.substr(file.name.find_last_of("\\/") + 1)] = &file;
+    return byName;
+}
+
+// Icon `icon`'s picture from the container the pictures line names: its compressed texture unpacked, decoded and made
+// small; empty with `error` when it cannot be.
+std::vector<std::uint8_t> decodeIcon(const xm::memory::packed::Archives& archives, const std::filesystem::path& folder,
+                                     const Contained& byName, std::uint32_t icon, int& width, int& height, std::string& error)
+{
+    const xm::memory::Manifest::Pictures& line = *g_manifest->pictures;
+    const auto found = byName.find(xm::memory::pictureName(line.name, icon));
+    if (found == byName.end()) {
+        error = "not in " + line.index;
+        return {};
+    }
+    const auto file = archives.readPart(line.data, found->second->offset, found->second->size);
+    const auto texture = file ? xm::memory::packed::unpack(folder, *file) : std::nullopt;
+    const auto dds = texture ? xm::memory::archives::firstTexture(*texture) : std::nullopt;
+    if (!dds) {
+        error = "not unpacked";
+        return {};
+    }
+    std::vector<std::uint8_t> rgba =
+        xm::cry::decodeDds(std::string_view(reinterpret_cast<const char*>(dds->data()), dds->size()), width, height, error);
+    xm::modules::pictures::shrink(rgba, width, height, kPictureSize);
+    return rgba;
+}
+
+// The decoded picture of each icon the catalog uses, from the container the pictures line names.
+void readPictures(Catalog catalog)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // the game's frames first
+    const xm::memory::Manifest::Pictures& line = *g_manifest->pictures;
+    const std::filesystem::path folder = xm::modules::executablePath().parent_path();
+    xm::memory::packed::Archives archives;
+    if (const std::string failed = archives.open(folder, g_manifest->archives); !failed.empty()) {
+        say("pictures: " + failed);
+        return;
+    }
+    const auto index = archives.read(line.index);
+    const auto contained = index ? xm::memory::archives::containedFiles(*index) : std::nullopt;
+    if (!contained) {
+        say("pictures: " + line.index + " not read");
+        return;
+    }
+    const Contained byName = byFileName(*contained);
+    std::set<std::uint32_t> icons;
+    for (const Item& item : *catalog)
+        if (item.icon)
+            icons.insert(*item.icon);
+    g_pictures.expect(icons.size());
+    for (const std::uint32_t icon : icons) {
+        std::string error;
+        int width = 0, height = 0;
+        std::vector<std::uint8_t> rgba = decodeIcon(archives, folder, byName, icon, width, height, error);
+        g_pictures.add(iconKey(icon), std::move(rgba), width, height, error);
+    }
+    say("pictures: " + g_pictures.tally());
+}
+
+// An item's tile: its name, group, `count` ("" without), explanation and picture.
+void showItem(PwPage* page, const Item& item, const std::string& count)
+{
+    const char* group = item.group.empty() ? nullptr : xm::tr(item.group.c_str());
+    g_host->tile(page, item.title.c_str(), group, count.c_str(), "", false);
+    if (!item.description.empty())
+        g_host->describe(page, item.description.c_str());
+    g_pictures.show(g_host, page, pictureKey(item));
+}
+
+void fillCatalog(PwPage* page, void*)
+{
+    {
+        std::lock_guard lock(g_itemsLock);
+        g_catalogShown = g_catalog; // shared, not copied
+    }
+    if (!g_catalogShown) {
+        g_host->decorate(page, "add", "");
+        g_host->loading(page, "Reading the catalog");
+        return;
+    }
+    g_host->decorate(page, "add", xm::later("Items in the catalog: {}", g_catalogShown->size()).c_str());
+    for (const Item& item : *g_catalogShown)
+        showItem(page, item, "");
+    g_pictures.loading(g_host, page);
+}
+
+std::optional<std::uint64_t> heldQuantity(std::uint32_t id); // with the inventory page's reading, below
+
+// The game's function giving an item (give line): (manager, request, a word it writes, 0).
+struct GiveRequest {
+    std::uint32_t one = 1;
+    std::uint32_t item = 0;
+    std::uint32_t quantity = 0;
+    std::int32_t durability = -1;
+    std::int32_t gem = -1;
+};
+using GiveFunction = void (*)(void* manager, GiveRequest* request, std::uint32_t* out, std::uint32_t zero);
+
+// The call, an exception in it caught (no C++ object here: __try allows none).
+bool callGive(GiveFunction function, void* manager, GiveRequest* request)
+{
+    std::uint32_t out = 0;
+    __try {
+        function(manager, request, &out, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// `n` of `item` given through the game's function, said on screen.
+void giveOne(GiveFunction function, void* manager, const Item& item, std::uint32_t n)
+{
+    GiveRequest request{.item = item.id, .quantity = n};
+    const std::string named = n > 1 ? std::format("{} x{}", item.title, n) : item.title;
+    // The game's function says nothing back: what is carried and stored, before and after, tells a refusal (its
+    // limit, said on screen by the game) from a give; only on the game's thread, where the give is done when the
+    // call returns (from the worker the game may finish it later).
+    const auto before = tickHooked() ? heldQuantity(item.id) : std::nullopt;
+    const bool called = callGive(function, manager, &request);
+    const auto after = called && before ? heldQuantity(item.id) : std::nullopt;
+    if (called && before && after && *after == *before) {
+        say(std::format("give: the game refused {:08X} x{} (its limit)", item.id, n));
+        g_host->notify(xm::trf("Could not add {}", named).c_str());
+    } else if (called) {
+        g_host->notify(xm::trf("Added {}", named).c_str());
+    } else {
+        say(std::format("give: the game's function failed on {:08X}", item.id));
+        g_host->notify(xm::trf("Could not add {}", named).c_str());
+    }
+}
+
+// The tiles picked (render thread), given by the worker: the game's function is never called from the menu's thread.
+// `n` of each item given through the game's function, said on screen: on the game's thread with a tick line, else the
+// worker's (never during a frame).
+void giveNow(const std::vector<Item>& picked, std::uint32_t n)
+{
+    const xm::memory::Manifest& manifest = *g_manifest;
+    const std::uintptr_t code = baseNamed(manifest.giveFunction);
+    const auto at = addressOf(*manifest.giveManager);
+    const auto manager = at ? readPointer(*at) : std::nullopt;
+    if (!code || !manager || !*manager || !g_saveLoaded()) {
+        g_host->notify(xm::tr("Load a save first"));
+        return;
+    }
+    for (const Item& item : picked)
+        giveOne(reinterpret_cast<GiveFunction>(code), reinterpret_cast<void*>(*manager), item, n);
+}
+
+// A grid's Add (render thread): the items of the tiles picked, `itemAt` naming each, given on the game's thread.
+template <typename ItemAt>
+void giveTiles(const size_t* tiles, size_t count, int quantity, ItemAt itemAt)
+{
+    std::vector<Item> picked;
+    for (size_t i = 0; i < count; ++i)
+        if (const Item* item = itemAt(tiles[i]))
+            picked.push_back(*item);
+    const auto n = static_cast<std::uint32_t>(std::max(quantity, 1));
+    onGameThread([picked = std::move(picked), n] { giveNow(picked, n); });
+}
+
+// The Add items page's Add.
+void giveItems(void*, const size_t* tiles, size_t count, int quantity)
+{
+    giveTiles(tiles, count, quantity, [](size_t tile) {
+        return g_catalogShown && tile < g_catalogShown->size() ? &(*g_catalogShown)[tile] : nullptr;
+    });
+}
+
+void addCatalog(const PwHost* host)
+{
+    PwPage* page = host->grid(host->root, "Add items", "Add", fillCatalog, giveItems, nullptr);
+    host->decorate(page, "add", "");
+}
+
+// ---- Inventory (inventory and inventorycount lines): what the character carries among what the catalog offers (key
+// items and empty hands left out), read by the worker while the page is open, named from every row the catalog read
+// (an upgraded weapon too); more of each given as on the Add items page.
+
+struct Held {
+    Item item;
+    std::uint32_t count = 0;
+};
+std::vector<Held> g_carried;                        // as last read (under g_itemsLock)
+bool g_carriedRead = false;                         // read once at least (under g_itemsLock)
+std::vector<Held> g_carriedShown;                   // what the page shows, in tile order (the render thread)
+std::atomic<std::int64_t> g_carriedWanted{-1};      // when the page last asked (ms since start): read while it is open
+const auto g_moduleStarted = std::chrono::steady_clock::now();
+constexpr std::int64_t kCarriedOpenMs = 2000, kCarriedEveryMs = 1000;
+constexpr std::uint32_t kMostEntries = 20000;       // more is no inventory: a wrong count
+constexpr std::uint32_t kNoItem = 0xFFFFFFFF;       // an empty entry's item
+
+std::int64_t sinceStartMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_moduleStarted).count();
+}
+
+// An item carried, named: its id among the named rows, else the one `levels` below it with its level ("Dague +3"); its
+// group the items line keeping it, none when none does.
+std::optional<Item> carriedItem(const std::unordered_map<std::uint32_t, Item>& names, std::uint32_t id, std::uint32_t levels)
+{
+    if (const auto found = names.find(id); found != names.end())
+        return found->second;
+    if (!levels)
+        return std::nullopt;
+    // The level counts in the row's id, not the kind added to it: that kind the largest of the items lines' not above it.
+    std::uint32_t kind = 0;
+    for (const xm::memory::ItemGroup& group : g_manifest->items)
+        if (group.kind <= id)
+            kind = std::max(kind, group.kind);
+    const std::uint32_t level = (id - kind) % levels;
+    const auto found = names.find(id - level);
+    if (found == names.end())
+        return std::nullopt;
+    Item item = found->second;
+    item.title += std::format(" +{}", level);
+    item.id = id;
+    return item;
+}
+
+// The entries carried, named; none while they cannot be read.
+struct Entry {
+    std::uint32_t id = 0, quantity = 0;
+};
+
+// The entries of a list laid out as the inventory line says (the inventory's, or the storage's): each its id and
+// quantity, the empty ones left out; none when the game has no list there.
+std::optional<std::vector<Entry>> entriesOf(const xm::memory::Place& entriesPlace, const xm::memory::Place& countPlace)
+{
+    const xm::memory::Manifest::Inventory& line = *g_manifest->inventory;
+    const auto count = valueAt(countPlace, xm::memory::Kind::Int);
+    const auto at = addressOf(entriesPlace);
+    const auto entries = at ? readPointer(*at) : std::nullopt;
+    if (!count || !entries || !*entries || *count > kMostEntries)
+        return std::nullopt;
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(*count) * line.size);
+    if (!data.empty() && !readBytes(*entries, data.data(), data.size()))
+        return std::nullopt;
+    std::vector<Entry> read;
+    for (std::size_t k = 0; k < *count; ++k) {
+        std::uint32_t id = 0, quantity = 0;
+        std::memcpy(&id, data.data() + k * line.size + line.item, sizeof(id));
+        std::memcpy(&quantity, data.data() + k * line.size + line.quantity, sizeof(quantity));
+        if (id != 0 && id != kNoItem && quantity != 0)
+            read.push_back({id, quantity});
+    }
+    return read;
+}
+
+// How many of item `id` the character carries and stores; none without the inventory and storage lines, or before the
+// game has them.
+std::optional<std::uint64_t> heldQuantity(std::uint32_t id)
+{
+    const xm::memory::Manifest& manifest = *g_manifest;
+    if (!manifest.inventory || !manifest.storage)
+        return std::nullopt;
+    const auto carried = entriesOf(manifest.inventory->entries, *manifest.inventoryCount);
+    const auto stored = entriesOf(*manifest.storage, *manifest.storageCount);
+    if (!carried || !stored)
+        return std::nullopt;
+    std::uint64_t total = 0;
+    for (const std::vector<Entry>* list : {&*carried, &*stored})
+        for (const Entry& entry : *list)
+            if (entry.id == id)
+                total += entry.quantity;
+    return total;
+}
+
+std::optional<std::vector<Held>> readEntries(const std::unordered_map<std::uint32_t, Item>& names)
+{
+    const auto entries = entriesOf(g_manifest->inventory->entries, *g_manifest->inventoryCount);
+    if (!entries)
+        return std::nullopt;
+    std::vector<Held> held;
+    for (const Entry& entry : *entries)
+        // Only what the catalog offers: no key item to give more of, no empty hand ("Unarmed").
+        if (auto item = carriedItem(names, entry.id, g_manifest->inventory->levels); item && !item->group.empty())
+            held.push_back({std::move(*item), entry.quantity});
+    return held;
+}
+
+void readCarried()
+{
+    static std::int64_t nextRead = 0;
+    const std::int64_t now = sinceStartMs(), wanted = g_carriedWanted.load();
+    if (!g_manifest->inventory || wanted < 0 || now - wanted > kCarriedOpenMs || now < nextRead)
+        return;
+    nextRead = now + kCarriedEveryMs;
+    Names names;
+    {
+        std::lock_guard lock(g_itemsLock);
+        names = g_names;
+    }
+    if (!names)
+        return; // named from the catalog's reading
+    auto held = readEntries(*names);
+    std::lock_guard lock(g_itemsLock);
+    if (held)
+        g_carried = std::move(*held);
+    g_carriedRead = g_carriedRead || held.has_value();
+}
+
+void fillCarried(PwPage* page, void*)
+{
+    g_carriedWanted = sinceStartMs();
+    {
+        std::lock_guard lock(g_itemsLock);
+        if (!g_carriedRead) {
+            g_host->decorate(page, "inventory", "");
+            g_host->loading(page, "Reading the items carried");
+            return;
+        }
+        g_carriedShown = g_carried;
+    }
+    g_host->decorate(page, "inventory", xm::later("Items carried: {}", g_carriedShown.size()).c_str());
+    for (const Held& held : g_carriedShown)
+        showItem(page, held.item, std::format("x {}", held.count));
+}
+
+// The Inventory page's Add: more of the items picked.
+void giveCarried(void*, const size_t* tiles, size_t count, int quantity)
+{
+    giveTiles(tiles, count, quantity, [](size_t tile) { return tile < g_carriedShown.size() ? &g_carriedShown[tile].item : nullptr; });
+}
+
+void addInventory(const PwHost* host)
+{
+    PwPage* page = host->grid(host->root, "Inventory", "Add", fillCarried, giveCarried, nullptr);
+    host->decorate(page, "inventory", "");
+}
+
+} // namespace
+
+void addPages(const PwHost* host, std::function<bool()> saveLoaded)
+{
+    g_saveLoaded = std::move(saveLoaded);
+    if (g_manifest->inventory)
+        addInventory(host);
+    if (g_manifest->catalog())
+        addCatalog(host);
+}
+
+void pass()
+{
+    readCatalogLater();
+    readCarried();
+}
+
+} // namespace catalog

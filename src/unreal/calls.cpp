@@ -1,5 +1,7 @@
 #include "unreal/calls.hpp"
 
+#include "core/detour.hpp"
+
 #include <windows.h>
 #include <tlhelp32.h>
 
@@ -293,101 +295,15 @@ DWORD mainThread()
     return oldest;
 }
 
-// Suspends every other thread; false (all resumed) if one is executing the bytes about to be replaced.
-bool suspendOthers(std::uintptr_t begin, std::size_t size, HANDLE* threads, int& count, int capacity)
-{
-    count = 0;
-    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    THREADENTRY32 entry{sizeof(entry)};
-    bool safe = true;
-    for (BOOL more = Thread32First(snapshot, &entry); more && count < capacity; more = Thread32Next(snapshot, &entry)) {
-        if (entry.th32OwnerProcessID != GetCurrentProcessId() || entry.th32ThreadID == GetCurrentThreadId())
-            continue;
-        const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, entry.th32ThreadID);
-        if (!thread)
-            continue;
-        if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
-            CloseHandle(thread);
-            continue;
-        }
-        threads[count++] = thread;
-        CONTEXT context{};
-        context.ContextFlags = CONTEXT_CONTROL;
-        if (GetThreadContext(thread, &context) && context.Rip >= begin && context.Rip < begin + size)
-            safe = false;
-    }
-    CloseHandle(snapshot);
-    return safe;
-}
-
-void resumeAll(HANDLE* threads, int count)
-{
-    for (int i = 0; i < count; ++i) {
-        ResumeThread(threads[i]);
-        CloseHandle(threads[i]);
-    }
-}
-
-// Memory within reach of a 5-byte relative jump from `from` (±2 GB), or null.
-std::uint8_t* allocateNear(std::uintptr_t from, std::size_t size)
-{
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::uintptr_t step = system.dwAllocationGranularity, reach = 0x7FF00000;
-    const std::uintptr_t start = from & ~(step - 1);
-    for (std::uintptr_t distance = step; distance < reach; distance += step)
-        for (const std::uintptr_t at : {start + distance, start > distance ? start - distance : 0})
-            if (at)
-                if (void* memory = VirtualAlloc(reinterpret_cast<void*>(at), size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE))
-                    return static_cast<std::uint8_t*>(memory);
-    return nullptr;
-}
-
-// Where no memory is free within 2 GB (an open-world game reserves the space around its 380 MB executable): padding between
-// the game's own functions, a run of int3 (0xCC) nothing runs, within reach. The relay takes the middle of a run of 32,
-// away from the code on either side. 0 if none.
-std::uint8_t* findCave(std::uintptr_t from, std::size_t size)
-{
-    constexpr std::size_t kRun = 32;
-    constexpr std::uintptr_t kReach = 0x7FF00000;
-    const std::uintptr_t low = from > kReach ? from - kReach : 0, high = from + kReach;
-    MEMORY_BASIC_INFORMATION info{};
-    std::vector<std::uint8_t> bytes;
-    for (std::uintptr_t at = low; at < high && VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info));
-         at = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize) {
-        const DWORD protect = info.Protect & 0xFF;
-        if (info.State != MEM_COMMIT || info.Type != MEM_IMAGE || protect != PAGE_EXECUTE_READ)
-            continue; // code only: a writable section's run of 0xCC may be data
-        const auto base = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
-        bytes.resize(info.RegionSize);
-        SIZE_T done = 0;
-        if (!ReadProcessMemory(GetCurrentProcess(), info.BaseAddress, bytes.data(), bytes.size(), &done))
-            continue;
-        std::size_t run = 0;
-        for (std::size_t i = 0; i < done; ++i) {
-            run = bytes[i] == 0xCC ? run + 1 : 0;
-            const std::uintptr_t start = base + i + 1 - run + (kRun - size) / 2;
-            if (run == kRun && start + size <= high && start >= low)
-                return reinterpret_cast<std::uint8_t*>(start);
-        }
-    }
-    return nullptr;
-}
-
-// Writes code bytes where the page may be read-only (a cave in the game's code).
-bool writeCode(std::uint8_t* at, const void* data, std::size_t size)
-{
-    DWORD protection = 0;
-    if (!VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &protection))
-        return false;
-    std::memcpy(at, data, size);
-    VirtualProtect(at, size, protection, &protection);
-    FlushInstructionCache(GetCurrentProcess(), at, size);
-    return true;
-}
-
-constexpr std::uint8_t kJumpAbsolute[6] = {0xFF, 0x25, 0, 0, 0, 0};             // jmp [rip+0], address follows
-constexpr std::uint8_t kCallAbsolute[8] = {0xFF, 0x15, 2, 0, 0, 0, 0xEB, 8}; // call [rip+2]; jmp over the address
+using xm::detour::allocateNear;
+using xm::detour::buildTrampoline;
+using xm::detour::findCave;
+using xm::detour::kCallAbsolute;
+using xm::detour::kJumpAbsolute;
+using xm::detour::resumeAll;
+using xm::detour::suspendOthers;
+using xm::detour::writeCode;
+using xm::detour::writePatch;
 
 // Already detoured by someone else (another of our modules, UE4SS...): the function starts with jmp [rip+disp32],
 // whose address sits in a slot, right after the jump or elsewhere (UE4SS). Their trampoline comes back right after
@@ -408,77 +324,6 @@ std::string chainExisting(std::uintptr_t target, const std::uint8_t* code)
     VirtualProtect(slotAddress, 8, protection, &protection);
     return std::format("ok, ProcessEvent 0x{:X} already detoured: chained through its address slot 0x{:X}, game thread {}",
                        target, reinterpret_cast<std::uintptr_t>(slotAddress), g_gameThread);
-}
-
-// Writes into `trampoline` the whole instructions covering the first `patchSize` bytes of the function at `target`
-// (its bytes in `code`), then a jump back; `length` receives how many bytes they take. A relative call or jmp (E8/E9
-// rel32, as in Unreal 5.5's ProcessEvent thunk) is rewritten absolute; any other instruction that depends on its
-// address is refused. "" on success, else what failed.
-std::string buildTrampoline(const std::uint8_t* code, std::size_t size, std::uintptr_t target, std::size_t patchSize,
-                            std::uint8_t* trampoline, std::size_t& length)
-{
-    ZydisDecoder decoder{};
-    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
-    std::size_t written = 0;
-    bool endsWithJump = false;
-    length = 0;
-    while (length < patchSize) {
-        ZydisDecodedInstruction instruction{};
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, code + length, size - length, &instruction)))
-            return std::format("error: cannot decode 0x{:X}", target + length);
-        const std::uint8_t opcode = code[length];
-        if (instruction.attributes & ZYDIS_ATTRIB_IS_RELATIVE) {
-            if ((opcode != 0xE8 && opcode != 0xE9) || instruction.length != 5)
-                return std::format("error: relative instruction at 0x{:X} in the first bytes, not handled", target + length);
-            std::int32_t relative = 0;
-            std::memcpy(&relative, code + length + 1, 4);
-            const std::uintptr_t destination = target + length + 5 + relative;
-            if (opcode == 0xE8) {
-                std::memcpy(trampoline + written, kCallAbsolute, 8);
-                std::memcpy(trampoline + written + 8, &destination, 8);
-                written += 16;
-            } else {
-                std::memcpy(trampoline + written, kJumpAbsolute, 6);
-                std::memcpy(trampoline + written + 6, &destination, 8);
-                written += 14;
-                endsWithJump = true;
-            }
-        } else {
-            std::memcpy(trampoline + written, code + length, instruction.length);
-            written += instruction.length;
-        }
-        length += instruction.length;
-        if (endsWithJump && length < patchSize)
-            return "error: function too short to detour";
-    }
-    if (!endsWithJump) {
-        const std::uintptr_t back = target + length;
-        std::memcpy(trampoline + written, kJumpAbsolute, 6);
-        std::memcpy(trampoline + written + 6, &back, 8);
-    }
-    return {};
-}
-
-// Writes `patch` over the first `length` bytes at `target`, all other threads suspended, once none of them is running
-// those bytes. False if one kept running them.
-bool writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t length)
-{
-    HANDLE threads[1024];
-    int count = 0;
-    for (int attempt = 0; attempt < 50; ++attempt) {
-        if (suspendOthers(target, length, threads, count, 1024)) {
-            DWORD protection = 0;
-            VirtualProtect(reinterpret_cast<void*>(target), length, PAGE_EXECUTE_READWRITE, &protection);
-            std::memcpy(reinterpret_cast<void*>(target), patch, length);
-            VirtualProtect(reinterpret_cast<void*>(target), length, protection, &protection);
-            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(target), length);
-            resumeAll(threads, count);
-            return true;
-        }
-        resumeAll(threads, count);
-        Sleep(1);
-    }
-    return false;
 }
 
 // Unreal's integer properties, signed or not, 8 to 64 bits; a byte or an enum is one too.
@@ -525,49 +370,27 @@ std::string install(const xm::unreal::Reader& ue, int slot)
     // The function's start becomes a 5-byte relative jump to a relay near it, which jumps to the detour: a thread inside
     // a call made by these first bytes (Unreal 5.5's thunk starts with one) returns right after that call, which a
     // 14-byte absolute jump would have overwritten.
-    constexpr std::size_t kPatch = 5;
-    std::uint8_t* relay = allocateNear(target, 16);
-    const bool inCave = !relay;
-    if (inCave)
-        relay = findCave(target, 16);
-    if (!relay)
+    const xm::detour::Relay relay = xm::detour::relayNear(target);
+    if (!relay.at)
         return "error: no memory within 2 GB of ProcessEvent, and no padding in the game's code to use";
-    // Given back on failure: freed, or the cave filled again with int3.
-    const auto release = [&] {
-        if (!inCave) {
-            VirtualFree(relay, 0, MEM_RELEASE);
-            return;
-        }
-        std::uint8_t padding[14];
-        std::memset(padding, 0xCC, sizeof(padding));
-        writeCode(relay, padding, sizeof(padding));
-    };
     auto* trampoline = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 256, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!trampoline) {
-        release();
+        xm::detour::releaseRelay(relay);
         return "error: VirtualAlloc";
     }
     std::size_t length = 0;
-    if (std::string failed = buildTrampoline(code, sizeof(code), target, kPatch, trampoline, length); !failed.empty()) {
+    if (std::string failed = buildTrampoline(code, sizeof(code), target, xm::detour::kRelativeJump, trampoline, length); !failed.empty()) {
         VirtualFree(trampoline, 0, MEM_RELEASE);
-        release();
+        xm::detour::releaseRelay(relay);
         return failed;
     }
-
-    const auto to = reinterpret_cast<std::uintptr_t>(&detour);
-    std::uint8_t jump[14];
-    std::memcpy(jump, kJumpAbsolute, 6);
-    std::memcpy(jump + 6, &to, 8);
-    if (!writeCode(relay, jump, sizeof(jump))) {
+    if (!xm::detour::aimRelay(relay, reinterpret_cast<std::uintptr_t>(&detour))) {
         VirtualFree(trampoline, 0, MEM_RELEASE);
-        release();
+        xm::detour::releaseRelay(relay);
         return "error: cannot write the relay";
     }
-    std::uint8_t patch[64];
-    std::memset(patch, 0x90, sizeof(patch));
-    patch[0] = 0xE9;
-    const auto toRelay = static_cast<std::int32_t>(reinterpret_cast<std::intptr_t>(relay) - static_cast<std::intptr_t>(target + 5));
-    std::memcpy(patch + 1, &toRelay, 4);
+    std::uint8_t patch[xm::detour::kPatchMost];
+    xm::detour::patchToRelay(target, relay, patch);
 
     g_gameThread = mainThread();
     g_original = reinterpret_cast<ProcessEvent>(trampoline);
@@ -575,7 +398,7 @@ std::string install(const xm::unreal::Reader& ue, int slot)
         return std::format("ok, ProcessEvent 0x{:X} detoured ({} bytes moved), game thread {}", target, length, g_gameThread);
     g_original = nullptr;
     VirtualFree(trampoline, 0, MEM_RELEASE);
-    release();
+    xm::detour::releaseRelay(relay);
     return kBusy;
 }
 

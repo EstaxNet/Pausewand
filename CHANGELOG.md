@@ -12,7 +12,7 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - Pausewand stays off in a game that loads an anti-cheat into its process (Easy Anti-Cheat, BattlEye, EA anticheat), looked at when it starts (then nothing is hooked) and again once the game draws (then no menu and no module start; the drawing hook made before stays until the game closes): such a game can be online, and Pausewand is for single-player play only. The log says which.
-- Memory kit (`memory_values`, [memory manifests](docs/memory.md)): a game with no names to read gets its menu from values found by signatures in its executable, then followed through pointers: `base`, `hold`, `show` and `amount` lines.
+- Memory kit (`memory_values`, [memory manifests](docs/memory.md)): a game with no names to read gets its menu from values found by signatures in its executable, then followed through pointers: `base`, `hold`, `multiplier`, `show` and `amount` lines, `raise` for a switch raising a field of a whole table (an item's most carried), and `position` with `area` (and `located` when they are in another frame) for the World page's saved positions; `messages`, `params`, `items` and `give` for an Add items page read from the game's own tables and texts in memory, and `inventory` with `inventorycount` for an Inventory page (`storage` with `storagecount` tell a give the game refused from one it took); `tick` runs the gives on the game's own thread (one it has not taken within 5 seconds is dropped, never given to a later save); `archives`, `pictures` and `icon=` show the items' pictures, read from the game's own archives.
 
 ### Fixed
 

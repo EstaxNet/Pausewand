@@ -17,6 +17,11 @@ an [Unreal manifest](manifest.md).
   and stops 0x6C bytes into that. A pointer that is null or unreadable (no save loaded yet) leaves the row waiting:
   nothing is written.
 - **Reads and writes** go through the process's own handle: a page freed meanwhile fails the call instead of the game.
+- **Add items.** With `messages`, `params`, `items` and `give` lines, the module reads the game's own tables and texts
+  in memory once they are loaded: each `items` line keeps the rows of a table that its text categories name and its
+  filters let through, a name once per group, with its description. Names come in the language the game runs in.
+  Pressing Add calls the game's function on the game's own thread with a `tick` line (before a function the game
+  calls often there, detoured), else on the module's own thread; never during a frame.
 
 ## Lines
 
@@ -38,9 +43,26 @@ hold Invincible Flags+C byte:1
 | Line | What it does |
 |---|---|
 | `base <name> [disp=<n>] [next=<n>] <signature>` | A global's address: the signature's first match, plus `next` (the instruction's end, 7 by default), plus the 32-bit displacement `disp` bytes into the match (3 by default). |
-| `hold <label> <place> <byte:<n>\|int:<n>\|float:<x>>` | A switch on the Player page keeping that value there while on (one byte, or four), written again a few times a second (a load remakes the object); the game's own given back when off. |
+| `hold <label> <place> <byte:<n>\|int:<n>\|float:<x>\|bit:<n>>` | A switch on the Player page keeping that value there while on (one byte, or four; `bit`: only that bit of the byte set, 0 the lowest, the others as the game has them), written again a few times a second (a load remakes the object); the game's own given back when off. |
+| `multiplier [world] <label> <factors> <place>` | A choice on the Player page, or the World page, multiplying the float there by the one chosen (factors above 0, one of them 1, the default: `1,1.5,2` or `0.25,0.5,1,2,4`): the game's own times it, written again a few times a second; ×1 gives it back. |
+| `raise <label> [above=<m>] <Table> <byte\|u16>@<hex>=<n>...` | A switch on the Player page raising that field of every row of a table (with a `params` line) to at least n while on: `u16@3A=999` for each item's most carried. Only rows whose own value is above m are raised: 0 without `above` (a row at 0 stays 0), `above=1` keeps a unique item unique. When off, each row gets its own back, unless the game changed it since. |
 | `show <label> <byte\|int\|float> <place>` | A value at the top of the Player page, read once a second. |
 | `amount <label> default=<n> <place>` | An amount typed on the Player page, added to the int there at each Enter (a negative one takes away; never below 0). |
+| `position <place>` | Where the character stands: three floats there, x, y and z. With `area`, the World page's saved positions: saved, gone back to (written there), named. |
+| `area [tile=<size>] <place>` | The int naming the map those coordinates belong to: a saved position is only gone back to on the same one. With `tile`, a map cut into square tiles of that size: the int's bytes, high to low, are the map, the tile's column and row, and a part; positions then count from the map's corner, across its tiles. |
+| `located <place>` | Where the character stands in the area's own frame (three floats), when the position line's are in another one (a physics block's): positions are saved from these, and going back moves the position by the difference. |
+| `base <name> +code <signature>` | A function's address: the signature's match itself (for `give`). |
+| `messages <place>` | The game's texts: the place holds a pointer to a table of text files (FMG, version 2), one per category, in the language the game runs in. |
+| `params <place>` | The game's tables: the place holds the list of their entries (begin, end), each with its name and rows (id, data). |
+| `items <Group> names=<n>[,<n>...] [captions=<n>[,<n>...]] kind=<hex> [icon=<hex>] [+nolevels] <Table> [filter]...` | A group of the Add items page: the table's rows named in a text category n, the first naming each (an expansion's texts lie apart; captions: their descriptions), given as `kind` plus the row's id. `+nolevels` leaves out the names ending ` +<n>`. A filter keeps the rows whose `byte@<hex>`, `u16@<hex>` (in the row's data), `id%<m>` or `digit<k>` (the id's decimal digit k) is one of the values given: `byte@3E=7,8`. |
+| `give <function> <place>` | Gives items: the function (`+code`) called with the pointer the place holds, a request (1, the item, its quantity, -1, -1), a word it writes and 0. |
+| `archives <name>...` | The game's archives beside its executable: each an index (`<name>.bhd`) whose blocks one of the RSA public keys written in the executable (PEM) decrypts, and its data (`<name>.bdt`), its files' AES-encrypted ranges decrypted when read. |
+| `pictures <index> <data> <name>` | The items' pictures: a container in the archives (its index and data's paths), each picture a compressed texture file (Oodle, the game's own library) named so, `{icon}` its items line's icon number (`{icon:5}`: 5 digits); read at start, made 128 pixels at most, never shipped. With `icon=<hex>` on the items lines. |
+| `tick <function>` | A function the game calls often on its own thread (`+code`): detoured, it runs the gives first, in the game's own flow rather than beside it. Its arguments are left as they were. A give the game has not taken within 5 seconds (the function no longer called: a menu, a load) is dropped, never run on a later save, and the player is told to load a save first. |
+| `inventory size=<n> item=<hex> quantity=<hex> [levels=<n>] <place>` | The Inventory page (with the Add items page's lines): what is carried among what the catalog offers. The place holds a pointer to the entries carried, n bytes each, the item's id (as `give` takes it) and its quantity at those offsets. With `levels`, an id not among the game's named rows is named after the one `levels` below it, with its level: `Dagger +3`. |
+| `inventorycount <place>` | How many entries are used (an int), from the first. |
+| `storage <place>` | What the character stored (a chest): the place holds a pointer to its entries, laid out as the inventory line's. With `storagecount`. |
+| `storagecount <place>` | How many of those entries are used. With both and a `tick` line, a give the game refuses (its limit: nothing more carried nor stored after the call) is said as not added, rather than added. |
 | `describe <row text> <line>` | An explanation under that row. |
 | `section <title> <row text>...` | Those rows under a heading the player opens and closes. |
 

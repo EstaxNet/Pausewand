@@ -22,6 +22,31 @@ namespace xm::modules::pictures {
 
 inline constexpr int kLargest = 1024; // each way: what the SDK's pixels takes
 
+// `rgba` (8-bit RGBA, rows packed) made `most` pixels at most each way, by averaging whole squares (a power of two
+// smaller each time): a game's 1024-pixel icons kept small enough to hold thousands. As it is when already small.
+inline void shrink(std::vector<std::uint8_t>& rgba, int& width, int& height, int most)
+{
+    constexpr int kChannels = 4, kHalf = 2;
+    if (width <= 0 || height <= 0 || rgba.size() < static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * kChannels)
+        return; // not decoded (a failed decode leaves the header's size): nothing to shrink
+    while ((width > most || height > most) && width >= kHalf && height >= kHalf) {
+        const int w = width / kHalf, h = height / kHalf;
+        std::vector<std::uint8_t> half(static_cast<std::size_t>(w) * h * kChannels);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                for (int c = 0; c < kChannels; ++c) {
+                    const auto at = [&](int dx, int dy) {
+                        return static_cast<int>(rgba[(static_cast<std::size_t>(y * kHalf + dy) * width + (x * kHalf + dx)) * kChannels + c]);
+                    };
+                    half[(static_cast<std::size_t>(y) * w + x) * kChannels + c] =
+                        static_cast<std::uint8_t>((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + kHalf) / (kHalf * kHalf));
+                }
+        rgba = std::move(half);
+        width = w;
+        height = h;
+    }
+}
+
 class Store {
 public:
     // The count about to be read: the pages say "Loading pictures done/wanted" until it is.

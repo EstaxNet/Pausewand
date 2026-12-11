@@ -61,6 +61,10 @@ std::optional<Kind> kindOf(std::string_view word)
 
 // A hold line's value, "byte:1", "int:-5", "float:2.5": its kind and its bits; nothing for anything else (a byte
 // beyond 0..255 too).
+constexpr std::uint32_t kBitsInByte = 8;
+constexpr std::string_view kBitValue = "bit:";    // a hold line's value as one bit of a byte
+constexpr std::string_view kIconField = "{icon";  // a pictures line's name: where an item's icon number goes
+
 std::optional<std::pair<Kind, std::uint32_t>> heldValue(std::string_view text)
 {
     const std::size_t colon = text.find(':');
@@ -115,7 +119,159 @@ std::vector<std::string> wordsOf(std::string_view text)
 
 constexpr std::string_view kPlaceUsage = "<base>[+<hex>] [<hex>]...";
 
+// An items line's filter, "byte@3E=7,8", "u16@1A6=1", "id%10000=0", "digit2=0"; nothing for anything else.
+std::optional<ItemFilter> filterOf(std::string_view text)
+{
+    const std::size_t equal = text.find('=');
+    if (equal == std::string_view::npos)
+        return std::nullopt;
+    const std::string_view what = text.substr(0, equal);
+    ItemFilter filter;
+    const auto field = [&](std::string_view prefix, ItemFilter::Field kind, int base) {
+        if (!what.starts_with(prefix))
+            return false;
+        const auto at = wholeNumber<std::uint32_t>(what.substr(prefix.size()), base);
+        if (!at)
+            return false;
+        filter.field = kind;
+        filter.at = *at;
+        return true;
+    };
+    constexpr int kHex = 16, kDecimal = 10;
+    if (!field("byte@", ItemFilter::Field::Byte, kHex) && !field("u16@", ItemFilter::Field::U16, kHex) &&
+        !field("id%", ItemFilter::Field::IdModulo, kDecimal) && !field("digit", ItemFilter::Field::Digit, kDecimal))
+        return std::nullopt;
+    constexpr std::uint32_t kIdDigits = 20; // a 64-bit id's decimal digits: ranks 0 to 19
+    if ((filter.field == ItemFilter::Field::IdModulo && filter.at == 0) || (filter.field == ItemFilter::Field::Digit && filter.at >= kIdDigits))
+        return std::nullopt;
+    const auto parts = syntax::commaParts(text.substr(equal + 1));
+    if (!parts)
+        return std::nullopt;
+    for (const std::string_view part : *parts) {
+        const auto value = wholeNumber<std::int64_t>(part);
+        if (!value)
+            return std::nullopt;
+        filter.values.push_back(*value);
+    }
+    return filter;
+}
+
+// Text categories, comma-separated, each a whole number from 0 ("11,310"); nothing for anything else.
+std::optional<std::vector<int>> categoriesOf(const std::string& text)
+{
+    const auto parts = syntax::commaParts(text);
+    if (!parts)
+        return std::nullopt;
+    std::vector<int> numbers;
+    for (const std::string_view part : *parts) {
+        const auto number = wholeNumber<int>(part);
+        if (!number || *number < 0)
+            return std::nullopt;
+        numbers.push_back(*number);
+    }
+    return numbers;
+}
+
+constexpr std::string_view kItemsUsage = "items <Group> names=<n>[,<n>...] [captions=<n>[,<n>...]] kind=<hex> [icon=<hex>] [+nolevels] <Table> [filter]...";
+
+// An items line's group, from its row (its options checked); nothing, with `why` for a filter, when a part is wrong.
+std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
+{
+    ItemGroup group{.group = row.label, .noLevels = row.flags.contains("nolevels")};
+    if (const std::string icon = row.option("icon"); !icon.empty()) {
+        constexpr int kHexIcon = 16;
+        group.icon = wholeNumber<std::uint32_t>(icon, kHexIcon);
+        if (!group.icon)
+            return std::nullopt;
+    }
+    const auto names = categoriesOf(row.option("names"));
+    constexpr int kHex = 16;
+    const auto kind = wholeNumber<std::uint32_t>(row.option("kind"), kHex);
+    if (!names || !kind)
+        return std::nullopt;
+    group.names = *names;
+    group.kind = *kind;
+    if (const std::string captions = row.option("captions"); !captions.empty()) {
+        const auto found = categoriesOf(captions);
+        if (!found)
+            return std::nullopt;
+        group.captions = *found;
+    }
+    const std::vector<std::string> words = wordsOf(row.payload);
+    group.table = words.front(); // the payload is never empty
+    for (std::size_t i = 1; i < words.size(); ++i) {
+        auto filter = filterOf(words[i]);
+        if (!filter) {
+            why = "a filter is byte@<hex>, u16@<hex>, id%<m> or digit<k>, then =<values>";
+            return std::nullopt;
+        }
+        group.filters.push_back(std::move(*filter));
+    }
+    return group;
+}
+
 } // namespace
+
+bool kept(const ItemGroup& group, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
+          const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At)
+{
+    for (const ItemFilter& filter : group.filters) {
+        std::optional<std::int64_t> value;
+        switch (filter.field) {
+        case ItemFilter::Field::Byte:
+            if (const auto byte = byteAt(filter.at))
+                value = *byte;
+            break;
+        case ItemFilter::Field::U16:
+            if (const auto word = u16At(filter.at))
+                value = *word;
+            break;
+        case ItemFilter::Field::IdModulo:
+            value = static_cast<std::int64_t>(id % filter.at);
+            break;
+        case ItemFilter::Field::Digit: {
+            constexpr std::uint64_t kTen = 10;
+            std::uint64_t rest = id;
+            for (std::uint32_t k = 0; k < filter.at; ++k)
+                rest /= kTen;
+            value = static_cast<std::int64_t>(rest % kTen);
+            break;
+        }
+        }
+        if (!value || std::ranges::find(filter.values, *value) == filter.values.end())
+            return false;
+    }
+    return true;
+}
+
+std::string pictureName(const std::string& pattern, std::uint32_t icon)
+{
+    const std::size_t open = pattern.find(kIconField);
+    const std::size_t close = open == std::string::npos ? std::string::npos : pattern.find('}', open);
+    if (close == std::string::npos)
+        return pattern;
+    std::string number = std::to_string(icon);
+    constexpr std::size_t kIconWord = kIconField.size();
+    if (pattern[open + kIconWord] == ':')
+        if (const auto width = wholeNumber<std::size_t>(std::string_view(pattern).substr(open + kIconWord + 1, close - open - kIconWord - 1));
+            width && *width > number.size())
+            number.insert(0, *width - number.size(), '0');
+    return pattern.substr(0, open) + number + pattern.substr(close + 1);
+}
+
+bool unnamed(std::u16string_view name)
+{
+    return name.empty() || name.front() == u'[' || std::ranges::all_of(name, [](char16_t c) { return c == u' ' || c == u'\n'; });
+}
+
+bool leveled(std::u16string_view name)
+{
+    std::size_t digits = 0;
+    while (digits < name.size() && name[name.size() - 1 - digits] >= u'0' && name[name.size() - 1 - digits] <= u'9')
+        ++digits;
+    constexpr std::u16string_view kPlus = u" +";
+    return digits > 0 && name.substr(0, name.size() - digits).ends_with(kPlus);
+}
 
 std::optional<std::uintptr_t> follow(std::uintptr_t start, const Place& place,
                                      const std::function<std::optional<std::uintptr_t>(std::uintptr_t)>& readPointer)
@@ -128,6 +284,166 @@ std::optional<std::uintptr_t> follow(std::uintptr_t start, const Place& place,
         at = *pointer + hop;
     }
     return at;
+}
+
+constexpr std::string_view kBaseUsage = "base <name> [disp=<n>] [next=<n>] [+code] <signature>";
+
+// A base line's base; none with `why` when it does not read, or names one of `bases` again.
+std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bases, std::string& why)
+{
+    const auto row = syntax::row(rest, syntax::Pages::Player, why);
+    if (!row || !syntax::onlyKnown(*row, {"disp", "next"}, {"code"}, why))
+        return std::nullopt;
+    Base base{row->label, row->payload};
+    base.code = row->flags.contains("code");
+    for (auto [name, field] : {std::pair{"disp", &Base::displacement}, std::pair{"next", &Base::next}})
+        if (const std::string option = row->option(name); !option.empty()) {
+            const auto number = wholeNumber<int>(option);
+            if (!number || *number < 0 || *number > kMostInstruction) {
+                why = std::string(name) + " is a number of bytes, 0 to 15";
+                return std::nullopt;
+            }
+            base.*field = *number;
+        }
+    const std::vector<int> pattern = parsePattern(base.signature);
+    constexpr int kDisplacementBytes = 4;
+    if (pattern.empty())
+        why = "the signature is hexadecimal bytes and ??";
+    else if (!base.code && base.displacement + kDisplacementBytes > static_cast<int>(pattern.size()))
+        why = "the displacement lies beyond the signature";
+    else if (std::ranges::any_of(bases, [&](const Base& other) { return other.name == base.name; }))
+        why = base.name + " given twice";
+    else
+        return base;
+    return std::nullopt;
+}
+
+// An option's whole number, 0 when the option is not given; none when it is no number.
+std::optional<std::uint32_t> numberOr0(const std::string& text)
+{
+    return text.empty() ? std::optional<std::uint32_t>(0) : wholeNumber<std::uint32_t>(text);
+}
+
+constexpr std::string_view kInventoryUsage = "inventory size=<n> item=<hex> quantity=<hex> [levels=<n>] <place>";
+
+// An inventory line's entry layout, and the words of its place (the caller's to read); none with `why` when it does not
+// read.
+std::optional<std::pair<Manifest::Inventory, std::string>> inventoryOf(const std::string& rest, std::string& why)
+{
+    const auto row = syntax::row("entries " + rest, syntax::Pages::Player, why); // the row's label: a word of its own
+    if (!row || !syntax::onlyKnown(*row, {"size", "item", "quantity", "levels"}, {}, why))
+        return std::nullopt;
+    constexpr int kHex = 16;
+    const auto size = wholeNumber<std::uint32_t>(row->option("size"));
+    const auto item = wholeNumber<std::uint32_t>(row->option("item"), kHex);
+    const auto quantity = wholeNumber<std::uint32_t>(row->option("quantity"), kHex);
+    const auto levels = numberOr0(row->option("levels"));
+    constexpr std::uint64_t kWord = 4;
+    constexpr std::uint32_t kMostEntrySize = 0x1000; // larger is no inventory entry: a typo
+    if (!size || !item || !quantity || !levels || *size > kMostEntrySize || *item + kWord > *size || *quantity + kWord > *size) {
+        why = "the item and quantity lie in the entry, at most 4096 bytes";
+        return std::nullopt;
+    }
+    return std::pair{Manifest::Inventory{{}, *size, *item, *quantity, *levels}, row->payload};
+}
+
+constexpr std::string_view kRaiseUsage = "raise <label> [above=<n>] <Table> <byte|u16>@<hex>=<n>...";
+
+// A raise line's field, written as an items line's filter with one value ("u16@3A=999"); none when it is no byte or
+// u16 one, or its value does not fit.
+std::optional<RaisedField> raisedFieldOf(std::string_view word)
+{
+    const auto field = filterOf(word);
+    if (!field || field->values.size() != 1)
+        return std::nullopt;
+    const bool wide = field->field == ItemFilter::Field::U16;
+    if (!wide && field->field != ItemFilter::Field::Byte)
+        return std::nullopt;
+    const std::int64_t most = wide ? std::numeric_limits<std::uint16_t>::max() : std::numeric_limits<std::uint8_t>::max();
+    const std::int64_t least = field->values[0];
+    if (least < 0 || least > most)
+        return std::nullopt;
+    return RaisedField{wide, field->at, static_cast<std::uint32_t>(least)};
+}
+
+// A raise line's switch; none with `why` when it does not read.
+std::optional<Raise> raiseOf(const std::string& rest, std::string& why)
+{
+    const auto row = syntax::row(rest, syntax::Pages::Player, why);
+    if (!row || !syntax::onlyKnown(*row, {"above"}, {}, why))
+        return std::nullopt;
+    const auto above = numberOr0(row->option("above"));
+    if (!above) {
+        why = "above is a whole number";
+        return std::nullopt;
+    }
+    const std::vector<std::string> words = wordsOf(row->payload);
+    if (words.size() < 2) {
+        why = "a table and at least one field";
+        return std::nullopt;
+    }
+    Raise raise{row->label, words.front(), {}, *above};
+    for (std::size_t k = 1; k < words.size(); ++k) {
+        const auto field = raisedFieldOf(words[k]);
+        if (!field) {
+            why = words[k] + ": byte@<hex>=<0 to 255> or u16@<hex>=<0 to 65535>";
+            return std::nullopt;
+        }
+        raise.fields.push_back(*field);
+    }
+    return raise;
+}
+
+// Two raised fields over the same bytes of a table: the second's own would be the first's raise, never given back; ""
+// when none.
+std::string raiseOverlap(const std::vector<Raise>& raises)
+{
+    struct Span {
+        std::string_view table;
+        std::uint32_t begin, end;
+    };
+    std::vector<Span> spans;
+    for (const Raise& raise : raises)
+        for (const RaisedField& field : raise.fields) {
+            const Span span{raise.table, field.at, field.at + field.size()};
+            if (std::ranges::any_of(spans, [&](const Span& other) { return other.table == span.table && span.begin < other.end && other.begin < span.end; }))
+                return std::format("raise {}: a field of {} another raise already changes", raise.label, raise.table);
+            spans.push_back(span);
+        }
+    return {};
+}
+
+// What the lines say together that no single one does: every base named exists, each page's lines are all there, the
+// functions are code; "" when the manifest holds.
+std::string crossLineError(const Manifest& manifest, const std::vector<std::pair<int, std::string>>& placeBases)
+{
+    for (const auto& [number, name] : placeBases)
+        if (std::ranges::none_of(manifest.bases, [&](const Base& base) { return base.name == name; }))
+            return syntax::at(number, "no base line names " + name);
+    if ((manifest.inventory || manifest.inventoryCount) && !(manifest.inventory && manifest.inventoryCount && manifest.catalog()))
+        return "inventory and inventorycount go together, with the Add items page's lines (its names)";
+    if ((manifest.storage || manifest.storageCount) && !(manifest.storage && manifest.storageCount && manifest.inventory))
+        return "storage and storagecount go together, with the inventory lines (their entries' layout)";
+    if (!manifest.items.empty() && !manifest.catalog())
+        return "items lines need messages, params and give lines";
+    for (const auto& [use, name] : {std::pair{"give", manifest.giveFunction}, std::pair{"tick", manifest.tick}}) {
+        const auto function = std::ranges::find(manifest.bases, name, &Base::name);
+        if (!name.empty() && function != manifest.bases.end() && !function->code)
+            return std::format("{}: base {} is no function (+code)", use, name);
+    }
+    if (!manifest.raises.empty() && !manifest.params)
+        return "raise lines need a params line: the tables they change";
+    if (std::string overlap = raiseOverlap(manifest.raises); !overlap.empty())
+        return overlap;
+    if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
+        return "pictures needs an archives line and the Add items page's lines";
+    if (manifest.located && !manifest.position)
+        return "located needs a position line: the coordinates it moves";
+    if (manifest.position.has_value() != manifest.area.has_value())
+        return "position and area go together: the coordinates and the map they belong to";
+    if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "memory")
+        return "game, exe and engine memory expected";
+    return {};
 }
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
@@ -146,9 +462,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return std::nullopt;
         };
         // A row whose payload holds a place: the row, and its payload's words; none when the row does not read.
-        const auto placeRow = [&](std::initializer_list<std::string_view> options)
+        const auto placeRow = [&](std::initializer_list<std::string_view> options, syntax::Pages pages = syntax::Pages::Player)
             -> std::optional<std::pair<syntax::Row, std::vector<std::string>>> {
-            auto row = syntax::row(rest, syntax::Pages::Player, why);
+            auto row = syntax::row(rest, pages, why);
             if (!row || !syntax::onlyKnown(*row, options, {}, why))
                 return std::nullopt;
             std::vector<std::string> words = wordsOf(row->payload);
@@ -170,37 +486,29 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(key + " needs a value");
             *single = rest;
         } else if (key == "base") {
-            constexpr const char* usage = "base <name> [disp=<n>] [next=<n>] <signature>";
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"disp", "next"}, {}, why))
-                return bad(usage);
-            Base base{row->label, row->payload};
-            for (auto [name, field] : {std::pair{"disp", &Base::displacement}, std::pair{"next", &Base::next}})
-                if (const std::string option = row->option(name); !option.empty()) {
-                    const auto number = wholeNumber<int>(option);
-                    if (!number || *number < 0 || *number > kMostInstruction)
-                        return bad(std::string(usage) + ": " + name + " is a number of bytes, 0 to 15");
-                    base.*field = *number;
-                }
-            const std::vector<int> pattern = parsePattern(base.signature);
-            if (pattern.empty())
-                return bad(std::string(usage) + ": the signature is hexadecimal bytes and ??");
-            constexpr int kDisplacementBytes = 4;
-            if (base.displacement + kDisplacementBytes > static_cast<int>(pattern.size()))
-                return bad(std::string(usage) + ": the displacement lies beyond the signature");
-            if (std::ranges::any_of(manifest.bases, [&](const Base& other) { return other.name == base.name; }))
-                return bad(std::string(usage) + ": " + base.name + " given twice");
-            manifest.bases.push_back(std::move(base));
+            auto base = baseOf(rest, manifest.bases, why);
+            if (!base)
+                return bad(std::string(kBaseUsage));
+            manifest.bases.push_back(std::move(*base));
         } else if (key == "hold") {
-            const std::string usage = std::format("hold <label> {} <byte:<n>|int:<n>|float:<x>>", kPlaceUsage);
+            const std::string usage = std::format("hold <label> {} <byte:<n>|int:<n>|float:<x>|bit:<n>>", kPlaceUsage);
             auto row = placeRow({});
+            // bit:<n>: one bit of a byte, 0 to 7; held as the byte kind, its value 1.
+            std::optional<std::uint8_t> bit;
+            if (row && row->second.size() >= 2 && row->second.back().starts_with(kBitValue)) {
+                const auto n = wholeNumber<std::uint32_t>(std::string_view(row->second.back()).substr(kBitValue.size()));
+                if (!n || *n >= kBitsInByte)
+                    return bad(usage + ": a bit is 0 to 7");
+                bit = static_cast<std::uint8_t>(*n);
+                row->second.back() = "byte:1";
+            }
             const auto value = !row || row->second.size() < 2 ? std::nullopt : heldValue(row->second.back());
             if (value)
                 row->second.pop_back();
             const auto place = value ? placed(row->second) : std::nullopt;
             if (!place)
                 return bad(usage);
-            manifest.holds.push_back({row->first.label, *place, value->first, value->second});
+            manifest.holds.push_back({row->first.label, *place, value->first, value->second, bit});
         } else if (key == "show") {
             const std::string usage = std::format("show <label> <byte|int|float> {}", kPlaceUsage);
             auto row = placeRow({});
@@ -211,6 +519,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!place)
                 return bad(usage);
             manifest.shows.push_back({row->first.label, *kind, *place});
+        } else if (key == "multiplier") {
+            const std::string usage = std::format("multiplier [world] <label> <factors: 1,1.5,2...> {}", kPlaceUsage);
+            auto row = placeRow({}, syntax::Pages::PlayerOrWorld);
+            auto factors = row && !row->second.empty() ? syntax::numbers(row->second.front()) : std::nullopt;
+            if (factors && (std::ranges::find(*factors, 1.0f) == factors->end() ||
+                            std::ranges::any_of(*factors, [](float factor) { return factor <= 0; })))
+                factors.reset(); // above 0, and one of them the game's own
+            if (factors)
+                row->second.erase(row->second.begin());
+            const auto place = factors ? placed(row->second) : std::nullopt;
+            if (!place)
+                return bad(usage);
+            manifest.multipliers.push_back({row->first.page == syntax::Page::World, row->first.label, *factors, *place});
         } else if (key == "amount") {
             const std::string usage = std::format("amount <label> default=<n> {}", kPlaceUsage);
             const auto row = placeRow({"default"});
@@ -219,6 +540,77 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!place)
                 return bad(usage);
             manifest.amounts.push_back({row->first.label, row->first.option("default"), *place});
+        } else if (key == "position" || key == "area" || key == "located") {
+            std::vector<std::string> words = wordsOf(rest);
+            constexpr std::string_view kTile = "tile=";
+            if (key == "area" && !words.empty() && words.front().starts_with(kTile)) {
+                const auto size = wholeNumber<std::uint32_t>(std::string_view(words.front()).substr(kTile.size()));
+                if (!size || *size == 0)
+                    return bad(std::format("area [tile=<size>] {}: a tile's size is a whole number above 0", kPlaceUsage));
+                manifest.tile = *size;
+                words.erase(words.begin());
+            }
+            const auto place = placed(words);
+            if (!place)
+                return bad(std::format("{} {}", key, kPlaceUsage));
+            (key == "position" ? manifest.position : key == "area" ? manifest.area : manifest.located) = *place;
+        } else if (key == "messages" || key == "params") {
+            const auto place = placed(wordsOf(rest));
+            if (!place)
+                return bad(std::format("{} {}", key, kPlaceUsage));
+            (key == "messages" ? manifest.messages : manifest.params) = *place;
+        } else if (key == "give") {
+            const std::string usage = std::format("give <function> {}", kPlaceUsage);
+            std::vector<std::string> words = wordsOf(rest);
+            if (words.size() < 2)
+                return bad(usage);
+            manifest.giveFunction = words.front();
+            words.erase(words.begin());
+            const auto place = placed(words);
+            if (!place)
+                return bad(usage);
+            manifest.giveManager = *place;
+            placeBases.emplace_back(line.number, manifest.giveFunction);
+        } else if (key == "raise") {
+            auto raise = raiseOf(rest, why);
+            if (!raise)
+                return bad(std::string(kRaiseUsage));
+            manifest.raises.push_back(std::move(*raise));
+        } else if (key == "items") {
+            const auto row = syntax::row(rest, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"names", "captions", "kind", "icon"}, {"nolevels"}, why))
+                return bad(std::string(kItemsUsage));
+            auto group = itemGroupOf(*row, why);
+            if (!group)
+                return bad(std::string(kItemsUsage));
+            manifest.items.push_back(std::move(*group));
+        } else if (key == "inventory") {
+            auto inventory = inventoryOf(rest, why);
+            const auto place = inventory ? placed(wordsOf(inventory->second)) : std::nullopt;
+            if (!place)
+                return bad(std::string(kInventoryUsage));
+            inventory->first.entries = *place;
+            manifest.inventory = inventory->first;
+        } else if (key == "archives") {
+            manifest.archives = wordsOf(rest);
+            if (manifest.archives.empty())
+                return bad("archives <name>...");
+        } else if (key == "pictures") {
+            const std::vector<std::string> words = wordsOf(rest);
+            if (words.size() != 3 || words[2].find(kIconField) == std::string::npos)
+                return bad("pictures <index> <data> <name with {icon}>");
+            manifest.pictures = Manifest::Pictures{words[0], words[1], words[2]};
+        } else if (key == "tick") {
+            const std::vector<std::string> words = wordsOf(rest);
+            if (words.size() != 1)
+                return bad("tick <function>");
+            manifest.tick = words.front();
+            placeBases.emplace_back(line.number, manifest.tick);
+        } else if (key == "inventorycount" || key == "storage" || key == "storagecount") {
+            const auto place = placed(wordsOf(rest));
+            if (!place)
+                return bad(std::format("{} {}", key, kPlaceUsage));
+            (key == "inventorycount" ? manifest.inventoryCount : key == "storage" ? manifest.storage : manifest.storageCount) = *place;
         } else if (key == "describe") {
             std::string row, explanation;
             if (!syntax::describeLine(rest, row, explanation))
@@ -239,15 +631,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return bad("unknown line " + key);
         }
     }
-    for (const auto& [number, name] : placeBases)
-        if (std::ranges::none_of(manifest.bases, [&](const Base& base) { return base.name == name; })) {
-            error = syntax::at(number, "no base line names " + name);
-            return std::nullopt;
-        }
-    if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "memory") {
-        error = "game, exe and engine memory expected";
+    if (error = crossLineError(manifest, placeBases); !error.empty())
         return std::nullopt;
-    }
     return manifest;
 }
 
