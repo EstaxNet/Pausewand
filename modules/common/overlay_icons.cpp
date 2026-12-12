@@ -7,7 +7,8 @@
 namespace icons {
 
 // A marker's icon, `r` its radius, on a dark disc that keeps it readable over any ground: a chest, a gem (a treasure),
-// a sword, crossed swords (an enemy), a leaf, a bag, scales (a merchant), a pin (the map's marker); a ring for any other
+// a sword, crossed swords (an enemy), a leaf, a bag, scales (a merchant), a pin (the map's marker), a flame (a place to
+// rest: a bonfire, a site of grace); a ring for any other
 // name. A new name also goes in the detect line's list of icons (src/core/manifest.cpp), which refuses any other.
 void draw(const PwHost& host, PwCanvas* canvas, const std::string& name, float x, float y, float r, std::uint32_t color,
           std::uint32_t shade, float scale)
@@ -59,6 +60,16 @@ void draw(const PwHost& host, PwCanvas* canvas, const std::string& name, float x
         host.drawCircle(canvas, x, y - 0.25f * r, 0.4f * r, color, t);
         line(-0.28f, 0.0f, 0.0f, 0.75f);
         line(0.28f, 0.0f, 0.0f, 0.75f);
+    } else if (name == "flame") {
+        line(0.0f, -0.75f, 0.45f, 0.05f);   // the outer flame, a drop
+        line(0.45f, 0.05f, 0.3f, 0.5f);
+        line(0.3f, 0.5f, -0.3f, 0.5f);
+        line(-0.3f, 0.5f, -0.45f, 0.05f);
+        line(-0.45f, 0.05f, 0.0f, -0.75f);
+        line(0.0f, -0.15f, 0.15f, 0.25f);   // the inner flame
+        line(0.15f, 0.25f, -0.15f, 0.25f);
+        line(-0.15f, 0.25f, 0.0f, -0.15f);
+        line(-0.55f, 0.75f, 0.55f, 0.75f);  // its ground
     } else {
         host.drawCircle(canvas, x, y, r * 0.8f, color, t);
     }

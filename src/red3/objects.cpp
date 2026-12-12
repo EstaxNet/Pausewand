@@ -214,11 +214,61 @@ std::uintptr_t walk(const std::vector<std::string_view>& names, std::size_t walk
 }
 
 // Where the last property of a path from the game's object is kept ("player.isGameplayVisible"); 0 if not found.
+// A hexadecimal number's value; none for anything else.
+std::optional<std::uint32_t> hexOf(std::string_view text)
+{
+    std::uint32_t value = 0;
+    const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value, 16);
+    return failure == std::errc{} && end == text.data() + text.size() && !text.empty() ? std::optional(value) : std::nullopt;
+}
+
+// Where an object's property lies; with "name:<hex>", that offset in the (non-empty) array it holds (its items' size
+// is not known here: the offset is the manifest's, made for it); with "name@<size>[<at>=<n>]:<hex>", that offset in the
+// array's item (of that size) whose int at <at> is n, the first one (a stat by its type, wherever it lies). 0 when
+// missing.
+std::uintptr_t valueAt(std::uintptr_t object, std::string_view name)
+{
+    const std::size_t colon = name.find(':');
+    if (colon == std::string_view::npos)
+        return propertyAt(object, name);
+    const auto offset = hexOf(name.substr(colon + 1));
+    name = name.substr(0, colon);
+    std::optional<std::uint32_t> size, field, wanted; // the item's size and the field naming it, when picked by a field
+    if (const std::size_t atSign = name.find('@'); atSign != std::string_view::npos) {
+        const std::string_view pick = name.substr(atSign + 1); // <size>[<at>=<n>]
+        const std::size_t open = pick.find('['), equal = pick.find('='), close = pick.find(']');
+        if (open == std::string_view::npos || equal == std::string_view::npos || close != pick.size() - 1 || !(open < equal && equal < close))
+            return 0;
+        size = hexOf(pick.substr(0, open));
+        field = hexOf(pick.substr(open + 1, equal - open - 1));
+        std::uint32_t n = 0;
+        const std::string_view digits = pick.substr(equal + 1, close - equal - 1);
+        if (std::from_chars(digits.data(), digits.data() + digits.size(), n).ec == std::errc{})
+            wanted = n;
+        if (!size || !*size || !field || !wanted)
+            return 0;
+        name = name.substr(0, atSign);
+    }
+    const std::uintptr_t at = offset ? propertyAt(object, name) : 0;
+    const std::optional<Array> array = at ? arrayAt(at, kMostItems) : std::nullopt;
+    if (!array || array->count == 0)
+        return 0;
+    if (!size)
+        return array->items + *offset;
+    for (std::uint32_t i = 0; i < array->count; ++i) {
+        const std::uintptr_t item = array->items + std::uintptr_t{i} * *size;
+        std::uint32_t value = 0;
+        if (readAt(item + *field, value) && value == *wanted)
+            return item + *offset;
+    }
+    return 0;
+}
+
 std::uintptr_t propertyAtPath(std::string_view path)
 {
     const std::vector<std::string_view> names = split(path, ".");
     const std::uintptr_t object = walk(names, names.size() - 1);
-    return object ? propertyAt(object, names.back()) : 0;
+    return object ? valueAt(object, names.back()) : 0;
 }
 
 // The object a whole path names ("player.inv"); 0 when a step is missing.
@@ -258,24 +308,10 @@ std::optional<long long> itemCount(std::uintptr_t object, std::string_view item,
     return total;
 }
 
-// The int an object's property holds; with "name:<hex>", the int at that offset in the (non-empty) array it holds. Its
-// items' size is not known here: the offset is the manifest's, made for it.
+// The int an object's property holds; with "name:<hex>", the int at that offset in the (non-empty) array it holds.
 std::optional<long long> intOf(std::uintptr_t object, std::string_view name)
 {
-    std::uintptr_t offset = 0;
-    bool inArray = false;
-    if (const std::size_t colon = name.find(':'); colon != std::string_view::npos) {
-        const std::string_view hex = name.substr(colon + 1);
-        if (std::from_chars(hex.data(), hex.data() + hex.size(), offset, 16).ec != std::errc{})
-            return std::nullopt;
-        name = name.substr(0, colon);
-        inArray = true;
-    }
-    std::uintptr_t at = propertyAt(object, name);
-    if (at && inArray) {
-        const std::optional<Array> array = arrayAt(at, kMostItems);
-        at = array && array->count > 0 ? array->items + offset : 0;
-    }
+    const std::uintptr_t at = valueAt(object, name);
     std::int32_t number = 0;
     if (!at || !readAt(at, number))
         return std::nullopt;

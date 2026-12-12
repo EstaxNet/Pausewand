@@ -842,7 +842,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             // the overlay's drawings: another name (a typo) would silently show a ring
             if (!detect.icon.empty() &&
-                !std::ranges::contains(std::array<std::string_view, 7>{"chest", "gem", "sword", "swords", "leaf", "bag", "scales"}, detect.icon))
+                !std::ranges::contains(std::array<std::string_view, 8>{"chest", "gem", "sword", "swords", "leaf", "bag", "scales", "flame"}, detect.icon))
                 good = false;
             if (!good) {
                 error = std::format("line {}: mark <label> [icon=<name>] [+hostile] [+treasure] <class> [state <path> <min>-<max>]... [named <path> <name>]... "

@@ -454,10 +454,39 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
     }
 }
 
-// Every map of the tree walked (an MSVC std::map: from its head node, the head marking each end).
+// A +table mark's places: each row its filters keep, at its map (the map, the tile's column and row: three bytes) and
+// position (three floats); the rows' id as theirs.
+void readTablePlaces(std::size_t line, std::vector<Asset>& out)
+{
+    const xm::memory::MarkLine& mark = g_manifest->marks[line];
+    const auto rows = tableRows(mark.table->name);
+    if (!rows)
+        return;
+    for (const auto& [id, data] : *rows) {
+        std::uint8_t map[3] = {}; // the map, the tile's column and row
+        Asset asset;
+        const bool rowKept = xm::memory::holdsAll(
+            mark.filters, id, [&](std::uint32_t at) { return readAs<std::uint8_t>(data + at); },
+            [&](std::uint32_t at) { return readAs<std::uint16_t>(data + at); });
+        if (!rowKept || !readBytes(data + mark.table->map, map, sizeof(map)) ||
+            !readBytes(data + mark.table->position, asset.local.data(), sizeof(asset.local)))
+            continue;
+        asset.map = std::uint32_t{map[0]} << kMapShift | std::uint32_t{map[1]} << kColumnShift | std::uint32_t{map[2]} << kRowShift;
+        asset.id = static_cast<std::uintptr_t>(id);
+        out.push_back(asset);
+    }
+}
+
+// Every map of the tree walked (an MSVC std::map: from its head node, the head marking each end), then the +table marks'
+// rows.
 std::vector<std::vector<Asset>> readAssets()
 {
     std::vector<std::vector<Asset>> out(g_manifest->marks.size());
+    for (std::size_t i = 0; i < g_manifest->marks.size(); ++i)
+        if (g_manifest->marks[i].table)
+            readTablePlaces(i, out[i]);
+    if (!g_manifest->assets)
+        return out;
     const auto tree = addressOf(g_manifest->assets->tree);
     const auto head = tree ? readPointer(*tree) : std::nullopt;
     const auto root = head && *head ? readPointer(*head + kNodeParent) : std::nullopt;

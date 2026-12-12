@@ -3336,6 +3336,17 @@ static void memoryCatalog()
           error.contains("needs position, area with tile="));
     CHECK(!memoryLines(namesHead + "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48\n") && error.contains("assets <base>"));
     CHECK(!memoryLines(assetsHead + "mark Chests icon=chest +asset\n") && error.contains("nothing after the label"));
+    // Table marks: a table's rows as places on the maps (the sites of grace), with the map frames (no assets line: the
+    // rows come from the params table).
+    const std::string placesHead = namesHead + "position World 1E508 190 68 70\narea tile=256 World 1E508 6D0\nlocated World 1E508 6C0\n";
+    const auto graces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
+                                                 "mark \"Sites of grace\" icon=flame +table map=20 position=24 BonfireWarpParam id%1000000!=0\n");
+    CHECK(graces && graces->marks.size() == 2 && graces->marks[1].table && graces->marks[1].table->name == "BonfireWarpParam" &&
+          graces->marks[1].table->map == 0x20 && graces->marks[1].table->position == 0x24 && graces->marks[1].filters.size() == 1 &&
+          graces->marks[1].objects());
+    CHECK(!memoryLines(assetsHead + "mark G icon=flame +table position=24 BonfireWarpParam\n") && error.contains("+table map="));
+    CHECK(!memoryLines(assetsHead + "mark G icon=flame +table map=20 position=24 BonfireWarpParam\n") && error.contains("assets line go together"));
+    CHECK(!memoryLines(assetsHead + "mark G icon=flame map=20 byte@6C=6\n") && error.contains("go with +table"));
     // Treasure marks: the maps' files' treasure events, their lots' taken flags.
     const std::string treasuresHead = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
                                                    "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ItemLotParam_map@80\n";
@@ -3590,6 +3601,10 @@ static void memoryManifest()
     CHECK(!memoryLines(patchHead + "patch P Loss+5\n") && error.contains("patch <label>"));
     CHECK(!memoryLines(patchHead + "patch P Missing+5 90\n") && error.contains("no base line names Missing"));
 
+    // patch pausewand: the switch on the menu's own page.
+    const auto logos = memoryLines("base Logos +code 48 85 D2\npatch pausewand \"Skip intro logos\" Logos+18 90 90\npatch Other Logos 90\n");
+    CHECK(logos && logos->patches.size() == 2 && logos->patches[0].pausewand && logos->patches[0].label == "Skip intro logos" &&
+          !logos->patches[1].pausewand);
     // raise +all: the fields at 0 raised too.
     const auto everyRow = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise \"No stagger\" +all AtkParam_Npc byte@18B=13\n");
     CHECK(everyRow && everyRow->raises.at(0).all && !everyRow->raises[0].lower);

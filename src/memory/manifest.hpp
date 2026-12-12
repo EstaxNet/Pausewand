@@ -284,6 +284,7 @@ struct CodePatch {
     std::string label;
     Place place;                   // a +code base and an offset, no hops
     std::vector<std::uint8_t> bytes;
+    bool pausewand = false;        // `patch pausewand`: its switch on the Pausewand page (the game's start: its logos)
 };
 
 struct Show {
@@ -404,7 +405,14 @@ struct MarkLine {
     enum class Named { Any, Named, Unnamed } named = Named::Any; // +named / +unnamed: by the characters line's name=
     std::vector<std::string> assets; // +asset: the assets line's objects whose name starts with one of them, not characters
     bool treasure = false;           // +treasure: the treasures not taken, by `assets` (none, written *: those no earlier mark takes)
-    bool objects() const { return !assets.empty() || treasure; } // the maps' objects (assets line), not characters
+    // +table: the rows of a params table, each a place on the maps: its map (three bytes at `map`: the map, the tile's
+    // column and row) and its position there (three floats at `position`); `filters` on the row (sites of grace).
+    struct Table {
+        std::string name;
+        std::uint32_t map = 0, position = 0;
+    };
+    std::optional<Table> table;
+    bool objects() const { return !assets.empty() || treasure || table; } // the maps' objects or places, not characters
 };
 
 // The eventflags line: where the game's event flags are read.

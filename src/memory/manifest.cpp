@@ -649,7 +649,8 @@ bool usesPosition(const std::vector<SummonField>& fields)
 // What the camera, characters, mark and kill lines need of each other and the rest; "" when they hold.
 std::string overlayError(const Manifest& manifest)
 {
-    const bool assetMarks = std::ranges::any_of(manifest.marks, &MarkLine::objects);
+    // +table marks read a params table, not the assets line
+    const bool assetMarks = std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.assets.empty() || mark.treasure; });
     if (assetMarks != manifest.assets.has_value())
         return "mark +asset (or +treasure) and the assets line go together";
     const bool treasureMarks = std::ranges::any_of(manifest.marks, &MarkLine::treasure);
@@ -657,6 +658,9 @@ std::string overlayError(const Manifest& manifest)
         return "mark +treasure, the treasures and the eventflags lines go together";
     if (manifest.treasures && !manifest.params)
         return "treasures: needs a params line (the lots' table)";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table.has_value(); }) &&
+        !(manifest.params && manifest.tile && manifest.located && manifest.position))
+        return "mark +table: needs params, position, area with tile= and located lines (each row's map turned into the character's)";
     if (manifest.assets && !(manifest.tile && manifest.located && manifest.position))
         return "assets: needs position, area with tile= and located lines (each map's frame turned into the character's)";
     // A camera line alone serves the free camera (the view it turns as).
@@ -867,14 +871,17 @@ std::optional<Regen> regenOf(const std::string& rest, std::string& why)
 std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
 {
     constexpr std::size_t kMostBytes = 64; // a longer patch is no switch's: a typo
-    const auto row = syntax::row(rest, syntax::Pages::Player, why);
+    // `pausewand` first: the switch on the menu's own page (what the game does before any save: its logos).
+    constexpr std::string_view kMenuPage = "pausewand ";
+    const bool pausewand = rest.starts_with(kMenuPage);
+    const auto row = syntax::row(pausewand ? rest.substr(kMenuPage.size()) : rest, syntax::Pages::Player, why);
     const std::vector<std::string> words = row ? wordsOf(row->payload) : std::vector<std::string>{};
     if (!row || !syntax::onlyKnown(*row, {}, {}, why) || words.size() < 2 || words.size() - 1 > kMostBytes)
         return std::nullopt;
     const auto place = placeOf({words.front()});
     if (!place)
         return std::nullopt;
-    CodePatch patch{row->label, *place, {}};
+    CodePatch patch{row->label, *place, {}, pausewand};
     for (std::size_t k = 1; k < words.size(); ++k) {
         const auto byte = words[k].size() == 2 ? wholeNumber<std::uint32_t>(words[k], 16) : std::nullopt;
         if (!byte) {
@@ -959,9 +966,34 @@ constexpr std::string_view kEveryTreasure = "*"; // a +treasure mark's word for 
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "named", "unnamed", "asset", "treasure"}, why))
+    if (!row || !syntax::onlyKnown(*row, {"icon", "map", "position"}, {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why))
         return std::nullopt;
     MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
+    const bool placed = !row->option("map").empty() || !row->option("position").empty();
+    if (row->flags.contains("table")) { // a table's rows, each a place on the maps: map=, position=, then the table and filters
+        const std::string usage = "+table map=<hex> position=<hex> <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
+        const auto map = wholeNumber<std::uint32_t>(row->option("map"), 16);
+        const auto position = wholeNumber<std::uint32_t>(row->option("position"), 16);
+        const std::vector<std::string> words = wordsOf(row->payload);
+        if (row->flags.size() != 1 || mark.icon.empty() || !map || !position || words.empty()) {
+            why = usage;
+            return std::nullopt;
+        }
+        mark.table = MarkLine::Table{words.front(), *map, *position};
+        for (std::size_t k = 1; k < words.size(); ++k) {
+            const auto filter = filterOf(words[k]); // on the row: its bytes, u16 and id
+            if (!filter || filter->field == ItemFilter::Field::Digit) {
+                why = words[k] + ": " + usage;
+                return std::nullopt;
+            }
+            mark.filters.push_back(*filter);
+        }
+        return mark;
+    }
+    if (placed) {
+        why = "map= and position= go with +table";
+        return std::nullopt;
+    }
     if (row->flags.contains("asset")) { // objects, not characters: their names' prefixes, none of the characters' flags
         mark.assets = wordsOf(row->payload);
         if (row->flags.size() != 1 || mark.icon.empty() || mark.assets.empty()) {

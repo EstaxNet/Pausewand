@@ -951,6 +951,8 @@ std::unordered_map<std::string, std::uintptr_t> g_classes; // entity class name 
 constexpr float kSummonAhead = 8;   // metres ahead of the player
 constexpr float kSummonSpacing = 1.5; // metres between creatures made together
 constexpr int kMostSummonedAtOnce = 10; // per tile and press, as on an Unreal game's page: each waits for a game frame
+constexpr int kTurnTries = 10;              // the creatures made looked for this many times, kTurnWait apart, to face the player
+constexpr auto kTurnWait = std::chrono::milliseconds(100); // the engine makes them at its next frames
 std::vector<std::string> g_strayProbes;  // class probes whose removal got no answer, removed again later (worker only)
 
 // A class probe removed by its name; false when the game did not answer (a loading screen).
@@ -992,7 +994,30 @@ std::uintptr_t entityClass(const std::string& name)
     return found;
 }
 
-// `count` creatures of a creature line, side by side where the player looks, on the ground.
+// The creatures just made turned toward the player, each once the engine has made it: made facing the way the player
+// looks, they had their back to him and did not see him (a bandit stood there, 2026-12-12). Those not there after the
+// tries are left as made.
+void faceThePlayer(std::vector<std::string> names)
+{
+    std::string out;
+    for (int tries = 0; tries < kTurnTries && !names.empty(); ++tries) {
+        std::vector<std::string> later; // not made yet: tried again after kTurnWait
+        for (const std::string& name : names) {
+            // Its angles set (yaw only: upright), not a direction vector: one that long left the creature's body broken.
+            if (!lua(std::format("local e = System.GetEntityByName('{}') if not e then return 'later' end local p, q = player:GetWorldPos(), "
+                                 "e:GetWorldPos() e:SetWorldAngles({{x = 0, y = 0, z = math.atan2(q.x - p.x, p.y - q.y)}}) return 'turned'", name),
+                     out))
+                return; // no answer (a loading screen): each further try would wait its timeout
+            if (out != "turned")
+                later.push_back(name);
+        }
+        names = std::move(later);
+        if (!names.empty())
+            std::this_thread::sleep_for(kTurnWait);
+    }
+}
+
+// `count` creatures of a creature line, side by side where the player looks, on the ground, facing the player.
 void summon(std::size_t line, int count)
 {
     const xm::cry::Summon& what = g_manifest->summons[line];
@@ -1019,6 +1044,7 @@ void summon(std::size_t line, int count)
     static const auto session = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     static int number = 0;
     int made = 0;
+    std::vector<std::string> names; // this press's, to be turned
     std::istringstream list(out);
     for (std::string place; std::getline(list, place, ';');) {
         float x = 0, y = 0, z = 0;
@@ -1032,8 +1058,10 @@ void summon(std::size_t line, int count)
         // Kept once the engine took it: a name gone by Remove's time is skipped there.
         std::lock_guard lock(g_summonLock);
         g_summoned[line].push_back(name);
+        names.push_back(name);
         ++made;
     }
+    faceThePlayer(std::move(names));
     if (made == 0) {
         sayCannotSummon(what);
         return;

@@ -818,14 +818,16 @@ void work()
     }
 }
 
-// The switches of lines whose label makes one switch (raise and patch lines): the first line of each label gives it.
-template <typename Line, typename State>
-void addLabelSwitches(const PwHost* host, PwPage* page, const std::vector<Line>& lines, State* states)
+// The switches of lines whose label makes one switch (raise and patch lines): the first line of each label gives it, on
+// the page `pageOf` gives for it.
+template <typename Line, typename State, typename PageOf>
+void addLabelSwitches(const PwHost* host, PageOf pageOf, const std::vector<Line>& lines, State* states)
 {
     for (std::size_t i = 0; i < lines.size(); ++i) {
         if (switchOf(lines, i) != i)
             continue; // its label's switch already given
         const std::string& label = lines[i].label;
+        PwPage* page = pageOf(lines[i]);
         host->toggle(page, label.c_str(), &states[i].on);
         host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
     }
@@ -869,9 +871,10 @@ void addPages(const PwHost* host)
     }
     addWrites(host, player, false);
     g_patches = std::make_unique<PatchState[]>(manifest.patches.size());
-    addLabelSwitches(host, player, manifest.patches, g_patches.get());
+    addLabelSwitches(host, [&](const xm::memory::CodePatch& patch) { return patch.pausewand ? host->page(host->root, "Pausewand") : player; },
+                     manifest.patches, g_patches.get());
     g_raised = std::make_unique<RaiseState[]>(manifest.raises.size());
-    addLabelSwitches(host, player, manifest.raises, g_raised.get());
+    addLabelSwitches(host, [&](const xm::memory::Raise&) { return player; }, manifest.raises, g_raised.get());
     if (!manifest.kill.empty())
         marks::addKill(host, player);
     g_multipliers = std::make_unique<MultiplierState[]>(manifest.multipliers.size());
