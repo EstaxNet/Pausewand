@@ -111,7 +111,8 @@ what to look for again. The rest of this page lists every line.
   fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{=Function.Field}`
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
   `{rows:<table path>:<field>}` calls the function once per row of that DataTable, given that field of the row (each
-  creature of a codex, say); `{rows:<table path>}` gives the row's name. Several of them, of one table, give each
+  creature of a codex, say); `{rows:<table path>}` gives the row's name; `@<start>` at the end keeps the rows whose
+  name starts so (`{rows:<table path>:EntryTag@Monster_}`: a glossary's creatures, not its places). Several of them, of one table, give each
   their field of the same row; a field that is an array, where the parameter takes one of its elements, calls the
   function once per element (a bell's map, its layer, then each of its masks; one such field per line).
   `{each:<Function>}` calls it once per element of the array that function of the object returns (the ids of the
@@ -189,8 +190,8 @@ hold "Health regeneration" AC_Stats_C Stats[4] float Stats[44] regen 0.5 1 2 by 
 ```
 
 ```
-scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset | times] [slider]
-scale <label> <owner> <field> <kind> <factors> [offset | times]
+scale <label> <owner> <field> <kind> <lowest> <highest> <step> [offset | times | less] [slider]
+scale <label> <owner> <field> <kind> <factors> [offset | times | less]
 ```
 
 A **scale** is a value held at a factor chosen rather than a fixed one: a choice on the Player page, among the
@@ -199,7 +200,7 @@ factor plus `offset` (`float` or `gas`). At ×1 nothing is held: the game keeps 
 had when the choice leaves ×1. Lines with the same label share one choice: a damage factor over every kind of damage.
 With `times`, the field is held at its own value (read when the choice leaves ×1) times the factor instead: a multiplier
 the character's skills already raise keeps their bonus. Ending with `slider`, the row is a slider instead, any number
-of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`. The
+of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`. With `less`, the field is a reduction: what it lets through, 1 less its own value, is held at that times the factor (×0.25 damage taken: 0 becomes 0.75, an armor's 0.2 becomes 0.8), its highest factor 1 at most. The
 lowest factor (the range's, or a list's smallest) plus the offset may not be below 0: with `-1`, the lowest is 1 at
 least. In place of the range, a list of factors, comma-separated, the first 1 (`1,1.5,2,3,5`: steps that grow), gives the choice those
 options; the lines of a label give the same list. A list is never a slider:
@@ -272,7 +273,9 @@ unavailable "<label>" "<reason>" <class> <function or field>
 `show` displays what a function without arguments returns, or a field (the level, the experience);
 `<function>.<field>` displays a field of what the function gives back (`GetPlan.HoursLeft`). `button` makes a
 button, on the World page with `world`; `then <function>` after its arguments calls a function of the object the first
-one returned. Button lines with the same label make one button, which calls them in order (the first that fails stops the others). `unavailable`
+one returned. Button lines with the same label make one button, which calls them in order (the first that fails stops the others);
+`button <label> wait <milliseconds>` among them (1 to 10000) runs the next ones that much later, for a game function
+that finishes its work after it returns (a save gathered, then written to a slot). `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
 
@@ -811,7 +814,7 @@ icon <field> <hex offsets>                       (optional: the item's picture)
 `catalog` lists every item definition the game has, with its title in the player's language and its description.
 `detail` lines show numbers from the definition (`detail Weight ItemMass`; two fields for a range,
 `detail "Base damage" DamageMin DamageMax`). A field `Stats[10]` is the value of key 10 in an array of
-(key, value) pairs, the definition's stats; a line whose values are all 0 is not shown. `icon` names the definition's texture field, then the offsets from the
+(key, value) pairs, the definition's stats; a line whose values are all 0 is not shown. With a catalog of named rows (`catalog <row structure> - ...`), the fields are the row's. `icon` names the definition's texture field, then the offsets from the
 texture object to its Direct3D texture (`UTexture` resource, its RHI texture, its native object), which depend on the
 engine version.
 

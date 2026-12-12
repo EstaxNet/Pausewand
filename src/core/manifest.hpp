@@ -104,11 +104,13 @@ struct ManifestValue {
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
     // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step (or a list of
     // factors, "1,1.5,2,3,5", in place of the three), plus offset (a damage amplification is the factor less 1), or with
-    // `times` the field's own value times it (a multiplier skills already raise). At 1 the game keeps its own: nothing
-    // is held.
+    // `times` the field's own value times it (a multiplier skills already raise), or with `less` a reduction whose part
+    // let through is its own times the factor (x0.25 damage taken: 0 held at 0.75, 0.2 from armor at 0.8). At 1 the
+    // game keeps its own: nothing is held.
     struct Scale {
         double lowest = 0, highest = 0, step = 0, offset = 0; // a list's: its lowest, its highest, its nearest to 1's distance
         bool times = false;
+        bool less = false; // 1 - (1 - its own) x the factor; its highest factor 1 at most (more let through: unknown)
         bool slider = false; // shown as a slider (any number in the range) rather than a choice of its factors
         std::vector<float> factors; // a list's factors, the first 1; empty for a range
     };
@@ -252,11 +254,19 @@ struct ManifestInventory {
 
 // A game function the menu shows the result of ("show": a level) or calls from a button ("button": gain a level), on the
 // first live object of a class, or the class default object when there is none (static functions).
+// A button line "button <label> wait <ms>" calls nothing: the button's next lines run that many milliseconds later
+// (a game function that finishes its work after it returns, the next line needing that work).
+//     button "Save the game" SaveSubsystem Gather
+//     button "Save the game" wait 2000
+//     button "Save the game" SaveSubsystem WriteSlot text:Slot1
 struct ManifestCommand {
     std::string label;             // "Gain a level": in quotes in the manifest when it has spaces
-    std::string objectClass;       // "ProgressionSubsystem"
-    std::string function;          // "GrantLevel"
+    std::string objectClass;       // "ProgressionSubsystem"; kWait for a wait line
+    std::string function;          // "GrantLevel"; a wait line's milliseconds
     std::vector<std::string> args; // in parameter order: numbers, true or false
+    static constexpr const char* kWait = "wait";
+    static constexpr int kMostWaitMs = 10000; // a wait line's longest: a button still answering within seconds
+    bool waits() const { return objectClass == kWait; }
 };
 
 // A switch that calls a game function on every object of a class (that class only, not those deriving from it: the

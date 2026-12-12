@@ -115,7 +115,7 @@ private:
     std::string keyedTextAt(Reader& ue, std::uintptr_t address);        // a localization key's text (see keyedKey_)
     std::string cachedText(Reader& ue, const std::string& key, std::uintptr_t address); // textAt, through the cache
     void saveCache() const;
-    std::string detailsOf(const Reader& ue, std::uintptr_t definition); // the manifest's detail lines, read
+    std::string detailsOf(const Reader& ue, std::uintptr_t definition, std::uintptr_t layout = 0); // the manifest's detail lines, read
     void settleIcons(Reader& ue);                                       // hands the settled ones to the menu
     std::uintptr_t followIcon(std::uintptr_t texture) const;            // the manifest's offsets, or 0
     // What a manifest call's {placeholders} stand for.

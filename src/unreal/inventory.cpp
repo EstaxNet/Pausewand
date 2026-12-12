@@ -385,11 +385,12 @@ void Inventory::buildCatalog(Reader& ue)
 
 // The manifest's detail lines, read from a definition: a number field of its class (float, double, or a whole number)
 // for each, under its translated label; a line whose field its class lacks, or whose values are all zero, is left out.
-std::string Inventory::detailsOf(const Reader& ue, std::uintptr_t definition)
+// `layout`: the structure the definition is, when it is no object (a DataTable row); else the definition's class.
+std::string Inventory::detailsOf(const Reader& ue, std::uintptr_t definition, std::uintptr_t layout)
 {
     if (manifest_.details.empty())
         return {};
-    const std::uintptr_t itemClass = ue.classOf(definition);
+    const std::uintptr_t itemClass = layout ? layout : ue.classOf(definition);
     auto [found, fresh] = detailFields_.try_emplace(itemClass);
     if (fresh)
         for (const ManifestDetail& detail : manifest_.details) {
@@ -865,6 +866,7 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
                 continue;
             }
             items.push_back({tag, text, category, row, pair, row});
+            items.back().details = detailsOf(ue, row, rowStruct);
             items.back().section = section;
             items.back().unique = section != 0; // a section's items are carried once each
             for (const auto& [field, numbers] : uniqueWhen) {

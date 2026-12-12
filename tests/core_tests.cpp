@@ -1486,6 +1486,12 @@ static void manifestParsing()
           timesScale->values[0].scale->offset == 0);
     CHECK(timesScale && parseManifest(toText(*timesScale), error) && parseManifest(toText(*timesScale), error)->values[0].scale->times);
     CHECK(!parseManifest("scale A B C gas 1 20 1 times more\n", error) && error.starts_with("line 1:"));
+    // A less scale: 1 less the factor (a reduction), nothing at rest; its highest factor 1 at most; written back.
+    const auto lessScale = parseManifest("scale \"Damage taken\" Set Reduction gas 0 1 0.05 less slider\n", error);
+    CHECK(lessScale && lessScale->values[0].scale->less && !lessScale->values[0].scale->times && lessScale->values[0].constant == 0.0 &&
+          lessScale->values[0].scale->slider);
+    CHECK(lessScale && parseManifest(toText(*lessScale), error) && parseManifest(toText(*lessScale), error)->values[0].scale->less);
+    CHECK(!parseManifest("scale A B C gas 0 2 0.25 less\n", error) && error.contains("1 at most"));
     // A list of factors in place of the range: its factors, its lowest and highest, as step the distance from 1 to the
     // nearest other (what leaving 1 takes); written back; lines of one label give the same list.
     const auto factorList = parseManifest("scale \"Easy parry\" Set Window gas 1,1.5,2,3,5 times\nscale Run Set Walk gas 1,2 -1\n", error);
@@ -1683,6 +1689,13 @@ static void manifestParsing()
     CHECK(battle && toText(*battle).contains("unavailable \"Free camera\" \"In combat\" CombatStateComponent IsInCombat\n"));
     CHECK(!parseManifest("unavailable Free camera In combat X Y\n", error) && error.starts_with("line 1: unavailable"));
     CHECK(!parseManifest("button \"Gain a level ProgressionSubsystem GrantLevel\n", error) && error.starts_with("line 1:"));
+    // A wait line between a button's calls: its milliseconds checked where the line is read.
+    const auto waited = parseManifest("button Save S Gather\nbutton Save wait 2000\nbutton Save S Write text:Slot\n", error);
+    CHECK(waited && waited->calls.size() == 3 && waited->calls[1].waits() && waited->calls[1].function == "2000" &&
+          !waited->calls[0].waits() && toText(*waited).contains("button Save wait 2000\n"));
+    for (const char* bad : {"button Save wait 0\n", "button Save wait 10001\n", "button Save wait 2s\n", "button Save wait 20 1\n",
+                            "show Save wait 20\n"})
+        CHECK(!parseManifest(bad, error) && error.find("wait <milliseconds") != std::string::npos);
     CHECK(!parseManifest("inventory ItemStoreComponent\ncatalog A B C\ngive G\nremove R\n", error)); // neither model complete
     CHECK(!parseManifest("inventory A B C\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("catalog ItemArchetype ItemTag Title\n", error)); // the other lines are missing

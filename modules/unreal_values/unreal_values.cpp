@@ -389,16 +389,28 @@ struct GivenValues {
     std::string from;                // what they come from, for the messages
 };
 
-// A "{rows:...}" argument's table path and field: "" for the row's name.
-std::pair<std::string, std::string> tableAndField(const std::string& spec)
+// A "{rows:...}" argument's table path, field ("" for the row's name) and the start its rows' names must have ("" for
+// all): "<path>[:<field>][@<name start>]" ("@Monster_": a glossary's creatures only).
+struct RowsSpec {
+    std::string path, field, nameStart;
+    bool takes(const std::string& rowName) const { return rowName.starts_with(nameStart); }
+};
+RowsSpec rowsSpec(std::string spec)
 {
+    RowsSpec out;
+    if (const std::size_t at = spec.rfind('@'); at != std::string::npos) {
+        out.nameStart = spec.substr(at + 1);
+        spec.resize(at);
+    }
     const std::size_t colon = spec.rfind(':');
-    return {spec.substr(0, colon), colon == std::string::npos ? std::string{} : spec.substr(colon + 1)};
+    out.path = spec.substr(0, colon);
+    out.field = colon == std::string::npos ? std::string{} : spec.substr(colon + 1);
+    return out;
 }
 
 std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue, const std::string& spec)
 {
-    const auto [path, fieldName] = tableAndField(spec);
+    const auto [path, fieldName, nameStart] = rowsSpec(spec);
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
     const std::uintptr_t rowStruct = table ? objects::follow(ue, *g_host, table, std::string_view("RowStruct")) : 0;
     // The row's name stands as a field at no offset of the row: its FName, where the table keeps it.
@@ -412,7 +424,10 @@ std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue
         return path + ": no rows read";
     GivenValues given{.type = *field, .from = path};
     for (const auto& [name, nameAt, row] : rows)
-        given.values.push_back(std::format("copy:{:X}", field->offset < 0 ? nameAt : row + static_cast<std::uintptr_t>(field->offset)));
+        if (name.starts_with(nameStart))
+            given.values.push_back(std::format("copy:{:X}", field->offset < 0 ? nameAt : row + static_cast<std::uintptr_t>(field->offset)));
+    if (given.values.empty()) // a misspelled @<start>: said, not reported as done with no call
+        return std::format("{}: no row named {}...", path, nameStart);
     return given;
 }
 
@@ -452,7 +467,7 @@ std::string runPerValue(const xm::unreal::Reader& ue, const xm::ManifestCommand&
     const std::string& word = command.args[at];
     const std::string_view prefix = word.starts_with(kRows) ? kRows : kEach;
     if (!word.ends_with('}') || word.size() == prefix.size() + 1)
-        return word + ": expected {rows:<table path>[:<field>]} or {each:<Function>}";
+        return word + ": expected {rows:<table path>[:<field>][@<row name start>]} or {each:<Function>}";
     const std::string spec = word.substr(prefix.size(), word.size() - prefix.size() - 1);
     std::vector<std::string> args;
     std::string unless;
@@ -517,6 +532,7 @@ std::string runPerRow(const xm::unreal::Reader& ue, const xm::ManifestCommand& c
         std::int32_t elementSize = 0;
     };
     std::string path;
+    RowsSpec spec;
     std::vector<Taken> taken;
     std::vector<std::string> args;
     for (std::size_t i = 0; i < command.args.size(); ++i) {
@@ -529,11 +545,12 @@ std::string runPerRow(const xm::unreal::Reader& ue, const xm::ManifestCommand& c
         }
         if (!arg.ends_with('}'))
             return arg + ": expected {rows:<table path>:<field>}";
-        auto [table, field] = tableAndField(arg.substr(kRows.size(), arg.size() - kRows.size() - 1));
-        if (!path.empty() && table != path)
-            return arg + ": the {rows:...} arguments of one line read one table";
-        path = table;
-        taken.push_back({.at = i, .field = std::move(field)});
+        RowsSpec read = rowsSpec(arg.substr(kRows.size(), arg.size() - kRows.size() - 1));
+        if (!path.empty() && (read.path != path || read.nameStart != spec.nameStart))
+            return arg + ": the {rows:...} arguments of one line read one table, the same rows";
+        path = read.path;
+        taken.push_back({.at = i, .field = read.field});
+        spec = std::move(read);
         args.emplace_back(); // given per row
     }
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
@@ -570,6 +587,8 @@ std::string runPerRow(const xm::unreal::Reader& ue, const xm::ManifestCommand& c
         return path + ": no rows read";
     std::vector<std::vector<std::string>> argLists;
     for (const auto& [name, nameAt, row] : rows) {
+        if (!spec.takes(name))
+            continue;
         std::uintptr_t elements = 0;
         std::int32_t count = 1;
         std::int32_t elementSize = 0;
@@ -793,16 +812,26 @@ std::optional<std::unordered_set<std::uintptr_t>> missingIngredients(const xm::u
     return missing;
 }
 
-void runCharacterCall(void* user)
+// The call lines of a button from `from` (an index in g_manifest->calls), on the holder's thread: every line with its
+// label, in the manifest's order (one button for a game function called on several places); the first that fails
+// stops the others. A wait line hands the rest to a thread that runs them that much later (the holder's thread, the
+// game's calls with it, never waits).
+void runCallsFrom(const xm::ManifestCommand* command, std::size_t from)
 {
-    const auto* command = static_cast<const xm::ManifestCommand*>(user);
-    g_holder->run([command](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+    g_holder->run([command, from](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         const stops::Lift lift; // a button may need what a switch stops: the next phase while the clock is frozen
-        // Every call line with this label, in the manifest's order (one button for a game function called on several
-        // places); the first that fails stops the others.
-        for (const xm::ManifestCommand& line : g_manifest->calls) {
+        const std::vector<xm::ManifestCommand>& calls = g_manifest->calls;
+        for (std::size_t i = from; i < calls.size(); ++i) {
+            const xm::ManifestCommand& line = calls[i];
             if (line.label != command->label)
                 continue;
+            if (line.waits()) {
+                std::thread([command, next = i + 1, wait = std::chrono::milliseconds(std::stoi(line.function))] {
+                    std::this_thread::sleep_for(wait);
+                    runCallsFrom(command, next);
+                }).detach();
+                return;
+            }
             if (const std::string failed = runCommand(ue, line, nullptr, pawn); !failed.empty()) {
                 say("character: " + line.label + ": " + failed);
                 g_host->notify(xm::trf("Could not do it: {}", xm::tr(line.label.c_str())).c_str());
@@ -811,6 +840,11 @@ void runCharacterCall(void* user)
         }
         g_host->notify(xm::tr(command->label.c_str()));
     });
+}
+
+void runCharacterCall(void* user)
+{
+    runCallsFrom(static_cast<const xm::ManifestCommand*>(user), 0);
     readShown(); // after the call, in the holder's order
 }
 

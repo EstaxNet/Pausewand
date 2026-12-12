@@ -540,14 +540,14 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
         rangeRead = failure == std::errc{} && end == first.data() + first.size() && parts >> scale.highest >> scale.step;
     }
     if (!head || (!listed && !rangeRead)) {
-        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> | <factors 1,1.5,2> [offset | times] [slider], 1 within", number);
+        error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> | <factors 1,1.5,2> [offset | times | less] [slider], 1 within", number);
         return std::nullopt;
     }
     if (!listed && !oneInSteps(scale.lowest, scale.highest, scale.step)) {
         error = std::format("line {}: a scale's 1 must lie within it, whole steps from its lowest and its highest", number);
         return std::nullopt;
     }
-    // What may follow the range: an offset or `times`, then `slider` (shown as a slider rather than a choice).
+    // What may follow the range: an offset, `times` or `less`, then `slider` (shown as a slider rather than a choice).
     std::vector<std::string> words;
     for (std::string word; parts >> word;)
         words.push_back(word);
@@ -556,11 +556,17 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
         words.pop_back();
     }
     if (words.size() > 1) {
-        error = std::format("line {}: a scale ends with an offset or times, then slider, not {}", number, words[1]);
+        error = std::format("line {}: a scale ends with an offset, times or less, then slider, not {}", number, words[1]);
         return std::nullopt;
     }
     if (!words.empty() && words[0] == "times") {
         scale.times = true;
+    } else if (!words.empty() && words[0] == "less") {
+        scale.less = true;
+        if (scale.highest > 1) {
+            error = std::format("line {}: a less scale's highest factor is 1 at most (1 less it: a reduction), not {}", number, scale.highest);
+            return std::nullopt;
+        }
     } else if (!words.empty()) {
         const std::string& word = words[0];
         const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), scale.offset);
@@ -590,7 +596,7 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
         return std::nullopt;
     }
     value.kind = kind == "gas" ? ValueKind::Gas : ValueKind::Float;
-    value.constant = 1 + scale.offset; // the number at rest: what the holder saves and gives back works as for a value's
+    value.constant = scale.less ? 0 : 1 + scale.offset; // the number at rest: what the holder saves and gives back works as for a value's
     value.scale = scale;
     return value;
 }
@@ -1089,6 +1095,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto command = parseCommand(key, rest, number, error);
             if (!command)
                 return std::nullopt;
+            if (command->waits()) {
+                int ms = 0;
+                const auto [end, failed] = std::from_chars(command->function.data(), command->function.data() + command->function.size(), ms);
+                if (key == "show" || failed != std::errc{} || end != command->function.data() + command->function.size() || ms <= 0 ||
+                    ms > ManifestCommand::kMostWaitMs || !command->args.empty()) {
+                    error = std::format("line {}: button <label> wait <milliseconds, 1 to {}>", number, ManifestCommand::kMostWaitMs);
+                    return std::nullopt;
+                }
+            }
             if (row && row->page == syntax::Page::World && !std::ranges::contains(manifest.world, command->label))
                 manifest.world.push_back(command->label); // a button of several lines: one name
             (key == "show" ? manifest.shows : manifest.calls).push_back(std::move(*command));
@@ -1318,7 +1333,7 @@ std::string toLine(const ManifestValue& value)
     if (value.scale) {
         line += value.scale->factors.empty() ? std::format(" {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step)
                                              : " " + syntax::factorsText(value.scale->factors);
-        line += value.scale->times ? std::string(" times") : std::format(" {}", value.scale->offset);
+        line += value.scale->times ? std::string(" times") : value.scale->less ? std::string(" less") : std::format(" {}", value.scale->offset);
         if (value.scale->slider)
             line += " slider";
     } else if (value.constant)

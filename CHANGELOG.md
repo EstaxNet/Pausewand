@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-13
+
 ### Added
 
 - Pausewand stays off in a game that loads an anti-cheat into its process (Easy Anti-Cheat, BattlEye, EA anticheat), looked at when it starts (then nothing is hooked) and again once the game draws (then no menu and no module start; the drawing hook made before stays until the game closes): such a game can be online, and Pausewand is for single-player play only. The log says which.
@@ -16,6 +18,11 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- Summon page: where the game makes the creatures seconds after the call, a notice says when they are there.
+- Unreal kit: a `{rows:...}` argument ending in `@<start>` calls the function only for the rows whose name starts so (a glossary's creatures).
+- Unreal kit: a `scale` line ending in `less` scales what a reduction lets through by the factor chosen (×0.25 damage taken, the armor's own reduction kept).
+- Unreal kit: `detail` lines also show with a catalog of named rows, read from the row (an item's sell price).
+- Unreal kit: `button <label> wait <milliseconds>` between a button's lines runs the next ones that much later (a game's save gathered, then written to a slot).
 - RED3 kit: a `hold` line's path may end in `<name>:<hex>`, a value inside the array a property holds, or `<name>@<size>[<at>=<n>]:<hex>`, inside the item picked by a field (a stat by its type: Geralt's toxicity).
 - CryEngine kit: the Summon page's creatures face the player as they appear (made facing the way he looks, they had their back to him and did not see him).
 - Sealed packs are sealed for one version of the menu: a pack opens with the menu it was made for only, and each new

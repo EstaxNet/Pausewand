@@ -208,6 +208,13 @@ std::vector<std::uintptr_t> lookAtCharacters(const xm::unreal::Reader& ue)
 // The new characters near a place asked for become the summoned ones; the dead and gone are let go; the counts follow.
 void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t pawn);
 
+// A line's name as its tile shows it: the game's own, else the line's title.
+std::string shownName(std::size_t line)
+{
+    const std::lock_guard guard(g_tileLock);
+    return line < g_names.size() && !g_names[line].empty() ? g_names[line] : g_lines[line].shownTitle();
+}
+
 // A creature of a line, kept as summoned: the object the unsummon line acts on found from it now.
 void adopt(const xm::unreal::Reader& ue, std::size_t line, std::uintptr_t creature)
 {
@@ -245,8 +252,12 @@ void claim(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         const auto distance = [&](const Pending& p) { return std::hypot(p.place[0] - (*at)[0], p.place[1] - (*at)[1], p.place[2] - (*at)[2]); };
         const auto asked = at && !g_pending.empty() ? std::ranges::min_element(g_pending, {}, distance) : g_pending.end();
         if (asked != g_pending.end() && distance(*asked) < kClaimCm) {
-            adopt(ue, asked->line, fresh);
+            const std::size_t line = asked->line;
+            adopt(ue, line, fresh);
             g_pending.erase(asked);
+            // A game that makes its creatures seconds after the call: the player told once the last one asked is there.
+            if (std::ranges::none_of(g_pending, [line](const Pending& p) { return p.line == line; }))
+                g_host->notify(xm::trf("Summoned: {}", shownName(line)).c_str());
         } else if (!g_pending.empty()) {
             g_known.erase(fresh); // not placed yet (made, then moved), or not one asked: weighed again at the next look
         }
@@ -695,7 +706,7 @@ void fill(PwPage* page, void*)
     for (std::size_t i = 0; i < g_lines.size(); ++i) {
         const int made = i < counts.size() ? counts[i] : 0;
         alive += made;
-        const std::string title = i < names.size() && !names[i].empty() ? names[i] : g_lines[i].shownTitle();
+        const std::string title = i < names.size() && !names[i].empty() ? names[i] : g_lines[i].shownTitle(); // as shownName
         g_host->tile(page, title.c_str(), g_lines[i].group.c_str(), made ? std::format("x {}", made).c_str() : "", "", false);
         if (i < pictures.size() && pictures[i])
             g_host->image(page, reinterpret_cast<void*>(pictures[i]));

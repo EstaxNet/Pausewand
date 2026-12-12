@@ -83,15 +83,16 @@ constexpr int kTakeBackSlowly = 8;     // then one pass in this many (every 2 s)
 constexpr int kGrantParamsMax = 1 << 16; // a grant call's parameter block, at most: larger is a misread function
 
 // A scale line's number for the slider at `factor`: the field's own value (`saved` before the first write: an attribute's
-// base then current value) times it for a "times" line, else the factor plus the line's offset.
+// base then current value) times it for a "times" line; for a "less" line (a reduction) what gets through, 1 less it,
+// times the factor, taken back from 1 (the armor's reduction kept); else the factor plus the line's offset.
 float scaled(const ManifestValue& value, float factor, const std::uint8_t* saved)
 {
-    if (!value.scale->times)
+    if (!value.scale->times && !value.scale->less)
         return factor + static_cast<float>(value.scale->offset);
     const std::size_t at = value.kind == ValueKind::Gas ? kAttributeCurrentValue - kAttributeBaseValue : 0;
     float own = 0;
     std::memcpy(&own, saved + at, sizeof own);
-    return own * factor;
+    return value.scale->less ? 1 - (1 - own) * factor : own * factor;
 }
 
 GrantCall grantCall(const Reader& ue, std::uintptr_t owner, std::uintptr_t effectClass, const char* name)
