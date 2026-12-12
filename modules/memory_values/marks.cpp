@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <thread>
 #include <vector>
 
@@ -230,13 +231,195 @@ std::string nameAt(std::uintptr_t at)
     return name;
 }
 
-// One map's objects, each one an asset mark asks for added to its line's list.
+// ---- Treasures (treasures and eventflags lines): each map's file found back from one of its parts, its treasure
+// events read once (the part each names, its lot's taken flag); a flag read again at each reading of the objects.
+
+constexpr std::size_t kMostFileBack = 8 << 20;   // a map's file starts within that much before its parts
+constexpr std::size_t kPage = 0x1000;            // read back page by page
+constexpr std::uint32_t kListCount = 4, kListEntries = 0x10; // a file's list: its count plus one, then the entries
+constexpr std::size_t kMostLists = 16;           // a file with more lists is no map's file
+constexpr std::uint32_t kInHolder = 1, kOwnBlock = 2; // a flag block's descriptor: in the blocks' array, or its own
+constexpr std::uint32_t kBlockAt = 8;            // in a descriptor: the array's index, or the block's pointer
+constexpr unsigned kBitsInByte = 8, kHighBit = 7; // a block's flags: the highest bit of a byte first
+constexpr std::size_t kMostTreeDepth = 64;       // a deeper search is no tree of flag blocks
+
+struct MapFile {
+    std::uintptr_t from = 0;                            // the part it was looked for from (none found: not again)
+    std::uintptr_t at = 0;                              // its magic
+    std::unordered_map<std::uintptr_t, std::uint32_t> taken; // a treasure's part, its lot's taken flag (0: none)
+};
+std::unordered_map<std::uint32_t, MapFile> g_mapFiles;  // under g_assetsLock: by map
+std::unordered_map<std::uint64_t, std::uintptr_t> g_lots; // under g_assetsLock: the lots' rows, once the game has them
+
+// A file list's entries (its pointers made by the game); none when unread.
+std::optional<std::vector<std::uintptr_t>> listEntries(std::uintptr_t list)
+{
+    const auto count = readAs<std::int32_t>(list + kListCount);
+    if (!count || *count < 1 || static_cast<std::uint64_t>(*count) > kMostObjects)
+        return std::nullopt;
+    std::vector<std::uintptr_t> entries(static_cast<std::size_t>(*count - 1));
+    if (!entries.empty() && !readBytes(list + kListEntries, entries.data(), entries.size() * sizeof(std::uintptr_t)))
+        return std::nullopt;
+    return entries;
+}
+
+// The file's lists, each one's entries, up to the one asked; none when they do not read.
+std::optional<std::vector<std::vector<std::uintptr_t>>> fileLists(std::uintptr_t file, std::size_t upTo)
+{
+    const xm::memory::Treasures& line = *g_manifest->treasures;
+    std::vector<std::vector<std::uintptr_t>> lists;
+    std::uintptr_t list = file + line.lists;
+    while (lists.size() <= upTo && lists.size() < kMostLists) {
+        auto entries = list ? listEntries(list) : std::nullopt;
+        if (!entries)
+            return std::nullopt;
+        const auto next = readPointer(list + kListEntries + entries->size() * sizeof(std::uintptr_t));
+        lists.push_back(std::move(*entries));
+        list = next.value_or(0);
+    }
+    return lists.size() > upTo ? std::optional(std::move(lists)) : std::nullopt;
+}
+
+// Whether a map file's magic lies there.
+bool magicAt(std::uintptr_t at)
+{
+    const std::string& magic = g_manifest->treasures->magic;
+    std::string read(magic.size(), '\0');
+    return readBytes(at, read.data(), read.size()) && read == magic;
+}
+
+// The map's file holding that part: the magic nearest before it whose parts list has it; 0 when none.
+std::uintptr_t fileOf(std::uintptr_t part)
+{
+    const xm::memory::Treasures& line = *g_manifest->treasures;
+    std::array<char, kPage> page{};
+    for (std::uintptr_t start = part & ~(kPage - 1); start + kMostFileBack > part && start >= kPage; start -= kPage) {
+        if (!readBytes(start, page.data(), page.size()))
+            return 0;
+        const std::string_view text(page.data(), page.size());
+        for (std::size_t at = text.rfind(line.magic); at != std::string_view::npos; at = at ? text.rfind(line.magic, at - 1) : std::string_view::npos) {
+            const std::uintptr_t file = start + at;
+            if (file > part)
+                continue;
+            const auto lists = fileLists(file, line.parts);
+            if (lists && std::ranges::find((*lists)[line.parts], part) != (*lists)[line.parts].end())
+                return file;
+        }
+    }
+    return 0;
+}
+
+// The file's treasures: each part a treasure event names, its lot's taken flag.
+std::unordered_map<std::uintptr_t, std::uint32_t> treasuresIn(std::uintptr_t file)
+{
+    const xm::memory::Treasures& line = *g_manifest->treasures;
+    std::unordered_map<std::uintptr_t, std::uint32_t> taken;
+    const auto lists = fileLists(file, std::max(line.events, line.parts));
+    if (!lists)
+        return taken;
+    const auto& parts = (*lists)[line.parts];
+    for (const std::uintptr_t event : (*lists)[line.events]) {
+        if (readAs<std::uint32_t>(event + line.kindAt) != line.kind)
+            continue;
+        const auto data = readPointer(event + line.data);
+        const auto index = data && *data ? readAs<std::int32_t>(*data + line.part) : std::nullopt;
+        const auto lot = data && *data ? readAs<std::int32_t>(*data + line.lot) : std::nullopt;
+        if (!index || !lot || *index < 0 || static_cast<std::size_t>(*index) >= parts.size())
+            continue;
+        const auto row = g_lots.find(static_cast<std::uint64_t>(*lot));
+        const auto flag = row != g_lots.end() ? readAs<std::uint32_t>(row->second + line.flag) : std::nullopt;
+        taken[parts[static_cast<std::size_t>(*index)]] = flag.value_or(0);
+    }
+    return taken;
+}
+
+// The flag block a descriptor gives: one of the blocks' array (by its index), or its own; none when unread.
+std::optional<std::uintptr_t> blockOf(std::uintptr_t descriptor, std::uintptr_t blocks, std::uint32_t size)
+{
+    const auto mode = readAs<std::uint32_t>(descriptor);
+    if (mode == kInHolder) {
+        const auto index = readAs<std::uint32_t>(descriptor + kBlockAt);
+        return index ? std::optional(blocks + static_cast<std::uintptr_t>(*index) * size) : std::nullopt;
+    }
+    return mode == kOwnBlock ? readPointer(descriptor + kBlockAt) : std::nullopt;
+}
+
+// Whether that event flag is set; none when it does not read (the manager or its block not there).
+std::optional<bool> eventFlag(std::uint32_t flag)
+{
+    const xm::memory::EventFlags& line = *g_manifest->eventFlags;
+    const auto manager = addressOf(line.place);
+    const auto divisor = manager ? readAs<std::uint32_t>(*manager + line.divisor) : std::nullopt;
+    const auto size = manager ? readAs<std::uint32_t>(*manager + line.size) : std::nullopt;
+    const auto blocks = manager ? readPointer(*manager + line.blocks) : std::nullopt;
+    const auto head = manager ? readPointer(*manager + line.tree) : std::nullopt;
+    if (!divisor || *divisor == 0 || !size || !blocks || !head || !*head)
+        return std::nullopt;
+    const std::uint32_t key = flag / *divisor, rest = flag % *divisor;
+    auto node = readPointer(*head + kNodeParent);
+    for (std::size_t depth = 0; node && *node && depth < kMostTreeDepth; ++depth) {
+        if (readAs<std::uint8_t>(*node + kNodeIsHead).value_or(1) != 0)
+            return std::nullopt;
+        const auto nodeKey = readAs<std::uint32_t>(*node + kNodeKey);
+        if (!nodeKey)
+            return std::nullopt;
+        if (*nodeKey != key) {
+            node = readPointer(*node + (key < *nodeKey ? kNodeLeft : kNodeRight));
+            continue;
+        }
+        const auto block = blockOf(*node + kNodeValue, *blocks, *size);
+        const auto byte = block && *block ? readAs<std::uint8_t>(*block + rest / kBitsInByte) : std::nullopt;
+        if (!byte)
+            return std::nullopt;
+        return (*byte >> (kHighBit - rest % kBitsInByte) & 1u) != 0;
+    }
+    return std::nullopt;
+}
+
+// The map's treasures not taken yet (by part); empty without a treasures line or before its file and lots are read.
+std::unordered_set<std::uintptr_t> treasuresLeft(std::uint32_t map, std::uintptr_t anyPart)
+{
+    std::unordered_set<std::uintptr_t> left;
+    if (!g_manifest->treasures)
+        return left;
+    if (g_lots.empty()) {
+        const auto rows = tableRows(g_manifest->treasures->table);
+        if (!rows || rows->empty())
+            return left; // the lots not loaded yet: asked again
+        for (const auto& [id, data] : *rows)
+            g_lots[id] = data;
+    }
+    MapFile& file = g_mapFiles[map];
+    // The same map's file while its first part stays (a map loaded again has new parts) and its magic is still there.
+    const bool still = file.from == anyPart && (!file.at || magicAt(file.at));
+    if (!still) {
+        file.from = anyPart;
+        file.at = fileOf(anyPart);
+        file.taken = file.at ? treasuresIn(file.at) : decltype(file.taken){};
+    }
+    for (const auto& [part, flag] : file.taken)
+        if (flag != 0 && eventFlag(flag) == false)
+            left.insert(part);
+    return left;
+}
+
+// Whether the object's name starts with one of the mark's prefixes.
+bool named(const xm::memory::MarkLine& mark, const std::string& name)
+{
+    return std::ranges::any_of(mark.assets, [&](const std::string& prefix) { return name.starts_with(prefix); });
+}
+
+// One map's objects, each one an asset mark asks for added to its line's list, and each treasure not taken to the
+// first +treasure mark taking it.
 void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::vector<Asset>>& out)
 {
     const xm::memory::Assets& line = *g_manifest->assets;
     const auto begin = readPointer(value + line.list), end = readPointer(value + line.list + sizeof(std::uintptr_t));
-    if (!begin || !end || *end < *begin || (*end - *begin) / sizeof(std::uintptr_t) > kMostObjects)
+    if (!begin || !end || *end <= *begin || (*end - *begin) / sizeof(std::uintptr_t) > kMostObjects)
         return;
+    const auto first = readPointer(*begin);
+    const auto firstPart = first && *first ? readPointer(*first + line.part) : std::nullopt;
+    const auto left = firstPart && *firstPart ? treasuresLeft(map, *firstPart) : std::unordered_set<std::uintptr_t>{};
     for (std::uintptr_t at = *begin; at < *end; at += sizeof(std::uintptr_t)) {
         const auto object = readPointer(at);
         const auto part = object && *object ? readPointer(*object + line.part) : std::nullopt;
@@ -244,10 +427,17 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
         const std::string name = text && *text ? nameAt(*text) : std::string{};
         if (name.empty())
             continue;
+        const bool treasure = left.contains(*part);
+        bool given = false; // a treasure goes to one mark only
         for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
-            const auto& prefixes = g_manifest->marks[i].assets;
-            if (std::ranges::none_of(prefixes, [&](const std::string& prefix) { return name.starts_with(prefix); }))
+            const xm::memory::MarkLine& mark = g_manifest->marks[i];
+            // An asset mark takes every object of its names; a treasure mark a treasure not given yet, of its names or
+            // (none written) of any.
+            const bool assetOfMark = !mark.treasure && named(mark, name);
+            const bool treasureOfMark = mark.treasure && treasure && !given && (mark.assets.empty() || named(mark, name));
+            if (!assetOfMark && !treasureOfMark)
                 continue;
+            given = given || mark.treasure;
             Asset asset{map, {}, *object};
             if (readBytes(*part + line.position, asset.local.data(), sizeof(asset.local)))
                 out[i].push_back(asset);
@@ -347,7 +537,7 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
     }
     double eye[kAxes];
     toPage(camera->matrix + GameCamera::kPlaceRow, eye);
-    if (!mark.assets.empty())
+    if (mark.objects())
         return assetPoints(line, range, eye, found, error);
     const auto list = entries();
     if (!list) {

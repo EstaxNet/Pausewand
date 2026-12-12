@@ -3332,6 +3332,27 @@ static void memoryCatalog()
     CHECK(!memoryLines(namesHead + "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48 position=20\nmark Chests icon=chest +asset A\n") &&
           error.contains("needs position, area with tile="));
     CHECK(!memoryLines(namesHead + "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48\n") && error.contains("assets <base>"));
+    CHECK(!memoryLines(assetsHead + "mark Chests icon=chest +asset\n") && error.contains("nothing after the label"));
+    // Treasure marks: the maps' files' treasure events, their lots' taken flags.
+    const std::string treasuresHead = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
+                                                   "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ItemLotParam_map@80\n";
+    const auto treasures = memoryLines(treasuresHead + "mark Chests icon=chest +treasure AEG099_630\nmark Items icon=bag +treasure *\n");
+    CHECK(treasures && treasures->eventFlags && treasures->eventFlags->divisor == 0x1C && treasures->eventFlags->tree == 0x38 &&
+          treasures->eventFlags->place.hops.size() == 1 && treasures->treasures && treasures->treasures->magic == "MSB" &&
+          treasures->treasures->lists == 0x10 && treasures->treasures->events == 1 && treasures->treasures->parts == 5 &&
+          treasures->treasures->kindAt == 0xC && treasures->treasures->kind == 4 && treasures->treasures->data == 0x20 &&
+          treasures->treasures->part == 8 && treasures->treasures->lot == 0x10 && treasures->treasures->table == "ItemLotParam_map" &&
+          treasures->treasures->flag == 0x80);
+    CHECK(treasures && treasures->marks[0].treasure && treasures->marks[0].assets == std::vector<std::string>({"AEG099_630"}) &&
+          treasures->marks[1].treasure && treasures->marks[1].assets.empty() && treasures->marks[1].objects());
+    CHECK(!memoryLines(assetsHead + "mark Items icon=bag +treasure *\n") && error.contains("treasures and the eventflags lines go together"));
+    CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure +hostile *\n") && error.contains("+treasure <prefix>"));
+    CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure A *\n") && error.contains("+treasure <prefix>"));
+    CHECK(!memoryLines(assetsHead + "eventflags Flags 0 divisor=1C size=20 blocks=28\n") && error.contains("eventflags <base>"));
+    CHECK(!memoryLines(assetsHead + "treasures magic=MSB lists=10 events=1 parts=5 kind=4 data=20 part=8 lot=10 ItemLotParam_map@80\n") &&
+          error.contains("treasures magic="));
+    CHECK(!memoryLines(assetsHead + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ItemLotParam_map\n") &&
+          error.contains("treasures magic="));
     // holdsAll with a negated filter: kept when the byte is none of the values.
     {
         xm::memory::ItemFilter notHostile{xm::memory::ItemFilter::Field::Byte, 0x6C, {6, 7}, true};
@@ -3627,6 +3648,12 @@ static void memoryManifest()
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:8\n") && error.contains("a bit is 0 to 7"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:1,1\n") && error.contains("each once"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:0,\n") && error.contains("a bit is 0 to 7"));
+    const auto gauges = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=7 Data 1E508 190 20 10\n");
+    CHECK(gauges && gauges->holdMaxes.size() == 1 && gauges->holdMaxes[0].max == 0x1C && gauges->holdMaxes[0].count == 7 &&
+          gauges->holdMaxes[0].place.hops.back() == 0x10 && gauges->holdMaxes[0].label == "Resist");
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=0 Data 10\n") && error.contains("holdmax"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist count=7 Data 10\n") && error.contains("holdmax"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=33 Data 10\n") && error.contains("holdmax"));
     const auto whole = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Y Data 8 int:1\n");
     CHECK(whole && whole->holds.at(0).bits == 0);
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data byte:256\n") && error.contains("hold"));

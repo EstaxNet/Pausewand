@@ -23,6 +23,9 @@
 //                                       while on (one byte, or four; bit: only those bits of the byte set, 0 the
 //                                       lowest, the others left as the game has them), written again a few times a
 //                                       second (a load remakes it); the game's own given back when off
+//     holdmax <label> max=<hex> count=<n> <place>   a switch on the Player page keeping count ints in a row from the
+//                                       place at their most, each one's read max= bytes further (gauges that empty
+//                                       toward an effect: kept full), written again a few times a second
 //     multiplier [world] <label> <factors> <place>   a choice on the Player page, or the World page, multiplying the
 //                                       float there by the one chosen (factors above 0, one of them 1, the default:
 //                                       "1,1.5,2" or "0.25,0.5,1,2,4"): the game's own times it, written again a few
@@ -128,6 +131,21 @@
 //                                       into the character's through the area, located and position lines)
 //     mark <label> icon=<icon> +asset <prefix>...   a switch of the page over the assets line's objects whose name
 //                                       starts with one of the prefixes ("+asset AEG099_630 AEG099_631": chests)
+//     eventflags <place> divisor=<hex> size=<hex> blocks=<hex> tree=<hex>   the game's event flags: the place gives
+//                                       their manager, holding at those offsets the divisor (flag / divisor: its
+//                                       block's key, the rest its bit, the highest of a byte first), a block's bytes,
+//                                       the blocks' array and an MSVC std::map's head node (key: a block's; value: a
+//                                       mode, 1 a block of the array at the int 8 bytes in, 2 its own pointer there)
+//     treasures magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex>
+//                                       <Table>@<hex>   the treasures of the maps' files: each map's file found back
+//                                       from one of its objects' parts (its first bytes the magic), its lists from
+//                                       lists= (each a version int, a count plus one, a name, the entries' pointers,
+//                                       the next list's), events= and parts= which ones; an event whose int at kind's
+//                                       offset is n is a treasure, its data's pointer at data=, there its part's index
+//                                       and its lot; the lot's row of the table holds the int of its taken flag
+//     mark <label> icon=<icon> +treasure <prefix>...|*   a switch of the page over the treasures not taken yet
+//                                       (eventflags line), their object's name starting with one of the prefixes; with
+//                                       *, every treasure an earlier +treasure mark does not take
 //     kill <mark label>                 the Player page's Kill nearby enemies: the characters of that +hostile mark
 //                                       line within 40 m of the position line's place get no health left (the
 //                                       game's own death follows); with the characters line's health
@@ -222,6 +240,14 @@ struct Hold {
     Kind kind = Kind::Byte;
     std::uint32_t value = 0;         // its bits (a float's too)
     std::uint8_t bits = 0; // bit:<n>[,<n>...]: only those bits of the byte set (value 1); 0 for a whole value
+};
+
+// A holdmax line: ints in a row kept at their most, each one's read `max` bytes further.
+struct HoldMax {
+    std::string label;
+    Place place;            // the first int
+    std::uint32_t max = 0;  // the offset from an int to its most
+    std::uint32_t count = 1; // ints in a row, 4 bytes apart
 };
 
 struct CodePatch {
@@ -334,6 +360,24 @@ struct MarkLine {
     std::vector<ItemFilter> filters; // byte@ / u16@ of the character
     enum class Named { Any, Named, Unnamed } named = Named::Any; // +named / +unnamed: by the characters line's name=
     std::vector<std::string> assets; // +asset: the assets line's objects whose name starts with one of them, not characters
+    bool treasure = false;           // +treasure: the treasures not taken, by `assets` (none, written *: those no earlier mark takes)
+    bool objects() const { return !assets.empty() || treasure; } // the maps' objects (assets line), not characters
+};
+
+// The eventflags line: where the game's event flags are read.
+struct EventFlags {
+    Place place;                                            // gives the flags' manager
+    std::uint32_t divisor = 0, size = 0, blocks = 0, tree = 0; // offsets in it (see the line)
+};
+
+// The treasures line: the treasure events of the maps' files.
+struct Treasures {
+    std::string magic;                   // a map file's first bytes
+    std::uint32_t lists = 0, events = 0, parts = 0; // the first list's offset; which lists hold events and parts
+    std::uint32_t kindAt = 0, kind = 0;  // a treasure event: that int at that offset
+    std::uint32_t data = 0, part = 0, lot = 0; // its data's pointer; there, its part's index and its lot
+    std::string table;                   // the lots' table (params line)
+    std::uint32_t flag = 0;              // in a lot's row: its taken flag's int
 };
 
 // The assets line: where the objects placed on the maps are.
@@ -346,6 +390,7 @@ struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu;
     std::vector<Base> bases;
     std::vector<Hold> holds;
+    std::vector<HoldMax> holdMaxes; // holdmax lines
     std::vector<CodePatch> patches; // patch lines
     std::vector<Show> shows;
     std::vector<Amount> amounts;
@@ -372,6 +417,8 @@ struct Manifest {
     std::optional<Camera> camera;         // camera line: with characters and mark lines
     std::optional<Characters> characters; // characters line
     std::optional<Assets> assets;         // assets line: with +asset marks
+    std::optional<EventFlags> eventFlags; // eventflags line: with +treasure marks
+    std::optional<Treasures> treasures;   // treasures line: with +treasure marks
     struct OverlayHide {
         Place place;
         std::uint8_t bit = 0;

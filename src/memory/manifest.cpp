@@ -619,9 +619,14 @@ bool usesPosition(const std::vector<SummonField>& fields)
 // What the camera, characters, mark and kill lines need of each other and the rest; "" when they hold.
 std::string overlayError(const Manifest& manifest)
 {
-    const bool assetMarks = std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.assets.empty(); });
+    const bool assetMarks = std::ranges::any_of(manifest.marks, &MarkLine::objects);
     if (assetMarks != manifest.assets.has_value())
-        return "mark +asset and the assets line go together";
+        return "mark +asset (or +treasure) and the assets line go together";
+    const bool treasureMarks = std::ranges::any_of(manifest.marks, &MarkLine::treasure);
+    if (treasureMarks != (manifest.treasures && manifest.eventFlags))
+        return "mark +treasure, the treasures and the eventflags lines go together";
+    if (manifest.treasures && !manifest.params)
+        return "treasures: needs a params line (the lots' table)";
     if (manifest.assets && !(manifest.tile && manifest.located && manifest.position))
         return "assets: needs position, area with tile= and located lines (each map's frame turned into the character's)";
     if ((manifest.camera || manifest.characters || !manifest.marks.empty()) &&
@@ -793,6 +798,21 @@ std::optional<Characters> charactersOf(const std::vector<std::string>& words, st
     return characters;
 }
 
+// A holdmax line's switch, "<label> max=<hex> count=<n> <place>"; none (with `why` from the row) when it does not read.
+std::optional<HoldMax> holdMaxOf(const std::string& rest, std::string& why)
+{
+    constexpr std::uint32_t kMostInts = 32; // more ints held in a row is no gauge list: a typo
+    const auto row = syntax::row(rest, syntax::Pages::Player, why);
+    if (!row || !syntax::onlyKnown(*row, {"max", "count"}, {}, why))
+        return std::nullopt;
+    const auto max = wholeNumber<std::uint32_t>(row->option("max"), 16);
+    const auto count = wholeNumber<std::uint32_t>(row->option("count"));
+    const auto place = max && count && *count >= 1 && *count <= kMostInts ? placeOf(wordsOf(row->payload)) : std::nullopt;
+    if (!place)
+        return std::nullopt;
+    return HoldMax{row->label, *place, *max, *count};
+}
+
 // A patch line's switch, "<label> <base>[+<hex>] <hex byte>..."; none (with `why` when a byte is wrong) when it does
 // not read.
 std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
@@ -817,36 +837,97 @@ std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
     return patch;
 }
 
+// The option `name=`'s text, taken out of the words; none when it is missing.
+std::optional<std::string> takeOption(std::vector<std::string>& words, std::string_view name)
+{
+    const std::string prefix = std::string(name) + "=";
+    const auto at = std::ranges::find_if(words, [&](const std::string& word) { return word.starts_with(prefix); });
+    if (at == words.end())
+        return std::nullopt;
+    std::string value = at->substr(prefix.size());
+    words.erase(at);
+    return value;
+}
+
+// The hexadecimal option `name=`, taken out of the words; none when it is missing or no number.
+std::optional<std::uint32_t> takeHex(std::vector<std::string>& words, std::string_view name)
+{
+    const auto text = takeOption(words, name);
+    return text ? wholeNumber<std::uint32_t>(*text, 16) : std::nullopt;
+}
+
 // An assets line, "<place> list=<hex> part=<hex> position=<hex>"; none when it does not read.
 std::optional<Assets> assetsOf(std::vector<std::string> words)
 {
-    // The hexadecimal option `name=`, taken out of the words; none when it is missing or no number.
-    const auto option = [&](std::string_view name) -> std::optional<std::uint32_t> {
-        const auto at = std::ranges::find_if(words, [&](const std::string& word) { return word.starts_with(std::string(name) + "="); });
-        if (at == words.end())
-            return std::nullopt;
-        const auto value = wholeNumber<std::uint32_t>(std::string_view(*at).substr(name.size() + 1), 16);
-        words.erase(at);
-        return value;
-    };
-    const auto list = option("list"), part = option("part"), position = option("position");
+    const auto list = takeHex(words, "list"), part = takeHex(words, "part"), position = takeHex(words, "position");
     const auto tree = list && part && position ? placeOf(words) : std::nullopt;
     if (!tree)
         return std::nullopt;
     return Assets{*tree, *list, *part, *position};
 }
 
+// An eventflags line, "<place> divisor=<hex> size=<hex> blocks=<hex> tree=<hex>"; none when it does not read.
+std::optional<EventFlags> eventFlagsOf(std::vector<std::string> words)
+{
+    const auto divisor = takeHex(words, "divisor"), size = takeHex(words, "size"), blocks = takeHex(words, "blocks"),
+               tree = takeHex(words, "tree");
+    const auto place = divisor && size && blocks && tree ? placeOf(words) : std::nullopt;
+    if (!place)
+        return std::nullopt;
+    return EventFlags{*place, *divisor, *size, *blocks, *tree};
+}
+
+// "<hex>:<n>", an offset and the int that must lie there; none when it does not read.
+std::optional<std::pair<std::uint32_t, std::uint32_t>> offsetIsOf(std::string_view text)
+{
+    const std::size_t colon = text.find(':');
+    const auto at = colon != std::string_view::npos ? wholeNumber<std::uint32_t>(text.substr(0, colon), 16) : std::nullopt;
+    const auto value = at ? wholeNumber<std::uint32_t>(text.substr(colon + 1)) : std::nullopt;
+    return value ? std::optional(std::pair{*at, *value}) : std::nullopt;
+}
+
+// A treasures line, "magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex>
+// <Table>@<hex>"; none when it does not read.
+std::optional<Treasures> treasuresOf(std::vector<std::string> words)
+{
+    Treasures line;
+    const auto magic = takeOption(words, "magic");
+    const auto lists = takeHex(words, "lists"), data = takeHex(words, "data"), part = takeHex(words, "part"), lot = takeHex(words, "lot");
+    const auto events = takeOption(words, "events"), parts = takeOption(words, "parts"), kind = takeOption(words, "kind");
+    const auto eventList = events ? wholeNumber<std::uint32_t>(*events) : std::nullopt;
+    const auto partList = parts ? wholeNumber<std::uint32_t>(*parts) : std::nullopt;
+    const auto kindIs = kind ? offsetIsOf(*kind) : std::nullopt;
+    const std::size_t at = words.size() == 1 ? words[0].find('@') : std::string::npos;
+    const auto flag = at != std::string::npos ? wholeNumber<std::uint32_t>(words[0].substr(at + 1), 16) : std::nullopt;
+    if (!magic || magic->empty() || !lists || !data || !part || !lot || !eventList || !partList || !kindIs || !flag || at == 0)
+        return std::nullopt;
+    return Treasures{*magic, *lists, *eventList, *partList, kindIs->first, kindIs->second, *data, *part, *lot, words[0].substr(0, at), *flag};
+}
+
+constexpr std::string_view kEveryTreasure = "*"; // a +treasure mark's word for every treasure no earlier mark takes
+
 // A mark line's switch; none with `why` when it does not read.
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "named", "unnamed", "asset"}, why))
+    if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "named", "unnamed", "asset", "treasure"}, why))
         return std::nullopt;
     MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
     if (row->flags.contains("asset")) { // objects, not characters: their names' prefixes, none of the characters' flags
         mark.assets = wordsOf(row->payload);
-        if (row->flags.size() != 1 || mark.icon.empty()) {
+        if (row->flags.size() != 1 || mark.icon.empty() || mark.assets.empty()) {
             why = "+asset <prefix>... with an icon, and no other flag";
+            return std::nullopt;
+        }
+        return mark;
+    }
+    if (row->flags.contains("treasure")) { // the treasures not taken: their objects' names' prefixes, or * for the rest
+        mark.assets = wordsOf(row->payload);
+        mark.treasure = true;
+        if (mark.assets == std::vector<std::string>{std::string(kEveryTreasure)})
+            mark.assets.clear();
+        if (row->flags.size() != 1 || mark.icon.empty() || std::ranges::contains(mark.assets, kEveryTreasure)) {
+            why = "+treasure <prefix>...|* with an icon, and no other flag";
             return std::nullopt;
         }
         return mark;
@@ -1023,6 +1104,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!place)
                 return bad(usage);
             manifest.holds.push_back({row->first.page == syntax::Page::World, row->first.label, *place, value->first, value->second, bits});
+        } else if (key == "holdmax") {
+            auto held = holdMaxOf(rest, why);
+            if (!held)
+                return bad(std::format("holdmax <label> max=<hex> count=<n> {}", kPlaceUsage));
+            placeBases.emplace_back(line.number, held->place.base);
+            manifest.holdMaxes.push_back(std::move(*held));
         } else if (key == "patch") {
             auto patch = patchOf(rest, why);
             if (!patch)
@@ -1118,6 +1205,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::format("assets {} list=<hex> part=<hex> position=<hex>", kPlaceUsage));
             placeBases.emplace_back(line.number, assets->tree.base);
             manifest.assets = std::move(*assets);
+        } else if (key == "eventflags") {
+            auto flags = eventFlagsOf(wordsOf(rest));
+            if (!flags)
+                return bad(std::format("eventflags {} divisor=<hex> size=<hex> blocks=<hex> tree=<hex>", kPlaceUsage));
+            placeBases.emplace_back(line.number, flags->place.base);
+            manifest.eventFlags = std::move(*flags);
+        } else if (key == "treasures") {
+            auto treasures = treasuresOf(wordsOf(rest));
+            if (!treasures)
+                return bad("treasures magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex> <Table>@<hex>");
+            manifest.treasures = std::move(*treasures);
         } else if (key == "mark") {
             auto mark = markOf(rest, why);
             if (!mark)

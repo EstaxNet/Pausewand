@@ -110,6 +110,33 @@ void applyHolds()
     }
 }
 
+// ---- Held at their most (holdmax lines): while on, each int in the row raised back to its most at each pass; off,
+// nothing to give back (the game moves them on from there).
+
+struct HoldMaxState {
+    bool on = false; // the menu's switch (read through atomic_ref)
+};
+std::unique_ptr<HoldMaxState[]> g_heldMax;
+
+void applyHoldMaxes()
+{
+    constexpr std::uint32_t kIntBytes = sizeof(std::int32_t);
+    for (std::size_t i = 0; i < g_manifest->holdMaxes.size(); ++i) {
+        const xm::memory::HoldMax& line = g_manifest->holdMaxes[i];
+        if (!std::atomic_ref(g_heldMax[i].on).load())
+            continue;
+        const auto first = addressOf(line.place);
+        if (!first)
+            continue; // not made yet (a load)
+        for (std::uint32_t k = 0; k < line.count; ++k) {
+            const std::uintptr_t at = *first + static_cast<std::uintptr_t>(k) * kIntBytes;
+            const auto now = readAs<std::int32_t>(at), most = readAs<std::int32_t>(at + line.max);
+            if (now && most && *now < *most)
+                writeBytes(at, &*most, kIntBytes);
+        }
+    }
+}
+
 // ---- Raised tables (raise lines): while on, each field of a table's rows raised to the line's value (or lowered,
 // +lower) once the game has the table (its tables stay where they are once loaded); each row's own given back when off.
 
@@ -603,6 +630,7 @@ void work()
         dropStaleGameJobs();
         catalog::pass();
         applyHolds();
+        applyHoldMaxes();
         applyPatches();
         applyRaises();
         applyFieldOfView();
@@ -649,6 +677,12 @@ void addPages(const PwHost* host)
         }
     };
     addHolds(player, false);
+    g_heldMax = std::make_unique<HoldMaxState[]>(manifest.holdMaxes.size());
+    for (std::size_t i = 0; i < manifest.holdMaxes.size(); ++i) {
+        const std::string& label = manifest.holdMaxes[i].label;
+        host->toggle(player, label.c_str(), &g_heldMax[i].on);
+        host->describe(player, describedOr(label, "Kept at its most while on, after each load too."));
+    }
     addWrites(host, player, false);
     g_patches = std::make_unique<PatchState[]>(manifest.patches.size());
     addLabelSwitches(host, player, manifest.patches, g_patches.get());
