@@ -14,7 +14,6 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <thread>
 #include <vector>
 
@@ -243,10 +242,14 @@ constexpr std::uint32_t kBlockAt = 8;            // in a descriptor: the array's
 constexpr unsigned kBitsInByte = 8, kHighBit = 7; // a block's flags: the highest bit of a byte first
 constexpr std::size_t kMostTreeDepth = 64;       // a deeper search is no tree of flag blocks
 
+struct Treasure {
+    std::uint32_t flag = 0;  // its lot's taken flag (0: none)
+    std::uintptr_t lot = 0;  // its lot's row
+};
 struct MapFile {
-    std::uintptr_t from = 0;                            // the part it was looked for from (none found: not again)
-    std::uintptr_t at = 0;                              // its magic
-    std::unordered_map<std::uintptr_t, std::uint32_t> taken; // a treasure's part, its lot's taken flag (0: none)
+    std::uintptr_t from = 0;                              // the part it was looked for from (none found: not again)
+    std::uintptr_t at = 0;                                // its magic
+    std::unordered_map<std::uintptr_t, Treasure> taken;   // by the treasure's part
 };
 std::unordered_map<std::uint32_t, MapFile> g_mapFiles;  // under g_assetsLock: by map
 std::unordered_map<std::uint64_t, std::uintptr_t> g_lots; // under g_assetsLock: the lots' rows, once the game has them
@@ -309,11 +312,11 @@ std::uintptr_t fileOf(std::uintptr_t part)
     return 0;
 }
 
-// The file's treasures: each part a treasure event names, its lot's taken flag.
-std::unordered_map<std::uintptr_t, std::uint32_t> treasuresIn(std::uintptr_t file)
+// The file's treasures: each part a treasure event names, its lot's row and taken flag.
+std::unordered_map<std::uintptr_t, Treasure> treasuresIn(std::uintptr_t file)
 {
     const xm::memory::Treasures& line = *g_manifest->treasures;
-    std::unordered_map<std::uintptr_t, std::uint32_t> taken;
+    std::unordered_map<std::uintptr_t, Treasure> taken;
     const auto lists = fileLists(file, std::max(line.events, line.parts));
     if (!lists)
         return taken;
@@ -327,8 +330,10 @@ std::unordered_map<std::uintptr_t, std::uint32_t> treasuresIn(std::uintptr_t fil
         if (!index || !lot || *index < 0 || static_cast<std::size_t>(*index) >= parts.size())
             continue;
         const auto row = g_lots.find(static_cast<std::uint64_t>(*lot));
-        const auto flag = row != g_lots.end() ? readAs<std::uint32_t>(row->second + line.flag) : std::nullopt;
-        taken[parts[static_cast<std::size_t>(*index)]] = flag.value_or(0);
+        if (row == g_lots.end())
+            continue; // no lot: nothing to mark
+        const auto flag = readAs<std::uint32_t>(row->second + line.flag);
+        taken[parts[static_cast<std::size_t>(*index)]] = {flag.value_or(0), row->second};
     }
     return taken;
 }
@@ -376,10 +381,11 @@ std::optional<bool> eventFlag(std::uint32_t flag)
     return std::nullopt;
 }
 
-// The map's treasures not taken yet (by part); empty without a treasures line or before its file and lots are read.
-std::unordered_set<std::uintptr_t> treasuresLeft(std::uint32_t map, std::uintptr_t anyPart)
+// The map's treasures not taken yet, each part's lot row; empty without a treasures line or before its file and lots
+// are read.
+std::unordered_map<std::uintptr_t, std::uintptr_t> treasuresLeft(std::uint32_t map, std::uintptr_t anyPart)
 {
-    std::unordered_set<std::uintptr_t> left;
+    std::unordered_map<std::uintptr_t, std::uintptr_t> left;
     if (!g_manifest->treasures)
         return left;
     if (g_lots.empty()) {
@@ -397,9 +403,9 @@ std::unordered_set<std::uintptr_t> treasuresLeft(std::uint32_t map, std::uintptr
         file.at = fileOf(anyPart);
         file.taken = file.at ? treasuresIn(file.at) : decltype(file.taken){};
     }
-    for (const auto& [part, flag] : file.taken)
-        if (flag != 0 && eventFlag(flag) == false)
-            left.insert(part);
+    for (const auto& [part, treasure] : file.taken)
+        if (treasure.flag != 0 && eventFlag(treasure.flag) == false)
+            left.emplace(part, treasure.lot);
     return left;
 }
 
@@ -419,7 +425,7 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
         return;
     const auto first = readPointer(*begin);
     const auto firstPart = first && *first ? readPointer(*first + line.part) : std::nullopt;
-    const auto left = firstPart && *firstPart ? treasuresLeft(map, *firstPart) : std::unordered_set<std::uintptr_t>{};
+    const auto left = firstPart && *firstPart ? treasuresLeft(map, *firstPart) : std::unordered_map<std::uintptr_t, std::uintptr_t>{};
     for (std::uintptr_t at = *begin; at < *end; at += sizeof(std::uintptr_t)) {
         const auto object = readPointer(at);
         const auto part = object && *object ? readPointer(*object + line.part) : std::nullopt;
@@ -427,14 +433,15 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
         const std::string name = text && *text ? nameAt(*text) : std::string{};
         if (name.empty())
             continue;
-        const bool treasure = left.contains(*part);
+        const auto treasure = left.find(*part); // its lot's row when it is a treasure not taken
         bool given = false; // a treasure goes to one mark only
         for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
             const xm::memory::MarkLine& mark = g_manifest->marks[i];
             // An asset mark takes every object of its names; a treasure mark a treasure not given yet, of its names or
-            // (none written) of any.
+            // (none written) of any, whose lot's row holds the mark's filters.
             const bool assetOfMark = !mark.treasure && named(mark, name);
-            const bool treasureOfMark = mark.treasure && treasure && !given && (mark.assets.empty() || named(mark, name));
+            const bool treasureOfMark = mark.treasure && treasure != left.end() && !given &&
+                                        (mark.assets.empty() || named(mark, name)) && kept(treasure->second, mark);
             if (!assetOfMark && !treasureOfMark)
                 continue;
             given = given || mark.treasure;

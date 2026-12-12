@@ -4,6 +4,7 @@
 #include "descriptions.hpp"
 #include "rows.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/rate_names.hpp"
 
 #include <pausewand.h>
 
@@ -50,12 +51,9 @@ void addRates(const PwHost* host, PwPage* page, const std::string& label, float*
     Rates& row = g_rates.emplace_back();
     row.value = value;
     row.percents.push_back(0.0f);
-    // In English, translated when shown (and kept so in the player's settings, whatever the language).
-    row.names.push_back("Off");
-    for (const double rate : rates) {
+    for (const double rate : rates)
         row.percents.push_back(static_cast<float>(rate));
-        row.names.push_back(xm::later("{}% a second", rate));
-    }
+    row.names = xm::modules::rateNames(rates);
     for (const std::string& name : row.names)
         row.options.push_back(name.c_str());
     host->choice(page, label.c_str(), &row.chosen, row.options.data(), static_cast<int>(row.options.size()));

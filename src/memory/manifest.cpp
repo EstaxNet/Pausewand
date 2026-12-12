@@ -437,6 +437,19 @@ std::optional<TableField> tableFieldOf(std::string_view word)
     return TableField{width->second, *offset, 0};
 }
 
+// A table and its fields, "<Table> <width>@<hex>..."; none unless every word after the table is a field.
+std::optional<std::vector<TableField>> tableFieldsOf(const std::vector<std::string>& words)
+{
+    std::vector<TableField> fields;
+    for (std::size_t k = 1; k < words.size(); ++k) {
+        const auto field = tableFieldOf(words[k]);
+        if (!field)
+            return std::nullopt;
+        fields.push_back(*field);
+    }
+    return fields.empty() ? std::nullopt : std::optional(std::move(fields));
+}
+
 // A raise line's field with its value ("u16@3A=999", "int@4=-1", "float@10=0.5"); none when it does not read, or
 // its value does not fit the width.
 std::optional<TableField> raisedFieldOf(std::string_view word)
@@ -813,6 +826,24 @@ std::optional<HoldMax> holdMaxOf(const std::string& rest, std::string& why)
     return HoldMax{row->label, *place, *max, *count};
 }
 
+// A regen line's choice, "<label> max=<hex> <percents> <place>"; none (with `why` from the row) when it does not read.
+std::optional<Regen> regenOf(const std::string& rest, std::string& why)
+{
+    const auto row = syntax::row(rest, syntax::Pages::Player, why);
+    if (!row || !syntax::onlyKnown(*row, {"max"}, {}, why))
+        return std::nullopt;
+    const auto max = wholeNumber<std::uint32_t>(row->option("max"), 16);
+    std::vector<std::string> words = wordsOf(row->payload);
+    auto percents = max && words.size() >= 2 ? syntax::numbers(words.front()) : std::nullopt;
+    if (!percents || std::ranges::any_of(*percents, [](float percent) { return percent <= 0; }))
+        return std::nullopt;
+    words.erase(words.begin());
+    const auto place = placeOf(words);
+    if (!place)
+        return std::nullopt;
+    return Regen{row->label, std::move(*percents), *place, *max};
+}
+
 // A patch line's switch, "<label> <base>[+<hex>] <hex byte>..."; none (with `why` when a byte is wrong) when it does
 // not read.
 std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
@@ -922,12 +953,24 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
         return mark;
     }
     if (row->flags.contains("treasure")) { // the treasures not taken: their objects' names' prefixes, or * for the rest
-        mark.assets = wordsOf(row->payload);
         mark.treasure = true;
+        const std::string usage = "+treasure <prefix>...|* [byte@<hex>=<n>,...|u16@<hex>=<n>,...] with an icon, and no other flag";
+        for (const std::string& word : wordsOf(row->payload)) {
+            if (word.find('@') == std::string::npos) {
+                mark.assets.push_back(word);
+                continue;
+            }
+            const auto filter = filterOf(word); // on the lot's row
+            if (!filter || (filter->field != ItemFilter::Field::Byte && filter->field != ItemFilter::Field::U16)) {
+                why = word + ": " + usage;
+                return std::nullopt;
+            }
+            mark.filters.push_back(*filter);
+        }
         if (mark.assets == std::vector<std::string>{std::string(kEveryTreasure)})
             mark.assets.clear();
         if (row->flags.size() != 1 || mark.icon.empty() || std::ranges::contains(mark.assets, kEveryTreasure)) {
-            why = "+treasure <prefix>...|* with an icon, and no other flag";
+            why = usage;
             return std::nullopt;
         }
         return mark;
@@ -1110,6 +1153,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::format("holdmax <label> max=<hex> count=<n> {}", kPlaceUsage));
             placeBases.emplace_back(line.number, held->place.base);
             manifest.holdMaxes.push_back(std::move(*held));
+        } else if (key == "regen") {
+            auto regen = regenOf(rest, why);
+            if (!regen)
+                return bad(std::format("regen <label> max=<hex> <percents: 0.5,1,2...> {}", kPlaceUsage));
+            placeBases.emplace_back(line.number, regen->place.base);
+            manifest.regens.push_back(std::move(*regen));
         } else if (key == "patch") {
             auto patch = patchOf(rest, why);
             if (!patch)
@@ -1136,13 +1185,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (factors)
                 row->second.erase(row->second.begin());
             const bool world = row && row->first.page == syntax::Page::World;
-            const auto field = factors && row->second.size() == 2 ? tableFieldOf(row->second[1]) : std::nullopt;
-            if (field) { // a table's field
-                manifest.multipliers.push_back({world, row->first.label, *factors, {}, row->second[0], *field});
+            auto fields = factors ? tableFieldsOf(row->second) : std::nullopt;
+            if (fields) {
+                manifest.multipliers.push_back({world, row->first.label, *factors, {}, row->second[0], std::move(*fields)});
             } else {
                 const auto place = factors ? placed(row->second) : std::nullopt;
                 if (!place)
-                    return bad(usage + " or <Table> <byte|u16|int|float>@<hex>");
+                    return bad(usage + " or <Table> <byte|u16|int|float>@<hex>...");
                 manifest.multipliers.push_back({world, row->first.label, *factors, *place, {}, {}});
             }
         } else if (key == "amount") {

@@ -3348,6 +3348,10 @@ static void memoryCatalog()
     CHECK(!memoryLines(assetsHead + "mark Items icon=bag +treasure *\n") && error.contains("treasures and the eventflags lines go together"));
     CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure +hostile *\n") && error.contains("+treasure <prefix>"));
     CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure A *\n") && error.contains("+treasure <prefix>"));
+    const auto equipment = memoryLines(treasuresHead + "mark Equipment icon=gem +treasure byte@20=2,3,4\nmark Items icon=bag +treasure *\n");
+    CHECK(equipment && equipment->marks.at(0).treasure && equipment->marks[0].assets.empty() && equipment->marks[0].filters.size() == 1 &&
+          equipment->marks[0].filters[0].at == 0x20 && equipment->marks[0].filters[0].values == std::vector<std::int64_t>({2, 3, 4}));
+    CHECK(!memoryLines(treasuresHead + "mark Equipment icon=gem +treasure byte@20\n") && error.contains("+treasure <prefix>"));
     CHECK(!memoryLines(assetsHead + "eventflags Flags 0 divisor=1C size=20 blocks=28\n") && error.contains("eventflags <base>"));
     CHECK(!memoryLines(assetsHead + "treasures magic=MSB lists=10 events=1 parts=5 kind=4 data=20 part=8 lot=10 ItemLotParam_map@80\n") &&
           error.contains("treasures magic="));
@@ -3601,7 +3605,12 @@ static void memoryManifest()
     // multiplier of a table's field: the runes each foe gives.
     const auto runes = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Runes 1,2,5 NpcParam int@2C\n");
     CHECK(runes && runes->multipliers.size() == 1 && runes->multipliers[0].table == "NpcParam" &&
-          runes->multipliers[0].field.width == xm::memory::TableField::Width::Int && runes->multipliers[0].field.at == 0x2C);
+          runes->multipliers[0].fields.size() == 1 && runes->multipliers[0].fields[0].width == xm::memory::TableField::Width::Int &&
+          runes->multipliers[0].fields[0].at == 0x2C);
+    const auto damage = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Damage 1,2 AtkParam_Pc u16@3E u16@40 u16@186\n");
+    CHECK(damage && damage->multipliers.at(0).fields.size() == 3 && damage->multipliers[0].fields[2].at == 0x186 &&
+          damage->multipliers[0].fields[2].width == xm::memory::TableField::Width::U16);
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Damage 1,2 AtkParam_Pc u16@3E P\n") && error.contains("multiplier"));
     CHECK(!memoryLines("multiplier Runes 1,2,5 NpcParam int@2C\n") && error.contains("needs a params line"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods\n") && error.contains("raise <label>"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=300\n") && error.contains("0 to 255"));
@@ -3648,6 +3657,11 @@ static void memoryManifest()
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:8\n") && error.contains("a bit is 0 to 7"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:1,1\n") && error.contains("each once"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:0,\n") && error.contains("a bit is 0 to 7"));
+    const auto regen = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health max=4 0.5,1,2 Data 1E508 190 0 138\n");
+    CHECK(regen && regen->regens.size() == 1 && regen->regens[0].max == 4 && regen->regens[0].percents == std::vector<float>({0.5f, 1, 2}) &&
+          regen->regens[0].place.hops.back() == 0x138);
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health max=4 0,1 Data 138\n") && error.contains("regen"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health 1,2 Data 138\n") && error.contains("regen"));
     const auto gauges = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=7 Data 1E508 190 20 10\n");
     CHECK(gauges && gauges->holdMaxes.size() == 1 && gauges->holdMaxes[0].max == 0x1C && gauges->holdMaxes[0].count == 7 &&
           gauges->holdMaxes[0].place.hops.back() == 0x10 && gauges->holdMaxes[0].label == "Resist");

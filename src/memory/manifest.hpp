@@ -26,12 +26,15 @@
 //     holdmax <label> max=<hex> count=<n> <place>   a switch on the Player page keeping count ints in a row from the
 //                                       place at their most, each one's read max= bytes further (gauges that empty
 //                                       toward an effect: kept full), written again a few times a second
+//     regen <label> max=<hex> <percents> <place>   a choice on the Player page (Off, then each percent): the int at the
+//                                       place raised toward its most (the int max= bytes further) by that percent of it
+//                                       a second, while above 0 ("max=4 0.5,1,2": health coming back)
 //     multiplier [world] <label> <factors> <place>   a choice on the Player page, or the World page, multiplying the
 //                                       float there by the one chosen (factors above 0, one of them 1, the default:
 //                                       "1,1.5,2" or "0.25,0.5,1,2,4"): the game's own times it, written again a few
 //                                       times a second (a load remakes it); 1 gives it back
-//     multiplier [world] <label> <factors> <Table> <byte|u16|int|float>@<hex>   the same choice multiplying that field
-//                                       of every row of the table (params line): each row's own times it, rounded
+//     multiplier [world] <label> <factors> <Table> <byte|u16|int|float>@<hex>...   the same choice multiplying those
+//                                       fields of every row of the table (params line): each row's own times it, rounded
 //                                       and kept within the field's range ("NpcParam int@2C": the runes each foe
 //                                       gives); 1 gives the rows' own back
 //     patch <label> <base>[+<hex>] <hex byte>...   a switch on the Player page writing those bytes into the game's
@@ -143,9 +146,11 @@
 //                                       the next list's), events= and parts= which ones; an event whose int at kind's
 //                                       offset is n is a treasure, its data's pointer at data=, there its part's index
 //                                       and its lot; the lot's row of the table holds the int of its taken flag
-//     mark <label> icon=<icon> +treasure <prefix>...|*   a switch of the page over the treasures not taken yet
-//                                       (eventflags line), their object's name starting with one of the prefixes; with
-//                                       *, every treasure an earlier +treasure mark does not take
+//     mark <label> icon=<icon> +treasure <prefix>...|* [<byte|u16>@<hex>=<n>,...]   a switch of the page over the
+//                                       treasures not taken yet (eventflags line), their object's name starting with
+//                                       one of the prefixes; with *, or filters alone, every treasure an earlier
+//                                       +treasure mark does not take; filters on the lot's row ("byte@20=2,3,4": its
+//                                       first item a weapon, an armour or a talisman)
 //     kill <mark label>                 the Player page's Kill nearby enemies: the characters of that +hostile mark
 //                                       line within 40 m of the position line's place get no health left (the
 //                                       game's own death follows); with the characters line's health
@@ -250,6 +255,14 @@ struct HoldMax {
     std::uint32_t count = 1; // ints in a row, 4 bytes apart
 };
 
+// A regen line: an int raised toward its most, by a percent of it each second, the rate chosen (Off first).
+struct Regen {
+    std::string label;
+    std::vector<float> percents; // each above 0
+    Place place;                 // the int
+    std::uint32_t max = 0;       // the offset from it to its most
+};
+
 struct CodePatch {
     std::string label;
     Place place;                   // a +code base and an offset, no hops
@@ -295,8 +308,8 @@ struct Multiplier {
     std::string label;
     std::vector<float> factors;
     Place place;
-    std::string table;  // a table's field instead of the place: every row's (field)
-    TableField field;
+    std::string table;  // a table's fields instead of the place: every row's (fields)
+    std::vector<TableField> fields;
 };
 
 // A field a summon, summonkeep or unsummon line writes, or a while condition reads.
@@ -357,7 +370,7 @@ struct Characters {
 struct MarkLine {
     std::string label, icon;
     bool hostile = false;
-    std::vector<ItemFilter> filters; // byte@ / u16@ of the character
+    std::vector<ItemFilter> filters; // byte@ / u16@ of the character (of a +treasure mark: of the lot's row)
     enum class Named { Any, Named, Unnamed } named = Named::Any; // +named / +unnamed: by the characters line's name=
     std::vector<std::string> assets; // +asset: the assets line's objects whose name starts with one of them, not characters
     bool treasure = false;           // +treasure: the treasures not taken, by `assets` (none, written *: those no earlier mark takes)
@@ -391,6 +404,7 @@ struct Manifest {
     std::vector<Base> bases;
     std::vector<Hold> holds;
     std::vector<HoldMax> holdMaxes; // holdmax lines
+    std::vector<Regen> regens;       // regen lines
     std::vector<CodePatch> patches; // patch lines
     std::vector<Show> shows;
     std::vector<Amount> amounts;

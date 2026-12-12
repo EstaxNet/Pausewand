@@ -13,6 +13,7 @@
 #include "../common/manifest_start.hpp"
 #include "../common/positions.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/rate_names.hpp"
 #include "../common/fov.hpp"
 #include "../common/sections.hpp"
 
@@ -329,7 +330,8 @@ void applyPatches()
 // ×1 gives the game's own back.
 
 struct MultipliedRow {
-    std::uintptr_t address = 0; // the field's, in one row
+    std::uintptr_t address = 0;                     // the field's, in one row
+    const xm::memory::TableField* field = nullptr;  // which of the line's fields
     std::uint32_t own = 0;
 };
 struct MultiplierState {
@@ -342,7 +344,7 @@ struct MultiplierState {
 };
 std::unique_ptr<MultiplierState[]> g_multipliers;
 
-// A table's field (its tables stay where they are once loaded): every row's own times the factor, written when the
+// A table's fields (its tables stay where they are once loaded): every row's own times the factor, written when the
 // choice changes; the rows read the first time, once the game has the table.
 void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, float factor)
 {
@@ -353,11 +355,12 @@ void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, f
         if (!rows || rows->empty())
             return; // not loaded yet: written once it is
         for (const auto& [id, data] : *rows)
-            if (const auto own = fieldAt(data + line.field.at, line.field))
-                state.rows.push_back({data + line.field.at, *own});
+            for (const xm::memory::TableField& field : line.fields)
+                if (const auto own = fieldAt(data + field.at, field))
+                    state.rows.push_back({data + field.at, &field, *own});
     }
     for (const MultipliedRow& row : state.rows)
-        setField(row.address, line.field, xm::memory::scaled(line.field, row.own, factor));
+        setField(row.address, *row.field, xm::memory::scaled(*row.field, row.own, factor));
     state.applied = factor;
     say(std::format("{}: {} rows of {} times {}", line.label, state.rows.size(), line.table, factor));
 }
@@ -618,6 +621,42 @@ void addFlagButtons(const PwHost* host)
 
 constexpr auto kPass = std::chrono::milliseconds(250);
 
+// ---- Regenerations (regen lines): while a rate is chosen, the int raised toward its most by that percent of it a
+// second, at each pass; the fractions kept from pass to pass (a small rate of a small most is under 1 a pass).
+
+struct RegenState {
+    int chosen = 0;                    // the menu's choice, 0 Off (read through atomic_ref)
+    double carry = 0;                  // the fraction not written yet (the worker's)
+    std::vector<std::string> names;    // the options' texts, kept for the host
+    std::vector<const char*> options;
+};
+std::unique_ptr<RegenState[]> g_regens;
+
+void applyRegens()
+{
+    constexpr double kPercent = 100.0;
+    const double seconds = std::chrono::duration<double>(kPass).count();
+    for (std::size_t i = 0; i < g_manifest->regens.size(); ++i) {
+        const xm::memory::Regen& line = g_manifest->regens[i];
+        RegenState& state = g_regens[i];
+        const int chosen = std::atomic_ref(state.chosen).load();
+        const auto at = chosen > 0 ? addressOf(line.place) : std::nullopt;
+        const auto now = at ? readAs<std::int32_t>(*at) : std::nullopt;
+        const auto most = at ? readAs<std::int32_t>(*at + line.max) : std::nullopt;
+        if (!now || !most || *now <= 0 || *now >= *most) { // off, not made yet, dead, or full
+            state.carry = 0;
+            continue;
+        }
+        state.carry += *most * line.percents[static_cast<std::size_t>(chosen - 1)] / kPercent * seconds;
+        const auto whole = static_cast<std::int32_t>(state.carry);
+        if (whole < 1)
+            continue;
+        state.carry -= whole;
+        const std::int32_t raised = std::min(*most, *now + whole);
+        writeBytes(*at, &raised, sizeof(raised));
+    }
+}
+
 void work()
 {
     setWorkerThread();
@@ -631,6 +670,7 @@ void work()
         catalog::pass();
         applyHolds();
         applyHoldMaxes();
+        applyRegens();
         applyPatches();
         applyRaises();
         applyFieldOfView();
@@ -677,6 +717,15 @@ void addPages(const PwHost* host)
         }
     };
     addHolds(player, false);
+    g_regens = std::make_unique<RegenState[]>(manifest.regens.size());
+    for (std::size_t i = 0; i < manifest.regens.size(); ++i) {
+        RegenState& state = g_regens[i];
+        state.names = xm::modules::rateNames(manifest.regens[i].percents);
+        for (const std::string& name : state.names)
+            state.options.push_back(name.c_str());
+        host->choice(player, manifest.regens[i].label.c_str(), &state.chosen, state.options.data(), static_cast<int>(state.options.size()));
+        host->describe(player, describedOr(manifest.regens[i].label, ""));
+    }
     g_heldMax = std::make_unique<HoldMaxState[]>(manifest.holdMaxes.size());
     for (std::size_t i = 0; i < manifest.holdMaxes.size(); ++i) {
         const std::string& label = manifest.holdMaxes[i].label;
