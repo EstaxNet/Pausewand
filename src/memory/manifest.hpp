@@ -15,14 +15,26 @@
 //                                       ?? any byte), the 32-bit displacement at disp bytes into it (3 by default)
 //                                       added to the match's address plus next (7 by default: the instruction's end)
 //     base <name> +code <signature>     a function's address: the signature's match itself (for give)
-//     hold <label> <place> <byte:<n>|int:<n>|float:<x>|bit:<n>>   a switch on the Player page keeping that value there
-//                                       while on (one byte, or four; bit: only that bit of the byte set, 0 the
+//     write [world] <label> <place> <hex>=<byte|int|float>:<number>...   a button on the Player page, or the World
+//                                       page, writing those values at the place (plus each offset) once, a save in
+//                                       ("WorldAreaTime 0 28=int:6 2C=int:0 30=int:0": the hour the game goes to)
+//     hold [world] <label> <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   a switch on the Player page (or
+//                                       the World page) keeping that value there
+//                                       while on (one byte, or four; bit: only those bits of the byte set, 0 the
 //                                       lowest, the others left as the game has them), written again a few times a
 //                                       second (a load remakes it); the game's own given back when off
 //     multiplier [world] <label> <factors> <place>   a choice on the Player page, or the World page, multiplying the
 //                                       float there by the one chosen (factors above 0, one of them 1, the default:
 //                                       "1,1.5,2" or "0.25,0.5,1,2,4"): the game's own times it, written again a few
 //                                       times a second (a load remakes it); 1 gives it back
+//     multiplier [world] <label> <factors> <Table> <byte|u16|int|float>@<hex>   the same choice multiplying that field
+//                                       of every row of the table (params line): each row's own times it, rounded
+//                                       and kept within the field's range ("NpcParam int@2C": the runes each foe
+//                                       gives); 1 gives the rows' own back
+//     patch <label> <base>[+<hex>] <hex byte>...   a switch on the Player page writing those bytes into the game's
+//                                       code at a +code base's match (plus the offset) while on, its own bytes given
+//                                       back when off; written with the game's other threads held (core/detour).
+//                                       Lines of one label make one switch (a place each)
 //     show <label> <byte|int|float> <place>   a value shown at the top of the Player page
 //     amount <label> default=<n> <place> [with <place>]   an amount typed on the Player page, added to the int there at
 //                                       each Enter (a negative one takes away; never below 0); with: what was added is
@@ -48,13 +60,16 @@
 //                                       as kind plus the row's id; +nolevels leaves out the names ending " +<n>" (a
 //                                       better copy of another); a filter keeps the rows whose byte@<hex>, u16@<hex>
 //                                       (in the row's data), id%<m> (the id modulo m) or digit<k> (the id's decimal
-//                                       digit k, 0 the units) is one of the values given ("byte@3E=7,8")
-//     raise <label> [above=<m>] <Table> <byte|u16>@<hex>=<n>...   a switch on the Player page raising that field of
-//                                       every row of the table (params line) to at least n while on ("u16@3A=999":
-//                                       each item's most carried), only where the row's own is above m (0 without
-//                                       above: a row at 0 stays; "above=1": a unique item stays unique); a row's
-//                                       own given back when off, where the game left n. Lines of one label make one
-//                                       switch (a table each)
+//                                       digit k, 0 the units) is one of the values given ("byte@3E=7,8"), or with
+//                                       "!=" none of them ("byte@6C!=6,7")
+//     raise <label> [above=<m>] [+lower] <Table> <byte|u16|int|float>@<hex>=<n>...   a switch on the Player page
+//                                       raising that field of every row of the table (params line) to at least n
+//                                       while on ("u16@3A=999": each item's most carried), only where the row's own
+//                                       is above m (0 without above: a row at 0 stays; "above=1": a unique item stays
+//                                       unique); +lower instead lowers the fields above n to it ("int@4=0": free
+//                                       prices; no above= then); int is signed, float a number ("float@10=0"). A
+//                                       row's own given back when off, where the game left n. Lines of one label make
+//                                       one switch (a table each)
 //     give <function> <place>           gives items: the base's function (+code) called with the pointer the place
 //                                       holds, a request (1, the item, its quantity, -1, -1), a word to write and 0
 //     archives <name>...                the game's archives beside its executable, each an index (<name>.bhd) whose blocks
@@ -99,9 +114,20 @@
 //                                       offset is a text of category n (messages line): its name, when it has one
 //     mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...   one switch of the page: the
 //                                       characters whose fields (in the character itself) hold one of the values;
-//                                       +hostile: enemies (health bars, the threat alert), a dead one not marked
+//                                       +hostile: enemies (health bars, the threat alert), a dead one not marked;
+//                                       +named / +unnamed: only the characters that have a name (the characters
+//                                       line's name=), or none
 //     overlayhide <place> bit:<n>        the Overlay page draws nothing while that bit of the byte there is set (one of
 //                                       the game's menus or its map showing); several lines: any of them
+//     assets <place> list=<hex> part=<hex> position=<hex>   the objects placed on the maps (chests, map
+//                                       steles): the place holds a tree of the maps loaded (an MSVC std::map, its head
+//                                       node's pointer: each node's key a map's int as the area line reads it, its
+//                                       value a pointer), each map's objects a list of pointers at list= (begin, end),
+//                                       each object's part a pointer at part=, the part's name a pointer to UTF-16
+//                                       text first and its three floats at position= (in its own map's frame, turned
+//                                       into the character's through the area, located and position lines)
+//     mark <label> icon=<icon> +asset <prefix>...   a switch of the page over the assets line's objects whose name
+//                                       starts with one of the prefixes ("+asset AEG099_630 AEG099_631": chests)
 //     kill <mark label>                 the Player page's Kill nearby enemies: the characters of that +hostile mark
 //                                       line within 40 m of the position line's place get no health left (the
 //                                       game's own death follows); with the characters line's health
@@ -149,6 +175,7 @@ struct ItemFilter {
     enum class Field { Byte, U16, IdModulo, Digit } field = Field::Byte;
     std::uint32_t at = 0; // the byte's or u16's offset in the row, the modulo, or the digit's rank
     std::vector<std::int64_t> values;
+    bool negated = false; // written "!=": kept when the value is none of them
 };
 
 struct ItemGroup {
@@ -189,11 +216,18 @@ constexpr std::size_t sizeOf(Kind kind)
 }
 
 struct Hold {
+    bool world = false; // on the World page
     std::string label;
     Place place;
     Kind kind = Kind::Byte;
     std::uint32_t value = 0;         // its bits (a float's too)
-    std::optional<std::uint8_t> bit; // bit:<n>: only that bit of the byte set (value 1)
+    std::uint8_t bits = 0; // bit:<n>[,<n>...]: only those bits of the byte set (value 1); 0 for a whole value
+};
+
+struct CodePatch {
+    std::string label;
+    Place place;                   // a +code base and an offset, no hops
+    std::vector<std::uint8_t> bytes;
 };
 
 struct Show {
@@ -209,25 +243,34 @@ struct Amount {
     std::optional<Place> with; // with: the same amount added there too
 };
 
+// A table's field, a raise line's or a multiplier line's: its width at `at` in each row, and a raise line's value
+// (its bits: an int's two's complement, a float's).
+struct TableField {
+    enum class Width { Byte, U16, Int, Float } width = Width::Byte;
+    std::uint32_t at = 0;
+    std::uint32_t value = 0;
+    std::uint32_t size() const; // its bytes
+};
+
+// Whether the field's value `a` is below `b` (both its bits), as the width reads them (an int signed).
+bool below(const TableField& field, std::uint32_t a, std::uint32_t b);
+// The field's value `own` (its bits) times factor, rounded and kept within the width's range.
+std::uint32_t scaled(const TableField& field, std::uint32_t own, float factor);
+
+struct Raise {
+    std::string label, table;
+    std::vector<TableField> fields;
+    std::uint32_t above = 0; // only fields whose own value is above it raised (above=)
+    bool lower = false;      // +lower: the fields above their value lowered to it
+};
+
 struct Multiplier {
     bool world = false; // on the World page
     std::string label;
     std::vector<float> factors;
     Place place;
-};
-
-// A raise line's field: a byte or 16 bits at `at` in each row, raised to `least`.
-struct RaisedField {
-    bool wide = false; // 16 bits, else a byte
-    std::uint32_t at = 0;
-    std::uint32_t least = 0;
-    std::uint32_t size() const { return wide ? sizeof(std::uint16_t) : sizeof(std::uint8_t); } // its bytes
-};
-
-struct Raise {
-    std::string label, table;
-    std::vector<RaisedField> fields;
-    std::uint32_t above = 0; // only fields whose own value is above it raised (above=)
+    std::string table;  // a table's field instead of the place: every row's (field)
+    TableField field;
 };
 
 // A field a summon, summonkeep or unsummon line writes, or a while condition reads.
@@ -256,6 +299,14 @@ struct Unsummon {
     std::vector<SummonField> fields;
 };
 
+// A write line: a button writing numbers at a place.
+struct Write {
+    bool world = false; // on the World page
+    std::string label;
+    Place place;
+    std::vector<SummonField> fields; // numbers only
+};
+
 struct Camera {
     Place place;
     std::uint32_t matrix = 0, fov = 0;
@@ -281,12 +332,21 @@ struct MarkLine {
     std::string label, icon;
     bool hostile = false;
     std::vector<ItemFilter> filters; // byte@ / u16@ of the character
+    enum class Named { Any, Named, Unnamed } named = Named::Any; // +named / +unnamed: by the characters line's name=
+    std::vector<std::string> assets; // +asset: the assets line's objects whose name starts with one of them, not characters
+};
+
+// The assets line: where the objects placed on the maps are.
+struct Assets {
+    Place tree;                                 // holds the tree's head node pointer
+    std::uint32_t list = 0, part = 0, position = 0; // in a map's value, an object, its part
 };
 
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu;
     std::vector<Base> bases;
     std::vector<Hold> holds;
+    std::vector<CodePatch> patches; // patch lines
     std::vector<Show> shows;
     std::vector<Amount> amounts;
     std::vector<Multiplier> multipliers;
@@ -311,6 +371,7 @@ struct Manifest {
     std::optional<Pictures> pictures;     // pictures line
     std::optional<Camera> camera;         // camera line: with characters and mark lines
     std::optional<Characters> characters; // characters line
+    std::optional<Assets> assets;         // assets line: with +asset marks
     struct OverlayHide {
         Place place;
         std::uint8_t bit = 0;
@@ -332,6 +393,7 @@ struct Manifest {
     std::optional<FieldOfView> fov;       // fov line: with params
     std::vector<Summon> summons;          // summon lines: with the Add items page's lines
     std::optional<SummonKeep> summonKeep; // summonkeep line: with a summon line
+    std::vector<Write> writes;           // write lines
     std::optional<Unsummon> unsummon;     // unsummon line: with a summon line
     std::optional<Inventory> inventory;   // inventory line
     std::optional<Place> inventoryCount;  // inventorycount line

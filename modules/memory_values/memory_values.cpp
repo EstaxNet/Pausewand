@@ -2,6 +2,7 @@
 // code by signatures, then followed through pointers. The counterpart of the other engines' modules, for an engine
 // with no names to read.
 
+#include "core/detour.hpp"
 #include "core/i18n.hpp"
 #include "memory/manifest.hpp"
 #include "pack/pack.hpp"
@@ -59,25 +60,25 @@ struct HeldState {
 };
 std::unique_ptr<HeldState[]> g_held;
 
-// A bit:<n> hold: only that bit kept set, its own state (0 or 1) given back when off, the byte's others as they are.
+// A bit:<n>[,<n>...] hold: only those bits kept set, their own states given back when off, the byte's others as they are.
 void applyBitHold(const xm::memory::Hold& line, HeldState& held, bool on)
 {
     const auto now = valueAt(line.place, xm::memory::Kind::Byte);
     if (!now)
         return; // not made yet (a load)
-    const std::uint32_t mask = 1u << *line.bit;
-    const std::uint32_t bit = (*now & mask) ? 1 : 0;
+    const std::uint32_t mask = line.bits;
+    const std::uint32_t bits = *now & mask;
     if (!on) {
-        if (held.given && held.own && bit != *held.own &&
-            !setValue(line.place, xm::memory::Kind::Byte, *held.own ? *now | mask : *now & ~mask))
+        if (held.given && held.own && bits != *held.own &&
+            !setValue(line.place, xm::memory::Kind::Byte, (*now & ~mask) | *held.own))
             return; // the write failed: tried again at the next pass
         held.given = false;
         held.own.reset();
         return;
     }
-    if (!held.own && !bit) // already set when switched on: the game's own taken when it differs
-        held.own = 0u;
-    if (!bit)
+    if (!held.own && bits != mask) // already all set when switched on: the game's own taken when it differs
+        held.own = bits;
+    if (bits != mask)
         setValue(line.place, xm::memory::Kind::Byte, *now | mask);
     held.given = true;
 }
@@ -87,7 +88,7 @@ void applyHolds()
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i) {
         const xm::memory::Hold& line = g_manifest->holds[i];
         HeldState& held = g_held[i];
-        if (line.bit) {
+        if (line.bits) {
             applyBitHold(line, held, std::atomic_ref(held.on).load());
             continue;
         }
@@ -109,12 +110,12 @@ void applyHolds()
     }
 }
 
-// ---- Raised tables (raise lines): while on, each field of a table's rows raised to the line's least once the game has
-// the table (its tables stay where they are once loaded); each row's own given back when off.
+// ---- Raised tables (raise lines): while on, each field of a table's rows raised to the line's value (or lowered,
+// +lower) once the game has the table (its tables stay where they are once loaded); each row's own given back when off.
 
 struct RaisedRow {
     std::uintptr_t address = 0;                     // the field's, in one row
-    const xm::memory::RaisedField* field = nullptr; // its line's (the manifest lives as long as the game)
+    const xm::memory::TableField* field = nullptr; // its line's (the manifest lives as long as the game)
     std::uint32_t own = 0;
 };
 struct RaiseState {
@@ -125,43 +126,50 @@ struct RaiseState {
 };
 std::unique_ptr<RaiseState[]> g_raised;
 
-// The raise line whose switch line i follows: the first with its label (lines of one label make one switch, a table
-// each).
-std::size_t switchOf(std::size_t i)
+// The line whose switch line i follows: the first with its label (lines of one label make one switch: a raise line a
+// table each, a patch line a place each).
+template <typename Line>
+std::size_t switchOf(const std::vector<Line>& lines, std::size_t i)
 {
-    const auto& raises = g_manifest->raises;
     for (std::size_t first = 0; first < i; ++first)
-        if (raises[first].label == raises[i].label)
+        if (lines[first].label == lines[i].label)
             return first;
     return i;
 }
 
-std::optional<std::uint32_t> fieldAt(std::uintptr_t address, const xm::memory::RaisedField& field)
+std::optional<std::uint32_t> fieldAt(std::uintptr_t address, const xm::memory::TableField& field)
 {
     std::uint32_t value = 0;
     return readBytes(address, &value, field.size()) ? std::optional(value) : std::nullopt;
 }
 
-bool setField(std::uintptr_t address, const xm::memory::RaisedField& field, std::uint32_t value)
+bool setField(std::uintptr_t address, const xm::memory::TableField& field, std::uint32_t value)
 {
     return writeBytes(address, &value, field.size());
 }
 
-// Every row's fields below the line's least (and above its floor) raised, each own kept; false before the game has the
-// table.
+// Whether the line changes a field whose own is that: below its value and above the floor, or above it with +lower.
+bool changes(const xm::memory::Raise& line, const xm::memory::TableField& field, std::uint32_t own)
+{
+    if (line.lower)
+        return xm::memory::below(field, field.value, own);
+    return xm::memory::below(field, line.above, own) && xm::memory::below(field, own, field.value);
+}
+
+// Every row's fields the line changes set to its value, each own kept; false before the game has the table.
 bool raiseTable(const xm::memory::Raise& line, RaiseState& state)
 {
     const auto rows = tableRows(line.table);
     if (!rows || rows->empty())
         return false;
     for (const auto& [id, data] : *rows)
-        for (const xm::memory::RaisedField& field : line.fields) {
+        for (const xm::memory::TableField& field : line.fields) {
             const std::uintptr_t address = data + field.at;
             const auto own = fieldAt(address, field);
-            if (own && *own > line.above && *own < field.least && setField(address, field, field.least))
+            if (own && changes(line, field, *own) && setField(address, field, field.value))
                 state.given.push_back({address, &field, *own});
         }
-    say(std::format("{}: {} fields of {} raised", line.label, state.given.size(), line.table));
+    say(std::format("{}: {} fields of {} changed", line.label, state.given.size(), line.table));
     return true;
 }
 
@@ -169,7 +177,7 @@ bool raiseTable(const xm::memory::Raise& line, RaiseState& state)
 void lowerTable(RaiseState& state)
 {
     for (const RaisedRow& row : state.given)
-        if (fieldAt(row.address, *row.field) == row.field->least)
+        if (fieldAt(row.address, *row.field) == row.field->value)
             setField(row.address, *row.field, row.own);
     state.given.clear();
 }
@@ -179,7 +187,7 @@ void applyRaises()
     for (std::size_t i = 0; i < g_manifest->raises.size(); ++i) {
         const xm::memory::Raise& line = g_manifest->raises[i];
         RaiseState& state = g_raised[i];
-        const bool on = std::atomic_ref(g_raised[switchOf(i)].on).load();
+        const bool on = std::atomic_ref(g_raised[switchOf(g_manifest->raises, i)].on).load();
         if (on && !state.applied) {
             state.applied = raiseTable(line, state);
             if (!state.applied && !state.saidMissing) {
@@ -254,16 +262,78 @@ void addFieldOfView(const PwHost* host)
     host->describe(own, describedOr("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
 }
 
+// ---- Code patches (patch lines): the bytes written into the game's code while on, its own read first and given back
+// when off; the game's code stays where it is, so once each way is enough.
+
+struct PatchState {
+    bool on = false;                    // the menu's switch (read through atomic_ref)
+    bool applied = false;               // the worker's: the line's bytes are in the code
+    std::vector<std::uint8_t> original; // the worker's: the code's own bytes, read before the first write
+};
+std::unique_ptr<PatchState[]> g_patches;
+
+void applyPatches()
+{
+    for (std::size_t i = 0; i < g_manifest->patches.size(); ++i) {
+        const xm::memory::CodePatch& line = g_manifest->patches[i];
+        PatchState& state = g_patches[i];
+        const bool on = std::atomic_ref(g_patches[switchOf(g_manifest->patches, i)].on).load();
+        if (on == state.applied)
+            continue;
+        const auto at = addressOf(line.place);
+        if (!at)
+            continue; // its base not found yet
+        if (state.original.empty()) {
+            state.original.resize(line.bytes.size());
+            if (!readBytes(*at, state.original.data(), state.original.size())) {
+                state.original.clear();
+                continue;
+            }
+        }
+        const std::vector<std::uint8_t>& bytes = on ? line.bytes : state.original;
+        if (xm::detour::writePatch(*at, bytes.data(), bytes.size())) {
+            state.applied = on;
+            say(std::format("patch {}: {}", line.label, on ? "written" : "given back"));
+        }
+    }
+}
+
 // ---- Multipliers (multiplier lines): the float there kept at the game's own times the factor chosen, at each pass;
 // ×1 gives the game's own back.
 
+struct MultipliedRow {
+    std::uintptr_t address = 0; // the field's, in one row
+    std::uint32_t own = 0;
+};
 struct MultiplierState {
     int chosen = 0;                    // the menu's choice (read through atomic_ref)
+    std::vector<MultipliedRow> rows;   // a table's field: each row's own, read before the first write (the worker's)
+    float applied = 1.0f;              // a table's field: the factor written (the worker's)
     std::optional<std::uint32_t> own;  // the game's own value's bits, read before the first write (the worker's)
     std::uint32_t written = 0;         // the bits last written there, to tell them from a new value of the game's (the worker's)
     xm::modules::FactorChoice row;     // the choice's options, kept for the host
 };
 std::unique_ptr<MultiplierState[]> g_multipliers;
+
+// A table's field (its tables stay where they are once loaded): every row's own times the factor, written when the
+// choice changes; the rows read the first time, once the game has the table.
+void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, float factor)
+{
+    if (factor == state.applied)
+        return;
+    if (state.rows.empty()) {
+        const auto rows = tableRows(line.table);
+        if (!rows || rows->empty())
+            return; // not loaded yet: written once it is
+        for (const auto& [id, data] : *rows)
+            if (const auto own = fieldAt(data + line.field.at, line.field))
+                state.rows.push_back({data + line.field.at, *own});
+    }
+    for (const MultipliedRow& row : state.rows)
+        setField(row.address, line.field, xm::memory::scaled(line.field, row.own, factor));
+    state.applied = factor;
+    say(std::format("{}: {} rows of {} times {}", line.label, state.rows.size(), line.table, factor));
+}
 
 void applyMultipliers()
 {
@@ -271,6 +341,10 @@ void applyMultipliers()
         const xm::memory::Multiplier& line = g_manifest->multipliers[i];
         MultiplierState& state = g_multipliers[i];
         const float factor = state.row.factor(std::atomic_ref(state.chosen).load());
+        if (!line.table.empty()) {
+            multiplyTable(line, state, factor);
+            continue;
+        }
         const auto now = valueAt(line.place, xm::memory::Kind::Float);
         if (!now)
             continue; // not made yet (a load): written once it is there
@@ -442,6 +516,33 @@ bool saveLoaded()
     return !g_manifest->position || characterPlace().has_value();
 }
 
+// ---- Write buttons (write lines): the line's numbers written at its place once, by the worker.
+
+void writeNow(const xm::memory::Write& line)
+{
+    const auto place = addressOf(line.place);
+    if (!place || !saveLoaded()) {
+        g_host->notify(xm::tr("Load a save first"));
+        return;
+    }
+    for (const xm::memory::SummonField& field : line.fields)
+        if (!writeBytes(*place + field.at, &field.number, xm::memory::sizeOf(field.kind)))
+            say(std::format("{}: field {:X} not written", line.label, field.at));
+}
+
+void addWrites(const PwHost* host, PwPage* page, bool world)
+{
+    for (const xm::memory::Write& line : g_manifest->writes) {
+        if (line.world != world)
+            continue;
+        host->action(page, line.label.c_str(), [](void* user) {
+            const auto* line = static_cast<const xm::memory::Write*>(user);
+            later([line] { writeNow(*line); });
+        }, const_cast<xm::memory::Write*>(&line));
+        host->describe(page, describedOr(line.label, "Done once, now."));
+    }
+}
+
 // ---- Flag buttons (flags lines): the game's function setting each event flag listed, on its thread.
 
 using SetFlagFunction = void (*)(void* manager, const std::uint32_t* flag, std::uint8_t value);
@@ -502,6 +603,7 @@ void work()
         dropStaleGameJobs();
         catalog::pass();
         applyHolds();
+        applyPatches();
         applyRaises();
         applyFieldOfView();
         applyMultipliers();
@@ -510,6 +612,19 @@ void work()
             readShown();
         }
         std::this_thread::sleep_for(kPass);
+    }
+}
+
+// The switches of lines whose label makes one switch (raise and patch lines): the first line of each label gives it.
+template <typename Line, typename State>
+void addLabelSwitches(const PwHost* host, PwPage* page, const std::vector<Line>& lines, State* states)
+{
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (switchOf(lines, i) != i)
+            continue; // its label's switch already given
+        const std::string& label = lines[i].label;
+        host->toggle(page, label.c_str(), &states[i].on);
+        host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
     }
 }
 
@@ -524,19 +639,21 @@ void addPages(const PwHost* host)
     for (const xm::memory::Amount& amount : manifest.amounts)
         addAmount(host, player, amount);
     g_held = std::make_unique<HeldState[]>(manifest.holds.size());
-    for (std::size_t i = 0; i < manifest.holds.size(); ++i) {
-        const std::string& label = manifest.holds[i].label;
-        host->toggle(player, label.c_str(), &g_held[i].on);
-        host->describe(player, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
-    }
+    const auto addHolds = [&](PwPage* page, bool world) {
+        for (std::size_t i = 0; i < manifest.holds.size(); ++i) {
+            if (manifest.holds[i].world != world)
+                continue;
+            const std::string& label = manifest.holds[i].label;
+            host->toggle(page, label.c_str(), &g_held[i].on);
+            host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
+        }
+    };
+    addHolds(player, false);
+    addWrites(host, player, false);
+    g_patches = std::make_unique<PatchState[]>(manifest.patches.size());
+    addLabelSwitches(host, player, manifest.patches, g_patches.get());
     g_raised = std::make_unique<RaiseState[]>(manifest.raises.size());
-    for (std::size_t i = 0; i < manifest.raises.size(); ++i) {
-        if (switchOf(i) != i)
-            continue; // its label's switch already given
-        const std::string& label = manifest.raises[i].label;
-        host->toggle(player, label.c_str(), &g_raised[i].on);
-        host->describe(player, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
-    }
+    addLabelSwitches(host, player, manifest.raises, g_raised.get());
     if (!manifest.kill.empty())
         marks::addKill(host, player);
     g_multipliers = std::make_unique<MultiplierState[]>(manifest.multipliers.size());
@@ -551,12 +668,15 @@ void addPages(const PwHost* host)
     };
     addMultipliers(player, false);
     if (!manifest.position && std::ranges::none_of(manifest.multipliers, &xm::memory::Multiplier::world) &&
-        std::ranges::none_of(manifest.flagButtons, &xm::memory::Manifest::FlagButton::world))
+        std::ranges::none_of(manifest.flagButtons, &xm::memory::Manifest::FlagButton::world) &&
+        std::ranges::none_of(manifest.holds, &xm::memory::Hold::world) && std::ranges::none_of(manifest.writes, &xm::memory::Write::world))
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
     xm::modules::giveSections(host, world, manifest.sections);
     addMultipliers(world, true);
+    addHolds(world, true);
+    addWrites(host, world, true);
     if (manifest.position)
         xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
                                     {characterPlace, moveCharacter, [](std::function<void()> job) { later(std::move(job)); }});

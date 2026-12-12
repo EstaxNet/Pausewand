@@ -3307,6 +3307,38 @@ static void memoryCatalog()
               marked->marks[0].filters.size() == 1 && marked->marks[0].filters[0].at == 0x6C && !marked->marks[1].hostile &&
               marked->marks[1].filters.size() == 1);
     }
+    // Negated filters, +named and +unnamed: bosses and people by the name the game gives them.
+    const std::string namesHead = overlayHead + "base Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8 0\nparams World+18\n"
+                                                "camera World 1ECF0 0 matrix=10 fov=50\n"
+                                                "characters World 1F1E8 entry=10 position=190,68,70 name=60:NpcParam@C:18\n";
+    const auto people = memoryLines(namesHead + "mark Bosses icon=sword +hostile +named byte@6C=6,7\nmark People icon=scales +named byte@6C!=6,7,48\n");
+    CHECK(people && people->marks.size() == 2);
+    if (people && people->marks.size() == 2) {
+        using Named = xm::memory::MarkLine::Named;
+        CHECK(people->marks[0].named == Named::Named && !people->marks[0].filters[0].negated && people->marks[1].named == Named::Named &&
+              people->marks[1].filters[0].negated && people->marks[1].filters[0].values == std::vector<std::int64_t>({6, 7, 48}));
+    }
+    CHECK(!memoryLines(namesHead + "mark M icon=ring +named +unnamed byte@6C=0\n") && error.contains("not both"));
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\ncharacters World 1F1E8 entry=10 position=0\n"
+                                     "mark M icon=ring +named byte@6C=0\n") && error.contains("need the characters line's name="));
+    // Asset marks: objects placed on the maps, with the assets line and the map frames.
+    const std::string assetsHead = namesHead + "position World 1E508 190 68 70\narea tile=256 World 1E508 6D0\nlocated World 1E508 6C0\n"
+                                               "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48 position=20\n";
+    const auto chests = memoryLines(assetsHead + "mark Enemies icon=swords +hostile byte@6C=6\nmark Chests icon=chest +asset AEG099_630 AEG100_10\n");
+    CHECK(chests && chests->assets && chests->assets->list == 0x290 && chests->assets->part == 0x48 && chests->assets->position == 0x20 &&
+          chests->marks.size() == 2 && chests->marks[1].assets == std::vector<std::string>({"AEG099_630", "AEG100_10"}));
+    CHECK(!memoryLines(assetsHead + "mark Chests icon=chest +asset +hostile AEG099_630\n") && error.contains("no other flag"));
+    CHECK(!memoryLines(namesHead + "mark Chests icon=chest +asset AEG099_630\n") && error.contains("go together"));
+    CHECK(!memoryLines(namesHead + "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48 position=20\nmark Chests icon=chest +asset A\n") &&
+          error.contains("needs position, area with tile="));
+    CHECK(!memoryLines(namesHead + "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48\n") && error.contains("assets <base>"));
+    // holdsAll with a negated filter: kept when the byte is none of the values.
+    {
+        xm::memory::ItemFilter notHostile{xm::memory::ItemFilter::Field::Byte, 0x6C, {6, 7}, true};
+        const auto byteIs = [](std::uint8_t value) { return [value](std::uint32_t) { return std::optional<std::uint8_t>(value); }; };
+        const auto noU16 = [](std::uint32_t) { return std::optional<std::uint16_t>(); };
+        CHECK(xm::memory::holdsAll({notHostile}, 0, byteIs(0), noU16) && !xm::memory::holdsAll({notHostile}, 0, byteIs(6), noU16));
+    }
     const auto named = memoryLines(overlayHead + "base Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8 0\nparams World+18\n"
                                                  "camera World 1ECF0 0 matrix=10 fov=50\n"
                                                  "characters World 1F1E8 entry=10 position=190,68,70 name=60:NpcParam@C:18\n"
@@ -3488,6 +3520,18 @@ static void memoryManifest()
     CHECK(!memoryLines("fov LockCamParam 14\n") && error.contains("fov needs a params line"));
     CHECK(!memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\nfov LockCamParam\n") && error.contains("fov <Table> <hex>"));
 
+    // patch: bytes written into the game's code at a +code base, while on.
+    const std::string patchHead = "base Loss +code B0 01 ?? 8B ?? E8 ?? ?? ?? ??\nbase Data 48 8B 05 ?? ?? ?? ??\n";
+    const auto patched = memoryLines(patchHead + "patch \"Keep runes on death\" Loss+5 90 90 90 90 90\n");
+    CHECK(patched && patched->patches.size() == 1);
+    if (patched && patched->patches.size() == 1)
+        CHECK(patched->patches[0].label == "Keep runes on death" && patched->patches[0].place.base == "Loss" &&
+              patched->patches[0].place.offset == 5 && patched->patches[0].bytes == std::vector<std::uint8_t>(5, 0x90));
+    CHECK(!memoryLines(patchHead + "patch P Data+5 90\n") && error.contains("is no code"));
+    CHECK(!memoryLines(patchHead + "patch P Loss+5 9\n") && error.contains("is no byte"));
+    CHECK(!memoryLines(patchHead + "patch P Loss+5\n") && error.contains("patch <label>"));
+    CHECK(!memoryLines(patchHead + "patch P Missing+5 90\n") && error.contains("no base line names Missing"));
+
     // raise: a table's fields raised, with params; above= keeps unique rows unique.
     const auto raised = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\n"
                                     "raise \"Unlimited inventory\" above=1 EquipParamGoods u16@3A=999 byte@4=7\n");
@@ -3495,10 +3539,49 @@ static void memoryManifest()
     if (raised && raised->raises.size() == 1) {
         const xm::memory::Raise& raise = raised->raises[0];
         CHECK(raise.label == "Unlimited inventory" && raise.table == "EquipParamGoods" && raise.above == 1 && raise.fields.size() == 2);
-        CHECK(raise.fields.size() == 2 && raise.fields[0].wide && raise.fields[0].at == 0x3A && raise.fields[0].least == 999 &&
-              !raise.fields[1].wide && raise.fields[1].at == 4 && raise.fields[1].least == 7);
+        using Width = xm::memory::TableField::Width;
+        CHECK(raise.fields.size() == 2 && raise.fields[0].width == Width::U16 && raise.fields[0].at == 0x3A && raise.fields[0].value == 999 &&
+              raise.fields[1].width == Width::Byte && raise.fields[1].at == 4 && raise.fields[1].value == 7 && !raise.lower);
+    }
+    // +lower, int and float fields: free prices, weightless items.
+    const auto lowered = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\n"
+                                     "raise Free +lower ShopLineupParam int@4=0 float@10=0.5 int@8=-1\n");
+    CHECK(lowered && lowered->raises.size() == 1);
+    if (lowered && lowered->raises.size() == 1) {
+        using Width = xm::memory::TableField::Width;
+        const xm::memory::Raise& raise = lowered->raises[0];
+        CHECK(raise.lower && raise.fields.size() == 3 && raise.fields[0].width == Width::Int && raise.fields[0].value == 0 &&
+              raise.fields[1].width == Width::Float && std::bit_cast<float>(raise.fields[1].value) == 0.5f && raise.fields[1].size() == 4 &&
+              std::bit_cast<std::int32_t>(raise.fields[2].value) == -1);
+        // below: signed ints, floats, unsigned bytes.
+        CHECK(xm::memory::below(raise.fields[0], std::bit_cast<std::uint32_t>(-1), 0) && !xm::memory::below(raise.fields[0], 0, std::bit_cast<std::uint32_t>(-1)));
+        CHECK(xm::memory::below(raise.fields[1], std::bit_cast<std::uint32_t>(0.25f), std::bit_cast<std::uint32_t>(0.5f)));
+        const xm::memory::TableField byte{Width::Byte, 0, 0};
+        CHECK(xm::memory::below(byte, 0, 255) && !xm::memory::below(byte, 255, 0));
+        // scaled: rounded, kept within the width.
+        CHECK(xm::memory::scaled(raise.fields[0], 7, 1.5f) == 11 && std::bit_cast<std::int32_t>(xm::memory::scaled(raise.fields[0], std::bit_cast<std::uint32_t>(-4), 2.0f)) == -8);
+        CHECK(xm::memory::scaled(raise.fields[0], 2000000000, 2.0f) == static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
+        CHECK(xm::memory::scaled(byte, 200, 2.0f) == 255 && std::bit_cast<float>(xm::memory::scaled(raise.fields[1], std::bit_cast<std::uint32_t>(1.5f), 2.0f)) == 3.0f);
     }
     CHECK(!memoryLines("raise X EquipParamGoods u16@3A=999\n") && error.contains("need a params line"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X above=1 +lower T int@4=0\n") && error.contains("no above="));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X T int@4=x\n") && error.contains("int@<hex>"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X T long@4=1\n"));
+    // write: a button writing numbers (the hour the game goes to); hold on the World page.
+    const auto timed = memoryLines("base Time 48 8B 05 ?? ?? ?? ??\nwrite world Morning Time 0 28=int:6 2C=int:0\nhold world \"Freeze time\" Time 0 38 float:0\n");
+    CHECK(timed && timed->writes.size() == 1 && timed->holds.size() == 1);
+    if (timed && timed->writes.size() == 1 && timed->holds.size() == 1) {
+        const xm::memory::Write& write = timed->writes[0];
+        CHECK(write.world && write.label == "Morning" && write.fields.size() == 2 && write.fields[0].at == 0x28 && write.fields[0].number == 6 &&
+              write.fields[1].at == 0x2C && timed->holds[0].world);
+    }
+    CHECK(!memoryLines("base Time 48 8B 05 ?? ?? ?? ??\nwrite Morning Time 0 28=int:{id}\n") && error.contains("numbers only"));
+    CHECK(!memoryLines("base Time 48 8B 05 ?? ?? ?? ??\nwrite Morning Time 0\n") && error.contains("write [world]"));
+    // multiplier of a table's field: the runes each foe gives.
+    const auto runes = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Runes 1,2,5 NpcParam int@2C\n");
+    CHECK(runes && runes->multipliers.size() == 1 && runes->multipliers[0].table == "NpcParam" &&
+          runes->multipliers[0].field.width == xm::memory::TableField::Width::Int && runes->multipliers[0].field.at == 0x2C);
+    CHECK(!memoryLines("multiplier Runes 1,2,5 NpcParam int@2C\n") && error.contains("needs a params line"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods\n") && error.contains("raise <label>"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=300\n") && error.contains("0 to 255"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=1,2\n") && error.contains("u16@"));
@@ -3538,10 +3621,14 @@ static void memoryManifest()
     CHECK(!memoryLines("base Data 48 ZZ 05 ?? ?? ?? ??\n") && error.contains("hexadecimal"));
     CHECK(!memoryLines("base Data next=16 48 8B 05 ?? ?? ?? ??\n") && error.contains("0 to 15"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nbase Data 48 8B 0D ?? ?? ?? ??\n") && error.contains("given twice"));
-    const auto bits = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Fly Data 190 68 1D3 bit:0\nhold Ghost Data 58 F0 bit:3\n");
-    CHECK(bits && bits->holds.at(0).bit == 0 && bits->holds[1].bit == 3 && bits->holds[0].kind == xm::memory::Kind::Byte &&
-          bits->holds[0].value == 1 && bits->holds[0].place.hops.back() == 0x1D3);
+    const auto bits = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Fly Data 190 68 1D3 bit:0\nhold Ghost Data 58 F0 bit:3\nhold Both Data 19B bit:0,1\n");
+    CHECK(bits && bits->holds.at(0).bits == 0x01 && bits->holds[1].bits == 0x08 && bits->holds[2].bits == 0x03 &&
+          bits->holds[0].kind == xm::memory::Kind::Byte && bits->holds[0].value == 1 && bits->holds[0].place.hops.back() == 0x1D3);
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:8\n") && error.contains("a bit is 0 to 7"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:1,1\n") && error.contains("each once"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:0,\n") && error.contains("a bit is 0 to 7"));
+    const auto whole = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Y Data 8 int:1\n");
+    CHECK(whole && whole->holds.at(0).bits == 0);
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data byte:256\n") && error.contains("hold"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data G float:1\n") && error.contains("hold"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nshow X long Data\n") && error.contains("show"));

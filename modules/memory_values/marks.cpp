@@ -194,17 +194,166 @@ std::optional<float> healthOf(std::uintptr_t entry)
     return std::clamp(static_cast<float>(now) / static_cast<float>(full), 0.0f, 1.0f);
 }
 
+// ---- The assets line's objects (asset marks): every map's objects whose name an asset mark asks for, read again every
+// kAssetsEvery (maps load and unload as the character goes); placed in the character's frame at each view.
+
+constexpr auto kAssetsEvery = std::chrono::seconds(2);
+constexpr std::size_t kMostMaps = 1024;          // more nodes is no tree of maps: a wrong place
+constexpr std::uint64_t kMostObjects = 1 << 16;  // a longer list is no map's objects
+constexpr std::size_t kNameChars = 32;           // an object's name read up to there (a prefix is shorter)
+// An MSVC std::map's node: its children, a byte saying the head node, then its key (a map's int) and value (a pointer).
+constexpr std::uint32_t kNodeLeft = 0, kNodeParent = 8, kNodeRight = 0x10, kNodeIsHead = 0x19, kNodeKey = 0x20, kNodeValue = 0x28;
+// The area line's int with tiles: the map, the tile's column and row, a part (0: the tile itself).
+constexpr unsigned kMapShift = 24, kColumnShift = 16, kRowShift = 8, kByteMask = 0xFF;
+
+struct Asset {
+    std::uint32_t map = 0; // the area int of the map holding it
+    Point3 local{};        // in that map's frame
+    std::uintptr_t id = 0;
+};
+std::mutex g_assetsLock;
+std::vector<std::vector<Asset>> g_assets;           // under g_assetsLock: by mark line (empty for a characters' mark)
+std::chrono::steady_clock::time_point g_assetsRead; // under g_assetsLock
+
+// An object's name, read as ASCII from its UTF-16 (the names are plain); "" when unread.
+std::string nameAt(std::uintptr_t at)
+{
+    std::array<char16_t, kNameChars> wide{};
+    if (!readBytes(at, wide.data(), sizeof(wide)))
+        return {};
+    std::string name;
+    for (const char16_t c : wide) {
+        if (c == 0)
+            break;
+        name += static_cast<char>(c);
+    }
+    return name;
+}
+
+// One map's objects, each one an asset mark asks for added to its line's list.
+void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::vector<Asset>>& out)
+{
+    const xm::memory::Assets& line = *g_manifest->assets;
+    const auto begin = readPointer(value + line.list), end = readPointer(value + line.list + sizeof(std::uintptr_t));
+    if (!begin || !end || *end < *begin || (*end - *begin) / sizeof(std::uintptr_t) > kMostObjects)
+        return;
+    for (std::uintptr_t at = *begin; at < *end; at += sizeof(std::uintptr_t)) {
+        const auto object = readPointer(at);
+        const auto part = object && *object ? readPointer(*object + line.part) : std::nullopt;
+        const auto text = part && *part ? readPointer(*part) : std::nullopt;
+        const std::string name = text && *text ? nameAt(*text) : std::string{};
+        if (name.empty())
+            continue;
+        for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
+            const auto& prefixes = g_manifest->marks[i].assets;
+            if (std::ranges::none_of(prefixes, [&](const std::string& prefix) { return name.starts_with(prefix); }))
+                continue;
+            Asset asset{map, {}, *object};
+            if (readBytes(*part + line.position, asset.local.data(), sizeof(asset.local)))
+                out[i].push_back(asset);
+        }
+    }
+}
+
+// Every map of the tree walked (an MSVC std::map: from its head node, the head marking each end).
+std::vector<std::vector<Asset>> readAssets()
+{
+    std::vector<std::vector<Asset>> out(g_manifest->marks.size());
+    const auto tree = addressOf(g_manifest->assets->tree);
+    const auto head = tree ? readPointer(*tree) : std::nullopt;
+    const auto root = head && *head ? readPointer(*head + kNodeParent) : std::nullopt;
+    if (!root)
+        return out;
+    std::vector<std::uintptr_t> pending{*root};
+    for (std::size_t seen = 0; !pending.empty() && seen < kMostMaps; ++seen) {
+        const std::uintptr_t node = pending.back();
+        pending.pop_back();
+        const auto isHead = node ? readAs<std::uint8_t>(node + kNodeIsHead) : std::nullopt;
+        if (!isHead || *isHead != 0)
+            continue;
+        const auto map = readAs<std::uint32_t>(node + kNodeKey);
+        const auto value = readPointer(node + kNodeValue);
+        if (map && value && *value)
+            readMapObjects(*map, *value, out);
+        for (const std::uint32_t child : {kNodeLeft, kNodeRight})
+            if (const auto next = readPointer(node + child); next && *next)
+                pending.push_back(*next);
+    }
+    return out;
+}
+
+// A map's frame turned into the area's (the tile's corner added); none when it is another map, or a part of a tile
+// (a coarser one) other than the character's own map.
+std::optional<Point3> inArea(std::uint32_t map, const Point3& local, std::uint32_t characterMap)
+{
+    const bool sameMap = (map >> kMapShift) == (characterMap >> kMapShift);
+    const bool bothTiles = (map & kByteMask) == 0 && (characterMap & kByteMask) == 0; // part 0: the tile itself
+    if (map != characterMap && !(sameMap && bothTiles))
+        return std::nullopt;
+    const float size = static_cast<float>(g_manifest->tile);
+    return Point3{local[0] + static_cast<float>((map >> kColumnShift) & kByteMask) * size, local[1],
+                  local[2] + static_cast<float>((map >> kRowShift) & kByteMask) * size};
+}
+
+// The asset mark's objects within range, placed in the character's frame: its position plus how far each lies from
+// where it stands in the area's frame.
+bool assetPoints(std::size_t line, double range, const double* eye, std::vector<overlay::Point>& found, std::string& error)
+{
+    std::vector<Asset> assets;
+    {
+        std::lock_guard lock(g_assetsLock);
+        if (g_assets.empty() || std::chrono::steady_clock::now() - g_assetsRead > kAssetsEvery) {
+            g_assets = readAssets();
+            g_assetsRead = std::chrono::steady_clock::now();
+        }
+        assets = g_assets[line];
+    }
+    const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
+    const auto position = addressOf(*g_manifest->position), located = addressOf(*g_manifest->located);
+    Point3 moved{}, here{};
+    if (!area || !position || !located || !readBytes(*position, moved.data(), sizeof(moved)) || !readBytes(*located, here.data(), sizeof(here))) {
+        error = "assets: where the character stands could not be read";
+        return false;
+    }
+    const Point3 own = *inArea(*area, here, *area); // its own map is always in the area's frame
+    for (const Asset& asset : assets) {
+        const auto at = inArea(asset.map, asset.local, *area);
+        if (!at)
+            continue;
+        Point3 place{};
+        for (std::size_t i = 0; i < kAxes; ++i)
+            place[i] = moved[i] + ((*at)[i] - own[i]);
+        double page[kAxes];
+        toPage(place.data(), page);
+        if (metresBetween(page, eye) > range)
+            continue;
+        overlay::Point point;
+        point.x = page[0], point.y = page[1], point.z = page[2];
+        point.id = std::format("{:x}", asset.id);
+        point.line = line;
+        point.bar = -1.0f;
+        found.push_back(std::move(point));
+    }
+    return true;
+}
+
 bool points(std::size_t line, double range, int, std::vector<overlay::Point>& found, std::string& error)
 {
     const xm::memory::MarkLine& mark = g_manifest->marks[line];
     const auto camera = readCamera();
-    const auto list = entries();
-    if (!camera || !list) {
-        error = "characters line: the list or the camera could not be read";
+    if (!camera) {
+        error = "camera line: the camera could not be read";
         return false;
     }
     double eye[kAxes];
     toPage(camera->matrix + GameCamera::kPlaceRow, eye);
+    if (!mark.assets.empty())
+        return assetPoints(line, range, eye, found, error);
+    const auto list = entries();
+    if (!list) {
+        error = "characters line: the list could not be read";
+        return false;
+    }
     eachEntry(*list, [&](std::uintptr_t entry) {
         const auto character = readPointer(entry);
         const auto place = character && *character && kept(*character, mark) ? placeOf(entry) : std::nullopt;
@@ -218,6 +367,9 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
         point.x = page[0], point.y = page[1], point.z = page[2];
         point.id = std::format("{:x}", *character);
         point.title = nameOf(*character);
+        using Named = xm::memory::MarkLine::Named;
+        if ((mark.named == Named::Named && point.title.empty()) || (mark.named == Named::Unnamed && !point.title.empty()))
+            return; // +named / +unnamed: by the name the game gives it
         point.line = line;
         point.hostile = mark.hostile;
         if (const auto bar = healthOf(entry)) {
