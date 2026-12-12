@@ -60,9 +60,11 @@
 //                                       version 2), one per category, in the language the game runs in
 //     params <place>                    the game's tables: the place holds the list of their entries (begin, end), each
 //                                       its name and its rows (id, data)
-//     items <Group> names=<n>[,<n>...] [captions=<n>[,<n>...]] kind=<hex> [icon=<hex>] [+nolevels] <Table> [filter]...   a group of
+//     items <Group> names=<n>[,<n>...] [captions=<n>[,<n>...]] kind=<hex> [icon=<hex>] [weight=<width>@<hex>]
+//           [value=<width>@<hex>] [+nolevels] <Table> [filter]...   a group of
 //                                       the page: the rows of that table named in a text category n (the first naming
-//                                       it; an expansion's texts lie apart), captions their descriptions; given
+//                                       it; an expansion's texts lie apart), captions their descriptions (after the
+//                                       weight= and value= fields of the row, when given); given
 //                                       as kind plus the row's id; +nolevels leaves out the names ending " +<n>" (a
 //                                       better copy of another); a filter keeps the rows whose byte@<hex>, u16@<hex>
 //                                       (in the row's data), id%<m> (the id modulo m) or digit<k> (the id's decimal
@@ -201,6 +203,20 @@ struct ItemFilter {
     bool negated = false; // written "!=": kept when the value is none of them
 };
 
+// A table's field, a raise line's or a multiplier line's: its width at `at` in each row, and a raise line's value
+// (its bits: an int's two's complement, a float's).
+struct TableField {
+    enum class Width { Byte, U16, Int, Float } width = Width::Byte;
+    std::uint32_t at = 0;
+    std::uint32_t value = 0;
+    std::uint32_t size() const; // its bytes
+};
+
+// Whether the field's value `a` is below `b` (both its bits), as the width reads them (an int signed).
+bool below(const TableField& field, std::uint32_t a, std::uint32_t b);
+// The field's value `own` (its bits) times factor, rounded and kept within the width's range.
+std::uint32_t scaled(const TableField& field, std::uint32_t own, float factor);
+
 struct ItemGroup {
     std::string group;
     std::string table;
@@ -209,6 +225,7 @@ struct ItemGroup {
     bool noLevels = false;
     std::optional<std::uint32_t> icon; // icon=<hex>: where a row's picture number lies (16 bits)
     std::vector<ItemFilter> filters;
+    std::optional<TableField> weight, value; // weight=, value=: shown beside the item's tile with its caption
 };
 
 // Whether a row (its id, and its data read by `byteAt`/`u16At`) passes every filter.
@@ -281,20 +298,6 @@ struct Amount {
     Place place;
     std::optional<Place> with; // with: the same amount added there too
 };
-
-// A table's field, a raise line's or a multiplier line's: its width at `at` in each row, and a raise line's value
-// (its bits: an int's two's complement, a float's).
-struct TableField {
-    enum class Width { Byte, U16, Int, Float } width = Width::Byte;
-    std::uint32_t at = 0;
-    std::uint32_t value = 0;
-    std::uint32_t size() const; // its bytes
-};
-
-// Whether the field's value `a` is below `b` (both its bits), as the width reads them (an int signed).
-bool below(const TableField& field, std::uint32_t a, std::uint32_t b);
-// The field's value `own` (its bits) times factor, rounded and kept within the width's range.
-std::uint32_t scaled(const TableField& field, std::uint32_t own, float factor);
 
 struct Raise {
     std::string label, table;

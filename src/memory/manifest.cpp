@@ -18,6 +18,9 @@
 #include <utility>
 
 namespace xm::memory {
+
+std::optional<TableField> tableFieldOf(std::string_view word); // below, with the raise lines
+
 namespace {
 
 // The header lines, each one value kept as written.
@@ -224,6 +227,15 @@ std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
         return std::nullopt;
     group.names = *names;
     group.kind = *kind;
+    for (const auto& [option, field] : {std::pair{"weight", &group.weight}, std::pair{"value", &group.value}}) {
+        if (const std::string text = row.option(option); !text.empty()) {
+            *field = tableFieldOf(text);
+            if (!*field) {
+                why = std::string(option) + "=<byte|u16|int|float>@<hex>";
+                return std::nullopt;
+            }
+        }
+    }
     if (const std::string captions = row.option("captions"); !captions.empty()) {
         const auto found = categoriesOf(captions);
         if (!found)
@@ -1345,7 +1357,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.raises.push_back(std::move(*raise));
         } else if (key == "items") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"names", "captions", "kind", "icon"}, {"nolevels"}, why))
+            if (!row || !syntax::onlyKnown(*row, {"names", "captions", "kind", "icon", "weight", "value"}, {"nolevels"}, why))
                 return bad(std::string(kItemsUsage));
             auto group = itemGroupOf(*row, why);
             if (!group)

@@ -3266,8 +3266,9 @@ static void memoryCatalog()
                                     "base Items 48 8B 0D ?? ?? ?? ?? C7\nbase Spawn +code 48 8B C4 56 57\n"
                                     "messages Texts 8 0\nparams Tables+18\ngive Spawn Items\n";
     const auto catalog = memoryLines(catalogHead + "items Spirits names=10 captions=24 kind=40000000 +nolevels Goods byte@3E=7,8\n"
-                                                   "items Daggers names=11 kind=0 Weapons id%10000=0 u16@1A6=1\n"
+                                                   "items Daggers names=11 kind=0 weight=float@10 value=int@20 Weapons id%10000=0 u16@1A6=1\n"
                                                    "items Helms names=12 kind=10000000 Armor digit2=0\n");
+    CHECK(!memoryLines(catalogHead + "items Daggers names=11 kind=0 weight=10 Weapons\n") && error.contains("weight=<byte|u16|int|float>@<hex>"));
     CHECK(catalog && catalog->catalog() && catalog->items.size() == 3 && catalog->bases[3].code && !catalog->bases[0].code &&
           catalog->giveFunction == "Spawn" && catalog->giveManager->base == "Items");
     if (catalog) {
@@ -3281,6 +3282,8 @@ static void memoryCatalog()
             return std::pair{std::function<std::optional<std::uint8_t>(std::uint32_t)>([=](std::uint32_t) { return std::optional(byte); }),
                              std::function<std::optional<std::uint16_t>(std::uint32_t)>([=](std::uint32_t) { return std::optional(word); })};
         };
+        CHECK(!spirits.weight && catalog->items[1].weight && catalog->items[1].weight->width == xm::memory::TableField::Width::Float &&
+              catalog->items[1].weight->at == 0x10 && catalog->items[1].value && catalog->items[1].value->at == 0x20);
         const auto [goodsByte, goodsWord] = row(8, 0);
         CHECK(xm::memory::kept(spirits, 200000, goodsByte, goodsWord));
         const auto [otherByte, otherWord] = row(1, 0);

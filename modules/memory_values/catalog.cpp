@@ -9,6 +9,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/item_details.hpp"
 #include "../common/manifest_start.hpp" // executablePath
 #include "../common/pictures.hpp"
 #include "packed.hpp"
@@ -48,6 +49,7 @@ std::function<bool()> g_saveLoaded; // set once by addPages
 
 struct Item {
     std::string title, group, description;
+    std::string weight, value; // weight= and value= as shown ("" without), labelled when shown: the menu's language
     std::optional<std::uint32_t> icon; // its picture's number in the game's icons (icon=), none without
     std::uint32_t id = 0; // the group's kind plus the row's id
     std::uint64_t row = 0;     // its row's id
@@ -103,7 +105,32 @@ private:
     std::map<int, Texts> read_;
 };
 
-// A group's items among its table's rows: named, kept by its filters, a name once.
+// A row's field as shown beside a tile (a weight with one decimal, a whole number else); "" without the field, unread
+// or a negative int.
+std::string fieldText(std::uintptr_t data, const std::optional<xm::memory::TableField>& field)
+{
+    using Width = xm::memory::TableField::Width;
+    if (!field)
+        return {};
+    // A whole number read there; "" unread or below 0 (none: an item not sold).
+    const auto whole = [&]<typename Number>() {
+        const auto value = readAs<Number>(data + field->at);
+        return value && *value >= 0 ? std::format("{}", *value) : std::string{};
+    };
+    switch (field->width) {
+    case Width::Float: {
+        const auto value = readAs<float>(data + field->at);
+        return value ? std::format("{:.1f}", *value) : std::string{};
+    }
+    case Width::Int:
+        return whole.operator()<std::int32_t>();
+    case Width::U16:
+        return whole.operator()<std::uint16_t>();
+    default:
+        return whole.operator()<std::uint8_t>();
+    }
+}
+
 // A group's items among its table's rows: named, kept by its filters, a name once. Every named row also goes to
 // `names` (the Inventory page's), its group the first items line keeping it.
 void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTexts& texts, std::vector<Item>& items,
@@ -120,6 +147,8 @@ void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTex
                 item.icon = *icon;
         if (const std::u16string* caption = texts.named(group.captions, id))
             item.description = utf8(*caption);
+        item.weight = fieldText(data, group.weight);
+        item.value = fieldText(data, group.value);
         Item& known = names.try_emplace(item.id, item).first->second;
         const auto byteAt = [&](std::uint32_t at) { return readAs<std::uint8_t>(data + at); };
         const auto u16At = [&](std::uint32_t at) { return readAs<std::uint16_t>(data + at); };
@@ -276,8 +305,9 @@ void showItem(PwPage* page, const Item& item, const std::string& count)
 {
     const char* group = item.group.empty() ? nullptr : xm::tr(item.group.c_str());
     g_host->tile(page, item.title.c_str(), group, count.c_str(), "", false);
-    if (!item.description.empty())
-        g_host->describe(page, item.description.c_str());
+    const std::string details = xm::modules::itemDetails(item.weight, item.value, item.description);
+    if (!details.empty())
+        g_host->describe(page, details.c_str());
     g_pictures.show(g_host, page, pictureKey(item));
 }
 
