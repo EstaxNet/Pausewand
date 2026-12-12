@@ -304,6 +304,7 @@ struct Raise {
     std::vector<TableField> fields;
     std::uint32_t above = 0; // only fields whose own value is above it raised (above=)
     bool lower = false;      // +lower: the fields above their value lowered to it
+    bool all = false;        // +all: the fields at 0 raised too (a field whose 0 means "not used")
 };
 
 struct Multiplier {
@@ -361,6 +362,24 @@ struct Camera {
     Place place;
     std::uint32_t matrix = 0, fov = 0;
     bool yUp = false;
+};
+
+// The free camera (freecamera, freecameramove and freecamerahold lines): a camera of the game driven from the module,
+// turned as the camera line's (the game's own, which the mouse still turns) and moved by the game's own movement input
+// (the player's keys as the game reads them), while the holds keep the game showing it and the character still.
+struct FreeCamera {
+    Place view; // the camera driven: its matrix at the camera line's offset
+    Place move; // the game's movement input: left at 0, back at 8 (floats, -1 to 1)
+    // freecameraactions: the game's own action requests (64 bits, the player's keys as the game reads them), the bits
+    // that move the camera up, down and faster; none without the line.
+    std::optional<Place> actions;
+    int up = -1, down = -1, fast = -1;
+    struct Held {
+        Place place;
+        Kind kind = Kind::Int;
+        std::uint32_t value = 0; // its bits (a float's too)
+    };
+    std::vector<Held> holds; // held while on, each one's own given back when off
 };
 
 // A character's name: its row id (an int in the character), the table's int naming it, its text category.
@@ -442,6 +461,7 @@ struct Manifest {
     };
     std::optional<Pictures> pictures;     // pictures line
     std::optional<Camera> camera;         // camera line: with characters and mark lines
+    std::optional<FreeCamera> freeCamera; // freecamera lines: with the camera line
     std::optional<Characters> characters; // characters line
     std::optional<Assets> assets;         // assets line: with +asset marks
     std::optional<EventFlags> eventFlags; // eventflags line: with +treasure marks

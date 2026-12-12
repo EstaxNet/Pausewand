@@ -3423,6 +3423,23 @@ static void memoryCatalog()
     CHECK(!memoryLines(flagsHead + "flags B SetFlag 5\n") && error.contains("flags [world]"));
     CHECK(!memoryLines(flagsHead + "flags B Flags Flags 5\n") && error.contains("no function"));
     CHECK(!memoryLines(flagsHead + "flags B Missing Flags 5\n") && error.contains("no base line names Missing"));
+    // The free camera: the camera driven, the game's movement input, what is held while on; with the camera line.
+    const std::string cameraHead = "base World 48 8B 05 ?? ?? ?? ??\nbase Field 48 8B 0D ?? ?? ?? ??\ncamera World 1ECF0 0 matrix=10 fov=50 +yup\n";
+    const auto freeCam = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove World 1E508 588 C0\n"
+                                                   "freecamerahold Field 20 C8 int:3\nfreecamerahold World 1E508 190 28 17C8 float:0\n");
+    CHECK(freeCam && freeCam->freeCamera && freeCam->freeCamera->view.base == "Field" && freeCam->freeCamera->move.hops.size() == 3 &&
+          freeCam->freeCamera->holds.size() == 2 && freeCam->freeCamera->holds[0].kind == xm::memory::Kind::Int &&
+          freeCam->freeCamera->holds[0].value == 3 && freeCam->freeCamera->holds[1].kind == xm::memory::Kind::Float);
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\n") && error.contains("need a freecamera line"));
+    const auto actioned = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove World 8\nfreecameraactions World 1E508 190 80 10 up:6 down:13 fast:5\n");
+    CHECK(actioned && actioned->freeCamera->actions && actioned->freeCamera->up == 6 && actioned->freeCamera->down == 13 &&
+          actioned->freeCamera->fast == 5 && actioned->freeCamera->actions->hops.size() == 4);
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove World 8\nfreecameraactions World 10 up:64\n") && error.contains("0 to 63"));
+    CHECK(!memoryLines("base Field 48 8B 0D ?? ?? ?? ??\nfreecamera Field 20 D0\nfreecameramove Field 8\n") && error.contains("camera line"));
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove Field 8\nfreecamerahold Field 20 C8\n") && error.contains("freecamerahold"));
+    CHECK(!memoryLines(cameraHead + "freecamera Missing 20\nfreecameramove Field 8\n") && error.contains("no base line names Missing"));
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove Field 8\noverlayhide Field CD bit:1\n") &&
+          error.contains("overlayhide lines need"));
     // talk: a button sending a talk event (open the chest) through the game's dispatcher.
     const auto talked = memoryLines(flagsHead + "talk \"Open the chest\" SetFlag 30\ntalk world Shop SetFlag 22 100 0.5\n");
     CHECK(talked && talked->talkButtons.size() == 2 && talked->talkButtons[0].event == 30 && talked->talkButtons[0].args.empty() &&
@@ -3573,6 +3590,10 @@ static void memoryManifest()
     CHECK(!memoryLines(patchHead + "patch P Loss+5\n") && error.contains("patch <label>"));
     CHECK(!memoryLines(patchHead + "patch P Missing+5 90\n") && error.contains("no base line names Missing"));
 
+    // raise +all: the fields at 0 raised too.
+    const auto everyRow = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise \"No stagger\" +all AtkParam_Npc byte@18B=13\n");
+    CHECK(everyRow && everyRow->raises.at(0).all && !everyRow->raises[0].lower);
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X +all above=1 AtkParam_Npc byte@18B=13\n") && error.contains("+all"));
     // raise: a table's fields raised, with params; above= keeps unique rows unique.
     const auto raised = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\n"
                                     "raise \"Unlimited inventory\" above=1 EquipParamGoods u16@3A=999 byte@4=7\n");

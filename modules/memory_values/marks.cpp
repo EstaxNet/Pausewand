@@ -1,5 +1,6 @@
 #include "marks.hpp"
 
+#include "free_camera.hpp"
 #include "game.hpp"
 #include "core/i18n.hpp"
 #include "../common/overlay.hpp"
@@ -53,6 +54,7 @@ std::optional<GameCamera> readCamera()
     if (!at || !readBytes(*at + line.matrix, camera.matrix, sizeof(camera.matrix)) || !readBytes(*at + line.fov, &camera.fov, sizeof(camera.fov)) ||
         !std::ranges::all_of(camera.matrix, [](float value) { return std::isfinite(value); }) || !(camera.fov > 0) || !std::isfinite(camera.fov))
         return std::nullopt;
+    freecamera::placeInto(camera.matrix + GameCamera::kPlaceRow); // the view shown, while the free camera is on
     return camera;
 }
 

@@ -498,7 +498,7 @@ std::optional<TableField> raisedFieldOf(std::string_view word)
 std::optional<Raise> raiseOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"above"}, {"lower"}, why))
+    if (!row || !syntax::onlyKnown(*row, {"above"}, {"lower", "all"}, why))
         return std::nullopt;
     const auto above = numberOr0(row->option("above"));
     if (!above) {
@@ -515,7 +515,12 @@ std::optional<Raise> raiseOf(const std::string& rest, std::string& why)
         why = "a table and at least one field";
         return std::nullopt;
     }
-    Raise raise{row->label, words.front(), {}, *above, lower};
+    const bool all = row->flags.contains("all");
+    if (all && (lower || !row->option("above").empty())) {
+        why = "+all takes no +lower or above=";
+        return std::nullopt;
+    }
+    Raise raise{row->label, words.front(), {}, *above, lower, all};
     for (std::size_t k = 1; k < words.size(); ++k) {
         const auto field = raisedFieldOf(words[k]);
         if (!field) {
@@ -654,10 +659,11 @@ std::string overlayError(const Manifest& manifest)
         return "treasures: needs a params line (the lots' table)";
     if (manifest.assets && !(manifest.tile && manifest.located && manifest.position))
         return "assets: needs position, area with tile= and located lines (each map's frame turned into the character's)";
-    if ((manifest.camera || manifest.characters || !manifest.marks.empty()) &&
+    // A camera line alone serves the free camera (the view it turns as).
+    if ((manifest.characters || !manifest.marks.empty() || (manifest.camera && !manifest.freeCamera)) &&
         !(manifest.camera && manifest.characters && !manifest.marks.empty()))
         return "camera, characters and mark lines go together: the view, what is around, and the page's switches";
-    if (!manifest.overlayHides.empty() && !manifest.camera)
+    if (!manifest.overlayHides.empty() && !manifest.characters) // the Overlay page: a camera line alone is the free camera's
         return "overlayhide lines need the Overlay page's lines (camera, characters, mark)";
     if (!manifest.kill.empty()) {
         const auto mark = std::ranges::find(manifest.marks, manifest.kill, &MarkLine::label);
@@ -1087,6 +1093,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return summon;
     if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
         return "pictures needs an archives line and the Add items page's lines";
+    if (manifest.freeCamera && (manifest.freeCamera->view.base.empty() || manifest.freeCamera->move.base.empty() || !manifest.camera))
+        return "freecamerahold and freecameramove need a freecamera line, and all of them a camera line (the view they turn as)";
     if (manifest.located && !manifest.position)
         return "located needs a position line: the coordinates it moves";
     if (manifest.position.has_value() != manifest.area.has_value())
@@ -1281,6 +1289,41 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::string(kCameraUsage));
             placeBases.emplace_back(line.number, camera->place.base);
             manifest.camera = std::move(*camera);
+        } else if (key == "freecameraactions") {
+            // <place> up:<bit> down:<bit> fast:<bit>, each bit 0 to 63, any of them.
+            std::vector<std::string> words = wordsOf(rest);
+            FreeCamera& camera = manifest.freeCamera ? *manifest.freeCamera : manifest.freeCamera.emplace();
+            constexpr int kBitsInRequests = 64;
+            const std::pair<std::string_view, int*> kNamed[] = {{"up:", &camera.up}, {"down:", &camera.down}, {"fast:", &camera.fast}};
+            while (!words.empty()) {
+                const std::string& word = words.back();
+                const auto named = std::ranges::find_if(kNamed, [&](const auto& pair) { return word.starts_with(pair.first); });
+                if (named == std::ranges::end(kNamed))
+                    break;
+                const auto bit = wholeNumber<int>(std::string_view(word).substr(named->first.size()));
+                if (!bit || *bit < 0 || *bit >= kBitsInRequests)
+                    return bad(std::format("freecameraactions: {}: a bit is 0 to 63", word));
+                *named->second = *bit;
+                words.pop_back();
+            }
+            const auto place = placed(words);
+            if (!place)
+                return bad(std::format("freecameraactions {} [up:<bit>] [down:<bit>] [fast:<bit>]", kPlaceUsage));
+            camera.actions = *place;
+        } else if (key == "freecamera" || key == "freecameramove" || key == "freecamerahold") {
+            std::vector<std::string> words = wordsOf(rest);
+            const bool hold = key == "freecamerahold";
+            const auto value = hold && words.size() >= 2 ? heldValue(words.back()) : std::nullopt;
+            if (value)
+                words.pop_back();
+            const auto place = !hold || value ? placed(words) : std::nullopt;
+            if (!place)
+                return bad(std::format("{} {}{}", key, kPlaceUsage, hold ? " <byte:<n>|int:<n>|float:<x>>" : ""));
+            FreeCamera& camera = manifest.freeCamera ? *manifest.freeCamera : manifest.freeCamera.emplace();
+            if (hold)
+                camera.holds.push_back({*place, value->first, value->second});
+            else
+                (key == "freecamera" ? camera.view : camera.move) = *place;
         } else if (key == "characters") {
             auto characters = charactersOf(wordsOf(rest), why);
             if (!characters)

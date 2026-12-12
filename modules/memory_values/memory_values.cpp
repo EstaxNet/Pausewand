@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "catalog.hpp"
+#include "free_camera.hpp"
 #include "marks.hpp"
 #include "game.hpp"
 
@@ -183,7 +184,7 @@ bool changes(const xm::memory::Raise& line, const xm::memory::TableField& field,
 {
     if (line.lower)
         return xm::memory::below(field, field.value, own);
-    return xm::memory::below(field, line.above, own) && xm::memory::below(field, own, field.value);
+    return (line.all || xm::memory::below(field, line.above, own)) && xm::memory::below(field, own, field.value);
 }
 
 // Every row's fields the line changes set to its value, each own kept; false before the game has the table.
@@ -405,6 +406,8 @@ void applyMultipliers()
             multiplyTable(line, state, factor);
             continue;
         }
+        if (const auto at = addressOf(line.place); at && freecamera::holds(*at))
+            continue; // the free camera's hold there (its own given back when off) is no new value of the game's
         const auto now = valueAt(line.place, xm::memory::Kind::Float);
         if (!now)
             continue; // not made yet (a load): written once it is there
@@ -927,8 +930,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addGameThreadButtons<xm::memory::Manifest::FlagButton, setFlags>(host, g_manifest->flagButtons);
     addGameThreadButtons<xm::memory::Manifest::TalkButton, runTalk>(host, g_manifest->talkButtons);
     catalog::addPages(host, saveLoaded);
-    if (g_manifest->camera)
+    if (g_manifest->characters) // the Overlay page; a camera line alone serves the free camera
         marks::start(host, saveLoaded);
+    freecamera::start(host);
     std::thread(work).detach();
     return true;
 }
