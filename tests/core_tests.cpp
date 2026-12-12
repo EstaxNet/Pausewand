@@ -3417,12 +3417,25 @@ static void memoryCatalog()
               flagged->flagButtons[0].manager.base == "Flags" && flagged->flagButtons[0].flags == std::vector<std::uint32_t>({62004, 62005, 62006, 82001}));
     CHECK(!memoryLines(flagsHead + "flags B SetFlag Flags 5-3\n") && error.contains("a number or a range"));
     CHECK(!memoryLines("base Flags 48 8B 3D ?? ?? ?? ??\nbase SetFlag +code 48 89 5C 24 08\nflags B SetFlag Flags 5\n") &&
-          error.contains("flags lines need a tick line"));
+          error.contains("flags and talk lines need a tick line"));
     const auto highest = memoryLines(flagsHead + "flags B SetFlag Flags 4294967294-4294967295\n");
     CHECK(highest && highest->flagButtons.size() == 1 && highest->flagButtons[0].flags.size() == 2);
     CHECK(!memoryLines(flagsHead + "flags B SetFlag 5\n") && error.contains("flags [world]"));
     CHECK(!memoryLines(flagsHead + "flags B Flags Flags 5\n") && error.contains("no function"));
     CHECK(!memoryLines(flagsHead + "flags B Missing Flags 5\n") && error.contains("no base line names Missing"));
+    // talk: a button sending a talk event (open the chest) through the game's dispatcher.
+    const auto talked = memoryLines(flagsHead + "talk \"Open the chest\" SetFlag 30\ntalk world Shop SetFlag 22 100 0.5\n");
+    CHECK(talked && talked->talkButtons.size() == 2 && talked->talkButtons[0].event == 30 && talked->talkButtons[0].args.empty() &&
+          !talked->talkButtons[0].world && talked->talkButtons[1].world && talked->talkButtons[1].args.size() == 2 &&
+          !talked->talkButtons[1].args[0].real && talked->talkButtons[1].args[0].bits == 100 && talked->talkButtons[1].args[1].real);
+    CHECK(!memoryLines(flagsHead + "talk A SetFlag\n") && error.contains("talk [world]"));
+    CHECK(!memoryLines(flagsHead + "talk A SetFlag 30 x\n") && error.contains("no number"));
+    CHECK(!memoryLines(flagsHead + "talk A Flags 30\n") && error.contains("no function"));
+    const auto selling = memoryLines(flagsHead + "talkhandle Flags 1E508 8\ntalk Sell +player SetFlag 46 0 0\n");
+    CHECK(selling && selling->talkButtons.at(0).player && selling->talkHandle && selling->talkHandle->base == "Flags");
+    CHECK(!memoryLines(flagsHead + "talk Sell +player SetFlag 46\n") && error.contains("need a talkhandle line"));
+    CHECK(!memoryLines(flagsHead + "talkhandle Missing 8\ntalk Sell +player SetFlag 46\n") && error.contains("no base line names Missing"));
+    CHECK(!memoryLines("base SetFlag +code 48 89 5C 24 08\ntalk A SetFlag 30\n") && error.contains("need a tick line"));
 
     // The Summon page: the fields written in order, a keep after the game's function, Remove's fields.
     const std::string summonHead = catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nbase Range +code 40 55 56\ntick Spawn\n"
@@ -3615,6 +3628,15 @@ static void memoryManifest()
           damage->multipliers[0].fields[2].width == xm::memory::TableField::Width::U16);
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Damage 1,2 AtkParam_Pc u16@3E P\n") && error.contains("multiplier"));
     CHECK(!memoryLines("multiplier Runes 1,2,5 NpcParam int@2C\n") && error.contains("needs a params line"));
+    // from=: only the rows another table's kept rows name (the effects consumables give).
+    const auto lasting = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\n"
+                                     "multiplier Lasting from=EquipParamGoods:int@4 1,2 SpEffectParam float@8 byte@3E=0 byte@3F=2\n");
+    CHECK(lasting && lasting->multipliers.at(0).from && lasting->multipliers[0].from->table == "EquipParamGoods" &&
+          lasting->multipliers[0].from->field.at == 4 && lasting->multipliers[0].from->filters.size() == 2 &&
+          lasting->multipliers[0].fields.size() == 1 && lasting->multipliers[0].fields[0].at == 8);
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier L 1,2 SpEffectParam float@8 byte@3E=0\n") && error.contains("from="));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier L from=Goods:float@4 1,2 SpEffectParam float@8\n") && error.contains("from="));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier L from=Goods:int@4 1,2 SpEffectParam float@8 x=1\n") && error.contains("not a filter"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods\n") && error.contains("raise <label>"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=300\n") && error.contains("0 to 255"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=1,2\n") && error.contains("u16@"));

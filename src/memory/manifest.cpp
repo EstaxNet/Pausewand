@@ -1010,6 +1010,7 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 }
 
 constexpr std::string_view kFlagsUsage = "flags [world] <label> <function> <place> <n>[-<n>],...";
+constexpr std::string_view kTalkUsage = "talk [world] <label> [+player] <function> <event> [<int>|<float>]...";
 
 // A list of numbers and ranges ("62004-62012,82001"); none with `why` when a part is neither, or past `most` numbers.
 std::optional<std::vector<std::uint32_t>> numbersOf(std::string_view text, std::size_t most, std::string& why)
@@ -1066,13 +1067,20 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "a multiplier of a table's field needs a params line";
     if (std::string overlap = raiseOverlap(manifest.raises); !overlap.empty())
         return overlap;
-    if (!manifest.flagButtons.empty() && manifest.tick.empty())
-        return "flags lines need a tick line (the game's function called on its thread, never beside it)";
-    for (const Manifest::FlagButton& button : manifest.flagButtons) {
-        const auto function = std::ranges::find(manifest.bases, button.function, &Base::name);
-        if (function != manifest.bases.end() && !function->code)
+    if ((!manifest.flagButtons.empty() || !manifest.talkButtons.empty()) && manifest.tick.empty())
+        return "flags and talk lines need a tick line (the game's function called on its thread, never beside it)";
+    const auto notCode = [&](const std::string& name) {
+        const auto function = std::ranges::find(manifest.bases, name, &Base::name);
+        return function != manifest.bases.end() && !function->code;
+    };
+    for (const Manifest::FlagButton& button : manifest.flagButtons)
+        if (notCode(button.function))
             return std::format("flags {}: base {} is no function (+code)", button.label, button.function);
-    }
+    if (!manifest.talkHandle && std::ranges::any_of(manifest.talkButtons, &Manifest::TalkButton::player))
+        return "talk lines with +player need a talkhandle line (where the player's handle is)";
+    for (const Manifest::TalkButton& button : manifest.talkButtons)
+        if (notCode(button.function))
+            return std::format("talk {}: base {} is no function (+code)", button.label, button.function);
     if (std::string overlay = overlayError(manifest); !overlay.empty())
         return overlay;
     if (std::string summon = summonError(manifest); !summon.empty())
@@ -1104,10 +1112,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return std::nullopt;
         };
         // A row whose payload holds a place: the row, and its payload's words; none when the row does not read.
-        const auto placeRow = [&](std::initializer_list<std::string_view> options, syntax::Pages pages = syntax::Pages::Player)
-            -> std::optional<std::pair<syntax::Row, std::vector<std::string>>> {
+        const auto placeRow = [&](std::initializer_list<std::string_view> options, syntax::Pages pages = syntax::Pages::Player,
+                                  std::initializer_list<std::string_view> flags = {}) -> std::optional<std::pair<syntax::Row, std::vector<std::string>>> {
             auto row = syntax::row(rest, pages, why);
-            if (!row || !syntax::onlyKnown(*row, options, {}, why))
+            if (!row || !syntax::onlyKnown(*row, options, flags, why))
                 return std::nullopt;
             std::vector<std::string> words = wordsOf(row->payload);
             return std::pair{std::move(*row), std::move(words)};
@@ -1189,7 +1197,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.shows.push_back({row->first.label, *kind, *place});
         } else if (key == "multiplier") {
             const std::string usage = std::format("multiplier [world] <label> <factors: 1,1.5,2...> {}", kPlaceUsage);
-            auto row = placeRow({}, syntax::Pages::PlayerOrWorld);
+            auto row = placeRow({"from"}, syntax::Pages::PlayerOrWorld);
             auto factors = row && !row->second.empty() ? syntax::numbers(row->second.front()) : std::nullopt;
             if (factors && (std::ranges::find(*factors, 1.0f) == factors->end() ||
                             std::ranges::any_of(*factors, [](float factor) { return factor <= 0; })))
@@ -1197,8 +1205,27 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (factors)
                 row->second.erase(row->second.begin());
             const bool world = row && row->first.page == syntax::Page::World;
+            // A table's fields, then (with from=) the filters on the rows of from='s table.
+            const auto filtersAt = row ? std::ranges::find_if(row->second, [](const std::string& word) { return word.contains('='); })
+                                       : std::vector<std::string>::iterator{};
+            std::vector<ItemFilter> filters;
+            for (auto word = filtersAt; row && word != row->second.end(); ++word)
+                if (const auto filter = filterOf(*word))
+                    filters.push_back(*filter);
+                else
+                    return bad(std::format("{}: not a filter (byte@<hex>=, u16@<hex>=, id%<n>=, digit<n>=)", *word));
+            if (row)
+                row->second.erase(filtersAt, row->second.end());
             auto fields = factors ? tableFieldsOf(row->second) : std::nullopt;
-            if (fields) {
+            const std::string from = row ? row->first.option("from") : std::string{};
+            if (!from.empty() || !filters.empty()) {
+                const std::size_t colon = from.find(':');
+                const auto field = colon == std::string::npos ? std::nullopt : tableFieldOf(std::string_view(from).substr(colon + 1));
+                if (!fields || !field || field->width != TableField::Width::Int)
+                    return bad("multiplier ... from=<Table>:int@<hex> <factors> <Table> <width>@<hex>... [filters on from's rows]");
+                manifest.multipliers.push_back({world, row->first.label, *factors, {}, row->second[0], std::move(*fields),
+                                                Multiplier::Source{from.substr(0, colon), *field, std::move(filters)}});
+            } else if (fields) {
                 manifest.multipliers.push_back({world, row->first.label, *factors, {}, row->second[0], std::move(*fields)});
             } else {
                 const auto place = factors ? placed(row->second) : std::nullopt;
@@ -1301,6 +1328,33 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::string(kFlagsUsage));
             manifest.flagButtons.push_back({row->first.page == syntax::Page::World, row->first.label, words.front(), *place, *numbers});
             placeBases.emplace_back(line.number, words.front());
+        } else if (key == "talk") {
+            const auto row = placeRow({}, syntax::Pages::PlayerOrWorld, {"player"});
+            constexpr std::size_t kLeastWords = 2; // a function, the event
+            if (!row || row->second.size() < kLeastWords || row->second.size() > kLeastWords + kMostTalkNumbers)
+                return bad(std::string(kTalkUsage));
+            const std::vector<std::string>& words = row->second;
+            const auto event = wholeNumber<std::int32_t>(words[1]);
+            if (!event)
+                return bad(std::string(kTalkUsage));
+            Manifest::TalkButton button{row->first.page == syntax::Page::World, row->first.label, words.front(), *event, {},
+                                        row->first.flags.contains("player")};
+            for (std::size_t k = kLeastWords; k < words.size(); ++k) {
+                const bool real = words[k].contains('.');
+                const auto number = real ? wholeNumber<float>(words[k]).transform([](float f) { return std::bit_cast<std::uint32_t>(f); })
+                                         : wholeNumber<std::int32_t>(words[k]).transform([](std::int32_t i) { return std::bit_cast<std::uint32_t>(i); });
+                if (!number)
+                    return bad(std::format("{}: {} is no number", kTalkUsage, words[k]));
+                button.args.push_back({real, *number});
+            }
+            manifest.talkButtons.push_back(std::move(button));
+            placeBases.emplace_back(line.number, words.front());
+        } else if (key == "talkhandle") {
+            const auto place = placed(wordsOf(rest));
+            if (!place)
+                return bad(std::format("talkhandle {}", kPlaceUsage));
+            manifest.talkHandle = *place;
+            placeBases.emplace_back(line.number, place->base);
         } else if (key == "overlayhide") {
             std::vector<std::string> words = wordsOf(rest);
             const auto bit = words.size() >= 2 ? bitOf(words.back()) : std::nullopt;

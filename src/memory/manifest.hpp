@@ -313,6 +313,14 @@ struct Multiplier {
     Place place;
     std::string table;  // a table's fields instead of the place: every row's (fields)
     std::vector<TableField> fields;
+    // from=<Table>:int@<hex>: only the rows whose id that int holds in a row of that table kept by the filters (the
+    // effects the consumables give).
+    struct Source {
+        std::string table;
+        TableField field;
+        std::vector<ItemFilter> filters;
+    };
+    std::optional<Source> from;
 };
 
 // A field a summon, summonkeep or unsummon line writes, or a while condition reads.
@@ -402,6 +410,8 @@ struct Assets {
     std::uint32_t list = 0, part = 0, position = 0; // in a map's value, an object, its part
 };
 
+inline constexpr std::size_t kMostTalkNumbers = 8; // a talk line's numbers, at most: the game's events take a few
+
 struct Manifest {
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu;
     std::vector<Base> bases;
@@ -449,6 +459,21 @@ struct Manifest {
         std::vector<std::uint32_t> flags;
     };
     std::vector<FlagButton> flagButtons;  // flags lines
+    // A talk line: a button calling the game's dispatcher of talk events (what an NPC's conversation asks: open the
+    // chest, a shop...) with that event and its numbers, as a conversation would.
+    struct TalkButton {
+        bool world = false; // on the World page
+        std::string label, function;
+        std::int32_t event = 0;
+        struct Arg {
+            bool real = false;    // a float, else an int
+            std::uint32_t bits = 0;
+        };
+        std::vector<Arg> args;
+        bool player = false; // +player: the talk the player's own (talkhandle), else no character's
+    };
+    std::vector<TalkButton> talkButtons; // talk lines
+    std::optional<Place> talkHandle;     // talkhandle: where the player's character handle is (8 bytes)
     std::string kill;                     // the kill line's mark label, "" without
     struct FieldOfView {
         std::string table;

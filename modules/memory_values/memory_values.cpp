@@ -28,6 +28,7 @@
 #include <functional>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -35,6 +36,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -344,20 +346,48 @@ struct MultiplierState {
 };
 std::unique_ptr<MultiplierState[]> g_multipliers;
 
+// Whether a field's bits are a number below 0 (an int's or a float's; bytes and u16 have none).
+bool negative(const xm::memory::TableField& field, std::uint32_t bits)
+{
+    using Width = xm::memory::TableField::Width;
+    return (field.width == Width::Int && static_cast<std::int32_t>(bits) < 0) || (field.width == Width::Float && std::bit_cast<float>(bits) < 0);
+}
+
+// The ids a from= source names: the int there in each of its table's rows its filters keep; none before it is loaded.
+std::optional<std::unordered_set<std::int64_t>> referencedIds(const xm::memory::Multiplier::Source& from)
+{
+    const auto rows = tableRows(from.table);
+    if (!rows || rows->empty())
+        return std::nullopt;
+    std::unordered_set<std::int64_t> ids;
+    for (const auto& [id, data] : *rows) {
+        const auto byteAt = [&](std::uint32_t at) { return readAs<std::uint8_t>(data + at); };
+        const auto u16At = [&](std::uint32_t at) { return readAs<std::uint16_t>(data + at); };
+        if (xm::memory::holdsAll(from.filters, id, byteAt, u16At))
+            if (const auto named = readAs<std::int32_t>(data + from.field.at))
+                ids.insert(*named);
+    }
+    return ids;
+}
+
 // A table's fields (its tables stay where they are once loaded): every row's own times the factor, written when the
-// choice changes; the rows read the first time, once the game has the table.
+// choice changes; the rows read the first time, once the game has the table (and from='s).
 void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, float factor)
 {
     if (factor == state.applied)
         return;
     if (state.rows.empty()) {
         const auto rows = tableRows(line.table);
-        if (!rows || rows->empty())
+        const auto named = line.from ? referencedIds(*line.from) : std::nullopt;
+        if (!rows || rows->empty() || (line.from && !named))
             return; // not loaded yet: written once it is
-        for (const auto& [id, data] : *rows)
+        for (const auto& [id, data] : *rows) {
+            if (named && !named->contains(static_cast<std::int64_t>(id)))
+                continue;
             for (const xm::memory::TableField& field : line.fields)
-                if (const auto own = fieldAt(data + field.at, field))
-                    state.rows.push_back({data + field.at, &field, *own});
+                if (const auto own = fieldAt(data + field.at, field); own && !negative(field, *own))
+                    state.rows.push_back({data + field.at, &field, *own}); // below 0: a sentinel (-1: for ever), left as it is
+        }
     }
     for (const MultipliedRow& row : state.rows)
         setField(row.address, *row.field, xm::memory::scaled(*row.field, row.own, factor));
@@ -603,20 +633,122 @@ void setFlags(const xm::memory::Manifest::FlagButton& button)
     g_host->notify(failed ? xm::trf("{}: the game refused it", xm::tr(button.label.c_str())).c_str() : xm::tr(button.label.c_str()));
 }
 
-void addFlagButtons(const PwHost* host)
+// Buttons calling a game function on its thread (flags and talk lines): `run` for the line, once the tick is detoured.
+template <typename Line, void (*Run)(const Line&)>
+void addGameThreadButtons(const PwHost* host, const std::vector<Line>& lines)
 {
-    for (const xm::memory::Manifest::FlagButton& button : g_manifest->flagButtons) {
+    for (const Line& button : lines) {
         PwPage* page = host->page(host->root, button.world ? "World" : "Player");
         host->action(page, button.label.c_str(), [](void* user) {
-            const auto* line = static_cast<const xm::memory::Manifest::FlagButton*>(user);
+            const auto* line = static_cast<const Line*>(user);
             if (!tickHooked()) { // onGameThread would run it on the worker, beside the game's thread
                 g_host->notify(xm::tr("Load a save first"));
                 return;
             }
-            onGameThread([line] { setFlags(*line); });
-        }, const_cast<xm::memory::Manifest::FlagButton*>(&button));
+            onGameThread([line] { Run(*line); });
+        }, const_cast<Line*>(&button));
         host->describe(page, describedOr(button.label, "Done through the game's own functions."));
     }
+}
+
+// ---- Talk buttons (talk lines): the game's dispatcher of talk events (an NPC's conversation's commands: open the
+// chest, a shop...) called on its thread with an event of ours, as The Grand Archives' table does (tga/ezstate.h):
+// the dispatcher reads the event's id and numbers through the event's table of functions, and the talk it belongs to
+// through a talk event (no character: handle -1; +player: the player's, which selling needs).
+
+struct TalkArg {           // the game's argument: its value, then its kind
+    std::uint64_t value = 0;
+    std::int32_t kind = 0; // 1 a float, 2 an int
+};
+constexpr std::int32_t kTalkFloat = 1, kTalkInt = 2;
+struct TalkEventOfOurs {   // what the dispatcher reads: a table of functions, then (ours) the arguments
+    const void* const* functions = nullptr;
+    TalkArg* args = nullptr;
+    int count = 0;         // the event's id is the first argument
+};
+void talkEventNothing(TalkEventOfOurs*) {}
+int talkEventId(TalkEventOfOurs* event) { return event->count ? static_cast<int>(event->args[0].value) : 0; }
+int talkEventCount(TalkEventOfOurs* event) { return event->count; }
+TalkArg g_noTalkArg; // what an index past the line's numbers reads: 0, no kind (never past our arguments)
+TalkArg* talkEventArg(TalkEventOfOurs* event, int index)
+{
+    if (index < 0 || index >= event->count)
+        return &(g_noTalkArg = {});
+    return event->args + index;
+}
+// Its destructor, an unknown one, the id, the count, an argument.
+const void* const kTalkEventFunctions[] = {reinterpret_cast<const void*>(&talkEventNothing), reinterpret_cast<const void*>(&talkEventNothing),
+                                           reinterpret_cast<const void*>(&talkEventId), reinterpret_cast<const void*>(&talkEventCount),
+                                           reinterpret_cast<const void*>(&talkEventArg)};
+
+// The talk the event belongs to, zeroed but for the character's handle and the menu job's links (the game's layout).
+constexpr std::size_t kTalkFieldSize = 0x38, kTalkFieldHandle = 0x30;
+constexpr std::size_t kTalkInsSize = 0xA0, kTalkInsHandle = 0x40, kTalkInsMenuJob = 0x98;
+constexpr std::size_t kMenuJobSize = 0x20, kMenuJobParent = 0x18;
+constexpr std::uint64_t kNoCharacter = ~0ULL;
+constexpr std::size_t kMostTalkArgs = 1 + xm::memory::kMostTalkNumbers; // the event's id and the line's numbers
+struct TalkObjects {
+    std::uint64_t field[kTalkFieldSize / sizeof(std::uint64_t)]; // 8-byte words: the game's pointers are aligned
+    std::uint64_t talk[kTalkInsSize / sizeof(std::uint64_t)];
+    std::uint64_t menuJob[kMenuJobSize / sizeof(std::uint64_t)];
+    struct {
+        const void* functions;
+        void* field;
+        void* talk;
+        std::uint32_t popup;
+    } talkEvent;
+    TalkArg args[kMostTalkArgs];
+    TalkEventOfOurs event;
+};
+// The game's thread only (talk buttons run there); each kept, not freed: a menu it opened may point to it (a deque:
+// they stay where they are). shortcut: one small block per press for the session, bound it if a page sends many.
+std::deque<TalkObjects> g_talks;
+
+using TalkDispatch = void (*)(void* talkEvent, void* event);
+
+// The call, an exception in it caught (no C++ object here: __try allows none).
+bool callTalk(TalkDispatch dispatch, void* talkEvent, void* event)
+{
+    __try {
+        dispatch(talkEvent, event);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void runTalk(const xm::memory::Manifest::TalkButton& button)
+{
+    const std::uintptr_t code = baseNamed(button.function);
+    if (!code || !saveLoaded()) {
+        g_host->notify(xm::tr("Load a save first"));
+        return;
+    }
+    const auto word = [](std::size_t offset) { return offset / sizeof(std::uint64_t); };
+    std::uint64_t handle = kNoCharacter;
+    if (button.player) {
+        const auto at = addressOf(*g_manifest->talkHandle);
+        if (!at || !readBytes(*at, &handle, sizeof handle)) {
+            g_host->notify(xm::tr("Load a save first"));
+            return;
+        }
+    }
+    TalkObjects& t = g_talks.emplace_back(); // new each time: a menu an earlier talk opened may still point to its own
+    t.field[word(kTalkFieldHandle)] = handle;
+    t.talk[word(kTalkInsHandle)] = handle;
+    t.talk[word(kTalkInsMenuJob)] = reinterpret_cast<std::uintptr_t>(t.menuJob);
+    t.menuJob[word(kMenuJobParent)] = reinterpret_cast<std::uintptr_t>(t.talk);
+    t.talkEvent = {nullptr, t.field, t.talk, 0};
+    t.args[0] = {static_cast<std::uint32_t>(button.event), kTalkInt};
+    for (std::size_t i = 0; i < button.args.size() && i + 1 < kMostTalkArgs; ++i) {
+        const auto& arg = button.args[i];
+        t.args[i + 1] = {arg.bits, arg.real ? kTalkFloat : kTalkInt};
+    }
+    t.event = {kTalkEventFunctions, t.args, static_cast<int>(std::min(button.args.size() + 1, kMostTalkArgs))};
+    const bool done = callTalk(reinterpret_cast<TalkDispatch>(code), &t.talkEvent, &t.event);
+    say(std::format("talk {}: event {} {}", button.label, button.event, done ? "sent" : "failed"));
+    if (!done)
+        g_host->notify(xm::trf("{}: the game refused it", xm::tr(button.label.c_str())).c_str());
 }
 
 constexpr auto kPass = std::chrono::milliseconds(250);
@@ -752,6 +884,7 @@ void addPages(const PwHost* host)
     addMultipliers(player, false);
     if (!manifest.position && std::ranges::none_of(manifest.multipliers, &xm::memory::Multiplier::world) &&
         std::ranges::none_of(manifest.flagButtons, &xm::memory::Manifest::FlagButton::world) &&
+        std::ranges::none_of(manifest.talkButtons, &xm::memory::Manifest::TalkButton::world) &&
         std::ranges::none_of(manifest.holds, &xm::memory::Hold::world) && std::ranges::none_of(manifest.writes, &xm::memory::Write::world))
         return;
     PwPage* world = host->page(host->root, "World");
@@ -791,7 +924,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     makeBases();
     addPages(host);
     addFieldOfView(host);
-    addFlagButtons(host);
+    addGameThreadButtons<xm::memory::Manifest::FlagButton, setFlags>(host, g_manifest->flagButtons);
+    addGameThreadButtons<xm::memory::Manifest::TalkButton, runTalk>(host, g_manifest->talkButtons);
     catalog::addPages(host, saveLoaded);
     if (g_manifest->camera)
         marks::start(host, saveLoaded);
