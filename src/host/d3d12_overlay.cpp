@@ -131,6 +131,8 @@ struct Renderer {
     Clock::time_point settingsChecked{}; // the first frame checks at once
     // The menu's mouse pointer, in swapchain pixels, and what can be clicked in the last frame drawn.
     float pointerX = -1, pointerY = -1;
+    int canvasClicks = 0; // a drawing page's: what was clicked at this frame (bit 0 left, bit 1 right), render thread
+    int canvasWheel = 0;  // and the wheel's notches since its last draw (on a drawing page the wheel is not navigation)
     float screenWidth = 0, screenHeight = 0;
     std::vector<Hotspot> spots;
     std::function<void()> frameHook; // onFrame
@@ -413,6 +415,18 @@ bool compile(const char* entry, const char* target, ComPtr<ID3DBlob>& out)
     return ok(hr, entry);
 }
 
+// A d3d12.dll function, looked up by name in the d3d12.dll the game loaded: linked through d3d12.lib, some are imported
+// by ordinal, and Windows refuses to load the ASI ("Ordinal Not Found") where the d3d12.dll in place lacks it (an old
+// one, or a mod's own next to the game). Null when missing: the caller says so.
+template <typename Function>
+Function* d3d12Function(const char* name)
+{
+    HMODULE module = GetModuleHandleW(L"d3d12.dll");
+    if (!module)
+        module = LoadLibraryW(L"d3d12.dll");
+    return module ? reinterpret_cast<Function*>(GetProcAddress(module, name)) : nullptr;
+}
+
 bool createRootSignature()
 {
     const D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
@@ -427,7 +441,12 @@ bool createRootSignature()
 
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> errors;
-    return ok(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors), "root signature")
+    const auto serialize = d3d12Function<decltype(D3D12SerializeRootSignature)>("D3D12SerializeRootSignature");
+    if (!serialize) {
+        log("d3d12.dll has no D3D12SerializeRootSignature: the menu cannot draw in D3D12");
+        return false;
+    }
+    return ok(serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors), "root signature")
         && ok(g.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
                                             IID_PPV_ARGS(&g.rootSignature)), "CreateRootSignature");
 }
@@ -648,11 +667,21 @@ void pointer(Menu& menu, const NavFrame& nav, HWND window)
     }
     g.pointerX = std::clamp(g.pointerX, 0.0f, g.screenWidth - 1.0f);
     g.pointerY = std::clamp(g.pointerY, 0.0f, g.screenHeight - 1.0f);
+    const auto onCanvas = [&] { return menu.path().size() > 1 && menu.current().isCanvas(); };
+    const bool wasOnCanvas = onCanvas(); // before the click: the one that opens a drawing page is not the drawing's
     if (nav.click || nav.rightClick)
         if (const Hotspot* under = hotspotAt(g.spots, g.pointerX, g.pointerY))
             menu.click(under->spot, under->index, nav.rightClick);
-    // A notch of the wheel moves as an arrow key does; what is left of a notch is kept (fine wheels, touchpads).
+    if (wasOnCanvas && onCanvas()) // neither the click that opened it nor one that left it, kept for a later opening
+        g.canvasClicks |= (nav.click ? 1 : 0) | (nav.rightClick ? 2 : 0);
     static int wheel = 0;
+    if (onCanvas()) { // the drawing reads the wheel itself (a map zooms)
+        wheel += motion.wheel;
+        g.canvasWheel += wheel / WHEEL_DELTA;
+        wheel %= WHEEL_DELTA;
+        return;
+    }
+    // A notch of the wheel moves as an arrow key does; what is left of a notch is kept (fine wheels, touchpads).
     wheel += motion.wheel;
     const int turned = wheel / WHEEL_DELTA;
     wheel -= turned * WHEEL_DELTA;
@@ -775,6 +804,8 @@ std::atomic<bool> g_anyOverlay = false;
 struct Canvas {
     ImDrawList* list;
     float width, height, scale;
+    float x0 = 0, y0 = 0; // where its coordinates start on the screen: a drawing page's content, the overlay's none
+    ImVec2 at(float x, float y) const { return {x0 + x, y0 + y}; } // a canvas point on the screen
 };
 
 // The SDK's PwCanvas is opaque to modules: here it is a Canvas.
@@ -2184,30 +2215,33 @@ void canvasInfo(PwCanvas* canvas, float* width, float* height, float* scale)
 
 void canvasLine(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float thickness)
 {
-    canvasOf(canvas).list->AddLine({x0, y0}, {x1, y1}, color, std::max(thickness, 1.0f));
+    const Canvas& c = canvasOf(canvas);
+    c.list->AddLine(c.at(x0, y0), c.at(x1, y1), color, std::max(thickness, 1.0f));
 }
 
 void canvasCircle(PwCanvas* canvas, float x, float y, float radius, std::uint32_t color, float thickness)
 {
-    ImDrawList& list = *canvasOf(canvas).list;
+    const Canvas& c = canvasOf(canvas);
     if (thickness <= 0.0f)
-        list.AddCircleFilled({x, y}, radius, color);
+        c.list->AddCircleFilled(c.at(x, y), radius, color);
     else
-        list.AddCircle({x, y}, radius, color, 0, thickness);
+        c.list->AddCircle(c.at(x, y), radius, color, 0, thickness);
 }
 
 void canvasRect(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float rounding, float thickness)
 {
-    ImDrawList& list = *canvasOf(canvas).list;
+    const Canvas& c = canvasOf(canvas);
     if (thickness <= 0.0f)
-        list.AddRectFilled({x0, y0}, {x1, y1}, color, rounding);
+        c.list->AddRectFilled(c.at(x0, y0), c.at(x1, y1), color, rounding);
     else
-        list.AddRect({x0, y0}, {x1, y1}, color, rounding, 0, thickness);
+        c.list->AddRect(c.at(x0, y0), c.at(x1, y1), color, rounding, 0, thickness);
 }
 
 void canvasText(PwCanvas* canvas, float x, float y, const char* text, std::uint32_t color, float size, int align)
 {
     ImDrawList& list = *canvasOf(canvas).list;
+    const ImVec2 point = canvasOf(canvas).at(x, y);
+    x = point.x, y = point.y;
     ImFont* font = g.fonts.semibold ? g.fonts.semibold : g.fonts.regular;
     if (!font || !text || !*text)
         return;
@@ -2217,6 +2251,42 @@ void canvasText(PwCanvas* canvas, float x, float y, const char* text, std::uint3
     for (const ImVec2 off : {ImVec2{-1, 0}, ImVec2{1, 0}, ImVec2{0, -1}, ImVec2{0, 1}})
         list.AddText(font, size, {left + off.x, y + off.y}, outline, text);
     list.AddText(font, size, {left, y}, color, text);
+}
+
+void drawCanvasPage(void* list, float x0, float y0, float x1, float y1, float scale, void (*draw)(PwCanvas*, void*), void* user)
+{
+    Canvas canvas{static_cast<ImDrawList*>(list), x1 - x0, y1 - y0, scale, x0, y0};
+    draw(reinterpret_cast<PwCanvas*>(&canvas), user);
+    g.canvasClicks = 0; // given once
+    g.canvasWheel = 0;
+}
+
+bool canvasImage(PwCanvas* canvas, void* texture, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1,
+                 std::uint32_t tint)
+{
+    const Canvas& c = canvasOf(canvas);
+    const ImVec2 from = c.at(x0, y0), to = c.at(x1, y1);
+    return drawPicture(*c.list, texture, from.x, from.y, to.x, to.y, u0, v0, u1, v1, tint);
+}
+
+void canvasLoading(PwCanvas* canvas, const char* text)
+{
+    const Canvas& c = canvasOf(canvas);
+    drawLoading(*c.list, g.fonts, c.x0, c.y0, c.x0 + c.width, c.y0 + c.height, c.scale, text ? text : "");
+}
+
+void canvasPointer(PwCanvas* canvas, float* x, float* y, int* clicks, int* wheel)
+{
+    const Canvas& c = canvasOf(canvas);
+    const bool inside = g.pointerX >= c.x0 && g.pointerY >= c.y0 && g.pointerX < c.x0 + c.width && g.pointerY < c.y0 + c.height;
+    if (x)
+        *x = inside ? g.pointerX - c.x0 : -1.0f;
+    if (y)
+        *y = inside ? g.pointerY - c.y0 : -1.0f;
+    if (clicks)
+        *clicks = inside ? g.canvasClicks : 0;
+    if (wheel)
+        *wheel = g.canvasWheel;
 }
 
 void setGameVersion(std::string text)
@@ -2336,7 +2406,8 @@ void enableCompositeTest()
 void enableD3D12DebugLayer(bool gpuValidation)
 {
     ComPtr<ID3D12Debug> debug;
-    if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
+    const auto getDebug = d3d12Function<decltype(D3D12GetDebugInterface)>("D3D12GetDebugInterface");
+    if (!getDebug || FAILED(getDebug(IID_PPV_ARGS(&debug)))) {
         log("D3D12 debug layer not available (Windows' Graphics Tools not installed?)");
         return;
     }

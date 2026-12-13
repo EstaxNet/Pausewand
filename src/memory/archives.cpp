@@ -1,5 +1,6 @@
 #include "memory/archives.hpp"
 
+#include <charconv>
 #include <cstring>
 
 namespace xm::memory::archives {
@@ -49,7 +50,7 @@ constexpr std::uint64_t kUnpackedAt = 0x1C, kPackedAt = 0x20, kFormatAt = 0x28, 
 constexpr std::uint64_t kTexturesCountAt = 8, kTextureAt = 0x10;
 
 // Each layout's first bytes.
-constexpr std::string_view kArchiveIndexMagic = "BHD5", kContainerMagic = "BHF4";
+constexpr std::string_view kArchiveIndexMagic = "BHD5", kContainerMagic = "BHF4", kBundleMagic = "BND4"; // a bundle: BHF4's headers, its data in the same file
 constexpr std::string_view kCompressedMagic("DCX\0", 4), kTexturesMagic("TPF\0", 4);
 
 } // namespace
@@ -126,7 +127,7 @@ std::optional<std::vector<ContainedFile>> containedFiles(std::span<const std::ui
     const auto count = at<std::uint32_t>(index, kContainedCountAt);
     const auto headerSize = at<std::uint64_t>(index, kContainedHeaderSizeAt);
     const auto unicode = at<std::uint8_t>(index, kUnicodeAt);
-    if (!startsWith(index, kContainerMagic) || !count || !headerSize || !unicode || *count > kMostContained ||
+    if (!(startsWith(index, kContainerMagic) || startsWith(index, kBundleMagic)) || !count || !headerSize || !unicode || *count > kMostContained ||
         *headerSize < kContainedHeaderLeast || !*unicode)
         return std::nullopt;
     std::vector<ContainedFile> files;
@@ -149,6 +150,41 @@ std::optional<std::vector<ContainedFile>> containedFiles(std::span<const std::ui
         files.push_back(std::move(file));
     }
     return files;
+}
+
+std::unordered_map<std::uint32_t, std::uint32_t> tileMasks(std::string_view xml)
+{
+    constexpr std::string_view kEntry = "<MapTileMask ", kId = " id=\"", kMask = " mask=\"";
+    std::unordered_map<std::uint32_t, std::uint32_t> masks;
+    for (std::size_t at = xml.find(kEntry); at != std::string_view::npos; at = xml.find(kEntry, at + 1)) {
+        const std::string_view entry = xml.substr(at, xml.find('>', at) - at);
+        const auto number = [&](std::string_view key) -> std::optional<std::uint32_t> {
+            const std::size_t from = entry.find(key);
+            if (from == std::string_view::npos)
+                return std::nullopt;
+            std::uint32_t value = 0;
+            const char* begin = entry.data() + from + key.size();
+            const auto [end, error] = std::from_chars(begin, entry.data() + entry.size(), value);
+            return error == std::errc() && end != begin ? std::optional(value) : std::nullopt;
+        };
+        const auto id = number(kId), mask = number(kMask);
+        if (id && mask)
+            masks[*id] = *mask;
+    }
+    return masks;
+}
+
+// A tile's id: its level, x and y in decimal digits (two each for x and y).
+constexpr std::uint32_t kLevelId = 10000, kColumnId = 100;
+
+std::uint32_t tileId(const Tile& tile)
+{
+    return tile.level * kLevelId + tile.x * kColumnId + tile.y;
+}
+
+Tile tileOf(std::uint32_t id)
+{
+    return {id / kLevelId, id % kLevelId / kColumnId, id % kColumnId};
 }
 
 std::optional<Compressed> compressed(std::span<const std::uint8_t> file)

@@ -327,6 +327,12 @@ void icon(ImDrawList& draw, const std::string& name, float cx, float cy, float s
         line(0, 0, 0.62f, -0.62f);
         draw.AddCircleFilled(p(0, 0), t * 0.9f, color);
         draw.AddCircleFilled(p(0.42f, 0.18f), t * 1.3f, color);
+    } else if (name == "map") { // a Map page: a map folded in three, its folds zigzagging
+        const ImVec2 outline[] = {p(-0.9f, -0.62f), p(-0.3f, -0.85f), p(0.3f, -0.62f), p(0.9f, -0.85f),
+                                  p(0.9f, 0.62f),   p(0.3f, 0.85f),   p(-0.3f, 0.62f), p(-0.9f, 0.85f)};
+        draw.AddPolyline(outline, 8, color, ImDrawFlags_Closed, t);
+        line(-0.3f, -0.85f, -0.3f, 0.62f);
+        line(0.3f, -0.62f, 0.3f, 0.85f);
     } else if (name == "summon") { // the Summon page: a summoning circle, a five-pointed star drawn in one stroke inside
         draw.AddCircle(p(0, 0), r * 0.9f, color, 0, t);
         ImVec2 star[5];
@@ -1260,23 +1266,45 @@ void rail(ImDrawList& draw, const Box& box, const Menu& menu, float s)
     }
 }
 
+// A picture (a module's own, or a game texture as tiles have them) stretched over a box, its part u0,v0-u1,v1, tinted.
+// False when it cannot be drawn now (unknown, no texture yet). Only while drawMenu draws (a drawing page's draw).
+// What draws an image a module gave: its own picture's texture, else the game texture's id; false when neither is there.
+bool textureOf(const void* image, ImTextureRef& ref)
+{
+    ImTextureData* own = image ? modulePictureTexture(image) : nullptr;
+    const bool game = image && !isModulePicture(image); // a module's picture is never a game texture
+    const unsigned long long id = game && g_picture && *g_picture ? (*g_picture)(const_cast<void*>(image)) : 0;
+    if (!id && !own)
+        return false;
+    ref = ImTextureRef(static_cast<ImTextureID>(id));
+    if (own)
+        ref._TexData = own;
+    return true;
+}
+
+bool drawPictureIn(ImDrawList& draw, const void* image, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
+                   float v1, unsigned int tint)
+{
+    ImTextureRef ref;
+    if (!textureOf(image, ref))
+        return false;
+    draw.AddImage(ref, {x0, y0}, {x1, y1}, {u0, v0}, {u1, v1}, tint);
+    return true;
+}
+
 // A tile's picture, until games give theirs: its title's initial on a color of its group.
 void picture(ImDrawList& draw, const Pen& pen, const Box& box, const Tile& tile, float radius)
 {
     static constexpr ImU32 colors[] = {IM_COL32(255, 138, 122, 255), IM_COL32(106, 168, 255, 255), IM_COL32(196, 155, 255, 255),
                                        IM_COL32(226, 161, 59, 255),  IM_COL32(143, 209, 143, 255), IM_COL32(201, 162, 122, 255)};
     // A picture the module made from its own pixels, else the game's own texture.
-    ImTextureData* own = tile.image ? modulePictureTexture(tile.image) : nullptr;
-    const bool game = tile.image && !isModulePicture(tile.image); // a module's picture is never a game texture
-    const unsigned long long id = game && g_picture && *g_picture ? (*g_picture)(tile.image) : 0;
-    draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, (id || own) && (th().tilePicture >> 24) ? th().tilePicture : th().well, radius);
+    ImTextureRef ref;
+    const bool shown = textureOf(tile.image, ref);
+    draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, shown && (th().tilePicture >> 24) ? th().tilePicture : th().well, radius);
     // The picture, square, as large as the box allows.
-    if (id || own) {
+    if (shown) {
         const float side = std::min(box.width(), box.height()) - 8.0f;
         const float x = (box.x0 + box.x1 - side) / 2.0f, y = (box.y0 + box.y1 - side) / 2.0f;
-        ImTextureRef ref(static_cast<ImTextureID>(id));
-        if (own)
-            ref._TexData = own;
         draw.AddImage(ref, {x, y}, {x + side, y + side});
         return;
     }
@@ -1470,10 +1498,7 @@ void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& pag
 
     const Box area{box.x0 + pad, box.y0 + pad + 40.0f * s, box.x1 - pad, box.y1 - pad};
     if (!page.loadingText().empty() && page.visible().empty() && page.search().empty()) {
-        // Nothing to show yet: the spinner in the middle, and what it waits for.
-        const float cy = area.y0 + area.height() * 0.38f;
-        spinner(draw, (area.x0 + area.x1) / 2.0f, cy, 26.0f * s, th().text, 4.0f * s);
-        Pen{draw, fonts.regular, 17.0f * s}.center(area.x0, area.x1, cy + 44.0f * s, 30.0f * s, th().muted, xm::shown(page.loadingText()).c_str());
+        drawLoading(draw, fonts, area.x0, area.y0, area.x1, area.y1, s, page.loadingText()); // nothing to show yet
         return;
     }
     if (!page.loadingText().empty()) {
@@ -1964,6 +1989,18 @@ void drawMenu(ImDrawList& draw, const Fonts& given, const Menu& menu, const Fram
     footer(draw, fonts, {all.x0 + 22.0f * s, all.y1 - footerHeight, all.x1 - 22.0f * s, all.y1}, chrome, s);
 
     const float top = all.y0 + headerHeight + pad, bottom = all.y1 - footerHeight - pad;
+    if (menu.path().size() > 1 && menu.current().isCanvas()) {
+        // A drawing page (a map): the sections a rail of icons, the drawing every pixel left, clipped to its box.
+        const float railWidth = kRailWidth * s;
+        const Box railBox{all.x0 + pad, top, all.x0 + pad + railWidth, bottom};
+        const Box area{railBox.x1 + pad, top, all.x1 - pad, bottom};
+        rail(draw, railBox, menu, s);
+        draw.AddRectFilled({area.x0, area.y0}, {area.x1, area.y1}, th().well, 10.0f * s);
+        draw.PushClipRect({area.x0, area.y0}, {area.x1, area.y1}, true);
+        menu.current().canvasDraw()(&draw, area.x0, area.y0, area.x1, area.y1, s);
+        draw.PopClipRect();
+        return;
+    }
     if (menu.path().size() > 1 && menu.current().isGrid()) {
         // Item grid: the sections shrink to a rail of icons, the page's groups take their place.
         const float railWidth = kRailWidth * s;
@@ -2083,6 +2120,19 @@ void drawTitleLogo(ImDrawList& draw, ImTextureData& logo, const Frame& frame, fl
                       IM_COL32(0, 0, 0, faded(kShadowAlpha)));
     }
     draw.AddImage(*ref, at, {at.x + width, at.y + height}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, faded(255)));
+}
+
+void drawLoading(ImDrawList& draw, const Fonts& fonts, float x0, float y0, float x1, float y1, float s, const std::string& text)
+{
+    const float cy = y0 + (y1 - y0) * 0.38f; // the spinner a little above the middle, the text under it
+    spinner(draw, (x0 + x1) / 2.0f, cy, 26.0f * s, th().text, 4.0f * s);
+    Pen{draw, fonts.regular, 17.0f * s}.center(x0, x1, cy + 44.0f * s, 30.0f * s, th().muted, xm::shown(text).c_str());
+}
+
+bool drawPicture(ImDrawList& draw, const void* image, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
+                 float v1, unsigned int tint)
+{
+    return drawPictureIn(draw, image, x0, y0, x1, y1, u0, v0, u1, v1, tint);
 }
 
 } // namespace xm

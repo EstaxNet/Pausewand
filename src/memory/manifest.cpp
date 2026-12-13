@@ -295,6 +295,20 @@ bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const st
     return true;
 }
 
+std::string mapTileName(const std::string& pattern, std::size_t level, std::uint32_t x, std::uint32_t y, std::uint32_t mask)
+{
+    std::string name = pattern;
+    const auto put = [&](std::string_view field, const std::string& value) {
+        if (const std::size_t at = name.find(field); at != std::string::npos)
+            name.replace(at, field.size(), value);
+    };
+    put("{level}", std::to_string(level));
+    put("{x}", std::format("{:02}", x));
+    put("{y}", std::format("{:02}", y));
+    put("{mask}", std::format("{:08x}", mask));
+    return name;
+}
+
 std::string pictureName(const std::string& pattern, std::uint32_t icon)
 {
     const std::size_t open = pattern.find(kIconField);
@@ -1074,6 +1088,79 @@ std::optional<std::vector<std::uint32_t>> numbersOf(std::string_view text, std::
     return numbers;
 }
 
+constexpr std::string_view kWorldMapUsage = "worldmap <label> area=<hex> world=<x>,<z>,<scale> tiles=<index>,<data> "
+                                            "masks=<path>:<n> levels=<f>[:<du>:<dv>],... pieces=<Table>:<ids> flag=<hex> <name with {level} {x} {y} {mask}>";
+
+// Two words apart at `separator` ("a,b"), none without it or with an empty side.
+std::optional<std::pair<std::string, std::string>> splitAt(const std::string& text, char separator)
+{
+    const std::size_t at = text.find(separator);
+    if (at == std::string::npos || at == 0 || at + 1 == text.size())
+        return std::nullopt;
+    return std::pair(text.substr(0, at), text.substr(at + 1));
+}
+
+std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::string& why)
+{
+    const auto row = syntax::row(rest, syntax::Pages::Player, why);
+    if (!row || !syntax::onlyKnown(*row, {"area", "world", "tiles", "masks", "levels", "pieces", "flag"}, {}, why))
+        return std::nullopt;
+    Manifest::WorldMap map{.label = row->label, .name = row->payload};
+    const auto area = wholeNumber<std::uint32_t>(row->option("area"), 16);
+    const auto flag = wholeNumber<std::uint32_t>(row->option("flag"), 16);
+    // A comma list of numbers, each one `keep` takes; none when a part is not.
+    const auto reals = [](const std::string& text, auto keep) -> std::optional<std::vector<double>> {
+        std::vector<double> numbers;
+        for (const std::string_view part : syntax::commaParts(text).value_or(std::vector<std::string_view>{})) {
+            const auto number = wholeNumber<double>(part);
+            if (!number || !keep(*number))
+                return std::nullopt;
+            numbers.push_back(*number);
+        }
+        return numbers;
+    };
+    const std::string worldText = row->option("world"), levelsText = row->option("levels");
+    const auto world = reals(worldText, [](double) { return true; });
+    // Each level "<scale>" or "<scale>:<du>:<dv>", the scale above 0; none when one is not.
+    const auto levels = [&]() -> std::optional<std::vector<Manifest::WorldMap::Level>> {
+        std::vector<Manifest::WorldMap::Level> found;
+        for (const std::string_view part : syntax::commaParts(levelsText).value_or(std::vector<std::string_view>{})) {
+            std::vector<double> numbers;
+            for (const auto piece : std::views::split(part, ':')) {
+                const auto number = wholeNumber<double>(std::string_view(piece.begin(), piece.end()));
+                if (!number)
+                    return std::nullopt;
+                numbers.push_back(*number);
+            }
+            constexpr std::size_t kScaleOnly = 1, kWithOffset = 3;
+            if ((numbers.size() != kScaleOnly && numbers.size() != kWithOffset) || numbers[0] <= 0)
+                return std::nullopt;
+            found.push_back({numbers[0], numbers.size() == kWithOffset ? numbers[1] : 0, numbers.size() == kWithOffset ? numbers[2] : 0});
+        }
+        return found;
+    }();
+    const auto tiles = splitAt(row->option("tiles"), ',');
+    const auto masks = splitAt(row->option("masks"), ':');
+    const auto masksFile = masks ? wholeNumber<std::size_t>(masks->second) : std::nullopt;
+    const auto pieces = splitAt(row->option("pieces"), ':');
+    constexpr std::size_t kWorldNumbers = 3, kScale = 2, kMostPieces = 32; // x, z, scale; a 32-bit mask
+    constexpr std::uint32_t kMostMapByte = 0xFF;                           // the area int's first byte
+    const auto ids = pieces ? numbersOf(pieces->second, kMostPieces, why) : std::nullopt;
+    if (!area || *area > kMostMapByte || !flag || !world || world->size() != kWorldNumbers || (*world)[kScale] <= 0 || !levels || levels->empty() || !tiles ||
+        !masksFile || !ids || map.name.find("{mask}") == std::string::npos) {
+        why = std::string(kWorldMapUsage);
+        return std::nullopt;
+    }
+    map.area = *area;
+    map.flag = *flag;
+    map.x = (*world)[0], map.z = (*world)[1], map.scale = (*world)[kScale];
+    map.levels = *levels;
+    map.index = tiles->first, map.data = tiles->second;
+    map.masks = masks->first, map.masksFile = *masksFile;
+    map.table = pieces->first, map.pieces = *ids;
+    return map;
+}
+
 // What the lines say together that no single one does: every base named exists, each page's lines are all there, the
 // functions are code; "" when the manifest holds.
 std::string crossLineError(const Manifest& manifest, const std::vector<std::pair<int, std::string>>& placeBases)
@@ -1123,6 +1210,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return overlay;
     if (std::string summon = summonError(manifest); !summon.empty())
         return summon;
+    if (!manifest.worldMaps.empty() && (manifest.archives.empty() || !manifest.params || !manifest.eventFlags || !manifest.tile))
+        return "worldmap needs the archives, params and eventflags lines, and an area line with tile=";
     if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
         return "pictures needs an archives line and the Add items page's lines";
     if (manifest.freeCamera && (manifest.freeCamera->view.base.empty() || manifest.freeCamera->move.base.empty() || !manifest.camera))
@@ -1503,6 +1592,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.archives = wordsOf(rest);
             if (manifest.archives.empty())
                 return bad("archives <name>...");
+        } else if (key == "worldmap") {
+            auto map = worldMapOf(rest, why);
+            if (!map)
+                return bad(why);
+            manifest.worldMaps.push_back(std::move(*map));
         } else if (key == "pictures") {
             const std::vector<std::string> words = wordsOf(rest);
             if (words.size() != 3 || words[2].find(kIconField) == std::string::npos)

@@ -37,12 +37,22 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 7
+#define PW_SDK_VERSION_MINOR 8
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
-/* Where an overlay draws, during its draw call only (see overlay). */
+/* Where an overlay or a drawing page draws, during its draw call only (see overlay, canvasPage). */
 typedef struct PwCanvas PwCanvas;
+
+/* The keys a drawing page gets (canvasPage's nav): the arrows, Enter, Space, Tab and Shift+Tab, + and -. */
+enum {
+    PW_NAV_UP, PW_NAV_DOWN, PW_NAV_LEFT, PW_NAV_RIGHT, PW_NAV_SELECT,
+    PW_NAV_CHECK,    /* Space */
+    PW_NAV_NEXT,     /* Tab: the next layer, kind */
+    PW_NAV_PREVIOUS, /* Shift+Tab */
+    PW_NAV_MORE,     /* +: zoom in */
+    PW_NAV_LESS,     /* -: zoom out */
+};
 
 typedef struct PwHost {
     /* Size of the structure on the runtime side: fields added later lie beyond it. */
@@ -239,6 +249,30 @@ typedef struct PwHost {
      * headings. A label naming no row of `page` is ignored, so the same sections may be given to several pages. The
      * title is translated like a row's label. Called as the building functions are (see Threads). */
     void (*section)(PwPage* page, const char* title, const char* label);
+    /* since 1.8 (PW_HAS(host, canvasPage) first): a drawing page (a map) under `parent`: its whole content is what `draw`
+     * draws, called at each frame the page is shown, on the render thread, with a canvas valid during the call only;
+     * its coordinates start at the content's top left (canvasInfo: its size). The keys the player presses on it go to
+     * `nav` (a PW_NAV_ value), on the render thread too; Esc leaves it. Quick, both: what they show read earlier. Called
+     * as the building functions are (see Threads). */
+    PwPage* (*canvasPage)(PwPage* parent, const char* title, void (*draw)(PwCanvas* canvas, void* user),
+                          void (*nav)(int key, void* user), void* user);
+    /* A picture over the box x0,y0-x1,y1 of a drawing page's canvas, its part u0,v0-u1,v1 (0 to 1), tinted (0xFFFFFFFF:
+     * as it is): a game texture, as image() takes it, or what picture() gave. False when it cannot be drawn this frame
+     * (not made yet): draw something else there. Only in a drawing page's draw. */
+    bool (*drawImage)(PwCanvas* canvas, void* texture, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
+                      float v1, uint32_t tint);
+    /* A picture from pixels the module made (as pixels() takes them, kept per `key`, 1024 at most each way), for
+     * drawImage: the same key gives the same picture, its pixels copied the first time only (null pixels after).
+     * Null when refused. Render thread. */
+    void* (*picture)(const char* key, const void* rgba, int width, int height);
+    /* Where the pointer is over a drawing page's canvas (its coordinates; -1, -1 outside it), and what was clicked at
+     * this frame: bit 0 the left button, bit 1 the right one; `wheel` the wheel's notches since the last frame (up:
+     * positive). Any pointer may be null. Only in a drawing page's draw. */
+    void (*canvasPointer)(PwCanvas* canvas, float* x, float* y, int* clicks, int* wheel);
+    /* The menu's own loading view in a drawing page's canvas: its spinner and `text` (UTF-8) under it, in the theme, as
+     * its item pages show while they read. Draw it over what is shown while something is still read. Only in a drawing
+     * page's draw. */
+    void (*drawLoading)(PwCanvas* canvas, const char* text);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

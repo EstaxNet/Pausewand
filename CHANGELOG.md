@@ -9,6 +9,15 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- SDK 1.8: drawing pages (`canvasPage`), whose whole content a module draws, a map for instance, with `drawImage` (a game texture or a picture from the module's own pixels, `picture`) `canvasPointer` (the pointer, its clicks and the wheel) and `drawLoading` (the menu's own loading view); the keys pressed on the page (arrows, Enter, Space, Tab, + and -) go to the module. An example, `examples/map_page`.
+- Memory kit: `worldmap` lines, a Map page drawing the game's own map from its archives, as much of it as the player has uncovered, with the character and the sites of grace on it.
+
+### Fixed
+
+- The menu no longer keeps a game from starting where the d3d12.dll in place lacks two functions under the numbers the menu asked for (Windows' "Ordinal Not Found"): it asks for them by name, once the game has loaded d3d12.dll.
+
 ## [0.8.0] - 2026-12-13
 
 ### Added

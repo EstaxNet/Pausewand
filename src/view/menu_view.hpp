@@ -80,6 +80,13 @@ const void* modulePicture(const std::string& key, const void* rgba, int width, i
 // for a module picture whose texture cannot be made now (see isModulePicture).
 ImTextureData* modulePictureTexture(const void* image);
 bool isModulePicture(const void* image);
+// A picture (a module's own or a game texture) over a box, its part u0,v0-u1,v1, tinted; false when it cannot be
+// drawn now. Only while drawMenu draws: from a drawing page's draw.
+bool drawPicture(ImDrawList& draw, const void* image, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
+                 float v1, unsigned int tint);
+// The menu's loading view in a box: its spinner and `text` under it, in the theme (an item page while it reads, a
+// drawing page's drawLoading).
+void drawLoading(ImDrawList& draw, const Fonts& fonts, float x0, float y0, float x1, float y1, float s, const std::string& text);
 // Whether the graphics backend has room for one more texture of a module's picture (D3D12: free descriptors); set by
 // the host, always true when not set.
 void setTextureRoom(bool (*room)());

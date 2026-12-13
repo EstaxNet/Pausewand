@@ -37,7 +37,7 @@ struct AesRanges {
 };
 std::optional<AesRanges> aesRanges(std::span<const std::uint8_t> index, std::uint64_t at);
 
-// A file in a container's index (BHF4, its UTF-16 names, 64-bit sizes): its name, where its data lies in the container's
+// A file in a container's index (BHF4, its UTF-16 names, 64-bit sizes; or a bundle, BND4: the same, its data after): its name, where its data lies in the container's
 // data file, how long.
 struct ContainedFile {
     std::string name; // UTF-8
@@ -45,6 +45,16 @@ struct ContainedFile {
     std::uint32_t offset = 0;
 };
 std::optional<std::vector<ContainedFile>> containedFiles(std::span<const std::uint8_t> index);
+
+// A map's tile masks (an XML file, `<MapTileMask id="<level*10000 + x*100 + y>" mask="<n>"/>`): by tile id, the bits
+// of the map's pieces that tile's picture depends on. Entries without both numbers are left out.
+std::unordered_map<std::uint32_t, std::uint32_t> tileMasks(std::string_view xml);
+// A tile's id in those masks, and back.
+struct Tile {
+    std::uint32_t level = 0, x = 0, y = 0;
+};
+std::uint32_t tileId(const Tile& tile);
+Tile tileOf(std::uint32_t id);
 
 // A compressed file (DCX): its compression ("KRAK", "DFLT"...), the size it unpacks to, and its compressed bytes.
 struct Compressed {

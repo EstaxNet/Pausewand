@@ -3,6 +3,7 @@
 // What every player module does with its game's manifest at start, the same in each kit: its theme and translations
 // given to the menu, a game update said, a row's explanation looked up, an amount row's file named.
 
+#include "executable_path.hpp"
 #include "manifest_search.hpp" // packFile
 
 #include "core/build.hpp"
@@ -66,14 +67,6 @@ inline void sayIfUpdated(const PwHost* host, const std::filesystem::path& code, 
         sayTo(host, std::format("game updated since its manifest: made on build {}, running {}", made, build));
         host->notify(xm::tr("This game was updated since its menu was made: some of it may no longer work"));
     }
-}
-
-// The running executable's own path.
-inline std::filesystem::path executablePath()
-{
-    wchar_t path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    return path;
 }
 
 // A row's explanation: its describe line's, else `fallback`.

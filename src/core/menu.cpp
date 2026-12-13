@@ -17,7 +17,7 @@ Page::Page(std::string title, Fill fill) : title_(std::move(title)), fill_(std::
 Page& Page::page(std::string title)
 {
     for (Row& row : rows_)
-        if (auto* link = std::get_if<Link>(&row.kind); link && row.label == title && link->page && !link->page->fill_)
+        if (auto* link = std::get_if<Link>(&row.kind); link && row.label == title && link->page && !link->page->fill_ && !link->page->isCanvas())
             return *link->page;
     return dynamic(std::move(title), {});
 }
@@ -98,6 +98,14 @@ void Page::info(std::string label, std::function<std::string()> get)
 void Page::action(std::string label, std::function<void()> run)
 {
     rows_.push_back({std::move(label), Action{std::move(run)}});
+}
+
+Page& Page::canvas(std::string title, CanvasDraw draw, CanvasNav nav)
+{
+    Page& built = dynamic(std::move(title), {}); // its own page: a page of rows of the same title stays one of rows
+    built.canvasDraw_ = std::move(draw);
+    built.canvasNav_ = std::move(nav);
+    return built;
 }
 
 Page& Page::grid(std::string title, std::string verb, Fill fill, GridRun run)
@@ -869,6 +877,11 @@ void Menu::handle(Nav nav)
     }
 
     Page& page = *path_.back();
+    if (page.isCanvas()) { // every key but Back (above) goes to the drawing: it moves, zooms, picks
+        if (page.canvasNav_)
+            page.canvasNav_(nav);
+        return;
+    }
     if (page.isGrid()) {
         if ((nav == Nav::Select && unavailable(page.verb_)) || (nav == Nav::Alternate && unavailable(page.verb2_)))
             return;

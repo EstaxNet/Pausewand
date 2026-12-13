@@ -69,6 +69,12 @@ void playMenu(std::string letters);
 // handed to `draw` is the one the canvas functions take. Any thread. While none is set, the menu closed draws only its banners and pinned options.
 void setOverlay(const void* owner, void (*draw)(PwCanvas* canvas, void* user), void* user);
 void canvasInfo(PwCanvas* canvas, float* width, float* height, float* scale);
+// A drawing page's draw (Page::canvas): `draw` given a canvas over the box, its coordinates from its top left.
+void drawCanvasPage(void* list, float x0, float y0, float x1, float y1, float scale, void (*draw)(PwCanvas*, void*), void* user);
+bool canvasImage(PwCanvas* canvas, void* texture, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1,
+                 std::uint32_t tint);
+void canvasPointer(PwCanvas* canvas, float* x, float* y, int* clicks, int* wheel);
+void canvasLoading(PwCanvas* canvas, const char* text);
 void canvasLine(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float thickness);
 void canvasCircle(PwCanvas* canvas, float x, float y, float radius, std::uint32_t color, float thickness);
 void canvasRect(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float rounding, float thickness);

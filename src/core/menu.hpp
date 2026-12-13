@@ -160,6 +160,14 @@ public:
     bool headingFocused() const;
     bool open(const std::string& section) const { return std::ranges::find(closed_, section) == closed_.end(); }
 
+    // A drawing page (a map): its content is what `draw` draws in the box it is given (the view's draw list, opaque here:
+    // the core knows nothing of ImGui), and the keys it gets are given to `nav` (Back closes it, as any page).
+    using CanvasDraw = std::function<void(void* drawList, float x0, float y0, float x1, float y1, float scale)>;
+    using CanvasNav = std::function<void(Nav)>;
+    Page& canvas(std::string title, CanvasDraw draw, CanvasNav nav);
+    bool isCanvas() const { return static_cast<bool>(canvasDraw_); }
+    const CanvasDraw& canvasDraw() const { return canvasDraw_; }
+
     // Item grid: a page rebuilt each time it opens, whose fill adds tiles; `verb` names what `run` does ("Add").
     Page& grid(std::string title, std::string verb, Fill fill, GridRun run);
     void tile(Tile tile);
@@ -225,6 +233,8 @@ private:
     std::string heading_;             // the section whose heading has the focus; empty when a row has it
 
     std::string loading_;
+    CanvasDraw canvasDraw_; // a drawing page's (canvas()); empty for the others
+    CanvasNav canvasNav_;
     std::string verb_;
     GridRun run_;
     std::string verb2_;

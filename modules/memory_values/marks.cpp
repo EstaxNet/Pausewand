@@ -510,6 +510,14 @@ std::vector<std::vector<Asset>> readAssets()
     return out;
 }
 
+// A tile's frame turned into its map's: the tile's corner (its column and row times the tile's size) added.
+Point3 fromCorner(std::uint32_t map, const Point3& local)
+{
+    const float size = static_cast<float>(g_manifest->tile);
+    return Point3{local[0] + static_cast<float>((map >> kColumnShift) & kByteMask) * size, local[1],
+                  local[2] + static_cast<float>((map >> kRowShift) & kByteMask) * size};
+}
+
 // A map's frame turned into the area's (the tile's corner added); none when it is another map, or a part of a tile
 // (a coarser one) other than the character's own map.
 std::optional<Point3> inArea(std::uint32_t map, const Point3& local, std::uint32_t characterMap)
@@ -518,9 +526,7 @@ std::optional<Point3> inArea(std::uint32_t map, const Point3& local, std::uint32
     const bool bothTiles = (map & kByteMask) == 0 && (characterMap & kByteMask) == 0; // part 0: the tile itself
     if (map != characterMap && !(sameMap && bothTiles))
         return std::nullopt;
-    const float size = static_cast<float>(g_manifest->tile);
-    return Point3{local[0] + static_cast<float>((map >> kColumnShift) & kByteMask) * size, local[1],
-                  local[2] + static_cast<float>((map >> kRowShift) & kByteMask) * size};
+    return fromCorner(map, local);
 }
 
 // The asset mark's objects within range, placed in the character's frame: its position plus how far each lies from
@@ -640,6 +646,27 @@ void killNearby()
 }
 
 } // namespace
+
+std::optional<bool> flagSet(std::uint32_t flag)
+{
+    return g_manifest->eventFlags ? eventFlag(flag) : std::nullopt;
+}
+
+std::vector<TablePlace> tablePlaces()
+{
+    std::vector<TablePlace> places;
+    for (std::size_t line = 0; line < g_manifest->marks.size(); ++line) {
+        if (!g_manifest->marks[line].table)
+            continue;
+        std::vector<Asset> rows;
+        readTablePlaces(line, rows);
+        for (const Asset& row : rows) {
+            const Point3 place = fromCorner(row.map, row.local);
+            places.push_back({line, row.map >> kMapShift, place[0], place[1], place[2]});
+        }
+    }
+    return places;
+}
 
 void addKill(const PwHost* host, PwPage* page)
 {

@@ -88,6 +88,19 @@
 //                                       number ({icon:5}: padded with zeros to 5 digits)
 //     tick <function>                   a function the game calls often on its own thread (+code): gives run there, in
 //                                       the game's own flow, rather than on the module's thread beside it
+// The Map pages (with the archives, params, eventflags, position and area tile= lines):
+//     worldmap <label> area=<hex> world=<x>,<z>,<scale> tiles=<index>,<data> masks=<path>:<n> levels=<f>[:<du>:<dv>],...
+//              pieces=<Table>:<ids> flag=<hex> <name>   a page drawing a map of the game's own: its tiles, pictures in
+//                                       a container of the archives (index and data), each named so, {level} {x} {y}
+//                                       (two digits, x right, y up) and {mask} (eight hex digits) put in; levels each
+//                                       level of detail (most detailed first) against the first: its pixel = scale ×
+//                                       the first's + (du, dv), y up (1 for the first itself); the
+//                                       tile masks (an XML file, the n-th of the bundle at path, see archives) give the
+//                                       pieces each tile depends on, bit k the k-th of the table's rows listed (ids, as
+//                                       10-20,70), each obtained when its event flag (an int at flag in its row) is
+//                                       set; the picture drawn is named with (pieces obtained AND the tile's mask).
+//                                       area the map byte where the character's place shows on it, at the first
+//                                       level's pixel ((x - <x>) * scale, (z - <z>) * scale) from the bottom left
 // The Inventory page (with the Add items page's lines):
 //     inventory size=<n> item=<hex> quantity=<hex> [levels=<n>] <place>   what the character carries: the place holds a
 //                                       pointer to its entries, n bytes each, the item's id (as give takes it) and its
@@ -237,6 +250,8 @@ bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const st
               const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At);
 // A pictures line's name for an icon number: {icon} replaced by it, {icon:<n>} padded with zeros to n digits.
 std::string pictureName(const std::string& pattern, std::uint32_t icon);
+// A worldmap line's picture name for a tile: {level}, {x} and {y} (two digits) and {mask} (eight hex digits) put in.
+std::string mapTileName(const std::string& pattern, std::size_t level, std::uint32_t x, std::uint32_t y, std::uint32_t mask);
 // Whether a name ends " +<digits>" (a better copy of another item).
 bool leveled(std::u16string_view name);
 // Whether the game names nothing: no text, a placeholder ("[ERROR]..."), or only spaces.
@@ -468,6 +483,23 @@ struct Manifest {
         std::string index, data, name;
     };
     std::optional<Pictures> pictures;     // pictures line
+    struct WorldMap {
+        std::string label;
+        std::uint32_t area = 0;               // the map byte of the area line where the character stands on it
+        double x = 0, z = 0, scale = 1;       // world=: the first level's pixel of a place
+        std::string index, data, name;        // tiles= and the pictures' name
+        std::string masks;                    // masks=: the bundle's path in the archives
+        std::size_t masksFile = 0;            // and which of its files
+        struct Level {
+            double scale = 1, du = 0, dv = 0; // its pixel = scale × the first level's + (du, dv)
+            bool operator==(const Level&) const = default;
+        };
+        std::vector<Level> levels;
+        std::string table;                    // pieces=
+        std::vector<std::uint32_t> pieces;    // bit k: the k-th row id
+        std::uint32_t flag = 0;               // where a piece's row holds its event flag
+    };
+    std::vector<WorldMap> worldMaps;      // worldmap lines
     std::optional<Camera> camera;         // camera line: with characters and mark lines
     std::optional<FreeCamera> freeCamera; // freecamera lines: with the camera line
     std::optional<Characters> characters; // characters line

@@ -49,7 +49,7 @@ add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src
 target_include_directories(Pausewand PRIVATE sdk)
 set_target_properties(Pausewand PROPERTIES SUFFIX ".asi")
 target_compile_definitions(Pausewand PRIVATE NOMINMAX PAUSEWAND_VERSION="${PROJECT_VERSION}")
-target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 d3d12 dxgi d3dcompiler xinput dxguid ole32 shell32 advapi32 windowscodecs version xaudio2)
+target_link_libraries(Pausewand PRIVATE xm_view xm_store d3d11 dxgi d3dcompiler xinput dxguid ole32 shell32 advapi32 windowscodecs version xaudio2)
 # Pausewand's logo (docs/logo, its background transparent), shown at a game's title screen: its bytes built into the
 # ASI, as a C array included by d3d12_overlay.cpp.
 set(PAUSEWAND_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/docs/logo/pausewand-logo.png")
@@ -68,6 +68,10 @@ set_target_properties(example_module PROPERTIES OUTPUT_NAME example
 add_library(item_grid_example SHARED examples/item_grid/item_grid.cpp)
 target_include_directories(item_grid_example PRIVATE sdk)
 set_target_properties(item_grid_example PROPERTIES OUTPUT_NAME item_grid RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/examples)
+# Third example (docs/sdk.md): a drawing page, a map of its own; built to check it, not in the test pak either.
+add_library(map_page_example SHARED examples/map_page/map_page.cpp)
+target_include_directories(map_page_example PRIVATE sdk)
+set_target_properties(map_page_example PROPERTIES OUTPUT_NAME map_page RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/examples)
 
 # Disassembler (MIT): instruction lengths for the ProcessEvent detour of xm_unreal, and creator tools
 # built on it. The runtime does not link it.
@@ -170,7 +174,7 @@ target_include_directories(xm_memory PUBLIC src)
 target_link_libraries(xm_memory PUBLIC xm_core)
 
 # Player module for games read through their memory: the Player page, from a memory manifest.
-pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/marks.cpp modules/memory_values/free_camera.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/marks.cpp modules/memory_values/world_map.cpp modules/memory_values/free_camera.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(memory_values PRIVATE xm_core xm_memory xm_pack xm_cry) # xm_cry: its decoder of pixels, for the pictures
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).

@@ -158,6 +158,41 @@ PwPage* addGrid(PwPage* parent, const char* title, const char* verb, void (*fill
         [run, user](const std::vector<std::size_t>& tiles, int quantity) { run(user, tiles.data(), tiles.size(), quantity); }));
 }
 
+// The menu's keys as the SDK names them for a drawing page; -1 for those it does not get.
+int sdkNav(xm::Nav nav)
+{
+    switch (nav) {
+    case xm::Nav::Up: return PW_NAV_UP;
+    case xm::Nav::Down: return PW_NAV_DOWN;
+    case xm::Nav::Left: return PW_NAV_LEFT;
+    case xm::Nav::Right: return PW_NAV_RIGHT;
+    case xm::Nav::Select: return PW_NAV_SELECT;
+    case xm::Nav::Check: return PW_NAV_CHECK;
+    case xm::Nav::NextGroup: return PW_NAV_NEXT;
+    case xm::Nav::PrevGroup: return PW_NAV_PREVIOUS;
+    case xm::Nav::More: return PW_NAV_MORE;
+    case xm::Nav::Less: return PW_NAV_LESS;
+    default: return -1;
+    }
+}
+
+PwPage* addCanvasPage(PwPage* parent, const char* title, void (*draw)(PwCanvas*, void*), void (*nav)(int, void*), void* user)
+{
+    if (!draw)
+        return nullptr;
+    return reinterpret_cast<PwPage*>(&page(parent).canvas(text(title),
+        [draw, user](void* list, float x0, float y0, float x1, float y1, float scale) { drawCanvasPage(list, x0, y0, x1, y1, scale, draw, user); },
+        [nav, user](xm::Nav key) {
+            if (const int code = sdkNav(key); nav && code >= 0)
+                nav(code, user);
+        }));
+}
+
+void* makePicture(const char* key, const void* rgba, int width, int height)
+{
+    return key ? const_cast<void*>(modulePicture(key, rgba, width, height)) : nullptr;
+}
+
 void addAlternate(PwPage* handle, const char* verb, void (*run)(void*, const size_t*, size_t, int), void* user)
 {
     page(handle).alternate(text(verb), [run, user](const std::vector<std::size_t>& tiles, int quantity) {
@@ -384,6 +419,11 @@ PwHost hostApi(Menu& menu)
         .atTitle = setAtTitle,
         .holdDrawing = holdDrawing,
         .section = addToSection,
+        .canvasPage = addCanvasPage,
+        .drawImage = canvasImage,
+        .picture = makePicture,
+        .canvasPointer = canvasPointer,
+        .drawLoading = canvasLoading,
     };
 }
 

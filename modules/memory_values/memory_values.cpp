@@ -43,6 +43,7 @@
 #include "catalog.hpp"
 #include "free_camera.hpp"
 #include "marks.hpp"
+#include "world_map.hpp"
 #include "game.hpp"
 
 namespace {
@@ -935,6 +936,15 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     catalog::addPages(host, saveLoaded);
     if (g_manifest->characters) // the Overlay page; a camera line alone serves the free camera
         marks::start(host, saveLoaded);
+    worldmap::add(host, host->root, // a tab of its own, below the Overlay's
+                  {[]() -> std::optional<worldmap::Where> {
+                       const auto place = characterPlace();
+                       return place ? std::optional(worldmap::Where{place->map, place->x, place->y, place->z}) : std::nullopt;
+                   },
+                   [](const worldmap::Where& where, std::string& why) {
+                       return moveCharacter({where.map, where.x, where.y, where.z}, why);
+                   },
+                   [](std::function<void()> job) { later(std::move(job)); }});
     freecamera::start(host);
     std::thread(work).detach();
     return true;

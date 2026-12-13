@@ -213,6 +213,25 @@ static void action()
     CHECK(calls == 1);
 }
 
+// A drawing page (a map): opened as any page, every key but Back goes to its nav, Back leaves it; drawing is the view's.
+static void canvasPageGetsTheKeys()
+{
+    Menu menu("Root");
+    std::vector<Nav> got;
+    Page& map = menu.root().canvas("Map", [](void*, float, float, float, float, float) {}, [&](Nav nav) { got.push_back(nav); });
+    CHECK(map.isCanvas() && !menu.root().isCanvas());
+    // A page of rows of the same title is another page: neither takes the other's place.
+    CHECK(!menu.root().page("Map").isCanvas() && &menu.root().page("Map") != &map);
+    menu.toggleOpen();
+    menu.handle(Nav::Select); // opens it
+    CHECK(menu.current().isCanvas());
+    for (const Nav nav : {Nav::Left, Nav::Up, Nav::More, Nav::Select})
+        menu.handle(nav);
+    CHECK((got == std::vector<Nav>{Nav::Left, Nav::Up, Nav::More, Nav::Select}));
+    menu.handle(Nav::Back);
+    CHECK(!menu.current().isCanvas() && menu.isOpen() && got.size() == 4);
+}
+
 // What the game version lacks: greyed rows and grid commands do nothing, until given back.
 static void unavailableDoesNothing()
 {
@@ -3218,6 +3237,19 @@ static void memoryArchives()
     const auto contained = archives::containedFiles(bytes);
     CHECK(contained && contained->size() == 1 && contained->at(0).name == "A.tpf" && contained->at(0).size == 123 &&
           contained->at(0).offset == 0x30);
+    std::memcpy(bytes.data(), "BND4", 4); // a bundle: the same headers
+    CHECK(archives::containedFiles(bytes) && archives::containedFiles(bytes)->at(0).name == "A.tpf");
+    std::memcpy(bytes.data(), "BXF4", 4);
+    CHECK(!archives::containedFiles(bytes));
+
+    // Tile masks: two tiles, one entry without its mask.
+    const auto masks = archives::tileMasks(
+        "<MapTileMaskList id=\"0\">\n<MapTileMask exists=\"1\" id=\"0\" mask=\"16384\"/>\n"
+        "<MapTileMask exists=\"1\" id=\"20505\" mask=\"825344\"/>\n<MapTileMask exists=\"1\" id=\"7\"/>\n</MapTileMaskList>");
+    CHECK(masks.size() == 2 && masks.at(0) == 16384 && masks.at(20505) == 825344);
+    CHECK(archives::tileId({2, 5, 7}) == 20507 && archives::tileId({0, 40, 0}) == 4000);
+    const auto tile = archives::tileOf(13012);
+    CHECK(tile.level == 1 && tile.x == 30 && tile.y == 12);
 
     // DCX: 4 compressed bytes, "KRAK", 8 when unpacked (sizes big-endian).
     bytes.assign(0x50, 0);
@@ -3363,6 +3395,31 @@ static void memoryCatalog()
     // Treasure marks: the maps' files' treasure events, their lots' taken flags.
     const std::string treasuresHead = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
                                                    "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ItemLotParam_map@80\n";
+    // A map page: its tiles in the archives, the pieces of the map obtained by their event flags.
+    const std::string mapHead = treasuresHead + "mark Items icon=bag +treasure *\narchives Data0 Data1\n";
+    const std::string mapLine = "worldmap \"Lands Between\" area=3C world=8000,7000,0.25 tiles=/menu/t.tpfbhd,/menu/t.tpfbdt "
+                                "masks=/menu/t.mtmskbnd.dcx:0 levels=1,0.75,0.2:0.5:-218.7 pieces=WorldMapPieceParam:0-2,70 flag=4 "
+                                "MENU_MapTile_M00_L{level}_{x}_{y}_{mask}.tpf.dcx\n";
+    const auto mapped = memoryLines(mapHead + mapLine);
+    CHECK(mapped && mapped->worldMaps.size() == 1);
+    if (mapped && mapped->worldMaps.size() == 1) {
+        const auto& map = mapped->worldMaps[0];
+        CHECK(map.label == "Lands Between" && map.area == 0x3C && map.x == 8000 && map.z == 7000 && map.scale == 0.25 &&
+              map.index == "/menu/t.tpfbhd" && map.data == "/menu/t.tpfbdt" && map.masks == "/menu/t.mtmskbnd.dcx" &&
+              map.masksFile == 0 && map.levels == std::vector<xm::memory::Manifest::WorldMap::Level>({{1, 0, 0}, {0.75, 0, 0}, {0.2, 0.5, -218.7}}) && map.table == "WorldMapPieceParam" &&
+              map.pieces == std::vector<std::uint32_t>({0, 1, 2, 70}) && map.flag == 4);
+        CHECK(xm::memory::mapTileName(map.name, 2, 5, 10, 0xC9800) == "MENU_MapTile_M00_L2_05_10_000c9800.tpf.dcx");
+    }
+    CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure *\n" + mapLine) && error.contains("worldmap needs")); // no archives
+    std::string noMask = mapLine;
+    noMask.replace(noMask.find("_{mask}"), 7, "");
+    CHECK(!memoryLines(mapHead + noMask) && error.contains("worldmap <label>"));
+    std::string badLevel = mapLine;
+    badLevel.replace(badLevel.find("levels=1,0.75"), 13, "levels=1,0");
+    CHECK(!memoryLines(mapHead + badLevel) && error.contains("worldmap <label>"));
+    std::string halfOffset = mapLine;
+    halfOffset.replace(halfOffset.find("0.2:0.5:-218.7"), 14, "0.2:0.5");
+    CHECK(!memoryLines(mapHead + halfOffset) && error.contains("worldmap <label>"));
     const auto treasures = memoryLines(treasuresHead + "mark Chests icon=chest +treasure AEG099_630\nmark Items icon=bag +treasure *\n");
     CHECK(treasures && treasures->eventFlags && treasures->eventFlags->divisor == 0x1C && treasures->eventFlags->tree == 0x38 &&
           treasures->eventFlags->place.hops.size() == 1 && treasures->treasures && treasures->treasures->magic == "MSB" &&
@@ -4458,6 +4515,7 @@ int main()
     choiceEnds();
     choiceWithoutOptions();
     action();
+    canvasPageGetsTheKeys();
     unavailableDoesNothing();
     shortcuts();
     pins();

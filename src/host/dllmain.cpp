@@ -279,7 +279,7 @@ DWORD WINAPI start(LPVOID module)
     // Lives until the process ends: nothing is destroyed during game shutdown.
     auto* menu = new xm::Menu("Pausewand");
     // The pages in the same order in every game.
-    menu->root().order({"Player", "World", "Overlay", "Inventory", "Add items", "Summon", "Pausewand"});
+    menu->root().order({"Player", "World", "Overlay", "Map", "Inventory", "Add items", "Summon", "Pausewand"});
     // DLLs load from files only: the modules are copied out of the store into a cache of their own.
     const std::filesystem::path cache = appData / L"cache" / std::filesystem::path(exe).stem();
     addOwnSettings(*menu);
