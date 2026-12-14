@@ -129,10 +129,11 @@
 //                                       the fields are written there: what the game would undo kept
 //     unsummon <place> <field>=<value>...   the Summon page's Remove: those fields written at the place
 // The Overlay page (camera, characters and mark lines together): markers over the characters around the player.
-//     camera <place> matrix=<hex> fov=<hex> [+yup]   the game's camera: at matrix, four rows of four floats (its right,
-//                                       up and forward, then its place), at fov its vertical field of view in
-//                                       radians; +yup: the game's y is up and its axes left-handed (turned into the
-//                                       page's z up)
+//     camera <place> matrix=<hex> fov=<hex> [widest=<w>:<h>] [+yup]   the game's camera: at matrix, four rows of four
+//                                       floats (its right, up and forward, then its place), at fov its vertical field
+//                                       of view in radians; widest: the game's picture never wider than w:h (black
+//                                       bands beside it on a wider screen: the overlay's arrows kept inside); +yup: the
+//                                       game's y is up and its axes left-handed (turned into the page's z up)
 //     characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>]   the
 //                                       characters around the player: the place holds a list's begin and end
 //                                       pointers, entries of that size with a character's pointer first; from an
@@ -245,6 +246,7 @@ struct ItemGroup {
     std::uint32_t kind = 0;         // added to a row's id to name the item to give
     bool noLevels = false;
     std::optional<std::uint32_t> icon; // icon=<hex>: where a row's picture number lies (16 bits)
+    std::string mapIcon;               // mapicon=<name>: its things' drawn icon on the Map tab (xm::knownIcon); "" a bag
     std::vector<ItemFilter> filters;
     std::optional<TableField> weight, value; // weight=, value=: shown beside the item's tile with its caption
 };
@@ -386,6 +388,7 @@ struct Camera {
     Place place;
     std::uint32_t matrix = 0, fov = 0;
     bool yUp = false;
+    double widest = 0; // widest=W:H: the game's picture at most that wide (black bands beside on a wider screen); 0 any
 };
 
 // The free camera (freecamera, freecameramove and freecamerahold lines): a camera of the game driven from the module,
@@ -430,12 +433,15 @@ struct MarkLine {
     bool treasure = false;           // +treasure: the treasures not taken, by `assets` (none, written *: those no earlier mark takes)
     // +table: the rows of a params table, each a place on the maps: its map (three bytes at `map`: the map, the tile's
     // column and row) and its position there (three floats at `position`); `filters` on the row (sites of grace);
-    // name=: its name, a text id (an int at `nameAt`) in that text category (the Map page shows it).
+    // name=: its name, a text id (an int at `nameAt`) in that text category (the Map page shows it); region=: the
+    // region it lies in, the same way (the places near it on the Map tab said to lie there).
     struct Table {
         std::string name;
         std::uint32_t map = 0, position = 0;
         std::optional<std::uint32_t> nameAt;
         int nameCategory = 0;
+        std::optional<std::uint32_t> regionAt;
+        int regionCategory = 0;
     };
     std::optional<Table> table;
     bool objects() const { return !assets.empty() || treasure || table; } // the maps' objects or places, not characters

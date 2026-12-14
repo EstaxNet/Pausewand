@@ -602,7 +602,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   With such a line, the page has a Threat alert switch: an enemy within 20 m sets off two low beeps and a red warning
   at the top of the screen.
 - `icon=`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
-  `leaf`, `bag`, `scales` (a merchant; another name is refused); a ring without. The map's marker is a pin.
+  `leaf`, `bag`, `scales` (a merchant), `flame` (a place to rest), `pin`, `bottle`, `drop`, `stone`, `rune`, `key`,
+  `spirit`, `scroll` (another name is refused); a ring without. The map's marker is a pin.
 
 Paths go through objects with `/` and into structures with `.` (`Config.Item`); the last step may be an entry of a map
 whose keys are a byte or an int, read as a float (`Stats/Stats[1]`, a character's health in its stats map).

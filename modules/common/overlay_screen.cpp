@@ -2,6 +2,7 @@
 
 #include "overlay_screen.hpp"
 
+#include "map_page.hpp"
 #include "overlay_icons.hpp"
 #include "core/i18n.hpp"
 
@@ -53,22 +54,63 @@ std::string labelOf(const Mark& mark, double distance, bool closest)
 }
 
 // The canvas: its size in pixels and the menu's scale.
+// The canvas, and the game's picture across it (left to right: all of it, or less between black bands).
 struct Screen {
     float width, height, scale;
+    float left = 0, right = 0;
 };
+
+// The canvas of `frame`: its picture narrowed to the frame's widest aspect.
+Screen screenOf(const PwHost& host, PwCanvas* canvas, const Frame& frame)
+{
+    Screen screen{};
+    host.canvasInfo(canvas, &screen.width, &screen.height, &screen.scale);
+    const float picture = frame.widest > 0 ? std::min(screen.width, static_cast<float>(screen.height * frame.widest)) : screen.width;
+    screen.left = (screen.width - picture) / 2, screen.right = screen.left + picture;
+    return screen;
+}
 
 // A point out of view, at (x right, y up, z ahead) in the camera's axes: an arrow on an ellipse inside the screen,
 // pointing where to turn. Behind the camera, it points down (turn around) and keeps its side.
-void drawArrow(const PwHost& host, PwCanvas* canvas, double x, double y, double z, std::uint32_t color, const Screen& screen)
+// Where the arrow of a point out of view goes: on an ellipse inside the picture, `inset` from its edge; its direction.
+struct ArrowAt {
+    float x, y, ca, sa;
+};
+ArrowAt arrowAt(double x, double y, double z, float inset, const Screen& screen)
 {
-    const auto [width, height, scale] = screen;
     const double ax = z > kNearMetres ? x : (x == 0 ? 1.0 : x), ay = z > kNearMetres ? y : -std::abs(y) - 1.0;
     const double angle = std::atan2(-ay, ax);
-    const float rx = width / 2.0f - kArrowInsetPx * scale, ry = height / 2.0f - kArrowInsetPx * scale;
+    const float rx = (screen.right - screen.left) / 2.0f - inset, ry = screen.height / 2.0f - inset;
     const float ca = static_cast<float>(std::cos(angle)), sa = static_cast<float>(std::sin(angle));
-    const float px = width / 2.0f + ca * rx, py = height / 2.0f + sa * ry, s = 11.0f * scale;
+    return {screen.width / 2.0f + ca * rx, screen.height / 2.0f + sa * ry, ca, sa};
+}
+
+void drawArrow(const PwHost& host, PwCanvas* canvas, double x, double y, double z, std::uint32_t color, const Screen& screen)
+{
+    const float scale = screen.scale;
+    const auto [px, py, ca, sa] = arrowAt(x, y, z, kArrowInsetPx * scale, screen);
+    const float s = 11.0f * scale;
     host.drawLine(canvas, px + ca * s, py + sa * s, px - ca * s - sa * s, py - sa * s + ca * s, color, 3.0f * scale);
     host.drawLine(canvas, px + ca * s, py + sa * s, px - ca * s + sa * s, py - sa * s - ca * s, color, 3.0f * scale);
+}
+
+// The route's goal out of view: apart from the overlay's chevrons, a dark disc ringed in its colour with a bold
+// arrowhead pointing where to turn, its distance under it.
+void drawGoalArrow(const PwHost& host, PwCanvas* canvas, double x, double y, double z, double distance, std::uint32_t color, const Screen& screen)
+{
+    constexpr float kDisc = 17, kInset = 46, kHead = 9, kText = 14;
+    constexpr std::uint32_t kDiscShade = 0xD0141414;
+    const float scale = screen.scale;
+    const auto [px, py, ca, sa] = arrowAt(x, y, z, kInset * scale, screen);
+    host.drawCircle(canvas, px, py, kDisc * scale, kDiscShade, 0);
+    host.drawCircle(canvas, px, py, kDisc * scale, color, 2.5f * scale);
+    const float h = kHead * scale; // the head: its tip toward the goal, its two sides back from it
+    const float tipX = px + ca * h, tipY = py + sa * h;
+    for (const float side : {-1.0f, 1.0f}) {
+        const float baseX = px - ca * h * 0.6f - side * sa * h, baseY = py - sa * h * 0.6f + side * ca * h;
+        host.drawLine(canvas, baseX, baseY, tipX, tipY, color, 4.5f * scale);
+    }
+    host.drawText(canvas, px, py + (kDisc + 3) * scale, std::format("{:.0f} m", distance).c_str(), color, kText * scale, 1);
 }
 
 // A point in view, at (sx, sy): its icon (smaller far away), with its ring, health bar and padlock when it has them,
@@ -81,6 +123,8 @@ void drawMarker(const PwHost& host, PwCanvas* canvas, const Mark& mark, double d
     icons::draw(host, canvas, mark.icon, sx, sy, r, mark.color, kShade, scale);
     if (mark.missing)
         host.drawCircle(canvas, sx, sy, r * 1.45f, kMissingColor, 2.0f * scale);
+    if (mark.goal) // the route's: ringed in its colour, apart from the overlay's marks
+        host.drawCircle(canvas, sx, sy, r * 1.45f, mark.color, 2.5f * scale);
     if (mark.bar >= 0) { // a health bar over the marker
         const float w = 40.0f * scale, h = 5.0f * scale, top = sy - r - 9.0f * scale;
         host.drawRect(canvas, sx - w / 2, top, sx + w / 2, top + h, kBarBack, 2.0f * scale, 0.0f);
@@ -105,7 +149,7 @@ struct Seen {
 // Its distance from `centre` (the player): the one its line's range and the sounds count, not the camera's.
 Seen seenBy(const Camera& camera, const double (&right)[3], const double (&centre)[3], const Mark& mark, const Screen& screen)
 {
-    const auto [width, height, scale] = screen;
+    const float width = screen.width, height = screen.height, scale = screen.scale;
     const float edge = kEdgePx * scale;
     const double d[3] = {mark.x - camera.place[0], mark.y - camera.place[1], mark.z - camera.place[2]};
     const double x = d[0] * right[0] + d[1] * right[1] + d[2] * right[2];
@@ -113,7 +157,7 @@ Seen seenBy(const Camera& camera, const double (&right)[3], const double (&centr
     const double z = d[0] * camera.ahead[0] + d[1] * camera.ahead[1] + d[2] * camera.ahead[2];
     const float sx = static_cast<float>(width / 2.0 + x / std::max(z, kNearMetres) * camera.focal);
     const float sy = static_cast<float>(height / 2.0 - y / std::max(z, kNearMetres) * camera.focal);
-    const bool inView = z > kNearMetres && sx > edge && sx < width - edge && sy > edge && sy < height - edge;
+    const bool inView = z > kNearMetres && sx > screen.left + edge && sx < screen.right - edge && sy > edge && sy < height - edge;
     return {x, y, z, std::hypot(mark.x - centre[0], mark.y - centre[1], mark.z - centre[2]), sx, sy, inView};
 }
 
@@ -171,6 +215,8 @@ void drawMarks(const PwHost& host, PwCanvas* canvas, const Frame& frame, bool ar
         const auto at = static_cast<std::ptrdiff_t>(i);
         if (s.inView)
             drawMarker(host, canvas, mark, s.distance, s.sx, s.sy, closest[mark.line] == at, screen.scale);
+        else if (mark.goal)
+            drawGoalArrow(host, canvas, s.x, s.y, s.z, s.distance, mark.color, screen);
         else if ((arrows || mark.pinned) && closestHidden[mark.line] == at)
             drawArrow(host, canvas, s.x, s.y, s.z, mark.color, screen); // the map's: where to go, always
     }
@@ -257,8 +303,7 @@ void addPage(const PwHost* host, Switches& switches, const Page& page)
 
 void draw(const PwHost& host, PwCanvas* canvas, Switches& switches, Frame frame)
 {
-    Screen screen{};
-    host.canvasInfo(canvas, &screen.width, &screen.height, &screen.scale);
+    const Screen screen = screenOf(host, canvas, frame);
     const bool radar = load(switches.radar);
     if (radar)
         drawRadarOf(host, canvas, frame, switches.rangeMetres(), screen);
@@ -268,6 +313,24 @@ void draw(const PwHost& host, PwCanvas* canvas, Switches& switches, Frame frame)
     if (load(switches.threat))
         alerts::drawThreat(host, canvas, frame.enemyMetres, screen.width, screen.height, screen.scale);
     drawMarks(host, canvas, frame, load(switches.arrows), screen);
+}
+
+Mark goalMark(double x, double y, double z, const std::string& name, std::size_t count, std::size_t line)
+{
+    Mark mark;
+    mark.x = x, mark.y = y, mark.z = z;
+    mark.line = line;
+    mark.color = mappage::kRouteColour;
+    mark.icon = "pin";
+    mark.name = count > 1 ? std::format("{} (+{})", name, count - 1) : name;
+    mark.pinned = mark.goal = true;
+    return mark;
+}
+
+void drawMarksOnly(const PwHost& host, PwCanvas* canvas, const Frame& frame)
+{
+    const Screen screen = screenOf(host, canvas, frame);
+    drawMarks(host, canvas, frame, false, screen);
 }
 
 } // namespace screen

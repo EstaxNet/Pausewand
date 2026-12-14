@@ -6,11 +6,15 @@
 #include <pausewand.h>
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <format>
 #include <functional>
+#include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <optional>
 #include <tuple>
@@ -29,6 +33,7 @@ constexpr float kPickRadius = 16; // a click this near a place (menu pixels) pic
 constexpr float kNameSize = 18, kNameGap = 10; // a place's name over it, when pointed at or picked
 constexpr float kPickedRing = 8;               // the picked place's ring
 constexpr std::uint32_t kPickedColour = 0xFFFFFFFF;
+constexpr std::uint32_t kRegionColour = 0xFF9FD7E8; // a region's name (cards, search, chip): a pale gold
 constexpr float kDragSlop = 4; // the pointer moved this far (menu pixels) with the button down: a drag, not a click
 
 // A layer's view: the render thread's.
@@ -153,6 +158,180 @@ void drawNamed(PwCanvas* canvas, const Screen& screen, const Place& place, float
 
 void drawPlace(PwCanvas* canvas, float x, float y, std::size_t kind, std::uint32_t colour, float scale); // below
 
+// ---- The route: places right-clicked, gone to in order; the overlay guides to the first (Source::guide), taken off
+// once reached. Kept in the player's store, per game.
+
+struct Stop {
+    std::size_t layer = 0;
+    Place place;
+};
+std::mutex g_routeLock;
+std::vector<Stop> g_route;     // under g_routeLock: the render thread marks, the overlay's thread takes off
+std::uint64_t g_routeEdit = 0; // under g_routeLock: counted at each change
+// A stop a line, its fields between tabs: layer, x, y, z, u, v (the numbers), direct, its kind's label, picture, name.
+const char* const kRouteFile = "map-route.txt";
+constexpr std::size_t kRouteNumbers = 6, kRouteFields = 10;
+constexpr float kPinRise = 18, kPinRadius = 9, kPinText = 12; // a stop's pin: its numbered disc this high over the place
+
+// Under g_routeLock.
+void saveRoute()
+{
+    std::string text;
+    for (const Stop& stop : g_route) {
+        const Place& p = stop.place;
+        const std::string kind = p.kind < g_source.kinds.size() ? g_source.kinds[p.kind].label : "";
+        text += std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", stop.layer, p.x, p.y, p.z, p.at.u, p.at.v, p.direct ? 1 : 0, kind, p.picture,
+                            p.name);
+    }
+    g_host->fileWrite(kRouteFile, text.data(), text.size());
+}
+
+// A kept line's stop; none when it is no stop of a layer the page has.
+std::optional<Stop> stopOf(const std::vector<std::string>& fields)
+{
+    if (fields.size() != kRouteFields)
+        return std::nullopt;
+    double numbers[kRouteNumbers] = {};
+    for (std::size_t i = 0; i < kRouteNumbers; ++i)
+        if (std::from_chars(fields[i].data(), fields[i].data() + fields[i].size(), numbers[i]).ec != std::errc{})
+            return std::nullopt;
+    if (numbers[0] < 0 || numbers[0] >= static_cast<double>(g_source.layers.size()))
+        return std::nullopt;
+    Stop stop{static_cast<std::size_t>(numbers[0]), {}};
+    Place& p = stop.place;
+    p.x = numbers[1], p.y = numbers[2], p.z = numbers[3], p.at = {numbers[4], numbers[5]};
+    p.direct = fields[6] == "1";
+    p.kind = static_cast<std::size_t>(std::ranges::find(g_source.kinds, fields[7], &Kind::label) - g_source.kinds.begin()); // none: past the kinds
+    p.picture = fields[8], p.name = fields[9];
+    return stop;
+}
+
+void loadRoute()
+{
+    const std::size_t size = g_host->fileRead(kRouteFile, nullptr, 0);
+    if (size == static_cast<std::size_t>(-1))
+        return;
+    std::string text(size, '\0');
+    g_host->fileRead(kRouteFile, text.data(), text.size());
+    const std::lock_guard lock(g_routeLock);
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = std::min(text.find('\n', start), text.size());
+        std::vector<std::string> fields;
+        for (std::size_t at = start; at <= end;) {
+            const std::size_t tab = std::min(text.find('\t', at), end);
+            fields.push_back(text.substr(at, tab - at));
+            at = tab + 1;
+        }
+        if (auto stop = stopOf(fields))
+            g_route.push_back(std::move(*stop));
+        start = end + 1;
+    }
+}
+
+// Its place in the route (from 0), none when it is no stop. Under g_routeLock.
+std::optional<std::size_t> stopIndex(std::size_t layer, const Place& place)
+{
+    for (std::size_t i = 0; i < g_route.size(); ++i)
+        if (g_route[i].layer == layer && samePlace(g_route[i].place, place))
+            return i;
+    return std::nullopt;
+}
+
+// A stop of the route taken off, else the place added at its end.
+void toggleStop(std::size_t layer, const Place& place)
+{
+    const std::lock_guard lock(g_routeLock);
+    if (const auto index = stopIndex(layer, place))
+        g_route.erase(g_route.begin() + static_cast<std::ptrdiff_t>(*index));
+    else
+        g_route.push_back({layer, place});
+    ++g_routeEdit;
+    saveRoute();
+}
+
+void clearRoute()
+{
+    const std::lock_guard lock(g_routeLock);
+    g_route.clear();
+    ++g_routeEdit;
+    saveRoute();
+}
+
+std::vector<Stop> routeNow()
+{
+    const std::lock_guard lock(g_routeLock);
+    return g_route;
+}
+
+// A pin of the layer shown: which stop (its number, its place), where its disc is drawn.
+struct Pin {
+    std::size_t stop;
+    float x, y;
+    Place place;
+};
+
+// The route on the layer shown: a line from the character (to the first stop) through the stops, each a numbered pin
+// over its place. On a layer shown only there (a dungeon's plan), a stop not among its `places` is another one's: left
+// out. Its pins, for the right clicks.
+std::vector<Pin> drawRoute(PwCanvas* canvas, const Screen& screen, const std::optional<Point>& player, std::size_t layer,
+                           const std::vector<Place>& places, float scale)
+{
+    const std::vector<Stop> route = routeNow();
+    const bool onlyThere = g_source.layers[layer].onlyThere;
+    std::vector<Pin> pins;
+    std::optional<std::pair<float, float>> previous;
+    if (player)
+        previous = std::pair(screen.x(player->u), screen.y(player->v));
+    for (std::size_t i = 0; i < route.size(); ++i) {
+        const auto here = [&](const Place& place) { return samePlace(place, route[i].place); };
+        if (route[i].layer != layer || (onlyThere && std::ranges::none_of(places, here))) { // elsewhere: no line through it
+            previous.reset();
+            continue;
+        }
+        const float x = screen.x(route[i].place.at.u), y = screen.y(route[i].place.at.v);
+        if (previous) {
+            g_host->drawLine(canvas, previous->first, previous->second, x, y, kOutline, 5 * scale);
+            g_host->drawLine(canvas, previous->first, previous->second, x, y, kRouteColour, 2.5f * scale);
+        }
+        previous = std::pair(x, y);
+        pins.push_back({i, x, y - kPinRise * scale, route[i].place});
+    }
+    for (const Pin& pin : pins) {
+        const float placeY = pin.y + kPinRise * scale;
+        g_host->drawLine(canvas, pin.x, placeY, pin.x, pin.y, kOutline, 4 * scale);
+        g_host->drawLine(canvas, pin.x, placeY, pin.x, pin.y, kRouteColour, 2 * scale);
+        g_host->drawCircle(canvas, pin.x, pin.y, (kPinRadius + kOutlineWidth) * scale, kOutline, 0);
+        g_host->drawCircle(canvas, pin.x, pin.y, kPinRadius * scale, kRouteColour, 0);
+        g_host->drawText(canvas, pin.x, pin.y - kPinText * scale / 2, std::to_string(pin.stop + 1).c_str(), kPickedColour, kPinText * scale, 1);
+    }
+    return pins;
+}
+
+// The pin under (x, y); none when none.
+const Pin* pinAt(const std::vector<Pin>& pins, float x, float y, float scale)
+{
+    for (const Pin& pin : pins)
+        if (std::hypot(pin.x - x, pin.y - y) <= (kPinRadius + kOutlineWidth) * scale)
+            return &pin;
+    return nullptr;
+}
+
+// A right click: on a pin, its stop taken off (found by its place: the overlay's thread may have taken one off since);
+// on a place alone, added to the route or taken off.
+void rightClick(const std::vector<Pin>& pins, const Place* place, float x, float y, float scale)
+{
+    if (const Pin* pin = pinAt(pins, x, y, scale)) {
+        const std::lock_guard lock(g_routeLock);
+        if (const auto stop = stopIndex(g_layer, pin->place)) {
+            g_route.erase(g_route.begin() + static_cast<std::ptrdiff_t>(*stop));
+            ++g_routeEdit;
+            saveRoute();
+        }
+    } else if (place) {
+        toggleStop(g_layer, *place);
+    }
+}
+
 // ---- The filters: a button at the canvas's top right, and its panel below it: quick choices (all, none, travel
 // only), then the kinds by family, each family folded or not and checked as a whole, each kind checked on its own. What
 // is hidden is kept in the player's store, per game.
@@ -244,13 +423,17 @@ void drawFilters(PwCanvas* canvas, float width, float height, float scale, const
     g_panelLeft = width, g_panelBottom = 0;
     if (g_source.kinds.empty())
         return;
-    std::vector<std::size_t> counts(g_source.kinds.size(), 0);
+    std::vector<std::size_t> counts(g_source.kinds.size(), 0), taken(g_source.kinds.size(), 0); // all, and those taken
     for (const Place& place : places)
         if (place.kind < counts.size())
-            ++counts[place.kind];
+            ++counts[place.kind], taken[place.kind] += place.taken;
     std::size_t hiddenCount = 0; // among the kinds on the layer: an absent one's hiding is not news
     for (std::size_t i = 0; i < counts.size(); ++i)
         hiddenCount += counts[i] > 0 && g_hidden[i];
+    // A count, "taken/all" for kinds that say it.
+    const auto countText = [](std::size_t all, std::size_t done, bool progress) {
+        return progress ? std::format("{}/{}", done, all) : std::to_string(all);
+    };
     // The button.
     const float right = width - kFilterMargin * scale, top = kFilterMargin * scale, row = kFilterRow * scale;
     const float buttonLeft = right - kButtonWidth * scale;
@@ -306,10 +489,11 @@ void drawFilters(PwCanvas* canvas, float width, float height, float scale, const
     for (const std::string& family : families) {
         if (y + row > bottom)
             break;
-        std::size_t shownKinds = 0, total = 0, inFamily = 0;
+        std::size_t shownKinds = 0, total = 0, inFamily = 0, done = 0;
+        bool progress = true; // every kind of it says what is taken
         for (std::size_t i = 0; i < g_source.kinds.size(); ++i)
             if (listed(i) && familyOf(i) == family)
-                ++inFamily, shownKinds += !g_hidden[i], total += counts[i];
+                ++inFamily, shownKinds += !g_hidden[i], total += counts[i], done += taken[i], progress = progress && g_source.kinds[i].progress;
         const bool folded = g_folded.contains(family);
         const float middle = y + row / 2;
         drawChevron(canvas, left + 14 * scale, middle, !folded, scale);
@@ -318,7 +502,7 @@ void drawFilters(PwCanvas* canvas, float width, float height, float scale, const
                                   g_folded.insert(family);
                           }});
         drawCheck(canvas, left + 30 * scale, middle, shownKinds == 0 ? 0 : shownKinds == inFamily ? 2 : 1, scale);
-        g_host->drawText(canvas, left + 54 * scale, middle - text / 2, std::format("{}  ({})", xm::tr(family.c_str()), total).c_str(),
+        g_host->drawText(canvas, left + 54 * scale, middle - text / 2, std::format("{}  ({})", xm::tr(family.c_str()), countText(total, done, progress)).c_str(),
                          kPickedColour, text, 0);
         g_hits.push_back({left + 26 * scale, y, right, y + row, [family, shownKinds] {
                               for (std::size_t i = 0; i < g_source.kinds.size(); ++i)
@@ -336,7 +520,7 @@ void drawFilters(PwCanvas* canvas, float width, float height, float scale, const
             drawCheck(canvas, left + 44 * scale, kindMiddle, g_hidden[i] ? 0 : 2, scale);
             drawPlace(canvas, left + 76 * scale, kindMiddle, i, g_source.kinds[i].colour, scale * 0.85f);
             g_host->drawText(canvas, left + 92 * scale, kindMiddle - text / 2,
-                             std::format("{}  ({})", xm::tr(g_source.kinds[i].label.c_str()), counts[i]).c_str(),
+                             std::format("{}  ({})", xm::tr(g_source.kinds[i].label.c_str()), countText(counts[i], taken[i], g_source.kinds[i].progress)).c_str(),
                              g_hidden[i] ? kDimText : kPickedColour, text, 0);
             g_hits.push_back({left + 30 * scale, y, right, y + row, [i] {
                                   g_hidden[i] = !g_hidden[i];
@@ -353,16 +537,31 @@ bool onFilters(float x, float y)
     return x >= g_panelLeft && y <= g_panelBottom && x >= 0;
 }
 
+// The last frame's button or line under (x, y) (the filters', the search's list, the chips); null when none.
+const Hit* hitAt(float x, float y)
+{
+    for (const Hit& hit : g_hits)
+        if (x >= hit.x0 && x <= hit.x1 && y >= hit.y0 && y <= hit.y1)
+            return &hit;
+    return nullptr;
+}
+
 // The button or line under (x, y), done; false when none.
 bool clickFilters(float x, float y)
 {
-    for (const Hit& hit : g_hits)
-        if (x >= hit.x0 && x <= hit.x1 && y >= hit.y0 && y <= hit.y1) {
-            const auto act = hit.act; // the act may rebuild nothing, but keep it alive
-            act();
-            return true;
-        }
+    if (const Hit* hit = hitAt(x, y)) {
+        const auto act = hit->act; // the act may rebuild nothing, but keep it alive
+        act();
+        return true;
+    }
     return onFilters(x, y); // the panel's background: taken, nothing done
+}
+
+// Whether (x, y) is on the filters or a button or line: the map under it takes neither the wheel, a pointing nor a
+// right click.
+bool onButtons(float x, float y)
+{
+    return onFilters(x, y) || hitAt(x, y);
 }
 
 // The places shown: those of kinds the legend does not hide (pointers into `places`, not copies: thousands each frame).
@@ -370,14 +569,20 @@ std::vector<const Place*> shownPlaces(const std::vector<Place>& places)
 {
     std::vector<const Place*> shown;
     for (const Place& place : places)
-        if ((g_source.kinds.empty() || place.kind >= g_hidden.size() || !g_hidden[place.kind]) && (!g_spoilerFree || place.uncovered))
+        if (!place.taken && (g_source.kinds.empty() || place.kind >= g_hidden.size() || !g_hidden[place.kind]) && (!g_spoilerFree || place.uncovered))
             shown.push_back(&place);
     return shown;
 }
 
+// A kind's colour; a place of none (no kinds, or a kind gone) the plain one.
+std::uint32_t kindColour(std::size_t kind)
+{
+    return kind < g_source.kinds.size() ? g_source.kinds[kind].colour : kPlaceColour;
+}
+
 std::uint32_t colourOf(const Place& place)
 {
-    return place.kind < g_source.kinds.size() ? g_source.kinds[place.kind].colour : kPlaceColour;
+    return kindColour(place.kind);
 }
 
 // A place's dot: a travel point's larger and outlined, apart from the things to pick up.
@@ -457,7 +662,7 @@ bool drawPicture(PwCanvas* canvas, const Place& place, float x, float y, float r
     void* picture = pictureOf(place);
     if (!picture)
         return false;
-    const std::uint32_t colour = place.kind < g_source.kinds.size() ? g_source.kinds[place.kind].colour : kPlaceColour;
+    const std::uint32_t colour = colourOf(place);
     g_host->drawCircle(canvas, x, y, r * 1.08f, 0xE0141414, 0);
     g_host->drawImage(canvas, picture, x - r, y - r, x + r, y + r, 0, 0, 1, 1, 0xFFFFFFFF);
     g_host->drawCircle(canvas, x, y, r * 1.08f, colour, 2 * scale);
@@ -467,16 +672,22 @@ bool drawPicture(PwCanvas* canvas, const Place& place, float x, float y, float r
 // The card of a place pointed at, beside it: its picture, its name, its kind, and how to go there.
 void drawCard(PwCanvas* canvas, const Screen& screen, const Place& place, bool reachable, float scale)
 {
+    std::optional<std::size_t> stop;
+    {
+        const std::lock_guard lock(g_routeLock);
+        stop = stopIndex(g_layer, place);
+    }
     constexpr float kWidth = 260, kPicture = 44, kTitle = 17, kLine = 14, kPad = 8;
     constexpr std::uint32_t kCard = 0xF0141414, kDim = 0xFFA8A8A8;
     const float x = screen.x(place.at.u), y = screen.y(place.at.v);
     void* picture = pictureOf(place);
-    const float width = kWidth * scale, height = (kPad * 2 + std::max(kPicture, kTitle + kLine * 2 + 6)) * scale;
+    const float lines = place.region.empty() ? 3.0f : 4.0f; // kind, travel, route; the region above them when known
+    const float width = kWidth * scale, height = (kPad * 2 + std::max(kPicture, kTitle + kLine * lines + 2 * lines + 2)) * scale;
     float left = x + 18 * scale, top = y - height / 2; // to its right, or its left near the canvas's edge
     if (left + width > screen.width)
         left = x - 18 * scale - width;
     top = std::clamp(top, 0.0f, std::max(0.0f, screen.height - height));
-    const std::uint32_t colour = place.kind < g_source.kinds.size() ? g_source.kinds[place.kind].colour : kPlaceColour;
+    const std::uint32_t colour = colourOf(place);
     g_host->drawRect(canvas, left, top, left + width, top + height, kCard, 6 * scale, 0);
     g_host->drawRect(canvas, left, top, left + 3 * scale, top + height, colour, 0, 0); // its kind's colour, a side stripe
     float textLeft = left + kPad * scale + 3 * scale;
@@ -488,12 +699,19 @@ void drawCard(PwCanvas* canvas, const Screen& screen, const Place& place, bool r
     float line = top + kPad * scale;
     g_host->drawText(canvas, textLeft, line, place.name.c_str(), kPickedColour, kTitle * scale, 0);
     line += (kTitle + 4) * scale;
+    if (!place.region.empty()) {
+        g_host->drawText(canvas, textLeft, line, place.region.c_str(), kRegionColour, kLine * scale, 0);
+        line += (kLine + 2) * scale;
+    }
     if (place.kind < g_source.kinds.size()) {
         g_host->drawText(canvas, textLeft, line, xm::tr(g_source.kinds[place.kind].label.c_str()), 0xFFD8D8D8, kLine * scale, 0); // its colour on the stripe: a dark one would not read here
         line += (kLine + 2) * scale;
     }
     const char* hint = reachable && place.direct ? "Click twice to teleport there" : "Not reachable from here";
     g_host->drawText(canvas, textLeft, line, xm::tr(hint), kDim, kLine * scale, 0);
+    line += (kLine + 2) * scale;
+    const std::string route = stop ? xm::trf("Route stop {}: right click to remove it", *stop + 1) : std::string(xm::tr("Right click: add to the route"));
+    g_host->drawText(canvas, textLeft, line, route.c_str(), stop ? kRouteColour : kDim, kLine * scale, 0);
 }
 
 // A group's count over its icon's top right, on a dark badge.
@@ -554,11 +772,138 @@ void drawPlayer(PwCanvas* canvas, const Screen& screen, const Point& player, std
     }
 }
 
+// ---- The search: letters typed on the page (canvasText) look for places by name on the layer shown, a list of names
+// under a box at the top; Enter or a click goes to the one chosen (its nearest place picked), Backspace erases.
+
+std::string g_search;           // typed so far
+std::size_t g_searchChoice = 0; // the line chosen in the list (the arrows move it)
+struct Found {
+    std::string name, region;
+    std::size_t count = 0;
+    Place nearest; // its place nearest the map's middle
+};
+std::vector<Found> g_found; // the last frame's list, for the keys
+
+// A text compared without case or accents (Latin letters; others as they are).
+std::string folded(const std::string& text)
+{
+    static constexpr char kLatin[] = "aaaaaaaceeeeiiiidnooooo/ouuuuyps"; // U+00C0..U+00DF (and U+00E0..U+00FF) without accents
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c == 0xC3 && i + 1 < text.size()) { // U+00C0..U+00FF
+            const unsigned low = static_cast<unsigned char>(text[++i]) & 0x3F; // within either half: 0..31 upper, 32..63 lower
+            out += kLatin[low % 32];
+        } else {
+            out += static_cast<char>(c < 0x80 ? std::tolower(c) : c);
+        }
+    }
+    return out;
+}
+
+// The names of the layer's places shown (shownPlaces: not taken, nor hidden by the filters or the spoiler-free one)
+// holding what is typed: those starting with it first, then the others, each by its place nearest `middle`; at most
+// `most`.
+std::vector<Found> search(const std::vector<const Place*>& shown, const Point& middle, std::size_t most)
+{
+    const std::string wanted = folded(g_search);
+    std::map<std::string, Found> byName;
+    for (const Place* each : shown) {
+        const Place& place = *each;
+        if (place.name.empty() || folded(place.name).find(wanted) == std::string::npos)
+            continue;
+        auto [found, made] = byName.try_emplace(place.name, Found{place.name, place.region, 0, place});
+        ++found->second.count;
+        const auto far = [&](const Place& p) { return std::hypot(p.at.u - middle.u, p.at.v - middle.v); };
+        if (!made && far(place) < far(found->second.nearest))
+            found->second.nearest = place, found->second.region = place.region;
+    }
+    std::vector<Found> found;
+    for (auto& [name, each] : byName)
+        found.push_back(std::move(each));
+    std::ranges::sort(found, [&](const Found& a, const Found& b) {
+        const bool aStarts = folded(a.name).starts_with(wanted), bStarts = folded(b.name).starts_with(wanted);
+        if (aStarts != bStarts)
+            return aStarts;
+        return std::hypot(a.nearest.at.u - middle.u, a.nearest.at.v - middle.v) < std::hypot(b.nearest.at.u - middle.u, b.nearest.at.v - middle.v);
+    });
+    if (found.size() > most)
+        found.resize(most);
+    return found;
+}
+
+// Goes to a name found: its nearest place in the middle, zoomed in enough for its picture, picked; the search done.
+void goToFound(const Found& found)
+{
+    View& view = g_views[g_layer];
+    view.centre = found.nearest.at;
+    view.zoom = std::max(view.zoom, kPicturesFrom);
+    view.centred = true;
+    view.picked = found.nearest;
+    g_search.clear();
+    g_found.clear();
+}
+
+// Takes what was typed since the last frame; Backspace and Space come as keys (nav).
+void readTyped(PwCanvas* canvas)
+{
+    constexpr std::size_t kMostTyped = 40;
+    if (!PW_HAS(g_host, canvasText))
+        return;
+    char typed[64] = {};
+    const std::size_t size = std::min(g_host->canvasText(canvas, typed, sizeof(typed), g_search.empty() ? 0 : 1), sizeof(typed));
+    if (size > 0 && g_search.size() + size <= kMostTyped) {
+        g_search.append(typed, size);
+        g_searchChoice = 0;
+    }
+}
+
+// The box at the top middle (what is typed, else how to search), and under it the names found.
+void drawSearch(PwCanvas* canvas, float width, float scale, const std::vector<const Place*>& places, const Point& middle)
+{
+    constexpr float kTop = 14, kWidth = 420, kHeight = 30, kRow = 26, kText = 15;
+    constexpr std::size_t kMostFound = 8;
+    if (!PW_HAS(g_host, canvasText))
+        return;
+    const float left = width / 2 - kWidth / 2 * scale, right = width / 2 + kWidth / 2 * scale, top = kTop * scale;
+    const bool typing = !g_search.empty();
+    g_host->drawRect(canvas, left, top, right, top + kHeight * scale, typing ? kPanelBack : kButtonBack, 6 * scale, 0);
+    const std::string shown = typing ? g_search + "_" : std::string(xm::tr("Type a name to search the map"));
+    g_host->drawText(canvas, left + 12 * scale, top + (kHeight - kText) / 2 * scale, shown.c_str(), typing ? kPickedColour : kDimText, kText * scale, 0);
+    if (!typing) {
+        g_found.clear();
+        return;
+    }
+    g_hits.push_back({right - 30 * scale, top, right, top + kHeight * scale, [] { g_search.clear(), g_found.clear(); }});
+    g_host->drawText(canvas, right - 15 * scale, top + (kHeight - kText) / 2 * scale, "x", kDimText, kText * scale, 1);
+    g_found = search(places, middle, kMostFound);
+    g_searchChoice = std::min(g_searchChoice, g_found.empty() ? 0 : g_found.size() - 1);
+    float y = top + (kHeight + 4) * scale;
+    const float listBottom = y + std::max<float>(1, static_cast<float>(g_found.size())) * kRow * scale + 8 * scale;
+    g_host->drawRect(canvas, left, y, right, listBottom, kPanelBack, 6 * scale, 0);
+    y += 4 * scale;
+    if (g_found.empty())
+        g_host->drawText(canvas, left + 12 * scale, y + (kRow - kText) / 2 * scale, xm::tr("No place of that name here"), kDimText, kText * scale, 0);
+    for (std::size_t i = 0; i < g_found.size(); ++i, y += kRow * scale) {
+        const Found& found = g_found[i];
+        if (i == g_searchChoice)
+            g_host->drawRect(canvas, left + 4 * scale, y, right - 4 * scale, y + kRow * scale, kButtonBack, 4 * scale, 0);
+        drawPlace(canvas, left + 18 * scale, y + kRow / 2 * scale, found.nearest.kind, colourOf(found.nearest), scale * 0.8f);
+        const std::string name = found.count > 1 ? std::format("{}  \xC3\x97{}", found.name, found.count) : found.name;
+        g_host->drawText(canvas, left + 34 * scale, y + (kRow - kText) / 2 * scale, name.c_str(), kPickedColour, kText * scale, 0);
+        if (!found.region.empty())
+            g_host->drawText(canvas, right - 12 * scale, y + (kRow - kText) / 2 * scale, found.region.c_str(), kRegionColour, kText * 0.9f * scale, 2);
+        g_hits.push_back({left, y, right, y + kRow * scale, [found] { goToFound(found); }});
+    }
+}
+
 // The keys, a line at the canvas's bottom: what moves, zooms and opens what (Tab only with layers, Space with filters).
 void drawKeys(PwCanvas* canvas, float width, float height, float scale)
 {
     constexpr float kSize = 14, kPad = 8;
-    std::string keys = std::string(xm::tr("Wheel or + -: zoom")) + "     " + xm::tr("Drag or arrows: move") + "     " + xm::tr("Enter: back to me");
+    std::string keys = std::string(xm::tr("Wheel or + -: zoom")) + "     " + xm::tr("Drag or arrows: move") + "     " + xm::tr("Enter: back to me") +
+                       "     " + xm::tr("Right click: route stop");
     if (g_source.layers.size() > 1)
         keys += std::string("     ") + xm::tr("Tab: layer");
     if (!g_source.kinds.empty())
@@ -576,6 +921,91 @@ void drawLayerName(PwCanvas* canvas, std::size_t index, float scale)
     const std::string name = named ? g_last.layerNames[index] : xm::tr(g_source.layers[index].label.c_str());
     if (g_source.layers.size() > 1)
         g_host->drawText(canvas, kMargin * scale, kMargin * scale, std::format("{}  (Tab)", name).c_str(), kPickedColour, kSize * scale, 0);
+}
+
+// The route's stops counted at the canvas's top left (under the layer's name), and a button clearing it; nothing
+// without a route. After the filters: their buttons are cleared at each frame.
+constexpr float kChipMargin = 14, kChipHeight = 26, kChipGap = 4;
+
+// The top of the next chip at the canvas's top left: under the layer's name when there are several layers.
+float chipTop(std::size_t before, float scale)
+{
+    constexpr float kUnderName = 44;
+    return ((g_source.layers.size() > 1 ? kUnderName : kChipMargin) + static_cast<float>(before) * (kChipHeight + kChipGap)) * scale;
+}
+
+// While the character is on a layer shown only there (a dungeon's plan): a switch between it and the world's layer
+// where the character is too (at the dungeon's entrance), each half a button; false when there is none.
+bool drawViewSwitch(PwCanvas* canvas, float scale)
+{
+    constexpr float kSize = 15, kHalf = 125;
+    const auto here = g_last.playerLayer;
+    if (!here || *here >= g_source.layers.size() || !g_source.layers[*here].onlyThere)
+        return false;
+    std::size_t world = 0; // the other layer the character is on, else the first
+    for (std::size_t i = 0; i < g_last.player.size() && i < g_source.layers.size(); ++i)
+        if (i != *here && g_last.player[i] && !g_source.layers[i].onlyThere) {
+            world = i;
+            break;
+        }
+    const bool named = *here < g_last.layerNames.size() && !g_last.layerNames[*here].empty();
+    const std::string plan = named ? g_last.layerNames[*here] : xm::tr(g_source.layers[*here].label.c_str());
+    const std::pair<std::size_t, std::string> halves[] = {{world, xm::tr("World")}, {*here, plan}};
+    const float top = chipTop(0, scale), bottom = top + kChipHeight * scale;
+    float left = kChipMargin * scale;
+    for (const auto& [layer, label] : halves) {
+        const bool shown = g_layer == layer;
+        g_host->drawRect(canvas, left, top, left + kHalf * scale, bottom, shown ? kAccent : kButtonBack, 6 * scale, 0);
+        g_host->drawText(canvas, left + kHalf / 2 * scale, top + (kChipHeight - kSize) / 2 * scale, label.c_str(), shown ? 0xFF141414 : kPickedColour,
+                         kSize * scale, 1);
+        g_hits.push_back({left, top, left + kHalf * scale, bottom, [layer] {
+                              g_layer = layer;
+                              g_views[layer].centred = false; // on the character there
+                              g_findPlayer = false;
+                          }});
+        left += (kHalf + kChipGap) * scale;
+    }
+    return true;
+}
+
+// The region under the map's middle (its nearest place's) and how much of what can be taken there is: "Valorage 3/120".
+// False when there is none (no regions, no progress).
+bool drawRegionChip(PwCanvas* canvas, const std::vector<Place>& places, const Point& middle, float scale, std::size_t before)
+{
+    constexpr float kSize = 15, kWidth = 250;
+    const Place* nearest = nullptr;
+    double best = std::numeric_limits<double>::max();
+    for (const Place& place : places)
+        if (const double d = std::hypot(place.at.u - middle.u, place.at.v - middle.v); !place.region.empty() && d < best)
+            best = d, nearest = &place;
+    if (!nearest)
+        return false;
+    std::size_t all = 0, taken = 0;
+    for (const Place& place : places)
+        if (place.region == nearest->region && place.kind < g_source.kinds.size() && g_source.kinds[place.kind].progress)
+            ++all, taken += place.taken;
+    const float left = kChipMargin * scale, top = chipTop(before, scale);
+    g_host->drawRect(canvas, left, top, left + kWidth * scale, top + kChipHeight * scale, kButtonBack, 6 * scale, 0);
+    const std::string text = all ? std::format("{}   {}/{}", nearest->region, taken, all) : nearest->region;
+    g_host->drawText(canvas, left + 10 * scale, top + (kChipHeight - kSize) / 2 * scale, text.c_str(), kRegionColour, kSize * scale, 0);
+    return true;
+}
+
+void drawRouteChip(PwCanvas* canvas, float scale, std::size_t before)
+{
+    constexpr float kMargin = kChipMargin, kSize = 15, kHeight = kChipHeight, kWidth = 250, kButton = 80;
+    const std::size_t count = routeNow().size();
+    if (count == 0)
+        return;
+    const float left = kMargin * scale, top = chipTop(before, scale), bottom = top + kHeight * scale;
+    const float right = left + kWidth * scale, buttonLeft = right - kButton * scale;
+    g_host->drawRect(canvas, left, top, right, bottom, kButtonBack, 6 * scale, 0);
+    g_host->drawCircle(canvas, left + 14 * scale, (top + bottom) / 2, 5 * scale, kRouteColour, 0);
+    g_host->drawText(canvas, left + 26 * scale, top + (kHeight - kSize) / 2 * scale, xm::trf("Route stops: {}", count).c_str(), kPickedColour,
+                     kSize * scale, 0);
+    g_host->drawRect(canvas, buttonLeft, top + 3 * scale, right - 3 * scale, bottom - 3 * scale, kPanelBack, 5 * scale, 0);
+    g_host->drawText(canvas, (buttonLeft + right) / 2, top + (kHeight - kSize) / 2 * scale, xm::tr("Clear"), kPickedColour, kSize * scale, 1);
+    g_hits.push_back({buttonLeft, top, right, bottom, clearRoute});
 }
 
 // At each frame: the page opened again (no frame drawn for a while) goes to the character's layer, centred on it, as
@@ -600,6 +1030,7 @@ void draw(PwCanvas* canvas, void*)
 {
     g_last = g_source.snapshot();
     followCharacterOnOpening(g_last);
+    readTyped(canvas);
     const std::size_t index = g_layer;
     View& view = g_views[index];
     float width = 0, height = 0, scale = 1;
@@ -608,7 +1039,7 @@ void draw(PwCanvas* canvas, void*)
     float pointerX = 0, pointerY = 0;
     int clicks = 0, wheel = 0;
     g_host->canvasPointer(canvas, &pointerX, &pointerY, &clicks, &wheel);
-    if (wheel != 0 && !onFilters(pointerX, pointerY)) { // toward the pointer: the map's point under it stays under it (the view's middle without a pointer)
+    if (wheel != 0 && !onButtons(pointerX, pointerY)) { // toward the pointer: the map's point under it stays under it (the view's middle without a pointer)
         const double zoom = std::clamp(view.zoom * std::pow(kZoomStep, wheel), kLeastZoom, kMostZoom);
         if (pointerX >= 0) {
             const double dx = pointerX - width / 2, dy = pointerY - height / 2;
@@ -661,11 +1092,16 @@ void draw(PwCanvas* canvas, void*)
                 if (one.kind == kMixed) // things of several kinds: a neutral bag
                     icons::draw(*g_host, canvas, "bag", one.x, one.y, 9 * scale, 0xFFE8E8E8, 0xE0141414, scale);
                 else
-                    drawPlace(canvas, one.x, one.y, one.kind, one.kind < g_source.kinds.size() ? g_source.kinds[one.kind].colour : kPlaceColour, scale);
+                    drawPlace(canvas, one.x, one.y, one.kind, kindColour(one.kind), scale);
                 if (one.count > 1)
                     drawCount(canvas, one, scale);
             }
-    const Shown* pointed = pointerX >= 0 && !onFilters(pointerX, pointerY) ? shownAt(shown, pointerX, pointerY, kPickRadius * scale) : nullptr;
+    const std::vector<Pin> pins = drawRoute(canvas, screen, player, index, all, scale);
+    if (player) // over the route's line
+        drawPlayer(canvas, screen, *player, index, scale);
+    const Shown* pointed = pointerX >= 0 && !onButtons(pointerX, pointerY) ? shownAt(shown, pointerX, pointerY, kPickRadius * scale) : nullptr;
+    if ((clicks & 2) && pointerX >= 0 && !onButtons(pointerX, pointerY))
+        rightClick(pins, pointed && pointed->count == 1 ? pointed->place : nullptr, pointerX, pointerY, scale);
     if (g_press && !held) { // let go: without a drag, a click where it was pressed (on the legend: a kind shown or hidden)
         const Shown* clicked = g_press->dragged ? nullptr : shownAt(shown, g_press->x, g_press->y, kPickRadius * scale);
         if (!g_press->dragged && clickFilters(g_press->x, g_press->y)) {
@@ -690,17 +1126,37 @@ void draw(PwCanvas* canvas, void*)
         group.name = std::format("{} \xC3\x97{}", kind, pointed->count);
         drawNamed(canvas, screen, group, scale);
     }
-    if (player)
-        drawPlayer(canvas, screen, *player, index, scale);
     drawLayerName(canvas, index, scale);
     drawKeys(canvas, width, height, scale);
     drawFilters(canvas, width, height, scale, all);
+    std::size_t chips = drawViewSwitch(canvas, scale) ? 1 : 0;
+    chips += drawRegionChip(canvas, all, view.centre, scale, chips) ? 1 : 0;
+    drawRouteChip(canvas, scale, chips);
+    drawSearch(canvas, width, scale, places, view.centre);
     if (!whole)
         drawLoading(canvas);
 }
 
 void nav(int key, void*)
 {
+    if (!g_search.empty()) { // the search's keys: the list's arrows, Enter, Space typed, Backspace
+        switch (key) {
+        case PW_NAV_UP: g_searchChoice -= g_searchChoice > 0; return;
+        case PW_NAV_DOWN: g_searchChoice += g_searchChoice + 1 < g_found.size(); return;
+        case PW_NAV_SELECT:
+            if (g_searchChoice < g_found.size())
+                goToFound(g_found[g_searchChoice]);
+            return;
+        case PW_NAV_CHECK: g_search += ' '; return;
+        case PW_NAV_ERASE:
+            while (!g_search.empty() && (static_cast<unsigned char>(g_search.back()) & 0xC0) == 0x80) // a UTF-8 character's tail
+                g_search.pop_back();
+            if (!g_search.empty())
+                g_search.pop_back();
+            return;
+        default: break;
+        }
+    }
     View& view = g_views[g_layer];
     const double step = kPanStep * g_shownWidth / view.zoom;
     const std::size_t count = g_views.size();
@@ -712,8 +1168,15 @@ void nav(int key, void*)
     case PW_NAV_DOWN: view.centre.v -= step, view.centred = true; break;
     case PW_NAV_MORE: view.zoom = std::min(view.zoom * kZoomStep, kMostZoom); break;
     case PW_NAV_LESS: view.zoom = std::max(view.zoom / kZoomStep, kLeastZoom); break;
-    case PW_NAV_NEXT: g_layer = (g_layer + 1) % count, g_findPlayer = false; break;
-    case PW_NAV_PREVIOUS: g_layer = (g_layer + count - 1) % count, g_findPlayer = false; break;
+    case PW_NAV_NEXT:
+    case PW_NAV_PREVIOUS: // the next layer shown: one only there while the character is not passed
+        for (std::size_t tried = 0; tried < count; ++tried) {
+            g_layer = key == PW_NAV_NEXT ? (g_layer + 1) % count : (g_layer + count - 1) % count;
+            if (!g_source.layers[g_layer].onlyThere || g_last.playerLayer == g_layer)
+                break;
+        }
+        g_findPlayer = false;
+        break;
     case PW_NAV_CHECK: // Space: the filters' panel
         g_panelOpen = !g_panelOpen;
         break;
@@ -737,10 +1200,52 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
     g_host = host;
     g_source = std::move(source);
     g_views.assign(g_source.layers.size(), View{});
+    for (std::size_t i = 0; i < g_views.size(); ++i)
+        if (g_source.layers[i].zoom > 0)
+            g_views[i].zoom = g_source.layers[i].zoom;
     g_hidden.assign(g_source.kinds.size(), false);
     loadFilters();
+    loadRoute();
     if (PwPage* page = host->canvasPage(parent, title.c_str(), draw, nav, nullptr))
         host->decorate(page, "map", "");
+}
+
+std::optional<Goal> goal()
+{
+    if (!g_source.guide)
+        return std::nullopt;
+    Stop first;
+    Goal goal;
+    {
+        const std::lock_guard lock(g_routeLock);
+        if (g_route.empty())
+            return std::nullopt;
+        first = g_route.front();
+        goal.count = g_route.size();
+        goal.edit = g_routeEdit;
+    }
+    const auto at = g_source.guide(first.layer, first.place);
+    if (!at)
+        return std::nullopt;
+    goal.x = (*at)[0], goal.y = (*at)[1], goal.z = (*at)[2];
+    goal.name = first.place.name;
+    return goal;
+}
+
+void reached(const Goal& goal)
+{
+    std::string next;
+    {
+        const std::lock_guard lock(g_routeLock);
+        if (g_route.empty() || g_routeEdit != goal.edit) // changed meanwhile: its first stop may be another
+            return;
+        g_route.erase(g_route.begin());
+        ++g_routeEdit;
+        saveRoute();
+        if (!g_route.empty())
+            next = g_route.front().place.name;
+    }
+    g_host->notify((next.empty() ? xm::trf("Route done: {} reached", goal.name) : xm::trf("{} reached. Next: {}", goal.name, next)).c_str());
 }
 
 void sayGone(const std::string& name, bool gone)

@@ -74,6 +74,7 @@ void drawCanvasPage(void* list, float x0, float y0, float x1, float y1, float sc
 bool canvasImage(PwCanvas* canvas, void* texture, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1,
                  std::uint32_t tint);
 void canvasPointer(PwCanvas* canvas, float* x, float* y, int* clicks, int* wheel);
+size_t canvasText(PwCanvas* canvas, char* buffer, size_t capacity, int typing);
 void canvasLoading(PwCanvas* canvas, const char* text);
 void canvasLine(PwCanvas* canvas, float x0, float y0, float x1, float y1, std::uint32_t color, float thickness);
 void canvasCircle(PwCanvas* canvas, float x, float y, float radius, std::uint32_t color, float thickness);

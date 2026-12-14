@@ -79,6 +79,7 @@ struct Mark {
     bool stolen = false, locked = false;
     bool missing = false; // circled in gold (an ingredient a recipe lacks)
     bool pinned = false;  // the map's marker: its arrow whatever the arrows switch, at the radar's edge when far
+    bool goal = false;    // the route's goal (pinned too): its own arrow, larger, in a disc, with its distance
     float bar = -1;       // a health bar's fill, 0 to 1, -1 none
 };
 
@@ -91,8 +92,18 @@ struct Frame {
     std::vector<alerts::SummaryLine> summary;
     double walkedMetres = 0;
     float enemyMetres = -1;
+    // The game's picture's widest aspect (width over height), 0 any: on a wider screen the game draws black bands at its
+    // sides, and the arrows and the edge of the view are the picture's, not the screen's.
+    double widest = 0;
 };
 
 void draw(const PwHost& host, PwCanvas* canvas, Switches& switches, Frame frame);
+
+// The route's goal (the Map tab's first stop) as a mark of its own line `line` (past the page's): its pin, always its
+// arrow, its name with the stops left after it.
+Mark goalMark(double x, double y, double z, const std::string& name, std::size_t count, std::size_t line);
+
+// Only the marks, each with its arrow when pinned (the route's goal with the overlay off): no radar, summary or alert.
+void drawMarksOnly(const PwHost& host, PwCanvas* canvas, const Frame& frame);
 
 } // namespace screen

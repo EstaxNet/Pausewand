@@ -562,6 +562,10 @@ void Menu::type(std::string_view text)
             draft_ += text;
         return;
     }
+    if (open_ && page.isCanvas()) {
+        canvasTyped_ += text;
+        return;
+    }
     if (!open_ || !page.isGrid() || text.empty())
         return;
     page.search_ += text;
@@ -859,6 +863,12 @@ void Menu::handle(Nav nav)
             eraseLastCharacter(shown.search_);
         shown.selected_ = 0;
         shown.filter();
+        return;
+    }
+    // On a drawing page Backspace is its own (a search typed there); Esc leaves it.
+    if (nav == Nav::Erase && shown.isCanvas()) {
+        if (shown.canvasNav_)
+            shown.canvasNav_(nav);
         return;
     }
     if (nav == Nav::Erase)

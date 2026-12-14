@@ -298,6 +298,8 @@ public:
     // The focused text row is being typed in: what it holds so far.
     bool editing() const { return editing_; }
     const std::string& draft() const { return draft_; }
+    // What was typed on a drawing page since it was last asked (its module asks at each draw).
+    std::string takeCanvasTyped() { return std::exchange(canvasTyped_, {}); }
     // The rows pinned to the in-game bar, in menu order (kMaxPinned at most).
     std::vector<const Row*> pinned() const;
     // Whether the bar is drawn while the menu is closed: the player's switch, in the menu's own page.
@@ -364,6 +366,7 @@ private:
     bool binding_ = false;
     bool editing_ = false;
     std::string draft_;
+    std::string canvasTyped_; // typed on a drawing page, not asked yet
     bool showPinned_ = true;
     int textSize_ = 0;
     bool oneSectionOpen_ = false;

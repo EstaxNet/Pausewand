@@ -680,6 +680,13 @@ std::string_view menuVersion()
 #endif
 }
 
+bool knownIcon(std::string_view name)
+{
+    constexpr std::array<std::string_view, 16> kIcons = {"chest", "gem",  "sword", "swords", "leaf", "bag",    "scales", "flame",
+                                                         "pin",   "bottle", "drop", "stone", "rune", "key", "spirit", "scroll"};
+    return std::ranges::contains(kIcons, name);
+}
+
 std::string newerMenuNeeded(std::string_view wanted)
 {
 #ifdef PAUSEWAND_MENU_VERSION
@@ -885,8 +892,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 }
             }
             // the overlay's drawings: another name (a typo) would silently show a ring
-            if (!detect.icon.empty() &&
-                !std::ranges::contains(std::array<std::string_view, 8>{"chest", "gem", "sword", "swords", "leaf", "bag", "scales", "flame"}, detect.icon))
+            if (!detect.icon.empty() && !knownIcon(detect.icon))
                 good = false;
             if (!good) {
                 error = std::format("line {}: mark <label> [icon=<name>] [+hostile] [+treasure] <class> [state <path> <min>-<max>]... [named <path> <name>]... "

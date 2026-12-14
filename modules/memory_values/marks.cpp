@@ -717,6 +717,13 @@ std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t 
     return std::nullopt;
 }
 
+std::array<double, 3> onPage(const std::array<float, 3>& game)
+{
+    std::array<double, 3> page{};
+    toPage(game.data(), page.data());
+    return page;
+}
+
 std::vector<TablePlace> tablePlaces()
 {
     std::vector<TablePlace> places;
@@ -726,15 +733,18 @@ std::vector<TablePlace> tablePlaces()
             continue;
         std::vector<Asset> rows;
         readTablePlaces(line, rows);
-        const Texts* names = table->nameAt ? &categoryTexts(table->nameCategory) : nullptr;
-        for (const Asset& row : rows) {
-            std::string name;
-            if (names)
-                if (const auto id = readAs<std::int32_t>(row.data + *table->nameAt))
-                    if (const auto found = names->find(*id); found != names->end() && !xm::memory::unnamed(found->second))
-                        name = utf8(found->second);
-            places.push_back({line, row.map, row.local[0], row.local[1], row.local[2], std::move(name)});
-        }
+        // A row's text (its name=, its region=): "" without, or unnamed.
+        const auto textOf = [](const Asset& row, const std::optional<std::uint32_t>& at, int category) {
+            if (!at)
+                return std::string();
+            const Texts& texts = categoryTexts(category);
+            const auto id = readAs<std::int32_t>(row.data + *at);
+            const auto found = id ? texts.find(*id) : texts.end();
+            return found != texts.end() && !xm::memory::unnamed(found->second) ? utf8(found->second) : std::string();
+        };
+        for (const Asset& row : rows)
+            places.push_back({line, row.map, row.local[0], row.local[1], row.local[2], textOf(row, table->nameAt, table->nameCategory),
+                              textOf(row, table->regionAt, table->regionCategory)});
     }
     return places;
 }
@@ -754,6 +764,9 @@ void start(const PwHost* host, std::function<bool()> ready)
     source.points = points;
     source.ready = std::move(ready);
     source.say = say;
+    source.goal = mappage::goal;
+    source.widest = g_manifest->camera ? g_manifest->camera->widest : 0;
+    source.reached = mappage::reached;
     if (!g_manifest->overlayHides.empty())
         source.hides = [] { // the game's map, its menus: nothing over them
             return std::ranges::any_of(g_manifest->overlayHides, [](const xm::memory::Manifest::OverlayHide& line) {

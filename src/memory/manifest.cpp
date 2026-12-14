@@ -208,7 +208,7 @@ std::optional<std::vector<int>> categoriesOf(const std::string& text)
     return numbers;
 }
 
-constexpr std::string_view kItemsUsage = "items <Group> names=<n>[,<n>...] [captions=<n>[,<n>...]] kind=<hex> [icon=<hex>] [+nolevels] <Table> [filter]...";
+constexpr std::string_view kItemsUsage = "items <Group> names=<n>[,<n>...] [captions=<n>[,<n>...]] kind=<hex> [icon=<hex>] [mapicon=<name>] [+nolevels] <Table> [filter]...";
 
 // An items line's group, from its row (its options checked); nothing, with `why` for a filter, when a part is wrong.
 std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
@@ -219,6 +219,11 @@ std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
         group.icon = wholeNumber<std::uint32_t>(icon, kHexIcon);
         if (!group.icon)
             return std::nullopt;
+    }
+    group.mapIcon = row.option("mapicon");
+    if (!group.mapIcon.empty() && !xm::knownIcon(group.mapIcon)) {
+        why = "mapicon=<a drawn icon: bottle, drop, stone, rune, key, spirit, scroll, leaf, bag...>";
+        return std::nullopt;
     }
     const auto names = categoriesOf(row.option("names"));
     constexpr int kHex = 16;
@@ -677,8 +682,9 @@ std::string overlayError(const Manifest& manifest)
     if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table.has_value(); }) &&
         !(manifest.params && manifest.tile && manifest.located && manifest.position))
         return "mark +table: needs params, position, area with tile= and located lines (each row's map turned into the character's)";
-    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table && mark.table->nameAt; }) && !manifest.messages)
-        return "mark +table name=: needs a messages line (the game's texts)";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table && (mark.table->nameAt || mark.table->regionAt); }) &&
+        !manifest.messages)
+        return "mark +table name= or region=: needs a messages line (the game's texts)";
     if (manifest.assets && !(manifest.tile && manifest.located && manifest.position))
         return "assets: needs position, area with tile= and located lines (each map's frame turned into the character's)";
     // A camera line alone serves the free camera (the view it turns as).
@@ -729,7 +735,7 @@ std::string summonError(const Manifest& manifest)
     return {};
 }
 
-constexpr std::string_view kCameraUsage = "camera <place> matrix=<hex> fov=<hex> [+yup]";
+constexpr std::string_view kCameraUsage = "camera <place> matrix=<hex> fov=<hex> [widest=<w>:<h>] [+yup]";
 constexpr std::string_view kCharactersUsage = "characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>]";
 constexpr std::string_view kMarkUsage = "mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...";
 
@@ -788,11 +794,26 @@ std::optional<Camera> cameraOf(const std::vector<std::string>& words, std::strin
     };
     const auto place = placeOf(options.rest);
     const auto matrix = number("matrix"), fov = number("fov");
-    if (!place || !matrix || !fov || options.named.size() != 2 || std::ranges::any_of(options.flags, [](const std::string& flag) { return flag != "yup"; })) {
+    // widest=16:9: two whole numbers, neither zero.
+    double widest = 0;
+    const auto aspect = options.named.find("widest");
+    if (aspect != options.named.end()) {
+        const std::string& text = aspect->second;
+        const std::size_t colon = text.find(':');
+        const auto w = colon == std::string::npos ? std::nullopt : wholeNumber<std::uint32_t>(text.substr(0, colon), 10);
+        const auto h = colon == std::string::npos ? std::nullopt : wholeNumber<std::uint32_t>(text.substr(colon + 1), 10);
+        if (!w || !h || *w == 0 || *h == 0) {
+            why = "widest=<width>:<height>, two whole numbers";
+            return std::nullopt;
+        }
+        widest = static_cast<double>(*w) / *h;
+    }
+    const std::size_t named = 2 + (aspect != options.named.end() ? 1 : 0);
+    if (!place || !matrix || !fov || options.named.size() != named || std::ranges::any_of(options.flags, [](const std::string& flag) { return flag != "yup"; })) {
         why = "a place, matrix and fov";
         return std::nullopt;
     }
-    return Camera{*place, *matrix, *fov, options.flags.contains("yup")};
+    return Camera{*place, *matrix, *fov, options.flags.contains("yup"), widest};
 }
 
 // A characters line's name= ("60:NpcParam@C:18"); none when it does not read.
@@ -1032,25 +1053,33 @@ constexpr std::string_view kEveryTreasure = "*"; // a +treasure mark's word for 
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"icon", "map", "position", "name"}, {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why))
+    if (!row || !syntax::onlyKnown(*row, {"icon", "map", "position", "name", "region"}, {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why))
         return std::nullopt;
     MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
     const bool placed = !row->option("map").empty() || !row->option("position").empty();
     if (row->flags.contains("table")) { // a table's rows, each a place on the maps: map=, position=, then the table and filters
-        const std::string usage = "+table map=<hex> position=<hex> [name=<hex>:<category>] <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
+        const std::string usage = "+table map=<hex> position=<hex> [name=<hex>:<category>] [region=<hex>:<category>] <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
         const auto map = wholeNumber<std::uint32_t>(row->option("map"), 16);
         const auto position = wholeNumber<std::uint32_t>(row->option("position"), 16);
         const std::vector<std::string> words = wordsOf(row->payload);
-        const std::string nameText = row->option("name");
-        const std::size_t colon = nameText.find(':');
-        const auto nameAt = colon != std::string::npos ? wholeNumber<std::uint32_t>(std::string_view(nameText).substr(0, colon), 16) : std::nullopt;
-        const auto category = colon != std::string::npos ? wholeNumber<int>(std::string_view(nameText).substr(colon + 1)) : std::nullopt;
-        if (row->flags.size() != 1 || mark.icon.empty() || !map || !position || words.empty() ||
-            (!nameText.empty() && (!nameAt || !category || *category < 0))) {
+        // name= and region=: a text id's place and its category; none without the option, false when it is wrong.
+        const auto textAt = [&](const char* option, std::optional<std::uint32_t>& at, int& category) {
+            const std::string text = row->option(option);
+            if (text.empty())
+                return true;
+            const std::size_t colon = text.find(':');
+            at = colon != std::string::npos ? wholeNumber<std::uint32_t>(std::string_view(text).substr(0, colon), 16) : std::nullopt;
+            const auto number = colon != std::string::npos ? wholeNumber<int>(std::string_view(text).substr(colon + 1)) : std::nullopt;
+            category = number.value_or(-1);
+            return at && category >= 0;
+        };
+        MarkLine::Table table{words.empty() ? std::string() : words.front(), map.value_or(0), position.value_or(0)};
+        if (row->flags.size() != 1 || mark.icon.empty() || !map || !position || words.empty() || !textAt("name", table.nameAt, table.nameCategory) ||
+            !textAt("region", table.regionAt, table.regionCategory)) {
             why = usage;
             return std::nullopt;
         }
-        mark.table = MarkLine::Table{words.front(), *map, *position, nameAt, category.value_or(0)};
+        mark.table = std::move(table);
         for (std::size_t k = 1; k < words.size(); ++k) {
             const auto filter = filterOf(words[k]); // on the row: its bytes, u16 and id
             if (!filter || filter->field == ItemFilter::Field::Digit) {
@@ -1677,7 +1706,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.raises.push_back(std::move(*raise));
         } else if (key == "items") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"names", "captions", "kind", "icon", "weight", "value"}, {"nolevels"}, why))
+            if (!row || !syntax::onlyKnown(*row, {"names", "captions", "kind", "icon", "mapicon", "weight", "value"}, {"nolevels"}, why))
                 return bad(std::string(kItemsUsage));
             auto group = itemGroupOf(*row, why);
             if (!group)

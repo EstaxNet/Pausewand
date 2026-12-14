@@ -37,14 +37,15 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 8
+#define PW_SDK_VERSION_MINOR 9
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
 /* Where an overlay or a drawing page draws, during its draw call only (see overlay, canvasPage). */
 typedef struct PwCanvas PwCanvas;
 
-/* The keys a drawing page gets (canvasPage's nav): the arrows, Enter, Space, Tab and Shift+Tab, + and -. */
+/* The keys a drawing page gets (canvasPage's nav): the arrows, Enter, Space, Tab and Shift+Tab, + and -, Backspace (since
+ * 1.9). */
 enum {
     PW_NAV_UP, PW_NAV_DOWN, PW_NAV_LEFT, PW_NAV_RIGHT, PW_NAV_SELECT,
     PW_NAV_CHECK,    /* Space */
@@ -52,6 +53,7 @@ enum {
     PW_NAV_PREVIOUS, /* Shift+Tab */
     PW_NAV_MORE,     /* +: zoom in */
     PW_NAV_LESS,     /* -: zoom out */
+    PW_NAV_ERASE,    /* Backspace (since 1.9): what canvasText gave, one character less */
 };
 
 typedef struct PwHost {
@@ -278,6 +280,12 @@ typedef struct PwHost {
      * drawn after. The key may be given again (a new picture). For a module making many large pictures (map tiles),
      * to keep only those it shows. Render thread. */
     void (*forgetPicture)(const char* key);
+    /* since 1.9 (PW_HAS(host, canvasText) first): what the player typed on a drawing page since its last draw (UTF-8, in
+     * the player's keyboard layout: letters, digits, signs; a script's "/text/" too), copied into `buffer` up to
+     * `capacity` bytes; returns its whole size. `typing` nonzero: the page takes text, from the next frame on + and - are
+     * typed rather than given as PW_NAV_MORE and PW_NAV_LESS (Space stays PW_NAV_CHECK, Backspace PW_NAV_ERASE). Only in
+     * a drawing page's draw. */
+    size_t (*canvasText)(PwCanvas* canvas, char* buffer, size_t capacity, int typing);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

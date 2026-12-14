@@ -4,6 +4,7 @@
 // player, drawn by the page every engine's module shares (modules/common/overlay).
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -18,6 +19,9 @@ namespace marks {
 // The page, its points read once `ready` says a save is in.
 void start(const PwHost* host, std::function<bool()> ready);
 
+// A point of the game's axes in the overlay's (z up, right-handed); needs the camera line.
+std::array<double, 3> onPage(const std::array<float, 3>& game);
+
 // The kill line's Kill nearby enemies, on `page` (the Player page).
 void addKill(const PwHost* host, PwPage* page);
 
@@ -30,7 +34,8 @@ struct TablePlace {
     std::size_t line = 0;
     std::uint32_t area = 0;
     double x = 0, y = 0, z = 0;
-    std::string name; // its name= text, "" without
+    std::string name;   // its name= text, "" without
+    std::string region; // its region= text, "" without
 };
 std::vector<TablePlace> tablePlaces();
 

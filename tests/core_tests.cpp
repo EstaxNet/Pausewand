@@ -214,7 +214,8 @@ static void action()
     CHECK(calls == 1);
 }
 
-// A drawing page (a map): opened as any page, every key but Back goes to its nav, Back leaves it; drawing is the view's.
+// A drawing page (a map): opened as any page, every key but Back goes to its nav (Backspace too: a search typed
+// there), Back leaves it; drawing is the view's; text typed there waits for it.
 static void canvasPageGetsTheKeys()
 {
     Menu menu("Root");
@@ -226,11 +227,13 @@ static void canvasPageGetsTheKeys()
     menu.toggleOpen();
     menu.handle(Nav::Select); // opens it
     CHECK(menu.current().isCanvas());
-    for (const Nav nav : {Nav::Left, Nav::Up, Nav::More, Nav::Select})
+    for (const Nav nav : {Nav::Left, Nav::Up, Nav::More, Nav::Select, Nav::Erase})
         menu.handle(nav);
-    CHECK((got == std::vector<Nav>{Nav::Left, Nav::Up, Nav::More, Nav::Select}));
+    CHECK((got == std::vector<Nav>{Nav::Left, Nav::Up, Nav::More, Nav::Select, Nav::Erase}) && menu.current().isCanvas());
+    menu.type("cham");
+    CHECK(menu.takeCanvasTyped() == "cham" && menu.takeCanvasTyped().empty());
     menu.handle(Nav::Back);
-    CHECK(!menu.current().isCanvas() && menu.isOpen() && got.size() == 4);
+    CHECK(!menu.current().isCanvas() && menu.isOpen() && got.size() == 5);
 }
 
 // What the game version lacks: greyed rows and grid commands do nothing, until given back.
@@ -3404,6 +3407,10 @@ static void memoryCatalog()
         CHECK(xm::memory::kept(catalog->items[2], 40000, dagByte, dagWord) && !xm::memory::kept(catalog->items[2], 40100, dagByte, dagWord));
     }
     const auto expanded = memoryLines(catalogHead + "items Swords names=11,310 captions=25,312 kind=0 Weapons\n");
+    // mapicon=: a drawn icon for the Map tab, another name refused.
+    const auto iconed = memoryLines(catalogHead + "items Keys names=10 kind=40000000 mapicon=key Goods\n");
+    CHECK(iconed && iconed->items.at(0).mapIcon == "key");
+    CHECK(!memoryLines(catalogHead + "items Keys names=10 kind=40000000 mapicon=kee Goods\n") && error.contains("mapicon"));
     CHECK(expanded && expanded->items.at(0).names == std::vector<int>({11, 310}) && expanded->items[0].captions == std::vector<int>({25, 312}));
     CHECK(!memoryLines(catalogHead + "items Swords names=11,,310 kind=0 Weapons\n") && error.contains("items"));
     // The Overlay page: the camera, the characters around, a switch per mark line.
@@ -3413,7 +3420,7 @@ static void memoryCatalog()
                                                   "mark Enemies icon=swords +hostile byte@6C=6,7\nmark \"Other characters\" icon=ring byte@68=5\n");
     CHECK(marked && marked->camera && marked->characters && marked->marks.size() == 2);
     if (marked && marked->camera && marked->characters && marked->marks.size() == 2) {
-        CHECK(marked->camera->matrix == 0x10 && marked->camera->fov == 0x50 && marked->camera->yUp &&
+        CHECK(marked->camera->matrix == 0x10 && marked->camera->fov == 0x50 && marked->camera->yUp && marked->camera->widest == 0 &&
               marked->camera->place.hops == std::vector<std::uint32_t>({0x1ECF0, 0}));
         CHECK(marked->characters->entry == 0x10 && marked->characters->position.hops == std::vector<std::uint32_t>({0x190, 0x68, 0x70}) &&
               marked->characters->most.hops == std::vector<std::uint32_t>({0x190, 0, 0x13C}));
@@ -3421,6 +3428,12 @@ static void memoryCatalog()
               marked->marks[0].filters.size() == 1 && marked->marks[0].filters[0].at == 0x6C && !marked->marks[1].hostile &&
               marked->marks[1].filters.size() == 1);
     }
+    // widest=: the picture's widest aspect; refused without two whole numbers.
+    const auto banded = memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 widest=16:9 +yup\n"
+                                                  "characters World 1F1E8 entry=10 position=190,68,70\nmark Enemies icon=swords +hostile byte@6C=6,7\n");
+    CHECK(banded && banded->camera && std::abs(banded->camera->widest - 16.0 / 9.0) < 1e-9);
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 widest=16\n") && error.contains("widest"));
+    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 widest=16:0\n") && error.contains("widest"));
     // Negated filters, +named and +unnamed: bosses and people by the name the game gives them.
     const std::string namesHead = overlayHead + "base Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8 0\nparams World+18\n"
                                                 "camera World 1ECF0 0 matrix=10 fov=50\n"
@@ -3458,7 +3471,13 @@ static void memoryCatalog()
     CHECK(!memoryLines(assetsHead + "mark G icon=flame +table position=24 BonfireWarpParam\n") && error.contains("+table map="));
     const auto namedGraces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
                                                       "mark G icon=flame +table map=20 position=24 name=30:19 BonfireWarpParam\n");
-    CHECK(namedGraces && namedGraces->marks[1].table->nameAt == 0x30u && namedGraces->marks[1].table->nameCategory == 19);
+    CHECK(namedGraces && namedGraces->marks[1].table->nameAt == 0x30u && namedGraces->marks[1].table->nameCategory == 19 &&
+          !namedGraces->marks[1].table->regionAt);
+    const auto regionGraces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
+                                                       "mark G icon=flame +table map=20 position=24 name=30:19 region=14:19 BonfireWarpParam\n");
+    CHECK(regionGraces && regionGraces->marks[1].table->regionAt == 0x14u && regionGraces->marks[1].table->regionCategory == 19);
+    CHECK(!memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
+                                    "mark G icon=flame +table map=20 position=24 region=14 BonfireWarpParam\n") && error.contains("region=<hex>:<category>"));
     CHECK(!memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
                                     "mark G icon=flame +table map=20 position=24 name=30 BonfireWarpParam\n") && error.contains("name=<hex>:<category>"));
     CHECK(!memoryLines(assetsHead + "mark G icon=flame +table map=20 position=24 BonfireWarpParam\n") && error.contains("assets line go together"));

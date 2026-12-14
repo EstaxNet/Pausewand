@@ -2,9 +2,11 @@
 
 // The Map tab every kit shares: a drawing page (SDK canvasPage) showing a game's map in layers, each a pyramid of tiles
 // (or one picture: one tile), the character and places on it, moved with the arrows, zoomed with + and - and the
-// wheel, Tab to another layer, Enter back to the character, a place clicked twice gone to. The kit gives the pictures,
-// where things are and the move; the page does the rest.
+// wheel, Tab to another layer, Enter back to the character, a place clicked twice gone to; a place right-clicked is a
+// stop of the player's route, which the overlay guides to in order. The kit gives the pictures, where things are and
+// the move; the page does the rest.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -36,6 +38,8 @@ struct Place {
     std::size_t kind = 0; // its Source::kinds entry (its dot's colour, the legend's line hiding it); ignored without kinds
     std::string picture;  // its own picture's key (Source::picture), "" none: drawn when zoomed in, and on its card
     bool uncovered = true; // where the player's map shows already (Source::uncovers): kept when spoilers are hidden
+    bool taken = false;    // picked up already: never drawn, counted in its kind's progress (Kind::progress)
+    std::string region;    // the region it lies in (shown as it is on its card), "" unknown
 };
 
 // A kind of place (a site of grace, a chest...): its legend's label (translated when shown) and its dots' colour (ABGR).
@@ -45,12 +49,15 @@ struct Kind {
     bool travel = false; // places one goes to (sites of grace, signposts): drawn larger, on top, never grouped
     std::string icon;    // its icon (the Overlay's: chest, gem, flame...); "" a plain dot
     std::string family;  // its family in the filters (translated when shown); "": Travel, else Things to find
+    bool progress = false; // its places say whether they are taken: the filters count "taken/all"
 };
 
 struct Layer {
     std::string label; // translated when shown
     std::vector<Level> levels;
     int tileWidth = 256, tileHeight = 256; // a tile's size in its level's pixels
+    bool onlyThere = false; // shown only while the character is on it (a dungeon's plan): Tab passes it otherwise
+    double zoom = 0;        // its first zoom (screen pixels per first-level pixel), 0 the page's
 };
 
 // What the page shows at a frame, by layer: the character and the places.
@@ -77,9 +84,28 @@ struct Source {
     // The character sent to `place` (clicked twice, on its layer's own map like the character): the kit moves it on
     // its own thread and says how it went.
     std::function<void(std::size_t layer, const Place& place)> go;
+    // Where the overlay sees `place` of `layer` (its frame, metres, z up), none when it cannot (the character on another
+    // map): the route's guidance; may be empty (the route only drawn on the map). The overlay's thread.
+    std::function<std::optional<std::array<double, 3>>(std::size_t layer, const Place& place)> guide;
     // Said when a place clicked twice cannot be reached from where the character is (in English, translated when said).
     std::string unreachable = "No teleport into or out of a dungeon or a cave: only between places of the open map";
 };
+
+inline constexpr std::uint32_t kRouteColour = 0xFF2080FF; // ABGR: the route's orange, apart from the character's yellow
+
+// The route's first stop where the overlay sees it (Source::guide), its name and how many stops are left with it.
+struct Goal {
+    double x = 0, y = 0, z = 0;
+    std::string name;
+    std::size_t count = 0;
+    std::uint64_t edit = 0; // the route as it was then: reached() takes off only that stop
+};
+
+// The route's first stop, none without a route, a guide, or while the guide cannot place it. The overlay's thread.
+std::optional<Goal> goal();
+
+// The goal reached: taken off the route (unless the route changed since), the player told the next one. Any thread.
+void reached(const Goal& goal);
 
 // What the player is told once a kit's go has moved the character to `name`, or failed to (`gone`). Any thread.
 void sayGone(const std::string& name, bool gone);

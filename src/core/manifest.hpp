@@ -639,6 +639,10 @@ std::optional<std::vector<int>> versionNumbers(std::string_view text);
 // 0.4.0 or later (this one is 0.3.0)"); empty when it can, or when `wanted` is not a version (the line's own check).
 std::string newerMenuNeeded(std::string_view wanted);
 
+// Whether `name` is one of the drawn icons of markers and map places (modules/common/overlay_icons): another name (a
+// typo) would silently show a ring.
+bool knownIcon(std::string_view name);
+
 // The menu's own version ("0.7.1"), "" in a build without it.
 std::string_view menuVersion();
 // The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.

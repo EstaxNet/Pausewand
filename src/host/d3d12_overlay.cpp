@@ -245,8 +245,10 @@ struct Renderer {
     POINT scriptCursor{};
     long scriptDrift = 0; // the raw mouse motion since
     bool scriptClick = false;
+    bool scriptRightClick = false; // "@x,y?": a right click there
     bool scriptHeld = false; // "@x,y[" holds the left button there, "@x,y]" lets it go
     bool canvasHeld = false; // the left button down over a drawing page now (render thread)
+    bool canvasTyping = false; // the drawing page shown takes text (canvasText's typing): + and - typed (render thread)
     Clock::time_point noticeUntil;
     HANDLE wrapped = nullptr; // signaled on the first wrapped swapchain
 
@@ -653,6 +655,7 @@ void pointer(Menu& menu, const NavFrame& nav, HWND window)
 {
     const PointerMotion motion = takePointerMotion();
     const bool scriptClick = std::exchange(g.scriptClick, false);
+    const bool rightClick = nav.rightClick || std::exchange(g.scriptRightClick, false);
     if (!menu.isOpen() && g.inputHeld) { // the module holding the input reads the mouse
         g.heldDx += motion.dx;
         g.heldDy += motion.dy;
@@ -697,11 +700,11 @@ void pointer(Menu& menu, const NavFrame& nav, HWND window)
     const auto onCanvas = [&] { return menu.path().size() > 1 && menu.current().isCanvas(); };
     const bool wasOnCanvas = onCanvas(); // before the click: the one that opens a drawing page is not the drawing's
     const bool click = nav.click || scriptClick;
-    if (click || nav.rightClick)
+    if (click || rightClick)
         if (const Hotspot* under = hotspotAt(g.spots, g.pointerX, g.pointerY))
-            menu.click(under->spot, under->index, nav.rightClick);
+            menu.click(under->spot, under->index, rightClick);
     if (wasOnCanvas && onCanvas()) // neither the click that opened it nor one that left it, kept for a later opening
-        g.canvasClicks |= (click ? 1 : 0) | (nav.rightClick ? 2 : 0);
+        g.canvasClicks |= (click ? 1 : 0) | (rightClick ? 2 : 0);
     g.canvasHeld = wasOnCanvas && onCanvas() && (nav.held || g.scriptHeld);
     static int wheel = 0;
     if (onCanvas()) { // the drawing reads the wheel itself (a map zooms)
@@ -735,7 +738,8 @@ void saveSettings(const Menu& menu, Clock::time_point now)
 void applyInput(Menu& menu, HWND window, Clock::time_point now)
 {
     const bool inFront = gameInFront(window);
-    const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), inFront, menu.editing());
+    const bool canvasTyping = g.canvasTyping && menu.isOpen() && menu.path().size() > 1 && menu.current().isCanvas();
+    const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), inFront, menu.editing() || canvasTyping);
     // The menu's key pressed while another program is in front: said once, with what is in front (a report's clue).
     static bool keyOutOfFrontSaid = false;
     if (!inFront && !keyOutOfFrontSaid && (GetAsyncKeyState(g.input.menuKey() & 0xFF) & 0x8000)) {
@@ -788,7 +792,8 @@ void playQueuedLetters(Menu& menu)
         script.swap(g.script);
     }
     // "@x,y" (the game's screen pixels) moves the pointer there, "@x,y!" clicks there too, at the next frame (one click a
-    // script); "@x,y[" presses the left button there and holds it, "@x,y]" lets it go there (a drag).
+    // script); "@x,y?" right-clicks there; "@x,y[" presses the left button there and holds it, "@x,y]" lets it go there
+    // (a drag).
     for (std::size_t at = script.find('@'); at != std::string::npos; at = script.find('@')) {
         float x = 0, y = 0;
         const char* const last = script.data() + script.size();
@@ -801,8 +806,9 @@ void playQueuedLetters(Menu& menu)
         std::size_t end = static_cast<std::size_t>(afterY - script.data());
         const char after = end < script.size() ? script[end] : '\0';
         g.scriptClick = after == '!' || after == '[';
+        g.scriptRightClick = after == '?';
         g.scriptHeld = after == '[' || (g.scriptHeld && after != ']');
-        end += after == '!' || after == '[' || after == ']' ? 1 : 0;
+        end += after == '!' || after == '?' || after == '[' || after == ']' ? 1 : 0;
         g.scriptPointer = std::pair(x, y);
         g.scriptDrift = 0;
         GetCursorPos(&g.scriptCursor);
@@ -2306,6 +2312,7 @@ void canvasText(PwCanvas* canvas, float x, float y, const char* text, std::uint3
 void drawCanvasPage(void* list, float x0, float y0, float x1, float y1, float scale, void (*draw)(PwCanvas*, void*), void* user)
 {
     Canvas canvas{static_cast<ImDrawList*>(list), x1 - x0, y1 - y0, scale, x0, y0};
+    g.canvasTyping = false; // said again by the page's draw (canvasText): a page that never asks takes no text
     draw(reinterpret_cast<PwCanvas*>(&canvas), user);
     g.canvasClicks = 0; // given once
     g.canvasWheel = 0;
@@ -2323,6 +2330,16 @@ void canvasLoading(PwCanvas* canvas, const char* text)
 {
     const Canvas& c = canvasOf(canvas);
     drawLoading(*c.list, g.fonts, c.x0, c.y0, c.x0 + c.width, c.y0 + c.height, c.scale, text ? text : "");
+}
+
+size_t canvasText(PwCanvas*, char* buffer, size_t capacity, int typing)
+{
+    g.canvasTyping = typing != 0;
+    Menu* const menu = g.menu;
+    const std::string typed = menu ? menu->takeCanvasTyped() : std::string();
+    if (buffer)
+        std::memcpy(buffer, typed.data(), std::min(capacity, typed.size()));
+    return typed.size();
 }
 
 void canvasPointer(PwCanvas* canvas, float* x, float* y, int* clicks, int* wheel)

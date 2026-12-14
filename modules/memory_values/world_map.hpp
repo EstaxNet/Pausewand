@@ -4,6 +4,7 @@
 // pieces of the map the player has (their event flags) showing as in the game, the character and the sites of grace
 // over it.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -27,6 +28,8 @@ struct Where {
 struct Character {
     std::function<std::optional<Where>()> here;
     std::function<bool(const Where&, std::string& why)> go;
+    // Where the overlay sees `where` (its frame: mappage::Source::guide), none on another map than the character's.
+    std::function<std::optional<std::array<double, 3>>(const Where&)> seen;
     std::function<void(std::function<void()>)> onWorker;
 };
 

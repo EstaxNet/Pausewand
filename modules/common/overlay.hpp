@@ -5,6 +5,8 @@
 // alert, a session summary, a treasure detector. Drawn by the menu's overlay (SDK 1.2) while the menu is closed; the
 // camera and the points read through the engine's own Source.
 
+#include "map_page.hpp"
+
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -51,6 +53,11 @@ struct Source {
     std::function<bool()> crosshair;
     // True while a crosshair's switch is on: the overlay is drawn then, its marks' switches off too; may be empty.
     std::function<bool()> crosshairOn;
+    // The Map tab's route: its first stop in the view's frame (mappage::goal), guided to even with the overlay off, and
+    // taken off once the camera is there (mappage::reached); may be empty.
+    std::function<std::optional<mappage::Goal>()> goal;
+    std::function<void(const mappage::Goal&)> reached;
+    double widest = 0; // the game's picture's widest aspect, 0 any (screen::Frame::widest)
 };
 
 // Adds the page and starts its threads. Nothing without marks, or with a menu older than SDK 1.2.

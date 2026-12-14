@@ -547,25 +547,29 @@ std::optional<xm::modules::positions::Place> characterPlace()
                                          (*xyz)[2] + row * size};
 }
 
-// The position line's coordinates set so that the character stands at `place`: written as they are, or with a
-// located line or tiles, moved by the difference between `place` and where it stands now (the two frames differ).
-bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
+// The position line's coordinates of `place`: as they are, or with a located line or tiles, those of now moved by the
+// difference between `place` and where the character stands (the two frames differ); none before it stands somewhere.
+std::optional<Coordinates> positionOf(const xm::modules::positions::Place& place)
 {
-    const Coordinates target{static_cast<float>(place.x), static_cast<float>(place.y), static_cast<float>(place.z)};
-    auto xyz = target;
+    Coordinates xyz{static_cast<float>(place.x), static_cast<float>(place.y), static_cast<float>(place.z)};
     if (g_manifest->located || g_manifest->tile) {
         const auto here = characterPlace(); // in the same frame as `place`
         const auto moved = coordinatesAt(*g_manifest->position);
-        if (!here || !moved) {
-            why = "the character is not there yet";
-            return false;
-        }
+        if (!here || !moved)
+            return std::nullopt;
         const double difference[kCoordinates] = {place.x - here->x, place.y - here->y, place.z - here->z};
         for (std::size_t i = 0; i < kCoordinates; ++i)
             xyz[i] = static_cast<float>((*moved)[i] + difference[i]);
     }
+    return xyz;
+}
+
+// The character set at `place` (positionOf).
+bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
+{
+    const auto xyz = positionOf(place);
     const auto at = addressOf(*g_manifest->position);
-    if (at && writeBytes(*at, xyz.data(), sizeof(xyz)))
+    if (xyz && at && writeBytes(*at, xyz->data(), sizeof(*xyz)))
         return true;
     why = "the character is not there yet";
     return false;
@@ -941,6 +945,12 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                    },
                    [](const worldmap::Where& where, std::string& why) {
                        return moveCharacter({std::format("{:02X}", where.area >> kMapShift), where.x, where.y, where.z}, why);
+                   },
+                   [](const worldmap::Where& where) -> std::optional<std::array<double, 3>> {
+                       const std::string map = std::format("{:02X}", where.area >> kMapShift);
+                       const auto here = characterPlace();
+                       const auto xyz = here && here->map == map ? positionOf({map, where.x, where.y, where.z}) : std::nullopt;
+                       return xyz && g_manifest->camera ? std::optional(marks::onPage(*xyz)) : std::nullopt; // another map: no way to it
                    },
                    [](std::function<void()> job) { later(std::move(job)); }});
     freecamera::start(host);

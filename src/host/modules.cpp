@@ -172,6 +172,7 @@ int sdkNav(xm::Nav nav)
     case xm::Nav::PrevGroup: return PW_NAV_PREVIOUS;
     case xm::Nav::More: return PW_NAV_MORE;
     case xm::Nav::Less: return PW_NAV_LESS;
+    case xm::Nav::Erase: return PW_NAV_ERASE;
     default: return -1;
     }
 }
@@ -428,6 +429,7 @@ PwHost hostApi(Menu& menu)
             if (key)
                 forgetModulePicture(key);
         },
+        .canvasText = canvasText,
     };
 }
 

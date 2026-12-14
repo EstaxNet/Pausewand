@@ -43,6 +43,9 @@ constexpr long long kStaleMs = 2000;  // points read longer ago say nothing to t
 constexpr long long kFollowedMs = 2000;
 constexpr double kStrideMetres = 25;
 constexpr double kGoneMarginMetres = 10; // a point nearer the range's edge may only have been walked away from
+// The route's goal reached: the camera this near across and up or down (it follows a few metres behind the character).
+// shortcut: the camera, not the character (no character in the Source); a goal under a floor counts, if ever wrong add one.
+constexpr double kReachedMetres = 6, kReachedHeight = 5;
 
 std::mutex g_lock;
 std::vector<Point> g_points;            // as last read
@@ -53,6 +56,8 @@ std::atomic<float> g_treasureMetres{-1}, g_enemyMetres{-1};
 std::atomic<long long> g_pointsAt{0};
 std::atomic<bool> g_gameHides{false}; // the source's hides said so at the last read: nothing drawn
 std::vector<int> g_done;  // per mark line: points gone while near (emptied, picked up, defeated), under g_lock
+std::optional<mappage::Goal> g_goal; // the route's first stop, as last read, under g_lock
+std::atomic<bool> g_guiding{false};  // a goal read: the overlay drawn for it, the overlay off too
 double g_walked = 0;      // metres, under g_lock
 
 long long nowMs()
@@ -111,7 +116,24 @@ void followSession(const std::vector<Point>& points, const std::vector<bool>& re
     at = now;
 }
 
-// The points of the lines switched on, twice a second; the menu's overlay set while the page is on.
+// The route's goal read again; reached by the camera of now, taken off the route.
+void followGoal()
+{
+    auto goal = g_source.goal && g_source.ready() ? g_source.goal() : std::nullopt;
+    std::optional<View> view;
+    {
+        std::lock_guard lock(g_lock);
+        g_goal = goal;
+        if (g_view && nowMs() - g_viewAt <= kViewFreshMs)
+            view = g_view;
+    }
+    g_guiding = goal.has_value();
+    if (goal && view && std::hypot(goal->x - view->place[0], goal->y - view->place[1]) <= kReachedMetres &&
+        std::abs(goal->z - view->place[2]) <= kReachedHeight)
+        g_source.reached(*goal);
+}
+
+// The points of the lines switched on, twice a second; the menu's overlay set while the page is on (or a goal guided to).
 void readPoints()
 {
     bool drawing = false;
@@ -120,7 +142,8 @@ void readPoints()
         // Registered only once the save's loading is over: a first drawing before that (the game's main menu, its
         // loading screen) leaves the menu invisible for the session in one CryEngine game (CHANGELOG, known issues).
         const bool crosshair = g_source.crosshairOn && g_source.crosshairOn();
-        if (const bool wanted = (g_switches.isOn() || crosshair) && g_source.ready(); wanted != drawing) {
+        followGoal();
+        if (const bool wanted = (g_switches.isOn() || crosshair || g_guiding) && g_source.ready(); wanted != drawing) {
             drawing = wanted;
             g_host->overlay(drawing ? [](PwCanvas* canvas, void*) { draw(canvas); } : nullptr, nullptr);
         }
@@ -179,7 +202,7 @@ void readView()
         std::this_thread::sleep_for(kIdle);
     };
     for (;;) {
-        if (!g_switches.isOn() || !g_source.ready()) {
+        if (!(g_switches.isOn() || g_guiding) || !g_source.ready()) {
             std::this_thread::sleep_for(kIdle);
             continue;
         }
@@ -240,16 +263,20 @@ void draw(PwCanvas* canvas)
         return;
     if (g_source.crosshair && g_source.crosshair())
         drawCrosshair(canvas);
-    if (!g_switches.isOn() || nowMs() - g_viewAt > kViewFreshMs)
+    const bool on = g_switches.isOn();
+    if (!(on || g_guiding) || nowMs() - g_viewAt > kViewFreshMs)
         return;
     std::vector<Point> points;
+    std::optional<mappage::Goal> goal;
     View view{};
     screen::Frame frame;
     {
         std::lock_guard lock(g_lock);
         if (!g_view)
             return;
-        points = g_points;
+        if (on)
+            points = g_points;
+        goal = g_goal;
         view = *g_view;
         for (std::size_t l = 0; l < g_done.size(); ++l)
             frame.summary.push_back({g_source.marks[l].label, g_done[l], screen::lineColor(l)});
@@ -263,10 +290,16 @@ void draw(PwCanvas* canvas)
                     (height / 2.0) / std::tan(view.fov / 2.0)}; // the field of view is vertical
     std::copy(std::begin(view.place), std::end(view.place), frame.centre);
     frame.enemyMetres = fresh(g_enemyMetres);
+    frame.widest = g_source.widest;
     frame.marks.reserve(points.size());
     for (const Point& point : points)
         frame.marks.push_back(markOf(point));
-    screen::draw(*g_host, canvas, g_switches, std::move(frame));
+    if (goal)
+        frame.marks.push_back(screen::goalMark(goal->x, goal->y, goal->z, goal->name, goal->count, g_source.marks.size()));
+    if (on)
+        screen::draw(*g_host, canvas, g_switches, std::move(frame));
+    else
+        screen::drawMarksOnly(*g_host, canvas, frame);
 }
 
 void start(const PwHost* host, Source source)

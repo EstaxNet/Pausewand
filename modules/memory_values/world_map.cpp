@@ -15,6 +15,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -91,6 +92,8 @@ std::optional<std::size_t> g_playerLayer;                           // the layer
 bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
 std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
 bool g_started = false;
+std::optional<std::uint32_t> g_dungeonArea; // the character's area while it is in a dungeon (a map no line draws)
+std::string g_dungeonName;                  // that dungeon's name (a site of grace's in it, else a region), "" none
 
 Point pixelOf(const Line& line, double x, double z)
 {
@@ -234,6 +237,55 @@ std::optional<std::size_t> layerOf(std::uint32_t original, std::uint32_t frame)
     return std::nullopt;
 }
 
+// ---- The dungeon's plan: a layer past the worldmap lines' (dungeonLayer), shown while the character is in a dungeon
+// (a map no line draws): that dungeon's places seen from above in its own frame, the character among them. The game
+// draws no map of it: no walls, only the places. Never a teleport there (addPlace); the route guides there.
+
+constexpr double kDungeonScale = 5; // first-level pixels a metre: a room is large enough to tell its things apart
+
+std::size_t dungeonLayer()
+{
+    return g_maps.size();
+}
+
+// A dungeon: its map, column and row (the part left out).
+std::uint32_t dungeonOf(std::uint32_t area)
+{
+    return area >> kRowShift;
+}
+
+// A dungeon's place as moves take it: its block's corner added (as Character::here's place is turned into the
+// character's own, moveCharacter's frame), its map byte the frame.
+Framed inDungeon(const Where& place)
+{
+    const double size = g_manifest->tile;
+    return Framed{place.area >> kMapShift, place.x + ((place.area >> kColumnShift) & kByteMask) * size, place.y,
+                  place.z + ((place.area >> kRowShift) & kByteMask) * size, true};
+}
+
+// `made` (its name, kind... set) added to the layers it shows on: its worldmap layer (framed), and the dungeon's plan
+// when it lies in the character's dungeon.
+void addPlace(std::vector<std::vector<mappage::Place>>& places, std::vector<std::vector<std::uint32_t>>& areas, mappage::Place made,
+              const Where& where, const std::vector<Conversion>& conversions, const std::optional<std::uint32_t>& dungeon)
+{
+    const auto there = framed(where, conversions);
+    if (const auto layer = there ? layerOf(where.area >> kMapShift, there->frame) : std::nullopt) {
+        made.at = pixelOf(*g_maps[*layer]->line, there->x, there->z);
+        made.x = there->x, made.y = there->y, made.z = there->z, made.direct = there->direct;
+        places[*layer].push_back(made);
+        areas[*layer].push_back(where.area);
+    }
+    if (dungeon && dungeonOf(where.area) == dungeonOf(*dungeon)) {
+        const Framed plan = inDungeon(where);
+        made.at = {plan.x * kDungeonScale, plan.z * kDungeonScale};
+        // Not gone to: the character's place written in a dungeon, the game takes it for the open world's tile there (its
+        // area changes, the dungeon unloads): seen 2026-12-14, the character in the dark.
+        made.x = plan.x, made.y = plan.y, made.z = plan.z, made.direct = false;
+        places[dungeonLayer()].push_back(std::move(made));
+        areas[dungeonLayer()].push_back(where.area);
+    }
+}
+
 // The treasures of every map file the treasurefiles lines name (the map's thread's): their map's area, the treasure, and
 // once the lots are loaded, the mark taking it (none: no mark takes it, or not known yet).
 struct MapTreasure {
@@ -271,7 +323,9 @@ bool readTreasures(const Reader& reader, const std::string& path, std::uint32_t 
 }
 
 // The treasures not taken yet, as places on their layers (a mark's name, the treasures' colour).
-void treasurePlaces(const std::vector<Conversion>& conversions, std::vector<std::vector<mappage::Place>>& places)
+// `areas` beside `places`: each place's area int (its map, tile or block, part), for its region.
+void treasurePlaces(const std::vector<Conversion>& conversions, std::vector<std::vector<mappage::Place>>& places,
+                    std::vector<std::vector<std::uint32_t>>& areas, const std::optional<std::uint32_t>& dungeon)
 {
     for (MapTreasure& at : g_treasures) {
         if (!at.marked) {
@@ -279,21 +333,51 @@ void treasurePlaces(const std::vector<Conversion>& conversions, std::vector<std:
             // Asked again while none or unnamed: the lots, and the texts naming them, may come later.
             at.marked = at.mark && (!at.mark->name.empty() || !g_manifest->treasures->itemAt);
         }
-        // As the overlay: a lot without a flag never says taken, so it is left out.
-        if (!at.mark || at.mark->flag == 0 || marks::flagSet(at.mark->flag).value_or(true))
-            continue; // no mark takes it, no flag, or taken (or its flag unread)
+        // As the overlay: a lot without a flag never says taken, so it is left out; taken, it is kept for the progress.
+        const auto taken = at.mark && at.mark->flag != 0 ? marks::flagSet(at.mark->flag) : std::nullopt;
+        if (!taken)
+            continue; // no mark takes it, no flag, or its flag unread
         if (at.picture.empty() && at.mark->itemCategory >= 0)
             at.picture = catalog::itemPictureKey(at.mark->itemCategory, at.mark->itemId);
         if (!at.groupKind && at.mark->everyTreasure && at.mark->itemCategory >= 0) // its items line's kind, rather than "any"
             if (const auto kind = g_groupKinds.find(catalog::itemGroup(at.mark->itemCategory, at.mark->itemId)); kind != g_groupKinds.end())
                 at.groupKind = kind->second;
         const auto& [x, y, z] = at.treasure.position;
-        const auto there = framed({at.area, x, y, z}, conversions);
-        const auto layer = there ? layerOf(at.area >> kMapShift, there->frame) : std::nullopt;
-        if (layer)
-            places[*layer].push_back({pixelOf(*g_maps[*layer]->line, there->x, there->z), there->x, there->y, there->z, there->direct,
-                                      at.mark->name.empty() ? xm::tr(g_manifest->marks[at.mark->line].label.c_str()) : at.mark->name,
-                                      at.groupKind.value_or(g_kindOf[at.mark->line].value_or(0)), at.picture});
+        mappage::Place made{{}, 0, 0, 0, false, at.mark->name.empty() ? xm::tr(g_manifest->marks[at.mark->line].label.c_str()) : at.mark->name,
+                            at.groupKind.value_or(g_kindOf[at.mark->line].value_or(0)), at.picture, true, *taken};
+        addPlace(places, areas, std::move(made), {at.area, x, y, z}, conversions, dungeon);
+    }
+}
+
+// Whether `map` is one a layer draws (its own, or one its only= lists: an underground), not a dungeon's.
+bool layerMap(std::uint32_t map)
+{
+    return std::ranges::any_of(g_maps, [map](const auto& each) { return each->line->area == map || std::ranges::contains(each->line->only, map); });
+}
+
+// Each place's region: a row with its own (a site of grace, region=) keeps it; any other place gets the nearest one's
+// on its layer, in a dungeon (a map no layer owns) one of that same dungeon (map and block), in the open world one of it.
+void placeRegions(std::vector<std::vector<mappage::Place>>& places, const std::vector<std::vector<std::uint32_t>>& areas)
+{
+    constexpr unsigned kDungeonShift = kRowShift; // the map and its block: one dungeon
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        std::vector<std::size_t> regions; // the places saying their region
+        for (std::size_t k = 0; k < places[i].size(); ++k)
+            if (!places[i][k].region.empty())
+                regions.push_back(k);
+        for (std::size_t k = 0; k < places[i].size(); ++k) {
+            mappage::Place& place = places[i][k];
+            if (!place.region.empty())
+                continue;
+            const bool dungeon = !layerMap(areas[i][k] >> kMapShift);
+            double best = std::numeric_limits<double>::max();
+            for (const std::size_t n : regions) {
+                const bool sameWorld = dungeon ? (areas[i][n] >> kDungeonShift) == (areas[i][k] >> kDungeonShift) : layerMap(areas[i][n] >> kMapShift);
+                const double distance = std::hypot(places[i][n].at.u - place.at.u, places[i][n].at.v - place.at.v);
+                if (sameWorld && distance < best)
+                    best = distance, place.region = places[i][n].region;
+            }
+        }
     }
 }
 
@@ -313,16 +397,26 @@ void readPieces(const std::vector<Conversion>& conversions)
                 obtained[i] |= 1u << bit;
         }
     }
-    std::vector<std::vector<mappage::Place>> places(g_maps.size());
-    for (const marks::TablePlace& place : marks::tablePlaces()) {
-        const auto there = framed({place.area, place.x, place.y, place.z}, conversions);
-        const auto layer = there ? layerOf(place.area >> kMapShift, there->frame) : std::nullopt;
-        if (layer)
-            places[*layer].push_back({pixelOf(*g_maps[*layer]->line, there->x, there->z), there->x, there->y, there->z, there->direct,
-                                      place.name.empty() ? xm::tr(g_manifest->marks[place.line].label.c_str()) : place.name,
-                                      g_kindOf[place.line].value_or(0)});
+    std::optional<std::uint32_t> dungeon;
+    {
+        const std::lock_guard lock(g_lock);
+        dungeon = g_dungeonArea;
     }
-    treasurePlaces(conversions, places);
+    std::vector<std::vector<mappage::Place>> places(g_maps.size() + 1); // the dungeon's plan last
+    std::vector<std::vector<std::uint32_t>> areas(g_maps.size() + 1);   // beside each place: its area int
+    std::string dungeonName;
+    for (const marks::TablePlace& place : marks::tablePlaces()) {
+        mappage::Place made{{}, 0, 0, 0, false, place.name.empty() ? xm::tr(g_manifest->marks[place.line].label.c_str()) : place.name,
+                            g_kindOf[place.line].value_or(0)};
+        made.region = place.region;
+        if (dungeon && dungeonOf(place.area) == dungeonOf(*dungeon) && dungeonName.empty())
+            dungeonName = place.name; // its site of grace's name: the dungeon's, as the game says it there
+        addPlace(places, areas, std::move(made), {place.area, place.x, place.y, place.z}, conversions, dungeon);
+    }
+    treasurePlaces(conversions, places, areas, dungeon);
+    placeRegions(places, areas);
+    if (dungeonName.empty() && !places[dungeonLayer()].empty())
+        dungeonName = places[dungeonLayer()].front().region;
     // Uncovered: on a first-level tile the player's pieces draw (its mask meets them); a tile no piece draws (the sea)
     // shows from the start.
     for (std::size_t i = 0; i < g_maps.size(); ++i)
@@ -336,20 +430,29 @@ void readPieces(const std::vector<Conversion>& conversions)
     const std::lock_guard lock(g_lock);
     g_obtained = std::move(obtained);
     g_places = std::move(places);
+    g_dungeonName = std::move(dungeonName);
 }
 
 void readCharacter(const std::vector<Conversion>& conversions)
 {
     const auto where = g_character.here();
     const auto there = where ? framed(*where, conversions) : std::nullopt;
-    const auto layer = there ? layerOf(where->area >> kMapShift, there->frame) : std::nullopt;
-    std::vector<std::optional<Point>> player(g_maps.size());
-    if (layer)
+    auto layer = there ? layerOf(where->area >> kMapShift, there->frame) : std::nullopt;
+    std::vector<std::optional<Point>> player(g_maps.size() + 1);
+    if (layer) // in a dungeon too: at its entrance on the open world's map
         player[*layer] = pixelOf(*g_maps[*layer]->line, there->x, there->z);
+    std::optional<std::uint32_t> dungeon;
+    if (where && !layerMap(where->area >> kMapShift)) { // in a dungeon: its plan is the character's layer
+        dungeon = where->area;
+        const Framed plan = inDungeon(*where);
+        player[dungeonLayer()] = Point{plan.x * kDungeonScale, plan.z * kDungeonScale};
+        layer = dungeonLayer();
+    }
     const std::lock_guard lock(g_lock);
     g_player = std::move(player);
     g_playerLayer = layer;
-    g_playerDirect = there && there->direct;
+    g_playerDirect = !dungeon && there && there->direct;
+    g_dungeonArea = dungeon;
 }
 
 void run()
@@ -421,6 +524,8 @@ void run()
 // unless the map has no such tile.
 void* tilePicture(std::size_t index, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending)
 {
+    if (index == dungeonLayer())
+        return nullptr; // the dungeon's plan: no picture, the places alone
     Map& map = *g_maps[index];
     // A coarser level's tile starting beyond the finest level's extent: the game's files have some (a column right of
     // the map at the coarsest level), its own map never shows them.
@@ -477,13 +582,27 @@ mappage::Snapshot snapshot()
         g_started = true;
         std::thread(run).detach();
     }
-    return {g_player, g_playerLayer, g_playerDirect, g_places};
+    std::vector<std::string> names(g_maps.size() + 1);
+    names[dungeonLayer()] = g_dungeonName;
+    return {g_player, g_playerLayer, g_playerDirect, g_places, std::move(names)};
 }
 
 // A place clicked twice: the character moved there on the worker, in the layer's map.
+// The map a layer's places are moved in: its line's, the dungeon's the character is in for the plan; none out of it.
+std::optional<std::uint32_t> mapOf(std::size_t layer)
+{
+    if (layer < g_maps.size())
+        return g_maps[layer]->line->area;
+    const std::lock_guard lock(g_lock);
+    return g_dungeonArea ? std::optional(*g_dungeonArea >> kMapShift) : std::nullopt;
+}
+
 void go(std::size_t layer, const mappage::Place& place)
 {
-    const Where target{g_maps[layer]->line->area << kMapShift, place.x, place.y, place.z};
+    const auto map = mapOf(layer);
+    if (!map)
+        return;
+    const Where target{*map << kMapShift, place.x, place.y, place.z};
     const std::string name = place.name;
     g_character.onWorker([target, name] {
         std::string why;
@@ -518,19 +637,31 @@ void add(const PwHost* host, PwPage* parent, Character character)
             continue;
         g_kindOf[i] = source.kinds.size();
         source.kinds.push_back({mark.label, kindColour(source.kinds.size()), mark.table.has_value(), mark.icon, // a table's rows: travel points
-                                mark.table ? "Travel" : "Treasures"});
+                                mark.table ? "Travel" : "Treasures", !mark.table}); // treasures say when they are taken
     }
     // Then a kind per items line, for the treasures a catch-all mark takes (its item's line: crafting materials...).
     for (const xm::memory::ItemGroup& group : g_manifest->treasureFiles.empty() ? std::vector<xm::memory::ItemGroup>{} : g_manifest->items)
         if (g_groupKinds.try_emplace(group.group, source.kinds.size()).second)
-            source.kinds.push_back({group.group, kindColour(source.kinds.size()), false, "bag", "Items"});
+            source.kinds.push_back({group.group, kindColour(source.kinds.size()), false, group.mapIcon.empty() ? "bag" : group.mapIcon, "Items", true});
     source.picture = catalog::itemPicture;
     source.uncovers = true; // the pieces of the map the player has
     source.tile = tilePicture;
-    source.ready = [](std::size_t index) { return g_maps[index]->masksRead.load(); };
-    source.middle = [](std::size_t index) { return middleOf(*g_maps[index]); };
+    source.layers.push_back({"Dungeon", {{1, 0, 0}}, kTileSide, kTileSide, true, 1.0}); // dungeonLayer(): only while in one
+    source.ready = [](std::size_t index) { return index == dungeonLayer() || g_maps[index]->masksRead.load(); };
+    source.middle = [](std::size_t index) { return index == dungeonLayer() ? Point{} : middleOf(*g_maps[index]); };
     source.snapshot = snapshot;
     source.go = go;
+    source.guide = [](std::size_t layer, const mappage::Place& place) -> std::optional<std::array<double, 3>> {
+        const auto map = mapOf(layer);
+        if (!map)
+            return std::nullopt;
+        if (layer == dungeonLayer()) { // a stop of another dungeon's plan (its map byte may be this one's): no way to it
+            const std::lock_guard lock(g_lock);
+            if (layer >= g_places.size() || std::ranges::none_of(g_places[layer], [&](const mappage::Place& p) { return p.x == place.x && p.z == place.z; }))
+                return std::nullopt;
+        }
+        return g_character.seen(Where{*map << kMapShift, place.x, place.y, place.z});
+    };
     mappage::add(host, parent, g_maps.front()->line->label, std::move(source)); // the first layer names it
 }
 
