@@ -735,7 +735,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         if (key == "button" || key == "hold" || key == "mark") {
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
             if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {}, {"effect", "grant"}, error)
-                         : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, error)
+                         : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map"}, error)
                                          : syntax::onlyKnown(*row, {}, {}, error)))
                 row.reset();
             if (row && row->flags.contains("effect") && row->flags.contains("grant"))
@@ -854,6 +854,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             detect.label = row->label;
             detect.hostile = row->flags.contains("hostile");
             detect.treasure = row->flags.contains("treasure");
+            detect.onMap = row->flags.contains("map");
             detect.icon = row->option("icon");
             std::istringstream parts{row->payload};
             bool good = parts >> detect.objectClass && !detect.objectClass.starts_with('|') &&
@@ -876,6 +877,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                            whole(range.data() + dash + 1, range.data() + range.size(), condition.max) && byte(condition.min) &&
                            byte(condition.max) && condition.min <= condition.max;
                     detect.conditions.push_back(std::move(condition));
+                } else if (word == "loot") {
+                    good = parts >> detect.lootPath >> detect.lootTable && detect.lootTable.starts_with('/');
+                } else if (word == "lootmoney") {
+                    good = static_cast<bool>(parts >> detect.lootMoneyPath >> detect.lootMoneyName);
+                } else if (word == "lootitem") {
+                    std::string item;
+                    good = static_cast<bool>(parts >> item);
+                    detect.lootItems.push_back(std::move(item));
                 } else if (word == "named" && parts >> condition.path >> condition.name) {
                     detect.conditions.push_back(std::move(condition));
                 } else if (word == "tagged" && parts >> condition.path >> condition.tag) {
@@ -894,9 +903,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             // the overlay's drawings: another name (a typo) would silently show a ring
             if (!detect.icon.empty() && !knownIcon(detect.icon))
                 good = false;
+            if (detect.lootPath.empty() != detect.lootItems.empty() || (!detect.lootMoneyPath.empty() && detect.lootPath.empty()))
+                good = false; // loot and its items go together; lootmoney with them
             if (!good) {
-                error = std::format("line {}: mark <label> [icon=<name>] [+hostile] [+treasure] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
-                                    "[tagged <path> <name>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]", number);
+                error = std::format("line {}: mark <label> [icon=<name>] [+hostile] [+treasure] [+map] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
+                                    "[tagged <path> <name>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]", number);
                 return std::nullopt;
             }
             manifest.detects.push_back(std::move(detect));
@@ -1579,11 +1590,19 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " +hostile";
         if (detect.treasure)
             text += " +treasure";
+        if (detect.onMap)
+            text += " +map";
         text += " " + detect.objectClass;
         for (const ManifestDetect::Condition& condition : detect.conditions)
             text += !condition.tag.empty()   ? std::format(" tagged {} {}", condition.path, condition.tag)
                     : condition.name.empty() ? std::format(" state {} {}-{}", condition.path, condition.min, condition.max)
                                              : std::format(" named {} {}", condition.path, condition.name);
+        if (!detect.lootPath.empty())
+            text += std::format(" loot {} {}", detect.lootPath, detect.lootTable);
+        for (const std::string& item : detect.lootItems)
+            text += " lootitem " + item;
+        if (!detect.lootMoneyPath.empty())
+            text += std::format(" lootmoney {} {}", detect.lootMoneyPath, detect.lootMoneyName);
         for (const auto& [word, path] : kDetectPaths)
             if (!(detect.*path).empty())
                 text += std::format(" {} {}", word, detect.*path);

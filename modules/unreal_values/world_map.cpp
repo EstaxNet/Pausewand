@@ -7,12 +7,14 @@
 #include "world_map.hpp"
 
 #include "objects.hpp"
+#include "overlay.hpp"
 #include "positions.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/holder.hpp"
 #include "../common/map_page.hpp"
+#include "../common/overlay_screen.hpp"
 
 #include <pausewand.h>
 
@@ -25,6 +27,8 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <set>
+#include <charconv>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -63,6 +67,18 @@ struct Layer {
     bool placesRead = false;                 // the table read (the holder's thread only)
     std::string name;                        // as the game names it (maplabel), "" until read (g_lock)
     bool nameRead = false;                   // the holder's thread only
+    // The overlay's +map lines' things met on it, by actor's name (rememberThings; under g_lock).
+    struct Thing {
+        std::size_t line = 0;          // its mark line
+        std::array<double, 3> at{};    // centimetres
+        mappage::Point point;          // on the picture
+        std::string title;
+        bool usedUp = false;
+        bool seenNow = false;          // seen this session: gone from the game near the character, picked up
+        std::uintptr_t definition = 0; // its item's, once seen this session (its picture); not kept
+        std::optional<unsigned> missedSince; // the overlay's walks when first missed near the character; none while seen
+    };
+    std::map<std::string, Thing> things;
 };
 
 std::mutex g_lock;                                           // guards the layers' tiles, points, places, and the queue
@@ -71,6 +87,13 @@ std::vector<std::pair<std::size_t, std::size_t>> g_waiting;  // tiles asked (lay
 std::atomic<bool> g_passQueued = false;                      // one tiles pass at a time
 std::atomic<unsigned> g_holds = 0;                           // teleports held in the air so far (moveHeld)
 std::uintptr_t g_lastHeld = 0;                               // the movement component the last one held (the holder's thread)
+
+std::vector<xm::ManifestDetect> g_marks;            // the overlay's mark lines (start's)
+std::function<void*(std::uintptr_t)> g_picture;     // start's: an item definition's icon
+std::vector<std::optional<std::size_t>> g_thingKinds; // by mark line: its kind on the page (+map lines)
+bool g_thingsChanged = false;                         // under g_lock: not saved yet
+const char* const kThingsFile = "map-things.txt";     // a thing a line: layer, actor, mark line, x y z, u v, used up, title
+constexpr std::size_t kThingFields = 10;
 
 // The tile's texture path: {x} its column, {y} its row from the top.
 std::string pathOf(const xm::ManifestWorldMap& line, int column, int row)
@@ -329,16 +352,6 @@ std::optional<std::function<std::string(std::uintptr_t row)>> rowTexts(const xm:
     };
 }
 
-// A DataTable's row structure (its RowStruct), 0 if none. The holder's thread.
-std::uintptr_t rowStructOf(const xm::unreal::Reader& ue, std::uintptr_t table)
-{
-    const std::uintptr_t at = table ? objects::fieldAddress(ue, *g_host, table, "RowStruct") : 0;
-    std::uintptr_t structure = 0;
-    if (at)
-        g_host->read(at, &structure, sizeof structure);
-    return structure;
-}
-
 // Whether a row's name is `wanted`: an FName ignores case, and the engine spells it as it first met it.
 bool sameName(const std::string& name, const std::string& wanted)
 {
@@ -351,7 +364,7 @@ void readName(const xm::unreal::Reader& ue, Layer& layer)
     layer.nameRead = true;
     const xm::ManifestWorldMap& line = layer.line;
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.labelTable, false);
-    const auto texts = table ? rowTexts(ue, rowStructOf(ue, table), line.labelField) : std::nullopt;
+    const auto texts = table ? rowTexts(ue, objects::rowStructOf(ue, *g_host, table), line.labelField) : std::nullopt;
     std::string name;
     for (const objects::TableRow& row : texts ? objects::tableRows(ue, *g_host, table) : std::vector<objects::TableRow>{})
         if (sameName(row.name, line.labelRow))
@@ -369,7 +382,7 @@ void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
     layer.placesRead = true;
     const xm::ManifestWorldMap& line = layer.line;
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.placesTable, false);
-    const std::uintptr_t rowStruct = rowStructOf(ue, table);
+    const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
     const auto field = rowStruct ? objects::fieldOf(ue, rowStruct, line.placesField) : std::nullopt;
     // Only a place's structures: another of the same size (an FRotator, an FText) would give places anywhere.
     const std::string kind = field && field->type == "StructProperty" && field->structure ? ue.nameOf(field->structure) : "";
@@ -577,6 +590,127 @@ void* tile(std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, boo
     return nullptr;
 }
 
+// ---- The things of the overlay's +map lines met around the character, remembered by layer and kept in the player's
+// store: the map shows them, used up or not (their kind's progress), as the character goes.
+
+// The things saved; read once at start. Their layer and line by label: another manifest's leave the unknown out.
+void loadThings()
+{
+    const std::size_t size = g_host->fileRead(kThingsFile, nullptr, 0);
+    if (size == static_cast<std::size_t>(-1))
+        return;
+    std::string text(size, '\0');
+    g_host->fileRead(kThingsFile, text.data(), text.size());
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = std::min(text.find('\n', start), text.size());
+        std::vector<std::string> fields;
+        for (std::size_t at = start; at <= end;) {
+            const std::size_t tab = std::min(text.find('\t', at), end);
+            fields.push_back(text.substr(at, tab - at));
+            at = tab + 1;
+        }
+        start = end + 1;
+        if (fields.size() != kThingFields)
+            continue;
+        const auto layer = std::ranges::find_if(g_layers, [&](const Layer& each) { return each.line.label == fields[0]; });
+        const auto mark = std::ranges::find(g_marks, fields[2], &xm::ManifestDetect::label);
+        if (layer == g_layers.end() || mark == g_marks.end())
+            continue;
+        Layer::Thing thing;
+        thing.line = static_cast<std::size_t>(mark - g_marks.begin());
+        double numbers[5] = {};
+        bool read = true;
+        for (std::size_t i = 0; i < 5; ++i)
+            read = read && std::from_chars(fields[3 + i].data(), fields[3 + i].data() + fields[3 + i].size(), numbers[i]).ec == std::errc{};
+        if (!read || !g_thingKinds[thing.line])
+            continue;
+        thing.at = {numbers[0], numbers[1], numbers[2]};
+        thing.point = {numbers[3], numbers[4]};
+        thing.usedUp = fields[8] == "1";
+        thing.title = fields[9];
+        layer->things[fields[1]] = std::move(thing);
+    }
+}
+
+// The things written back, when they changed. Under g_lock.
+void saveThings()
+{
+    if (!g_thingsChanged)
+        return;
+    g_thingsChanged = false;
+    std::string text;
+    for (const Layer& layer : g_layers)
+        for (const auto& [id, thing] : layer.things)
+            text += std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", layer.line.label, id, g_marks[thing.line].label, thing.at[0], thing.at[1],
+                                thing.at[2], thing.point.u, thing.point.v, thing.usedUp ? 1 : 0, thing.title);
+    g_host->fileWrite(kThingsFile, text.data(), text.size());
+}
+
+// A game's title on one line: some break theirs ("Bracelet\nd'ambre"), which the file's lines and tabs cannot hold.
+std::string oneLine(std::string title)
+{
+    std::ranges::replace_if(title, [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
+    return title;
+}
+
+// The overlay's last pass on the layer the character is on: each thing remembered (its place on the picture), used up
+// as the game says; one seen this session, near the character and gone from the game while the overlay walked the whole
+// object table again, picked up (an item the game destroys). The holder's thread.
+void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::array<double, 3>& here)
+{
+    constexpr double kGoneCm = 2000;   // nearer than this, a thing gone is not one only left behind
+    // Walks begun after the first miss: one whole walk since weighed every live object again (a load or a save reloaded
+    // makes new objects, met only as the walk reaches them).
+    constexpr unsigned kGoneWalks = 2;
+    static unsigned long long used = 0; // the pass taken last
+    unsigned long long when = 0;
+    unsigned walks = 0;
+    const std::vector<overlay::Thing> seen = overlay::things(when, walks);
+    if (when == 0 || when == used)
+        return;
+    used = when;
+    Layer& layer = g_layers[index];
+    std::vector<std::array<double, 3>> spots;
+    for (const overlay::Thing& thing : seen)
+        spots.push_back(thing.at);
+    const std::vector<std::optional<mappage::Point>> points = spots.empty() ? std::vector<std::optional<mappage::Point>>{} : mapPoints(ue, layer.line, spots);
+    const std::lock_guard lock(g_lock);
+    std::set<std::string> now;
+    for (std::size_t i = 0; i < seen.size() && i < points.size(); ++i) {
+        const overlay::Thing& thing = seen[i];
+        if (!points[i] || thing.line >= g_thingKinds.size() || !g_thingKinds[thing.line])
+            continue; // not on this layer's picture
+        now.insert(thing.id);
+        auto [kept, made] = layer.things.try_emplace(thing.id);
+        Layer::Thing& known = kept->second;
+        g_thingsChanged = g_thingsChanged || made || known.usedUp != thing.usedUp || known.title != oneLine(thing.title);
+        known = {thing.line, thing.at, *points[i], oneLine(thing.title), thing.usedUp, true, thing.definition, std::nullopt};
+    }
+    // The projection failing (a load under way) places none: nothing says a thing is gone then.
+    const bool unplaced = !points.empty() && std::ranges::none_of(points, [](const auto& point) { return point.has_value(); });
+    for (auto& [id, known] : layer.things) {
+        const bool near = std::hypot(known.at[0] - here[0], known.at[1] - here[1], known.at[2] - here[2]) < kGoneCm;
+        if (now.contains(id) || !known.seenNow || known.usedUp || !near) {
+            known.missedSince.reset();
+            continue;
+        }
+        if (unplaced)
+            continue;
+        if (!known.missedSince) {
+            known.missedSince = walks;
+        } else if (walks - *known.missedSince >= kGoneWalks) {
+            known.usedUp = true;
+            g_thingsChanged = true;
+        }
+    }
+    static unsigned long long savedAt = 0;
+    constexpr unsigned long long kSaveEveryMs = 10000;
+    if (when - savedAt >= kSaveEveryMs) {
+        savedAt = when;
+        saveThings();
+    }
+}
+
 mappage::Snapshot snapshot()
 {
     const std::lock_guard lock(g_lock);
@@ -589,23 +723,47 @@ mappage::Snapshot snapshot()
             now.playerDirect = true; // no dungeon frames
         }
         now.places.push_back(layer.places);
+        for (const auto& [id, thing] : layer.things) {
+            mappage::Place place{thing.point, thing.at[0], thing.at[1], thing.at[2], true,
+                                 thing.title.empty() ? g_marks[thing.line].label : thing.title, *g_thingKinds[thing.line]};
+            place.taken = thing.usedUp;
+            if (thing.definition)
+                place.picture = std::format("{:x}", thing.definition);
+            now.places.back().push_back(std::move(place));
+        }
         now.layerNames.push_back(layer.name);
-        for (mappage::Place& place : now.places.back())
+        // Each map is a region of its own: its places said to lie there (their card, the region's progress).
+        const std::string region = layer.name.empty() ? std::string(xm::tr(layer.line.label.c_str())) : layer.name;
+        for (mappage::Place& place : now.places.back()) {
             place.name = xm::tr(place.name.c_str()); // the language chosen now: the player may change it
+            place.region = region;
+        }
     }
     return now;
 }
 
 } // namespace
 
-void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const std::vector<xm::ManifestWorldMap>& lines)
+void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const std::vector<xm::ManifestWorldMap>& lines,
+           const std::vector<xm::ManifestDetect>& marks, std::function<void*(std::uintptr_t definition)> picture)
 {
     if (lines.empty())
         return;
     g_host = host;
     g_holder = &holder;
+    g_marks = marks;
+    g_picture = std::move(picture);
     for (const xm::ManifestWorldMap& line : lines)
         g_layers.push_back({line, std::vector<Tile>(static_cast<std::size_t>(line.columns) * line.rows)});
+    // A kind per +map line, after the travel points: its label, its icon, the overlay's colour for it.
+    std::vector<mappage::Kind> kinds = {{"Travel points", 0xFF7FD8F0, true, "pin"}};
+    g_thingKinds.assign(marks.size(), std::nullopt);
+    for (std::size_t l = 0; l < marks.size(); ++l)
+        if (marks[l].onMap) {
+            g_thingKinds[l] = kinds.size();
+            kinds.push_back({marks[l].label, screen::lineColor(l), false, marks[l].icon, "", true});
+        }
+    loadThings();
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         const auto place = objects::placeOf(ue, *g_host, pawn);
         const bool set = place && ((*place)[0] != 0 || (*place)[1] != 0 || (*place)[2] != 0); // all 0: the character not placed yet
@@ -618,6 +776,12 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             const std::lock_guard lock(g_lock);
             layer.player = point;
         }
+        if (set)
+            for (std::size_t i = 0; i < g_layers.size(); ++i)
+                if (g_layers[i].player) { // the first layer the character is on (snapshot's)
+                    rememberThings(ue, i, *place);
+                    break;
+                }
     });
     mappage::Source source;
     for (const xm::ManifestWorldMap& line : lines)
@@ -630,7 +794,22 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
     };
     source.snapshot = snapshot;
     source.go = go;
-    source.kinds = {{"Travel points", 0xFF7FD8F0, true, "pin"}}; // its places, one kind: a legend line hiding them, drawn as such
+    // The route's guidance: a place of the layer the character is on, in the overlay's metres (the world's own frame).
+    source.guide = [](std::size_t index, const mappage::Place& place) -> std::optional<std::array<double, 3>> {
+        constexpr double kCmPerMetre = 100;
+        const std::lock_guard lock(g_lock);
+        const auto here = std::ranges::find_if(g_layers, [](const Layer& layer) { return layer.player.has_value(); });
+        if (here == g_layers.end() || static_cast<std::size_t>(here - g_layers.begin()) != index)
+            return std::nullopt; // another map than the character's
+        return std::array{place.x / kCmPerMetre, place.y / kCmPerMetre, place.z / kCmPerMetre};
+    };
+    source.kinds = std::move(kinds); // the travel points, then the things met
+    if (g_picture)
+        source.picture = [](const std::string& key) -> void* {
+            std::uintptr_t definition = 0;
+            std::from_chars(key.data(), key.data() + key.size(), definition, 16);
+            return definition ? g_picture(definition) : nullptr;
+        };
     mappage::add(host, root, lines.size() == 1 ? lines.front().label : "Map", std::move(source)); // several: the tab is the map
 }
 

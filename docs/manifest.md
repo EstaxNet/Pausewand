@@ -569,7 +569,7 @@ literal "Easy parry" CombatModule_C KismetSystemLibrary.K2_SetTimer Time 0.3 wit
 ## Marking what is around the player
 
 ```
-mark <label> [icon=<name>] [+hostile] [+treasure] <class> [state <path> <min>-<max>]... [named <path> <name>]...
+mark <label> [icon=<name>] [+hostile] [+treasure] [+map] <class> [state <path> <min>-<max>]... [named <path> <name>]...
      [tagged <path> <name>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
      [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]
 ```
@@ -586,8 +586,17 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   (`tagged Stats/EnemyTags Player`).
 - `value`: a number reached the same way (an item's price), for the page's minimum value.
 - `+treasure`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
+- `+map`: the Map tab shows these as places of their own kind (the line's label and icon), each met in the world
+  remembered with its place and title, and whether it is used up (its `state` conditions no longer hold: a chest
+  opened, an item picked up), counted in the kind's progress.
 - `title`: the item definition a path leads to; its title in the inventory's catalog names the point (with its value,
   when the line has one), for the near points and the closest of each line.
+- `loot <path> <table>` with one or more `lootitem <path>`: when `title` names nothing, what the object holds names it:
+  the name (FName) at that path is a row of that DataTable (its object path, `/Game/...DT_Loot.DT_Loot`); each
+  `lootitem` path walks the row field by field (an array's first element at each step) to an item's name, looked up
+  in the catalog: the first found titles the point (a chest by its first item).
+  `lootmoney <path> <name>`: a row holding no item but money at that path (an array not empty) titles it with that
+  name, a game text its `.lang` translates (`lootmoney EntryDatas/LootDusts Dust`).
 - `rarity`: a byte whose value colors the point, from junk (0) through common, superior, master, epic, unique, mythic.
   `lowest` gives junk's value when the game's scale starts higher (a "None" before it): `lowest 1` colors 1 as junk.
   `quest` gives the value of quest items, drawn in their own color (yellow) rather than as the top rarity.

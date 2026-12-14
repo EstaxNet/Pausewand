@@ -401,6 +401,14 @@ struct ManifestDetect {
     std::vector<Condition> conditions;
     std::string valuePath;
     std::string titlePath, rarityPath, stolenPath, lockedPath;
+    // loot <name path> <table> and lootitem <row path>...: what it holds names it when its title path gives nothing:
+    // the name (FName) at that path is a row of that DataTable (its object path); each row path, field by field, an
+    // array's first element at each step, leads to an item's name in the catalog (its tag): the first found titles it.
+    std::string lootPath, lootTable;
+    std::vector<std::string> lootItems;
+    // lootmoney <row path> <name>: a row with no item but money there (an array not empty) titles it with that name
+    // (a game text: its .lang translates it).
+    std::string lootMoneyPath, lootMoneyName;
     int rarityLowest = 0; // lowest: the rarity's value for junk, the first color
     int rarityQuest = -1; // quest: the rarity's value for quest items, their own color; -1 none
     int rarityHighest = -1; // highest: the scale's top; a value above it (a kind, not a rarity) colors nothing; -1 none
@@ -408,6 +416,7 @@ struct ManifestDetect {
     std::string icon;
     bool treasure = false;
     bool hostile = false;
+    bool onMap = false; // +map: the Map tab shows those met, remembered (a chest, an item: not taken yet, or taken)
 };
 
 // The recipes the player can make, for the Overlay page's herbalist: a function (of the first live object of a class)

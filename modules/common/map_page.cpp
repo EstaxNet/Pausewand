@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -46,6 +47,8 @@ struct View {
 
 const PwHost* g_host = nullptr;
 Source g_source;
+// Set once add() has g_source, which is never written again: an overlay's thread (goal) reads it only then.
+std::atomic<bool> g_sourceSet{false};
 std::vector<View> g_views;  // by layer
 std::size_t g_layer = 0;     // the layer shown
 float g_shownWidth = 0;      // the canvas's width at its last draw: an arrow moves by a share of it
@@ -914,13 +917,51 @@ void drawKeys(PwCanvas* canvas, float width, float height, float scale)
 }
 
 // The layer's name at the canvas's top left, when there are several (Tab changes it).
-void drawLayerName(PwCanvas* canvas, std::size_t index, float scale)
+// A layer's name: as the game names it, else its label translated.
+std::string layerName(std::size_t index)
 {
-    constexpr float kMargin = 14, kSize = 18;
     const bool named = index < g_last.layerNames.size() && !g_last.layerNames[index].empty();
-    const std::string name = named ? g_last.layerNames[index] : xm::tr(g_source.layers[index].label.c_str());
-    if (g_source.layers.size() > 1)
-        g_host->drawText(canvas, kMargin * scale, kMargin * scale, std::format("{}  (Tab)", name).c_str(), kPickedColour, kSize * scale, 0);
+    return named ? g_last.layerNames[index] : std::string(xm::tr(g_source.layers[index].label.c_str()));
+}
+
+bool g_layersOpen = false; // the layer picker's list shown
+
+// The layer picker at the canvas's top left, when there are several: the layer shown, a click opening the list of the
+// layers (those shown only while the character is on them, then), the character's marked; one clicked is shown. After
+// the other buttons: its list over them, its lines the first taken.
+void drawLayerPicker(PwCanvas* canvas, float scale)
+{
+    constexpr float kMargin = 14, kWidth = 250, kRow = 26, kSize = 15;
+    if (g_source.layers.size() < 2)
+        return;
+    const float left = kMargin * scale, top = kMargin * scale, right = left + kWidth * scale, row = kRow * scale, text = kSize * scale;
+    g_host->drawRect(canvas, left, top, right, top + row, kButtonBack, 6 * scale, 0);
+    g_host->drawText(canvas, left + 10 * scale, top + (row - text) / 2, layerName(g_layer).c_str(), kPickedColour, text, 0);
+    drawChevron(canvas, right - 16 * scale, top + row / 2, g_layersOpen, scale);
+    std::vector<Hit> hits{{left, top, right, top + row, [] { g_layersOpen = !g_layersOpen; }}};
+    if (g_layersOpen) {
+        std::vector<std::size_t> listed;
+        for (std::size_t i = 0; i < g_source.layers.size(); ++i)
+            if (!g_source.layers[i].onlyThere || g_last.playerLayer == i)
+                listed.push_back(i);
+        float y = top + row + 4 * scale;
+        g_host->drawRect(canvas, left, y, right, y + row * static_cast<float>(listed.size()) + 8 * scale, kPanelBack, 6 * scale, 0);
+        y += 4 * scale;
+        for (const std::size_t i : listed) {
+            if (i == g_layer)
+                g_host->drawRect(canvas, left + 4 * scale, y, right - 4 * scale, y + row, kButtonBack, 4 * scale, 0);
+            if (g_last.playerLayer == i) // the character is there
+                g_host->drawCircle(canvas, left + 14 * scale, y + row / 2, 4 * scale, kPlayerColour, 0);
+            g_host->drawText(canvas, left + 26 * scale, y + (row - text) / 2, layerName(i).c_str(), i == g_layer ? kAccent : kPickedColour, text, 0);
+            hits.push_back({left, y, right, y + row, [i] {
+                                g_layer = i;
+                                g_findPlayer = false;
+                                g_layersOpen = false;
+                            }});
+            y += row;
+        }
+    }
+    g_hits.insert(g_hits.begin(), hits.begin(), hits.end());
 }
 
 // The route's stops counted at the canvas's top left (under the layer's name), and a button clearing it; nothing
@@ -1126,13 +1167,13 @@ void draw(PwCanvas* canvas, void*)
         group.name = std::format("{} \xC3\x97{}", kind, pointed->count);
         drawNamed(canvas, screen, group, scale);
     }
-    drawLayerName(canvas, index, scale);
     drawKeys(canvas, width, height, scale);
     drawFilters(canvas, width, height, scale, all);
     std::size_t chips = drawViewSwitch(canvas, scale) ? 1 : 0;
     chips += drawRegionChip(canvas, all, view.centre, scale, chips) ? 1 : 0;
     drawRouteChip(canvas, scale, chips);
     drawSearch(canvas, width, scale, places, view.centre);
+    drawLayerPicker(canvas, scale);
     if (!whole)
         drawLoading(canvas);
 }
@@ -1206,13 +1247,14 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
     g_hidden.assign(g_source.kinds.size(), false);
     loadFilters();
     loadRoute();
+    g_sourceSet = true;
     if (PwPage* page = host->canvasPage(parent, title.c_str(), draw, nav, nullptr))
         host->decorate(page, "map", "");
 }
 
 std::optional<Goal> goal()
 {
-    if (!g_source.guide)
+    if (!g_sourceSet || !g_source.guide)
         return std::nullopt;
     Stop first;
     Goal goal;

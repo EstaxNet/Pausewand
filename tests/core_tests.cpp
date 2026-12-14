@@ -2084,6 +2084,20 @@ static void detectLines()
     CHECK(!parseManifest("mark Items PickupComponent quest x\n", error));
     CHECK(!parseManifest("mark Items PickupComponent lowest 300\n", error));
     CHECK(!parseManifest("mark Enemies HealthSet bar Health\n", error)); // a bar without its maximum
+    const auto mapped = parseManifest("mark Chests icon=chest +map BP_Chest_C state CurSwitchState 0-0\n", error);
+    CHECK(mapped && mapped->detects.size() == 1 && mapped->detects[0].onMap && !mapped->detects[0].treasure &&
+          xm::toText(*mapped).contains("+map BP_Chest_C"));
+    const auto looted = parseManifest("mark Items +map BP_Rubbish_C loot Loot_Item_ID /Game/DT_Loot.DT_Loot lootitem EntryDatas/LootItems/ItemId "
+                                      "lootitem EntryDatas/Weapons/WeaponID\n", error);
+    CHECK(looted && looted->detects.at(0).lootPath == "Loot_Item_ID" && looted->detects[0].lootTable == "/Game/DT_Loot.DT_Loot" &&
+          looted->detects[0].lootItems.size() == 2 && xm::toText(*looted).contains("lootitem EntryDatas/Weapons/WeaponID"));
+    CHECK(!parseManifest("mark Items BP_Rubbish_C loot Loot_Item_ID /Game/DT_Loot.DT_Loot\n", error)); // no lootitem
+    CHECK(!parseManifest("mark Items BP_Rubbish_C lootitem EntryDatas/LootItems/ItemId\n", error)); // no loot
+    const auto money = parseManifest("mark Items BP_Rubbish_C loot Loot_Item_ID /Game/DT_Loot.DT_Loot lootitem EntryDatas/LootItems/ItemId "
+                                     "lootmoney EntryDatas/LootDusts Dust\n", error);
+    CHECK(money && money->detects.at(0).lootMoneyPath == "EntryDatas/LootDusts" && money->detects[0].lootMoneyName == "Dust" &&
+          xm::toText(*money).contains("lootmoney EntryDatas/LootDusts Dust"));
+    CHECK(!parseManifest("mark Items BP_Rubbish_C lootmoney EntryDatas/LootDusts Dust\n", error)); // without loot
     CHECK(!parseManifest("mark Chests\n", error));                       // no class
     CHECK(!parseManifest("mark Chests ChestActor color red\n", error));  // an unknown option
     CHECK(!parseManifest("mark Plants icon=lef PlantActor\n", error));   // an unknown icon

@@ -114,6 +114,9 @@ struct TableRow {
 // (holes in its sparse array) would give stale rows; cooked tables have none.
 std::vector<TableRow> tableRows(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table);
 
+// A DataTable's row structure (its RowStruct), 0 if unread.
+std::uintptr_t rowStructOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table);
+
 // Whether the array of names (TArray<FName>) at `at` holds `name` ("Wolf_1": an FName's number as its suffix).
 bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name);
 

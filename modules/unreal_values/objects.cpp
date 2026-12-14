@@ -75,14 +75,23 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
     auto& ofStructure = known[structure];
     if (const auto found = ofStructure.find(std::string(name)); found != ofStructure.end())
         return found->second;
+    // A blueprint's field may have spaces in its name ("Item ID"), which a manifest's path cannot hold: a '_' there
+    // matches a space too, after the exact name.
+    const auto spaced = [&](std::string_view field) {
+        return field.size() == name.size() && std::ranges::equal(field, name, [](char a, char b) { return a == b || (b == '_' && a == ' '); });
+    };
     std::optional<xm::unreal::Field> result;
-    std::uintptr_t c = structure;
-    for (int depth = 0; c && !result && depth < xm::unreal::kMaxClassDepth; ++depth, c = ue.superOf(c)) // a damaged chain ends
-        for (const auto& field : ue.fields(c))
-            if (field.name == name) {
-                result = field;
-                break;
-            }
+    for (const bool exact : {true, false}) {
+        std::uintptr_t c = structure;
+        for (int depth = 0; c && !result && depth < xm::unreal::kMaxClassDepth; ++depth, c = ue.superOf(c)) // a damaged chain ends
+            for (const auto& field : ue.fields(c))
+                if (exact ? field.name == name : spaced(field.name)) {
+                    result = field;
+                    break;
+                }
+        if (result || name.find('_') == std::string_view::npos)
+            break;
+    }
     return ofStructure[std::string(name)] = result;
 }
 
@@ -448,6 +457,15 @@ void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal
             });
         }
     }).detach();
+}
+
+std::uintptr_t rowStructOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table)
+{
+    const std::uintptr_t at = table ? fieldAddress(ue, host, table, "RowStruct") : 0;
+    std::uintptr_t structure = 0;
+    if (at)
+        host.read(at, &structure, sizeof structure);
+    return structure;
 }
 
 } // namespace objects

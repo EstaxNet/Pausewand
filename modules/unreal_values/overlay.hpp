@@ -40,8 +40,25 @@ struct Sources {
     bool hideWithCursor = false;
 };
 
+// A thing of a +map line met around the player: its actor's name (the same from one session to the next), its line,
+// its place (centimetres), its title (an item's; "" none), and whether it is used up (its line's conditions no longer
+// hold: a chest opened).
+struct Thing {
+    std::string id;
+    std::size_t line = 0;
+    std::array<double, 3> at{};
+    std::string title;
+    bool usedUp = false;
+    std::uintptr_t definition = 0; // its item's, which titles it (the inventory's icon of it); 0 none
+};
+
+// The +map lines' things loaded now (the last pass), when that pass was (GetTickCount64; 0 none yet), and how many whole
+// walks of the object table were done by then (a thing missing across two more was weighed again: gone). Any thread.
+std::vector<Thing> things(unsigned long long& when, unsigned& walks);
+
 // Adds the page and starts looking, through `holder` (which outlives the module). Nothing without detect lines, or
 // with a menu older than SDK 1.2.
 void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestDetect>& lines, Sources sources);
+// (The page's thread also passes over the things while the overlay is off, when a line is +map: the Map tab's.)
 
 } // namespace overlay

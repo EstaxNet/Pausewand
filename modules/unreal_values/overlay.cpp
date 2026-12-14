@@ -7,6 +7,7 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+#include "../common/map_page.hpp"
 #include "../common/overlay_alerts.hpp"
 #include "../common/overlay_screen.hpp"
 #include "core/i18n.hpp"
@@ -79,8 +80,9 @@ constexpr std::uint32_t kMarkerColor = 0xFFFFFFFF;
 constexpr std::uint32_t kQuestColor = 0xFF30E8FF; // yellow: a quest item, whatever its rarity's place
 constexpr std::array<std::uint32_t, 7> kRarityColors{0xFF9A9A9A, 0xFFF0F0F0, 0xFF5AD25A, 0xFFFFA04A, 0xFFF060C8, 0xFF30A0FF, 0xFF4040FF};
 
-// Whether `object` passes a line's conditions.
-bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line);
+// Whether `object` passes a line's conditions (without `states`: its named and tagged ones only, what it is rather
+// than whether it is used up).
+bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line, bool states = true);
 std::uintptr_t definitionOf(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line);
 std::optional<objects::FieldAt> lineField(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line,
                                           std::string_view path);
@@ -105,6 +107,7 @@ struct Shared {
     // plant gathered) or killed; the distance walked.
     std::vector<int> done;
     double walkedCm = 0;
+    std::optional<mappage::Goal> goal; // the Map tab's route's first stop (metres), guided to with the overlay off too
 };
 std::mutex g_lock;
 Shared g_shared;
@@ -126,6 +129,12 @@ struct Candidate {
     std::int32_t index; // its InternalIndex: an object freed and another made at its address is not taken for it
     const std::vector<std::size_t>* lines;
 };
+
+std::vector<Candidate> g_candidates; // the holder's thread only: the mark lines' objects walked so far
+std::vector<Thing> g_things;         // under g_lock: the +map lines' things of the last pass
+unsigned long long g_thingsAt = 0;   // under g_lock: when
+unsigned g_walks = 0;                // the holder's thread only: whole walks of the object table so far (walk)
+unsigned g_thingsWalks = 0;          // under g_lock: g_walks at the last pass
 
 bool readGame(std::uintptr_t address, void* to, std::size_t size)
 {
@@ -237,8 +246,10 @@ void walk(const xm::unreal::Reader& ue, std::vector<Candidate>& candidates)
     static std::unordered_map<std::uintptr_t, std::pair<std::int32_t, std::vector<std::size_t>>> ofLines;
     static std::size_t cursor = 0;
     const std::size_t count = ue.objectCount();
-    if (cursor >= count)
+    if (cursor >= count) {
         cursor = 0;
+        ++g_walks;
+    }
     const std::size_t end = std::min(count, cursor + kSlice);
     std::erase_if(candidates, [&](const Candidate& c) {
         // seen again below; past the table's end (it shrank) never walked again
@@ -433,8 +444,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     if (g_sources.hideWithCursor)
         findCursor(ue, pawn);
     const unsigned long long started = GetTickCount64();
-    static std::vector<Candidate> candidates;
-    walk(ue, candidates);
+    const std::vector<Candidate>& candidates = g_candidates; // walked by the page's thread before
     const unsigned long long walkedAt = GetTickCount64();
     takeTitles(pawn);
     const unsigned long long titledAt = GetTickCount64();
@@ -473,7 +483,9 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     static std::optional<std::array<double, 3>> lastHere;
     // Not from a look long ago (the overlay switched off meanwhile): what changed then, and the way followed, are not
     // the session's.
-    const bool followed = started - g_lookedAt < kFollowedMs;
+    // Its own time, not g_lookedAt: the route's guidance alone (lookForGoal) refreshes that with no points looked at.
+    static unsigned long long lookedAt = 0;
+    const bool followed = started - lookedAt < kFollowedMs;
     const unsigned long long pointsAt = GetTickCount64();
     const std::vector<std::size_t> done = usedUp(ue, points, followed);
     const double stride = lastHere && followed ? std::hypot((*here)[0] - (*lastHere)[0], (*here)[1] - (*lastHere)[1]) : 0;
@@ -493,6 +505,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
             g_shared.walkedCm += stride;
     }
     g_lookedAt = GetTickCount64(); // after the points: a fresh time never shows the last world's
+    lookedAt = g_lookedAt;
     if (const unsigned long long took = g_lookedAt - started; took > 50) // the holder's other work waits meanwhile
         g_host->log(g_host, std::format("overlay: a look took {} ms ({} points of {} candidates; walk {}, titles {}, hostile {}, recipes {}, "
                                         "marker {}, points {}, rest {})", took, found, candidates.size(), walkedAt - started,
@@ -519,15 +532,133 @@ float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::s
 
 // A point's item definition, by the line's title path: an object field, or a name the catalog knows as an item's id (a
 // pickup naming its table row). 0 if none.
+// A loot table's rows by name and its row structure, read once it is there (the holder's thread).
+struct LootTable {
+    std::uintptr_t table = 0;
+    std::int32_t index = 0; // its InternalIndex: the table freed (collected, a level left), its rows are read again
+    std::uintptr_t rowStruct = 0;
+    std::unordered_map<std::string, std::uintptr_t> rows;
+};
+std::unordered_map<std::string, LootTable> g_lootTables; // by object path
+std::unordered_map<std::string, unsigned long long> g_lootTriedAt; // by object path: its last failed load (GetTickCount64)
+
+const LootTable* lootTableOf(const xm::unreal::Reader& ue, const std::string& path)
+{
+    constexpr unsigned long long kLoadAgainMs = 5000; // a blocking load each candidate each pass would stall the holder
+    if (const auto found = g_lootTables.find(path); found != g_lootTables.end()) {
+        if (objects::alive(ue, *g_host, found->second.table, found->second.index))
+            return &found->second;
+        g_lootTables.erase(found);
+    }
+    const unsigned long long now = GetTickCount64();
+    if (const auto tried = g_lootTriedAt.find(path); tried != g_lootTriedAt.end() && now - tried->second < kLoadAgainMs)
+        return nullptr;
+    const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
+    LootTable read{table, table ? objects::indexOf(*g_host, table) : 0, objects::rowStructOf(ue, *g_host, table), {}};
+    if (!table || !read.rowStruct) {
+        g_lootTriedAt[path] = now; // not loaded yet: asked again a little later
+        return nullptr;
+    }
+    for (const objects::TableRow& row : objects::tableRows(ue, *g_host, table))
+        read.rows.emplace(row.name, row.row);
+    return &g_lootTables.emplace(path, std::move(read)).first->second;
+}
+
+// The first element of the array (TArray) at `at`; none when unreadable or empty.
+std::optional<std::uintptr_t> firstElement(std::uintptr_t at)
+{
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    return readGame(at, &data, 8) && readGame(at + 8, &count, 4) && data && count > 0 ? std::optional(data) : std::nullopt;
+}
+
+// The last field of `path` from `at` (of `structure`) and where it lies: field by field, into an array's first element
+// or a structure's fields at each step before it; none when a step is missing or an array on the way empty.
+std::optional<objects::FieldAt> fieldThrough(const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, std::string_view path)
+{
+    for (std::size_t start = 0; at && structure && start <= path.size();) {
+        const std::size_t end = std::min(path.find('/', start), path.size());
+        const auto field = objects::fieldOf(ue, structure, path.substr(start, end - start));
+        if (!field)
+            return std::nullopt;
+        at += static_cast<std::uintptr_t>(field->offset);
+        if (end == path.size())
+            return objects::FieldAt{at, *field};
+        start = end + 1;
+        if (field->type == "ArrayProperty") {
+            const auto first = firstElement(at);
+            if (!first)
+                return std::nullopt;
+            at = *first, structure = field->elementStructure;
+        } else if (field->type == "StructProperty") {
+            structure = field->structure;
+        } else {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+// A name (FName's text) at the end of `path` (fieldThrough); "" when none.
+std::string nameThrough(const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, std::string_view path)
+{
+    const auto last = fieldThrough(ue, at, structure, path);
+    std::uint32_t name[2] = {};
+    return last && last->field.type == "NameProperty" && readGame(last->address, name, 8) && name[0] ? ue.name(name[0], name[1]) : std::string{};
+}
+
+// Whether `path` (fieldThrough) ends at an array with elements.
+bool filledThrough(const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, std::string_view path)
+{
+    const auto last = fieldThrough(ue, at, structure, path);
+    return last && last->field.type == "ArrayProperty" && firstElement(last->address);
+}
+
+// An object's row of its line's loot table (and the table); none when it names none.
+std::optional<std::pair<const LootTable*, std::uintptr_t>> lootRowOf(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
+{
+    const auto at = objects::fieldAt(ue, *g_host, object, line.lootPath);
+    std::uint32_t name[2] = {};
+    if (!at || at->field.type != "NameProperty" || !readGame(at->address, name, 8) || !name[0])
+        return std::nullopt;
+    const LootTable* table = lootTableOf(ue, line.lootTable);
+    const auto row = table ? table->rows.find(ue.name(name[0], name[1])) : decltype(table->rows)::const_iterator{};
+    if (!table || row == table->rows.end())
+        return std::nullopt;
+    return std::pair{table, row->second};
+}
+
+// Whether what an object holds is money only (its line's lootmoney), when no item names it.
+bool lootIsMoney(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
+{
+    const auto row = line.lootMoneyPath.empty() ? std::nullopt : lootRowOf(ue, object, line);
+    return row && filledThrough(ue, row->second, row->first->rowStruct, line.lootMoneyPath);
+}
+
+// What an object holds (its line's loot), as an item definition of the catalog: the first lootitem path of its row
+// naming one; 0 none.
+std::uintptr_t lootDefinitionOf(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
+{
+    const auto row = lootRowOf(ue, object, line);
+    if (!row)
+        return 0;
+    const auto [table, data] = *row;
+    for (const std::string& path : line.lootItems)
+        if (const std::string item = nameThrough(ue, data, table->rowStruct, path); !item.empty())
+            if (const auto found = g_byTag.find(item); found != g_byTag.end())
+                return found->second;
+    return 0;
+}
+
 std::uintptr_t definitionOf(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
 {
     const auto title = line.titlePath.empty() ? std::nullopt : objects::fieldAt(ue, *g_host, object, line.titlePath);
     if (!title)
-        return 0;
+        return line.lootPath.empty() ? 0 : lootDefinitionOf(ue, object, line);
     if (title->field.type == "NameProperty") {
         std::uint32_t name[2] = {}; // its index, then its number: "Arrow_2" is "Arrow" numbered 3
-        if (!readGame(title->address, name, 8) || !name[0])
-            return 0;
+        if (!readGame(title->address, name, 8) || !name[0]) // None: what it holds names it, if the line says how
+            return line.lootPath.empty() ? 0 : lootDefinitionOf(ue, object, line);
         const auto found = g_byTag.find(ue.name(name[0], name[1]));
         return found == g_byTag.end() ? 0 : found->second;
     }
@@ -553,9 +684,11 @@ std::optional<objects::FieldAt> lineField(const xm::unreal::Reader& ue, std::uin
     return base ? objects::fieldAt(ue, *g_host, base, path.substr(1)) : std::nullopt;
 }
 
-bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
+bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line, bool states)
 {
     for (const xm::ManifestDetect::Condition& condition : line.conditions) {
+        if (!states && condition.tag.empty() && condition.name.empty())
+            continue; // a state: whether used up, not what it is
         const auto field = lineField(ue, object, line, condition.path);
         const std::uintptr_t at = field ? field->address : 0;
         if (!at)
@@ -653,17 +786,95 @@ screen::Camera cameraOf(const Eye& eye, float width, float height)
             true}; // Unreal's axes: y to the right of x
 }
 
-// Drawn at each frame the menu is closed: the camera read now, the points of the last look (overlay_screen).
+// The +map lines' things among the candidates: each one's actor's name, place, title, and whether its line's conditions
+// no longer hold (used up). Every one, whatever the range and the switches. The holder's thread.
+void passThings(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    takeTitles(pawn);
+    std::vector<Thing> found;
+    for (const Candidate& candidate : g_candidates) {
+        if (!shown(ue, candidate.object, candidate.index))
+            continue;
+        // Its line: the first +map line it passes; used up, the first whose named and tagged conditions it passes (a
+        // hidden cache opened stays one, not a plain chest).
+        const auto passing = [&](bool states) {
+            return std::ranges::find_if(*candidate.lines, [&](std::size_t l) { return g_lines[l].onMap && passes(ue, candidate.object, g_lines[l], states); });
+        };
+        auto line = passing(true);
+        if (line == candidate.lines->end())
+            line = passing(false);
+        if (line == candidate.lines->end())
+            continue;
+        std::uintptr_t actor = candidate.object;
+        auto at = objects::placeOf(ue, *g_host, actor);
+        if (!at && !(at = objects::placeOf(ue, *g_host, actor = ue.outerOf(candidate.object))))
+            continue;
+        std::string id = ue.nameOf(actor);
+        if (id.empty() || id.starts_with("Default__"))
+            continue;
+        const std::uintptr_t definition = definitionOf(ue, candidate.object, g_lines[*line]);
+        std::string title = definition ? titleOf(definition) : std::string{};
+        if (title.empty() && lootIsMoney(ue, candidate.object, g_lines[*line]))
+            title = g_lines[*line].lootMoneyName; // translated where it is shown
+        found.push_back({std::move(id), *line, *at, std::move(title), !passes(ue, candidate.object, g_lines[*line]), definition});
+    }
+    const std::lock_guard lock(g_lock);
+    g_things = std::move(found);
+    g_thingsAt = GetTickCount64();
+    g_thingsWalks = g_walks;
+}
+
+// The route's goal reached: the character this near across, and up or down.
+constexpr double kReachedMetres = 4, kReachedHeight = 5;
+
+// The route's first stop read again and kept for the drawing; reached by the character (at the last look), taken off.
+void followGoal()
+{
+    auto goal = mappage::goal();
+    std::array<double, 3> here{};
+    {
+        const std::lock_guard lock(g_lock);
+        g_shared.goal = goal;
+        here = g_shared.here;
+    }
+    if (goal && !stale() && std::hypot(goal->x - metres(here[0]), goal->y - metres(here[1])) <= kReachedMetres &&
+        std::abs(goal->z - metres(here[2])) <= kReachedHeight)
+        mappage::reached(*goal);
+}
+
+// Without the overlay, only what the route's guidance needs: the camera, where the character is, and the game's cursor
+// (the goal hidden over its screens too).
+void lookForGoal(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    if (g_sources.hideWithCursor)
+        findCursor(ue, pawn);
+    const auto here = pawn ? objects::placeOf(ue, *g_host, pawn) : std::nullopt;
+    if (!here)
+        return;
+    {
+        const std::lock_guard lock(g_lock);
+        g_shared.points.clear();
+        g_shared.markerAt.reset();
+        g_shared.here = *here;
+    }
+    g_lookedAt = GetTickCount64();
+}
+
+// Drawn at each frame the menu is closed: the camera read now, the points of the last look (overlay_screen); with
+// the overlay off, the route's goal alone.
 void draw(PwCanvas* canvas, void*)
 {
-    if (!g_switches.isOn() || stale() || cursorShown())
+    const bool on = g_switches.isOn();
+    if (stale() || cursorShown())
         return;
     Shared shared;
     {
         const std::lock_guard lock(g_lock);
         shared = g_shared;
     }
-    auto& [points, camera, here, markerAt, done, walkedCm] = shared;
+    auto& [points, camera, here, markerAt, done, walkedCm, goal] = shared;
+    if (!on && !goal)
+        return;
     if (!camera.pov) // no camera found yet: nothing drawn, the radar and the summary included
         return;
     const auto eye = readEye(camera);
@@ -680,15 +891,20 @@ void draw(PwCanvas* canvas, void*)
         marker.title = xm::tr("Map marker");
         points.push_back(std::move(marker));
     }
-    frame.marks.reserve(points.size());
+    frame.marks.reserve(points.size() + 1);
     for (const Point& point : points)
         frame.marks.push_back(markOf(point));
+    if (goal) // a line of its own, past the marker's
+        frame.marks.push_back(screen::goalMark(goal->x, goal->y, goal->z, goal->name, goal->count, g_lines.size() + 1));
     for (std::size_t l = 0; l < done.size() && l < g_lines.size(); ++l)
         frame.summary.push_back({g_lines[l].label, done[l], screen::lineColor(l)});
     frame.walkedMetres = metres(walkedCm);
     const float enemy = g_enemyNear.load();
     frame.enemyMetres = enemy < 0 ? -1.0f : static_cast<float>(metres(enemy));
-    screen::draw(*g_host, canvas, g_switches, std::move(frame));
+    if (on)
+        screen::draw(*g_host, canvas, g_switches, std::move(frame));
+    else
+        screen::drawMarksOnly(*g_host, canvas, frame);
 }
 
 // The Overlay page (overlay_screen's rows): one switch per mark line, then the map's marker and the herbalist.
@@ -708,6 +924,14 @@ void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
 
 } // namespace
 
+std::vector<Thing> things(unsigned long long& when, unsigned& walks)
+{
+    const std::lock_guard lock(g_lock);
+    when = g_thingsAt;
+    walks = g_thingsWalks;
+    return g_things;
+}
+
 void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestDetect>& lines, Sources sources)
 {
     if (lines.empty() || !PW_HAS(host, tone))
@@ -719,16 +943,31 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     std::thread([&holder] {
         bool drawing = false;
         for (;; Sleep(1000)) {
-            // The overlay only while switched on: while one is set, the menu draws at every frame of the game.
-            const bool on = g_switches.isOn();
-            if (on != drawing)
-                g_host->overlay(on ? draw : nullptr, nullptr);
-            drawing = on;
-            if (!on || g_looking.exchange(true))
-                continue; // off, or the last look not done yet
-            holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
-                findCamera(ue);
-                look(ue, pawn);
+            // The overlay only while switched on, or while a route is guided: while one is set, the menu draws at every
+            // frame of the game.
+            followGoal();
+            bool guiding = false;
+            {
+                const std::lock_guard lock(g_lock);
+                guiding = g_shared.goal.has_value();
+            }
+            const bool on = g_switches.isOn(), wanted = on || guiding;
+            if (wanted != drawing)
+                g_host->overlay(wanted ? draw : nullptr, nullptr);
+            drawing = wanted;
+            const bool mapped = std::ranges::any_of(g_lines, &xm::ManifestDetect::onMap);
+            if ((!wanted && !mapped) || g_looking.exchange(true))
+                continue; // nothing to look for, or the last look not done yet
+            holder.run([on, wanted, mapped](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+                walk(ue, g_candidates);
+                if (wanted)
+                    findCamera(ue);
+                if (on)
+                    look(ue, pawn);
+                else if (wanted)
+                    lookForGoal(ue, pawn);
+                if (mapped && pawn && objects::settled(*g_host, pawn))
+                    passThings(ue, pawn);
                 g_looking = false;
             });
         }

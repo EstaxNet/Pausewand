@@ -9,6 +9,11 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Unreal kit: the Map tab's route guided in game (the overlay's goal, with the overlay off too, reached by the character), and `mark ... +map` lines: the things met (a chest, an item, a flower) remembered by layer in the player's store and shown on the map with their kind's icon, used up or not (its progress), as the character goes. A path's `_` finds a blueprint field with a space in its name too ("Item ID"). Mark lines' `loot <path> <table>` and `lootitem <path>`: what an object holds names and pictures it (a chest by its first item, through its loot table's row), on the overlay and the map; `lootmoney <path> <name>` names one holding money only. Each Unreal map a region of its own (its progress chip). A thing's map kind: the first +map line it passes, used up the first whose named and tagged conditions it passes.
+- Map tab: a layer picker at the top left, the layers listed to choose one directly (the character's marked); Tab still changes it.
+
 ## [0.9.1] - 2026-12-14
 
 ### Added

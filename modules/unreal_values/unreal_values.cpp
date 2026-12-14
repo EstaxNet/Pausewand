@@ -1507,7 +1507,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
                         .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{},
                         .hideWithCursor = manifest->overlayHidesWithCursor});
-        worldmap::start(host, host->root, *g_holder, manifest->worldMaps); // a tab of its own, below the Overlay's
+        worldmap::start(host, host->root, *g_holder, manifest->worldMaps, manifest->detects, // a tab of its own, below the Overlay's
+                        [](std::uintptr_t definition) { return g_inventory ? reinterpret_cast<void*>(g_inventory->icon(definition)) : nullptr; });
     }
     // This game's support version (its manifest's), at the bottom right beside the menu's and the game's.
     if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
