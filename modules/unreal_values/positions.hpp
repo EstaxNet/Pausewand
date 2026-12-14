@@ -29,4 +29,13 @@ void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::str
 // marker line. The holder's thread.
 std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, std::uintptr_t pawn);
 
+// The character moved to `place` (centimetres, as the game's places), the point before kept as the way back; false with
+// the reason in `why`. The holder's thread.
+bool goTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place, std::string& why);
+
+// The game's own travel to `place` (`travel`: "" once on its way, or why not); the character's place before it kept as
+// the way back only when it went (as goTo keeps it). The holder's thread.
+std::string leaving(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place,
+                    const std::function<std::string()>& travel);
+
 } // namespace positions

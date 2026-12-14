@@ -70,7 +70,7 @@ std::optional<WorldMap> worldMapOf(const std::string& rest)
         return !text.empty() && failure == std::errc{} && end == text.data() + text.size();
     };
     map.level = take("level");
-    const std::string tiles = take("tiles"), grid = take("grid"), tile = take("tile"), affine = take("affine");
+    const std::string tiles = take("tiles"), grid = take("grid"), tile = take("tile"), affine = take("affine"), first = take("first");
     const bool pairs = pair(take("places"), map.placesPak, map.placesFile) && pair(take("labels"), map.labelsPak, map.labelsFile) &&
                        pair(take("texts"), map.textsPak, map.textsFile);
     const std::size_t x = grid.find('x');
@@ -84,7 +84,7 @@ std::optional<WorldMap> worldMapOf(const std::string& rest)
     if (!options.empty() || !pairs || map.level.empty() || !pair(tiles, map.pak, map.tiles) || map.tiles.empty() ||
         map.tiles.find("{n}") == std::string::npos || x == std::string::npos ||
         !number(std::string_view(grid).substr(0, x), map.columns) || !number(std::string_view(grid).substr(x + 1), map.rows) ||
-        !number(tile, map.tile) || map.columns <= 0 || map.rows <= 0 || map.tile <= 0 || parts != map.affine.size() ||
+        !number(tile, map.tile) || (!first.empty() && !number(first, map.first)) || map.first < 0 || map.columns <= 0 || map.rows <= 0 || map.tile <= 0 || parts != map.affine.size() ||
         std::count(affine.begin(), affine.end(), ',') != static_cast<std::ptrdiff_t>(map.affine.size() - 1))
         return std::nullopt;
     return map;
@@ -295,7 +295,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "worldmap") {
             auto map = worldMapOf(rest);
             if (!map)
-                return bad("worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> tile=<pixels> "
+                return bad("worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> [first=<n>] tile=<pixels> "
                            "affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>] [labels=<pak>:<file>] [texts=<pak>:<file>]");
             constexpr int kMostTile = 1024; // the menu's pictures from pixels (SDK picture): 1024 at most each way
             if (map->tile > kMostTile || (!manifest.worldMaps.empty() && map->tile != manifest.worldMaps.front().tile))

@@ -242,6 +242,17 @@ std::vector<std::uint8_t> bytesOf(const std::array<double, 3>& v, std::size_t si
     return bytes;
 }
 
+// After a go from `here` to `to`: `here` becomes the way back, unless the character was already there (a second go),
+// where the point before the first one stays.
+void keepWayBack(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::vector<std::uint8_t> here, const std::array<double, 3>& to)
+{
+    const auto from = vectorOf(here);
+    std::string map = mapOf(ue, pawn);
+    const std::lock_guard lock(g_positionsLock);
+    if (!g_lastPoint || g_lastPoint->map != map || std::hypot(from[0] - to[0], from[1] - to[1]) > kSamePlaceCm)
+        g_lastPoint = Position{std::move(map), "Last point", std::move(here)};
+}
+
 // The marker kept by the game (its altitude is not the ground's: a map click gives none), reached from far above, then
 // moved straight down until the character meets the ground (or a roof) there.
 void goToMarker(void*)
@@ -262,14 +273,7 @@ void goToMarker(void*)
             g_host->notify(xm::tr("Could not go to the map marker"));
             return;
         }
-        // Already at the marker (a second go): the point before the first one stays the way back.
-        const auto from = vectorOf(here);
-        std::string map = mapOf(ue, pawn);
-        {
-            const std::lock_guard lock(g_positionsLock);
-            if (!g_lastPoint || g_lastPoint->map != map || std::hypot(from[0] - (*marker)[0], from[1] - (*marker)[1]) > kSamePlaceCm)
-                g_lastPoint = Position{std::move(map), "Last point", std::move(here)};
-        }
+        keepWayBack(ue, pawn, std::move(here), *marker);
         g_host->notify(xm::tr("Teleported to the map marker"));
     });
 }
@@ -406,6 +410,26 @@ std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, s
     if ((marker[0] == 0 && marker[1] == 0) || (g_markerSet && !g_markerSet(ue, pawn)))
         return std::nullopt;
     return marker;
+}
+
+bool goTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place, std::string& why)
+{
+    auto here = locationOf(ue, pawn);
+    why = here.empty() ? "the character's position cannot be read" : moveTo(ue, pawn, bytesOf(place, here.size()));
+    if (!why.empty())
+        return false;
+    keepWayBack(ue, pawn, std::move(here), place);
+    return true;
+}
+
+std::string leaving(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place,
+                    const std::function<std::string()>& travel)
+{
+    auto here = locationOf(ue, pawn); // before: the travel may move the character at once
+    std::string why = travel();
+    if (why.empty() && !here.empty())
+        keepWayBack(ue, pawn, std::move(here), place);
+    return why;
 }
 
 void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file, std::optional<xm::ManifestMarker> marker,

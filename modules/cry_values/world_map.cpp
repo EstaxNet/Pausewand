@@ -218,7 +218,7 @@ std::vector<std::uint8_t> readLayerTile(std::size_t layer, std::uint32_t x, std:
             g_host->log(g_host, ("map: " + line.pak + ": " + error).c_str());
         paks[layer] = std::move(pak);
     }
-    const int number = static_cast<int>((line.rows - 1 - y) * line.columns + x); // the page's rows go up, the tiles' down
+    const int number = line.first + static_cast<int>((line.rows - 1 - y) * line.columns + x); // the page's rows go up, the tiles' down
     return readTile(*paks[layer], line, number);
 }
 

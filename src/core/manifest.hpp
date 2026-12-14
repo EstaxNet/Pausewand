@@ -187,6 +187,13 @@ struct ManifestWorldMap {
     double left = 0, bottom = 0, scale = 1;
     std::string path;
     std::vector<std::int32_t> offsets;
+    // Its places (mapplaces and mapplace lines, after it): the DataTable holding them, the field of a row with its place
+    // (an FTransform or an FVector), and each row shown, by name, with its label (translated when shown).
+    std::string placesTable, placesField;
+    std::vector<std::pair<std::string, std::string>> places;
+    // How a place is gone to (maptravel line, after mapplaces): the game's own travel, an actor of this class spawned
+    // with this string field set to the row's name; empty: the character moved there at once.
+    std::string travelClass, travelField;
 };
 
 // Where the game keeps the marker the player sets on its map, out of reflection: an object (the first live one of a

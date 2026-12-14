@@ -82,6 +82,7 @@ NavFrame NavInput::poll(double now, bool focused, bool typing)
     // The buttons the player presses, whichever one Windows calls primary.
     const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
     frame.click = pressed(swapped ? VK_RBUTTON : VK_LBUTTON);
+    frame.held = down[swapped ? VK_RBUTTON : VK_LBUTTON];
     frame.rightClick = pressed(swapped ? VK_LBUTTON : VK_RBUTTON);
     if (pressed(VK_SPACE) || buttonPressed(XINPUT_GAMEPAD_X))
         frame.pressed.push_back(Nav::Check);

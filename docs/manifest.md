@@ -982,6 +982,19 @@ The world axis to the picture's right and the one up, each with its sign; `origi
 the picture's left and bottom edges, `scale` the pixels per world unit. The character shows on it. The offsets as for
 `icon`. Calibrated from two far apart places: their world positions and where the game's own map shows them.
 
+```
+mapplaces <DataTable path> <field>
+mapplace <row name> <label>
+maptravel <actor class> <string field>
+```
+
+After it, its places: the rows of a DataTable whose `field` (its full name, as reflection gives it) holds a place, an
+FTransform or an FVector. Each `mapplace` line shows one row, by name, with its label (translated through the game's
+translations); rows without one are left out. A place clicked twice moves the character there; with `maptravel`, the
+game's own travel takes it there instead, as its map's buttons do: an actor of that class (its name, or its path
+`/Game/.../X.X_C`) spawned with its string field (the rest of the line: a name may hold spaces) set to the row's name,
+which loads the place's levels before moving the character (a direct move can leave the world there half loaded).
+
 ## Finding names
 
 Everything a manifest names comes from the game's reflection: class, field and function names, as an object browser

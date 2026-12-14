@@ -40,7 +40,9 @@
 #include <bit>
 #include <chrono>
 #include <climits>
+#include <charconv>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -48,6 +50,8 @@
 #include <optional>
 #include <unordered_map>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -236,6 +240,13 @@ struct Renderer {
     std::vector<std::string> activity; // the latest notices, most recent first
     std::mutex scriptLock;
     std::string script; // menu letters waiting for the next frame
+    // A script's pointer ("@x,y", screen pixels), held until the real mouse moves from `scriptCursor`; "@x,y!" clicks.
+    std::optional<std::pair<float, float>> scriptPointer;
+    POINT scriptCursor{};
+    long scriptDrift = 0; // the raw mouse motion since
+    bool scriptClick = false;
+    bool scriptHeld = false; // "@x,y[" holds the left button there, "@x,y]" lets it go
+    bool canvasHeld = false; // the left button down over a drawing page now (render thread)
     Clock::time_point noticeUntil;
     HANDLE wrapped = nullptr; // signaled on the first wrapped swapchain
 
@@ -641,6 +652,7 @@ struct FrameUi {
 void pointer(Menu& menu, const NavFrame& nav, HWND window)
 {
     const PointerMotion motion = takePointerMotion();
+    const bool scriptClick = std::exchange(g.scriptClick, false);
     if (!menu.isOpen() && g.inputHeld) { // the module holding the input reads the mouse
         g.heldDx += motion.dx;
         g.heldDy += motion.dy;
@@ -648,6 +660,7 @@ void pointer(Menu& menu, const NavFrame& nav, HWND window)
     if (!menu.isOpen() || g.screenWidth <= 0) {
         g.pointerX = g.pointerY = -1; // back to the middle when the menu opens again
         g.spots.clear();
+        g.scriptHeld = g.canvasHeld = false; // a script's press does not outlive the menu
         return;
     }
     if (g.pointerX < 0) {
@@ -665,15 +678,31 @@ void pointer(Menu& menu, const NavFrame& nav, HWND window)
             g.pointerY = static_cast<float>(cursor.y) * g.screenHeight / static_cast<float>(client.bottom);
         }
     }
+    // The player's mouse takes over once it moves with the game in front, by more than a game's own nudges of the cursor
+    // (one pixel back to the middle); a mouse used in another window is not the menu's player's.
+    if (g.scriptPointer && GetForegroundWindow() == window) {
+        constexpr long kNudge = 8;
+        POINT real{};
+        g.scriptDrift += std::abs(motion.dx) + std::abs(motion.dy);
+        const bool cursorMoved = GetCursorPos(&real) && std::abs(real.x - g.scriptCursor.x) + std::abs(real.y - g.scriptCursor.y) > kNudge;
+        if (cursorMoved || g.scriptDrift > kNudge) {
+            g.scriptPointer.reset();
+            g.scriptHeld = false; // the player's button now: a script's press left held would drag with it up
+        }
+    }
+    if (g.scriptPointer)
+        std::tie(g.pointerX, g.pointerY) = *g.scriptPointer;
     g.pointerX = std::clamp(g.pointerX, 0.0f, g.screenWidth - 1.0f);
     g.pointerY = std::clamp(g.pointerY, 0.0f, g.screenHeight - 1.0f);
     const auto onCanvas = [&] { return menu.path().size() > 1 && menu.current().isCanvas(); };
     const bool wasOnCanvas = onCanvas(); // before the click: the one that opens a drawing page is not the drawing's
-    if (nav.click || nav.rightClick)
+    const bool click = nav.click || scriptClick;
+    if (click || nav.rightClick)
         if (const Hotspot* under = hotspotAt(g.spots, g.pointerX, g.pointerY))
             menu.click(under->spot, under->index, nav.rightClick);
     if (wasOnCanvas && onCanvas()) // neither the click that opened it nor one that left it, kept for a later opening
-        g.canvasClicks |= (nav.click ? 1 : 0) | (nav.rightClick ? 2 : 0);
+        g.canvasClicks |= (click ? 1 : 0) | (nav.rightClick ? 2 : 0);
+    g.canvasHeld = wasOnCanvas && onCanvas() && (nav.held || g.scriptHeld);
     static int wheel = 0;
     if (onCanvas()) { // the drawing reads the wheel itself (a map zooms)
         wheel += motion.wheel;
@@ -757,6 +786,27 @@ void playQueuedLetters(Menu& menu)
     {
         const std::lock_guard lock(g.scriptLock);
         script.swap(g.script);
+    }
+    // "@x,y" (the game's screen pixels) moves the pointer there, "@x,y!" clicks there too, at the next frame (one click a
+    // script); "@x,y[" presses the left button there and holds it, "@x,y]" lets it go there (a drag).
+    for (std::size_t at = script.find('@'); at != std::string::npos; at = script.find('@')) {
+        float x = 0, y = 0;
+        const char* const last = script.data() + script.size();
+        const auto [afterX, badX] = std::from_chars(script.data() + at + 1, last, x);
+        const auto [afterY, badY] = afterX < last && *afterX == ',' ? std::from_chars(afterX + 1, last, y) : std::from_chars_result{afterX, std::errc::invalid_argument};
+        if (badX != std::errc{} || badY != std::errc{}) {
+            log("menu script: @x,y wanted at {}", script.substr(at));
+            return;
+        }
+        std::size_t end = static_cast<std::size_t>(afterY - script.data());
+        const char after = end < script.size() ? script[end] : '\0';
+        g.scriptClick = after == '!' || after == '[';
+        g.scriptHeld = after == '[' || (g.scriptHeld && after != ']');
+        end += after == '!' || after == '[' || after == ']' ? 1 : 0;
+        g.scriptPointer = std::pair(x, y);
+        g.scriptDrift = 0;
+        GetCursorPos(&g.scriptCursor);
+        script.erase(at, end - at);
     }
     if (!script.empty())
         if (const char unknown = menu.play(script))
@@ -2284,7 +2334,7 @@ void canvasPointer(PwCanvas* canvas, float* x, float* y, int* clicks, int* wheel
     if (y)
         *y = inside ? g.pointerY - c.y0 : -1.0f;
     if (clicks)
-        *clicks = inside ? g.canvasClicks : 0;
+        *clicks = (inside ? g.canvasClicks : 0) | (g.canvasHeld ? 4 : 0);
     if (wheel)
         *wheel = g.canvasWheel;
 }

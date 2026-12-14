@@ -75,7 +75,7 @@
 //     catalog <Lua>                     every item that can be added, same fields (quantity ignored)
 //     give <Lua>                        adds {count} of the item {key}
 //     remove <Lua>                      removes {count} of the carried item {key}
-//     worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> tile=<pixels>
+//     worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> [first=<n>] tile=<pixels>
 //              affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>] [labels=<pak>:<file>] [texts=<pak>:<file>]
 //                                       a layer of the Map tab (see WorldMap)
 //     pictures <pak> <prefix> <suffix>  the items' pictures: <icon> is the file <prefix><icon><suffix> of that pak of the game's
@@ -162,14 +162,14 @@ struct Icons {
 };
 
 // A layer of the Map tab: the game's map, tiles in a pak (relative to the executable's folder), {n} the tile's number
-// (row from the top times columns, plus the column), each `tile` pixels square; for the level the position line names
+// (first, 0 unless first=, plus the row from the top times columns, plus the column), each `tile` pixels square; for the level the position line names
 // (`level`); a place lands at the first level's pixel (a x + b y + c, d x + e y + f) from the bottom left. The fast
 // travel points of a level file (places=<pak>:<file>, its POI objects) on it, named through a labels table and the
 // game's texts ({language}: the language's name, French...).
 struct WorldMap {
     std::string label, level;
     std::string pak, tiles;
-    int columns = 1, rows = 1, tile = 0;
+    int columns = 1, rows = 1, tile = 0, first = 0;
     std::array<double, 6> affine{};
     std::string placesPak, placesFile;
     std::string labelsPak, labelsFile;

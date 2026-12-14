@@ -2527,6 +2527,21 @@ static void worldMapLine()
     CHECK(!parseManifest(sameAxis, error) && error.starts_with("line 1: worldmap"));
     CHECK(!parseManifest("worldmap Map grid=1x1 tile=4096 right=+Y up=+X origin=0,0 /Game/M.M 0x10\n", error) &&
           error.starts_with("line 1: worldmap"));
+    const std::string places = line + "mapplaces /Game/Map/DT_Travel.DT_Travel Location_2_AB\nmapplace 1-1_camp Woodcutters' camp\n";
+    const auto placed = parseManifest(places, error);
+    CHECK(placed && placed->worldMap && placed->worldMap->placesTable == "/Game/Map/DT_Travel.DT_Travel" &&
+          placed->worldMap->placesField == "Location_2_AB" && placed->worldMap->places.size() == 1 &&
+          placed->worldMap->places[0].first == "1-1_camp" && placed->worldMap->places[0].second == "Woodcutters' camp");
+    CHECK(placed && toText(*placed).contains("mapplaces /Game/Map/DT_Travel.DT_Travel Location_2_AB\nmapplace 1-1_camp Woodcutters' camp\n"));
+    CHECK(!parseManifest("mapplaces /Game/T.T Location\n", error) && error.starts_with("line 1: mapplaces"));
+    CHECK(!parseManifest(line + "mapplace 1-1_camp Camp\n", error) && error.starts_with("line 2: mapplace"));
+    CHECK(!parseManifest(line + "mapplaces /Game/T.T Location\nmapplace 1-1_camp\n", error) && error.starts_with("line 3: mapplace"));
+    // maptravel: the game's own travel actor and its string field, which may hold spaces; after mapplaces only.
+    const auto travelled = parseManifest(places + "maptravel gs_teleport_process_C Trigger ID\n", error);
+    CHECK(travelled && travelled->worldMap->travelClass == "gs_teleport_process_C" && travelled->worldMap->travelField == "Trigger ID");
+    CHECK(travelled && toText(*travelled).contains("maptravel gs_teleport_process_C Trigger ID\n"));
+    CHECK(!parseManifest(line + "maptravel gs_teleport_process_C Trigger ID\n", error) && error.starts_with("line 2: maptravel"));
+    CHECK(!parseManifest(places + "maptravel gs_teleport_process_C\n", error) && error.starts_with("line 4: maptravel"));
 }
 
 // The enemies line: where characters other than the player keep their health (for super damage); it round-trips, and a
@@ -4286,9 +4301,14 @@ static void cryManifest()
     if (mapped && mapped->worldMaps.size() == 1) {
         const auto& map = mapped->worldMaps[0];
         CHECK(map.label == "Map" && map.level == "kutnohorsko" && map.pak == "../../Data/G.pak" && map.tiles == "Maps/global_{n}.dds" &&
-              map.columns == 7 && map.rows == 5 && map.tile == 512 && map.affine[1] == -0.5 && map.affine[5] == 2000 &&
+              map.columns == 7 && map.rows == 5 && map.tile == 512 && map.first == 0 && map.affine[1] == -0.5 && map.affine[5] == 2000 &&
               map.placesFile == "objects.xml" && map.labelsPak == "../../Data/Tables.pak" && map.textsPak == "../../Localization/{language}_xml.pak");
     }
+    // first=: the tile numbers start there (a region whose tile 0 is an inset); a number, not below 0.
+    const auto firstAt = cryLines("worldmap T level=t tiles=a.pak:t_{n}.dds grid=3x3 first=1 tile=512 affine=1,2,3,4,5,6\n");
+    CHECK(firstAt && firstAt->worldMaps.size() == 1 && firstAt->worldMaps[0].first == 1);
+    CHECK(!cryLines("worldmap T level=t tiles=a.pak:t_{n}.dds grid=3x3 first=-1 tile=512 affine=1,2,3,4,5,6\n"));
+    CHECK(!cryLines("worldmap T level=t tiles=a.pak:t_{n}.dds grid=3x3 first=one tile=512 affine=1,2,3,4,5,6\n"));
     CHECK(!cryLines("worldmap Map level=k tiles=a.pak:t.dds grid=7x5 tile=512 affine=1,2,3,4,5,6\n") && error.find("worldmap") != std::string::npos);
     CHECK(!cryLines("worldmap Map level=k tiles=a.pak:t_{n}.dds grid=7x5 tile=512 affine=1,2,3,4,5\n") && error.find("worldmap") != std::string::npos);
     CHECK(!cryLines("worldmap Map level=k tiles=a.pak:t_{n}.dds grid=7x5 tile=512 affine=1,2,3,4,5,6 color=red\n") &&

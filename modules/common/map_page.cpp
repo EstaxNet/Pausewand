@@ -24,6 +24,7 @@ constexpr float kPickRadius = 16; // a click this near a place (menu pixels) pic
 constexpr float kNameSize = 18, kNameGap = 10; // a place's name over it, when pointed at or picked
 constexpr float kPickedRing = 8;               // the picked place's ring
 constexpr std::uint32_t kPickedColour = 0xFFFFFFFF;
+constexpr float kDragSlop = 4; // the pointer moved this far (menu pixels) with the button down: a drag, not a click
 
 // A layer's view: the render thread's.
 struct View {
@@ -41,6 +42,14 @@ float g_shownWidth = 0;      // the canvas's width at its last draw: an arrow mo
 bool g_findPlayer = true;    // opened, not on the character's layer yet (its layer not known yet)
 auto g_lastDraw = std::chrono::steady_clock::time_point{}; // a pause in drawing is the page opened again
 Snapshot g_last;             // the last frame's, for the keys
+
+// The left button pressed on the canvas: where, where the pointer was at the last frame (-1 outside the canvas), and
+// whether it moved past kDragSlop (the map follows it; let go, it is no click).
+struct Press {
+    float x, y, lastX, lastY;
+    bool dragged = false;
+};
+std::optional<Press> g_press;
 
 // Canvas coordinates of a layer's first-level pixels.
 struct Screen {
@@ -156,8 +165,10 @@ void followCharacterOnOpening(const Snapshot& now)
 {
     constexpr auto kReopened = std::chrono::seconds(2); // no frame drawn for that long: the page was left (a hitch is shorter)
     const auto time = std::chrono::steady_clock::now();
-    if (time - g_lastDraw > kReopened)
+    if (time - g_lastDraw > kReopened) {
         g_findPlayer = true;
+        g_press.reset(); // a press from before the page was left: its letting go, unseen, is no click now
+    }
     g_lastDraw = time;
     if (g_findPlayer && now.playerLayer && *now.playerLayer < g_views.size()) {
         g_layer = *now.playerLayer;
@@ -179,6 +190,18 @@ void draw(PwCanvas* canvas, void*)
     int clicks = 0, wheel = 0;
     g_host->canvasPointer(canvas, &pointerX, &pointerY, &clicks, &wheel);
     view.zoom = std::clamp(view.zoom * std::pow(kZoomStep, wheel), kLeastZoom, kMostZoom);
+    const bool held = clicks & 4; // a host before SDK 1.8 never says it: each press is let go at once, a click
+    if ((clicks & 1) && pointerX >= 0)
+        g_press = Press{pointerX, pointerY, pointerX, pointerY};
+    if (g_press) { // the frame it is let go too: its last motion is the drag's (a script's "@x,y]" moves and lets go at once)
+        g_press->dragged = g_press->dragged || (pointerX >= 0 && std::hypot(pointerX - g_press->x, pointerY - g_press->y) > kDragSlop * scale);
+        if (g_press->dragged && pointerX >= 0 && g_press->lastX >= 0) { // the map's point under the pointer stays under it
+            view.centre.u -= (pointerX - g_press->lastX) / view.zoom;
+            view.centre.v += (pointerY - g_press->lastY) / view.zoom; // v up
+            view.centred = true; // placed by the player: no longer brought back to the character or the middle
+        }
+        g_press->lastX = pointerX, g_press->lastY = pointerY;
+    }
     const std::optional<Point> player = index < g_last.player.size() ? g_last.player[index] : std::nullopt;
     static const std::vector<Place> kNone;
     const std::vector<Place>& places = index < g_last.places.size() ? g_last.places[index] : kNone;
@@ -201,8 +224,11 @@ void draw(PwCanvas* canvas, void*)
     for (const Place& place : places)
         g_host->drawCircle(canvas, screen.x(place.at.u), screen.y(place.at.v), kPlaceRadius * scale, kPlaceColour, 0);
     const Place* pointed = pointerX >= 0 ? placeAt(screen, places, pointerX, pointerY, kPickRadius * scale) : nullptr;
-    if (clicks & 1)
-        pick(view, pointed, reachable);
+    if (g_press && !held) { // let go: without a drag, a click where it was pressed
+        if (!g_press->dragged)
+            pick(view, placeAt(screen, places, g_press->x, g_press->y, kPickRadius * scale), reachable);
+        g_press.reset();
+    }
     if (view.picked)
         drawNamed(canvas, screen, *view.picked, scale);
     if (pointed && !(view.picked && samePlace(*view.picked, *pointed)))
@@ -221,11 +247,12 @@ void nav(int key, void*)
     View& view = g_views[g_layer];
     const double step = kPanStep * g_shownWidth / view.zoom;
     const std::size_t count = g_views.size();
+    // An arrow places the view: no longer brought back to the character or the middle.
     switch (key) {
-    case PW_NAV_LEFT: view.centre.u -= step; break;
-    case PW_NAV_RIGHT: view.centre.u += step; break;
-    case PW_NAV_UP: view.centre.v += step; break;
-    case PW_NAV_DOWN: view.centre.v -= step; break;
+    case PW_NAV_LEFT: view.centre.u -= step, view.centred = true; break;
+    case PW_NAV_RIGHT: view.centre.u += step, view.centred = true; break;
+    case PW_NAV_UP: view.centre.v += step, view.centred = true; break;
+    case PW_NAV_DOWN: view.centre.v -= step, view.centred = true; break;
     case PW_NAV_MORE: view.zoom = std::min(view.zoom * kZoomStep, kMostZoom); break;
     case PW_NAV_LESS: view.zoom = std::max(view.zoom / kZoomStep, kLeastZoom); break;
     case PW_NAV_NEXT: g_layer = (g_layer + 1) % count, g_findPlayer = false; break;

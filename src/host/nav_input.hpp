@@ -16,6 +16,7 @@ struct NavFrame {
     std::vector<Nav> pressed; // one-shot grid keys: check, group, quantity
     std::string text;         // typed this frame, UTF-8, in the player's keyboard layout
     bool click = false;       // left mouse button pressed
+    bool held = false;        // left mouse button down now (a drag)
     bool rightClick = false;
     Shortcut shortcut = 0;    // a key that can be a shortcut pressed this frame, with Ctrl, Shift and Alt held
 };

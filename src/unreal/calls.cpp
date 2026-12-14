@@ -803,6 +803,21 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
                     text += static_cast<char16_t>(c);
                 }
                 texts.emplace_back(p.offset, text + u'\0');
+            } else if (arg.starts_with("name:") && p.type == "NameProperty") {
+                // An FName the engine knows already: a property's or a row's name. The engine keeps a trailing _<n>
+                // (no leading 0) apart, as the number n + 1 after the index: "Target_1" is "Target", 2.
+                std::string text = arg.substr(5);
+                std::uint32_t index = nameIndex(ue, text), number = 0;
+                const std::size_t under = text.rfind('_');
+                if (!index && under != std::string::npos && under + 1 < text.size() && text[under + 1] != '0' &&
+                    text.find_first_not_of("0123456789", under + 1) == std::string::npos) {
+                    number = whole<std::uint32_t>(std::string_view(text).substr(under + 1), 10) + 1;
+                    index = nameIndex(ue, text.substr(0, under));
+                }
+                if (!index)
+                    return "error: no name " + text;
+                std::memcpy(at, &index, 4);
+                std::memcpy(at + 4, &number, 4);
             } else if (arg.starts_with("tags:") && p.type == "StructProperty") {
                 // A gameplay tag container: its tags (FNames, 8 bytes: index, number), then its parent tags, left
                 // empty, which a loose tag's add or removal does not read.
@@ -841,7 +856,7 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
                 std::memcpy(at, &value, static_cast<std::size_t>(std::clamp(p.size, 1, 8)));
             } else {
                 return std::format("error: parameter {} is a {}: give hex:<bytes>, copy:<address>, {}or - to leave it zero", p.name, p.type,
-                                   p.type == "StrProperty" ? "text:<ASCII>, " : "");
+                                   p.type == "StrProperty" ? "text:<ASCII>, " : p.type == "NameProperty" ? "name:<text>, " : "");
             }
         } catch (const std::exception&) {
             return std::format("error: {} is not a value for parameter {} ({})", arg, p.name, p.type);

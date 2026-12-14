@@ -1227,6 +1227,32 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.worldMap = std::move(*map);
+        } else if (key == "mapplaces") {
+            std::istringstream parts(rest);
+            std::string table, field, extra;
+            if (!manifest.worldMap || !(parts >> table >> field) || parts >> extra) {
+                error = std::format("line {}: mapplaces <DataTable path> <field of a row with its place>, after the worldmap line", number);
+                return std::nullopt;
+            }
+            manifest.worldMap->placesTable = table;
+            manifest.worldMap->placesField = field;
+        } else if (key == "mapplace") {
+            const std::size_t space = rest.find(' ');
+            const std::string label = space == std::string::npos ? std::string() : rest.substr(space + 1);
+            if (!manifest.worldMap || manifest.worldMap->placesTable.empty() || label.empty()) {
+                error = std::format("line {}: mapplace <row name> <label>, after the mapplaces line", number);
+                return std::nullopt;
+            }
+            manifest.worldMap->places.emplace_back(rest.substr(0, space), label);
+        } else if (key == "maptravel") {
+            const std::size_t space = rest.find(' ');
+            const std::string field = space == std::string::npos ? std::string() : rest.substr(space + 1);
+            if (!manifest.worldMap || manifest.worldMap->placesTable.empty() || field.empty()) {
+                error = std::format("line {}: maptravel <actor class> <its string field taking the row's name>, after the mapplaces line", number);
+                return std::nullopt;
+            }
+            manifest.worldMap->travelClass = rest.substr(0, space);
+            manifest.worldMap->travelField = field;
         } else if (key == "enemies") {
             std::istringstream parts(rest);
             ManifestEnemies enemies;
@@ -1645,6 +1671,13 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("worldmap {} grid={}x{} tile={} right={}{} up={}{} origin={},{} scale={} {}{}\n", map->label, map->columns,
                             map->rows, map->tile, map->rightSign > 0 ? '+' : '-', map->rightAxis, map->upSign > 0 ? '+' : '-',
                             map->upAxis, map->left, map->bottom, map->scale, map->path, offsetsText(map->offsets));
+    if (const auto& map = manifest.worldMap; map && !map->placesTable.empty()) {
+        text += std::format("mapplaces {} {}\n", map->placesTable, map->placesField);
+        for (const auto& [row, label] : map->places)
+            text += std::format("mapplace {} {}\n", row, label);
+        if (!map->travelClass.empty())
+            text += std::format("maptravel {} {}\n", map->travelClass, map->travelField);
+    }
     if (manifest.enemies) {
         const ManifestEnemies& e = *manifest.enemies;
         text += std::format("enemies {} {}", e.setClass, e.health);

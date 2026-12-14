@@ -291,12 +291,12 @@ as an overlay's draw there, their coordinates starting at the content's top left
 | `canvasPage(parent, title, draw, nav, user)` | The page. `draw(canvas, user)` at each frame it is shown, `nav(key, user)` for each key pressed on it: `PW_NAV_UP`, `DOWN`, `LEFT`, `RIGHT` (the arrows), `SELECT` (Enter), `CHECK` (Space), `NEXT` and `PREVIOUS` (Tab, Shift+Tab: another layer), `MORE` and `LESS` (+ and -: zoom). Both on the render thread, quick. Called as the building functions are. |
 | `drawImage(canvas, texture, x0, y0, x1, y1, u0, v0, u1, v1, tint)` | A picture over a box, its part `u0,v0`-`u1,v1` (0 to 1: a map's tile out of a larger picture), tinted (`0xFFFFFFFF` as it is): a game texture as `image()` takes it, or what `picture()` gave. False when it cannot be drawn this frame: draw something else there. |
 | `picture(key, rgba, width, height)` | A picture from your own pixels (a game file you read and decoded), kept per key, 1024 at most each way: give the pixels the first time, null after. |
-| `canvasPointer(canvas, &x, &y, &clicks, &wheel)` | Where the pointer is on the canvas (-1, -1 outside), what was clicked at this frame (bit 0 left, bit 1 right), and the wheel's notches since the last frame: on a drawing page the wheel is not the menu's navigation, it is yours (a map zooms with it). |
+| `canvasPointer(canvas, &x, &y, &clicks, &wheel)` | Where the pointer is on the canvas (-1, -1 outside), what was clicked at this frame (bit 0 left, bit 1 right), whether the left button is held down now (bit 2, wherever the pointer is: a drag), and the wheel's notches since the last frame: on a drawing page the wheel is not the menu's navigation, it is yours (a map zooms with it). |
 | `forgetPicture(key)` | Gives a `picture()` back: its pixels freed, its texture let go. What `picture()` gave for it must not be drawn after; the key may be given again, as a new picture. For a module making many large pictures (map tiles), to keep only those it shows. |
 | `drawLoading(canvas, text)` | The menu's own loading view, its spinner and a text under it in the theme, as the item pages show while they read: over the canvas while something is still being read. |
 
 The third example (`examples/map_page`) is a small map of its own: a picture from its pixels for the land, places to
-click, the player, the arrows to move, + and - and the wheel to zoom, Enter back to the player.
+click, the player, the arrows or a drag with the left button to move, + and - and the wheel to zoom, Enter back to the player.
 
 ### Creator tools
 

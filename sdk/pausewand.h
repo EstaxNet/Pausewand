@@ -266,8 +266,9 @@ typedef struct PwHost {
      * Null when refused. Render thread. */
     void* (*picture)(const char* key, const void* rgba, int width, int height);
     /* Where the pointer is over a drawing page's canvas (its coordinates; -1, -1 outside it), and what was clicked at
-     * this frame: bit 0 the left button, bit 1 the right one; `wheel` the wheel's notches since the last frame (up:
-     * positive). Any pointer may be null. Only in a drawing page's draw. */
+     * this frame: bit 0 the left button, bit 1 the right one; bit 2 the left button held down now, wherever the pointer
+     * is (a drag; since SDK 1.8); `wheel` the wheel's notches since the last frame (up: positive). Any pointer may be
+     * null. Only in a drawing page's draw. */
     void (*canvasPointer)(PwCanvas* canvas, float* x, float* y, int* clicks, int* wheel);
     /* The menu's own loading view in a drawing page's canvas: its spinner and `text` (UTF-8) under it, in the theme, as
      * its item pages show while they read. Draw it over what is shown while something is still read. Only in a drawing
