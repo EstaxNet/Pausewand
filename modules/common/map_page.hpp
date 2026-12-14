@@ -33,6 +33,18 @@ struct Place {
     double x = 0, y = 0, z = 0;
     bool direct = false;
     std::string name;
+    std::size_t kind = 0; // its Source::kinds entry (its dot's colour, the legend's line hiding it); ignored without kinds
+    std::string picture;  // its own picture's key (Source::picture), "" none: drawn when zoomed in, and on its card
+    bool uncovered = true; // where the player's map shows already (Source::uncovers): kept when spoilers are hidden
+};
+
+// A kind of place (a site of grace, a chest...): its legend's label (translated when shown) and its dots' colour (ABGR).
+struct Kind {
+    std::string label;
+    std::uint32_t colour = 0;
+    bool travel = false; // places one goes to (sites of grace, signposts): drawn larger, on top, never grouped
+    std::string icon;    // its icon (the Overlay's: chest, gem, flame...); "" a plain dot
+    std::string family;  // its family in the filters (translated when shown); "": Travel, else Things to find
 };
 
 struct Layer {
@@ -53,6 +65,10 @@ struct Snapshot {
 // All on the render thread, quick (what they give read earlier on the kit's own thread).
 struct Source {
     std::vector<Layer> layers;
+    std::vector<Kind> kinds; // none: every place alike, no legend
+    bool uncovers = false;   // the places say whether the player uncovered them: the filters offer to hide the others
+    // A place's picture by its key, null while not read; none: no pictures. The render thread.
+    std::function<void*(const std::string& key)> picture;
     // A tile's picture for drawImage: null while it is read (`pending` set then), null when the map has none there.
     std::function<void*(std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending)> tile;
     std::function<bool(std::size_t layer)> ready; // its tiles can be asked (false: the loading view)

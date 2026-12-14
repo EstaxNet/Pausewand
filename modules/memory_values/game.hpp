@@ -8,6 +8,7 @@
 
 #include <pausewand.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -28,6 +29,14 @@ void say(const std::string& text);
 // An area line's int with tiles (and a +table place's): its bytes, high to low, the map, the tile's column and row (a
 // dungeon's block), a part.
 constexpr unsigned kMapShift = 24, kColumnShift = 16, kRowShift = 8, kByteMask = 0xFF;
+
+// An item's ids to look up, in order: its own, then without its level (hundreds), then without its affinity too (a
+// weapon's ten thousands): an upgraded or infused item is named and pictured as its plain row.
+constexpr std::int32_t kLevelIds = 100, kAffinityIds = 10000;
+constexpr std::array<std::int32_t, 3> itemIdsTried(std::int32_t id)
+{
+    return {id, id - id % kLevelIds, id - id % kAffinityIds};
+}
 
 bool readBytes(std::uintptr_t address, void* out, std::size_t size);
 bool writeBytes(std::uintptr_t address, const void* in, std::size_t size);

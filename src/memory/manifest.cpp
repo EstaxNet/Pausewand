@@ -672,6 +672,8 @@ std::string overlayError(const Manifest& manifest)
         return "mark +treasure, the treasures and the eventflags lines go together";
     if (manifest.treasures && !manifest.params)
         return "treasures: needs a params line (the lots' table)";
+    if (manifest.treasures && manifest.treasures->itemAt && !manifest.messages)
+        return "treasures names=: needs a messages line (the game's texts naming the lots' items)";
     if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table.has_value(); }) &&
         !(manifest.params && manifest.tile && manifest.located && manifest.position))
         return "mark +table: needs params, position, area with tile= and located lines (each row's map turned into the character's)";
@@ -966,14 +968,62 @@ std::optional<Treasures> treasuresOf(std::vector<std::string> words)
     const auto magic = takeOption(words, "magic");
     const auto lists = takeHex(words, "lists"), data = takeHex(words, "data"), part = takeHex(words, "part"), lot = takeHex(words, "lot");
     const auto events = takeOption(words, "events"), parts = takeOption(words, "parts"), kind = takeOption(words, "kind");
+    const auto positionText = takeOption(words, "position"); // optional: map files read only with it
+    const auto namesText = takeOption(words, "names");       // optional: "<item at>@<kind at>:<kind>=<category>,..."
+    const auto position = positionText ? wholeNumber<std::uint32_t>(*positionText, 16) : std::optional<std::uint32_t>(0);
     const auto eventList = events ? wholeNumber<std::uint32_t>(*events) : std::nullopt;
     const auto partList = parts ? wholeNumber<std::uint32_t>(*parts) : std::nullopt;
     const auto kindIs = kind ? offsetIsOf(*kind) : std::nullopt;
     const std::size_t at = words.size() == 1 ? words[0].find('@') : std::string::npos;
     const auto flag = at != std::string::npos ? wholeNumber<std::uint32_t>(words[0].substr(at + 1), 16) : std::nullopt;
-    if (!magic || magic->empty() || !lists || !data || !part || !lot || !eventList || !partList || !kindIs || !flag || at == 0)
+    if (!magic || magic->empty() || !lists || !data || !part || !lot || !eventList || !partList || !kindIs || !flag || at == 0 || !position)
         return std::nullopt;
-    return Treasures{*magic, *lists, *eventList, *partList, kindIs->first, kindIs->second, *data, *part, *lot, words[0].substr(0, at), *flag};
+    Treasures treasures{*magic, *lists, *eventList, *partList, kindIs->first, kindIs->second, *data, *part, *lot, words[0].substr(0, at), *flag,
+                        *position};
+    if (namesText) {
+        const std::size_t sign = namesText->find('@'), colon = namesText->find(':');
+        if (sign == std::string::npos || colon == std::string::npos || colon < sign)
+            return std::nullopt;
+        treasures.itemAt = wholeNumber<std::uint32_t>(namesText->substr(0, sign), 16);
+        const auto kindAt = wholeNumber<std::uint32_t>(namesText->substr(sign + 1, colon - sign - 1), 16);
+        if (!treasures.itemAt || !kindAt)
+            return std::nullopt;
+        treasures.itemKindAt = *kindAt;
+        const std::string pairs = namesText->substr(colon + 1);
+        for (std::size_t start = 0; start <= pairs.size();) {
+            const std::size_t end = std::min(pairs.find(',', start), pairs.size()), equal = pairs.find('=', start);
+            const auto itemKind = equal < end ? wholeNumber<std::uint32_t>(pairs.substr(start, equal - start)) : std::nullopt;
+            const auto category = equal < end ? wholeNumber<int>(pairs.substr(equal + 1, end - equal - 1)) : std::nullopt;
+            if (!itemKind || !category || *category < 0)
+                return std::nullopt;
+            treasures.itemTexts.emplace_back(*itemKind, *category);
+            start = end + 1;
+        }
+    }
+    return treasures;
+}
+
+// A treasurefiles line, "<path with {a} {b} {c} {d}> <ranges a> <ranges b> <ranges c> <ranges d>", each ranges "n" or
+// "n-m", comma-separated; none when it does not read.
+std::optional<TreasureFiles> treasureFilesOf(const std::vector<std::string>& words)
+{
+    constexpr std::uint32_t kMostNumber = 99; // two digits
+    if (words.size() != 5 || std::ranges::any_of(std::array{"{a}", "{b}", "{c}", "{d}"}, [&](const char* field) { return !words[0].contains(field); }))
+        return std::nullopt;
+    TreasureFiles files{words[0], {}};
+    for (std::size_t letter = 0; letter < 4; ++letter)
+        for (std::size_t start = 0; start <= words[letter + 1].size();) {
+            const std::size_t end = std::min(words[letter + 1].find(',', start), words[letter + 1].size());
+            const std::string part = words[letter + 1].substr(start, end - start);
+            start = end + 1;
+            const std::size_t dash = part.find('-');
+            const auto low = wholeNumber<std::uint32_t>(part.substr(0, dash));
+            const auto high = dash == std::string::npos ? low : wholeNumber<std::uint32_t>(part.substr(dash + 1));
+            if (!low || !high || *low > *high || *high > kMostNumber)
+                return std::nullopt;
+            files.ranges[letter].emplace_back(*low, *high);
+        }
+    return files;
 }
 
 constexpr std::string_view kEveryTreasure = "*"; // a +treasure mark's word for every treasure no earlier mark takes
@@ -1512,8 +1562,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "treasures") {
             auto treasures = treasuresOf(wordsOf(rest));
             if (!treasures)
-                return bad("treasures magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex> <Table>@<hex>");
+                return bad("treasures magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex> [position=<hex>] "
+                           "<Table>@<hex>");
             manifest.treasures = std::move(*treasures);
+        } else if (key == "treasurefiles") {
+            auto files = treasureFilesOf(wordsOf(rest));
+            if (!files)
+                return bad("treasurefiles <path with {a} {b} {c} {d}> <a's numbers> <b's> <c's> <d's>, each n or n-m, comma-separated (0 to 99)");
+            manifest.treasureFiles.push_back(std::move(*files));
         } else if (key == "mark") {
             auto mark = markOf(rest, why);
             if (!mark)

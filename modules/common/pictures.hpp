@@ -102,6 +102,26 @@ public:
         }
     }
 
+    // A picture for a drawing page (drawImage), by its key: handed to the menu the first time; null while not read (or
+    // never). The render thread.
+    void* picture(const PwHost* host, const std::string& key)
+    {
+        if (key.empty() || !PW_HAS(host, picture))
+            return nullptr;
+        std::lock_guard lock(lock_);
+        if (handed_.contains(key))
+            return host->picture(key.c_str(), nullptr, 0, 0);
+        const auto found = waiting_.find(key);
+        if (found == waiting_.end())
+            return nullptr;
+        void* made = host->picture(key.c_str(), found->second.rgba.data(), found->second.width, found->second.height);
+        if (made) {
+            handed_.insert(key);
+            waiting_.erase(found);
+        }
+        return made;
+    }
+
     // Said on a page while pictures are still being read.
     void loading(const PwHost* host, PwPage* page)
     {

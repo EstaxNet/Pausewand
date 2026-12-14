@@ -286,6 +286,7 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
     };
     source.snapshot = snapshot;
     source.go = go;
+    source.kinds = {{"Travel points", 0xFF7FD8F0, true, "pin"}}; // its places, one kind: a legend line hiding them, drawn as such
     mappage::add(host, root, "Map", std::move(source)); // the layers are the regions, the tab is the map
 }
 

@@ -23,6 +23,7 @@
 #include "memory/manifest.hpp"
 #include "memory/texts.hpp"
 #include "memory/archives.hpp"
+#include "memory/mapfiles.hpp"
 #include "core/detour.hpp"
 #include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
@@ -3465,6 +3466,20 @@ static void memoryCatalog()
     // Treasure marks: the maps' files' treasure events, their lots' taken flags.
     const std::string treasuresHead = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
                                                    "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ItemLotParam_map@80\n";
+    // names=: a lot's first item (its id at 0, its kind's byte at 20) named by its kind's text category.
+    const auto namedLots = memoryLines(assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
+                                                "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 position=20 "
+                                                "names=0@20:1=10,2=11 ItemLotParam_map@80\nmark Items icon=bag +treasure *\n");
+    CHECK(namedLots && namedLots->treasures && namedLots->treasures->itemAt == 0u && namedLots->treasures->itemKindAt == 0x20 &&
+          namedLots->treasures->position == 0x20 && namedLots->treasures->itemTexts.size() == 2 && namedLots->treasures->itemTexts[1].second == 11);
+    CHECK(!memoryLines(assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
+                                    "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0:20 ItemLotParam_map@80\n"));
+    // names= without a messages line: no texts to name the items with.
+    std::string noTexts = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
+                                       "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0@20:1=10 "
+                                       "ItemLotParam_map@80\nmark Items icon=bag +treasure *\n";
+    noTexts.erase(noTexts.find("messages Texts 8 0\n"), std::string_view("messages Texts 8 0\n").size());
+    CHECK(!memoryLines(noTexts) && error.contains("names="));
     // A map page: its tiles in the archives, the pieces of the map obtained by their event flags.
     const std::string mapHead = treasuresHead + "mark Items icon=bag +treasure *\narchives Data0 Data1\n";
     const std::string mapLine = "worldmap \"Lands Between\" area=3C world=8000,7000,0.25 tiles=/menu/t.tpfbhd,/menu/t.tpfbdt "
@@ -3697,6 +3712,58 @@ static void memoryCatalog()
           error.contains("need messages, params and give"));
     CHECK(!memoryLines("base Items 48 8B 0D ?? ?? ?? ??\nbase Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8\nparams Texts\n"
                        "give Items Items\nitems X names=10 kind=0 Goods\n") && error.contains("no function"));
+}
+
+// A map file's treasures (an MSB as the archives hold it: offsets where memory has pointers) and the files a
+// treasurefiles line names.
+static void memoryMapFiles()
+{
+    std::vector<std::uint8_t> file(0x400, 0);
+    const auto put32 = [&](std::size_t at, std::uint32_t v) { std::memcpy(file.data() + at, &v, 4); };
+    const auto put64 = [&](std::size_t at, std::uint64_t v) { std::memcpy(file.data() + at, &v, 8); };
+    std::memcpy(file.data(), "MSB ", 4);
+    // Six lists from 0x10: models (none), events (one), three more (none), parts (one); each count plus one, then the next.
+    constexpr std::size_t kEvent = 0x200, kPart = 0x300;
+    std::size_t list = 0x10;
+    for (int k = 0; k < 6; ++k) {
+        const bool one = k == 1 || k == 5;
+        put32(list + 4, one ? 2 : 1);
+        if (one)
+            put64(list + 0x10, k == 1 ? kEvent : kPart);
+        const std::size_t next = list + 0x10 + (one ? 8 : 0);
+        put64(next, k == 5 ? 0 : next + 8);
+        list = next + 8;
+    }
+    put32(kEvent + 0xC, 4);      // a treasure
+    put64(kEvent + 0x20, 0x40);  // its data, from the event
+    put32(kEvent + 0x40 + 8, 0); // the first part
+    put32(kEvent + 0x40 + 0x10, 1042360010);
+    put64(kPart, 0x60); // its name, from the part
+    const char16_t name[] = u"AEG099_630_9000";
+    std::memcpy(file.data() + kPart + 0x60, name, sizeof name);
+    const float position[] = {1.5f, -2, 3};
+    std::memcpy(file.data() + kPart + 0x20, position, sizeof position);
+    xm::memory::Treasures line{"MSB ", 0x10, 1, 5, 0xC, 4, 0x20, 8, 0x10, "ItemLotParam_map", 0x80, 0x20};
+    const auto found = xm::memory::fileTreasures(file, line);
+    CHECK(found.size() == 1);
+    if (found.size() == 1)
+        CHECK(found[0].part == "AEG099_630_9000" && found[0].lot == 1042360010 && found[0].position[0] == 1.5f && found[0].position[2] == 3);
+    line.position = 0; // no position: not read from files
+    CHECK(xm::memory::fileTreasures(file, line).empty());
+    line.position = 0x20;
+    file[0] = 'X'; // another kind of file
+    CHECK(xm::memory::fileTreasures(file, line).empty());
+
+    const xm::memory::TreasureFiles files{"/map/m{a}_{b}_{c}_{d}.msb.dcx", {{{{60, 60}}, {{42, 43}}, {{36, 36}}, {{0, 0}}}}};
+    const auto names = xm::memory::treasureFileNames(files);
+    CHECK(names.size() == 2 && names[0].first == "/map/m60_42_36_00.msb.dcx" && names[0].second == 0x3C2A2400u &&
+          names[1].first == "/map/m60_43_36_00.msb.dcx");
+    std::string error;
+    const auto parsed = xm::memory::parseManifest("game G\nexe G.exe\nengine memory\ntreasurefiles /map/m{a}_{b}_{c}_{d}.msb.dcx 10-45 0-30 0,2,5-7 0\n", error);
+    CHECK(parsed && parsed->treasureFiles.size() == 1 && parsed->treasureFiles[0].ranges[2].size() == 3 &&
+          (parsed->treasureFiles[0].ranges[2][2] == std::pair<std::uint32_t, std::uint32_t>(5, 7)));
+    CHECK(!xm::memory::parseManifest("game G\nexe G.exe\nengine memory\ntreasurefiles /map/m{a}_{b}.msb.dcx 10 0 0 0\n", error));
+    CHECK(!xm::memory::parseManifest("game G\nexe G.exe\nengine memory\ntreasurefiles /map/m{a}_{b}_{c}_{d}.msb.dcx 10 0 0 100\n", error));
 }
 
 static void memoryManifest()
@@ -4642,6 +4709,7 @@ int main()
     manifestSyntax();
     red3Manifest();
     memoryManifest();
+    memoryMapFiles();
     memoryCatalog();
     memoryTexts();
     memoryArchives();

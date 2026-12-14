@@ -194,6 +194,7 @@
 
 #include "core/manifest_syntax.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -454,6 +455,19 @@ struct Treasures {
     std::uint32_t data = 0, part = 0, lot = 0; // its data's pointer; there, its part's index and its lot
     std::string table;                   // the lots' table (params line)
     std::uint32_t flag = 0;              // in a lot's row: its taken flag's int
+    std::uint32_t position = 0;          // in a part: its position (three floats); 0: not read from map files
+    // A lot's first item, to name a treasure (names=): its id's int and its kind's byte in the lot's row, and each kind's
+    // text category (the messages line's); none: unnamed.
+    std::optional<std::uint32_t> itemAt;
+    std::uint32_t itemKindAt = 0;
+    std::vector<std::pair<std::uint32_t, int>> itemTexts;
+};
+
+// A treasurefiles line: the map files to read the treasures of, from the game's archives (the Map tab's). Their path with
+// {a} {b} {c} {d} two digits each, every value of each range tried; the four numbers also make the map's area int.
+struct TreasureFiles {
+    std::string path;
+    std::array<std::vector<std::pair<std::uint32_t, std::uint32_t>>, 4> ranges; // inclusive, by letter
 };
 
 // The assets line: where the objects placed on the maps are.
@@ -524,6 +538,7 @@ struct Manifest {
     std::optional<Assets> assets;         // assets line: with +asset marks
     std::optional<EventFlags> eventFlags; // eventflags line: with +treasure marks
     std::optional<Treasures> treasures;   // treasures line: with +treasure marks
+    std::vector<TreasureFiles> treasureFiles; // treasurefiles lines: the treasures of every map on the Map tab
     struct OverlayHide {
         Place place;
         std::uint8_t bit = 0;

@@ -801,6 +801,44 @@ void hookSummonKeep()
     say(failed.empty() ? "summonkeep " + name + " detoured" : "summonkeep " + name + " not detoured (summons not kept): " + failed);
 }
 
+// The catalog's item named by `textCategory` and its row's id (without its upgrade level, then its affinity, as a lot
+// gives it); none when no line names it or before the catalog is read.
+std::optional<Item> itemNamed(int textCategory, std::int32_t id)
+{
+    Names names;
+    {
+        std::lock_guard lock(g_itemsLock);
+        names = g_names;
+    }
+    if (!names || id <= 0)
+        return std::nullopt;
+    for (const xm::memory::ItemGroup& group : g_manifest->items) {
+        if (group.names.empty() || group.names.front() != textCategory)
+            continue;
+        for (const std::int32_t tried : itemIdsTried(id))
+            if (const auto found = names->find(group.kind + static_cast<std::uint32_t>(tried)); found != names->end())
+                return found->second;
+    }
+    return std::nullopt;
+}
+
+std::string itemPictureKey(int textCategory, std::int32_t id)
+{
+    const auto item = itemNamed(textCategory, id);
+    return item ? pictureKey(*item) : std::string();
+}
+
+void* itemPicture(const std::string& key)
+{
+    return g_pictures.picture(g_host, key);
+}
+
+std::string itemGroup(int textCategory, std::int32_t id)
+{
+    const auto item = itemNamed(textCategory, id);
+    return item ? item->group : std::string();
+}
+
 void pass()
 {
     readCatalogLater();

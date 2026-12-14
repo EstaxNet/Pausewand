@@ -34,4 +34,17 @@ struct TablePlace {
 };
 std::vector<TablePlace> tablePlaces();
 
+// A map file's treasure (the Map tab's, read from the archives): the first +treasure mark line taking it (by its part's
+// name and its lot's row, as the overlay gives a treasure to a mark), and its lot's taken flag; none when no mark takes
+// it or the lots are not loaded yet. The worker's.
+struct TreasureMark {
+    std::size_t line = 0;
+    std::uint32_t flag = 0;
+    std::string name; // its lot's first item's, in the game's language (the treasures line's names=); "" without
+    int itemCategory = -1;      // that item's text category (names=), -1 without
+    std::int32_t itemId = 0;    // its id in the lot
+    bool everyTreasure = false; // the mark takes any treasure (no names, no filters): a catch-all
+};
+std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t lot);
+
 } // namespace marks

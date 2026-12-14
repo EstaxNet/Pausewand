@@ -630,6 +630,7 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
     };
     source.snapshot = snapshot;
     source.go = go;
+    source.kinds = {{"Travel points", 0xFF7FD8F0, true, "pin"}}; // its places, one kind: a legend line hiding them, drawn as such
     mappage::add(host, root, lines.size() == 1 ? lines.front().label : "Map", std::move(source)); // several: the tab is the map
 }
 

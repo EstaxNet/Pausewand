@@ -2,10 +2,12 @@
 
 #include "core/i18n.hpp"
 #include "game.hpp"
+#include "catalog.hpp"
 #include "marks.hpp"
 #include "packed.hpp"
 #include "cry/pak.hpp"
 #include "memory/archives.hpp"
+#include "memory/mapfiles.hpp"
 #include "../common/executable_path.hpp"
 #include "../common/map_page.hpp"
 
@@ -13,6 +15,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -20,6 +23,7 @@
 #include <cstdint>
 #include <deque>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -35,6 +39,19 @@ using namespace game;
 using Line = xm::memory::Manifest::WorldMap;
 
 constexpr int kTileSide = 256;                           // a tile's pixels each way
+// The n-th kind's colour (ABGR): hues a golden angle apart, so that each new one stands apart from all before it.
+std::uint32_t kindColour(std::size_t n)
+{
+    constexpr double kGolden = 0.618033988749895;
+    const double kSaturation = n % 2 ? 0.9 : 0.55, kValue = n % 3 == 2 ? 0.72 : 0.97; // neighbours apart in shade too
+    const double hue = std::fmod(0.12 + kGolden * static_cast<double>(n), 1.0) * 6; // from gold
+    const int sector = static_cast<int>(hue);
+    const double f = hue - sector, p = kValue * (1 - kSaturation), q = kValue * (1 - kSaturation * f), t = kValue * (1 - kSaturation * (1 - f));
+    const double rgb[6][3] = {{kValue, t, p}, {q, kValue, p}, {p, kValue, t}, {p, q, kValue}, {t, p, kValue}, {kValue, p, q}};
+    const auto byte = [](double v) { return static_cast<std::uint32_t>(std::lround(v * 255)); };
+    const auto& [r, g, b] = rgb[sector % 6];
+    return 0xFF000000u | byte(b) << 16 | byte(g) << 8 | byte(r);
+}
 constexpr auto kPiecesEvery = std::chrono::seconds(2);   // the pieces obtained and the places read again
 constexpr auto kCharacterEvery = std::chrono::milliseconds(100);
 constexpr auto kIdle = std::chrono::milliseconds(50);    // the thread's wait when no tile is wanted
@@ -54,6 +71,7 @@ struct Map {
     const Line* line = nullptr;
     // Set by the thread once, before `masksRead`: read-only after (the render thread reads them then).
     std::unordered_map<std::uint32_t, std::uint32_t> masks;
+    double width = 0, height = 0; // the finest level's tiles listed, in its pixels: the map's own extent
     std::atomic<bool> masksRead = false;
 };
 
@@ -180,9 +198,12 @@ std::optional<Framed> framed(const Where& place, const std::vector<Conversion>& 
     constexpr int kMostHops = 2;
     const std::uint32_t map = place.area >> kMapShift;
     if (std::ranges::any_of(g_maps, [&](const auto& layer) { return layer->line->area == map; })) { // a frame itself
-        const double size = g_manifest->tile;
-        return Framed{map, place.x + ((place.area >> kColumnShift) & kByteMask) * size, place.y,
-                      place.z + ((place.area >> kRowShift) & kByteMask) * size, hops == 0};
+        // A tile of level L (the area's last byte: m60_XX_YY_01, _02) is 2^L tiles wide, its column and row counted in
+        // its own size, its place around its middle: shifted by half its extra width from a first-level tile's.
+        const double size = g_manifest->tile * static_cast<double>(1u << std::min(place.area & kByteMask, 4u));
+        const double shift = (size - g_manifest->tile) / 2;
+        return Framed{map, place.x + ((place.area >> kColumnShift) & kByteMask) * size + shift, place.y,
+                      place.z + ((place.area >> kRowShift) & kByteMask) * size + shift, hops == 0};
     }
     if (hops >= kMostHops)
         return std::nullopt;
@@ -213,6 +234,69 @@ std::optional<std::size_t> layerOf(std::uint32_t original, std::uint32_t frame)
     return std::nullopt;
 }
 
+// The treasures of every map file the treasurefiles lines name (the map's thread's): their map's area, the treasure, and
+// once the lots are loaded, the mark taking it (none: no mark takes it, or not known yet).
+struct MapTreasure {
+    std::uint32_t area = 0;
+    xm::memory::FileTreasure treasure;
+    std::optional<marks::TreasureMark> mark;
+    bool marked = false;                  // the mark looked for (the lots were loaded)
+    std::optional<std::size_t> groupKind; // a catch-all mark's treasure: its item's items line's kind, once the catalog has it
+    std::string picture;                  // its item's picture's key, once the catalog has it
+};
+std::vector<MapTreasure> g_treasures;
+std::vector<std::optional<std::size_t>> g_kindOf;          // by mark line: its kind on the page (a +table or +treasure mark)
+std::unordered_map<std::string, std::size_t> g_groupKinds; // by items line's label: its kind (a catch-all mark's treasures)
+
+// The map files every treasurefiles line names, each its path and its map's area (none without a treasures line).
+std::vector<std::pair<std::string, std::uint32_t>> treasureFiles()
+{
+    std::vector<std::pair<std::string, std::uint32_t>> names;
+    if (g_manifest->treasures)
+        for (const xm::memory::TreasureFiles& line : g_manifest->treasureFiles)
+            std::ranges::move(xm::memory::treasureFileNames(line), std::back_inserter(names));
+    return names;
+}
+
+// That map file's treasures added; false when the archives lack it.
+bool readTreasures(const Reader& reader, const std::string& path, std::uint32_t area)
+{
+    const auto file = reader.archives.read(path);
+    const auto unpacked = file ? xm::memory::packed::unpack(reader.folder, *file) : std::nullopt;
+    if (!unpacked)
+        return false;
+    for (xm::memory::FileTreasure& treasure : xm::memory::fileTreasures(*unpacked, *g_manifest->treasures))
+        g_treasures.push_back({area, std::move(treasure)});
+    return true;
+}
+
+// The treasures not taken yet, as places on their layers (a mark's name, the treasures' colour).
+void treasurePlaces(const std::vector<Conversion>& conversions, std::vector<std::vector<mappage::Place>>& places)
+{
+    for (MapTreasure& at : g_treasures) {
+        if (!at.marked) {
+            at.mark = marks::treasureMark(at.treasure.part, at.treasure.lot);
+            // Asked again while none or unnamed: the lots, and the texts naming them, may come later.
+            at.marked = at.mark && (!at.mark->name.empty() || !g_manifest->treasures->itemAt);
+        }
+        // As the overlay: a lot without a flag never says taken, so it is left out.
+        if (!at.mark || at.mark->flag == 0 || marks::flagSet(at.mark->flag).value_or(true))
+            continue; // no mark takes it, no flag, or taken (or its flag unread)
+        if (at.picture.empty() && at.mark->itemCategory >= 0)
+            at.picture = catalog::itemPictureKey(at.mark->itemCategory, at.mark->itemId);
+        if (!at.groupKind && at.mark->everyTreasure && at.mark->itemCategory >= 0) // its items line's kind, rather than "any"
+            if (const auto kind = g_groupKinds.find(catalog::itemGroup(at.mark->itemCategory, at.mark->itemId)); kind != g_groupKinds.end())
+                at.groupKind = kind->second;
+        const auto& [x, y, z] = at.treasure.position;
+        const auto there = framed({at.area, x, y, z}, conversions);
+        const auto layer = there ? layerOf(at.area >> kMapShift, there->frame) : std::nullopt;
+        if (layer)
+            places[*layer].push_back({pixelOf(*g_maps[*layer]->line, there->x, there->z), there->x, there->y, there->z, there->direct,
+                                      at.mark->name.empty() ? xm::tr(g_manifest->marks[at.mark->line].label.c_str()) : at.mark->name,
+                                      at.groupKind.value_or(g_kindOf[at.mark->line].value_or(0)), at.picture});
+    }
+}
+
 // The pieces each layer's player has (their rows' event flags), the +table marks' places on it.
 void readPieces(const std::vector<Conversion>& conversions)
 {
@@ -235,8 +319,20 @@ void readPieces(const std::vector<Conversion>& conversions)
         const auto layer = there ? layerOf(place.area >> kMapShift, there->frame) : std::nullopt;
         if (layer)
             places[*layer].push_back({pixelOf(*g_maps[*layer]->line, there->x, there->z), there->x, there->y, there->z, there->direct,
-                                      place.name.empty() ? xm::tr(g_manifest->marks[place.line].label.c_str()) : place.name});
+                                      place.name.empty() ? xm::tr(g_manifest->marks[place.line].label.c_str()) : place.name,
+                                      g_kindOf[place.line].value_or(0)});
     }
+    treasurePlaces(conversions, places);
+    // Uncovered: on a first-level tile the player's pieces draw (its mask meets them); a tile no piece draws (the sea)
+    // shows from the start.
+    for (std::size_t i = 0; i < g_maps.size(); ++i)
+        for (mappage::Place& place : places[i]) {
+            const auto x = static_cast<std::int64_t>(std::floor(place.at.u / kTileSide)), y = static_cast<std::int64_t>(std::floor(place.at.v / kTileSide));
+            if (x < 0 || y < 0)
+                continue;
+            const auto mask = g_maps[i]->masks.find(xm::memory::archives::tileId({0, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)}));
+            place.uncovered = mask == g_maps[i]->masks.end() || (mask->second & obtained[i]) != 0;
+        }
     const std::lock_guard lock(g_lock);
     g_obtained = std::move(obtained);
     g_places = std::move(places);
@@ -268,8 +364,16 @@ void run()
     for (const auto& map : g_maps) {
         reader.tiles.push_back(tilesOf(reader, *map->line));
         readMasks(reader, *map);
+        std::uint32_t columns = 0, rows = 0; // the finest level's highest column and row listed, plus one
+        for (const auto& [id, mask] : map->masks)
+            if (const auto tile = xm::memory::archives::tileOf(id); tile.level == 0)
+                columns = std::max(columns, tile.x + 1), rows = std::max(rows, tile.y + 1);
+        map->width = static_cast<double>(columns) * kTileSide, map->height = static_cast<double>(rows) * kTileSide;
         map->masksRead = true;
     }
+    // The treasures' map files read one at a time when no tile is wanted: the map and the character first.
+    const auto treasureNames = treasureFiles();
+    std::size_t treasureFile = 0, treasureFilesRead = 0;
     auto piecesRead = std::chrono::steady_clock::time_point{}, characterRead = piecesRead;
     std::vector<Conversion> conversions; // read again until the game has the table
     for (;;) {
@@ -285,14 +389,25 @@ void run()
             readCharacter(conversions);
         }
         std::pair<std::size_t, Wanted> next;
+        bool idle = false;
         {
             std::unique_lock lock(g_lock);
-            if (g_wanted.empty())
+            if (g_wanted.empty() && treasureFile == treasureNames.size())
                 g_wake.wait_for(lock, kIdle);
-            if (g_wanted.empty())
-                continue;
-            next = std::move(g_wanted.back()); // the newest: what is on screen now
-            g_wanted.pop_back();
+            idle = g_wanted.empty();
+            if (!idle) {
+                next = std::move(g_wanted.back()); // the newest: what is on screen now
+                g_wanted.pop_back();
+            }
+        }
+        if (idle) {
+            if (treasureFile < treasureNames.size()) {
+                const auto& [path, area] = treasureNames[treasureFile];
+                treasureFilesRead += readTreasures(reader, path, area);
+                if (++treasureFile == treasureNames.size())
+                    say(std::format("map: {} treasures in {} map files", g_treasures.size(), treasureFilesRead));
+            }
+            continue;
         }
         std::vector<std::uint8_t> rgba = readTile(reader, next.first, next.second);
         const std::lock_guard lock(g_lock);
@@ -307,6 +422,11 @@ void run()
 void* tilePicture(std::size_t index, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending)
 {
     Map& map = *g_maps[index];
+    // A coarser level's tile starting beyond the finest level's extent: the game's files have some (a column right of
+    // the map at the coarsest level), its own map never shows them.
+    if (const auto& at = map.line->levels[level]; level > 0 && map.width > 0 &&
+        ((x * kTileSide - at.du) / at.scale >= map.width || (y * kTileSide - at.dv) / at.scale >= map.height))
+        return nullptr;
     std::uint32_t obtained = 0;
     {
         const std::lock_guard lock(g_lock);
@@ -389,6 +509,23 @@ void add(const PwHost* host, PwPage* parent, Character character)
             layer.levels.push_back({level.scale, level.du, level.dv});
         source.layers.push_back(std::move(layer));
     }
+    // A kind per mark line placing things on the map (its sites of grace, its treasures' categories), in its order.
+    g_kindOf.assign(g_manifest->marks.size(), std::nullopt);
+    for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
+        const xm::memory::MarkLine& mark = g_manifest->marks[i];
+        const bool placed = mark.table || (mark.treasure && !g_manifest->treasureFiles.empty());
+        if (!placed)
+            continue;
+        g_kindOf[i] = source.kinds.size();
+        source.kinds.push_back({mark.label, kindColour(source.kinds.size()), mark.table.has_value(), mark.icon, // a table's rows: travel points
+                                mark.table ? "Travel" : "Treasures"});
+    }
+    // Then a kind per items line, for the treasures a catch-all mark takes (its item's line: crafting materials...).
+    for (const xm::memory::ItemGroup& group : g_manifest->treasureFiles.empty() ? std::vector<xm::memory::ItemGroup>{} : g_manifest->items)
+        if (g_groupKinds.try_emplace(group.group, source.kinds.size()).second)
+            source.kinds.push_back({group.group, kindColour(source.kinds.size()), false, "bag", "Items"});
+    source.picture = catalog::itemPicture;
+    source.uncovers = true; // the pieces of the map the player has
     source.tile = tilePicture;
     source.ready = [](std::size_t index) { return g_maps[index]->masksRead.load(); };
     source.middle = [](std::size_t index) { return middleOf(*g_maps[index]); };

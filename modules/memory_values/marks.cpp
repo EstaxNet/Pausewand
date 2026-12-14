@@ -667,6 +667,56 @@ const Texts& categoryTexts(int category)
     return kept.emplace(category, std::move(read)).first->second;
 }
 
+// A lot's first item: its id, its kind's text category and its name there (the treasures line's names=); left unnamed
+// when not. An item the
+// texts lack under its id is looked for without its upgrade level (the id rounded down to 100), then its affinity
+// (10000): a weapon's lot gives a variant.
+void nameLot(std::uintptr_t row, TreasureMark& mark)
+{
+    const xm::memory::Treasures& line = *g_manifest->treasures;
+    const auto id = line.itemAt ? readAs<std::int32_t>(row + *line.itemAt) : std::nullopt;
+    const auto kind = line.itemAt ? readAs<std::uint8_t>(row + line.itemKindAt) : std::nullopt;
+    const auto category = kind ? std::ranges::find(line.itemTexts, std::uint32_t{*kind}, &std::pair<std::uint32_t, int>::first) : line.itemTexts.end();
+    if (!id || *id <= 0 || category == line.itemTexts.end())
+        return;
+    mark.itemCategory = category->second;
+    mark.itemId = *id;
+    const Texts& texts = categoryTexts(category->second);
+    for (const std::int32_t tried : itemIdsTried(*id))
+        if (const auto found = texts.find(tried); found != texts.end() && !xm::memory::unnamed(found->second)) {
+            mark.name = utf8(found->second);
+            return;
+        }
+}
+
+std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t lot)
+{
+    if (!g_manifest->treasures)
+        return std::nullopt;
+    std::uintptr_t row = 0;
+    {
+        std::lock_guard lock(g_assetsLock);
+        if (g_lots.empty())
+            if (const auto rows = tableRows(g_manifest->treasures->table))
+                for (const auto& [id, data] : *rows)
+                    g_lots[id] = data;
+        const auto found = g_lots.find(lot);
+        if (found == g_lots.end())
+            return std::nullopt;
+        row = found->second;
+    }
+    for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
+        const xm::memory::MarkLine& mark = g_manifest->marks[i];
+        if (mark.treasure && (mark.assets.empty() || named(mark, part)) && kept(row, mark)) {
+            TreasureMark found{i, readAs<std::uint32_t>(row + g_manifest->treasures->flag).value_or(0)};
+            found.everyTreasure = mark.assets.empty() && mark.filters.empty();
+            nameLot(row, found);
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
 std::vector<TablePlace> tablePlaces()
 {
     std::vector<TablePlace> places;
