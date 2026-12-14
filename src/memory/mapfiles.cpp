@@ -58,6 +58,25 @@ std::optional<std::vector<std::vector<std::uint64_t>>> lists(std::span<const std
 
 } // namespace
 
+std::vector<FileFoe> fileFoes(std::span<const std::uint8_t> file, const Foes& line)
+{
+    std::vector<FileFoe> found;
+    if (file.size() < line.magic.size() || std::memcmp(file.data(), line.magic.data(), line.magic.size()) != 0)
+        return found;
+    const auto all = lists(file, line.lists);
+    if (!all || all->size() <= line.parts)
+        return found;
+    for (const std::uint64_t part : (*all)[line.parts]) {
+        const auto data = at<std::uint64_t>(file, part + line.data);
+        if (at<std::uint32_t>(file, part + line.kindAt) != line.kind || !data)
+            continue;
+        const auto think = at<std::int32_t>(file, part + *data + line.think), npc = at<std::int32_t>(file, part + *data + line.npc);
+        if (think && npc && *think > 0 && *npc > 0)
+            found.push_back({static_cast<std::uint32_t>(*think), static_cast<std::uint32_t>(*npc)});
+    }
+    return found;
+}
+
 std::vector<FileTreasure> fileTreasures(std::span<const std::uint8_t> file, const Treasures& line)
 {
     std::vector<FileTreasure> found;

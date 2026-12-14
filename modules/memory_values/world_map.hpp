@@ -33,6 +33,18 @@ struct Character {
     std::function<void(std::function<void()>)> onWorker;
 };
 
+// A character the foes line finds on the maps, named (the foesummon line's names): its name, whether a boss (its health
+// from the line's boss up), its character's and AI's rows.
+struct Foe {
+    std::string name;
+    bool boss = false;
+    std::uint32_t npc = 0, think = 0;
+};
+
+// The foes found so far, by name; `complete` once every map file is read and they are named. Starts the map's thread
+// if the Map tab did not yet. Any thread.
+std::vector<Foe> foes(bool& complete);
+
 // A drawing page under `parent` (the menu's root: a tab of its own), each worldmap line one of its layers: the map, the
 // character and the +table marks' places on it, those in a dungeon through the mapframes line; a place clicked is
 // picked, clicked again the character goes there (on the layer's own map).

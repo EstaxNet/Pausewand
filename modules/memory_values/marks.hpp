@@ -39,6 +39,10 @@ struct TablePlace {
 };
 std::vector<TablePlace> tablePlaces();
 
+// The first text of a category with an id in [from, to), "" none (or not loaded yet). The map's thread only (its texts
+// kept there).
+std::string firstText(int category, std::int32_t from, std::int32_t to);
+
 // A map file's treasure (the Map tab's, read from the archives): the first +treasure mark line taking it (by its part's
 // name and its lot's row, as the overlay gives a treasure to a mark), and its lot's taken flag; none when no mark takes
 // it or the lots are not loaded yet. The worker's.

@@ -723,6 +723,12 @@ std::string summonError(const Manifest& manifest)
     }
     if ((manifest.summonKeep || manifest.unsummon) && manifest.summons.empty())
         return "summonkeep and unsummon lines need a summon line";
+    if (manifest.foes && manifest.treasureFiles.empty())
+        return "foes: needs treasurefiles lines (the map files it reads)";
+    if (!manifest.foePictures.empty() && !manifest.foeSummon)
+        return "foepictures: needs a foesummon line (the foes it shows)";
+    if (manifest.foeSummon && (!manifest.foes || manifest.summons.empty() || !manifest.messages || !manifest.params))
+        return "foesummon: needs foes, summon, messages and params lines (the foes, the summon it goes through, their names and tables)";
     if (manifest.unsummon && !manifest.position && usesPosition(manifest.unsummon->fields))
         return "unsummon: position needs a position line";
     if (manifest.summonKeep) {
@@ -1022,6 +1028,64 @@ std::optional<Treasures> treasuresOf(std::vector<std::string> words)
         }
     }
     return treasures;
+}
+
+constexpr std::string_view kFoesUsage = "foes magic=<text> lists=<hex> parts=<n> kind=<hex>:<n> data=<hex> think=<hex> npc=<hex>";
+constexpr std::string_view kFoeSummonUsage =
+    "foesummon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n> life=<hex>:<n> "
+    "names=<category>:<first id>:<model divisor>:<model step>";
+
+// A foes line; none when it does not read.
+std::optional<Foes> foesOf(std::vector<std::string> words)
+{
+    const auto magic = takeOption(words, "magic"), parts = takeOption(words, "parts"), kind = takeOption(words, "kind");
+    const auto lists = takeHex(words, "lists"), data = takeHex(words, "data"), think = takeHex(words, "think"), npc = takeHex(words, "npc");
+    const auto partList = parts ? wholeNumber<std::uint32_t>(*parts) : std::nullopt;
+    const auto kindIs = kind ? offsetIsOf(*kind) : std::nullopt;
+    if (!magic || magic->empty() || !lists || !data || !think || !npc || !partList || !kindIs || !words.empty())
+        return std::nullopt;
+    return Foes{*magic, *lists, *partList, kindIs->first, kindIs->second, *data, *think, *npc};
+}
+
+// "a:b:c..." split at its colons.
+std::vector<std::string> colonParts(const std::string& text)
+{
+    std::vector<std::string> parts;
+    for (std::size_t start = 0; start <= text.size();) {
+        const std::size_t end = std::min(text.find(':', start), text.size());
+        parts.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    return parts;
+}
+
+// A foesummon line; none when it does not read.
+std::optional<FoeSummon> foeSummonOf(std::vector<std::string> words)
+{
+    constexpr int kHex = 16;
+    FoeSummon line;
+    const auto bosses = takeOption(words, "bosses"), enemies = takeOption(words, "enemies"), ash = takeOption(words, "ash");
+    const auto buddy = takeOption(words, "buddy"), npc = takeOption(words, "npc"), team = takeOption(words, "team");
+    const auto life = takeOption(words, "life"), names = takeOption(words, "names");
+    if (!bosses || !enemies || !ash || !buddy || !npc || !team || !life || !names || !words.empty() || bosses->empty() || enemies->empty() || npc->empty())
+        return std::nullopt;
+    const auto ashId = wholeNumber<std::uint32_t>(*ash);
+    const auto buddyParts = colonParts(*buddy), teamParts = colonParts(*team), lifeParts = colonParts(*life), nameParts = colonParts(*names);
+    if (!ashId || buddyParts.size() != 4 || buddyParts[0].empty() || teamParts.size() != 2 || lifeParts.size() != 2 || nameParts.size() != 4)
+        return std::nullopt;
+    const auto buddyRow = wholeNumber<std::uint32_t>(buddyParts[1]), buddyNpc = wholeNumber<std::uint32_t>(buddyParts[2], kHex);
+    const auto buddyThink = wholeNumber<std::uint32_t>(buddyParts[3], kHex);
+    const auto teamAt = wholeNumber<std::uint32_t>(teamParts[0], kHex), ally = wholeNumber<std::uint32_t>(teamParts[1]);
+    const auto lifeAt = wholeNumber<std::uint32_t>(lifeParts[0], kHex), boss = wholeNumber<std::uint32_t>(lifeParts[1]);
+    const auto category = wholeNumber<int>(nameParts[0]);
+    const auto base = wholeNumber<std::uint32_t>(nameParts[1]);
+    const auto divisor = wholeNumber<std::uint32_t>(nameParts[2]), step = wholeNumber<std::uint32_t>(nameParts[3]);
+    constexpr std::uint32_t kMostByte = 0xFF; // the team is a byte
+    if (!buddyRow || !buddyNpc || !buddyThink || !teamAt || !ally || *ally > kMostByte || !lifeAt || !boss || !category || *category < 0 || !base ||
+        !divisor || *divisor == 0 || !step || *step == 0)
+        return std::nullopt;
+    line = {*bosses, *enemies, *ashId, *buddyRow, buddyParts[0], *buddyNpc, *buddyThink, *npc, *teamAt, *ally, *lifeAt, *boss, *category, *base, *divisor, *step};
+    return line;
 }
 
 // A treasurefiles line, "<path with {a} {b} {c} {d}> <ranges a> <ranges b> <ranges c> <ranges d>", each ranges "n" or
@@ -1594,6 +1658,28 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("treasures magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex> [position=<hex>] "
                            "<Table>@<hex>");
             manifest.treasures = std::move(*treasures);
+        } else if (key == "foes") {
+            auto foes = foesOf(wordsOf(rest));
+            if (!foes)
+                return bad(std::string(kFoesUsage));
+            manifest.foes = std::move(*foes);
+        } else if (key == "foesummon") {
+            auto foeSummon = foeSummonOf(wordsOf(rest));
+            if (!foeSummon)
+                return bad(std::string(kFoeSummonUsage));
+            manifest.foeSummon = std::move(*foeSummon);
+        } else if (key == "foepictures") {
+            const std::vector<std::string> words = wordsOf(rest);
+            for (const std::string& word : words) {
+                const std::size_t equal = word.find('=');
+                const auto model = equal != std::string::npos ? wholeNumber<std::uint32_t>(word.substr(0, equal)) : std::nullopt;
+                const auto row = equal != std::string::npos ? wholeNumber<std::uint32_t>(word.substr(equal + 1)) : std::nullopt;
+                if (!model || !row)
+                    return bad("foepictures <model>=<row>...");
+                manifest.foePictures.emplace_back(*model, *row);
+            }
+            if (words.empty())
+                return bad("foepictures <model>=<row>...");
         } else if (key == "treasurefiles") {
             auto files = treasureFilesOf(wordsOf(rest));
             if (!files)

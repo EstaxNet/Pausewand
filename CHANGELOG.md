@@ -9,6 +9,12 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-14
+
+### Added
+
+- Memory kit: `foes` and `foesummon` lines, the bosses and enemies the map files place on the Summon page, in their groups, named by the game; summoned through a spirit's own summon with their own AI, hostile, or allies with the World page's switch (a spirit's ash always its own, a friend); `foepictures` lines, a foe shown with the icon of a game item showing it (its spirit's ash, its remembrance). While they are read, the Summon page shows its spirits with a loading line.
+
 ## [0.9.0] - 2026-12-14
 
 ### Added

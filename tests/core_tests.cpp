@@ -3688,6 +3688,38 @@ static void memoryCatalog()
           error.contains("unsummon: position needs a position line"));
     CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Range B5=byte:1\n") &&
           error.contains("summonkeep <function>"));
+    // Foes: the characters of the map files, summoned through a spirit's summon.
+    const std::string foesLines = "treasurefiles /map/m{a}_{b}_{c}_{d}.msb.dcx 60 42 36 0\nfoes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8 npc=C\n";
+    const std::string spiritLine = "summon Spirits World 1E538 0 20=int:{id}\n";
+    const auto foes = memoryLines(summonHead + spiritLine + foesLines +
+                                  "foesummon bosses=Bosses enemies=Enemies ash=200000 buddy=BuddyParam:20000000:8:C npc=NpcParam team=133:47 "
+                                  "life=24:1000 names=18:900000000:10000:1000\n");
+    CHECK(foes && foes->foes && foes->foeSummon);
+    if (foes && foes->foes && foes->foeSummon) {
+        CHECK(foes->foes->parts == 5 && foes->foes->kindAt == 0xC && foes->foes->kind == 2 && foes->foes->data == 0x68 && foes->foes->think == 8 &&
+              foes->foes->npc == 0xC);
+        const xm::memory::FoeSummon& summon = *foes->foeSummon;
+        CHECK(summon.bosses == "Bosses" && summon.ash == 200000 && summon.buddy == 20000000 && summon.buddyTable == "BuddyParam" &&
+              summon.buddyNpc == 8 && summon.buddyThink == 0xC && summon.npcTable == "NpcParam" && summon.teamAt == 0x133 && summon.ally == 47 &&
+              summon.lifeAt == 0x24 && summon.boss == 1000 && summon.nameCategory == 18 && summon.nameBase == 900000000 &&
+              summon.modelDivisor == 10000 && summon.modelStep == 1000);
+    }
+    CHECK(!memoryLines(summonHead + "foes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8 npc=C\n") && error.contains("foes: needs treasurefiles"));
+    const auto foesPictured = memoryLines(summonHead + spiritLine + foesLines +
+                                      "foesummon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n"
+                                      "foepictures 2100=200000 4750=2950\n");
+    CHECK(foesPictured && foesPictured->foePictures.size() == 2 && (foesPictured->foePictures[1] == std::pair<std::uint32_t, std::uint32_t>(4750, 2950)));
+    CHECK(!memoryLines(summonHead + "foepictures 2100=200000\n") && error.contains("foepictures: needs a foesummon"));
+    CHECK(!memoryLines(summonHead + "foepictures 2100\n") && error.contains("foepictures <model>=<row>"));
+    CHECK(!memoryLines(summonHead + foesLines + "foesummon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n") &&
+          error.contains("foesummon: needs"));
+    CHECK(!memoryLines(summonHead + "foes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8\n") && error.contains("foes magic="));
+    CHECK(!memoryLines(summonHead + spiritLine + foesLines +
+                       "foesummon bosses=B enemies=E ash=1 buddy=B:2:8 npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n") &&
+          error.contains("foesummon bosses="));
+    CHECK(!memoryLines(summonHead + spiritLine + foesLines +
+                       "foesummon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:300 life=24:1000 names=18:9:10000:1000\n") &&
+          error.contains("foesummon bosses=")); // a team is a byte
     CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep World B5=byte:1 while 3C=int:0\n") &&
           error.contains("no function"));
     CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Missing B5=byte:1 while 3C=int:0\n") &&
@@ -3769,9 +3801,18 @@ static void memoryMapFiles()
         CHECK(found[0].part == "AEG099_630_9000" && found[0].lot == 1042360010 && found[0].position[0] == 1.5f && found[0].position[2] == 3);
     line.position = 0; // no position: not read from files
     CHECK(xm::memory::fileTreasures(file, line).empty());
+    // The same part a character: its data from the part, there its AI and its character.
+    put32(kPart + 0xC, 2);
+    put64(kPart + 0x68, 0xA0);
+    put32(kPart + 0xA0 + 8, 32510900);
+    put32(kPart + 0xA0 + 0xC, 32510010);
+    const xm::memory::Foes foesLine{"MSB ", 0x10, 5, 0xC, 2, 0x68, 8, 0xC};
+    const auto foes = xm::memory::fileFoes(file, foesLine);
+    CHECK(foes.size() == 1 && foes[0].think == 32510900 && foes[0].npc == 32510010);
+    CHECK(xm::memory::fileFoes(file, {"MSB ", 0x10, 5, 0xC, 13, 0x68, 8, 0xC}).empty()); // another kind of part
     line.position = 0x20;
     file[0] = 'X'; // another kind of file
-    CHECK(xm::memory::fileTreasures(file, line).empty());
+    CHECK(xm::memory::fileTreasures(file, line).empty() && xm::memory::fileFoes(file, foesLine).empty());
 
     const xm::memory::TreasureFiles files{"/map/m{a}_{b}_{c}_{d}.msb.dcx", {{{{60, 60}}, {{42, 43}}, {{36, 36}}, {{0, 0}}}}};
     const auto names = xm::memory::treasureFileNames(files);

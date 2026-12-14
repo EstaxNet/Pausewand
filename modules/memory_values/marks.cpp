@@ -717,6 +717,15 @@ std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t 
     return std::nullopt;
 }
 
+std::string firstText(int category, std::int32_t from, std::int32_t to)
+{
+    const Texts& texts = categoryTexts(category);
+    for (auto found = texts.lower_bound(from); found != texts.end() && found->first < to; ++found)
+        if (!xm::memory::unnamed(found->second))
+            return utf8(found->second);
+    return {};
+}
+
 std::array<double, 3> onPage(const std::array<float, 3>& game)
 {
     std::array<double, 3> page{};

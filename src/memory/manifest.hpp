@@ -128,6 +128,14 @@
 //                                       place and every while field holds (relative to it, {id} the last summoned),
 //                                       the fields are written there: what the game would undo kept
 //     unsummon <place> <field>=<value>...   the Summon page's Remove: those fields written at the place
+//     foes magic=<text> lists=<hex> parts=<n> kind=<hex>:<n> data=<hex> think=<hex> npc=<hex>   the characters the
+//                                       treasurefiles lines' map files place (a part of that kind, its data's pointer,
+//                                       there its AI's and its character's rows)
+//     foepictures <model>=<row>...   a foe of that model shown with the icon of the item of that row (the ash's kind)
+//     foesummon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n>
+//         life=<hex>:<n> names=<category>:<first>:<divisor>:<step>   those foes on the Summon page, named, in two groups
+//                                       (bosses from that health up), summoned through the ash's summon, its row holding
+//                                       the foe's character and AI for it; the World page's switch makes them allies
 // The Overlay page (camera, characters and mark lines together): markers over the characters around the player.
 //     camera <place> matrix=<hex> fov=<hex> [widest=<w>:<h>] [+yup]   the game's camera: at matrix, four rows of four
 //                                       floats (its right, up and forward, then its place), at fov its vertical field
@@ -476,6 +484,31 @@ struct TreasureFiles {
     std::array<std::vector<std::pair<std::uint32_t, std::uint32_t>>, 4> ranges; // inclusive, by letter
 };
 
+// The foes line: the characters placed on the maps (the treasurefiles lines' files), for the Summon page: a map file's
+// lists as the treasures line reads them, the parts in list `parts`, a character one with `kind` at `kindAt`, its data's
+// pointer at `data`, there its AI's row id at `think` and its character's row id at `npc`.
+struct Foes {
+    std::string magic;
+    std::uint32_t lists = 0, parts = 0, kindAt = 0, kind = 0, data = 0, think = 0, npc = 0;
+};
+
+// The foesummon line: a foe of the foes line summoned through a spirit's summon. The summon line's item `ash` (its row
+// id) is summoned while its row `buddy` of `buddyTable` holds the foe's character and AI (at `buddyNpc`, `buddyThink`),
+// given back after. In `npcTable` (a character's row): its team's byte at `teamAt`, set to `ally` while an ally is
+// summoned (else the foe's own: hostile), its health at `lifeAt` (a boss from `boss` up). Named from text category
+// `nameCategory`: a character of model id / `modelDivisor` named by the first text from nameBase + model × modelStep on,
+// modelStep ids; a foe without a name is left out. `bosses` and `enemies`: the Summon page's groups.
+struct FoeSummon {
+    std::string bosses, enemies;
+    std::uint32_t ash = 0, buddy = 0;
+    std::string buddyTable;
+    std::uint32_t buddyNpc = 0, buddyThink = 0;
+    std::string npcTable;
+    std::uint32_t teamAt = 0, ally = 0, lifeAt = 0, boss = 0;
+    int nameCategory = 0;
+    std::uint32_t nameBase = 0, modelDivisor = 1, modelStep = 1;
+};
+
 // The assets line: where the objects placed on the maps are.
 struct Assets {
     Place tree;                                 // holds the tree's head node pointer
@@ -545,6 +578,11 @@ struct Manifest {
     std::optional<EventFlags> eventFlags; // eventflags line: with +treasure marks
     std::optional<Treasures> treasures;   // treasures line: with +treasure marks
     std::vector<TreasureFiles> treasureFiles; // treasurefiles lines: the treasures of every map on the Map tab
+    std::optional<Foes> foes;                 // foes line: the characters on the maps, with treasurefiles lines
+    std::optional<FoeSummon> foeSummon;       // foesummon line: those summoned, with a foes and a summon line
+    // foepictures lines: a foe's picture, the icon of an item of the game showing it (a spirit's ash, a boss's
+    // remembrance): by model (the foe's character id / foesummon's divisor), that item's row (of the ash's kind).
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> foePictures;
     struct OverlayHide {
         Place place;
         std::uint8_t bit = 0;

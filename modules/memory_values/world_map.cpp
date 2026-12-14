@@ -30,6 +30,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -92,6 +93,9 @@ std::optional<std::size_t> g_playerLayer;                           // the layer
 bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
 std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
 bool g_started = false;
+std::map<std::uint32_t, std::uint32_t> g_foeRows; // the map's thread: each character row met in the map files, its AI's
+std::vector<Foe> g_foes;                           // named, under g_lock
+bool g_foesNamed = false;                          // under g_lock
 std::optional<std::uint32_t> g_dungeonArea; // the character's area while it is in a dungeon (a map no line draws)
 std::string g_dungeonName;                  // that dungeon's name (a site of grace's in it, else a region), "" none
 
@@ -300,11 +304,11 @@ std::vector<MapTreasure> g_treasures;
 std::vector<std::optional<std::size_t>> g_kindOf;          // by mark line: its kind on the page (a +table or +treasure mark)
 std::unordered_map<std::string, std::size_t> g_groupKinds; // by items line's label: its kind (a catch-all mark's treasures)
 
-// The map files every treasurefiles line names, each its path and its map's area (none without a treasures line).
+// The map files every treasurefiles line names, each its path and its map's area (none without a treasures or foes line).
 std::vector<std::pair<std::string, std::uint32_t>> treasureFiles()
 {
     std::vector<std::pair<std::string, std::uint32_t>> names;
-    if (g_manifest->treasures)
+    if (g_manifest->treasures || g_manifest->foes)
         for (const xm::memory::TreasureFiles& line : g_manifest->treasureFiles)
             std::ranges::move(xm::memory::treasureFileNames(line), std::back_inserter(names));
     return names;
@@ -317,8 +321,47 @@ bool readTreasures(const Reader& reader, const std::string& path, std::uint32_t 
     const auto unpacked = file ? xm::memory::packed::unpack(reader.folder, *file) : std::nullopt;
     if (!unpacked)
         return false;
-    for (xm::memory::FileTreasure& treasure : xm::memory::fileTreasures(*unpacked, *g_manifest->treasures))
-        g_treasures.push_back({area, std::move(treasure)});
+    if (g_manifest->treasures)
+        for (xm::memory::FileTreasure& treasure : xm::memory::fileTreasures(*unpacked, *g_manifest->treasures))
+            g_treasures.push_back({area, std::move(treasure)});
+    if (g_manifest->foes)
+        for (const xm::memory::FileFoe& foe : xm::memory::fileFoes(*unpacked, *g_manifest->foes))
+            g_foeRows.try_emplace(foe.npc, foe.think);
+    return true;
+}
+
+// The characters met named (the foesummon line's names), one per name: its strongest row (a boss's own over a weaker
+// one of its kind); false while the texts or the table are not there yet. The map's thread.
+bool nameFoes()
+{
+    const xm::memory::FoeSummon& line = *g_manifest->foeSummon;
+    const auto rows = tableRows(line.npcTable);
+    if (!rows)
+        return false;
+    const std::unordered_map<std::uint64_t, std::uintptr_t> byId(rows->begin(), rows->end());
+    std::map<std::string, std::pair<Foe, std::uint32_t>> byName; // with its health
+    bool anyNamed = false;
+    for (const auto& [npc, think] : g_foeRows) {
+        const std::uint32_t model = npc / line.modelDivisor;
+        const auto from = static_cast<std::int32_t>(line.nameBase + model * line.modelStep);
+        std::string name = marks::firstText(line.nameCategory, from, from + static_cast<std::int32_t>(line.modelStep));
+        const auto row = byId.find(npc);
+        if (name.empty() || row == byId.end())
+            continue;
+        anyNamed = true;
+        const std::uint32_t health = readAs<std::uint32_t>(row->second + line.lifeAt).value_or(0);
+        auto [kept, made] = byName.try_emplace(name, Foe{name, health >= line.boss, npc, think}, health);
+        if (!made && health > kept->second.second)
+            kept->second = {Foe{name, health >= line.boss, npc, think}, health};
+    }
+    if (!anyNamed && !g_foeRows.empty())
+        return false; // the texts not loaded yet (no character met: nothing to wait for)
+    std::vector<Foe> named;
+    for (auto& [name, foe] : byName)
+        named.push_back(std::move(foe.first));
+    const std::lock_guard lock(g_lock);
+    g_foes = std::move(named);
+    g_foesNamed = true;
     return true;
 }
 
@@ -462,6 +505,8 @@ void run()
     reader.folder = xm::modules::executablePath().parent_path();
     if (const std::string failed = reader.archives.open(reader.folder, g_manifest->archives); !failed.empty()) {
         say("map: " + failed);
+        const std::lock_guard lock(g_lock);
+        g_foesNamed = true; // none will come: the Summon page stops waiting for them
         return;
     }
     for (const auto& map : g_maps) {
@@ -477,17 +522,19 @@ void run()
     // The treasures' map files read one at a time when no tile is wanted: the map and the character first.
     const auto treasureNames = treasureFiles();
     std::size_t treasureFile = 0, treasureFilesRead = 0;
+    bool foesNamed = false;
+    auto foesTried = std::chrono::steady_clock::time_point{};
     auto piecesRead = std::chrono::steady_clock::time_point{}, characterRead = piecesRead;
     std::vector<Conversion> conversions; // read again until the game has the table
     for (;;) {
         const auto now = std::chrono::steady_clock::now();
-        if (now - piecesRead >= kPiecesEvery) {
+        if (!g_maps.empty() && now - piecesRead >= kPiecesEvery) { // without worldmap lines, only the foes are read
             piecesRead = now;
             if (conversions.empty())
                 conversions = readConversions();
             readPieces(conversions);
         }
-        if (now - characterRead >= kCharacterEvery) {
+        if (!g_maps.empty() && now - characterRead >= kCharacterEvery) {
             characterRead = now;
             readCharacter(conversions);
         }
@@ -508,7 +555,10 @@ void run()
                 const auto& [path, area] = treasureNames[treasureFile];
                 treasureFilesRead += readTreasures(reader, path, area);
                 if (++treasureFile == treasureNames.size())
-                    say(std::format("map: {} treasures in {} map files", g_treasures.size(), treasureFilesRead));
+                    say(std::format("map: {} treasures, {} characters in {} map files", g_treasures.size(), g_foeRows.size(), treasureFilesRead));
+            } else if (g_manifest->foeSummon && !foesNamed && now - foesTried >= kPiecesEvery) {
+                foesTried = now;
+                foesNamed = nameFoes();
             }
             continue;
         }
@@ -574,14 +624,20 @@ Point middleOf(const Map& map)
     return {(side / 2 - level.du) / level.scale, (side / 2 - level.dv) / level.scale};
 }
 
-// What the page shows now; the map's thread started the first time.
-mappage::Snapshot snapshot()
+// The map's thread, started the first time. Under g_lock.
+void startOnce()
 {
-    const std::lock_guard lock(g_lock);
     if (!g_started) {
         g_started = true;
         std::thread(run).detach();
     }
+}
+
+// What the page shows now; the map's thread started the first time.
+mappage::Snapshot snapshot()
+{
+    const std::lock_guard lock(g_lock);
+    startOnce();
     std::vector<std::string> names(g_maps.size() + 1);
     names[dungeonLayer()] = g_dungeonName;
     return {g_player, g_playerLayer, g_playerDirect, g_places, std::move(names)};
@@ -611,6 +667,14 @@ void go(std::size_t layer, const mappage::Place& place)
 }
 
 } // namespace
+
+std::vector<Foe> foes(bool& complete)
+{
+    const std::lock_guard lock(g_lock);
+    startOnce(); // without a Map tab too: the thread then reads the map files' foes alone
+    complete = g_foesNamed;
+    return g_foes;
+}
 
 void add(const PwHost* host, PwPage* parent, Character character)
 {

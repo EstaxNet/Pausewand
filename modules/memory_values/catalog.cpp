@@ -37,6 +37,7 @@
 
 #include "catalog.hpp"
 #include "game.hpp"
+#include "world_map.hpp"
 
 namespace catalog {
 namespace {
@@ -431,6 +432,7 @@ void addCatalog(const PwHost* host)
 struct Summonable {
     Item item;
     const xm::memory::Summon* line = nullptr;
+    std::optional<worldmap::Foe> foe; // a foe of the maps (foesummon), summoned through `item`, the line's ash
 };
 std::vector<Summonable> g_summonShown;            // what the page shows, in tile order (the render thread)
 // The last summon: read each frame by summonkeep on the game's thread, written by a summon there too.
@@ -555,6 +557,115 @@ void keepSummon(void* first)
         writeField(place, field, row, data);
 }
 
+// ---- Foes (foes and foesummon lines): a character of the maps summoned through a spirit's own summon, its ash's row
+// holding the foe's character and AI for the summon; hostile as the game made it, or an ally (the World page's switch).
+
+bool g_foesAllied = false; // the switch: written by the menu, read on the game's thread
+constexpr auto kFoeLoads = std::chrono::seconds(10); // the ash's row given back after this: the game made the foe by then
+
+// What a foe's summon changed, given back on the game's thread (its own fields' values before).
+struct FoeChange {
+    std::uintptr_t buddy = 0, npc = 0; // the ash's row, the foe's character row (0: its team left alone)
+    std::uint32_t buddyNpc = 0, buddyThink = 0;
+    std::uint8_t team = 0;
+};
+std::optional<FoeChange> g_foeChange; // the game's thread only
+std::uint64_t g_foeSummons = 0;      // the game's thread only: counted, so that an older giving back does nothing
+
+void giveFoeBack()
+{
+    if (!g_foeChange)
+        return;
+    const xm::memory::FoeSummon& line = *g_manifest->foeSummon;
+    writeBytes(g_foeChange->buddy + line.buddyNpc, &g_foeChange->buddyNpc, sizeof(std::uint32_t));
+    writeBytes(g_foeChange->buddy + line.buddyThink, &g_foeChange->buddyThink, sizeof(std::uint32_t));
+    if (g_foeChange->npc)
+        writeBytes(g_foeChange->npc + line.teamAt, &g_foeChange->team, 1);
+    g_foeChange.reset();
+}
+
+// A table's row by id; none when unread.
+std::optional<std::uintptr_t> rowOf(const std::string& table, std::uint64_t id)
+{
+    const auto rows = tableRows(table);
+    if (!rows)
+        return std::nullopt;
+    const auto found = std::ranges::find(*rows, id, &std::pair<std::uint64_t, std::uintptr_t>::first);
+    return found != rows->end() ? std::optional(found->second) : std::nullopt;
+}
+
+// On the game's thread: the ash's row made the foe's (its team an ally's when asked), the ash summoned as the foe, the
+// row given back once the game made it.
+void summonFoe(const Summonable& through)
+{
+    const xm::memory::FoeSummon& line = *g_manifest->foeSummon;
+    giveFoeBack(); // an earlier summon's change, if still there
+    const auto buddy = rowOf(line.buddyTable, line.buddy), npc = rowOf(line.npcTable, through.foe->npc);
+    const auto buddyNpc = buddy ? readAs<std::uint32_t>(*buddy + line.buddyNpc) : std::nullopt;
+    const auto buddyThink = buddy ? readAs<std::uint32_t>(*buddy + line.buddyThink) : std::nullopt;
+    const auto team = npc ? readAs<std::uint8_t>(*npc + line.teamAt) : std::nullopt;
+    if (!buddyNpc || !buddyThink || !team) {
+        say(std::format("foesummon: the rows of {} not read", through.foe->name));
+        g_host->notify(xm::trf("{} cannot be summoned", through.foe->name).c_str());
+        return;
+    }
+    const bool ally = g_foesAllied;
+    g_foeChange = FoeChange{*buddy, ally ? *npc : 0, *buddyNpc, *buddyThink, *team};
+    writeBytes(*buddy + line.buddyNpc, &through.foe->npc, sizeof(std::uint32_t));
+    writeBytes(*buddy + line.buddyThink, &through.foe->think, sizeof(std::uint32_t));
+    if (ally) {
+        const auto allyTeam = static_cast<std::uint8_t>(line.ally);
+        writeBytes(*npc + line.teamAt, &allyTeam, 1);
+    }
+    Item item = through.item;
+    item.title = through.foe->name;
+    summonNow(item, *through.line);
+    const std::uint64_t summon = ++g_foeSummons;
+    std::thread([summon] {
+        std::this_thread::sleep_for(kFoeLoads);
+        onGameThread([summon] {
+            if (summon == g_foeSummons)
+                giveFoeBack();
+        });
+    }).detach();
+}
+
+// The foes as tiles: through the ash the foesummon line names (its item and summon line among `shown`), in its groups;
+// false while they are still read (the map files, their names).
+bool addFoes(std::vector<Summonable>& shown)
+{
+    const xm::memory::FoeSummon& line = *g_manifest->foeSummon;
+    const auto ash = std::ranges::find_if(shown, [&](const Summonable& each) { return each.item.row == line.ash; });
+    if (ash == shown.end())
+        return true; // no ash to go through: nothing to wait for
+    const Summonable through = *ash;
+    const Catalog catalog = currentCatalog();
+    // A foe's picture: the icon of the item the foepictures lines give its model (an item of the ash's kind), else none.
+    const auto pictureOf = [&](const worldmap::Foe& foe) -> std::optional<std::uint32_t> {
+        const std::uint32_t model = foe.npc / line.modelDivisor;
+        const auto given = std::ranges::find(g_manifest->foePictures, model, &std::pair<std::uint32_t, std::uint32_t>::first);
+        if (given == g_manifest->foePictures.end() || !catalog)
+            return std::nullopt;
+        const auto item = std::ranges::find_if(*catalog, [&](const Item& each) {
+            return each.row == given->second && each.id - each.row == through.item.id - through.item.row; // the ash's kind
+        });
+        return item != catalog->end() ? item->icon : std::nullopt;
+    };
+    bool complete = false;
+    for (const worldmap::Foe& foe : worldmap::foes(complete)) {
+        Summonable summonable = through;
+        summonable.item.title = foe.name;
+        summonable.item.group = foe.boss ? line.bosses : line.enemies;
+        summonable.item.description.clear();
+        summonable.item.weight.clear(); // the ash's, not the foe's
+        summonable.item.value.clear();
+        summonable.item.icon = pictureOf(foe); // the game's own picture of it, else its initial
+        summonable.foe = foe;
+        shown.push_back(std::move(summonable));
+    }
+    return complete;
+}
+
 void fillSummons(PwPage* page, void*)
 {
     g_summonShown.clear();
@@ -568,9 +679,12 @@ void fillSummons(PwPage* page, void*)
         for (const xm::memory::Summon& line : g_manifest->summons)
             if (item.group == line.group)
                 g_summonShown.push_back({item, &line});
+    const bool foesRead = !g_manifest->foeSummon || addFoes(g_summonShown);
     for (const Summonable& summonable : g_summonShown)
         showItem(page, summonable.item, "");
     g_pictures.loading(g_host, page);
+    if (!foesRead) // the spirits shown meanwhile; the grid filled again each second, the line gone with the foes there
+        g_host->loading(page, "Reading the bosses and enemies");
 }
 
 // The page's Enter (render thread): the first tile picked summoned (the game keeps one at a time).
@@ -579,7 +693,13 @@ void summonTiles(void*, const size_t* tiles, size_t count, int)
     if (count == 0 || tiles[0] >= g_summonShown.size())
         return;
     const Summonable picked = g_summonShown[tiles[0]];
-    onGameThread([picked] { summonNow(picked.item, *picked.line); });
+    if (picked.foe)
+        onGameThread([picked] { summonFoe(picked); });
+    else // a spirit always its own, a friend: the ash a foe's summon borrowed given back first
+        onGameThread([picked] {
+            giveFoeBack();
+            summonNow(picked.item, *picked.line);
+        });
 }
 
 // On the game's thread: the unsummon line's fields written; the summon said removed only when they all are, and once.
@@ -620,6 +740,11 @@ void addSummons(const PwHost* host)
     if (g_manifest->unsummon)
         host->alternate(page, "Remove", unsummonTiles, nullptr);
     host->decorate(page, "summon", "");
+    if (g_manifest->foeSummon) {
+        PwPage* world = host->page(host->root, "World");
+        host->toggle(world, "Summoned foes fight at your side", &g_foesAllied);
+        host->describe(world, "The bosses and enemies of the Summon page come as allies; off, they come to fight you.");
+    }
 }
 
 // ---- Inventory (inventory and inventorycount lines): what the character carries among what the catalog offers (key
