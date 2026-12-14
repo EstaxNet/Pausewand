@@ -11,8 +11,21 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Unreal kit: `mapregions <class> <function> <DataTable> <text field>` after a worldmap line: each place's region asked of the game (a few dozen a second), named by the table's row in the game's language: on the cards, the search and the region's progress chip. With `visited=<function>`, the places of regions the player has not been to yet count as not uncovered: the map's "Hide what is not uncovered yet" hides them.
+- Unreal kit: `mappins` and `mappin` lines after a worldmap line: the game's own map pins (a DataTable's places and types) shown by kinds, each with its icon; taken once the game says them done, uncovered once it shows them, their state asked of the game every 10 seconds.
+
+### Changed
+
+- Unreal kit, things on the map: an actor made while playing (a body's loot bag, its name's number near an int's top) is never remembered, those saved by an older version left out.
+
+### Added
+
 - Unreal kit: the Map tab's route guided in game (the overlay's goal, with the overlay off too, reached by the character), and `mark ... +map` lines: the things met (a chest, an item, a flower) remembered by layer in the player's store and shown on the map with their kind's icon, used up or not (its progress), as the character goes. A path's `_` finds a blueprint field with a space in its name too ("Item ID"). Mark lines' `loot <path> <table>` and `lootitem <path>`: what an object holds names and pictures it (a chest by its first item, through its loot table's row), on the overlay and the map; `lootmoney <path> <name>` names one holding money only. Each Unreal map a region of its own (its progress chip). A thing's map kind: the first +map line it passes, used up the first whose named and tagged conditions it passes.
 - Map tab: a layer picker at the top left, the layers listed to choose one directly (the character's marked); Tab still changes it.
+
+### Fixed
+
+- Unreal kit, Map: tiles no longer turn blurred, vanish or stay blurred: the engine streams a map texture's detail again and again; each tile keeps the most detailed picture seen. A texture's detail is asked only of what is truly a Direct3D texture: a pointer read before the engine made it could crash the game.
 
 ## [0.9.1] - 2026-12-14
 

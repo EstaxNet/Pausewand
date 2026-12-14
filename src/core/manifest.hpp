@@ -205,6 +205,26 @@ struct ManifestWorldMap {
     // The layer's name as the game gives it (maplabel line, after it): a DataTable row's text field (an FText or a
     // localization key), read in the game's language; the label until then.
     std::string labelTable, labelRow, labelField;
+    // The region each place lies in (mapregions line, after it): an object of this class (a live one), its function
+    // taking a world location and giving a region's number, the row of that number (in its order, 0 none) of a
+    // DataTable naming it by a text field; places in no region keep the layer's name. After them, visited=<function>:
+    // that object's function taking a region's number and saying whether the player went there; the places of the
+    // others are not uncovered yet (the map's spoiler-free filter).
+    std::string regionClass, regionFunction, regionTable, regionField, regionVisited;
+    // The game's own map pins (mappins line, after it): a DataTable's rows, each a pin with its world place (an FVector
+    // field) and its type (a byte field), shown by kinds (mappin lines: the types, an icon, a label). Their state asked
+    // of the game: a live object of pinsClass keeps the pins in a TMap at pinsMap (a 64-bit id first in each element,
+    // pinsStride bytes apart); a library's functions give an id's world place and its state. A pin in state pinsDone
+    // is taken; in one of pinsKnown, uncovered; in another or none, not yet.
+    struct PinKind {
+        std::vector<int> types;
+        std::string icon, label;
+    };
+    std::string pinsTable, pinsPlace, pinsType, pinsClass, pinsLibrary, pinsPlaceFunction, pinsStateFunction;
+    std::int32_t pinsMap = 0, pinsStride = 0;
+    int pinsDone = -1;
+    std::vector<int> pinsKnown;
+    std::vector<PinKind> pinKinds;
 };
 
 // Where the game keeps the marker the player sets on its map, out of reflection: an object (the first live one of a

@@ -790,6 +790,7 @@ screen::Camera cameraOf(const Eye& eye, float width, float height)
 // no longer hold (used up). Every one, whatever the range and the switches. The holder's thread.
 void passThings(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
+    const unsigned long long started = GetTickCount64();
     takeTitles(pawn);
     std::vector<Thing> found;
     for (const Candidate& candidate : g_candidates) {
@@ -818,6 +819,8 @@ void passThings(const xm::unreal::Reader& ue, std::uintptr_t pawn)
             title = g_lines[*line].lootMoneyName; // translated where it is shown
         found.push_back({std::move(id), *line, *at, std::move(title), !passes(ue, candidate.object, g_lines[*line]), definition});
     }
+    if (const unsigned long long took = GetTickCount64() - started; took > 50) // the holder's other work waits meanwhile
+        g_host->log(g_host, std::format("map: a pass over the things took {} ms ({} of {} candidates)", took, found.size(), g_candidates.size()).c_str());
     const std::lock_guard lock(g_lock);
     g_things = std::move(found);
     g_thingsAt = GetTickCount64();

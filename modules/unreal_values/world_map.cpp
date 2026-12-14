@@ -18,6 +18,12 @@
 
 #include <pausewand.h>
 
+#define WIN32_LEAN_AND_MEAN
+#include <d3d11.h>
+#include <d3d12.h>
+#undef near // windef.h's, a word the code uses
+#undef far
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -33,6 +39,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -54,6 +61,9 @@ xm::unreal::Holder* g_holder = nullptr;
 struct Tile {
     enum class State { Unasked, Asked, Shown, None } state = State::Unasked;
     std::uintptr_t texture = 0, native = 0;
+    std::uint64_t width = 0;       // the shown Direct3D texture's: a wider one comes with more detail
+    bool kept = false;             // the menu draws its own copy of it (D3D12): shown still once the game frees it
+    std::int32_t objectIndex = -1; // the texture's in the object table: another made at its address is not it
     int tries = 0;
 };
 
@@ -77,8 +87,28 @@ struct Layer {
         bool seenNow = false;          // seen this session: gone from the game near the character, picked up
         std::uintptr_t definition = 0; // its item's, once seen this session (its picture); not kept
         std::optional<unsigned> missedSince; // the overlay's walks when first missed near the character; none while seen
+        int region = -1;               // its region's number (mapregions), -1 not asked yet; not kept
     };
     std::map<std::string, Thing> things;
+    std::vector<int> placeRegions;        // by place: its region's number, -1 not asked yet (g_lock)
+    std::vector<std::string> regionNames; // by region's number: its name in the game's language (g_lock)
+    bool regionsRead = false;             // the names read (the holder's thread only)
+    std::vector<bool> regionVisited;      // by region's number: the player went there (mapregions visited=; g_lock)
+    // The game's own pins (mappins): read once, their state asked again every few seconds (g_lock).
+    struct Pin {
+        mappage::Point point;
+        std::array<double, 3> at{};
+        std::size_t kind = 0; // on the page
+        int state = -1;       // the game's, -1 none (not made yet)
+        int region = -1;      // its region's number, -1 not asked yet
+    };
+    std::vector<Pin> pins;
+    bool pinsRead = false; // the holder's thread only
+    // askPinStates' (the holder's thread only): when it last asked, and the game's pins' places by id, kept while the
+    // game's object holding them lives (another one, after a load, may give an id to another pin).
+    std::chrono::steady_clock::time_point pinsAskedAt{};
+    std::uintptr_t pinsSystem = 0;
+    std::map<std::uint64_t, std::array<double, 3>> pinPlaces;
 };
 
 std::mutex g_lock;                                           // guards the layers' tiles, points, places, and the queue
@@ -91,6 +121,7 @@ std::uintptr_t g_lastHeld = 0;                               // the movement com
 std::vector<xm::ManifestDetect> g_marks;            // the overlay's mark lines (start's)
 std::function<void*(std::uintptr_t)> g_picture;     // start's: an item definition's icon
 std::vector<std::optional<std::size_t>> g_thingKinds; // by mark line: its kind on the page (+map lines)
+std::vector<std::size_t> g_pinKindsFrom;              // by layer: its first mappin line's kind on the page
 bool g_thingsChanged = false;                         // under g_lock: not saved yet
 const char* const kThingsFile = "map-things.txt";     // a thing a line: layer, actor, mark line, x y z, u v, used up, title
 constexpr std::size_t kThingFields = 10;
@@ -103,6 +134,85 @@ std::string pathOf(const xm::ManifestWorldMap& line, int column, int row)
         for (std::size_t at = path.find(field); at != std::string::npos; at = path.find(field, at))
             path.replace(at, field.size(), std::to_string(value));
     return path;
+}
+
+// Whether `native` looks like a Direct3D object: its first word, a vtable, inside a Direct3D module. The pointer read
+// down from a texture is the game's memory: before the engine makes the texture, or after it frees it, it may be
+// anything (a game crashed on one, 2026-12-14), and no COM call is made on it then.
+bool direct3DObject(std::uintptr_t native)
+{
+    std::uintptr_t vtable = 0;
+    HMODULE module = nullptr;
+    if (!native || !g_host->read(native, &vtable, sizeof vtable) ||
+        !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(vtable), &module))
+        return false;
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleFileNameW(module, path, MAX_PATH))
+        return false;
+    const std::wstring_view name = std::wstring_view(path).substr(std::wstring_view(path).find_last_of(L'\\') + 1);
+    return name.size() >= 4 && (_wcsnicmp(name.data(), L"d3d11", 5) == 0 || _wcsnicmp(name.data(), L"d3d12", 5) == 0);
+}
+
+// The width of a Direct3D object, and whether it is a D3D12 resource; false if it is no texture or the call faults
+// (an object freed meanwhile). No C++ object here: the structured exception handler needs none to unwind.
+bool queryWidth(IUnknown* unknown, std::uint64_t* width, bool* d3d12)
+{
+    __try {
+        ID3D12Resource* resource = nullptr;
+        if (SUCCEEDED(unknown->QueryInterface(__uuidof(ID3D12Resource), reinterpret_cast<void**>(&resource)))) {
+            *width = resource->GetDesc().Width;
+            *d3d12 = true;
+            resource->Release();
+            return true;
+        }
+        ID3D11Texture2D* texture = nullptr;
+        if (SUCCEEDED(unknown->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture)))) {
+            D3D11_TEXTURE2D_DESC desc;
+            texture->GetDesc(&desc);
+            *width = desc.Width;
+            *d3d12 = false;
+            texture->Release();
+            return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
+// A game's Direct3D texture's width, and whether it is a D3D12 one (the menu copies those); none when it is neither.
+std::optional<std::pair<std::uint64_t, bool>> widthOf(std::uintptr_t native)
+{
+    std::uint64_t width = 0;
+    bool d3d12 = false;
+    if (!direct3DObject(native) || !queryWidth(reinterpret_cast<IUnknown*>(native), &width, &d3d12))
+        return std::nullopt;
+    return std::pair{width, d3d12};
+}
+
+// The engine streams a texture's detail: a tile's Direct3D texture is made again, first with its coarse mips only (a
+// blurred tile), then whole; about every minute while the menu shows it (its drawing is not seen as a use). Seen in a
+// game, 2026-12-14. So the tile shows the most detailed one seen: in D3D12 the menu's copy of it outlives the game's
+// texture; in D3D11 the menu draws the game's own, followed as it changes. False: nothing to show.
+// shortcut: the menu keeps its copy by the game texture's address, made once (a copy made again while the engine
+// updates a texture crashed the GPU, 2026-12-15): a texture the engine makes at a freed one's address, the same tile's
+// more detailed one or another tile's, keeps the first copy; if a tile is ever seen blurred or wrong for good, key the
+// copies by something else than the address in the host.
+bool takeNative(Tile& tile, std::uintptr_t native)
+{
+    if (!native)
+        return tile.kept && tile.native; // the game's is being made again: the copy stays
+    if (native == tile.native)
+        return true;
+    const auto measured = widthOf(native);
+    if (!measured) // not a texture (yet): the one shown stays, else nothing
+        return tile.kept && tile.native;
+    const auto [width, copied] = *measured;
+    if (copied && tile.kept && tile.native && width <= tile.width)
+        return true; // no more detail than the copy shown
+    g_host->keep(reinterpret_cast<void*>(native));
+    tile.native = native, tile.width = width, tile.kept = copied;
+    return true;
 }
 
 // The holder's thread: a few waiting tiles loaded and followed down to Direct3D; asked again while some wait.
@@ -135,24 +245,74 @@ void tilesPass(const xm::unreal::Reader& ue)
             ++loads;
             const std::string path = pathOf(line, column, row);
             tile.texture = objects::loadAsset(ue, *g_host, path, false); // one already loaded comes back at once
-            if (tile.texture)
+            if (tile.texture) {
                 calls::keep(ue, tile.texture);
+                tile.objectIndex = objects::indexOf(*g_host, tile.texture);
+            }
             else
                 g_host->log(g_host, ("map: cannot load " + path).c_str());
         }
-        if (tile.texture)
-            tile.native = objects::nativeOf(*g_host, tile.texture, line.offsets);
-        if (tile.native)
-            g_host->keep(reinterpret_cast<void*>(tile.native));
-        const bool done = !tile.texture || tile.native || ++tile.tries >= kMostTries;
+        // A copy (D3D12) outlives a reload that failed: shown still, as before it was followed.
+        const bool shown = tile.texture ? takeNative(tile, objects::nativeOf(*g_host, tile.texture, line.offsets))
+                                        : tile.kept && tile.native != 0;
+        const bool done = !tile.texture || shown || ++tile.tries >= kMostTries;
         if (tile.texture && !tile.native && done)
             g_host->log(g_host, ("map: no Direct3D texture under " + pathOf(line, column, row) + " (the worldmap line's offsets?)").c_str());
-        tile.state = tile.native ? Tile::State::Shown : done ? Tile::State::None : Tile::State::Asked;
+        tile.state = shown ? Tile::State::Shown : done ? Tile::State::None : Tile::State::Asked;
         const std::lock_guard lock(g_lock);
         g_layers[layer].tiles[index] = tile;
         if (done)
             std::erase(g_waiting, *it);
     }
+}
+
+// While the page shows tiles (one asked within this long), the shown ones are followed every few seconds: their
+// texture's detail streamed (takeNative), the texture itself freed and loaded again.
+std::atomic<long long> g_tilesShownAt{0}; // when the page last asked a tile (nowMs)
+constexpr long long kPageShownMs = 2000, kTilesCheckMs = 2000;
+
+long long nowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void askPass(); // below
+
+// The shown tiles followed (the holder's thread).
+void checkTiles(const xm::unreal::Reader& ue)
+{
+    static long long checkedAt = 0;
+    const long long now = nowMs();
+    if (now - g_tilesShownAt.load() > kPageShownMs || now - checkedAt < kTilesCheckMs)
+        return;
+    checkedAt = now;
+    bool asked = false;
+    for (std::size_t l = 0; l < g_layers.size(); ++l) {
+        Layer& layer = g_layers[l];
+        for (std::size_t i = 0; i < layer.tiles.size(); ++i) {
+            Tile tile;
+            {
+                const std::lock_guard lock(g_lock);
+                tile = layer.tiles[i];
+            }
+            if (tile.state != Tile::State::Shown || !tile.texture)
+                continue; // only its copy left (its reload failed): kept as it is
+            if (objects::alive(ue, *g_host, tile.texture, tile.objectIndex)) {
+                if (!takeNative(tile, objects::nativeOf(*g_host, tile.texture, layer.line.offsets)))
+                    tile = Tile{}; // nothing to show: loaded again when the page asks it
+            } else if (tile.kept) {
+                tile.texture = 0, tile.state = Tile::State::Asked, tile.tries = 0; // loaded again, its copy shown meanwhile
+            } else {
+                tile = Tile{};
+            }
+            const std::lock_guard lock(g_lock);
+            layer.tiles[i] = tile;
+            if (tile.state == Tile::State::Asked)
+                g_waiting.emplace_back(l, i), asked = true;
+        }
+    }
+    if (asked)
+        askPass();
 }
 
 // A tiles pass asked of the holder, unless one is waiting.
@@ -197,10 +357,10 @@ bool g_projectionFailed = false;
 // Where the game itself puts world places on its map (mapproject): its object's function asked, its answer in
 // fractions of the picture from the top left; none outside that map (0, 0) or when it cannot be asked (said once,
 // g_projectionFailed set). All the places in one pass of the game thread per map id. The holder's thread.
-std::vector<std::optional<mappage::Point>> projected(const xm::unreal::Reader& ue, const xm::ManifestWorldMap& line,
-                                                     const std::vector<std::array<double, 3>>& places)
+// A live object of that class (not a default one), kept by class while it lives; 0 when there is none (looked for again
+// only some seconds later: a whole walk of the object table). The holder's thread.
+std::uintptr_t liveObject(const xm::unreal::Reader& ue, const std::string& className)
 {
-    // A missing object looked for again only this long after (a whole object array walk).
     constexpr auto kLookAgain = std::chrono::seconds(5);
     struct Found {
         std::uintptr_t object = 0;
@@ -208,6 +368,26 @@ std::vector<std::optional<mappage::Point>> projected(const xm::unreal::Reader& u
         std::chrono::steady_clock::time_point looked{};
     };
     static std::map<std::string, Found> found; // by class: the layers' lines often name the same object
+    auto& [object, index, looked] = found[className];
+    if (object && objects::alive(ue, *g_host, object, index))
+        return object;
+    object = 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - looked < kLookAgain)
+        return 0;
+    looked = now;
+    const std::uintptr_t wanted = ue.findClass(className);
+    for (std::size_t i = 0, count = wanted ? ue.objectCount() : 0; i < count && !object; ++i)
+        if (const std::uintptr_t candidate = ue.object(i); candidate && ue.classOf(candidate) == wanted && !ue.nameOf(candidate).starts_with("Default__"))
+            object = candidate;
+    if (object)
+        index = objects::indexOf(*g_host, object);
+    return object;
+}
+
+std::vector<std::optional<mappage::Point>> projected(const xm::unreal::Reader& ue, const xm::ManifestWorldMap& line,
+                                                     const std::vector<std::array<double, 3>>& places)
+{
     static std::string said;
     std::vector<std::optional<mappage::Point>> points(places.size());
     const auto say = [](const std::string& why) {
@@ -220,22 +400,9 @@ std::vector<std::optional<mappage::Point>> projected(const xm::unreal::Reader& u
         g_projectionFailed = true;
         return points;
     };
-    auto& [object, index, looked] = found[line.projectClass];
-    if (!object || !objects::alive(ue, *g_host, object, index)) {
-        object = 0;
-        const auto now = std::chrono::steady_clock::now();
-        if (now - looked < kLookAgain)
-            return fail("no live " + line.projectClass);
-        looked = now;
-        const std::uintptr_t wanted = ue.findClass(line.projectClass);
-        for (std::size_t i = 0, count = wanted ? ue.objectCount() : 0; i < count && !object; ++i)
-            if (const std::uintptr_t candidate = ue.object(i); candidate && ue.classOf(candidate) == wanted &&
-                                                               !ue.nameOf(candidate).starts_with("Default__"))
-                object = candidate;
-        if (!object)
-            return fail("no live " + line.projectClass);
-        index = objects::indexOf(*g_host, object);
-    }
+    const std::uintptr_t object = liveObject(ue, line.projectClass);
+    if (!object)
+        return fail("no live " + line.projectClass);
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(object), line.projectFunction);
     std::int32_t vectorSize = 0, returnAt = -1, returnSize = 0;
     for (const xm::unreal::Field& f : function ? ue.fields(function) : std::vector<xm::unreal::Field>{}) {
@@ -575,10 +742,11 @@ void* tile(std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, boo
     if (x >= static_cast<std::uint32_t>(line.columns) || y >= static_cast<std::uint32_t>(line.rows))
         return nullptr;
     const std::size_t index = (line.rows - 1 - y) * line.columns + x; // the page's rows go up, the textures' down
+    g_tilesShownAt = nowMs(); // the page shows tiles: checkTiles keeps them sharp
     const std::lock_guard lock(g_lock);
     Tile& asked = g_layers[layer].tiles[index];
-    if (asked.state == Tile::State::Shown)
-        return reinterpret_cast<void*>(asked.native);
+    if (asked.state == Tile::State::Shown || (asked.state == Tile::State::Asked && asked.kept && asked.native))
+        return reinterpret_cast<void*>(asked.native); // loaded again: its copy meanwhile
     if (asked.state == Tile::State::None)
         return nullptr;
     pending = true;
@@ -590,8 +758,298 @@ void* tile(std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, boo
     return nullptr;
 }
 
+// ---- Calls by batches: the game asked about many things in one pass on its thread.
+
+constexpr std::int32_t kVectorDoubles = 24, kVectorFloats = 12; // an FVector's size: UE5's, UE4's
+
+// A function's return value field; none without one.
+std::optional<xm::unreal::Field> returnField(const xm::unreal::Reader& ue, std::uintptr_t function)
+{
+    for (const xm::unreal::Field& f : function ? ue.fields(function) : std::vector<xm::unreal::Field>{})
+        if (f.flags & xm::unreal::kReturnParm)
+            return f;
+    return std::nullopt;
+}
+
+// The function called on `object` once per argument list, all in one pass on the game's thread: each call's
+// parameters after it (its return value inside); none if one could not be filled or the calls failed.
+std::optional<std::vector<std::vector<std::uint8_t>>> callBatch(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t function,
+                                                                const std::vector<std::vector<std::string>>& arguments)
+{
+    const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
+    std::vector<std::vector<std::uint8_t>> blocks(arguments.size());
+    std::vector<void*> params;
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        if (!calls::fillParams(ue, read, function, arguments[i], blocks[i]).empty())
+            return std::nullopt;
+        params.push_back(blocks[i].data());
+    }
+    if (!params.empty() && !calls::callEach(object, function, params).empty())
+        return std::nullopt;
+    return blocks;
+}
+
+// ---- Regions (mapregions): each place's region, asked of the game a few at a time, named by its table's row.
+
+// The regions' names, in their table's order (row 0: none). The holder's thread; false while the table is not there.
+bool readRegionNames(const xm::unreal::Reader& ue, Layer& layer)
+{
+    const std::uintptr_t table = objects::loadAsset(ue, *g_host, layer.line.regionTable, false);
+    const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
+    const auto text = rowStruct ? rowTexts(ue, rowStruct, layer.line.regionField) : std::nullopt;
+    if (!text)
+        return false;
+    std::vector<std::string> names;
+    for (const objects::TableRow& row : objects::tableRows(ue, *g_host, table))
+        names.push_back((*text)(row.row));
+    const std::lock_guard lock(g_lock);
+    layer.regionNames = std::move(names);
+    return true;
+}
+
+// The region numbers of world places (none where the game could not be asked). The holder's thread.
+std::vector<std::optional<int>> regionsOf(const xm::unreal::Reader& ue, const xm::ManifestWorldMap& line,
+                                          const std::vector<std::array<double, 3>>& places)
+{
+    std::vector<std::optional<int>> numbers(places.size());
+    const std::uintptr_t object = places.empty() ? 0 : liveObject(ue, line.regionClass);
+    const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), line.regionFunction) : 0;
+    const auto returned = returnField(ue, function);
+    std::int32_t vectorSize = 0;
+    for (const xm::unreal::Field& f : function ? ue.fields(function) : std::vector<xm::unreal::Field>{})
+        if (!(f.flags & xm::unreal::kReturnParm) && f.type == "StructProperty" && !vectorSize)
+            vectorSize = f.size;
+    if (!returned || returned->type != "IntProperty" || (vectorSize != kVectorDoubles && vectorSize != kVectorFloats))
+        return numbers;
+    std::vector<std::vector<std::string>> arguments;
+    for (const auto& [x, y, z] : places)
+        arguments.push_back({hexOf({x, y, z}, vectorSize == kVectorDoubles)});
+    const auto blocks = callBatch(ue, object, function, arguments);
+    for (std::size_t i = 0; blocks && i < places.size(); ++i) {
+        int number = 0;
+        std::memcpy(&number, (*blocks)[i].data() + returned->offset, sizeof number);
+        numbers[i] = number;
+    }
+    return numbers;
+}
+
+// The regions the player went to, asked again every few seconds (the holder's thread): one call per region.
+void askVisited(const xm::unreal::Reader& ue, Layer& layer)
+{
+    constexpr auto kAskAgain = std::chrono::seconds(5);
+    static std::chrono::steady_clock::time_point askedAt{};
+    const auto now = std::chrono::steady_clock::now();
+    if (layer.line.regionVisited.empty() || now - askedAt < kAskAgain)
+        return;
+    askedAt = now;
+    const std::uintptr_t object = liveObject(ue, layer.line.regionClass);
+    const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), layer.line.regionVisited) : 0;
+    const auto returned = returnField(ue, function);
+    std::size_t count = 0;
+    {
+        const std::lock_guard lock(g_lock);
+        count = layer.regionNames.size();
+    }
+    if (!returned || returned->type != "BoolProperty" || count == 0) {
+        static bool said = false;
+        if (function && !std::exchange(said, true))
+            g_host->log(g_host, ("map: " + layer.line.regionVisited + " gives no bool").c_str());
+        return;
+    }
+    std::vector<std::vector<std::string>> arguments;
+    for (std::size_t i = 0; i < count; ++i)
+        arguments.push_back({std::to_string(i)});
+    const auto blocks = callBatch(ue, object, function, arguments);
+    if (!blocks)
+        return;
+    std::vector<bool> visited(count);
+    for (std::size_t i = 0; i < count; ++i)
+        visited[i] = (*blocks)[i][static_cast<std::size_t>(returned->offset)] != 0;
+    const std::lock_guard lock(g_lock);
+    layer.regionVisited = std::move(visited);
+}
+
+// Some of the layer's places and things without a region asked theirs (the holder's thread).
+void askRegions(const xm::unreal::Reader& ue, Layer& layer)
+{
+    constexpr std::size_t kPerPass = 48; // the game's thread spared: a few dozen calls a second
+    if (!layer.regionsRead && !(layer.regionsRead = readRegionNames(ue, layer)))
+        return;
+    askVisited(ue, layer);
+    std::vector<std::array<double, 3>> spots;
+    std::vector<std::size_t> placesAsked;
+    std::vector<std::string> thingsAsked;
+    std::vector<std::size_t> pinsAsked;
+    {
+        const std::lock_guard lock(g_lock);
+        layer.placeRegions.resize(layer.places.size(), -1);
+        for (std::size_t i = 0; i < layer.places.size() && spots.size() < kPerPass; ++i)
+            if (layer.placeRegions[i] < 0)
+                spots.push_back({layer.places[i].x, layer.places[i].y, layer.places[i].z}), placesAsked.push_back(i);
+        for (const auto& [id, thing] : layer.things)
+            if (thing.region < 0 && spots.size() < kPerPass)
+                spots.push_back(thing.at), thingsAsked.push_back(id);
+        for (std::size_t i = 0; i < layer.pins.size() && spots.size() < kPerPass; ++i)
+            if (layer.pins[i].region < 0)
+                spots.push_back(layer.pins[i].at), pinsAsked.push_back(i);
+    }
+    if (spots.empty())
+        return;
+    const std::vector<std::optional<int>> numbers = regionsOf(ue, layer.line, spots);
+    const std::lock_guard lock(g_lock);
+    for (std::size_t i = 0; i < placesAsked.size(); ++i)
+        if (numbers[i] && placesAsked[i] < layer.placeRegions.size())
+            layer.placeRegions[placesAsked[i]] = *numbers[i];
+    for (std::size_t i = 0; i < thingsAsked.size(); ++i)
+        if (const auto known = layer.things.find(thingsAsked[i]); known != layer.things.end() && numbers[placesAsked.size() + i])
+            known->second.region = *numbers[placesAsked.size() + i];
+    for (std::size_t i = 0, from = placesAsked.size() + thingsAsked.size(); i < pinsAsked.size(); ++i)
+        if (pinsAsked[i] < layer.pins.size() && numbers[from + i])
+            layer.pins[pinsAsked[i]].region = *numbers[from + i];
+}
+
+// ---- The game's own pins (mappins): where each is and its kind from a DataTable, its state from the game.
+
+// "hex:" and the bytes of a 64-bit value, as a call's parameter (an object's address, a pin's id).
+std::string hexOf(std::uint64_t value)
+{
+    std::string hex = "hex:";
+    for (int i = 0; i < 8; ++i)
+        hex += std::format("{:02X}", static_cast<unsigned>((value >> (8 * i)) & 0xFF));
+    return hex;
+}
+
+// The pins of the layer's table, those of a mappin line's types, placed on its picture (the holder's thread).
+void readPins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
+{
+    const xm::ManifestWorldMap& line = layer.line;
+    layer.pinsRead = true;
+    const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.pinsTable, false);
+    const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
+    const auto place = rowStruct ? objects::fieldOf(ue, rowStruct, line.pinsPlace) : std::nullopt;
+    const auto type = rowStruct ? objects::fieldOf(ue, rowStruct, line.pinsType) : std::nullopt;
+    if (!place || !type || type->size != 1) {
+        g_host->log(g_host, ("map: no " + line.pinsPlace + " and one-byte " + line.pinsType + " in the rows of " + line.pinsTable).c_str());
+        return;
+    }
+    std::vector<std::array<double, 3>> spots;
+    std::vector<std::size_t> kinds;
+    for (const objects::TableRow& row : objects::tableRows(ue, *g_host, table)) {
+        std::uint8_t value = 0;
+        if (!g_host->read(row.row + type->offset, &value, 1))
+            continue;
+        const auto kind = std::ranges::find_if(line.pinKinds, [&](const auto& k) { return std::ranges::contains(k.types, value); });
+        const auto at = kind != line.pinKinds.end() ? placeIn(row.row, *place) : std::nullopt;
+        if (at)
+            spots.push_back(*at), kinds.push_back(g_pinKindsFrom[index] + static_cast<std::size_t>(kind - line.pinKinds.begin()));
+    }
+    g_projectionFailed = false;
+    const std::vector<std::optional<mappage::Point>> points = mapPoints(ue, line, spots);
+    if (g_projectionFailed) { // the game's map not up yet: read again next second
+        layer.pinsRead = false;
+        return;
+    }
+    std::vector<Layer::Pin> pins;
+    for (std::size_t i = 0; i < spots.size(); ++i)
+        if (points[i])
+            pins.push_back({*points[i], spots[i], kinds[i]});
+    g_host->log(g_host, std::format("map: {} pins from {}", pins.size(), line.pinsTable).c_str());
+    const std::lock_guard lock(g_lock);
+    layer.pins = std::move(pins);
+}
+
+// The pins' states, asked again every few seconds (the holder's thread): the game's own pins (its TMap), each one's
+// place and state through the library's functions; a table's pin takes the state of the game's at its place.
+void askPinStates(const xm::unreal::Reader& ue, Layer& layer)
+{
+    constexpr auto kAskAgain = std::chrono::seconds(10);
+    constexpr double kSamePlaceCm = 1;     // the game's pin and the table's row: the same place, read from the same data
+    constexpr std::size_t kMostPins = 4096; // more: the map misread
+    const auto now = std::chrono::steady_clock::now();
+    if (now - layer.pinsAskedAt < kAskAgain)
+        return;
+    layer.pinsAskedAt = now;
+    const xm::ManifestWorldMap& line = layer.line;
+    const std::uintptr_t system = liveObject(ue, line.pinsClass);
+    if (system != layer.pinsSystem)
+        layer.pinPlaces.clear(), layer.pinsSystem = system;
+    std::map<std::uint64_t, std::array<double, 3>>& placeOf = layer.pinPlaces;
+    const std::uintptr_t library = objects::defaultOf(ue, *g_host, ue.findClass(line.pinsLibrary));
+    const std::uintptr_t placeFunction = library ? calls::findFunction(ue, ue.classOf(library), line.pinsPlaceFunction) : 0;
+    const std::uintptr_t stateFunction = library ? calls::findFunction(ue, ue.classOf(library), line.pinsStateFunction) : 0;
+    const auto placeField = returnField(ue, placeFunction), stateField = returnField(ue, stateFunction);
+    const std::int32_t placeSize = placeField ? placeField->size : 0;
+    if (!system || !placeField || !stateField || (placeSize != kVectorDoubles && placeSize != kVectorFloats) || stateField->size < 1) {
+        static bool said = false;
+        if (system && !std::exchange(said, true))
+            g_host->log(g_host, ("map: no " + line.pinsPlaceFunction + " returning a vector or " + line.pinsStateFunction + " returning in " +
+                                 line.pinsLibrary).c_str());
+        return;
+    }
+    std::vector<std::uint64_t> ids;
+    for (const std::uintptr_t element : objects::mapElements(*g_host, system + line.pinsMap, line.pinsStride)) {
+        std::uint64_t id = 0;
+        if (ids.size() < kMostPins && g_host->read(element, &id, 8) && id)
+            ids.push_back(id);
+    }
+    // Each id through a library function taking the system and the id: the bytes of its return value, or none.
+    const auto ask = [&](std::uintptr_t function, const xm::unreal::Field& returned, const std::vector<std::uint64_t>& asked) {
+        std::vector<std::vector<std::string>> arguments;
+        for (const std::uint64_t id : asked)
+            arguments.push_back({hexOf(static_cast<std::uint64_t>(system)), hexOf(id)});
+        auto blocks = callBatch(ue, library, function, arguments).value_or(std::vector<std::vector<std::uint8_t>>{});
+        for (auto& block : blocks)
+            block = std::vector<std::uint8_t>(block.begin() + returned.offset, block.begin() + returned.offset + returned.size);
+        return blocks;
+    };
+    std::vector<std::uint64_t> unplaced;
+    for (const std::uint64_t id : ids)
+        if (!placeOf.contains(id))
+            unplaced.push_back(id);
+    const auto places = ask(placeFunction, *placeField, unplaced);
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        std::array<double, 3>& place = placeOf[unplaced[i]];
+        if (placeSize == kVectorDoubles) {
+            std::memcpy(place.data(), places[i].data(), kVectorDoubles);
+        } else {
+            float floats[3] = {};
+            std::memcpy(floats, places[i].data(), kVectorFloats);
+            place = {floats[0], floats[1], floats[2]};
+        }
+    }
+    const auto states = ask(stateFunction, *stateField, ids); // its first byte: an enum's value
+    if (states.size() != ids.size())
+        return;
+    const std::lock_guard lock(g_lock);
+    for (Layer::Pin& pin : layer.pins)
+        pin.state = -1;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto at = placeOf.find(ids[i]);
+        if (at == placeOf.end())
+            continue;
+        for (Layer::Pin& pin : layer.pins)
+            if (std::abs(pin.at[0] - at->second[0]) < kSamePlaceCm && std::abs(pin.at[1] - at->second[1]) < kSamePlaceCm &&
+                std::abs(pin.at[2] - at->second[2]) < kSamePlaceCm)
+                pin.state = states[i][0];
+    }
+}
+
 // ---- The things of the overlay's +map lines met around the character, remembered by layer and kept in the player's
 // store: the map shows them, used up or not (their kind's progress), as the character goes.
+
+// Whether an actor was made while playing (a body's loot bag): its name's number near the top of an int's range
+// ("BP_LootBagContainer_C_2147479090"), another each session; a placed one keeps its own ("..._UAID_..._1785865722" or
+// a small number). Never remembered: it would come back under another name, the old one a phantom.
+bool spawned(const std::string& id)
+{
+    constexpr std::uint64_t kSpawnedFrom = 2'000'000'000;
+    const std::size_t underscore = id.rfind('_');
+    std::uint64_t number = 0;
+    const char* const last = id.data() + id.size();
+    // A placed actor's UAID ends in a number of its own, which may reach that range too.
+    return !id.contains("_UAID_") && underscore != std::string::npos && std::from_chars(id.data() + underscore + 1, last, number).ptr == last &&
+           number >= kSpawnedFrom;
+}
 
 // The things saved; read once at start. Their layer and line by label: another manifest's leave the unknown out.
 void loadThings()
@@ -614,8 +1072,8 @@ void loadThings()
             continue;
         const auto layer = std::ranges::find_if(g_layers, [&](const Layer& each) { return each.line.label == fields[0]; });
         const auto mark = std::ranges::find(g_marks, fields[2], &xm::ManifestDetect::label);
-        if (layer == g_layers.end() || mark == g_marks.end())
-            continue;
+        if (layer == g_layers.end() || mark == g_marks.end() || spawned(fields[1]))
+            continue; // a spawned one saved by an older version: left out
         Layer::Thing thing;
         thing.line = static_cast<std::size_t>(mark - g_marks.begin());
         double numbers[5] = {};
@@ -678,13 +1136,14 @@ void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::
     std::set<std::string> now;
     for (std::size_t i = 0; i < seen.size() && i < points.size(); ++i) {
         const overlay::Thing& thing = seen[i];
-        if (!points[i] || thing.line >= g_thingKinds.size() || !g_thingKinds[thing.line])
-            continue; // not on this layer's picture
+        if (!points[i] || thing.line >= g_thingKinds.size() || !g_thingKinds[thing.line] || spawned(thing.id))
+            continue; // not on this layer's picture, or made while playing
         now.insert(thing.id);
         auto [kept, made] = layer.things.try_emplace(thing.id);
         Layer::Thing& known = kept->second;
         g_thingsChanged = g_thingsChanged || made || known.usedUp != thing.usedUp || known.title != oneLine(thing.title);
-        known = {thing.line, thing.at, *points[i], oneLine(thing.title), thing.usedUp, true, thing.definition, std::nullopt};
+        const int region = made ? -1 : known.region; // asked once: the place does not move
+        known = {thing.line, thing.at, *points[i], oneLine(thing.title), thing.usedUp, true, thing.definition, std::nullopt, region};
     }
     // The projection failing (a load under way) places none: nothing says a thing is gone then.
     const bool unplaced = !points.empty() && std::ranges::none_of(points, [](const auto& point) { return point.has_value(); });
@@ -722,22 +1181,44 @@ mappage::Snapshot snapshot()
             now.playerLayer = i; // the first layer it is on (projected layers: only the map it is on)
             now.playerDirect = true; // no dungeon frames
         }
+        // A region's name by its number; the layer's own for none, or not known yet.
+        const std::string layerRegion = layer.name.empty() ? std::string(xm::tr(layer.line.label.c_str())) : layer.name;
+        const auto regionName = [&](int number) {
+            return number > 0 && static_cast<std::size_t>(number) < layer.regionNames.size() && !layer.regionNames[number].empty()
+                       ? layer.regionNames[number] : layerRegion;
+        };
+        // Uncovered unless its region is known and not visited yet (no region, or not asked: shown).
+        const auto uncovered = [&](int number) {
+            return number <= 0 || static_cast<std::size_t>(number) >= layer.regionVisited.size() || layer.regionVisited[number];
+        };
         now.places.push_back(layer.places);
+        for (std::size_t p = 0; p < now.places.back().size(); ++p) {
+            const int number = p < layer.placeRegions.size() ? layer.placeRegions[p] : -1;
+            now.places.back()[p].region = regionName(number);
+            now.places.back()[p].uncovered = uncovered(number);
+        }
         for (const auto& [id, thing] : layer.things) {
             mappage::Place place{thing.point, thing.at[0], thing.at[1], thing.at[2], true,
                                  thing.title.empty() ? g_marks[thing.line].label : thing.title, *g_thingKinds[thing.line]};
             place.taken = thing.usedUp;
             if (thing.definition)
                 place.picture = std::format("{:x}", thing.definition);
+            place.region = regionName(thing.region);
+            place.uncovered = uncovered(thing.region);
+            now.places.back().push_back(std::move(place));
+        }
+        // The game's pins: taken once done, uncovered once the game shows them (their region's visit aside).
+        for (const Layer::Pin& pin : layer.pins) {
+            const xm::ManifestWorldMap::PinKind& kind = layer.line.pinKinds[pin.kind - g_pinKindsFrom[i]];
+            mappage::Place place{pin.point, pin.at[0], pin.at[1], pin.at[2], true, kind.label, pin.kind};
+            place.taken = pin.state == layer.line.pinsDone;
+            place.uncovered = std::ranges::contains(layer.line.pinsKnown, pin.state);
+            place.region = regionName(pin.region);
             now.places.back().push_back(std::move(place));
         }
         now.layerNames.push_back(layer.name);
-        // Each map is a region of its own: its places said to lie there (their card, the region's progress).
-        const std::string region = layer.name.empty() ? std::string(xm::tr(layer.line.label.c_str())) : layer.name;
-        for (mappage::Place& place : now.places.back()) {
+        for (mappage::Place& place : now.places.back())
             place.name = xm::tr(place.name.c_str()); // the language chosen now: the player may change it
-            place.region = region;
-        }
     }
     return now;
 }
@@ -763,6 +1244,12 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             g_thingKinds[l] = kinds.size();
             kinds.push_back({marks[l].label, screen::lineColor(l), false, marks[l].icon, "", true});
         }
+    constexpr std::uint32_t kPinColour = 0xFFE8C070; // the game's pins: one warm colour, told apart by their icons
+    for (const xm::ManifestWorldMap& line : lines) {
+        g_pinKindsFrom.push_back(kinds.size());
+        for (const xm::ManifestWorldMap::PinKind& kind : line.pinKinds)
+            kinds.push_back({kind.label, kPinColour, false, kind.icon, "", true});
+    }
     loadThings();
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         const auto place = objects::placeOf(ue, *g_host, pawn);
@@ -772,14 +1259,23 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
                 readPlaces(ue, layer);
             if (!layer.nameRead && !layer.line.labelTable.empty() && calls::worldSettled(ue))
                 readName(ue, layer);
+            if (!layer.line.pinsTable.empty() && calls::worldSettled(ue)) {
+                if (!layer.pinsRead)
+                    readPins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
+                if (nowMs() - g_tilesShownAt.load() <= kPageShownMs) // only the page shows them: the game's thread spared
+                    askPinStates(ue, layer);
+            }
             const auto point = set ? mapPoints(ue, layer.line, {*place}).front() : std::nullopt;
             const std::lock_guard lock(g_lock);
             layer.player = point;
         }
+        checkTiles(ue);
         if (set)
             for (std::size_t i = 0; i < g_layers.size(); ++i)
                 if (g_layers[i].player) { // the first layer the character is on (snapshot's)
                     rememberThings(ue, i, *place);
+                    if (!g_layers[i].line.regionClass.empty() && calls::worldSettled(ue))
+                        askRegions(ue, g_layers[i]);
                     break;
                 }
     });
@@ -804,6 +1300,7 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
         return std::array{place.x / kCmPerMetre, place.y / kCmPerMetre, place.z / kCmPerMetre};
     };
     source.kinds = std::move(kinds); // the travel points, then the things met
+    source.uncovers = std::ranges::any_of(g_layers, [](const Layer& layer) { return !layer.line.regionVisited.empty(); });
     if (g_picture)
         source.picture = [](const std::string& key) -> void* {
             std::uintptr_t definition = 0;

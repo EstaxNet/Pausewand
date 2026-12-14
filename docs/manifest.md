@@ -997,6 +997,9 @@ mapplaces <DataTable path> <field> [<name field>]
 mapplace <row name> <label>
 maptravel <actor class> <string field>
 mapproject <object class> <function> <map id>[,<map id>...]
+mapregions <object class> <function> <DataTable path> <its text field> [visited=<function>]
+mappins <DataTable path> <place field> <type field> <object class>@<map offset>/<element size> <library class> <place function> <state function> done=<state> known=<state>[,<state>...]
+mappin <type>[,<type>...] <icon> <label>
 maplabel <DataTable path> <row> <text field>
 ```
 
@@ -1014,6 +1017,22 @@ found by the axes, origin and scale: a live object of that class (a subsystem) a
 location and the map's id (an FName; several, comma-separated, for maps that share the picture: the first that has
 the place), which gives the place on the picture in fractions from its top left (0, 0:
 not on that map). For a map the game draws out of true, through anchors only it knows.
+
+`mapregions`, after the `worldmap` line: the region each place of the map lies in, asked of the game: a live object of
+that class, its function taking a world location and giving a region's number (its own regions' subsystem); that
+number is a row of the DataTable (in its order, row 0 meaning none), named by its text field in the game's language.
+Shown on each place's card, with the region's progress at the map's top left; a place in no region keeps the layer's
+name. A few dozen places are asked each second, those the map knows first. With `visited=`, that object's function taking a region's
+number and saying whether the player went there: the places of a region not visited yet are not uncovered, hidden
+by the map's "Hide what is not uncovered yet".
+
+`mappins`, after the `worldmap` line: the game's own map pins. Each row of the DataTable is one, at its place field (an
+FVector) and of its type field's type (one byte); the `mappin` lines after it show the types they list as a kind of
+the map, with an icon of the overlay's and a label (a game text: its translations in the game's `.lang`). Their state
+is asked of the game every 10 seconds: a live object of that class keeps its pins in a TMap at that offset (out of
+reflection: a 64-bit id first in each element, that many bytes apart), and the library's two functions take that
+object and an id and give the pin's world place and its state. A row takes the state of the game's pin at its place.
+In state `done` it is taken (counted, not drawn); in one of the `known` states it is uncovered; else not yet.
 
 `maplabel`, after the `worldmap` line: the layer's name as the game gives it, a DataTable row's text field (an FText
 or a structure holding a localization key) read in the game's language; the line's label until it is read.

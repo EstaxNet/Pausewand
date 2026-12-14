@@ -2569,6 +2569,31 @@ static void worldMapLine()
           projected->worldMaps[0].projectMap == "LuJiaCun");
     CHECK(projected && toText(*projected).contains("mapproject MapSubsystem ProjectWorldLocationToMap LuJiaCun\n"));
     CHECK(!parseManifest("mapproject MapSubsystem Project LuJiaCun\n", error) && error.starts_with("line 1: mapproject"));
+    const auto regions = parseManifest(line + "mapregions RegionsSubsystem GetRegionIndexForPosition /Game/DT_Regions.DT_Regions RegionDisplayText\n", error);
+    CHECK(regions && regions->worldMaps.at(0).regionClass == "RegionsSubsystem" && regions->worldMaps[0].regionTable == "/Game/DT_Regions.DT_Regions" &&
+          toText(*regions).contains("mapregions RegionsSubsystem GetRegionIndexForPosition /Game/DT_Regions.DT_Regions RegionDisplayText\n"));
+    CHECK(!parseManifest(line + "mapregions RegionsSubsystem GetRegionIndexForPosition DT_Regions RegionDisplayText\n", error) &&
+          error.contains("mapregions")); // a table's object path
+    const auto visited = parseManifest(line + "mapregions R F /Game/T.T Name visited=HasVisitedRegion\n", error);
+    CHECK(visited && visited->worldMaps[0].regionVisited == "HasVisitedRegion" &&
+          toText(*visited).contains("mapregions R F /Game/T.T Name visited=HasVisitedRegion\n"));
+    CHECK(!parseManifest(line + "mapregions R F /Game/T.T Name HasVisitedRegion\n", error) && error.contains("mapregions"));
+    CHECK(!parseManifest(line + "mapregions R F /Game/T.T Name visited=\n", error) && error.contains("mapregions"));
+    CHECK(!parseManifest(line + "mapregions R F /Game/T.T Name visited=A B\n", error) && error.contains("mapregions"));
+    // mappins and its kinds: the game's pins, their state from a TMap of the system's.
+    const std::string pins = "mappins /Game/C.C MappinLocation MappinType MappinSystemImpl@0x338/32 Lib GetLocation GetState done=5 known=4,5\n";
+    const auto pinned = parseManifest(line + pins + "mappin 37,38 flame Camps and outposts\nmappin 42 spirit Monster nests\n", error);
+    CHECK(pinned && pinned->worldMaps[0].pinsMap == 0x338 && pinned->worldMaps[0].pinsStride == 32 && pinned->worldMaps[0].pinsDone == 5 &&
+          (pinned->worldMaps[0].pinsKnown == std::vector<int>{4, 5}) && pinned->worldMaps[0].pinKinds.size() == 2 &&
+          (pinned->worldMaps[0].pinKinds[0].types == std::vector<int>{37, 38}) && pinned->worldMaps[0].pinKinds[0].label == "Camps and outposts");
+    CHECK(pinned && toText(*pinned).contains(pins) && toText(*pinned).contains("mappin 37,38 flame Camps and outposts\n"));
+    for (const char* wrong : {"mappins /Game/C.C L T Sys@0x338 Lib F G done=5 known=4\n", "mappins /Game/C.C L T Sys@338/32 Lib F G done=5 known=4\n",
+                              "mappins /Game/C.C L T Sys@0x338/32 Lib F G done=5,6 known=4\n", "mappins C L T Sys@0x338/32 Lib F G done=5 known=4\n",
+                              "mappins /Game/C.C L T Sys@0x338/32 Lib F G done=5 known=4,\n"})
+        CHECK(!parseManifest(line + wrong, error) && error.contains("mappins"));
+    CHECK(!parseManifest(line + "mappin 37 flame Camps\n", error) && error.contains("mappin <type>")); // no mappins before
+    CHECK(!parseManifest(line + pins + "mappin 300 flame Camps\n", error) && error.contains("mappin <type>"));
+    CHECK(!parseManifest(line + pins + "mappin 37 flame\n", error) && error.contains("mappin <type>"));
     CHECK(!parseManifest(line + "mapproject MapSubsystem Project\n", error) && error.starts_with("line 2: mapproject"));
     CHECK(!parseManifest(line + "mapproject MapSubsystem Project A,\n", error) && error.starts_with("line 2: mapproject"));
     CHECK(!parseManifest(line + "mapproject MapSubsystem Project A,,B\n", error) && error.starts_with("line 2: mapproject"));

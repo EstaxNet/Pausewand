@@ -176,6 +176,50 @@ bool parseOffsets(const std::vector<std::string>& words, std::size_t first, std:
     return true;
 }
 
+// Whole numbers 0 to 255 separated by commas ("37,38"); none if one is not.
+std::optional<std::vector<int>> byteList(std::string_view text)
+{
+    std::vector<int> values;
+    while (true) {
+        const std::size_t comma = std::min(text.find(','), text.size());
+        int value = -1;
+        const auto [end, failure] = std::from_chars(text.data(), text.data() + comma, value);
+        if (failure != std::errc{} || end != text.data() + comma || value < 0 || value > 255)
+            return std::nullopt;
+        values.push_back(value);
+        if (comma == text.size())
+            return values;
+        text.remove_prefix(comma + 1);
+    }
+}
+
+// A mappins line's words into the map's; false when one is missing or wrong.
+bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
+{
+    std::istringstream parts(rest);
+    const std::vector<std::string> w{std::istream_iterator<std::string>(parts), {}};
+    constexpr std::size_t kWords = 9; // table, place, type, class@map/stride, library, two functions, done=, known=
+    if (w.size() != kWords || !w[0].starts_with('/') || !w[7].starts_with("done=") || !w[8].starts_with("known="))
+        return false;
+    const std::size_t at = w[3].find('@'), slash = w[3].find('/');
+    if (at == std::string::npos || at == 0 || slash == std::string::npos || slash < at)
+        return false;
+    std::vector<std::int32_t> offsets;
+    const auto done = byteList(std::string_view(w[7]).substr(5));
+    const auto known = byteList(std::string_view(w[8]).substr(6));
+    int stride = 0;
+    const std::string strideText = w[3].substr(slash + 1);
+    const auto [end, failure] = std::from_chars(strideText.data(), strideText.data() + strideText.size(), stride);
+    if (!parseOffsets({w[3].substr(at + 1, slash - at - 1)}, 0, offsets) || failure != std::errc{} ||
+        end != strideText.data() + strideText.size() || stride < 8 || stride > 1024 || !done || done->size() != 1 || !known)
+        return false;
+    map.pinsTable = w[0], map.pinsPlace = w[1], map.pinsType = w[2], map.pinsClass = w[3].substr(0, at);
+    map.pinsMap = offsets.front(), map.pinsStride = stride;
+    map.pinsLibrary = w[4], map.pinsPlaceFunction = w[5], map.pinsStateFunction = w[6];
+    map.pinsDone = done->front(), map.pinsKnown = *known;
+    return true;
+}
+
 // A worldmap line's words after its kind; none when one is missing or wrong.
 std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
 {
@@ -1274,6 +1318,37 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.worldMaps.back().projectClass = objectClass;
             manifest.worldMaps.back().projectFunction = function;
             manifest.worldMaps.back().projectMap = map;
+        } else if (key == "mappins") {
+            if (manifest.worldMaps.empty() || !parseMapPins(rest, manifest.worldMaps.back())) {
+                error = std::format("line {}: mappins <DataTable path> <place field> <type field> <object class>@<map offset>/<element size> "
+                                    "<library class> <place function> <state function> done=<state> known=<state>[,<state>...], after the worldmap line",
+                                    number);
+                return std::nullopt;
+            }
+        } else if (key == "mappin") {
+            std::istringstream parts(rest);
+            std::string types, icon, label;
+            parts >> types >> icon;
+            std::getline(parts >> std::ws, label);
+            const auto numbers = byteList(types);
+            if (manifest.worldMaps.empty() || manifest.worldMaps.back().pinsTable.empty() || !numbers || icon.empty() || label.empty()) {
+                error = std::format("line {}: mappin <type>[,<type>...] <icon> <label>, after the mappins line", number);
+                return std::nullopt;
+            }
+            manifest.worldMaps.back().pinKinds.push_back({*numbers, icon, label});
+        } else if (key == "mapregions") {
+            std::istringstream parts(rest);
+            std::string objectClass, function, table, field, visited, extra;
+            parts >> objectClass >> function >> table >> field;
+            if (parts >> visited && !visited.starts_with("visited="))
+                visited.clear(), extra = "?";
+            if (manifest.worldMaps.empty() || field.empty() || parts >> extra || !extra.empty() || !table.starts_with('/') || visited == "visited=") {
+                error = std::format("line {}: mapregions <object class> <function> <DataTable path> <its text field> [visited=<function>], after the worldmap line", number);
+                return std::nullopt;
+            }
+            ManifestWorldMap& map = manifest.worldMaps.back();
+            map.regionClass = objectClass, map.regionFunction = function, map.regionTable = table, map.regionField = field;
+            map.regionVisited = visited.empty() ? "" : visited.substr(std::string_view("visited=").size());
         } else if (key == "maplabel") {
             std::istringstream parts(rest);
             std::string table, labelRow, field, extra;
@@ -1723,6 +1798,22 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += std::format("mapproject {} {} {}\n", map.projectClass, map.projectFunction, map.projectMap);
         if (!map.labelTable.empty())
             text += std::format("maplabel {} {} {}\n", map.labelTable, map.labelRow, map.labelField);
+        const auto listText = [](const std::vector<int>& values) {
+            std::string out;
+            for (const int value : values)
+                out += (out.empty() ? "" : ",") + std::to_string(value);
+            return out;
+        };
+        if (!map.pinsTable.empty()) {
+            text += std::format("mappins {} {} {} {}@0x{:X}/{} {} {} {} done={} known={}\n", map.pinsTable, map.pinsPlace, map.pinsType, map.pinsClass,
+                                map.pinsMap, map.pinsStride, map.pinsLibrary, map.pinsPlaceFunction, map.pinsStateFunction, map.pinsDone,
+                                listText(map.pinsKnown));
+            for (const ManifestWorldMap::PinKind& kind : map.pinKinds)
+                text += std::format("mappin {} {} {}\n", listText(kind.types), kind.icon, kind.label);
+        }
+        if (!map.regionClass.empty())
+            text += std::format("mapregions {} {} {} {}{}\n", map.regionClass, map.regionFunction, map.regionTable, map.regionField,
+                                map.regionVisited.empty() ? "" : " visited=" + map.regionVisited);
         if (!map.placesTable.empty()) {
             text += std::format("mapplaces {} {}{}\n", map.placesTable, map.placesField, map.placesNames.empty() ? "" : " " + map.placesNames);
             for (const auto& [row, label] : map.places)
