@@ -983,17 +983,30 @@ the picture's left and bottom edges, `scale` the pixels per world unit. The char
 `icon`. Calibrated from two far apart places: their world positions and where the game's own map shows them.
 
 ```
-mapplaces <DataTable path> <field>
+mapplaces <DataTable path> <field> [<name field>]
 mapplace <row name> <label>
 maptravel <actor class> <string field>
+mapproject <object class> <function> <map id>[,<map id>...]
+maplabel <DataTable path> <row> <text field>
 ```
 
 After it, its places: the rows of a DataTable whose `field` (its full name, as reflection gives it) holds a place, an
-FTransform or an FVector. Each `mapplace` line shows one row, by name, with its label (translated through the game's
-translations); rows without one are left out. A place clicked twice moves the character there; with `maptravel`, the
+FTransform or an FVector. Each `mapplace` line shows one row, by name (`*`: every row not named, for rows only ids
+tell apart), with its label (translated through the game's translations); rows without one are left out, unless
+`mapplaces` names a third field, the rows' own name (an FText, or a structure holding a localization key), read in
+the game's language for every row no `mapplace` line names. A place clicked twice moves the character there; with `maptravel`, the
 game's own travel takes it there instead, as its map's buttons do: an actor of that class (its name, or its path
 `/Game/.../X.X_C`) spawned with its string field (the rest of the line: a name may hold spaces) set to the row's name,
 which loads the place's levels before moving the character (a direct move can leave the world there half loaded).
+
+`mapproject`, after the `worldmap` line: where the character (and each place) is drawn, asked of the game rather than
+found by the axes, origin and scale: a live object of that class (a subsystem) and its function taking a world
+location and the map's id (an FName; several, comma-separated, for maps that share the picture: the first that has
+the place), which gives the place on the picture in fractions from its top left (0, 0:
+not on that map). For a map the game draws out of true, through anchors only it knows.
+
+`maplabel`, after the `worldmap` line: the layer's name as the game gives it, a DataTable row's text field (an FText
+or a structure holding a localization key) read in the game's language; the line's label until it is read.
 
 ## Finding names
 

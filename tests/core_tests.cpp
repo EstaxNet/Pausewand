@@ -2513,9 +2513,9 @@ static void worldMapLine()
     const std::string line = "worldmap Map grid=12x15 tile=2048 right=+Y up=-X origin=64666,-372834 scale=0.050436 "
                              "/Game/Map/MapTile_4_{x}_{y}.MapTile_4_{x}_{y} 0x110 0x10\n";
     const auto manifest = parseManifest(line, error);
-    CHECK(manifest && manifest->worldMap);
-    if (manifest && manifest->worldMap) {
-        const auto& map = *manifest->worldMap;
+    CHECK(manifest && manifest->worldMaps.size() == 1);
+    if (manifest && manifest->worldMaps.size() == 1) {
+        const auto& map = manifest->worldMaps[0];
         CHECK(map.label == "Map" && map.columns == 12 && map.rows == 15 && map.tile == 2048 && map.rightAxis == 'Y' &&
               map.rightSign == 1 && map.upAxis == 'X' && map.upSign == -1 && map.left == 64666 && map.bottom == -372834 &&
               map.scale == 0.050436 && map.path == "/Game/Map/MapTile_4_{x}_{y}.MapTile_4_{x}_{y}" &&
@@ -2529,16 +2529,42 @@ static void worldMapLine()
           error.starts_with("line 1: worldmap"));
     const std::string places = line + "mapplaces /Game/Map/DT_Travel.DT_Travel Location_2_AB\nmapplace 1-1_camp Woodcutters' camp\n";
     const auto placed = parseManifest(places, error);
-    CHECK(placed && placed->worldMap && placed->worldMap->placesTable == "/Game/Map/DT_Travel.DT_Travel" &&
-          placed->worldMap->placesField == "Location_2_AB" && placed->worldMap->places.size() == 1 &&
-          placed->worldMap->places[0].first == "1-1_camp" && placed->worldMap->places[0].second == "Woodcutters' camp");
+    CHECK(placed && placed->worldMaps.size() == 1 && placed->worldMaps[0].placesTable == "/Game/Map/DT_Travel.DT_Travel" &&
+          placed->worldMaps[0].placesField == "Location_2_AB" && placed->worldMaps[0].places.size() == 1 &&
+          placed->worldMaps[0].places[0].first == "1-1_camp" && placed->worldMaps[0].places[0].second == "Woodcutters' camp");
     CHECK(placed && toText(*placed).contains("mapplaces /Game/Map/DT_Travel.DT_Travel Location_2_AB\nmapplace 1-1_camp Woodcutters' camp\n"));
     CHECK(!parseManifest("mapplaces /Game/T.T Location\n", error) && error.starts_with("line 1: mapplaces"));
     CHECK(!parseManifest(line + "mapplace 1-1_camp Camp\n", error) && error.starts_with("line 2: mapplace"));
     CHECK(!parseManifest(line + "mapplaces /Game/T.T Location\nmapplace 1-1_camp\n", error) && error.starts_with("line 3: mapplace"));
+    // mapplaces' third word: the rows' names read from the game; a fourth is refused.
+    const auto named = parseManifest(line + "mapplaces /Game/T.T BellLocation BellName\n", error);
+    CHECK(named && named->worldMaps[0].placesNames == "BellName" && toText(*named).contains("mapplaces /Game/T.T BellLocation BellName\n"));
+    CHECK(!parseManifest(line + "mapplaces /Game/T.T BellLocation BellName extra\n", error) && error.starts_with("line 2: mapplaces"));
+    // maplabel: the layer named by a table row's text; three words, after worldmap.
+    const auto labelled = parseManifest(line + "maplabel /Game/DT.DT LuJiaCun MapName\n", error);
+    CHECK(labelled && labelled->worldMaps[0].labelRow == "LuJiaCun" && labelled->worldMaps[0].labelField == "MapName" &&
+          toText(*labelled).contains("maplabel /Game/DT.DT LuJiaCun MapName\n"));
+    CHECK(!parseManifest("maplabel /Game/DT.DT LuJiaCun MapName\n", error) && error.starts_with("line 1: maplabel"));
+    // mapproject: the character placed by the game's own projection; after worldmap only, three words.
+    const auto projected = parseManifest(line + "mapproject MapSubsystem ProjectWorldLocationToMap LuJiaCun\n", error);
+    CHECK(projected && projected->worldMaps[0].projectClass == "MapSubsystem" && projected->worldMaps[0].projectFunction == "ProjectWorldLocationToMap" &&
+          projected->worldMaps[0].projectMap == "LuJiaCun");
+    CHECK(projected && toText(*projected).contains("mapproject MapSubsystem ProjectWorldLocationToMap LuJiaCun\n"));
+    CHECK(!parseManifest("mapproject MapSubsystem Project LuJiaCun\n", error) && error.starts_with("line 1: mapproject"));
+    CHECK(!parseManifest(line + "mapproject MapSubsystem Project\n", error) && error.starts_with("line 2: mapproject"));
+    CHECK(!parseManifest(line + "mapproject MapSubsystem Project A,\n", error) && error.starts_with("line 2: mapproject"));
+    CHECK(!parseManifest(line + "mapproject MapSubsystem Project A,,B\n", error) && error.starts_with("line 2: mapproject"));
+    CHECK(parseManifest(line + "mapproject MapSubsystem Project A,B\n", error));
+    // Several worldmap lines: a layer each, the lines after one its own, kept in order through toText.
+    const std::string second = "worldmap Valley grid=1x1 tile=2048 right=+Y up=+X origin=0,0 scale=1 /Game/V.V 0x10\n";
+    const auto layered = parseManifest(line + "mapproject MapSubsystem Project LuJiaCun\n" + second + "mapproject MapSubsystem Project XiGu\n", error);
+    CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[0].projectMap == "LuJiaCun" &&
+          layered->worldMaps[1].label == "Valley" && layered->worldMaps[1].projectMap == "XiGu");
+    const auto again = layered ? parseManifest(toText(*layered), error) : std::nullopt;
+    CHECK(again && again->worldMaps.size() == 2 && again->worldMaps[1].projectMap == "XiGu" && again->worldMaps[0].projectMap == "LuJiaCun");
     // maptravel: the game's own travel actor and its string field, which may hold spaces; after mapplaces only.
     const auto travelled = parseManifest(places + "maptravel gs_teleport_process_C Trigger ID\n", error);
-    CHECK(travelled && travelled->worldMap->travelClass == "gs_teleport_process_C" && travelled->worldMap->travelField == "Trigger ID");
+    CHECK(travelled && travelled->worldMaps[0].travelClass == "gs_teleport_process_C" && travelled->worldMaps[0].travelField == "Trigger ID");
     CHECK(travelled && toText(*travelled).contains("maptravel gs_teleport_process_C Trigger ID\n"));
     CHECK(!parseManifest(line + "maptravel gs_teleport_process_C Trigger ID\n", error) && error.starts_with("line 2: maptravel"));
     CHECK(!parseManifest(places + "maptravel gs_teleport_process_C\n", error) && error.starts_with("line 4: maptravel"));

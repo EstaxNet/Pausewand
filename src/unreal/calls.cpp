@@ -8,6 +8,7 @@
 #include <Zydis/Zydis.h>
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <utility>
 #include <atomic>
@@ -748,15 +749,24 @@ std::uint32_t nameIndex(const xm::unreal::Reader& ue, const std::string& text)
     const std::lock_guard guard(lock);
     if (const auto found = known.find(text); found != known.end())
         return found->second;
-    std::uint32_t index = 0;
+    // An FName ignores case (the engine keeps the first spelling it met): the exact one, else one differing in case only.
+    std::uint32_t index = 0, folded = 0;
+    const auto same = [](const std::string& a, const std::string& b) {
+        const auto lower = [](char c) { return std::tolower(static_cast<unsigned char>(c)); };
+        return std::ranges::equal(a, b, [&](char x, char y) { return lower(x) == lower(y); });
+    };
     ue.forEachName([&](std::uint32_t at, const std::string& name) {
-        if (name != text)
-            return true;
-        index = at;
-        return false;
+        if (name == text) {
+            index = at;
+            return false;
+        }
+        if (!folded && name.size() == text.size() && same(name, text))
+            folded = at;
+        return true;
     });
-    known.emplace(text, index);
-    return index;
+    if (index || folded) // a name not there yet may come with a later load: asked again then
+        known.emplace(text, index ? index : folded);
+    return index ? index : folded;
 }
 
 } // namespace

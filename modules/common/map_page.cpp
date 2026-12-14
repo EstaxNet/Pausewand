@@ -151,12 +151,13 @@ void drawNamed(PwCanvas* canvas, const Screen& screen, const Place& place, float
 }
 
 // The layer's name at the canvas's top left, when there are several (Tab changes it).
-void drawLayerName(PwCanvas* canvas, const Layer& layer, float scale)
+void drawLayerName(PwCanvas* canvas, std::size_t index, float scale)
 {
     constexpr float kMargin = 14, kSize = 18;
+    const bool named = index < g_last.layerNames.size() && !g_last.layerNames[index].empty();
+    const std::string name = named ? g_last.layerNames[index] : xm::tr(g_source.layers[index].label.c_str());
     if (g_source.layers.size() > 1)
-        g_host->drawText(canvas, kMargin * scale, kMargin * scale, std::format("{}  (Tab)", xm::tr(layer.label.c_str())).c_str(),
-                         kPickedColour, kSize * scale, 0);
+        g_host->drawText(canvas, kMargin * scale, kMargin * scale, std::format("{}  (Tab)", name).c_str(), kPickedColour, kSize * scale, 0);
 }
 
 // At each frame: the page opened again (no frame drawn for a while) goes to the character's layer, centred on it, as
@@ -237,7 +238,7 @@ void draw(PwCanvas* canvas, void*)
         g_host->drawCircle(canvas, screen.x(player->u), screen.y(player->v), (kPlayerRadius + kOutlineWidth) * scale, kOutline, 0);
         g_host->drawCircle(canvas, screen.x(player->u), screen.y(player->v), kPlayerRadius * scale, kPlayerColour, 0);
     }
-    drawLayerName(canvas, layer, scale);
+    drawLayerName(canvas, index, scale);
     if (!whole)
         drawLoading(canvas);
 }

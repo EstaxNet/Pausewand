@@ -1226,33 +1226,56 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                                     number);
                 return std::nullopt;
             }
-            manifest.worldMap = std::move(*map);
+            manifest.worldMaps.push_back(std::move(*map));
         } else if (key == "mapplaces") {
             std::istringstream parts(rest);
-            std::string table, field, extra;
-            if (!manifest.worldMap || !(parts >> table >> field) || parts >> extra) {
-                error = std::format("line {}: mapplaces <DataTable path> <field of a row with its place>, after the worldmap line", number);
+            std::string table, field, names, extra;
+            if (manifest.worldMaps.empty() || !(parts >> table >> field) || (parts >> names && parts >> extra)) {
+                error = std::format("line {}: mapplaces <DataTable path> <field of a row with its place> [<its name's text field>], after "
+                                    "the worldmap line", number);
                 return std::nullopt;
             }
-            manifest.worldMap->placesTable = table;
-            manifest.worldMap->placesField = field;
+            manifest.worldMaps.back().placesTable = table;
+            manifest.worldMaps.back().placesField = field;
+            manifest.worldMaps.back().placesNames = names;
         } else if (key == "mapplace") {
             const std::size_t space = rest.find(' ');
             const std::string label = space == std::string::npos ? std::string() : rest.substr(space + 1);
-            if (!manifest.worldMap || manifest.worldMap->placesTable.empty() || label.empty()) {
+            if (manifest.worldMaps.empty() || manifest.worldMaps.back().placesTable.empty() || label.empty()) {
                 error = std::format("line {}: mapplace <row name> <label>, after the mapplaces line", number);
                 return std::nullopt;
             }
-            manifest.worldMap->places.emplace_back(rest.substr(0, space), label);
+            manifest.worldMaps.back().places.emplace_back(rest.substr(0, space), label);
+        } else if (key == "mapproject") {
+            std::istringstream parts(rest);
+            std::string objectClass, function, map, extra;
+            if (manifest.worldMaps.empty() || !(parts >> objectClass >> function >> map) || parts >> extra || map.front() == ',' ||
+                map.back() == ',' || map.contains(",,")) { // no empty map id
+                error = std::format("line {}: mapproject <object class> <function> <map id>, after the worldmap line", number);
+                return std::nullopt;
+            }
+            manifest.worldMaps.back().projectClass = objectClass;
+            manifest.worldMaps.back().projectFunction = function;
+            manifest.worldMaps.back().projectMap = map;
+        } else if (key == "maplabel") {
+            std::istringstream parts(rest);
+            std::string table, labelRow, field, extra;
+            if (manifest.worldMaps.empty() || !(parts >> table >> labelRow >> field) || parts >> extra) {
+                error = std::format("line {}: maplabel <DataTable path> <row> <its text field>, after the worldmap line", number);
+                return std::nullopt;
+            }
+            manifest.worldMaps.back().labelTable = table;
+            manifest.worldMaps.back().labelRow = labelRow;
+            manifest.worldMaps.back().labelField = field;
         } else if (key == "maptravel") {
             const std::size_t space = rest.find(' ');
             const std::string field = space == std::string::npos ? std::string() : rest.substr(space + 1);
-            if (!manifest.worldMap || manifest.worldMap->placesTable.empty() || field.empty()) {
+            if (manifest.worldMaps.empty() || manifest.worldMaps.back().placesTable.empty() || field.empty()) {
                 error = std::format("line {}: maptravel <actor class> <its string field taking the row's name>, after the mapplaces line", number);
                 return std::nullopt;
             }
-            manifest.worldMap->travelClass = rest.substr(0, space);
-            manifest.worldMap->travelField = field;
+            manifest.worldMaps.back().travelClass = rest.substr(0, space);
+            manifest.worldMaps.back().travelField = field;
         } else if (key == "enemies") {
             std::istringstream parts(rest);
             ManifestEnemies enemies;
@@ -1667,16 +1690,21 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("title {}\n", manifest.titleWorld);
     if (manifest.artwork)
         text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
-    if (const auto& map = manifest.worldMap)
-        text += std::format("worldmap {} grid={}x{} tile={} right={}{} up={}{} origin={},{} scale={} {}{}\n", map->label, map->columns,
-                            map->rows, map->tile, map->rightSign > 0 ? '+' : '-', map->rightAxis, map->upSign > 0 ? '+' : '-',
-                            map->upAxis, map->left, map->bottom, map->scale, map->path, offsetsText(map->offsets));
-    if (const auto& map = manifest.worldMap; map && !map->placesTable.empty()) {
-        text += std::format("mapplaces {} {}\n", map->placesTable, map->placesField);
-        for (const auto& [row, label] : map->places)
-            text += std::format("mapplace {} {}\n", row, label);
-        if (!map->travelClass.empty())
-            text += std::format("maptravel {} {}\n", map->travelClass, map->travelField);
+    for (const ManifestWorldMap& map : manifest.worldMaps) { // each with the lines after it that are its own
+        text += std::format("worldmap {} grid={}x{} tile={} right={}{} up={}{} origin={},{} scale={} {}{}\n", map.label, map.columns,
+                            map.rows, map.tile, map.rightSign > 0 ? '+' : '-', map.rightAxis, map.upSign > 0 ? '+' : '-',
+                            map.upAxis, map.left, map.bottom, map.scale, map.path, offsetsText(map.offsets));
+        if (!map.projectClass.empty())
+            text += std::format("mapproject {} {} {}\n", map.projectClass, map.projectFunction, map.projectMap);
+        if (!map.labelTable.empty())
+            text += std::format("maplabel {} {} {}\n", map.labelTable, map.labelRow, map.labelField);
+        if (!map.placesTable.empty()) {
+            text += std::format("mapplaces {} {}{}\n", map.placesTable, map.placesField, map.placesNames.empty() ? "" : " " + map.placesNames);
+            for (const auto& [row, label] : map.places)
+                text += std::format("mapplace {} {}\n", row, label);
+            if (!map.travelClass.empty())
+                text += std::format("maptravel {} {}\n", map.travelClass, map.travelField);
+        }
     }
     if (manifest.enemies) {
         const ManifestEnemies& e = *manifest.enemies;

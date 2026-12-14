@@ -189,11 +189,22 @@ struct ManifestWorldMap {
     std::vector<std::int32_t> offsets;
     // Its places (mapplaces and mapplace lines, after it): the DataTable holding them, the field of a row with its place
     // (an FTransform or an FVector), and each row shown, by name, with its label (translated when shown).
-    std::string placesTable, placesField;
+    // `placesNames`: a row's text field naming it in the game's language (an FText or a localization key), for the rows
+    // no mapplace line names.
+    std::string placesTable, placesField, placesNames;
     std::vector<std::pair<std::string, std::string>> places;
     // How a place is gone to (maptravel line, after mapplaces): the game's own travel, an actor of this class spawned
     // with this string field set to the row's name; empty: the character moved there at once.
     std::string travelClass, travelField;
+    // Where the character is, asked of the game (mapproject line, after it) rather than by the axes and scale: an
+    // object of this class (a live one: a subsystem), its function taking a world location and the map's id (an FName;
+    // several, comma-separated, for maps sharing the picture: the first that has the place) and giving the place on the
+    // picture in fractions from its top left (0, 0 outside that map). For a map drawn out of true, its anchors only the
+    // game knows.
+    std::string projectClass, projectFunction, projectMap;
+    // The layer's name as the game gives it (maplabel line, after it): a DataTable row's text field (an FText or a
+    // localization key), read in the game's language; the label until then.
+    std::string labelTable, labelRow, labelField;
 };
 
 // Where the game keeps the marker the player sets on its map, out of reflection: an object (the first live one of a
@@ -550,7 +561,7 @@ struct Manifest {
     std::optional<ManifestEnemies> enemies;
     std::optional<ManifestHostiles> hostiles;
     std::optional<ManifestArtwork> artwork;
-    std::optional<ManifestWorldMap> worldMap;
+    std::vector<ManifestWorldMap> worldMaps; // the Map tab's layers, in the order of their lines
     std::optional<ManifestMarker> marker;
     // Where the game shows its version, when its project's version is left as made ("1.0.0.0"): a text or string field
     // of an object, "Class:ObjectName" and the field ("gameversion TextBlock:VersionLabel Text"); its last word with a digit.
