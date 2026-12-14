@@ -28,6 +28,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <format>
@@ -490,6 +491,117 @@ std::unordered_map<std::string, std::string> abilityWeights(std::string_view xml
         at = end;
     }
     return weights;
+}
+
+namespace {
+
+// CR2W, the engine's resource files: a header of tables (strings, names, ..., exports), each export's data a list of
+// properties (name and type indexes into the names, size counting itself, value) ended by a zero name.
+constexpr std::uint32_t kCr2wMagic = 0x57325243; // "CR2W"
+constexpr std::size_t kCr2wTables = 0x28;        // the tables' headers (offset, count, checksum) start here
+constexpr std::size_t kCr2wTable = 12;
+constexpr std::size_t kStringsTable = 0, kNamesTable = 1, kExportsTable = 4;
+constexpr std::size_t kNameEntry = 8;    // string offset, hash
+constexpr std::size_t kExportEntry = 24; // class, flags, parent, size, offset, template, checksum
+constexpr std::size_t kExportOffset = 12;
+constexpr std::size_t kPropertyHead = 8; // name u16, type u16, size u32 (counting itself)
+constexpr std::size_t kMostNames = 1u << 16;
+
+// A CR2W struct's properties from `at` (its zero byte), each by name to its type and value; nullopt when it runs out of
+// the bytes. `at` moves past it.
+using Properties = std::unordered_map<std::string, std::pair<std::string, std::string>>;
+std::optional<Properties> structAt(const std::string& bytes, std::size_t& at, const std::vector<std::string>& names)
+{
+    if (at >= bytes.size() || bytes[at] != 0)
+        return std::nullopt;
+    ++at;
+    Properties properties;
+    for (;;) {
+        if (at + 2 > bytes.size())
+            return std::nullopt;
+        const std::uint16_t name = u16(bytes, at);
+        if (name == 0) {
+            at += 2;
+            return properties;
+        }
+        if (at + kPropertyHead > bytes.size())
+            return std::nullopt;
+        const std::uint16_t type = u16(bytes, at + 2);
+        const std::uint32_t size = u32(bytes, at + 4);
+        if (name >= names.size() || type >= names.size() || size < 4 || size > bytes.size() - at - 4)
+            return std::nullopt;
+        properties[names[name]] = {names[type], bytes.substr(at + kPropertyHead, size - 4)};
+        at += 4 + size;
+    }
+}
+
+// A Vector property's x, y, z (a struct of X, Y, Z, W floats).
+std::optional<std::array<double, 3>> vectorOf(const std::string& value, const std::vector<std::string>& names)
+{
+    std::size_t at = 0;
+    const auto parts = structAt(value, at, names);
+    if (!parts)
+        return std::nullopt;
+    std::array<double, 3> xyz{};
+    const char* axes[] = {"X", "Y", "Z"};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto part = parts->find(axes[i]);
+        if (part == parts->end() || part->second.second.size() != sizeof(float))
+            return std::nullopt;
+        float f = 0;
+        std::memcpy(&f, part->second.second.data(), sizeof f);
+        xyz[i] = f;
+    }
+    return xyz;
+}
+
+} // namespace
+
+std::vector<MapPin> mapPins(const std::string& cr2w)
+{
+    if (cr2w.size() < kCr2wTables + kCr2wTable * (kExportsTable + 1) || u32(cr2w, 0) != kCr2wMagic)
+        return {};
+    const auto table = [&](std::size_t i) { return std::pair(u32(cr2w, kCr2wTables + kCr2wTable * i), u32(cr2w, kCr2wTables + kCr2wTable * i + 4)); };
+    const auto [strings, stringsSize] = table(kStringsTable);
+    const auto [namesAt, nameCount] = table(kNamesTable);
+    const auto [exportsAt, exportCount] = table(kExportsTable);
+    if (strings > cr2w.size() || stringsSize > cr2w.size() - strings || nameCount > kMostNames ||
+        namesAt > cr2w.size() || nameCount * kNameEntry > cr2w.size() - namesAt || exportCount == 0 ||
+        exportsAt > cr2w.size() || kExportEntry > cr2w.size() - exportsAt)
+        return {};
+    std::vector<std::string> names;
+    for (std::uint32_t i = 0; i < nameCount; ++i) {
+        const std::uint32_t offset = u32(cr2w, namesAt + kNameEntry * i);
+        if (offset >= stringsSize)
+            return {};
+        const std::string_view rest(cr2w.data() + strings + offset, stringsSize - offset);
+        names.emplace_back(rest.substr(0, rest.find('\0')));
+    }
+    // The resource's export: its one property, the pins' array (a count, then each pin's struct).
+    std::size_t at = u32(cr2w, exportsAt + kExportOffset);
+    const auto resource = structAt(cr2w, at, names);
+    const auto array = resource ? resource->find("mappinsInfo") : Properties::const_iterator{};
+    if (!resource || array == resource->end() || array->second.second.size() < 4)
+        return {};
+    const std::string& items = array->second.second;
+    const std::uint32_t count = u32(items, 0);
+    std::vector<MapPin> pins;
+    at = 4;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto pin = structAt(items, at, names);
+        if (!pin)
+            return {};
+        const auto field = [&](const char* name) { const auto found = pin->find(name); return found == pin->end() ? nullptr : &found->second; };
+        const auto nameOf = [&](const auto* value) { return value && value->second.size() == 2 && u16(value->second, 0) < names.size() ? names[u16(value->second, 0)] : std::string(); };
+        const auto* where = field("fastTravelTeleportWayPointPosition");
+        if (!where)
+            where = field("entityPosition");
+        const auto xyz = where ? vectorOf(where->second, names) : std::nullopt;
+        if (!xyz)
+            continue;
+        pins.push_back({nameOf(field("entityName")), nameOf(field("entityType")), (*xyz)[0], (*xyz)[1], (*xyz)[2]});
+    }
+    return pins;
 }
 
 } // namespace xm::red3

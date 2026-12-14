@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <charconv>
 #include <sstream>
+#include <iterator>
 #include <tuple>
 #include <utility>
 
@@ -33,6 +34,61 @@ constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kRowKeys[] 
 constexpr std::size_t kGuidLength = 36;
 
 } // namespace
+
+// A worldmap line's words after its kind; none when one is missing or wrong.
+std::optional<WorldMap> worldMapOf(const std::string& rest)
+{
+    std::istringstream in(rest);
+    std::vector<std::string> words{std::istream_iterator<std::string>(in), {}};
+    if (words.empty())
+        return std::nullopt;
+    WorldMap map{.label = words[0]};
+    std::map<std::string, std::string> options;
+    for (std::size_t k = 1; k < words.size(); ++k) {
+        const std::size_t equal = words[k].find('=');
+        if (equal == std::string::npos || !options.emplace(words[k].substr(0, equal), words[k].substr(equal + 1)).second)
+            return std::nullopt;
+    }
+    const auto take = [&](const std::string& key) {
+        const auto found = options.find(key);
+        std::string value = found == options.end() ? std::string() : found->second;
+        options.erase(key);
+        return value;
+    };
+    // "<pak>:<file>": both halves, or none when the option is absent; false when it is malformed.
+    const auto pair = [](const std::string& text, std::string& pak, std::string& file) {
+        if (text.empty())
+            return true;
+        const std::size_t colon = text.find(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 == text.size())
+            return false;
+        pak = text.substr(0, colon), file = text.substr(colon + 1);
+        return true;
+    };
+    const auto number = [](std::string_view text, auto& value) {
+        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value);
+        return !text.empty() && failure == std::errc{} && end == text.data() + text.size();
+    };
+    map.level = take("level");
+    const std::string tiles = take("tiles"), grid = take("grid"), tile = take("tile"), affine = take("affine");
+    const bool pairs = pair(take("places"), map.placesPak, map.placesFile) && pair(take("labels"), map.labelsPak, map.labelsFile) &&
+                       pair(take("texts"), map.textsPak, map.textsFile);
+    const std::size_t x = grid.find('x');
+    std::size_t parts = 0;
+    for (std::size_t start = 0; start <= affine.size() && parts < map.affine.size(); ++parts) {
+        const std::size_t end = std::min(affine.find(',', start), affine.size());
+        if (!number(std::string_view(affine).substr(start, end - start), map.affine[parts]))
+            return std::nullopt;
+        start = end + 1;
+    }
+    if (!options.empty() || !pairs || map.level.empty() || !pair(tiles, map.pak, map.tiles) || map.tiles.empty() ||
+        map.tiles.find("{n}") == std::string::npos || x == std::string::npos ||
+        !number(std::string_view(grid).substr(0, x), map.columns) || !number(std::string_view(grid).substr(x + 1), map.rows) ||
+        !number(tile, map.tile) || map.columns <= 0 || map.rows <= 0 || map.tile <= 0 || parts != map.affine.size() ||
+        std::count(affine.begin(), affine.end(), ',') != static_cast<std::ptrdiff_t>(map.affine.size() - 1))
+        return std::nullopt;
+    return map;
+}
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
@@ -236,6 +292,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::istringstream words(rest);
             if (!(words >> manifest.levelMost) || manifest.levelMost <= 0 || !std::getline(words >> std::ws, manifest.levelPage))
                 return bad("levels <most> <page title>");
+        } else if (key == "worldmap") {
+            auto map = worldMapOf(rest);
+            if (!map)
+                return bad("worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> tile=<pixels> "
+                           "affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>] [labels=<pak>:<file>] [texts=<pak>:<file>]");
+            constexpr int kMostTile = 1024; // the menu's pictures from pixels (SDK picture): 1024 at most each way
+            if (map->tile > kMostTile || (!manifest.worldMaps.empty() && map->tile != manifest.worldMaps.front().tile))
+                return bad("worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)");
+            manifest.worldMaps.push_back(std::move(*map));
         } else if (key == "pictures") {
             std::istringstream words(rest);
             Icons icons;

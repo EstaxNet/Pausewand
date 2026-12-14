@@ -1,0 +1,73 @@
+#pragma once
+
+// The Map tab every kit shares: a drawing page (SDK canvasPage) showing a game's map in layers, each a pyramid of tiles
+// (or one picture: one tile), the character and places on it, moved with the arrows, zoomed with + and - and the
+// wheel, Tab to another layer, Enter back to the character, a place clicked twice gone to. The kit gives the pictures,
+// where things are and the move; the page does the rest.
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct PwHost;
+struct PwPage;
+
+namespace mappage {
+
+struct Point {
+    double u = 0, v = 0; // the layer's first-level pixels, from its bottom left
+};
+
+// A level of detail: its pixel = scale × the first level's + (du, dv), y up.
+struct Level {
+    double scale = 1, du = 0, dv = 0;
+};
+
+// A place on a layer: where it is drawn, where it is in the layer's frame (what the move gets), whether a move can
+// reach it (on the layer's own map, not through a conversion) and its name (shown as it is).
+struct Place {
+    Point at;
+    double x = 0, y = 0, z = 0;
+    bool direct = false;
+    std::string name;
+};
+
+struct Layer {
+    std::string label; // translated when shown
+    std::vector<Level> levels;
+    int tileWidth = 256, tileHeight = 256; // a tile's size in its level's pixels
+};
+
+// What the page shows at a frame, by layer: the character and the places.
+struct Snapshot {
+    std::vector<std::optional<Point>> player;
+    std::optional<std::size_t> playerLayer;
+    bool playerDirect = false; // on its layer's own map
+    std::vector<std::vector<Place>> places;
+};
+
+// All on the render thread, quick (what they give read earlier on the kit's own thread).
+struct Source {
+    std::vector<Layer> layers;
+    // A tile's picture for drawImage: null while it is read (`pending` set then), null when the map has none there.
+    std::function<void*(std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending)> tile;
+    std::function<bool(std::size_t layer)> ready; // its tiles can be asked (false: the loading view)
+    std::function<Point(std::size_t layer)> middle; // where to look until the character is known
+    std::function<Snapshot()> snapshot;           // each frame; the first call may start the kit's work
+    // The character sent to `place` (clicked twice, on its layer's own map like the character): the kit moves it on
+    // its own thread and says how it went.
+    std::function<void(std::size_t layer, const Place& place)> go;
+    // Said when a place clicked twice cannot be reached from where the character is (in English, translated when said).
+    std::string unreachable = "No teleport into or out of a dungeon or a cave: only between places of the open map";
+};
+
+// What the player is told once a kit's go has moved the character to `name`, or failed to (`gone`). Any thread.
+void sayGone(const std::string& name, bool gone);
+
+// The page under `parent` (the menu's root: a tab), named `title`, when the host has drawing pages.
+void add(const PwHost* host, PwPage* parent, const std::string& title, Source source);
+
+} // namespace mappage

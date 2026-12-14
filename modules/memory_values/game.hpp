@@ -25,6 +25,10 @@ extern const xm::memory::Manifest* g_manifest; // lives as long as the game: row
 
 void say(const std::string& text);
 
+// An area line's int with tiles (and a +table place's): its bytes, high to low, the map, the tile's column and row (a
+// dungeon's block), a part.
+constexpr unsigned kMapShift = 24, kColumnShift = 16, kRowShift = 8, kByteMask = 0xFF;
+
 bool readBytes(std::uintptr_t address, void* out, std::size_t size);
 bool writeBytes(std::uintptr_t address, const void* in, std::size_t size);
 std::optional<std::uintptr_t> readPointer(std::uintptr_t address);

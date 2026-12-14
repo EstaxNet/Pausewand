@@ -1,6 +1,7 @@
 // "Game values" module for REDengine 3 games: the Player and World pages from a manifest whose lines are the game's own
 // console commands (red3/console, red3/manifest). The counterpart of unreal_values and cry_values.
 
+#include "world_map.hpp"
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "pack/pack.hpp"
@@ -1330,6 +1331,21 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         addSummons(host);
     if (!g_manifest->marks.empty())
         addOverlay(host);
+    if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's
+        worldmap::add(host, host->root,
+                      {[]() -> std::optional<worldmap::Where> {
+                           const auto place = characterPlace();
+                           return place ? std::optional(worldmap::Where{place->map, place->x, place->y, place->z}) : std::nullopt;
+                       },
+                       [](std::function<void()> job) { later(std::move(job)); },
+                       [] {
+                           auto texts = textsIn(g_host->language());
+                           return texts.empty() ? textsIn("en") : texts;
+                       },
+                       [](const worldmap::Where& where, std::string& why) {
+                           return moveCharacter({where.world, where.x, where.y, where.z}, why);
+                       }},
+                      g_manifest->worldMaps);
     std::thread(work).detach();
     if (!g_manifest->freeCamera.empty())
         std::thread(driveFreeCamera).detach();

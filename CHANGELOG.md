@@ -11,8 +11,11 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
-- SDK 1.8: drawing pages (`canvasPage`), whose whole content a module draws, a map for instance, with `drawImage` (a game texture or a picture from the module's own pixels, `picture`) `canvasPointer` (the pointer, its clicks and the wheel) and `drawLoading` (the menu's own loading view); the keys pressed on the page (arrows, Enter, Space, Tab, + and -) go to the module. An example, `examples/map_page`.
-- Memory kit: `worldmap` lines, a Map page drawing the game's own map from its archives, as much of it as the player has uncovered, with the character and the sites of grace on it.
+- SDK 1.8: drawing pages (`canvasPage`), whose whole content a module draws, a map for instance, with `drawImage` (a game texture or a picture from the module's own pixels, `picture`) `canvasPointer` (the pointer, its clicks and the wheel) `drawLoading` (the menu's own loading view) and `forgetPicture` (a picture given back, its memory freed); the keys pressed on the page (arrows, Enter, Space, Tab, + and -) go to the module. An example, `examples/map_page`.
+- Memory kit: `worldmap` lines, a Map page drawing the game's own map from its archives, as much of it as the player has uncovered, with the character and the sites of grace on it, named when pointed at, a place clicked twice gone to; `+table` marks' `name=` (a text id in a text category); several worldmap lines as layers of one Map tab (`only=`), and `mapframes` lines turning a dungeon's places into the map's frame.
+- Unreal kit: a `worldmap` line, the same Map tab for Unreal games: the game's own map pictures (one texture or a grid of them) loaded through the engine, the character on them.
+- CryEngine kit: `worldmap` lines, the Map tab for CryEngine games: the map's tiles read from the game's paks, placed by an affine (a map turned from the world's axes), the level's fast travel points on it, named in the game's language, gone to by a double click.
+- REDengine 3 kit: `worldmap` lines, the Map tab for REDengine 3 games: each world's map tiles read from the texture cache, the character on them, a layer per world; with `pins`, the world's fast travel points read from its map pins, named in the game's language, gone to by a double click.
 
 ### Fixed
 

@@ -176,6 +176,44 @@ bool parseOffsets(const std::vector<std::string>& words, std::size_t first, std:
     return true;
 }
 
+// A worldmap line's words after its kind; none when one is missing or wrong.
+std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
+{
+    std::istringstream parts(rest);
+    const std::vector<std::string> words{std::istream_iterator<std::string>(parts), {}};
+    constexpr std::size_t kLeastWords = 9; // the label, six options, the path, an offset
+    if (words.size() < kLeastWords)
+        return std::nullopt;
+    ManifestWorldMap map{.label = words[0]};
+    const auto option = [&](std::size_t k, std::string_view key) -> std::optional<std::string> {
+        return words[k].starts_with(key) ? std::optional(words[k].substr(key.size())) : std::nullopt;
+    };
+    const auto axis = [](const std::string& text, char& name, int& sign) {
+        constexpr std::size_t kAxisLength = 2; // "+Y"
+        if (text.size() != kAxisLength || (text[0] != '+' && text[0] != '-') || (text[1] != 'X' && text[1] != 'Y'))
+            return false;
+        sign = text[0] == '+' ? 1 : -1;
+        name = text[1];
+        return true;
+    };
+    const auto number = [](std::string_view text, auto& value) {
+        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value);
+        return failure == std::errc{} && end == text.data() + text.size();
+    };
+    const auto grid = option(1, "grid="), tile = option(2, "tile="), right = option(3, "right="), up = option(4, "up=");
+    const auto origin = option(5, "origin="), scale = option(6, "scale=");
+    const std::size_t x = grid ? grid->find('x') : std::string::npos, comma = origin ? origin->find(',') : std::string::npos;
+    if (x == std::string::npos || comma == std::string::npos || !tile || !right || !up || !scale ||
+        !number(std::string_view(*grid).substr(0, x), map.columns) || !number(std::string_view(*grid).substr(x + 1), map.rows) ||
+        !number(*tile, map.tile) || !axis(*right, map.rightAxis, map.rightSign) || !axis(*up, map.upAxis, map.upSign) ||
+        map.rightAxis == map.upAxis || !number(std::string_view(*origin).substr(0, comma), map.left) ||
+        !number(std::string_view(*origin).substr(comma + 1), map.bottom) || !number(*scale, map.scale) || map.columns <= 0 ||
+        map.rows <= 0 || map.tile <= 0 || map.scale <= 0 || !parseOffsets(words, kLeastWords - 1, map.offsets))
+        return std::nullopt;
+    map.path = words[kLeastWords - 2];
+    return map;
+}
+
 std::string offsetsText(const std::vector<std::int32_t>& offsets)
 {
     std::string text;
@@ -1180,6 +1218,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             artwork.path = fields[0];
             manifest.artwork = std::move(artwork);
+        } else if (key == "worldmap") {
+            auto map = worldMapOf(rest);
+            if (!map) {
+                error = std::format("line {}: worldmap <label> grid=<columns>x<rows> tile=<pixels> right=<+|-><X|Y> up=<+|-><X|Y> "
+                                    "origin=<left>,<bottom> scale=<pixels per unit> <texture path with {{x}} {{y}}> <hex offsets 0x...>",
+                                    number);
+                return std::nullopt;
+            }
+            manifest.worldMap = std::move(*map);
         } else if (key == "enemies") {
             std::istringstream parts(rest);
             ManifestEnemies enemies;
@@ -1594,6 +1641,10 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("title {}\n", manifest.titleWorld);
     if (manifest.artwork)
         text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
+    if (const auto& map = manifest.worldMap)
+        text += std::format("worldmap {} grid={}x{} tile={} right={}{} up={}{} origin={},{} scale={} {}{}\n", map->label, map->columns,
+                            map->rows, map->tile, map->rightSign > 0 ? '+' : '-', map->rightAxis, map->upSign > 0 ? '+' : '-',
+                            map->upAxis, map->left, map->bottom, map->scale, map->path, offsetsText(map->offsets));
     if (manifest.enemies) {
         const ManifestEnemies& e = *manifest.enemies;
         text += std::format("enemies {} {}", e.setClass, e.health);

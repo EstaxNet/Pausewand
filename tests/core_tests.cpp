@@ -2505,6 +2505,30 @@ static void artworkLine()
     CHECK(!parseManifest("artwork /Game/UI/T.T 110\n", error) && error.starts_with("line 1: artwork"));
 }
 
+// The worldmap line: the map's pictures (a grid of textures), its calibration and the offsets down to Direct3D; it
+// round-trips, and a wrong axis or a missing option is refused.
+static void worldMapLine()
+{
+    std::string error;
+    const std::string line = "worldmap Map grid=12x15 tile=2048 right=+Y up=-X origin=64666,-372834 scale=0.050436 "
+                             "/Game/Map/MapTile_4_{x}_{y}.MapTile_4_{x}_{y} 0x110 0x10\n";
+    const auto manifest = parseManifest(line, error);
+    CHECK(manifest && manifest->worldMap);
+    if (manifest && manifest->worldMap) {
+        const auto& map = *manifest->worldMap;
+        CHECK(map.label == "Map" && map.columns == 12 && map.rows == 15 && map.tile == 2048 && map.rightAxis == 'Y' &&
+              map.rightSign == 1 && map.upAxis == 'X' && map.upSign == -1 && map.left == 64666 && map.bottom == -372834 &&
+              map.scale == 0.050436 && map.path == "/Game/Map/MapTile_4_{x}_{y}.MapTile_4_{x}_{y}" &&
+              map.offsets == (std::vector<std::int32_t>{0x110, 0x10}));
+        CHECK(toText(*manifest).contains(line));
+    }
+    std::string sameAxis = line;
+    sameAxis.replace(sameAxis.find("up=-X"), 5, "up=-Y");
+    CHECK(!parseManifest(sameAxis, error) && error.starts_with("line 1: worldmap"));
+    CHECK(!parseManifest("worldmap Map grid=1x1 tile=4096 right=+Y up=+X origin=0,0 /Game/M.M 0x10\n", error) &&
+          error.starts_with("line 1: worldmap"));
+}
+
 // The enemies line: where characters other than the player keep their health (for super damage); it round-trips, and a
 // short line is refused.
 static void enemiesLine()
@@ -3390,6 +3414,11 @@ static void memoryCatalog()
           graces->marks[1].table->map == 0x20 && graces->marks[1].table->position == 0x24 && graces->marks[1].filters.size() == 1 &&
           graces->marks[1].objects());
     CHECK(!memoryLines(assetsHead + "mark G icon=flame +table position=24 BonfireWarpParam\n") && error.contains("+table map="));
+    const auto namedGraces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
+                                                      "mark G icon=flame +table map=20 position=24 name=30:19 BonfireWarpParam\n");
+    CHECK(namedGraces && namedGraces->marks[1].table->nameAt == 0x30u && namedGraces->marks[1].table->nameCategory == 19);
+    CHECK(!memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
+                                    "mark G icon=flame +table map=20 position=24 name=30 BonfireWarpParam\n") && error.contains("name=<hex>:<category>"));
     CHECK(!memoryLines(assetsHead + "mark G icon=flame +table map=20 position=24 BonfireWarpParam\n") && error.contains("assets line go together"));
     CHECK(!memoryLines(assetsHead + "mark G icon=flame map=20 byte@6C=6\n") && error.contains("go with +table"));
     // Treasure marks: the maps' files' treasure events, their lots' taken flags.
@@ -3417,6 +3446,20 @@ static void memoryCatalog()
     std::string badLevel = mapLine;
     badLevel.replace(badLevel.find("levels=1,0.75"), 13, "levels=1,0");
     CHECK(!memoryLines(mapHead + badLevel) && error.contains("worldmap <label>"));
+    const auto layered = memoryLines(mapHead + mapLine + "worldmap Under area=3C world=1,2,1 tiles=a,b masks=c:1 levels=1 pieces=T:100-105 flag=4 "
+                                                          "only=0C,0D M01_{level}_{x}_{y}_{mask}\nmapframes WorldMapLegacyConvParam from=4:8 to=14:18\n");
+    CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[1].only == std::vector<std::uint32_t>({0x0C, 0x0D}) &&
+          layered->worldMaps[0].only.empty() && layered->mapFrames && layered->mapFrames->table == "WorldMapLegacyConvParam" &&
+          layered->mapFrames->from == 4 && layered->mapFrames->fromPosition == 8 && layered->mapFrames->to == 0x14 &&
+          layered->mapFrames->toPosition == 0x18);
+    CHECK(!memoryLines(mapHead + mapLine + "mapframes T from=4 to=14:18\n") && error.contains("mapframes <Table>"));
+    CHECK(!memoryLines(mapHead + "mapframes T from=4:8 to=14:18\n") && error.contains("mapframes goes with worldmap"));
+    std::string badOnly = mapLine;
+    badOnly.replace(badOnly.find(" flag=4"), 7, " flag=4 only=1FF");
+    CHECK(!memoryLines(mapHead + badOnly) && error.contains("worldmap <label>"));
+    std::string emptyOnlyPart = mapLine;
+    emptyOnlyPart.replace(emptyOnlyPart.find(" flag=4"), 7, " flag=4 only=0C,");
+    CHECK(!memoryLines(mapHead + emptyOnlyPart) && error.contains("worldmap <label>"));
     std::string halfOffset = mapLine;
     halfOffset.replace(halfOffset.find("0.2:0.5:-218.7"), 14, "0.2:0.5");
     CHECK(!memoryLines(mapHead + halfOffset) && error.contains("worldmap <label>"));
@@ -3827,6 +3870,72 @@ static void red3Manifest()
               first.field == "timeLeft" && first.from == "duration" && eachesParsed->heldEaches.at(1).when.empty());
     }
     CHECK(!red3Lines("root CR4Game\nholdeach Potions player.effectManager.effects timeLeft\n") && error.contains("holdeach"));
+    const auto mapped = red3Lines("worldmap Velen world=novigrad size=8625 levels=2-4 tile=1024 ../../content/content0/texture.cache gui_new\\maps\\novigrad\\\n");
+    CHECK(mapped && mapped->worldMaps.size() == 1 && mapped->worldMaps[0].world == "novigrad" && mapped->worldMaps[0].size == 8625 &&
+          mapped->worldMaps[0].lowest == 2 && mapped->worldMaps[0].highest == 4 && mapped->worldMaps[0].tile == 1024 &&
+          mapped->worldMaps[0].prefix == "gui_new\\maps\\novigrad\\");
+    CHECK(!red3Lines("worldmap Velen world=novigrad size=8625 levels=4-2 tile=1024 c p\n") && error.contains("worldmap"));
+    const auto quoted = red3Lines("worldmap \"White Orchard\" world=prolog_village size=2000 levels=1-3 tile=1024 c p\n");
+    CHECK(quoted && quoted->worldMaps.size() == 1 && quoted->worldMaps[0].label == "White Orchard");
+    const auto pinned = red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p pins=b.bundle:game\\pins.w2em travel=RoadSign,Harbor names=map_location_\n");
+    CHECK(pinned && pinned->worldMaps[0].pinsBundle == "b.bundle" && pinned->worldMaps[0].pinsFile == "game\\pins.w2em" &&
+          (pinned->worldMaps[0].travel == std::vector<std::string>{"RoadSign", "Harbor"}) && pinned->worldMaps[0].names == "map_location_");
+    CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p pins=b.bundle:f\n") && error.contains("travel"));
+    CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p colour=red\n") && error.contains("options"));
+    CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=2048 c p\n") && error.contains("tile="));
+    CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p\nworldmap W world=m size=10 levels=1-2 tile=16 c p\n") &&
+          error.contains("tile="));
+    {
+        // A map pins resource made by hand: names, one export holding the array of one pin.
+        const std::vector<std::string> names = {"", "mappinsInfo", "array:2,0,SEntityMapPinInfo", "entityName", "CName", "sign_a",
+                                                "entityType", "RoadSign", "entityPosition", "Vector", "X", "Float", "Y", "Z", "W"};
+        std::string strings, nameTable, data;
+        const auto put16 = [](std::string& s, std::uint16_t v) { s.append(reinterpret_cast<const char*>(&v), 2); };
+        const auto put32 = [](std::string& s, std::uint32_t v) { s.append(reinterpret_cast<const char*>(&v), 4); };
+        for (const auto& name : names) {
+            put32(nameTable, static_cast<std::uint32_t>(strings.size()));
+            put32(nameTable, 0);
+            strings += name + '\0';
+        }
+        const auto property = [&](std::string& s, std::uint16_t name, std::uint16_t type, const std::string& value) {
+            put16(s, name), put16(s, type), put32(s, static_cast<std::uint32_t>(value.size() + 4)), s += value;
+        };
+        std::string vec(1, '\0');
+        const std::uint16_t axes[] = {10, 12, 13, 14}; // X, Y, Z, W in the names
+        const float values[] = {1.5f, -2.0f, 3.0f, 1.0f};
+        for (std::size_t i = 0; i < 4; ++i)
+            property(vec, axes[i], 11, std::string(reinterpret_cast<const char*>(&values[i]), 4));
+        put16(vec, 0);
+        std::string pin(1, '\0'), cname5, cname7;
+        put16(cname5, 5), put16(cname7, 7);
+        property(pin, 3, 4, cname5), property(pin, 6, 4, cname7), property(pin, 8, 9, vec);
+        put16(pin, 0);
+        std::string array;
+        put32(array, 1), array += pin;
+        data = std::string(1, '\0');
+        property(data, 1, 2, array);
+        put16(data, 0);
+        const std::uint32_t head = 0x28 + 12 * 10;
+        std::string file;
+        put32(file, 0x57325243);
+        file.resize(0x28, '\0');
+        const std::uint32_t stringsAt = head, namesAt = stringsAt + static_cast<std::uint32_t>(strings.size());
+        const std::uint32_t exportsAt = namesAt + static_cast<std::uint32_t>(nameTable.size()), dataAt = exportsAt + 24;
+        for (int i = 0; i < 10; ++i) {
+            const std::uint32_t at = i == 0 ? stringsAt : i == 1 ? namesAt : i == 4 ? exportsAt : 0;
+            const std::uint32_t count = i == 0 ? static_cast<std::uint32_t>(strings.size()) : i == 1 ? static_cast<std::uint32_t>(names.size()) : i == 4 ? 1 : 0;
+            put32(file, at), put32(file, count), put32(file, 0);
+        }
+        file += strings + nameTable;
+        std::string exported;
+        put16(exported, 0), put16(exported, 0), put32(exported, 0), put32(exported, static_cast<std::uint32_t>(data.size()));
+        put32(exported, dataAt), put32(exported, 0), put32(exported, 0);
+        file += exported + data;
+        const auto pins = xm::red3::mapPins(file);
+        CHECK(pins.size() == 1 && pins[0].name == "sign_a" && pins[0].type == "RoadSign" && pins[0].x == 1.5 && pins[0].y == -2.0 && pins[0].z == 3.0);
+        CHECK(xm::red3::mapPins(file.substr(0, file.size() - 6)).empty()); // cut short: nothing, no read past the end
+    }
+    CHECK(!red3Lines("worldmap Velen world=novigrad size=8625 levels=2-4 c p\n") && error.contains("worldmap"));
     CHECK(!red3Lines("holdeach Potions player.effects timeLeft=duration\n") && error.contains("root line"));
     const auto manifest = xm::red3::parseManifest(
         "# a comment\ngame Some Game\nexe Game.exe\nengine redengine3\nversion 1.0.0\n"
@@ -4170,6 +4279,24 @@ static void cryManifest()
     // Half an inventory, an unknown key, a continuation with nothing before it, another engine: refused, said why.
     CHECK(!cryLines("carried return list()\n") && error.find("inventory") != std::string::npos);
     CHECK(!cryLines("position return where()\n") && error.find("teleport") != std::string::npos);
+    const auto mapped = cryLines("worldmap Map level=kutnohorsko tiles=../../Data/G.pak:Maps/global_{n}.dds grid=7x5 tile=512 "
+                                 "affine=0.5,-0.5,100,-0.5,-0.5,2000 places=../../Data/Levels/k/level.pak:objects.xml "
+                                 "labels=../../Data/Tables.pak:labels.xml texts=../../Localization/{language}_xml.pak:quest.xml\n");
+    CHECK(mapped && mapped->worldMaps.size() == 1);
+    if (mapped && mapped->worldMaps.size() == 1) {
+        const auto& map = mapped->worldMaps[0];
+        CHECK(map.label == "Map" && map.level == "kutnohorsko" && map.pak == "../../Data/G.pak" && map.tiles == "Maps/global_{n}.dds" &&
+              map.columns == 7 && map.rows == 5 && map.tile == 512 && map.affine[1] == -0.5 && map.affine[5] == 2000 &&
+              map.placesFile == "objects.xml" && map.labelsPak == "../../Data/Tables.pak" && map.textsPak == "../../Localization/{language}_xml.pak");
+    }
+    CHECK(!cryLines("worldmap Map level=k tiles=a.pak:t.dds grid=7x5 tile=512 affine=1,2,3,4,5,6\n") && error.find("worldmap") != std::string::npos);
+    CHECK(!cryLines("worldmap Map level=k tiles=a.pak:t_{n}.dds grid=7x5 tile=512 affine=1,2,3,4,5\n") && error.find("worldmap") != std::string::npos);
+    CHECK(!cryLines("worldmap Map level=k tiles=a.pak:t_{n}.dds grid=7x5 tile=512 affine=1,2,3,4,5,6 color=red\n") &&
+          error.find("worldmap") != std::string::npos);
+    CHECK(!cryLines("worldmap Map level=k tiles=a.pak:t_{n}.dds grid=7x5 tile=2048 affine=1,2,3,4,5,6\n") && error.find("tile=") != std::string::npos);
+    CHECK(!cryLines("worldmap A level=k tiles=a.pak:t_{n}.dds grid=7x5 tile=512 affine=1,2,3,4,5,6\n"
+                    "worldmap B level=m tiles=a.pak:u_{n}.dds grid=7x5 tile=256 affine=1,2,3,4,5,6\n") &&
+          error.find("tile=") != std::string::npos);
     const auto world = cryLines("speed set({speed})\nposition return where()\nteleport go({x}, {y}, {z})\n");
     CHECK(world && world->speed == "set({speed})" && world->teleport == "go({x}, {y}, {z})");
     CHECK(!cryLines("fov return view()\n") && error.find("setfov") != std::string::npos);
@@ -4484,6 +4611,7 @@ int main()
     wholeValueLabels();
     enemiesLine();
     artworkLine();
+    worldMapLine();
     detailLines();
     detailText();
     layeredFiles();

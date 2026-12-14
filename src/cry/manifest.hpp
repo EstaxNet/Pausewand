@@ -75,6 +75,9 @@
 //     catalog <Lua>                     every item that can be added, same fields (quantity ignored)
 //     give <Lua>                        adds {count} of the item {key}
 //     remove <Lua>                      removes {count} of the carried item {key}
+//     worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> tile=<pixels>
+//              affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>] [labels=<pak>:<file>] [texts=<pak>:<file>]
+//                                       a layer of the Map tab (see WorldMap)
 //     pictures <pak> <prefix> <suffix>  the items' pictures: <icon> is the file <prefix><icon><suffix> of that pak of the game's
 //                                       folder (a zip of DDS files, BC7 or uncompressed)
 //
@@ -83,6 +86,7 @@
 
 #include "core/manifest_syntax.hpp"
 
+#include <array>
 #include <map>
 #include <optional>
 #include <cstdint>
@@ -157,6 +161,21 @@ struct Icons {
     std::string pak, prefix, suffix;
 };
 
+// A layer of the Map tab: the game's map, tiles in a pak (relative to the executable's folder), {n} the tile's number
+// (row from the top times columns, plus the column), each `tile` pixels square; for the level the position line names
+// (`level`); a place lands at the first level's pixel (a x + b y + c, d x + e y + f) from the bottom left. The fast
+// travel points of a level file (places=<pak>:<file>, its POI objects) on it, named through a labels table and the
+// game's texts ({language}: the language's name, French...).
+struct WorldMap {
+    std::string label, level;
+    std::string pak, tiles;
+    int columns = 1, rows = 1, tile = 0;
+    std::array<double, 6> affine{};
+    std::string placesPak, placesFile;
+    std::string labelsPak, labelsFile;
+    std::string textsPak, textsFile;
+};
+
 struct Manifest {
     std::string game, exe, engine, script;
     std::string supportVersion, requiredMenu, theme, translations, build;
@@ -178,6 +197,7 @@ struct Manifest {
     std::vector<ParamMultiplier> paramMultipliers;
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;
+    std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
     std::map<std::string, std::string> descriptions; // row text -> its explanation
     std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
 

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 struct PwHost;
@@ -23,12 +24,13 @@ void addKill(const PwHost* host, PwPage* page);
 // Whether that event flag is set (the eventflags line); none when it does not read. The worker's.
 std::optional<bool> flagSet(std::uint32_t flag);
 
-// The +table marks' places (the sites of grace): their mark line, the map byte, and x, y and z from the map's corner
-// (the tile's column and row times the area line's tile added). Read now: the worker's.
+// The +table marks' places (the sites of grace): their mark line, their area int (the map, then a tiled map's column and
+// row, a dungeon's block), and x, y and z in that area's frame. Read now: the worker's.
 struct TablePlace {
     std::size_t line = 0;
-    std::uint32_t map = 0;
+    std::uint32_t area = 0;
     double x = 0, y = 0, z = 0;
+    std::string name; // its name= text, "" without
 };
 std::vector<TablePlace> tablePlaces();
 

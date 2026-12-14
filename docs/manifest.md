@@ -970,6 +970,18 @@ artwork <texture path> <hex offsets>
 A game texture, by its asset path (`/Game/UI/T_Loading.T_Loading`), drawn at the top of the right panel, loaded
 through the engine when it is not in memory; the offsets as for `icon`. A theme's own `artwork` image comes first.
 
+## Map
+
+```
+worldmap <label> grid=<columns>x<rows> tile=<pixels> right=<+|-><X|Y> up=<+|-><X|Y> origin=<left>,<bottom> scale=<pixels per unit> <texture path> <hex offsets>
+```
+
+A Map tab, below the Overlay's: the game's own map pictures, loaded through the engine. The path names one texture,
+or a grid of them with `{x}` (the column from the left) and `{y}` (the row from the top); each `tile` pixels square.
+The world axis to the picture's right and the one up, each with its sign; `origin` the signed values of those axes at
+the picture's left and bottom edges, `scale` the pixels per world unit. The character shows on it. The offsets as for
+`icon`. Calibrated from two far apart places: their world positions and where the game's own map shows them.
+
 ## Finding names
 
 Everything a manifest names comes from the game's reflection: class, field and function names, as an object browser

@@ -675,6 +675,8 @@ std::string overlayError(const Manifest& manifest)
     if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table.has_value(); }) &&
         !(manifest.params && manifest.tile && manifest.located && manifest.position))
         return "mark +table: needs params, position, area with tile= and located lines (each row's map turned into the character's)";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table && mark.table->nameAt; }) && !manifest.messages)
+        return "mark +table name=: needs a messages line (the game's texts)";
     if (manifest.assets && !(manifest.tile && manifest.located && manifest.position))
         return "assets: needs position, area with tile= and located lines (each map's frame turned into the character's)";
     // A camera line alone serves the free camera (the view it turns as).
@@ -980,20 +982,25 @@ constexpr std::string_view kEveryTreasure = "*"; // a +treasure mark's word for 
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"icon", "map", "position"}, {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why))
+    if (!row || !syntax::onlyKnown(*row, {"icon", "map", "position", "name"}, {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why))
         return std::nullopt;
     MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
     const bool placed = !row->option("map").empty() || !row->option("position").empty();
     if (row->flags.contains("table")) { // a table's rows, each a place on the maps: map=, position=, then the table and filters
-        const std::string usage = "+table map=<hex> position=<hex> <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
+        const std::string usage = "+table map=<hex> position=<hex> [name=<hex>:<category>] <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
         const auto map = wholeNumber<std::uint32_t>(row->option("map"), 16);
         const auto position = wholeNumber<std::uint32_t>(row->option("position"), 16);
         const std::vector<std::string> words = wordsOf(row->payload);
-        if (row->flags.size() != 1 || mark.icon.empty() || !map || !position || words.empty()) {
+        const std::string nameText = row->option("name");
+        const std::size_t colon = nameText.find(':');
+        const auto nameAt = colon != std::string::npos ? wholeNumber<std::uint32_t>(std::string_view(nameText).substr(0, colon), 16) : std::nullopt;
+        const auto category = colon != std::string::npos ? wholeNumber<int>(std::string_view(nameText).substr(colon + 1)) : std::nullopt;
+        if (row->flags.size() != 1 || mark.icon.empty() || !map || !position || words.empty() ||
+            (!nameText.empty() && (!nameAt || !category || *category < 0))) {
             why = usage;
             return std::nullopt;
         }
-        mark.table = MarkLine::Table{words.front(), *map, *position};
+        mark.table = MarkLine::Table{words.front(), *map, *position, nameAt, category.value_or(0)};
         for (std::size_t k = 1; k < words.size(); ++k) {
             const auto filter = filterOf(words[k]); // on the row: its bytes, u16 and id
             if (!filter || filter->field == ItemFilter::Field::Digit) {
@@ -1103,7 +1110,7 @@ std::optional<std::pair<std::string, std::string>> splitAt(const std::string& te
 std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"area", "world", "tiles", "masks", "levels", "pieces", "flag"}, {}, why))
+    if (!row || !syntax::onlyKnown(*row, {"area", "world", "tiles", "masks", "levels", "pieces", "flag", "only"}, {}, why))
         return std::nullopt;
     Manifest::WorldMap map{.label = row->label, .name = row->payload};
     const auto area = wholeNumber<std::uint32_t>(row->option("area"), 16);
@@ -1158,7 +1165,44 @@ std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::strin
     map.index = tiles->first, map.data = tiles->second;
     map.masks = masks->first, map.masksFile = *masksFile;
     map.table = pieces->first, map.pieces = *ids;
+    const std::string onlyText = row->option("only");
+    const auto onlyParts = onlyText.empty() ? std::optional(std::vector<std::string_view>{}) : syntax::commaParts(onlyText);
+    if (!onlyParts) { // "0C,,0D", "0C,": refused rather than read as no only=
+        why = std::string(kWorldMapUsage);
+        return std::nullopt;
+    }
+    for (const std::string_view part : *onlyParts) {
+        const auto byte = wholeNumber<std::uint32_t>(part, 16);
+        if (!byte || *byte > kMostMapByte) {
+            why = std::string(kWorldMapUsage);
+            return std::nullopt;
+        }
+        map.only.push_back(*byte);
+    }
     return map;
+}
+
+constexpr std::string_view kMapFramesUsage = "mapframes <Table> from=<hex>:<hex> to=<hex>:<hex>";
+
+std::optional<Manifest::MapFrames> mapFramesOf(const std::string& rest, std::string& why)
+{
+    const std::vector<std::string> words = wordsOf(rest);
+    constexpr std::size_t kWords = 3; // the table, from=, to=
+    // An offset pair "<key>=<hex>:<hex>"; none when the word is not one.
+    const auto pair = [&](std::size_t k, std::string_view key) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
+        if (k >= words.size() || !words[k].starts_with(key))
+            return std::nullopt;
+        const auto parts = splitAt(words[k].substr(key.size()), ':');
+        const auto first = parts ? wholeNumber<std::uint32_t>(parts->first, 16) : std::nullopt;
+        const auto second = parts ? wholeNumber<std::uint32_t>(parts->second, 16) : std::nullopt;
+        return first && second ? std::optional(std::pair(*first, *second)) : std::nullopt;
+    };
+    const auto from = pair(1, "from="), to = pair(2, "to=");
+    if (words.size() != kWords || !from || !to) {
+        why = std::string(kMapFramesUsage);
+        return std::nullopt;
+    }
+    return Manifest::MapFrames{words[0], from->first, from->second, to->first, to->second};
 }
 
 // What the lines say together that no single one does: every base named exists, each page's lines are all there, the
@@ -1212,6 +1256,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return summon;
     if (!manifest.worldMaps.empty() && (manifest.archives.empty() || !manifest.params || !manifest.eventFlags || !manifest.tile))
         return "worldmap needs the archives, params and eventflags lines, and an area line with tile=";
+    if (manifest.mapFrames && manifest.worldMaps.empty())
+        return "mapframes goes with worldmap lines";
     if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
         return "pictures needs an archives line and the Add items page's lines";
     if (manifest.freeCamera && (manifest.freeCamera->view.base.empty() || manifest.freeCamera->move.base.empty() || !manifest.camera))
@@ -1597,6 +1643,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!map)
                 return bad(why);
             manifest.worldMaps.push_back(std::move(*map));
+        } else if (key == "mapframes") {
+            auto frames = mapFramesOf(rest, why);
+            if (!frames)
+                return bad(why);
+            manifest.mapFrames = std::move(*frames);
         } else if (key == "pictures") {
             const std::vector<std::string> words = wordsOf(rest);
             if (words.size() != 3 || words[2].find(kIconField) == std::string::npos)

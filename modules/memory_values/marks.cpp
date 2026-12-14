@@ -205,13 +205,11 @@ constexpr std::uint64_t kMostObjects = 1 << 16;  // a longer list is no map's ob
 constexpr std::size_t kNameChars = 32;           // an object's name read up to there (a prefix is shorter)
 // An MSVC std::map's node: its children, a byte saying the head node, then its key (a map's int) and value (a pointer).
 constexpr std::uint32_t kNodeLeft = 0, kNodeParent = 8, kNodeRight = 0x10, kNodeIsHead = 0x19, kNodeKey = 0x20, kNodeValue = 0x28;
-// The area line's int with tiles: the map, the tile's column and row, a part (0: the tile itself).
-constexpr unsigned kMapShift = 24, kColumnShift = 16, kRowShift = 8, kByteMask = 0xFF;
-
 struct Asset {
     std::uint32_t map = 0; // the area int of the map holding it
     Point3 local{};        // in that map's frame
     std::uintptr_t id = 0;
+    std::uintptr_t data = 0; // a +table mark's row: its data
 };
 std::mutex g_assetsLock;
 std::vector<std::vector<Asset>> g_assets;           // under g_assetsLock: by mark line (empty for a characters' mark)
@@ -473,6 +471,7 @@ void readTablePlaces(std::size_t line, std::vector<Asset>& out)
             continue;
         asset.map = std::uint32_t{map[0]} << kMapShift | std::uint32_t{map[1]} << kColumnShift | std::uint32_t{map[2]} << kRowShift;
         asset.id = static_cast<std::uintptr_t>(id);
+        asset.data = data;
         out.push_back(asset);
     }
 }
@@ -652,17 +651,39 @@ std::optional<bool> flagSet(std::uint32_t flag)
     return g_manifest->eventFlags ? eventFlag(flag) : std::nullopt;
 }
 
+// A text category's texts (the messages line's table), kept once the game has them; the caller's thread only.
+const Texts& categoryTexts(int category)
+{
+    static std::unordered_map<int, Texts> kept; // tablePlaces's: the map's own thread
+    if (const auto found = kept.find(category); found != kept.end())
+        return found->second;
+    const auto table = addressOf(*g_manifest->messages);
+    const auto texts = table ? readPointer(*table) : std::nullopt;
+    const auto fmg = texts && *texts ? readPointer(*texts + static_cast<std::uintptr_t>(category) * sizeof(std::uintptr_t)) : std::nullopt;
+    Texts read = fmg && *fmg ? readTexts(*fmg) : Texts{};
+    static const Texts kNone;
+    if (read.empty())
+        return kNone; // not loaded yet: asked again next time
+    return kept.emplace(category, std::move(read)).first->second;
+}
+
 std::vector<TablePlace> tablePlaces()
 {
     std::vector<TablePlace> places;
     for (std::size_t line = 0; line < g_manifest->marks.size(); ++line) {
-        if (!g_manifest->marks[line].table)
+        const auto& table = g_manifest->marks[line].table;
+        if (!table)
             continue;
         std::vector<Asset> rows;
         readTablePlaces(line, rows);
+        const Texts* names = table->nameAt ? &categoryTexts(table->nameCategory) : nullptr;
         for (const Asset& row : rows) {
-            const Point3 place = fromCorner(row.map, row.local);
-            places.push_back({line, row.map >> kMapShift, place[0], place[1], place[2]});
+            std::string name;
+            if (names)
+                if (const auto id = readAs<std::int32_t>(row.data + *table->nameAt))
+                    if (const auto found = names->find(*id); found != names->end() && !xm::memory::unnamed(found->second))
+                        name = utf8(found->second);
+            places.push_back({line, row.map, row.local[0], row.local[1], row.local[2], std::move(name)});
         }
     }
     return places;

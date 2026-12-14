@@ -17,6 +17,7 @@
 #include "summons.hpp"
 #include "rows.hpp"
 #include "overlay.hpp"
+#include "world_map.hpp"
 #include "enemies.hpp"
 #include "objects.hpp"
 #include "core/build.hpp"
@@ -1506,6 +1507,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
                         .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{},
                         .hideWithCursor = manifest->overlayHidesWithCursor});
+        if (manifest->worldMap) // a tab of its own, below the Overlay's
+            worldmap::start(host, host->root, *g_holder, *manifest->worldMap);
     }
     // This game's support version (its manifest's), at the bottom right beside the menu's and the game's.
     if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))

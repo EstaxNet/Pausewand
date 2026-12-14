@@ -4,6 +4,7 @@
 // pieces of the map the player has (their event flags) showing as in the game, the character and the sites of grace
 // over it.
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -13,22 +14,25 @@ struct PwPage;
 
 namespace worldmap {
 
-// A place on a map: its map (the area int's first byte, two hex digits) and x, y, z from the map's corner.
+// A place in the game: its area int (the map byte first; on a tiled map the tile's column and row next) and x, y, z
+// in that area's own frame.
 struct Where {
-    std::string map;
+    std::uint32_t area = 0;
     double x = 0, y = 0, z = 0;
 };
 
-// What the pages need of the module: where the character stands (read on the map's own thread), moving it to a place
-// of the same map (false and why if not), and running a job on the module's worker.
+// What the page needs of the module: where the character stands (read on the map's own thread), moving it to a place
+// of a tiled map (its map byte alone in `area`, x and z from the map's corner; false and why if not), and running a
+// job on the module's worker.
 struct Character {
     std::function<std::optional<Where>()> here;
     std::function<bool(const Where&, std::string& why)> go;
     std::function<void(std::function<void()>)> onWorker;
 };
 
-// A drawing page under `parent` (the menu's root: a tab of its own) for each worldmap line: the map, the character and
-// the +table marks' places on it; a place clicked is picked, clicked again the character goes there.
+// A drawing page under `parent` (the menu's root: a tab of its own), each worldmap line one of its layers: the map, the
+// character and the +table marks' places on it, those in a dungeon through the mapframes line; a place clicked is
+// picked, clicked again the character goes there (on the layer's own map).
 void add(const PwHost* host, PwPage* parent, Character character);
 
 } // namespace worldmap

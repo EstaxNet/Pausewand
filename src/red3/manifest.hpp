@@ -94,6 +94,10 @@
 //     texts <path>                      the texts file, {language} replaced by the menu's language (or its textlanguage)
 //     textlanguage <menu> <file>        the texts file's name for a menu language ("ja jp")
 //     group <category> <Group>          the page's group of a category of items; others go to Miscellaneous
+//     worldmap <label> world=<name> size=<metres> levels=<lowest>-<highest> tile=<pixels> <cache> <prefix>
+//         [pins=<bundle>:<file> travel=<kind>,... names=<key prefix>]
+//                                       a layer of the Map tab (see WorldMap), the cache and bundle from the
+//                                       executable's folder; the pins its places, gone to by the teleport line
 //     pictures <cache> <part>           the items' pictures: the texture cache (from the executable's folder) holding
 //                                       them, each under its item's icon path after <part> ("gui_new\")
 //     hide <tag>                        the items with this tag are not offered (quest items...)
@@ -197,7 +201,20 @@ struct ItemLayout {
     unsigned array = 0, size = 0, name = 0, quantity = 0;
 };
 
+// A layer of the Map tab: a world's map (the world line's name) in the texture cache, its tiles <prefix>level<L>\tile<x>x<y>.jpg
+// for each level L from `lowest` to `highest` (2^L tiles each way, y up, `tile` pixels square), covering the world's
+// square of `size` metres centred on its origin. With pins, the places of a map pins resource (`pinsFile` in the bundle
+// `pinsBundle`) whose kind is one of `travel`, named by the text of `names` + the pin's entity name.
+struct WorldMap {
+    std::string label, world, cache, prefix;
+    std::string pinsBundle, pinsFile, names;
+    std::vector<std::string> travel;
+    double size = 0;
+    int lowest = 0, highest = 0, tile = 0;
+};
+
 struct Manifest {
+    std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;
     std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;

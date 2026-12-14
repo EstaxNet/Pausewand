@@ -142,7 +142,7 @@ function(pausewand_player_module name)
 endfunction()
 
 # Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/tables.cpp modules/unreal_values/factor_rows.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
+pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/world_map.cpp modules/common/map_page.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/tables.cpp modules/unreal_values/factor_rows.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
             modules/unreal_values/positions.cpp)
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
 
@@ -154,7 +154,7 @@ target_link_libraries(xm_red3 PUBLIC xm_core PRIVATE xm_cry) # xm_cry: its decod
 target_compile_definitions(xm_red3 PRIVATE NOMINMAX)
 
 # Player module for REDengine 3 games: the Player and World pages, from a manifest of console commands (src/red3).
-pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/red3_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
 # REDengine 4 kit: the game's own functions, through the engine's registry, run on its thread (src/red4).
@@ -174,11 +174,11 @@ target_include_directories(xm_memory PUBLIC src)
 target_link_libraries(xm_memory PUBLIC xm_core)
 
 # Player module for games read through their memory: the Player page, from a memory manifest.
-pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/marks.cpp modules/memory_values/world_map.cpp modules/memory_values/free_camera.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/marks.cpp modules/memory_values/world_map.cpp modules/common/map_page.cpp modules/memory_values/free_camera.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(memory_values PRIVATE xm_core xm_memory xm_pack xm_cry) # xm_cry: its decoder of pixels, for the pictures
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
-pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/cry_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack)
 
 # The Pausewand.pak next to the built ASI, with the example module only: what host_d3d12 --asi and host_d3d11 load.

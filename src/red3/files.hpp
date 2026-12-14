@@ -38,6 +38,16 @@ std::unordered_map<std::string, Texture> textureIndex(const std::filesystem::pat
 // A texture's first level as 8-bit RGBA, rows packed; empty with `error` when it cannot be read or its format is not.
 std::vector<std::uint8_t> texturePixels(const std::filesystem::path& cache, const Texture& texture, std::string& error);
 
+// A pin of a hub's map pins resource (game\hub_pins\<world>.w2em, a CR2W file of SEntityMapPinInfo): its entity's
+// name, its kind ("RoadSign", "Harbor"...), and where it lies: its fast travel waypoint when it has one, else itself.
+struct MapPin {
+    std::string name, type;
+    double x = 0, y = 0, z = 0;
+};
+
+// The pins of such a resource's bytes; empty when they cannot be read.
+std::vector<MapPin> mapPins(const std::string& cr2w);
+
 // A key name's hash, as the texts file indexes it: 31 * h + c over its lowercase UTF-16.
 std::uint32_t keyHash(std::string_view key);
 

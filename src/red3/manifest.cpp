@@ -304,6 +304,60 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !syntax::firstWord(getters, manifest.freeCameraGetter, manifest.freeCameraState) ||
                 manifest.freeCameraState.empty() || manifest.freeCameraState.find(' ') != std::string::npos)
                 return bad("freecamera <method> <place getter> <state getter>");
+        } else if (key == "worldmap") {
+            WorldMap map;
+            std::string after = rest; // the label first, quoted when it has spaces
+            if (after.starts_with('"')) {
+                const std::size_t close = after.find('"', 1);
+                map.label = close == std::string::npos ? std::string() : after.substr(1, close - 1);
+                after = close == std::string::npos ? std::string() : after.substr(close + 1);
+            } else {
+                const std::size_t space = after.find(' ');
+                map.label = after.substr(0, space);
+                after = space == std::string::npos ? std::string() : after.substr(space);
+            }
+            std::istringstream words(after);
+            std::string size, levels, tile, extra;
+            const auto value = [](const std::string& word, std::string_view key, std::string& out) {
+                if (!word.starts_with(key))
+                    return false;
+                out = word.substr(key.size());
+                return !out.empty();
+            };
+            const auto number = [](const std::string& text, auto& out) {
+                const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), out);
+                return failure == std::errc{} && end == text.data() + text.size();
+            };
+            std::string w1, w2, w3, w4;
+            const std::size_t dash = (words >> w1 >> w2 >> w3 >> w4 >> map.cache >> map.prefix) ? w3.find('-') : std::string::npos;
+            while (words >> extra) { // the options, after the tiles
+                std::string option;
+                if (value(extra, "pins=", option) && option.find(':') != std::string::npos) {
+                    map.pinsBundle = option.substr(0, option.find(':'));
+                    map.pinsFile = option.substr(option.find(':') + 1);
+                } else if (value(extra, "travel=", option)) {
+                    for (std::size_t from = 0; from <= option.size();) {
+                        const std::size_t comma = std::min(option.find(',', from), option.size());
+                        if (comma > from)
+                            map.travel.push_back(option.substr(from, comma - from));
+                        from = comma + 1;
+                    }
+                } else if (!value(extra, "names=", map.names)) {
+                    return bad("worldmap options: pins=<bundle>:<file> travel=<kind>,... names=<key prefix>");
+                }
+                extra.clear();
+            }
+            if (!map.pinsFile.empty() && (map.travel.empty() || map.pinsBundle.empty() || map.pinsFile.empty()))
+                return bad("worldmap pins=<bundle>:<file> needs travel=<kind>,...");
+            if (map.label.empty() || !extra.empty() || !value(w1, "world=", map.world) || !value(w2, "size=", size) || !value(w3, "levels=", levels) ||
+                !value(w4, "tile=", tile) || dash == std::string::npos || !number(size, map.size) || map.size <= 0 ||
+                !number(levels.substr(0, levels.find('-')), map.lowest) || !number(levels.substr(levels.find('-') + 1), map.highest) ||
+                map.lowest < 0 || map.highest < map.lowest || map.highest > 8 || !number(tile, map.tile) || map.tile <= 0)
+                return bad("worldmap <label> world=<name> size=<metres> levels=<lowest>-<highest> tile=<pixels> <cache> <prefix>");
+            constexpr int kMostTile = 1024; // the menu's pictures from pixels (SDK picture): 1024 at most each way
+            if (map.tile > kMostTile || (!manifest.worldMaps.empty() && map.tile != manifest.worldMaps.front().tile))
+                return bad("worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)");
+            manifest.worldMaps.push_back(std::move(map));
         } else if (key == "pictures") {
             if (!syntax::firstWord(rest, manifest.iconCache, manifest.iconPart) || manifest.iconPart.empty() ||
                 manifest.iconPart.find(' ') != std::string::npos)

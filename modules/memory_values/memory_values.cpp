@@ -531,9 +531,6 @@ std::optional<Coordinates> coordinatesAt(const xm::memory::Place& place)
     return at && readBytes(*at, xyz.data(), sizeof(xyz)) ? std::optional(xyz) : std::nullopt;
 }
 
-// An area line's int with tiles: its bytes, high to low, the map, the tile's column and row, a part.
-constexpr unsigned kMapShift = 24, kColumnShift = 16, kRowShift = 8, kByteMask = 0xFF;
-
 // Where the character stands in the area's frame: the located line's coordinates, else the position line's; with
 // tiles, the map alone and coordinates from its corner (column and row times the tile's size added).
 std::optional<xm::modules::positions::Place> characterPlace()
@@ -938,11 +935,12 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         marks::start(host, saveLoaded);
     worldmap::add(host, host->root, // a tab of its own, below the Overlay's
                   {[]() -> std::optional<worldmap::Where> {
-                       const auto place = characterPlace();
-                       return place ? std::optional(worldmap::Where{place->map, place->x, place->y, place->z}) : std::nullopt;
+                       const auto xyz = coordinatesAt(g_manifest->located ? *g_manifest->located : *g_manifest->position);
+                       const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
+                       return xyz && area ? std::optional(worldmap::Where{*area, (*xyz)[0], (*xyz)[1], (*xyz)[2]}) : std::nullopt;
                    },
                    [](const worldmap::Where& where, std::string& why) {
-                       return moveCharacter({where.map, where.x, where.y, where.z}, why);
+                       return moveCharacter({std::format("{:02X}", where.area >> kMapShift), where.x, where.y, where.z}, why);
                    },
                    [](std::function<void()> job) { later(std::move(job)); }});
     freecamera::start(host);

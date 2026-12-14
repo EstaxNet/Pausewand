@@ -91,7 +91,8 @@ struct ModulePicture {
     bool leaving = false; // its texture is being destroyed by the backend
     int drawn = 0;        // the last frame it was asked for
 };
-std::map<std::string, std::unique_ptr<ModulePicture>> g_modulePictures; // never freed: tiles point to them
+std::map<std::string, std::unique_ptr<ModulePicture>> g_modulePictures; // kept until their module forgets them: tiles point to them
+std::vector<std::unique_ptr<ModulePicture>> g_forgotten;                 // forgotten, their texture still leaving
 std::unordered_set<const void*> g_modulePictureSet;                      // the same, to know a tile's image is one
 std::vector<ModulePicture*> g_withTexture;                               // those whose texture is alive or leaving
 // Each texture takes one of the D3D12 heap's 4,096 descriptors, shared with ImGui's fonts and the game's pictures: a
@@ -115,6 +116,7 @@ void sweep(int frame)
         picture->leaving = false;
         return true;
     });
+    std::erase_if(g_forgotten, [](const std::unique_ptr<ModulePicture>& picture) { return !picture->texture; });
 }
 
 } // namespace
@@ -132,6 +134,32 @@ const void* modulePicture(const std::string& key, const void* rgba, int width, i
     picture->height = height;
     g_modulePictureSet.insert(picture.get());
     return g_modulePictures.emplace(key, std::move(picture)).first->second.get();
+}
+
+void forgetModulePicture(const std::string& key)
+{
+    const auto found = g_modulePictures.find(key);
+    if (found == g_modulePictures.end())
+        return;
+    std::unique_ptr<ModulePicture> picture = std::move(found->second);
+    g_modulePictures.erase(found);
+    g_modulePictureSet.erase(picture.get());
+    picture->rgba = {};
+    if (picture->texture && picture->texture->Status == ImTextureStatus_WantCreate && !picture->leaving &&
+        picture->drawn < ImGui::GetFrameCount()) {
+        // Never uploaded nor in this frame's drawing: nothing of the backend's to wait for.
+        ImGui::UnregisterUserTexture(picture->texture);
+        delete picture->texture;
+        picture->texture = nullptr;
+        std::erase(g_withTexture, picture.get());
+    }
+    if (!picture->texture)
+        return; // nothing drawn from it: freed now
+    if (!picture->leaving) { // drawn this frame perhaps: the backend destroys it at the next
+        picture->texture->WantDestroyNextFrame = true;
+        picture->leaving = true;
+    }
+    g_forgotten.push_back(std::move(picture));
 }
 
 // The texture of a module's picture, made from its pixels when first drawn; null if `image` is not one, or while its

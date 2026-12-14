@@ -273,6 +273,10 @@ typedef struct PwHost {
      * its item pages show while they read. Draw it over what is shown while something is still read. Only in a drawing
      * page's draw. */
     void (*drawLoading)(PwCanvas* canvas, const char* text);
+    /* A picture() given back by its key: its pixels freed, its texture let go; what picture() gave for it must not be
+     * drawn after. The key may be given again (a new picture). For a module making many large pictures (map tiles),
+     * to keep only those it shows. Render thread. */
+    void (*forgetPicture)(const char* key);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

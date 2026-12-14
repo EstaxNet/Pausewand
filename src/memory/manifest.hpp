@@ -100,7 +100,14 @@
 //                                       10-20,70), each obtained when its event flag (an int at flag in its row) is
 //                                       set; the picture drawn is named with (pieces obtained AND the tile's mask).
 //                                       area the map byte where the character's place shows on it, at the first
-//                                       level's pixel ((x - <x>) * scale, (z - <z>) * scale) from the bottom left
+//                                       level's pixel ((x - <x>) * scale, (z - <z>) * scale) from the bottom left.
+//                                       Several lines: the layers of one Map page (Tab changes it, it opens on the
+//                                       character's); only=<hex>,... the map bytes a layer shows (an underground's),
+//                                       each place of another map shown on the layer without only= of its frame
+//     mapframes <Table> from=<hex>:<hex> to=<hex>:<hex>   the game's conversions between frames: each row of the table
+//                                       a place in one map (an area int at the first offset, three floats at the
+//                                       second) and the same place in another: a place in a map of no worldmap line
+//                                       (a dungeon) turned into a worldmap's frame through them, two hops at most
 // The Inventory page (with the Add items page's lines):
 //     inventory size=<n> item=<hex> quantity=<hex> [levels=<n>] <place>   what the character carries: the place holds a
 //                                       pointer to its entries, n bytes each, the item's id (as give takes it) and its
@@ -421,10 +428,13 @@ struct MarkLine {
     std::vector<std::string> assets; // +asset: the assets line's objects whose name starts with one of them, not characters
     bool treasure = false;           // +treasure: the treasures not taken, by `assets` (none, written *: those no earlier mark takes)
     // +table: the rows of a params table, each a place on the maps: its map (three bytes at `map`: the map, the tile's
-    // column and row) and its position there (three floats at `position`); `filters` on the row (sites of grace).
+    // column and row) and its position there (three floats at `position`); `filters` on the row (sites of grace);
+    // name=: its name, a text id (an int at `nameAt`) in that text category (the Map page shows it).
     struct Table {
         std::string name;
         std::uint32_t map = 0, position = 0;
+        std::optional<std::uint32_t> nameAt;
+        int nameCategory = 0;
     };
     std::optional<Table> table;
     bool objects() const { return !assets.empty() || treasure || table; } // the maps' objects or places, not characters
@@ -498,8 +508,16 @@ struct Manifest {
         std::string table;                    // pieces=
         std::vector<std::uint32_t> pieces;    // bit k: the k-th row id
         std::uint32_t flag = 0;               // where a piece's row holds its event flag
+        std::vector<std::uint32_t> only;      // only=: the map bytes drawn on it (through the mapframes line); all others if empty
     };
-    std::vector<WorldMap> worldMaps;      // worldmap lines
+    std::vector<WorldMap> worldMaps;      // worldmap lines: the layers of the Map page
+    // The mapframes line: a table whose rows each tie a place of one map (its area int and position) to the same place
+    // in another, the game's own conversions between frames (a dungeon's to the world's).
+    struct MapFrames {
+        std::string table;
+        std::uint32_t from = 0, fromPosition = 0, to = 0, toPosition = 0; // offsets in a row
+    };
+    std::optional<MapFrames> mapFrames;
     std::optional<Camera> camera;         // camera line: with characters and mark lines
     std::optional<FreeCamera> freeCamera; // freecamera lines: with the camera line
     std::optional<Characters> characters; // characters line

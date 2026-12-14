@@ -5,6 +5,7 @@
 #include "core/manifest_syntax.hpp"
 #include "cry/manifest.hpp"
 #include "overlay.hpp"
+#include "world_map.hpp"
 #include "cry/pak.hpp"
 #include "cry/script.hpp"
 #include "pack/pack.hpp"
@@ -620,13 +621,13 @@ void giveAgain()
 }
 
 // ---- Saved positions (common/positions): the character's place by the position line, set by the teleport line.
-// Both on the worker.
+// On the worker; the place is read on the Map tab's thread too.
 
 std::optional<xm::modules::positions::Place> characterPlace()
 {
     std::string out;
-    if (!lua(g_manifest->position, out))
-        say("position line: " + out);
+    thread_local std::string lastError; // said when it changes: the map reads the place four times a second
+    sayChanged(lastError, lua(g_manifest->position, out) ? std::string() : "position line: " + out);
     const auto place = xm::cry::parsePlace(out);
     if (!place)
         return std::nullopt;
@@ -1454,6 +1455,22 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say,
                                           g_manifest->crosshairs.empty() ? std::function<bool()>() : [] { return g_crosshairShown.load(); },
                                           g_manifest->crosshairs.empty() ? std::function<bool()>() : crosshairSwitchOn});
+    if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's
+        worldmap::add(host, host->root,
+                      {[]() -> std::optional<worldmap::Where> {
+                           if (!g_playing.load() || !g_defined.load()) // on the map's thread, as the overlay's lines
+                               return std::nullopt;
+                           const auto place = characterPlace();
+                           return place ? std::optional(worldmap::Where{place->map, place->x, place->y, place->z}) : std::nullopt;
+                       },
+                       [](const worldmap::Where& where, std::string& why) {
+                           return moveCharacter({where.level, where.x, where.y, where.z}, why);
+                       },
+                       [](std::function<void()> job) {
+                           if (g_ready) // a move asked while no save is in is dropped, unsaid
+                               later(std::move(job));
+                       }},
+                      g_manifest->worldMaps);
     if (g_manifest->inventory())
         addInventory(host);
     if (!g_manifest->summons.empty())

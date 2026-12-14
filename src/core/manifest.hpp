@@ -175,6 +175,20 @@ struct ManifestArtwork {
     std::vector<std::int32_t> offsets;
 };
 
+// The Map tab: the game's own map pictures (a grid of textures by asset path, {x} the column from the left and {y} the
+// row from the top; one picture: a grid of 1x1), each `tile` pixels square, and how a place in the world lands on it:
+// the world axis to the right and the one up (X or Y, each with its sign), the signed values at the picture's left and
+// bottom edges, the pixels per world unit. The offsets from a texture down to its Direct3D texture, as an icon line's.
+struct ManifestWorldMap {
+    std::string label;
+    int columns = 1, rows = 1, tile = 0;
+    char rightAxis = 'Y', upAxis = 'X';
+    int rightSign = 1, upSign = 1;
+    double left = 0, bottom = 0, scale = 1;
+    std::string path;
+    std::vector<std::int32_t> offsets;
+};
+
 // Where the game keeps the marker the player sets on its map, out of reflection: an object (the first live one of a
 // class) and the offset of an FVector in it. The World page gets "Go to the map marker". After them, a call returning
 // true while a marker is set (the game may keep the place of one taken away).
@@ -529,6 +543,7 @@ struct Manifest {
     std::optional<ManifestEnemies> enemies;
     std::optional<ManifestHostiles> hostiles;
     std::optional<ManifestArtwork> artwork;
+    std::optional<ManifestWorldMap> worldMap;
     std::optional<ManifestMarker> marker;
     // Where the game shows its version, when its project's version is left as made ("1.0.0.0"): a text or string field
     // of an object, "Class:ObjectName" and the field ("gameversion TextBlock:VersionLabel Text"); its last word with a digit.

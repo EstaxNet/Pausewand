@@ -76,6 +76,8 @@ ImTextureData* loadImage(const std::string& path, const std::optional<std::strin
 // are copied the first time the key is given (null pixels: only an existing one); null if unknown or refused. Its
 // texture is made the first time it is drawn. Render thread.
 const void* modulePicture(const std::string& key, const void* rgba, int width, int height);
+// A module's picture given back: its pixels freed, its texture let go (the key may be given again, as new).
+void forgetModulePicture(const std::string& key);
 // The texture of a tile's image when it is a module's picture (made the first time); null for a game texture, and
 // for a module picture whose texture cannot be made now (see isModulePicture).
 ImTextureData* modulePictureTexture(const void* image);

@@ -424,6 +424,10 @@ PwHost hostApi(Menu& menu)
         .picture = makePicture,
         .canvasPointer = canvasPointer,
         .drawLoading = canvasLoading,
+        .forgetPicture = [](const char* key) {
+            if (key)
+                forgetModulePicture(key);
+        },
     };
 }
 

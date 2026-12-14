@@ -1,0 +1,38 @@
+#pragma once
+
+// The Map tab of a CryEngine game (worldmap lines): its map tiles read from the game's paks, the character and the
+// level's fast travel points on them, drawn by the page every kit shares (modules/common/map_page).
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace xm::cry {
+struct WorldMap;
+}
+
+struct PwHost;
+struct PwPage;
+
+namespace worldmap {
+
+// Where the character stands: its level (as the position line names it) and its engine coordinates.
+struct Where {
+    std::string level;
+    double x = 0, y = 0, z = 0;
+};
+
+// What the page needs of the module: the character's place (read on the map's own thread; none while no save plays),
+// moving it to a place of its level (false and why if not, on the worker), and a job run on the worker (dropped while
+// no save is in).
+struct Character {
+    std::function<std::optional<Where>()> here;
+    std::function<bool(const Where&, std::string& why)> go;
+    std::function<void(std::function<void()>)> onWorker;
+};
+
+// The tab under `root` when the manifest has worldmap lines (`lines`, alive as long as the game: its layers).
+void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::cry::WorldMap>& lines);
+
+} // namespace worldmap

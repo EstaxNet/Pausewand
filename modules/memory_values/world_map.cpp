@@ -7,6 +7,7 @@
 #include "cry/pak.hpp"
 #include "memory/archives.hpp"
 #include "../common/executable_path.hpp"
+#include "../common/map_page.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -38,27 +39,9 @@ constexpr auto kPiecesEvery = std::chrono::seconds(2);   // the pieces obtained 
 constexpr auto kCharacterEvery = std::chrono::milliseconds(100);
 constexpr auto kIdle = std::chrono::milliseconds(50);    // the thread's wait when no tile is wanted
 constexpr std::size_t kMostWanted = 96;                  // tiles waiting: the oldest let go (scrolled past)
-constexpr float kPanStep = 0.15f;                        // of the shown width, per arrow press
-constexpr double kZoomStep = 1.25;                       // per + or - press, or wheel notch
-constexpr double kLeastZoom = 0.04, kMostZoom = 2.0;     // screen pixels per first-level pixel
-constexpr double kFirstZoom = 0.25;
-constexpr std::uint32_t kLand = 0xFF2A2A2A;              // under the tiles not drawn yet
-constexpr std::uint32_t kPlayerColour = 0xFF3CC8FF, kGraceColour = 0xFF7FD8F0, kOutline = 0xFF000000;
-constexpr float kPlayerRadius = 7, kGraceRadius = 3.5f, kOutlineWidth = 2;
-constexpr float kPickRadius = 10;     // a click this near a place (menu pixels) picks it
-constexpr float kPickedRing = 8;      // the picked place's ring
-constexpr std::uint32_t kPickedColour = 0xFFFFFFFF;
 
-struct Point {
-    double u = 0, v = 0; // first-level pixels from the bottom left
-};
+using mappage::Point;
 
-// A +table mark's place on a map: where it is drawn, where it is in the world, and its mark line.
-struct Place {
-    Point at;
-    Where world;
-    std::size_t line = 0;
-};
 
 // A tile wanted: its picture's key, and what names it.
 struct Wanted {
@@ -69,21 +52,14 @@ struct Wanted {
 
 struct Map {
     const Line* line = nullptr;
-    std::string mapByte; // the line's area, as Where gives it
     // Set by the thread once, before `masksRead`: read-only after (the render thread reads them then).
     std::unordered_map<std::uint32_t, std::uint32_t> masks;
     std::atomic<bool> masksRead = false;
-    // The view: the render thread's.
-    Point centre;
-    double zoom = kFirstZoom;
-    float shownWidth = 0; // the canvas's width at its last draw: an arrow moves by a share of it
-    bool centred = false; // on the character, once it was known
-    std::optional<Place> picked; // the place clicked once: clicked again, the character goes there
 };
 
 const PwHost* g_pageHost = nullptr;
 Character g_character;
-std::vector<std::unique_ptr<Map>> g_maps; // made before the pages, never resized after
+std::vector<std::unique_ptr<Map>> g_maps; // the layers, made before the page, never resized after
 
 // Shared between the render thread and the map's thread, under g_lock.
 std::mutex g_lock;
@@ -92,8 +68,10 @@ std::deque<std::pair<std::size_t, Wanted>> g_wanted;               // by map ind
 std::set<std::string> g_asked;                                      // wanted or being read: asked once
 std::unordered_map<std::string, std::vector<std::uint8_t>> g_ready; // read, not a picture yet (the render thread makes it)
 std::vector<std::uint32_t> g_obtained;                              // by map: the pieces' bits
-std::vector<std::optional<Point>> g_player;                         // by map: where the character is, when on it
-std::vector<std::vector<Place>> g_places;                           // by map: the +table marks' places
+std::vector<std::optional<Point>> g_player;                         // by layer: where the character is, when on it
+std::optional<std::size_t> g_playerLayer;                           // the layer it is on
+bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
+std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
 bool g_started = false;
 
 Point pixelOf(const Line& line, double x, double z)
@@ -158,8 +136,85 @@ std::vector<std::uint8_t> readTile(const Reader& reader, std::size_t index, cons
     return width == kTileSide && height == kTileSide ? rgba : std::vector<std::uint8_t>{};
 }
 
-// The pieces each map's player has (their rows' event flags), the sites of grace on it.
-void readPieces()
+// A mapframes row: a place in one map and the same place in another.
+struct Conversion {
+    std::uint32_t from = 0, to = 0;
+    float fromAt[3] = {}, toAt[3] = {};
+};
+
+// The mapframes line's rows, once the game has its table (none without the line).
+std::vector<Conversion> readConversions()
+{
+    std::vector<Conversion> conversions;
+    const auto& line = g_manifest->mapFrames;
+    const auto rows = line ? tableRows(line->table) : std::nullopt;
+    if (!rows)
+        return conversions;
+    for (const auto& [id, data] : *rows) {
+        Conversion row;
+        std::uint8_t from[3] = {}, to[3] = {}; // the map byte, the tile's column and row, as an area int's high to low
+        if (!readBytes(data + line->from, from, sizeof(from)) || !readBytes(data + line->to, to, sizeof(to)) ||
+            !readBytes(data + line->fromPosition, row.fromAt, sizeof(row.fromAt)) || !readBytes(data + line->toPosition, row.toAt, sizeof(row.toAt)))
+            continue;
+        const auto areaOf = [](const std::uint8_t* bytes) {
+            return std::uint32_t{bytes[0]} << kMapShift | std::uint32_t{bytes[1]} << kColumnShift | std::uint32_t{bytes[2]} << kRowShift;
+        };
+        row.from = areaOf(from), row.to = areaOf(to);
+        conversions.push_back(row);
+    }
+    return conversions;
+}
+
+// A place in a worldmap line's frame: its map byte, x and z from the map's corner, y; and whether it was there already
+// (no conversion crossed).
+struct Framed {
+    std::uint32_t frame = 0;
+    double x = 0, y = 0, z = 0;
+    bool direct = true;
+};
+
+// `place` turned into the frame of a worldmap line: as it is on a tiled frame (its tile's corner added), else through
+// the mapframes rows, two hops at most; none when no row leads to one.
+std::optional<Framed> framed(const Where& place, const std::vector<Conversion>& conversions, int hops = 0)
+{
+    constexpr int kMostHops = 2;
+    const std::uint32_t map = place.area >> kMapShift;
+    if (std::ranges::any_of(g_maps, [&](const auto& layer) { return layer->line->area == map; })) { // a frame itself
+        const double size = g_manifest->tile;
+        return Framed{map, place.x + ((place.area >> kColumnShift) & kByteMask) * size, place.y,
+                      place.z + ((place.area >> kRowShift) & kByteMask) * size, hops == 0};
+    }
+    if (hops >= kMostHops)
+        return std::nullopt;
+    const auto isFrame = [](std::uint32_t area) {
+        return std::ranges::any_of(g_maps, [&](const auto& layer) { return layer->line->area == area >> kMapShift; });
+    };
+    for (const bool straight : {true, false}) // rows straight into a frame first, then those through another map
+        for (const Conversion& row : conversions)
+            if (row.from == (place.area & ~kByteMask) && isFrame(row.to) == straight) { // the part byte left out
+                const Where there{row.to, row.toAt[0] + (place.x - row.fromAt[0]), row.toAt[1] + (place.y - row.fromAt[1]),
+                                  row.toAt[2] + (place.z - row.fromAt[2])};
+                if (auto found = framed(there, conversions, hops + 1))
+                    return found;
+            }
+    return std::nullopt;
+}
+
+// The layer a place of map `original` shows on, once in frame `frame`: the one listing it in only=, else the one of
+// that frame without only=.
+std::optional<std::size_t> layerOf(std::uint32_t original, std::uint32_t frame)
+{
+    for (std::size_t i = 0; i < g_maps.size(); ++i)
+        if (g_maps[i]->line->area == frame && std::ranges::contains(g_maps[i]->line->only, original))
+            return i;
+    for (std::size_t i = 0; i < g_maps.size(); ++i)
+        if (g_maps[i]->line->area == frame && g_maps[i]->line->only.empty())
+            return i;
+    return std::nullopt;
+}
+
+// The pieces each layer's player has (their rows' event flags), the +table marks' places on it.
+void readPieces(const std::vector<Conversion>& conversions)
 {
     std::vector<std::uint32_t> obtained(g_maps.size(), 0);
     for (std::size_t i = 0; i < g_maps.size(); ++i) {
@@ -174,25 +229,31 @@ void readPieces()
                 obtained[i] |= 1u << bit;
         }
     }
-    std::vector<std::vector<Place>> places(g_maps.size());
-    for (const marks::TablePlace& place : marks::tablePlaces())
-        for (std::size_t i = 0; i < g_maps.size(); ++i)
-            if (place.map == g_maps[i]->line->area)
-                places[i].push_back({pixelOf(*g_maps[i]->line, place.x, place.z), {g_maps[i]->mapByte, place.x, place.y, place.z}, place.line});
+    std::vector<std::vector<mappage::Place>> places(g_maps.size());
+    for (const marks::TablePlace& place : marks::tablePlaces()) {
+        const auto there = framed({place.area, place.x, place.y, place.z}, conversions);
+        const auto layer = there ? layerOf(place.area >> kMapShift, there->frame) : std::nullopt;
+        if (layer)
+            places[*layer].push_back({pixelOf(*g_maps[*layer]->line, there->x, there->z), there->x, there->y, there->z, there->direct,
+                                      place.name.empty() ? xm::tr(g_manifest->marks[place.line].label.c_str()) : place.name});
+    }
     const std::lock_guard lock(g_lock);
     g_obtained = std::move(obtained);
     g_places = std::move(places);
 }
 
-void readCharacter()
+void readCharacter(const std::vector<Conversion>& conversions)
 {
     const auto where = g_character.here();
+    const auto there = where ? framed(*where, conversions) : std::nullopt;
+    const auto layer = there ? layerOf(where->area >> kMapShift, there->frame) : std::nullopt;
     std::vector<std::optional<Point>> player(g_maps.size());
-    for (std::size_t i = 0; i < g_maps.size(); ++i)
-        if (where && where->map == g_maps[i]->mapByte)
-            player[i] = pixelOf(*g_maps[i]->line, where->x, where->z);
+    if (layer)
+        player[*layer] = pixelOf(*g_maps[*layer]->line, there->x, there->z);
     const std::lock_guard lock(g_lock);
     g_player = std::move(player);
+    g_playerLayer = layer;
+    g_playerDirect = there && there->direct;
 }
 
 void run()
@@ -210,15 +271,18 @@ void run()
         map->masksRead = true;
     }
     auto piecesRead = std::chrono::steady_clock::time_point{}, characterRead = piecesRead;
+    std::vector<Conversion> conversions; // read again until the game has the table
     for (;;) {
         const auto now = std::chrono::steady_clock::now();
         if (now - piecesRead >= kPiecesEvery) {
             piecesRead = now;
-            readPieces();
+            if (conversions.empty())
+                conversions = readConversions();
+            readPieces(conversions);
         }
         if (now - characterRead >= kCharacterEvery) {
             characterRead = now;
-            readCharacter();
+            readCharacter(conversions);
         }
         std::pair<std::size_t, Wanted> next;
         {
@@ -236,13 +300,18 @@ void run()
     }
 }
 
-// ---- The page: the render thread's.
+// ---- The page's source: the render thread's.
 
 // The tile's picture: made from what the thread read, or asked for; null while it is not there, `pending` set then
 // unless the map has no such tile.
-void* tilePicture(std::size_t index, std::size_t level, std::uint32_t x, std::uint32_t y, std::uint32_t obtained, bool& pending)
+void* tilePicture(std::size_t index, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending)
 {
     Map& map = *g_maps[index];
+    std::uint32_t obtained = 0;
+    {
+        const std::lock_guard lock(g_lock);
+        obtained = index < g_obtained.size() ? g_obtained[index] : 0;
+    }
     const auto mask = map.masks.find(xm::memory::archives::tileId({static_cast<std::uint32_t>(level), x, y}));
     const std::uint32_t bits = mask != map.masks.end() ? obtained & mask->second : 0;
     const std::string key = std::format("map{}:{}:{}:{}:{:x}", index, level, x, y, bits);
@@ -267,16 +336,6 @@ void* tilePicture(std::size_t index, std::size_t level, std::uint32_t x, std::ui
     return nullptr;
 }
 
-// The finest level the zoom needs: the coarsest one still at least one tile pixel per screen pixel.
-std::size_t levelFor(const Line& line, double zoom)
-{
-    std::size_t level = 0;
-    for (std::size_t k = 0; k < line.levels.size(); ++k)
-        if (line.levels[k].scale >= zoom)
-            level = k;
-    return level;
-}
-
 // The middle of the coarsest level's tiles listed in the masks, in first-level pixels.
 Point middleOf(const Map& map)
 {
@@ -290,172 +349,52 @@ Point middleOf(const Map& map)
     return {(side / 2 - level.du) / level.scale, (side / 2 - level.dv) / level.scale};
 }
 
-struct View {
-    float width, height;
-    const Map& map;
-    float x(double u) const { return width / 2 + static_cast<float>((u - map.centre.u) * map.zoom); }
-    float y(double v) const { return height / 2 - static_cast<float>((v - map.centre.v) * map.zoom); } // v up
-};
-
-// The tiles of a level the view shows; false while one is still being read.
-bool drawLevel(PwCanvas* canvas, std::size_t index, const View& view, std::size_t level, std::uint32_t obtained)
+// What the page shows now; the map's thread started the first time.
+mappage::Snapshot snapshot()
 {
-    const Map& map = *g_maps[index];
-    const Line::Level& at = map.line->levels[level];
-    // The level's pixels and the first level's: level = scale × first + (du, dv).
-    const auto firstU = [&](double levelU) { return (levelU - at.du) / at.scale; };
-    const auto firstV = [&](double levelV) { return (levelV - at.dv) / at.scale; };
-    const double halfWidth = view.width / 2 / map.zoom, halfHeight = view.height / 2 / map.zoom;
-    const double left = (map.centre.u - halfWidth) * at.scale + at.du, right = (map.centre.u + halfWidth) * at.scale + at.du;
-    const double bottom = (map.centre.v - halfHeight) * at.scale + at.dv, top = (map.centre.v + halfHeight) * at.scale + at.dv;
-    bool whole = true;
-    for (int y = std::max(0, static_cast<int>(std::floor(bottom / kTileSide))); y <= static_cast<int>(std::floor(top / kTileSide)); ++y)
-        for (int x = std::max(0, static_cast<int>(std::floor(left / kTileSide))); x <= static_cast<int>(std::floor(right / kTileSide)); ++x) {
-            bool pending = false;
-            void* picture = tilePicture(index, level, x, y, obtained, pending);
-            const float x0 = view.x(firstU(x * kTileSide)), x1 = view.x(firstU((x + 1) * kTileSide));
-            const float y0 = view.y(firstV((y + 1) * kTileSide)), y1 = view.y(firstV(y * kTileSide));
-            if (pending || (picture && !g_pageHost->drawImage(canvas, picture, x0, y0, x1, y1, 0, 0, 1, 1, 0xFFFFFFFF)))
-                whole = false;
-        }
-    return whole;
+    const std::lock_guard lock(g_lock);
+    if (!g_started) {
+        g_started = true;
+        std::thread(run).detach();
+    }
+    return {g_player, g_playerLayer, g_playerDirect, g_places};
 }
 
-// While the map is read: the menu's own loading view over it.
-void drawLoading(PwCanvas* canvas)
+// A place clicked twice: the character moved there on the worker, in the layer's map.
+void go(std::size_t layer, const mappage::Place& place)
 {
-    if (PW_HAS(g_pageHost, drawLoading))
-        g_pageHost->drawLoading(canvas, xm::tr("Loading the map"));
-}
-
-// A click at (x, y) on the canvas: the place nearest within `radius` picked, or, already picked, the character sent
-// there (on the worker) when it stands on this map; a click elsewhere drops the pick.
-void pick(Map& map, const View& view, const std::vector<Place>& places, float x, float y, float radius, bool onThisMap)
-{
-    const Place* nearest = nullptr;
-    float best = radius;
-    for (const Place& place : places)
-        if (const float distance = std::hypot(view.x(place.at.u) - x, view.y(place.at.v) - y); distance <= best) {
-            best = distance;
-            nearest = &place;
-        }
-    if (!nearest) {
-        map.picked.reset();
-        return;
-    }
-    const bool again = map.picked && map.picked->world.x == nearest->world.x && map.picked->world.z == nearest->world.z;
-    if (!again) {
-        map.picked = *nearest;
-        g_pageHost->notify(xm::tr("Click it again to teleport there"));
-        return;
-    }
-    map.picked.reset();
-    const Where target = nearest->world;
-    const std::string name = g_manifest->marks[nearest->line].label;
-    if (!onThisMap) { // its coordinates are this map's: from another, the move would be wrong
-        g_pageHost->notify(xm::trf("{} is on another map ({})", xm::tr(name.c_str()), map.mapByte).c_str());
-        return;
-    }
+    const Where target{g_maps[layer]->line->area << kMapShift, place.x, place.y, place.z};
+    const std::string name = place.name;
     g_character.onWorker([target, name] {
         std::string why;
-        if (g_character.go(target, why))
-            g_pageHost->notify(xm::trf("Teleported: {}", xm::tr(name.c_str())).c_str());
-        else
-            g_pageHost->notify(xm::trf("Could not go to {}", xm::tr(name.c_str())).c_str());
+        mappage::sayGone(name, g_character.go(target, why));
     });
-}
-
-void draw(PwCanvas* canvas, void* user)
-{
-    const std::size_t index = reinterpret_cast<std::size_t>(user);
-    Map& map = *g_maps[index];
-    float width = 0, height = 0, scale = 1;
-    g_pageHost->canvasInfo(canvas, &width, &height, &scale);
-    map.shownWidth = width;
-    float pointerX = 0, pointerY = 0;
-    int clicks = 0, wheel = 0;
-    g_pageHost->canvasPointer(canvas, &pointerX, &pointerY, &clicks, &wheel);
-    map.zoom = std::clamp(map.zoom * std::pow(kZoomStep, wheel), kLeastZoom, kMostZoom);
-    std::uint32_t obtained = 0;
-    std::optional<Point> player;
-    std::vector<Place> places;
-    {
-        const std::lock_guard lock(g_lock);
-        if (!g_started) {
-            g_started = true;
-            std::thread(run).detach();
-        }
-        obtained = index < g_obtained.size() ? g_obtained[index] : 0;
-        player = index < g_player.size() ? g_player[index] : std::nullopt;
-        places = index < g_places.size() ? g_places[index] : std::vector<Place>{};
-    }
-    g_pageHost->drawRect(canvas, 0, 0, width, height, kLand, 0, 0);
-    if (!map.masksRead) {
-        drawLoading(canvas);
-        return;
-    }
-    if (!map.centred) { // on the character, else the map's middle until it is known
-        map.centre = player.value_or(middleOf(map));
-        map.centred = player.has_value();
-    }
-    const View view{width, height, map};
-    const std::size_t level = levelFor(*map.line, map.zoom), coarsest = map.line->levels.size() - 1;
-    if (level != coarsest) // under the finer tiles while they are read
-        drawLevel(canvas, index, view, coarsest, obtained);
-    const bool whole = drawLevel(canvas, index, view, level, obtained);
-    for (const Place& place : places)
-        g_pageHost->drawCircle(canvas, view.x(place.at.u), view.y(place.at.v), kGraceRadius * scale, kGraceColour, 0);
-    if (clicks & 1)
-        pick(map, view, places, pointerX, pointerY, kPickRadius * scale, player.has_value());
-    if (map.picked)
-        g_pageHost->drawCircle(canvas, view.x(map.picked->at.u), view.y(map.picked->at.v), kPickedRing * scale, kPickedColour, kOutlineWidth * scale);
-    if (player) {
-        g_pageHost->drawCircle(canvas, view.x(player->u), view.y(player->v), (kPlayerRadius + kOutlineWidth) * scale, kOutline, 0);
-        g_pageHost->drawCircle(canvas, view.x(player->u), view.y(player->v), kPlayerRadius * scale, kPlayerColour, 0);
-    }
-    if (!whole)
-        drawLoading(canvas);
-}
-
-void nav(int key, void* user)
-{
-    Map& map = *g_maps[reinterpret_cast<std::size_t>(user)];
-    const double step = kPanStep * map.shownWidth / map.zoom;
-    switch (key) {
-    case PW_NAV_LEFT: map.centre.u -= step; break;
-    case PW_NAV_RIGHT: map.centre.u += step; break;
-    case PW_NAV_UP: map.centre.v += step; break;
-    case PW_NAV_DOWN: map.centre.v -= step; break;
-    case PW_NAV_MORE: map.zoom = std::min(map.zoom * kZoomStep, kMostZoom); break;
-    case PW_NAV_LESS: map.zoom = std::max(map.zoom / kZoomStep, kLeastZoom); break;
-    case PW_NAV_SELECT: { // back to the character
-        const std::lock_guard lock(g_lock);
-        const std::size_t index = reinterpret_cast<std::size_t>(user);
-        if (index < g_player.size() && g_player[index])
-            map.centre = *g_player[index];
-        break;
-    }
-    default: break;
-    }
 }
 
 } // namespace
 
 void add(const PwHost* host, PwPage* parent, Character character)
 {
-    if (g_manifest->worldMaps.empty() || !PW_HAS(host, canvasPage))
+    if (g_manifest->worldMaps.empty())
         return;
     g_pageHost = host;
     g_character = std::move(character);
+    mappage::Source source;
     for (const Line& line : g_manifest->worldMaps) {
         auto map = std::make_unique<Map>();
         map->line = &line;
-        map->mapByte = std::format("{:02X}", line.area);
         g_maps.push_back(std::move(map));
+        mappage::Layer layer{line.label, {}, kTileSide, kTileSide};
+        for (const auto& level : line.levels)
+            layer.levels.push_back({level.scale, level.du, level.dv});
+        source.layers.push_back(std::move(layer));
     }
-    for (std::size_t i = 0; i < g_maps.size(); ++i)
-        if (PwPage* page = host->canvasPage(parent, g_maps[i]->line->label.c_str(), draw, nav, reinterpret_cast<void*>(i)))
-            host->decorate(page, "map", "");
+    source.tile = tilePicture;
+    source.ready = [](std::size_t index) { return g_maps[index]->masksRead.load(); };
+    source.middle = [](std::size_t index) { return middleOf(*g_maps[index]); };
+    source.snapshot = snapshot;
+    source.go = go;
+    mappage::add(host, parent, g_maps.front()->line->label, std::move(source)); // the first layer names it
 }
 
 } // namespace worldmap
