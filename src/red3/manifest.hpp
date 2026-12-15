@@ -59,8 +59,8 @@
 //                                       input.settings"): the free camera moves with them (else keys by position)
 //     gold <command>                    adds {count} money: the Player page's Gold to add ("addmoney({count})")
 //     speed <command>                   sets the game's speed to {speed}: the World page's Game speed ("slow({speed})")
-//     summon <command>                  brings {count} of the creature {alias}: the Summon page ("spawn('{alias}',{count})")
-//     creature <group> <name key> [picture=<texture>] <alias>   a creature the Summon page offers, its name in the
+//     summoner <command>                brings {count} of the creature {alias}: the Summon page ("spawn('{alias}',{count})")
+//     summon <group> <name key> [picture=<texture>] <alias>     a creature the Summon page offers, its name in the
 //                                       game's texts (with texts), its picture in the texture cache (with pictures:
 //                                       "textures\journal\...")
 //     amount <label> default=<amount> <command>   an amount typed on the Player page, run with {count} at each Enter

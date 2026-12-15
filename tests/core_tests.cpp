@@ -2208,11 +2208,11 @@ static void summonLines()
         CHECK(plain && !plain->moveKeysFromInputSettings);
         CHECK(!parseManifest("movekeys other\n", error) && error.starts_with("line 1: movekeys"));
         // Once a creature is dead or gone: its spawner destroyed.
-        const auto un = parseManifest("unsummon Stats/Spawner K2_DestroyActor\n", error);
+        const auto un = parseManifest("summoner remove Stats/Spawner K2_DestroyActor\n", error);
         CHECK(un && un->unsummon && un->unsummon->objectClass == "Stats/Spawner" && un->unsummon->function == "K2_DestroyActor" &&
               un->unsummon->args.empty());
-        CHECK(un && toText(*un).contains("unsummon Stats/Spawner K2_DestroyActor\n"));
-        CHECK(!parseManifest("unsummon Stats/Spawner\n", error) && error.starts_with("line 1: unsummon"));
+        CHECK(un && toText(*un).contains("summoner remove Stats/Spawner K2_DestroyActor\n"));
+        CHECK(!parseManifest("summoner remove Stats/Spawner\n", error) && error.starts_with("line 1: summoner remove"));
     }
     const auto parsed = parseManifest("summoner SpawnAction Spawn {pawn} {definition} {default:AI} {place} {yaw}\n"
                                       "summon Beasts /Game/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C\n"
@@ -2233,7 +2233,7 @@ static void summonLines()
     const auto tabbed = parseManifest("summoner A B\nsummon Beasts /Game/Wolf.Wolf_C\t\"Grey wolf\"\n", error);
     CHECK(tabbed && tabbed->summons[0].title == "Grey wolf");
     // A table giving pictures and names, and the rows the lines take them from, with or without a title.
-    const auto table = parseManifest("summoner A B\nsummontable /Game/Codex/DT_Codex.DT_Codex Image Name\n"
+    const auto table = parseManifest("summoner A B\nsummoner table /Game/Codex/DT_Codex.DT_Codex Image Name\n"
                                      "summon Beasts /Game/Wolf.Wolf_C \"Wolf\" row Monster_Wolf\nsummon Beasts /Game/Bear.Bear_C row Bear\n",
                                      error);
     CHECK(table && table->summonTable && table->summonTable->picture == "Image" && table->summonTable->name == "Name");
@@ -2242,7 +2242,8 @@ static void summonLines()
     CHECK(tableAgain && tableAgain->summonTable && tableAgain->summonTable->path == "/Game/Codex/DT_Codex.DT_Codex" &&
           tableAgain->summons[0].row == "Monster_Wolf" && tableAgain->summons[1].row == "Bear");
     CHECK(!parseManifest("summoner A B\nsummon Beasts /Game/Wolf.Wolf_C row\n", error) && error.starts_with("line 2: summon")); // no row name
-    CHECK(!parseManifest("summontable /Game/T.T Image\n", error) && error.starts_with("line 1: summontable"));                 // a field missing
+    CHECK(!parseManifest("summoner table /Game/T.T Image\n", error) && error.starts_with("line 1: summoner table"));                 // a field missing
+    CHECK(!parseManifest("summontable /Game/T.T Image Name\n", error) && !parseManifest("unsummon Stats/Spawner K2_DestroyActor\n", error)); // the older kinds: gone
     CHECK(!parseManifest("summoner A B\nsummon Beasts /Game/Bear.Bear_C row Bear\n", error) && error.starts_with("summon lines with a row")); // no table
 }
 
@@ -3187,17 +3188,18 @@ static void red4Manifest()
     const std::string flyPlaces = "position player.GetWorldPosition()\nteleport T.Teleport(player, {x} {y} {z} 1, 0 0 0)\n"
                                   "facing player.GetWorldForward()\n";
     const auto flying = red4Lines(flyPlaces + "fly $q = player.GetWorldOrientation(); T.Teleport(player, {x} {y} {z} 1, $q)\n"
-                                              "summoncharacter S.RequestUnitSpawn({key}, {x} {y} {z})\n");
+                                              "summoner character S.RequestUnitSpawn({key}, {x} {y} {z})\n");
     CHECK(flying && flying->facing == "player.GetWorldForward()" && flying->fly.starts_with("$q = ") &&
           flying->summonCharacter == "S.RequestUnitSpawn({key}, {x} {y} {z})");
     CHECK(!red4Lines("position player.GetWorldPosition()\nteleport T.Teleport(player, {x} {y} {z} 1, 0 0 0)\n"
-                     "summoncharacter S.RequestUnitSpawn({key}, {x} {y} {z})\n") &&
-          error.find("summoncharacter needs the position and facing lines") != std::string::npos);
-    const auto rows = red4Lines("summonrow Companions Flathead C.SpawnSubcharacter(Character.spiderbot_new, 3, 0 1 0)\n"
-                                "summonrow \"Police AV\" \"MaxTac AV\" S.RequestAVSpawn(Vehicle.max_tac_av, 20 40, false)\n");
+                     "summoner character S.RequestUnitSpawn({key}, {x} {y} {z})\n") &&
+          error.find("summoner character needs the position and facing lines") != std::string::npos);
+    CHECK(!red4Lines("summonrow Companions Flathead C.Spawn()\n") && !red4Lines("summoncharacter S.Spawn({key})\n")); // the older kinds: gone
+    const auto rows = red4Lines("summon Companions Flathead C.SpawnSubcharacter(Character.spiderbot_new, 3, 0 1 0)\n"
+                                "summon \"Police AV\" \"MaxTac AV\" S.RequestAVSpawn(Vehicle.max_tac_av, 20 40, false)\n");
     CHECK(rows && rows->summonRows.size() == 2 && rows->summonRows[0].group == "Companions" &&
           rows->summonRows[1].label == "MaxTac AV" && rows->summonRows[1].group == "Police AV");
-    CHECK(!red4Lines("summonrow Companions\n") && error.find("summonrow <group> <label> <calls>") != std::string::npos);
+    CHECK(!red4Lines("summon Companions\n") && error.find("summon <group> <label> <calls>") != std::string::npos);
     const auto marks = red4Lines("mark Enemies icon=swords +hostile TSQ_EnemyNPC\n"
                                  "mark \"Loot containers\" icon=chest +treasure TSQ_ALL gameLootContainerBase,gameItemDropObject\n");
     const std::vector<std::string> lootClasses{"gameLootContainerBase", "gameItemDropObject"};
@@ -3214,7 +3216,7 @@ static void red4Manifest()
           unless->marks[1].unless == "IsDead" && unless->marks[1].classes.empty());
     CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless Is.Empty\n")); // not a getter's name
     CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL unless\n"));
-    const auto summoning = red4Lines("summon $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
+    const auto summoning = red4Lines("summoner $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
     CHECK(summoning && summoning->summon.ends_with("SummonVehicle(true, {type}, {key}, false)"));
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A
     CHECK(mixed && mixed->toggles[0].order < mixed->holds[0].order);
@@ -3595,13 +3597,14 @@ static void memoryCatalog()
     badLevel.replace(badLevel.find("levels=1,0.75"), 13, "levels=1,0");
     CHECK(!memoryLines(mapHead + badLevel) && error.contains("worldmap <label>"));
     const auto layered = memoryLines(mapHead + mapLine + "worldmap Under area=3C world=1,2,1 tiles=a,b masks=c:1 levels=1 pieces=T:100-105 flag=4 "
-                                                          "only=0C,0D M01_{level}_{x}_{y}_{mask}\nmapframes WorldMapLegacyConvParam from=4:8 to=14:18\n");
+                                                          "only=0C,0D M01_{level}_{x}_{y}_{mask}\nmap frames WorldMapLegacyConvParam from=4:8 to=14:18\n");
     CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[1].only == std::vector<std::uint32_t>({0x0C, 0x0D}) &&
           layered->worldMaps[0].only.empty() && layered->mapFrames && layered->mapFrames->table == "WorldMapLegacyConvParam" &&
           layered->mapFrames->from == 4 && layered->mapFrames->fromPosition == 8 && layered->mapFrames->to == 0x14 &&
           layered->mapFrames->toPosition == 0x18);
-    CHECK(!memoryLines(mapHead + mapLine + "mapframes T from=4 to=14:18\n") && error.contains("mapframes <Table>"));
-    CHECK(!memoryLines(mapHead + "mapframes T from=4:8 to=14:18\n") && error.contains("mapframes goes with worldmap"));
+    CHECK(!memoryLines(mapHead + mapLine + "map frames T from=4 to=14:18\n") && error.contains("map frames <Table>"));
+    CHECK(!memoryLines(mapHead + "map frames T from=4:8 to=14:18\n") && error.contains("map frames goes with worldmap"));
+    CHECK(!memoryLines(mapHead + mapLine + "mapframes T from=4:8 to=14:18\n") && error.contains("unknown line kind")); // the older kind: gone
     std::string badOnly = mapLine;
     badOnly.replace(badOnly.find(" flag=4"), 7, " flag=4 only=1FF");
     CHECK(!memoryLines(mapHead + badOnly) && error.contains("worldmap <label>"));
@@ -3731,12 +3734,12 @@ static void memoryCatalog()
     const std::string summonHead = catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nbase Range +code 40 55 56\ntick Spawn\n"
                                                  "items Spirits names=10 kind=40000000 Goods byte@3E=7\n";
     CHECK(!memoryLines(catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nitems Spirits names=10 kind=40000000 Goods byte@3E=7\n"
-                                     "summon Spirits World 1E538 0 20=int:1\n") &&
+                                     "summoner Spirits World 1E538 0 20=int:1\n") &&
           error.contains("need a tick line"));
     const auto summoned = memoryLines(summonHead + "position World 1E508 190 68 70\narea World 1E508 6D0\n"
-                                                   "summon Spirits World 1E538 0 A0=position+1.5,0,1.5 3C=int:0 E0=int:{id} 20=int:{row@4}\n"
-                                                   "summonkeep Range B5=byte:1 B7=byte:0 if 3C=int:0 E4=int:{id}\n"
-                                                   "unsummon World 1E538 0 28=byte:1\n");
+                                                   "summoner Spirits World 1E538 0 A0=position+1.5,0,1.5 3C=int:0 E0=int:{id} 20=int:{row@4}\n"
+                                                   "summoner keep Range B5=byte:1 B7=byte:0 if 3C=int:0 E4=int:{id}\n"
+                                                   "summoner remove World 1E538 0 28=byte:1\n");
     CHECK(summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon);
     if (summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon) {
         using Source = xm::memory::SummonField::Source;
@@ -3751,24 +3754,25 @@ static void memoryCatalog()
               summoned->summonKeep->conditions[1].source == Source::Id);
         CHECK(summoned->unsummon->fields.size() == 1 && summoned->unsummon->fields[0].at == 0x28 && summoned->unsummon->fields[0].number == 1);
     }
-    CHECK(!memoryLines(summonHead + "summon Other World 1E538 0 20=int:1\n") && error.contains("no items line of that group"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 A0=position\n") && error.contains("needs a position line"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0\n") && error.contains("summon <Group>"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=float:{id}\n") && error.contains("not a field"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{row@x}\n") && error.contains("not a field"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 A0=position+1,2\n") && error.contains("not a field"));
-    CHECK(!memoryLines(summonHead + "unsummon World 1E538 0 28=byte:1\n") && error.contains("need a summon line"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nunsummon World 1E538 0 A0=position\n") &&
-          error.contains("unsummon: position needs a position line"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Range B5=byte:1\n") &&
-          error.contains("summonkeep <function>"));
+    CHECK(!memoryLines(summonHead + "summoner Other World 1E538 0 20=int:1\n") && error.contains("no items line of that group"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 A0=position\n") && error.contains("needs a position line"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0\n") && error.contains("summoner <Group>"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=float:{id}\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{row@x}\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 A0=position+1,2\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summoner remove World 1E538 0 28=byte:1\n") && error.contains("need a summoner line"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner remove World 1E538 0 A0=position\n") &&
+          error.contains("summoner remove: position needs a position line"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner keep Range B5=byte:1\n") &&
+          error.contains("summoner keep <function>"));
     // Foes: the characters of the map files, summoned through a spirit's summon.
     const std::string foesLines = "treasurefiles /map/m{a}_{b}_{c}_{d}.msb.dcx 60 42 36 0\nfoes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8 npc=C\n";
-    const std::string spiritLine = "summon Spirits World 1E538 0 20=int:{id}\n";
+    const std::string spiritLine = "summoner Spirits World 1E538 0 20=int:{id}\n";
     const auto foes = memoryLines(summonHead + spiritLine + foesLines +
-                                  "foesummon bosses=Bosses enemies=Enemies ash=200000 buddy=BuddyParam:20000000:8:C npc=NpcParam team=133:47 "
+                                  "foes summon bosses=Bosses enemies=Enemies ash=200000 buddy=BuddyParam:20000000:8:C npc=NpcParam team=133:47 "
                                   "life=24:1000 names=18:900000000:10000:1000\n");
     CHECK(foes && foes->foes && foes->foeSummon);
+    CHECK(!memoryLines(summonHead + spiritLine + foesLines + "foesummon bosses=B\n") && !memoryLines(summonHead + "unsummon World 1E538 0 28=byte:1\n")); // the older kinds: gone
     if (foes && foes->foes && foes->foeSummon) {
         CHECK(foes->foes->parts == 5 && foes->foes->kindAt == 0xC && foes->foes->kind == 2 && foes->foes->data == 0x68 && foes->foes->think == 8 &&
               foes->foes->npc == 0xC);
@@ -3780,23 +3784,23 @@ static void memoryCatalog()
     }
     CHECK(!memoryLines(summonHead + "foes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8 npc=C\n") && error.contains("foes: needs treasurefiles"));
     const auto foesPictured = memoryLines(summonHead + spiritLine + foesLines +
-                                      "foesummon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n"
-                                      "foepictures 2100=200000 4750=2950\n");
+                                      "foes summon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n"
+                                      "foes pictures 2100=200000 4750=2950\n");
     CHECK(foesPictured && foesPictured->foePictures.size() == 2 && (foesPictured->foePictures[1] == std::pair<std::uint32_t, std::uint32_t>(4750, 2950)));
-    CHECK(!memoryLines(summonHead + "foepictures 2100=200000\n") && error.contains("foepictures: needs a foesummon"));
-    CHECK(!memoryLines(summonHead + "foepictures 2100\n") && error.contains("foepictures <model>=<row>"));
-    CHECK(!memoryLines(summonHead + foesLines + "foesummon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n") &&
-          error.contains("foesummon: needs"));
+    CHECK(!memoryLines(summonHead + "foes pictures 2100=200000\n") && error.contains("foes pictures: needs a foes summon"));
+    CHECK(!memoryLines(summonHead + "foes pictures 2100\n") && error.contains("foes pictures <model>=<row>"));
+    CHECK(!memoryLines(summonHead + foesLines + "foes summon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n") &&
+          error.contains("foes summon: needs"));
     CHECK(!memoryLines(summonHead + "foes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8\n") && error.contains("foes magic="));
     CHECK(!memoryLines(summonHead + spiritLine + foesLines +
-                       "foesummon bosses=B enemies=E ash=1 buddy=B:2:8 npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n") &&
-          error.contains("foesummon bosses="));
+                       "foes summon bosses=B enemies=E ash=1 buddy=B:2:8 npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n") &&
+          error.contains("foes summon bosses="));
     CHECK(!memoryLines(summonHead + spiritLine + foesLines +
-                       "foesummon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:300 life=24:1000 names=18:9:10000:1000\n") &&
-          error.contains("foesummon bosses=")); // a team is a byte
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep World B5=byte:1 if 3C=int:0\n") &&
+                       "foes summon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:300 life=24:1000 names=18:9:10000:1000\n") &&
+          error.contains("foes summon bosses=")); // a team is a byte
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner keep World B5=byte:1 if 3C=int:0\n") &&
           error.contains("no function"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Missing B5=byte:1 if 3C=int:0\n") &&
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner keep Missing B5=byte:1 if 3C=int:0\n") &&
           error.contains("no base line names Missing"));
     // The Inventory page: the entries' place and form, and how many are used.
     const auto carried = memoryLines(catalogHead + "items X names=10 kind=0 Goods\n"
@@ -4187,7 +4191,7 @@ static void red3Manifest()
         "button \"Restore vitality\" healme()\ndescribe \"Restore vitality\" Vitality back to its maximum.\n"
         "gold addmoney({count})\namount \"Experience to add\" default=1000 addexp({count})\n"
         "switch Invincible god()\nbutton world Fog changeweather('WT_Fog')\nswitch world \"Fast travel\" AllowFT({on})\n"
-        "speed slow({speed})\nsummon spawn('{alias}',{count})\ncreature \"Cursed ones\" werewolf werewolf_lvl2\n"
+        "speed slow({speed})\nsummoner spawn('{alias}',{count})\nsummon \"Cursed ones\" werewolf werewolf_lvl2\n"
         "itembundle content/items.bundle\nitemfiles def_item\ntexts {language}.w3strings\ngive additem('{key}',{count})\n"
         "root CR4Game\nshow Level player.levelManager.level\nshow Crowns player.inv#Crowns\nitems 140 68 58 54\n"
         "position player.transform\nworld activeWorld\nteleport tptopos({x},{y},{z})\ninventory player.inv\n",
@@ -4376,18 +4380,19 @@ static void red3Manifest()
     CHECK(tabbed && tabbed->items.size == 0x98 && tabbed->items.quantity == 0x54);
     CHECK(!red3Lines("root R\nshow Crowns player.inv#Crowns\n") &&
           error.find("needs the items line") != std::string::npos);
-    for (const char* lines : {"summon spawn('{alias}')\n", "creature Beasts wolf wolf\n", "summon spawn('{alias}')\ncreature Beasts wolf wolf\n"})
+    for (const char* lines : {"summoner spawn('{alias}')\n", "summon Beasts wolf wolf\n", "summoner spawn('{alias}')\nsummon Beasts wolf wolf\n"})
         CHECK(!red3Lines(lines) &&
-              error.find("summon, creature and texts") != std::string::npos);
+              error.find("summoner, summon and texts") != std::string::npos);
     // A creature line without its alias, or an alias a command could not quote: refused.
-    for (const char* line : {"creature Beasts wolf\n", "creature Beasts wolf it's\n", "creature Beasts wolf wolf a\n", "creature Beasts wolf size=2 wolf\n"})
+    for (const char* line : {"summon Beasts wolf\n", "summon Beasts wolf it's\n", "summon Beasts wolf wolf a\n", "summon Beasts wolf size=2 wolf\n"})
         CHECK(!red3Lines(line) &&
-              error.find("creature <group>") != std::string::npos);
+              error.find("summon <group>") != std::string::npos);
     // A creature's picture, an option before its alias.
-    const auto summoned = red3Lines("texts t\nsummon spawn('{alias}')\n"
-                                                  "creature Beasts wolf picture=textures\\bestiary_wolf.png wolf_lvl1\n");
+    const auto summoned = red3Lines("texts t\nsummoner spawn('{alias}')\n"
+                                                  "summon Beasts wolf picture=textures\\bestiary_wolf.png wolf_lvl1\n");
     CHECK(summoned && summoned->creatures.size() == 1 && summoned->creatures[0].alias == "wolf_lvl1" &&
           summoned->creatures[0].picture == "textures\\bestiary_wolf.png");
+    CHECK(!red3Lines("texts t\nsummoner spawn('{alias}')\ncreature Beasts wolf wolf_lvl1\n")); // the older kind: gone
     CHECK(manifest->amounts.size() == 1 && manifest->amounts[0].label == "Experience to add" && manifest->amounts[0].amount == "1000" &&
           manifest->amounts[0].command == "addexp({count})");
     CHECK(manifest->toggles.size() == 1 && manifest->toggles[0].label == "Invincible" && manifest->toggles[0].command == "god()");
@@ -4582,14 +4587,15 @@ static void cryManifest()
     CHECK(plain && plain->first == 14 && plain->second.empty());
     CHECK(named && named->first == 14 && named->second == "Épée");
     CHECK(!cry::parseLevel("nil") && !cry::parseLevel("") && !cry::parseLevel("error: x"));
-    const auto summons = cryLines("creature Beasts \"Grey wolf\" Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n");
+    const auto summons = cryLines("summon Beasts \"Grey wolf\" Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n");
     CHECK(summons && summons->summons.size() == 1 && summons->summons[0].group == "Beasts" && summons->summons[0].title == "Grey wolf" &&
           summons->summons[0].entityClass == "Wolf" && summons->summons[0].soul == "f9418bb6-2f37-48f9-bae9-5a382aaa3533");
-    const auto pictured = cryLines("creature Beasts Wolf picture=Icons/wolf.dds Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n");
+    CHECK(!cryLines("creature Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n")); // the older kind: gone
+    const auto pictured = cryLines("summon Beasts Wolf picture=Icons/wolf.dds Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533\n");
     CHECK(pictured && pictured->summons[0].picture == "Icons/wolf.dds" && summons->summons[0].picture.empty());
-    CHECK(!cryLines("creature Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533 more\n"));
-    CHECK(!cryLines("creature Beasts Wolf Wolf not-a-guid\n"));
-    CHECK(!cryLines("creature Beasts Wolf\n"));
+    CHECK(!cryLines("summon Beasts Wolf Wolf f9418bb6-2f37-48f9-bae9-5a382aaa3533 more\n"));
+    CHECK(!cryLines("summon Beasts Wolf Wolf not-a-guid\n"));
+    CHECK(!cryLines("summon Beasts Wolf\n"));
     const auto params = cry::parseManifest(
         "exe G.exe\nengine cryengine\nparamswitch \"Unlimited carry weight\" BaseInventoryCapacity=9999999 MaxBaseInventoryCapacity=9999999\n", error);
     CHECK(params && params->paramSwitches.size() == 1 && params->paramSwitches[0].label == "Unlimited carry weight" &&

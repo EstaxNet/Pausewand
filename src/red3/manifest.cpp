@@ -28,7 +28,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"build", &Manifest::build},
     {"gold", &Manifest::gold},
     {"speed", &Manifest::speed},
-    {"summon", &Manifest::summon},
+    {"summoner", &Manifest::summon},
     {"root", &Manifest::root},
     {"position", &Manifest::position},
     {"world", &Manifest::world},
@@ -277,8 +277,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!parseTarget(row->payload, mark))
                 return bad(usage);
             manifest.marks.push_back(std::move(mark));
-        } else if (key == "creature") {
-            constexpr const char* usage = "creature <group> <name key> [picture=<texture>] <alias>";
+        } else if (key == "summon") {
+            constexpr const char* usage = "summon <group> <name key> [picture=<texture>] <alias>";
             Creature creature;
             std::string after;
             if (!syntax::firstWord(rest, creature.group, after))
@@ -463,7 +463,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     }
     if (manifest.summon.empty() != manifest.creatures.empty() || (!manifest.summon.empty() && manifest.texts.empty())) {
-        error = "the Summon page needs summon, creature and texts lines together";
+        error = "the Summon page needs summoner, summon and texts lines together";
         return std::nullopt;
     }
     if (!manifest.freeCamera.empty() && (manifest.root.empty() || manifest.freeCameraGetter.empty())) {

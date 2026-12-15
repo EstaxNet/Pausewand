@@ -570,9 +570,9 @@ std::string raiseOverlap(const std::vector<Raise>& raises)
     return {};
 }
 
-constexpr std::string_view kSummonUsage = "summon <Group> <place> <hex>=<byte|int|float>:<number|{id}|{row@<hex>}>|position[+<x>,<y>,<z>]...";
-constexpr std::string_view kSummonKeepUsage = "summonkeep <function> <hex>=<kind>:<value>... if <hex>=<kind>:<value>...";
-constexpr std::string_view kUnsummonUsage = "unsummon <place> <hex>=<kind>:<value>...";
+constexpr std::string_view kSummonUsage = "summoner <Group> <place> <hex>=<byte|int|float>:<number|{id}|{row@<hex>}>|position[+<x>,<y>,<z>]...";
+constexpr std::string_view kSummonKeepUsage = "summoner keep <function> <hex>=<kind>:<value>... if <hex>=<kind>:<value>...";
+constexpr std::string_view kUnsummonUsage = "summoner remove <place> <hex>=<kind>:<value>...";
 
 // A summon line's field, "E0=int:{id}", "20=int:{row@4}", "28=byte:1" or "A0=position+1.5,0,1.5"; none when it does
 // not read.
@@ -722,21 +722,21 @@ std::string summonError(const Manifest& manifest)
             return std::format("summon {}: position needs a position line", summon.group);
     }
     if ((manifest.summonKeep || manifest.unsummon) && manifest.summons.empty())
-        return "summonkeep and unsummon lines need a summon line";
+        return "summoner keep and summoner remove lines need a summoner line";
     if (manifest.foes && manifest.treasureFiles.empty())
         return "foes: needs treasurefiles lines (the map files it reads)";
     if (!manifest.foePictures.empty() && !manifest.foeSummon)
-        return "foepictures: needs a foesummon line (the foes it shows)";
+        return "foes pictures: needs a foes summon line (the foes it shows)";
     if (manifest.foeSummon && (!manifest.foes || manifest.summons.empty() || !manifest.messages || !manifest.params))
-        return "foesummon: needs foes, summon, messages and params lines (the foes, the summon it goes through, their names and tables)";
+        return "foes summon: needs foes, summoner, messages and params lines (the foes, the summon it goes through, their names and tables)";
     if (manifest.unsummon && !manifest.position && usesPosition(manifest.unsummon->fields))
-        return "unsummon: position needs a position line";
+        return "summoner remove: position needs a position line";
     if (manifest.summonKeep) {
         const auto function = std::ranges::find(manifest.bases, manifest.summonKeep->function, &Base::name);
         if (function != manifest.bases.end() && !function->code)
-            return std::format("summonkeep: base {} is no function (+code)", manifest.summonKeep->function);
+            return std::format("summoner keep: base {} is no function (+code)", manifest.summonKeep->function);
         if (usesPosition(manifest.summonKeep->fields) || usesPosition(manifest.summonKeep->conditions))
-            return "summonkeep: no position there (its fields are the place's own)";
+            return "summoner keep: no position there (its fields are the place's own)";
     }
     return {};
 }
@@ -1030,7 +1030,7 @@ std::optional<Treasures> treasuresOf(std::vector<std::string> words)
 
 constexpr std::string_view kFoesUsage = "foes magic=<text> lists=<hex> parts=<n> kind=<hex>:<n> data=<hex> think=<hex> npc=<hex>";
 constexpr std::string_view kFoeSummonUsage =
-    "foesummon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n> life=<hex>:<n> "
+    "foes summon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n> life=<hex>:<n> "
     "names=<category>:<first id>:<model divisor>:<model step>";
 
 // A foes line; none when it does not read.
@@ -1323,7 +1323,7 @@ std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::strin
     return map;
 }
 
-constexpr std::string_view kMapFramesUsage = "mapframes <Table> from=<hex>:<hex> to=<hex>:<hex>";
+constexpr std::string_view kMapFramesUsage = "map frames <Table> from=<hex>:<hex> to=<hex>:<hex>";
 
 std::optional<Manifest::MapFrames> mapFramesOf(const std::string& rest, std::string& why)
 {
@@ -1398,7 +1398,7 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
     if (!manifest.worldMaps.empty() && (manifest.archives.empty() || !manifest.params || !manifest.eventFlags || !manifest.tile))
         return "worldmap needs the archives, params and eventflags lines, and an area line with tile=";
     if (manifest.mapFrames && manifest.worldMaps.empty())
-        return "mapframes goes with worldmap lines";
+        return "map frames goes with worldmap lines";
     if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
         return "pictures needs an archives line and the Add items page's lines";
     if (manifest.freeCamera && (manifest.freeCamera->view.base.empty() || manifest.freeCamera->move.base.empty() || !manifest.camera))
@@ -1410,6 +1410,52 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "memory")
         return "game, exe and engine memory expected";
     return {};
+}
+
+// The kinds with aspects: "<kind> <aspect> ..." is read as the inner kind's line, by that kind's code; a manifest may not
+// write an inner kind itself. Without an aspect word, the line is the `plain` kind's ("" when an aspect is needed).
+struct Aspects {
+    std::string_view kind, plain;
+    std::array<std::pair<std::string_view, std::string_view>, 3> aspects; // aspect, its inner kind; unused ones empty
+};
+constexpr Aspects kAspects[] = {
+    {"freecamera", "freecamera", {{{"move", "freecameramove"}, {"actions", "freecameraactions"}, {"hold", "freecamerahold"}}}},
+    {"summoner", "summon", {{{"keep", "summonkeep"}, {"remove", "unsummon"}, {}}}},
+    {"foes", "foes", {{{"summon", "foesummon"}, {"pictures", "foepictures"}, {}}}},
+    {"map", "", {{{"frames", "mapframes"}, {}, {}}}},
+};
+
+// A line's kind and rest as the code below reads them: an aspect's line turned into its inner kind's; false, with why,
+// for an inner kind written itself or a kind missing its aspect.
+bool innerKind(std::string& key, std::string& rest, std::string& why)
+{
+    for (const Aspects& entry : kAspects) {
+        std::string list; // its aspects, as the error says them
+        for (const auto& [aspect, inner] : entry.aspects)
+            if (!aspect.empty())
+                list += (list.empty() ? "" : "|") + std::string(aspect);
+        const bool innerWritten = std::ranges::any_of(entry.aspects, [&](const auto& pair) { return !pair.second.empty() && key == pair.second; }) ||
+                                  (key == entry.plain && key != entry.kind);
+        if (innerWritten) {
+            why = std::format("unknown line kind \"{}\" (now \"{} {} ...\")", key, entry.kind, entry.plain.empty() ? list : "[" + list + "]");
+            return false;
+        }
+        if (key != entry.kind)
+            continue;
+        std::string aspect, after;
+        syntax::firstWord(rest, aspect, after);
+        const auto found = std::ranges::find(entry.aspects, aspect, &std::pair<std::string_view, std::string_view>::first);
+        if (found != entry.aspects.end() && !aspect.empty()) {
+            key = std::string(found->second), rest = after;
+        } else if (entry.plain.empty()) {
+            why = std::format("{} {} ...", entry.kind, list);
+            return false;
+        } else {
+            key = std::string(entry.plain);
+        }
+        return true;
+    }
+    return true;
 }
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
@@ -1427,15 +1473,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             error = syntax::at(line.number, why.empty() ? usage : usage + ": " + why);
             return std::nullopt;
         };
-        // The free camera's aspects: "freecamera move|actions|hold ...", read by the code of their inner kinds
-        // (freecameramove...), which a manifest may not write itself.
-        if (key == "freecameramove" || key == "freecameraactions" || key == "freecamerahold")
-            return bad(std::format("unknown line kind \"{}\" (the free camera's lines are \"freecamera move|actions|hold ...\")", key));
-        if (key == "freecamera") {
-            std::string aspect, after;
-            if (syntax::firstWord(rest, aspect, after) && (aspect == "move" || aspect == "actions" || aspect == "hold"))
-                key = "freecamera" + aspect, rest = after;
-        }
+        // A kind's aspect ("summoner keep ...") read as its inner kind's line ("summonkeep ..."), by the code below.
+        if (std::string said; !innerKind(key, rest, said))
+            return bad(said); // said whole: bad() would add `why` after it
         // A row whose payload holds a place: the row, and its payload's words; none when the row does not read.
         const auto placeRow = [&](std::initializer_list<std::string_view> options, syntax::Pages pages = syntax::Pages::Player,
                                   std::initializer_list<std::string_view> flags = {}) -> std::optional<std::pair<syntax::Row, std::vector<std::string>>> {
@@ -1685,11 +1725,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 const auto model = equal != std::string::npos ? wholeNumber<std::uint32_t>(word.substr(0, equal)) : std::nullopt;
                 const auto row = equal != std::string::npos ? wholeNumber<std::uint32_t>(word.substr(equal + 1)) : std::nullopt;
                 if (!model || !row)
-                    return bad("foepictures <model>=<row>...");
+                    return bad("foes pictures <model>=<row>...");
                 manifest.foePictures.emplace_back(*model, *row);
             }
             if (words.empty())
-                return bad("foepictures <model>=<row>...");
+                return bad("foes pictures <model>=<row>...");
         } else if (key == "treasurefiles") {
             auto files = treasureFilesOf(wordsOf(rest));
             if (!files)

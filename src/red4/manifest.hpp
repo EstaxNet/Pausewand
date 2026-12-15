@@ -74,18 +74,18 @@
 //                                            camera component ("$camera = player.GetFPPCameraComponent()"), moved by
 //                                            its local transform, put back when turned off
 //     facing <calls>                         where the character faces: the last call's result, a Vector4
-//                                            ("player.GetWorldForward()"); with position, what fly and summoncharacter
+//                                            ("player.GetWorldForward()"); with position, what fly and summoner character
 //                                            start from
 //     fly <calls>                            the World page's Fly: these calls move the character to {x} {y} {z},
 //                                            keeping its orientation in the same tick (read then given back: a mouse
 //                                            turn is never undone)
-//     summon <calls>                         the Summon page: the garage's vehicles (the vehicle system's
+//     summoner <calls>                       the Summon page: the garage's vehicles (the vehicle system's
 //                                            GetPlayerVehicles, named from TweakDB), one summoned by these calls, its
 //                                            record {key} (0x...) and its type {type} (Bike 0, Car 1)
-//     summoncharacter <calls>                the Summon page's characters (TweakDB's named ones, filed by their
+//     summoner character <calls>             the Summon page's characters (TweakDB's named ones, filed by their
 //                                            affiliation): these calls bring the record {key} (0x...) to {x} {y} {z}, a
 //                                            few metres behind the character
-//     summonrow <group> <label> <calls>      a tile of its own on the Summon page, filed under <group>: these calls run
+//     summon <group> <label> <calls>         a tile of its own on the Summon page, filed under <group>: these calls run
 //                                            when it is picked (a companion, a vehicle the garage does not hold)
 //     bindings <file>                        the player's keys, the free camera's: their user settings file under
 //                                            %LOCALAPPDATA% ("<studio>\<game>\UserSettings.json")
@@ -129,7 +129,7 @@ struct Line {
     std::string off;    // a switch's off calls (its call: the on ones), a hold's at its turning off
     int every = 0;      // a hold's or a held choice's period in milliseconds (0: the module's own)
     int order = 0;      // its line in the manifest: a page's holds and switches shown in the manifest's order
-    std::string group;  // a summonrow's group on the Summon page
+    std::string group;  // a summon line's group on the Summon page
     std::vector<float> options; // a choice's: its factors (the first 1) or, with `amounts`, its amounts (the first 0)
     bool amounts = false;
     bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
@@ -159,7 +159,7 @@ struct Manifest {
     std::vector<Line> choices, worldChoices; // call: the on calls, {factor}, {bonus} or {amount} in them
     std::vector<Line> holds, worldHolds; // call: the calls run while on
     std::vector<Line> shows;             // call: the calls whose last result is shown
-    std::vector<Line> summonRows;        // the Summon page's own tiles (summonrow lines)
+    std::vector<Line> summonRows;        // the Summon page's own tiles (summon lines)
     std::vector<MarkLine> marks;         // the Overlay page's switches
     std::map<std::string, std::string> descriptions;
     std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on

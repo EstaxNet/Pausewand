@@ -459,17 +459,17 @@ struct ManifestRecipes {
 // function gets it called (an asynchronous action).
 //     summoner SpawnAction Spawn {pawn} {definition} {default:AIDefinition} {place} {yaw}
 //     summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf"
-// A summontable line names a DataTable of the game whose rows give a creature its picture (a soft reference to a
+// A summoner table line names a DataTable of the game whose rows give a creature its picture (a soft reference to a
 // texture) and its name in the game's language (an FText): a summon line takes them from the row it names after "row"
 // (the inventory's icon offsets lead from the texture to the Direct3D one); the name only when the line has no title
 // (a variant keeps its own, with its base's picture).
-//     summontable /Game/Codex/DT_Codex.DT_Codex Image Name
+//     summoner table /Game/Codex/DT_Codex.DT_Codex Image Name
 //     summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf" row Wolf
 struct ManifestSummon {
     std::string group;
     std::string path;
     std::string title; // empty: from the path
-    std::string row;   // the summontable's row giving its picture and name; empty: none
+    std::string row;   // the summoner table's row giving its picture and name; empty: none
 
     // The title shown: its own, else the asset's name without a type prefix (one ending in "Def", or in capitals) and
     // the class suffix, underscores as spaces ("/Game/A/CreatureDef_Wolf.CreatureDef_Wolf_C": "Wolf").
@@ -633,7 +633,7 @@ struct Manifest {
     bool overlayHidesWithCursor = false;
     std::optional<ManifestRecipes> recipes;
     std::optional<ManifestCall> summoner;
-    // unsummon <path from the creature> <function> [arguments]: called once a summoned creature is dead or gone, on an
+    // summoner remove <path from the creature> <function> [arguments]: called once a summoned creature is dead or gone, on an
     // object reached from it (its spawner, destroyed so the game neither keeps nor saves it).
     std::optional<ManifestCall> unsummon;
     std::vector<ManifestSummon> summons;

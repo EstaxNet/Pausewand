@@ -71,7 +71,7 @@ pictures ../../content/texture.cache gui_new\
 give additem('{key}',{count})
 remove removeitem('{key}')
 summon spawn('{alias}',{count})
-creature Beasts wolf picture=textures\journal\bestiary\wolf.png wolf
+summon Beasts wolf picture=textures\journal\bestiary\wolf.png wolf
 ```
 
 The rows follow the grammar every engine's manifest shares: `<kind> [world] <label> [options] <command>`. A label with
@@ -122,8 +122,8 @@ would look like one). Lines starting with `#` are comments; a line starting with
 | `pictures <cache> <part>` | The items' pictures: the texture cache holding them, each under its item's icon path after `<part>`. Each item's weight (from its base abilities) and value (its price) are shown beside it too. |
 | `give <command>` | Adds `{count}` of the item `{key}`. Needs `itembundle`, `itemfiles` and `texts`. |
 | `remove <command>` | The Inventory page's Remove: `{count}` at once, or one each time when the command has no `{count}`; never more than is carried. |
-| `summon <command>` | Brings `{count}` of the creature `{alias}`: the Summon page. |
-| `creature <group> <name key> [picture=<texture>] <alias>` | A creature the Summon page offers: its name from the game's texts, its picture from the texture cache (with `pictures`). |
+| `summoner <command>` | Brings `{count}` of the creature `{alias}`: the Summon page. |
+| `summon <group> <name key> [picture=<texture>] <alias>` | A creature the Summon page offers: its name from the game's texts, its picture from the texture cache (with `pictures`). |
 
 ### The Overlay page
 

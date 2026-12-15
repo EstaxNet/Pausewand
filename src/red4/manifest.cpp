@@ -25,14 +25,14 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},
     {"give", &Manifest::give},       {"remove", &Manifest::remove},
     {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings}, {"fly", &Manifest::fly},
-    {"facing", &Manifest::facing},   {"summoncharacter", &Manifest::summonCharacter},
-    {"summon", &Manifest::summon},   {"title", &Manifest::title},
+    {"facing", &Manifest::facing},   {"summonercharacter", &Manifest::summonCharacter},
+    {"summoner", &Manifest::summon}, {"title", &Manifest::title},
     {"inmenu", &Manifest::inMenu},
 };
 
 // The single keys whose value is calls, checked as the rows' are.
 constexpr std::string_view kCallKeys[] = {"gold",   "speed",      "position", "teleport", "fov",    "setfov",         "give",
-                                          "remove", "freecamera", "summon",   "fly",      "facing", "summoncharacter",
+                                          "remove", "freecamera", "summoner", "fly",      "facing", "summonercharacter",
                                           "title",  "inmenu"};
 
 // The keys that only work as a pair, and what the pair is for.
@@ -43,7 +43,7 @@ constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::stri
 
 // The lines that start from where the character stands and faces: they need the position and facing lines.
 constexpr std::pair<std::string Manifest::*, std::string_view> kFromTheCharacter[] = {
-    {&Manifest::fly, "fly"}, {&Manifest::summonCharacter, "summoncharacter"}};
+    {&Manifest::fly, "fly"}, {&Manifest::summonCharacter, "summoner character"}};
 
 constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a few frames
 
@@ -244,8 +244,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     int order = 0;
     for (const syntax::Line& line : *read) {
         ++order;
-        const std::string& key = line.kind;
-        const std::string& rest = line.rest;
+        std::string key = line.kind;
+        std::string rest = line.rest;
+        // "summoner character <calls>": the characters' summoner, read as its inner kind (a manifest may not write it).
+        if (key == "summonercharacter")
+            key = "unknown:" + key;
+        if (std::string aspect, after; key == "summoner" && syntax::firstWord(rest, aspect, after) && aspect == "character")
+            key = "summonercharacter", rest = after;
         const auto bad = [&](std::string_view usage) {
             error = syntax::at(line.number, usage);
             return std::nullopt;
@@ -308,11 +313,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !callsRead(row->payload, why))
                 return said("amount [world] <label> default=<amount> <calls>");
             onPage(*row, manifest.amounts, manifest.worldAmounts).push_back({row->label, row->payload, row->option("default")});
-        } else if (key == "summonrow") {
+        } else if (key == "summon") {
+            // A tile of the Summon page: its group, its label, its calls. A group starting like a call's variable ("$q")
+            // is the older summon line (the vehicles' calls, now summoner): refused rather than read as a tile.
             std::string group, row;
             const auto tile = syntax::firstWord(rest, group, row) ? syntax::row(row, syntax::Pages::Player, why) : std::nullopt;
-            if (!tile || group.empty() || !syntax::onlyKnown(*tile, {}, {}, why) || !callsRead(tile->payload, why))
-                return said("summonrow <group> <label> <calls>");
+            if (!tile || group.empty() || group.starts_with('$') || !syntax::onlyKnown(*tile, {}, {}, why) || !callsRead(tile->payload, why))
+                return said("summon <group> <label> <calls>");
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "mark") {
             constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [unless <Getter>]";

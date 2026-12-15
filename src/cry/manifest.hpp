@@ -50,7 +50,7 @@
 //                                       cheat-protected ones too (the engine's dev mode on while it runs)
 //
 // The Summon page:
-//     creature <group> <title> [picture=<dds>] <class> <soul>   a creature (group and title: a word, or quoted),
+//     summon <group> <title> [picture=<dds>] <class> <soul>     a creature (group and title: a word, or quoted),
 //                                       made where the player looks as the engine's spawners make theirs (its own AI);
 //                                       its picture, a DDS in the pictures line's pak
 //

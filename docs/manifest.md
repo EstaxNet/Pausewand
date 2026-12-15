@@ -655,7 +655,7 @@ recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients
 ```
 summoner <class> <function> <arguments> [then <class or {made}> <function> <arguments>]...
 summon <group> </class/path.Class_C> ["title"] [row <name>]
-summontable </table/path.Table> <picture field> <name field>
+summoner table </table/path.Table> <picture field> <name field>
 ```
 
 Summon lines without a summoner line are refused. The Summon page, after the inventory pages, is a grid of the summon lines' creatures, filed by group. Enter makes the
@@ -680,9 +680,9 @@ A game that makes its characters in several steps gets them after `then`: each s
 or of the object the step before gave back (`{made}`, followed by object fields: `{made}/SpawnedActor`); `{made}` is
 also a word for that object, `{class}` the definition's class itself, `{transform}` the place and a facing toward the player
 as a transform, `{rotation}` a rotator facing the player (a creature made looking away does not see them). A single step that gives back an object with an `Activate` function gets it called, as above.
-An `unsummon <path from the creature> <function> [arguments]` line calls that function on an object reached from a
+A `summoner remove <path from the creature> <function> [arguments]` line calls that function on an object reached from a
 creature once it is dead or gone (Remove, or killed in the game): its spawner, destroyed, so that the game neither keeps
-nor saves it (`unsummon Stats/Spawner K2_DestroyActor`).
+nor saves it (`summoner remove Stats/Spawner K2_DestroyActor`).
 
 Each step runs about a tenth of a second after the one before, as the game finishes what it started over the next frames; a
 step on a field of `{made}` still empty (a character the game loads first) waits for it, 15 s at most.
@@ -698,7 +698,7 @@ counted too. Several tiles are summoned one after the other, each once the
 last one's creatures have appeared (15 s at most): loading a definition while the game still loads the last ones crashed
 a game, and what appears near the place asked is then that tile's.
 
-Pictures and names: a `summontable` line names a DataTable of the game whose rows give a creature a picture (a soft
+Pictures and names: a `summoner table` line names a DataTable of the game whose rows give a creature a picture (a soft
 reference to a texture) and a name in the game's language (an FText), such as a bestiary the game shows in its journal.
 A summon line takes them from the row it names after `row`; the name replaces its title only when the line has none, so
 a variant keeps its own title with its base's picture. The pictures need the inventory's `icon` line (its offsets lead
@@ -707,7 +707,7 @@ Groups are shown through the menu's translations when it has them (Beasts, Monst
 game's translations file.
 
 ```
-summontable /Game/Codex/DT_Codex.DT_Codex Image Name
+summoner table /Game/Codex/DT_Codex.DT_Codex Image Name
 summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C row Wolf
 ```
 

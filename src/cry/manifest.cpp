@@ -273,9 +273,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (divides && std::ranges::contains(multiplier.factors, 0.0f))
                 return bad(std::string(usage) + ": a factor of 0 with a /<key>");
             manifest.paramMultipliers.push_back(std::move(multiplier));
-        } else if (key == "creature") {
-            // creature <group> <title> [picture=<dds>] <class> <soul>
-            constexpr const char* usage = "creature <group> <title> [picture=<dds>] <class> <soul GUID>";
+        } else if (key == "summon") {
+            // summon <group> <title> [picture=<dds>] <class> <soul>
+            constexpr const char* usage = "summon <group> <title> [picture=<dds>] <class> <soul GUID>";
             Summon summon;
             std::string after, more;
             if (!syntax::firstWord(rest, summon.group, after))

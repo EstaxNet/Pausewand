@@ -918,6 +918,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string after;
             syntax::firstWord(rest, worldLabel, after);
         }
+        // The summoner's aspects: "summoner table|remove ...", read by the code of their inner kinds (summontable,
+        // unsummon), which a manifest may not write itself.
+        if (key == "summontable" || key == "unsummon") {
+            error = std::format("line {}: unknown line kind \"{}\" (now \"summoner table|remove ...\")", number, key);
+            return std::nullopt;
+        }
+        if (std::string aspect, after; key == "summoner" && syntax::firstWord(rest, aspect, after) && (aspect == "table" || aspect == "remove"))
+            key = aspect == "table" ? "summontable" : "unsummon", rest = after;
         std::string mapAspect; // a map line's ("map regions ..."): read as the older line, its errors in its own words
         const MapLineError mapError{error, mapAspect, number};
         if (key == "map") {
@@ -1140,7 +1148,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "unsummon") {
             manifest.unsummon = callLine(rest);
             if (!manifest.unsummon) {
-                error = std::format("line {}: unsummon <path from the creature> <function> <arguments>", number);
+                error = std::format("line {}: summoner remove <path from the creature> <function> <arguments>", number);
                 return std::nullopt;
             }
         } else if (key == "summontable") {
@@ -1148,7 +1156,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             Manifest::SummonTable table;
             std::string extra;
             if (!(parts >> table.path >> table.picture >> table.name) || !table.path.starts_with('/') || parts >> extra) {
-                error = std::format("line {}: summontable </table/path.Table> <picture field> <name field>", number);
+                error = std::format("line {}: summoner table </table/path.Table> <picture field> <name field>", number);
                 return std::nullopt;
             }
             manifest.summonTable = std::move(table);
@@ -1866,7 +1874,7 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     if (manifest.recipes)
         text += std::format("recipes {} {} {} {}\n", manifest.recipes->objectClass, manifest.recipes->function, manifest.recipes->table,
                             manifest.recipes->ingredients);
-    for (const auto& [key, call] : {std::pair{"summoner", &manifest.summoner}, std::pair{"unsummon", &manifest.unsummon}})
+    for (const auto& [key, call] : {std::pair{"summoner", &manifest.summoner}, std::pair{"summoner remove", &manifest.unsummon}})
         if (*call) {
             text += std::format("{} {} {}", key, (*call)->objectClass, (*call)->function);
             for (const std::string& arg : (*call)->args)
@@ -1877,7 +1885,7 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("summon {} {}{}{}\n", labelWord(summon.group), summon.path, summon.title.empty() ? "" : " \"" + summon.title + "\"",
                             summon.row.empty() ? "" : " row " + summon.row);
     if (manifest.summonTable)
-        text += std::format("summontable {} {} {}\n", manifest.summonTable->path, manifest.summonTable->picture, manifest.summonTable->name);
+        text += std::format("summoner table {} {} {}\n", manifest.summonTable->path, manifest.summonTable->picture, manifest.summonTable->name);
     for (const ManifestStop& stop : manifest.stops)
         text += std::format("stop \"{}\" {} 0x{:X}\n", stop.label, stop.objectClass, stop.offset);
     for (const ManifestLiteral& literal : manifest.literals)

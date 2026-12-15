@@ -104,7 +104,7 @@
 //                                       Several lines: the layers of one Map page (Tab changes it, it opens on the
 //                                       character's); only=<hex>,... the map bytes a layer shows (an underground's),
 //                                       each place of another map shown on the layer without only= of its frame
-//     mapframes <Table> from=<hex>:<hex> to=<hex>:<hex>   the game's conversions between frames: each row of the table
+//     map frames <Table> from=<hex>:<hex> to=<hex>:<hex>  the game's conversions between frames: each row of the table
 //                                       a place in one map (an area int at the first offset, three floats at the
 //                                       second) and the same place in another: a place in a map of no worldmap line
 //                                       (a dungeon) turned into a worldmap's frame through them, two hops at most
@@ -118,21 +118,21 @@
 //     storagecount <place>              how many are used: with a tick line, a give the game refused is then told
 //                                       apart (nothing more carried nor stored), rather than said added
 // The Summon page (with the Add items page's lines): the items of a group summoned by writing the game's own request.
-//     summon <Group> <place> <field>=<value>...   the page offers the items of that items line's group; Enter writes the
+//     summoner <Group> <place> <field>=<value>... the page offers the items of that items line's group; Enter writes the
 //                                       fields at the place, in their order, on the game's thread (a tick line). A field is
 //                                       <hex>=<byte|int|float>:<value>, the value a number, {id} (the item's row) or
 //                                       {row@<hex>} (an int of its row's data); or <hex>=position[+<x>,<y>,<z>]: the
 //                                       position line's three floats, moved by those
-//     summonkeep <function> <field>=<value>... while <field>=<value>...   after each call of the function (+code, its
+//     summoner keep <function> <field>=<value>... if <field>=<value>...   after each call of the function (+code, its
 //                                       arguments all in registers), when its first argument is a summon line's
 //                                       place and every while field holds (relative to it, {id} the last summoned),
 //                                       the fields are written there: what the game would undo kept
-//     unsummon <place> <field>=<value>...   the Summon page's Remove: those fields written at the place
+//     summoner remove <place> <field>=<value>... the Summon page's Remove: those fields written at the place
 //     foes magic=<text> lists=<hex> parts=<n> kind=<hex>:<n> data=<hex> think=<hex> npc=<hex>   the characters the
 //                                       treasurefiles lines' map files place (a part of that kind, its data's pointer,
 //                                       there its AI's and its character's rows)
-//     foepictures <model>=<row>...   a foe of that model shown with the icon of the item of that row (the ash's kind)
-//     foesummon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n>
+//     foes pictures <model>=<row>... a foe of that model shown with the icon of the item of that row (the ash's kind)
+//     foes summon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n>
 //         life=<hex>:<n> names=<category>:<first>:<divisor>:<step>   those foes on the Summon page, named, in two groups
 //                                       (bosses from that health up), summoned through the ash's summon, its row holding
 //                                       the foe's character and AI for it; the World page's switch makes them allies
@@ -358,7 +358,7 @@ struct Multiplier {
     std::optional<Source> from;
 };
 
-// A field a summon, summonkeep or unsummon line writes, or a while condition reads.
+// A field a summoner, summoner keep or summoner remove line writes, or an if condition reads.
 struct SummonField {
     enum class Source { Number, Id, RowInt, Position } source = Source::Number;
     std::uint32_t at = 0;     // in the place
@@ -492,7 +492,7 @@ struct Foes {
     std::uint32_t lists = 0, parts = 0, kindAt = 0, kind = 0, data = 0, think = 0, npc = 0;
 };
 
-// The foesummon line: a foe of the foes line summoned through a spirit's summon. The summon line's item `ash` (its row
+// The foes summon line: a foe of the foes line summoned through a spirit's summon. The summoner line's item `ash` (its row
 // id) is summoned while its row `buddy` of `buddyTable` holds the foe's character and AI (at `buddyNpc`, `buddyThink`),
 // given back after. In `npcTable` (a character's row): its team's byte at `teamAt`, set to `ally` while an ally is
 // summoned (else the foe's own: hostile), its health at `lifeAt` (a boss from `boss` up). Named from text category
@@ -561,10 +561,10 @@ struct Manifest {
         std::string table;                    // pieces=
         std::vector<std::uint32_t> pieces;    // bit k: the k-th row id
         std::uint32_t flag = 0;               // where a piece's row holds its event flag
-        std::vector<std::uint32_t> only;      // only=: the map bytes drawn on it (through the mapframes line); all others if empty
+        std::vector<std::uint32_t> only;      // only=: the map bytes drawn on it (through the map frames line); all others if empty
     };
     std::vector<WorldMap> worldMaps;      // worldmap lines: the layers of the Map page
-    // The mapframes line: a table whose rows each tie a place of one map (its area int and position) to the same place
+    // The map frames line: a table whose rows each tie a place of one map (its area int and position) to the same place
     // in another, the game's own conversions between frames (a dungeon's to the world's).
     struct MapFrames {
         std::string table;
@@ -579,8 +579,8 @@ struct Manifest {
     std::optional<Treasures> treasures;   // treasures line: with +treasure marks
     std::vector<TreasureFiles> treasureFiles; // treasurefiles lines: the treasures of every map on the Map tab
     std::optional<Foes> foes;                 // foes line: the characters on the maps, with treasurefiles lines
-    std::optional<FoeSummon> foeSummon;       // foesummon line: those summoned, with a foes and a summon line
-    // foepictures lines: a foe's picture, the icon of an item of the game showing it (a spirit's ash, a boss's
+    std::optional<FoeSummon> foeSummon;       // foes summon line: those summoned, with a foes and a summoner line
+    // foes pictures lines: a foe's picture, the icon of an item of the game showing it (a spirit's ash, a boss's
     // remembrance): by model (the foe's character id / foesummon's divisor), that item's row (of the ash's kind).
     std::vector<std::pair<std::uint32_t, std::uint32_t>> foePictures;
     struct OverlayHide {
@@ -617,10 +617,10 @@ struct Manifest {
         std::uint32_t at = 0;
     };
     std::optional<FieldOfView> fov;       // fov line: with params
-    std::vector<Summon> summons;          // summon lines: with the Add items page's lines
-    std::optional<SummonKeep> summonKeep; // summonkeep line: with a summon line
+    std::vector<Summon> summons;          // summoner lines: with the Add items page's lines
+    std::optional<SummonKeep> summonKeep; // summoner keep line: with a summoner line
     std::vector<Write> writes;           // write lines
-    std::optional<Unsummon> unsummon;     // unsummon line: with a summon line
+    std::optional<Unsummon> unsummon;     // summoner remove line: with a summoner line
     std::optional<Inventory> inventory;   // inventory line
     std::optional<Place> inventoryCount;  // inventorycount line
     std::optional<Place> storage, storageCount; // storage and storagecount lines: both, with inventory

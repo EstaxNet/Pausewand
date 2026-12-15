@@ -108,6 +108,9 @@ std::optional<std::string> canonicalOther(std::string_view text, const std::stri
             out += std::format("hold label={} place={} max={:x} count={}\n", h.label, place(h.place), h.max, h.count);
         for (const xm::memory::Regen& r : manifest->regens)
             out += std::format("hold label={} regen={} place={} max={:x}\n", r.label, listOf(r.percents), place(r.place), r.max);
+        if (const auto& frames = manifest->mapFrames)
+            out += std::format("map frames table={} from={:x}:{:x} to={:x}:{:x}\n", frames->table, frames->from, frames->fromPosition,
+                               frames->to, frames->toPosition);
         if (const auto& camera = manifest->freeCamera) {
             out += std::format("freecamera view={} move={} actions={} up={} down={} fast={}", place(camera->view), place(camera->move),
                                camera->actions ? place(*camera->actions) : "-", camera->up, camera->down, camera->fast);
@@ -115,15 +118,28 @@ std::optional<std::string> canonicalOther(std::string_view text, const std::stri
                 out += std::format(" hold={}:{}={}", place(held.place), static_cast<int>(held.kind), held.value);
             out += "\n";
         }
+        // A summon field's every part, as read.
+        const auto fields = [](const std::vector<xm::memory::SummonField>& list) {
+            std::string text;
+            for (const xm::memory::SummonField& f : list)
+                text += std::format(" {}@{:x}:{}={}/{}/{},{},{}", static_cast<int>(f.source), f.at, static_cast<int>(f.kind), f.number, f.rowAt,
+                                    f.moved[0], f.moved[1], f.moved[2]);
+            return text;
+        };
+        for (const xm::memory::Summon& summon : manifest->summons)
+            out += std::format("summoner group={} place={} fields{}\n", summon.group, place(summon.place), fields(summon.fields));
+        if (const auto& remove = manifest->unsummon)
+            out += std::format("summoner remove place={} fields{}\n", place(remove->place), fields(remove->fields));
+        if (const auto& foes = manifest->foes)
+            out += std::format("foes magic={} lists={:x} parts={} kind={:x}:{} data={:x} think={:x} npc={:x}\n", foes->magic, foes->lists,
+                               foes->parts, foes->kindAt, foes->kind, foes->data, foes->think, foes->npc);
+        if (const auto& f = manifest->foeSummon)
+            out += std::format("foes summon {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n", f->bosses, f->enemies, f->ash, f->buddy, f->buddyTable,
+                               f->buddyNpc, f->buddyThink, f->npcTable, f->teamAt, f->ally, f->lifeAt, f->boss, f->nameCategory, f->nameBase,
+                               f->modelDivisor, f->modelStep);
+        for (const auto& [model, row] : manifest->foePictures)
+            out += std::format("foes picture {}={}\n", model, row);
         if (const auto& keep = manifest->summonKeep) {
-            // A summon field's every part, as read.
-            const auto fields = [](const std::vector<xm::memory::SummonField>& list) {
-                std::string text;
-                for (const xm::memory::SummonField& f : list)
-                    text += std::format(" {}@{:x}:{}={}/{}/{},{},{}", static_cast<int>(f.source), f.at, static_cast<int>(f.kind), f.number,
-                                        f.rowAt, f.moved[0], f.moved[1], f.moved[2]);
-                return text;
-            };
             out += std::format("summonkeep function={} fields{} conditions{}\n", keep->function, fields(keep->fields), fields(keep->conditions));
         }
     } else if (engine == "redengine3") {
@@ -133,6 +149,9 @@ std::optional<std::string> canonicalOther(std::string_view text, const std::stri
         for (const xm::red3::MultiplierLine& m : manifest->multipliers)
             out += std::format("choice label={} factors={} paths={}\n", m.label, listOf(m.factors), listOf(m.paths));
         out += std::format("exclude {}\n", listOf(manifest->hiddenTags));
+        out += std::format("summoner {}\n", manifest->summon);
+        for (const xm::red3::Creature& c : manifest->creatures)
+            out += std::format("summon group={} name={} alias={} picture={}\n", c.group, c.nameKey, c.alias, c.picture);
         for (const xm::red3::FactorLine& f : manifest->factorLines)
             out += std::format("choice label={} factors={} base={} divide={} world={} command={}\n", f.label, listOf(f.factors), f.base,
                                f.divide, f.world, f.command);
@@ -140,12 +159,21 @@ std::optional<std::string> canonicalOther(std::string_view text, const std::stri
         const auto manifest = xm::cry::parseManifest(text, error);
         if (!manifest)
             return std::nullopt;
+        for (const xm::cry::Summon& c : manifest->summons)
+            out += std::format("summon group={} title={} class={} soul={} picture={}\n", c.group, c.title, c.entityClass, c.soul, c.picture);
         for (const xm::cry::ParamMultiplier& m : manifest->paramMultipliers) {
             out += std::format("choice label={} factors={}", m.label, listOf(m.factors));
             for (const auto& [key, divided] : m.keys)
                 out += std::format(" {}{}", divided ? "/" : "", key);
             out += "\n";
         }
+    } else if (engine == "redengine4") {
+        const auto manifest = xm::red4::parseManifest(text, error);
+        if (!manifest)
+            return std::nullopt;
+        out += std::format("summoner vehicles={}\nsummoner characters={}\n", manifest->summon, manifest->summonCharacter);
+        for (const xm::red4::Line& row : manifest->summonRows)
+            out += std::format("summon group={} label={} calls={}\n", row.group, row.label, row.call);
     } else {
         error = "no canonical form for engine \"" + engine + "\" yet";
         return std::nullopt;

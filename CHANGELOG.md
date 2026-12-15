@@ -16,6 +16,8 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- Manifests: in every kit, a creature to summon is a `summon` line and the way the game summons a `summoner` line: REDengine 3's and CryEngine's `creature` are `summon`, REDengine 3's `summon <command>` is `summoner`, REDengine 4's `summon`, `summoncharacter` and `summonrow` are `summoner`, `summoner character` and `summon`, the memory kit's `summon`, `summonkeep` and `unsummon` are `summoner`, `summoner keep` and `summoner remove`, its `foesummon` and `foepictures` are `foes summon` and `foes pictures`, the Unreal kit's `summontable` and `unsummon` are `summoner table` and `summoner remove`.
+- Manifests (memory kit): the map's frames are `map frames <Table> ...`, as the Unreal kit's map lines; `mapframes` is no longer read.
 - Manifests (REDengine 3 kit): items left out by a tag are `exclude <tag>`, as in the Unreal kit; `hide` is no longer read.
 - Manifests (memory kit): the free camera's lines are `freecamera move|actions|hold <place> ...`; `freecameramove`, `freecameraactions` and `freecamerahold` are no longer read.
 - Manifests: a regeneration is `hold <label> regen=<percents> ...` in every kit (the Unreal kit's trailing `regen <percent>...` and the memory kit's `regen` line are no longer read); the memory kit's `holdmax` is `hold <label> max=<hex> count=<n> <place>`.
