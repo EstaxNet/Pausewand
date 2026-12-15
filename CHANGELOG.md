@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-15
+
 ### Added
 
 - Games started through me3 (ModEngine 3): the menu reads the mod's files in place of the game's (memory kit: pictures, maps, treasures, characters), and can be one of its DLLs. With online play on, or the Seamless Coop mod loaded, it stays off, as with an anti-cheat.
@@ -22,6 +24,8 @@ date; until then, everything is under "Unreleased".
 - CryEngine kit: a worldmap line's `places=` and `texts=` take several files, a name ending in `*` standing for every one starting so.
 - Unreal kit: `map regions <class>.<function> table=<DataTable> text=<text field>` after a worldmap line: each place's region asked of the game (a few dozen a second), named by the table's row in the game's language: on the cards, the search and the region's progress chip. With `visited=<function>`, the places of regions the player has not been to yet count as not uncovered: the map's "Hide what is not uncovered yet" hides them.
 - Unreal kit: `map pins` and `map pin` lines after a worldmap line: the game's own map pins (a DataTable's places and types) shown by kinds, each with its icon; taken once the game says them done, uncovered once it shows them, their state asked of the game every 10 seconds.
+- Unreal kit: the Map tab's route guided in game (the overlay's goal, with the overlay off too, reached by the character), and `mark ... +map` lines: the things met (a chest, an item, a flower) remembered by layer in the player's store and shown on the map with their kind's icon, used up or not (its progress), as the character goes. A path's `_` finds a blueprint field with a space in its name too ("Item ID"). Mark lines' `loot <path> <table>` and `lootitem <path>`: what an object holds names and pictures it (a chest by its first item, through its loot table's row), on the overlay and the map; `lootmoney <path> <name>` names one holding money only. Each Unreal map a region of its own (its progress chip). A thing's map kind: the first +map line it passes, used up the first whose named and tagged conditions it passes.
+- Map tab: a layer picker at the top left, the layers listed to choose one directly (the character's marked); Tab still changes it.
 
 ### Changed
 
@@ -37,11 +41,6 @@ date; until then, everything is under "Unreleased".
 - Manifests: a choice of factors is one kind in every engine, `choice <label> factors=<1,2,5> ...`: the memory kit's and REDengine 3's `multiplier`, REDengine 3's `factor` (now `choice ... factors=... base=...`), CryEngine's `parammultiplier` and the Unreal kit's `choice ... times` are no longer read.
 - Manifests: the map's lines are one kind, `map <aspect>`, with named options: `map places`, `map place`, `map travel`, `map project`, `map label`, `map marker` (and the new `map regions`, `map pins`, `map pin`) replace `mapplaces`, `mapplace`, `maptravel`, `mapproject`, `maplabel` and `marker`, which are no longer read. A value or a label with spaces is quoted (`field="Trigger ID"`).
 - Unreal kit, things on the map: an actor made while playing (a body's loot bag, its name's number near an int's top) is never remembered, those saved by an older version left out.
-
-### Added
-
-- Unreal kit: the Map tab's route guided in game (the overlay's goal, with the overlay off too, reached by the character), and `mark ... +map` lines: the things met (a chest, an item, a flower) remembered by layer in the player's store and shown on the map with their kind's icon, used up or not (its progress), as the character goes. A path's `_` finds a blueprint field with a space in its name too ("Item ID"). Mark lines' `loot <path> <table>` and `lootitem <path>`: what an object holds names and pictures it (a chest by its first item, through its loot table's row), on the overlay and the map; `lootmoney <path> <name>` names one holding money only. Each Unreal map a region of its own (its progress chip). A thing's map kind: the first +map line it passes, used up the first whose named and tagged conditions it passes.
-- Map tab: a layer picker at the top left, the layers listed to choose one directly (the character's marked); Tab still changes it.
 
 ### Fixed
 
