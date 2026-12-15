@@ -1568,6 +1568,99 @@ bool installed(std::string& error)
     return g_tick != nullptr;
 }
 
+bool readTravelPoints(std::vector<TravelPoint>& points, std::string& error)
+{
+    constexpr std::int64_t kMapPins = 2; // gamemappinsMappinTargetType's Map
+    points.clear();
+    if (!installed(error))
+        return false;
+    bool done = false;
+    const bool ran = onGameThread([&] {
+        const std::uintptr_t rtti = registry();
+        std::uintptr_t klass = 0;
+        const std::uintptr_t system = rtti ? systemNamed(rtti, "gamemappinsMappinSystem", klass) : 0;
+        const std::uintptr_t list = system ? classFunction(klass, nameHash("GetMappins")) : 0; // no system (the main menu): never called without its object
+        static std::uintptr_t localize = 0; // looked for once: globalFunction leaves its list behind at each call, and this one repeats
+        if (rtti && !localize)
+            localize = globalFunction(rtti, nameHash("GetLocalizedTextByKey"));
+        if (!list || half(list + kFuncParamCount) != 2) {
+            error = "no gamemappinsMappinSystem.GetMappins";
+            return;
+        }
+        std::vector<Value> values(2); // the list given to be filled: an empty DynArray, destroyed by its type once read
+        std::memcpy(values[0].data(), &kMapPins, sizeof(kMapPins));
+        const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[1].data());
+        const std::uintptr_t listType = word(pointers(word(list + kFuncParams), 2)[1]);
+        Bytes unused{};
+        done = invoke(rtti, list, system, values, unused, error) && error.empty();
+        const std::uintptr_t entries = done ? word(array) : 0;
+        for (std::uint32_t i = 0; entries && i < std::min(half(array + kArrayCount), kMostRecords); ++i) {
+            const std::uintptr_t pin = word(entries + i * kHandleSize); // a handle: its object first
+            Bytes data{}, name{}, place{};
+            TravelPoint point;
+            if (!pin || !callBare(rtti, pin, "GetPointData", data) || !objectOf(data) || // only a travel point's pin has it
+                !callBare(rtti, objectOf(data), "GetPointDisplayName", name, &point.name) || !callBare(rtti, pin, "GetWorldPosition", place))
+                continue;
+            std::memcpy(&point.x, place.data(), 3 * sizeof(float));
+            constexpr std::string_view kTextKey = "LocKey#"; // a text's number, not the text: a name that is that number
+            if (point.name.starts_with(kTextKey)) {
+                Bytes key{};
+                std::uint64_t number = 0;
+                std::from_chars(point.name.data() + kTextKey.size(), point.name.data() + point.name.size(), number);
+                std::memcpy(key.data(), &number, sizeof(number));
+                point.name = localized(rtti, localize, key);
+            }
+            points.push_back(std::move(point));
+        }
+        callVirtual(listType, kTypeDestruct, array); // freed either way
+    }, kReadWait, error);
+    return ran && done;
+}
+
+bool readEntryStates(const std::vector<std::uint32_t>& entries, std::vector<EntryState>& states, std::string& error)
+{
+    constexpr std::size_t kAtATick = 100;
+    constexpr std::uint32_t kActive = 2, kSucceeded = 3, kFailed = 4; // gameJournalEntryState
+    states.assign(entries.size(), EntryState::Unknown);
+    if (!installed(error))
+        return false;
+    for (std::size_t from = 0; from < entries.size(); from += kAtATick) {
+        bool done = false;
+        const bool ran = onGameThread([&] {
+            const std::uintptr_t rtti = registry();
+            std::uintptr_t klass = 0;
+            const std::uintptr_t journal = rtti ? systemNamed(rtti, "gameJournalManager", klass) : 0;
+            const std::uintptr_t get = journal ? classFunction(klass, nameHash("GetEntry")) : 0; // no journal (the main menu): never called without its object
+            const std::uintptr_t stateOf = journal ? classFunction(klass, nameHash("GetEntryState")) : 0;
+            if (!get || !stateOf || half(get + kFuncParamCount) != 1 || half(stateOf + kFuncParamCount) != 1) {
+                error = "no gameJournalManager.GetEntryState";
+                return;
+            }
+            done = true;
+            for (std::size_t i = from; i < std::min(from + kAtATick, entries.size()); ++i) {
+                std::vector<Value> argument(1);
+                std::memcpy(argument[0].data(), &entries[i], sizeof(entries[i]));
+                Bytes entry{}, state{};
+                if (!invoke(rtti, get, journal, argument, entry, error) || !objectOf(entry)) {
+                    error.clear(); // not in this game's journal (an expansion's, not installed)
+                    continue;
+                }
+                argument[0] = {};
+                std::memcpy(argument[0].data(), entry.data(), entry.size());
+                if (!invoke(rtti, stateOf, journal, argument, state, error)) {
+                    error.clear();
+                    continue;
+                }
+                const std::uint32_t value = state[0]; // the enum's few values: its first byte
+                states[i] = value == kSucceeded || value == kFailed ? EntryState::Done : value == kActive ? EntryState::Active : EntryState::Unknown;
+            }
+        }, kReadWait, error);
+        if (!ran || !done)
+            return false;
+    }
+    return true;
+}
+
 bool readCarried(std::vector<Carried>& carried, std::string& error)
 {
     if (!installed(error))

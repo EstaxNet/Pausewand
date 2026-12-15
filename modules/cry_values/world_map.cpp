@@ -1,6 +1,6 @@
 // The Map tab of a CryEngine game: each layer's tiles read from the game's pak (split DDS: the header in the .dds, the
 // full level in the highest .dds.<k>), decoded on the map's own thread and handed to the menu as pixels; the level's
-// fast travel points read once from its level file and named through the labels table and the game's texts; the
+// fast travel points, and the places the map pin lines show, read once from its files and named in the game's texts; the
 // character's place read on the map's thread a few times a second.
 
 #include "world_map.hpp"
@@ -14,15 +14,21 @@
 
 #include <pausewand.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <format>
+#include <iterator>
 #include <mutex>
+#include <ranges>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <unordered_map>
 
@@ -35,17 +41,20 @@ using Line = xm::cry::WorldMap;
 
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr int kMostSplit = 9;                         // a split DDS's parts .dds.1 to .dds.9
+constexpr auto kThingsEvery = std::chrono::seconds(10);       // the map things lines asked again
 constexpr double kAboveGround = 0.5;                  // a teleport lands this high over the point (metres)
 
 const PwHost* g_host = nullptr;
 Character g_character;
 const std::vector<Line>* g_lines = nullptr; // the manifest's, alive as long as the game
+const xm::cry::MapPins* g_pins = nullptr;   // its map pins line, null without one
+const std::vector<xm::cry::MapThings>* g_things = nullptr; // its map things lines
 
 // Shared between the render thread and the map's thread, under g_lock.
 std::mutex g_lock;
 std::vector<std::vector<mappage::Place>> g_places;                   // by layer
 std::optional<std::pair<std::size_t, mappage::Point>> g_player;      // its layer and point
-bool g_started = false;
+bool g_started = false; // the map's thread, at the page's first frame or a kept route's first guidance; under g_lock
 
 mappage::Point pointOf(const Line& line, double x, double y)
 {
@@ -124,48 +133,110 @@ std::string languageName()
     return found != kNames.end() ? found->second : "English";
 }
 
-// A layer's places: the POI objects of its level file marked fast travel, named after their location's label in the
-// game's texts; a fast travel point's own label where none.
+std::string lower(std::string text)
+{
+    std::ranges::transform(text, text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+// The pak's files a worldmap option lists ("a.xml,layers/b_*": each name, every file starting as a name ending in *).
+std::vector<std::string> filesOf(const xm::cry::Pak& pak, const std::string& list)
+{
+    std::vector<std::string> files;
+    for (const auto part : std::views::split(list, ',')) {
+        std::string name(part.begin(), part.end());
+        if (!name.ends_with('*')) {
+            files.push_back(std::move(name));
+            continue;
+        }
+        name.pop_back();
+        std::ranges::move(pak.names(name), std::back_inserter(files));
+    }
+    return files;
+}
+
+// The game's texts of those files, in the menu's language: by key, in lower case.
+std::unordered_map<std::string, std::string> readTexts(const Line& line)
+{
+    std::unordered_map<std::string, std::string> textOf;
+    std::string path = line.textsPak, error;
+    if (const std::size_t at = path.find("{language}"); at != std::string::npos)
+        path.replace(at, std::string_view("{language}").size(), languageName());
+    xm::cry::Pak pak;
+    if (path.empty() || !pak.open(besideExecutable(path), error))
+        return textOf;
+    for (const std::string& file : filesOf(pak, line.textsFile)) {
+        const auto table = pak.read(file);
+        if (!table)
+            continue;
+        // <Row><Cell>key</Cell><Cell>English</Cell><Cell>translated</Cell></Row>
+        constexpr std::string_view kCell = "<Cell>", kEnd = "</Cell>";
+        const std::string_view rows(*table);
+        for (std::size_t at = rows.find("<Row>"); at != std::string_view::npos; at = rows.find("<Row>", at + 1)) {
+            std::vector<std::string> cells;
+            const std::size_t rowEnd = rows.find("</Row>", at);
+            for (std::size_t c = rows.find(kCell, at); c != std::string_view::npos && c < rowEnd; c = rows.find(kCell, c + 1)) {
+                const std::size_t end = rows.find(kEnd, c);
+                cells.emplace_back(rows.substr(c + kCell.size(), end - c - kCell.size()));
+            }
+            constexpr std::size_t kKey = 0, kEnglish = 1, kTranslated = 2;
+            if (cells.size() > kTranslated)
+                textOf.emplace(lower(cells[kKey]), cells[kTranslated].empty() ? cells[kEnglish] : cells[kTranslated]);
+        }
+    }
+    return textOf;
+}
+
+// The table's value `to` by its value `from`, of each element `tag` of a pak's XML file.
+std::unordered_map<std::string, std::string> readTable(const std::string& path, const std::string& file, std::string_view tag,
+                                                       std::string_view from, std::string_view to)
+{
+    std::unordered_map<std::string, std::string> found;
+    std::string error;
+    xm::cry::Pak pak;
+    if (!path.empty() && pak.open(besideExecutable(path), error))
+        if (const auto table = pak.read(file))
+            elements(*table, tag, [&](std::string_view row) { found[attribute(row, from)] = attribute(row, to); });
+    return found;
+}
+
+// A layer's places: the POI objects of its level's files. Those marked fast travel, named by their own label, else their
+// location's; then those the map pin lines show by their type, named by their own label, else the type's.
 std::vector<mappage::Place> readPlaces(const Line& line)
 {
     std::vector<mappage::Place> places;
-    if (line.placesPak.empty())
-        return places;
     std::string error;
-    xm::cry::Pak level, labels, texts;
-    if (!level.open(besideExecutable(line.placesPak), error))
+    xm::cry::Pak level;
+    if (line.placesPak.empty() || !level.open(besideExecutable(line.placesPak), error))
         return places;
-    const auto objects = level.read(line.placesFile);
-    if (!objects)
-        return places;
-    // Location id -> its label's text key -> its text.
-    std::unordered_map<std::string, std::string> keyOf, textOf;
-    if (!line.labelsPak.empty() && labels.open(besideExecutable(line.labelsPak), error))
-        if (const auto table = labels.read(line.labelsFile))
-            elements(*table, "ui_map_label", [&](std::string_view row) { keyOf[attribute(row, "location_id")] = attribute(row, "ui_name"); });
-    std::string textsPak = line.textsPak;
-    if (const std::size_t at = textsPak.find("{language}"); at != std::string::npos)
-        textsPak.replace(at, std::string_view("{language}").size(), languageName());
-    if (!textsPak.empty() && texts.open(besideExecutable(textsPak), error))
-        if (const auto table = texts.read(line.textsFile)) {
-            // <Row><Cell>key</Cell><Cell>English</Cell><Cell>translated</Cell></Row>
-            constexpr std::string_view kCell = "<Cell>", kEnd = "</Cell>";
-            const std::string_view rows(*table);
-            for (std::size_t at = rows.find("<Row>"); at != std::string_view::npos; at = rows.find("<Row>", at + 1)) {
-                std::vector<std::string> cells;
-                const std::size_t rowEnd = rows.find("</Row>", at);
-                for (std::size_t c = rows.find(kCell, at); c != std::string_view::npos && c < rowEnd; c = rows.find(kCell, c + 1)) {
-                    const std::size_t end = rows.find(kEnd, c);
-                    cells.emplace_back(rows.substr(c + kCell.size(), end - c - kCell.size()));
-                }
-                constexpr std::size_t kKey = 0, kEnglish = 1, kTranslated = 2;
-                if (cells.size() > kTranslated)
-                    textOf[cells[kKey]] = cells[kTranslated].empty() ? cells[kEnglish] : cells[kTranslated];
-            }
-        }
-    elements(*objects, "Object", [&](std::string_view object) {
-        if (attribute(object, "Type") != "POI" || attribute(object, "IsFastTravel") != "1")
+    const auto locations = readTable(line.labelsPak, line.labelsFile, "ui_map_label", "location_id", "ui_name");
+    const auto types = g_pins ? readTable(g_pins->typesPak, g_pins->typesFile, "poi_type", "poi_type_id", "label")
+                              : std::unordered_map<std::string, std::string>{};
+    const auto texts = readTexts(line);
+    const auto textOf = [&](const std::string& key) {
+        const auto found = texts.find(lower(key.starts_with('@') ? key.substr(1) : key));
+        return key.empty() || found == texts.end() ? std::string() : found->second;
+    };
+    const auto labelIn = [](const std::unordered_map<std::string, std::string>& table, const std::string& id) {
+        const auto found = table.find(id);
+        return found != table.end() ? found->second : std::string();
+    };
+    const auto add = [&](std::string_view object) {
+        if (attribute(object, "Type") != "POI" || attribute(object, "Name").starts_with("test_")) // the makers' own trials, left in the level
             return;
+        const std::string type = labelIn(types, attribute(object, "POITypeId"));
+        std::size_t kind = 0; // the travel points', then each map pin line's
+        std::string unnamed = xm::tr("Fast travel point");
+        if (attribute(object, "IsFastTravel") != "1") {
+            const auto shows = [&](const xm::syntax::PinKind& k) {
+                return std::ranges::any_of(k.types, [&](const std::string& key) { return lower(type) == lower(g_pins->names + key); });
+            };
+            const auto shown = g_pins && !type.empty() ? std::ranges::find_if(g_pins->kinds, shows) : std::vector<xm::syntax::PinKind>::const_iterator{};
+            if (!g_pins || type.empty() || shown == g_pins->kinds.end())
+                return;
+            kind = 1 + static_cast<std::size_t>(shown - g_pins->kinds.begin());
+            unnamed = xm::tr(shown->label.c_str());
+        }
         double xyz[3] = {};
         const std::string pos = attribute(object, "Pos"); // "x,y,z"
         const char* at = pos.data();
@@ -176,16 +247,52 @@ std::vector<mappage::Place> readPlaces(const Line& line)
                 return;
             at = next < end && *next == ',' ? next + 1 : next;
         }
-        const double x = xyz[0], y = xyz[1], z = xyz[2];
-        const auto key = keyOf.find(attribute(object, "LocationId"));
-        const auto text = key != keyOf.end() ? textOf.find(key->second) : textOf.end();
-        const std::string name = text != textOf.end() ? text->second : xm::tr("Fast travel point");
-        places.push_back({pointOf(line, x, y), x, y, z + kAboveGround, true, name});
-    });
+        std::string name = textOf(attribute(object, "CustomLabel"));
+        if (name.empty())
+            name = textOf(kind ? type : labelIn(locations, attribute(object, "LocationId")));
+        mappage::Place place{pointOf(line, xyz[0], xyz[1]), xyz[0], xyz[1], xyz[2] + kAboveGround, true, name.empty() ? unnamed : name};
+        place.kind = kind;
+        places.push_back(std::move(place));
+    };
+    for (const std::string& file : filesOf(level, line.placesFile))
+        if (const auto objects = level.read(file))
+            elements(*objects, "Object", add);
     return places;
 }
 
-// The places of every layer, then the character's place read a few times a second.
+// What the map things lines give in the level of layer `layer`, their kinds from `kind` on; a line refused is said when
+// its error changes, and leaves its things out.
+std::vector<mappage::Place> readThings(std::size_t layer, std::size_t kind)
+{
+    static std::vector<std::string> said(g_things->size());
+    std::vector<mappage::Place> places;
+    for (std::size_t i = 0; i < g_things->size(); ++i, ++kind) {
+        const xm::cry::MapThings& line = (*g_things)[i];
+        std::string out;
+        if (!g_character.lua(line.lua, out)) {
+            if (out != said[i])
+                g_host->log(g_host, ("map things " + line.label + ": " + (said[i] = out)).c_str());
+            continue;
+        }
+        std::istringstream rows(out);
+        for (std::string row; std::getline(rows, row);) {
+            const auto title = std::min(row.find('\t'), row.size()), state = std::min(row.find('\t', title + 1), row.size());
+            std::istringstream numbers(row.substr(0, title));
+            double x = 0, y = 0, z = 0;
+            if (!(numbers >> x >> y >> z))
+                continue;
+            const std::string name = title < row.size() ? row.substr(title + 1, state - title - 1) : std::string();
+            mappage::Place place{pointOf((*g_lines)[layer], x, y), x, y, z + kAboveGround, true, name.empty() ? std::string(xm::tr(line.label.c_str())) : name};
+            place.kind = kind;
+            place.taken = line.ends && state < row.size() && row.substr(state + 1) == "done";
+            places.push_back(std::move(place));
+        }
+    }
+    return places;
+}
+
+// The places of every layer, then the character's place read a few times a second, and the level's things now and then
+// while the map is shown.
 void run()
 {
     std::vector<std::vector<mappage::Place>> places;
@@ -193,16 +300,28 @@ void run()
         places.push_back(readPlaces(line));
     {
         const std::lock_guard lock(g_lock);
-        g_places = std::move(places);
+        g_places = places;
     }
+    const std::size_t firstThings = 1 + (g_pins ? g_pins->kinds.size() : 0); // their kinds, after the travel points' and the pins'
+    std::chrono::steady_clock::time_point thingsAt;
     for (;; std::this_thread::sleep_for(kCharacterEvery)) {
         const auto where = g_character.here();
         std::optional<std::pair<std::size_t, mappage::Point>> player;
         for (std::size_t i = 0; where && i < g_lines->size(); ++i)
             if ((*g_lines)[i].level == where->level)
                 player = std::pair(i, pointOf((*g_lines)[i], where->x, where->y));
+        {
+            const std::lock_guard lock(g_lock);
+            g_player = player;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!player || g_things->empty() || now - thingsAt < kThingsEvery || !mappage::shownNow())
+            continue;
+        thingsAt = now;
+        std::vector<mappage::Place> all = places[player->first]; // the level's own, then its things now
+        std::ranges::move(readThings(player->first, firstThings), std::back_inserter(all));
         const std::lock_guard lock(g_lock);
-        g_player = player;
+        g_places[player->first] = std::move(all);
     }
 }
 
@@ -234,13 +353,19 @@ void* tile(std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t 
     return g_loader->tile(layer, level, x, y, 0, pending);
 }
 
+// Starts the map's thread the first time. Under g_lock.
+void startOnce()
+{
+    if (g_started)
+        return;
+    g_started = true;
+    std::thread(run).detach();
+}
+
 mappage::Snapshot snapshot()
 {
     const std::lock_guard lock(g_lock);
-    if (!g_started) {
-        g_started = true;
-        std::thread(run).detach();
-    }
+    startOnce();
     mappage::Snapshot now;
     now.player.assign(g_lines->size(), std::nullopt);
     if (g_player) {
@@ -251,6 +376,16 @@ mappage::Snapshot snapshot()
     now.places = g_places;
     now.places.resize(g_lines->size());
     return now;
+}
+
+// Where the overlay sees a stop of the route: its own place, while the character is in its world.
+std::optional<std::array<double, 3>> guide(std::size_t layer, const mappage::Place& place)
+{
+    const std::lock_guard lock(g_lock);
+    startOnce(); // a route kept from before guides without the map opened
+    if (!g_player || g_player->first != layer)
+        return std::nullopt;
+    return std::array{place.x, place.y, place.z};
 }
 
 void go(std::size_t layer, const mappage::Place& place)
@@ -265,13 +400,16 @@ void go(std::size_t layer, const mappage::Place& place)
 
 } // namespace
 
-void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::cry::WorldMap>& lines)
+void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::cry::WorldMap>& lines, const xm::cry::MapPins* pins,
+         const std::vector<xm::cry::MapThings>& things)
 {
     if (lines.empty())
         return;
     g_host = host;
     g_character = std::move(character);
     g_lines = &lines;
+    g_pins = pins;
+    g_things = &things;
     // Every layer's tiles one size (the first's): the loader's pictures are.
     g_loader.emplace(host, "crymap", lines.front().tile, lines.front().tile,
                      [](std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, std::uint32_t) { return readLayerTile(layer, x, y); });
@@ -286,7 +424,16 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
     };
     source.snapshot = snapshot;
     source.go = go;
-    source.kinds = {{"Travel points", 0xFF7FD8F0, true, "pin"}}; // its places, one kind: a legend line hiding them, drawn as such
+    source.guide = guide;
+    source.kinds = {mappage::travelKind()}; // its places, one kind: a legend line hiding them, drawn as such
+    if (pins)
+        for (const xm::syntax::PinKind& kind : pins->kinds)
+            source.kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon});
+    for (const xm::cry::MapThings& line : things) {
+        mappage::Kind kind{line.label, mappage::kThingColour, false, line.icon};
+        kind.progress = line.ends;
+        source.kinds.push_back(std::move(kind));
+    }
     mappage::add(host, root, "Map", std::move(source)); // the layers are the regions, the tab is the map
 }
 

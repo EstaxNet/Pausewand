@@ -147,7 +147,7 @@ std::size_t plainSize(std::string_view type)
 {
     static const std::pair<std::string_view, std::size_t> sizes[] = {
         {"Bool", 1},   {"Uint8", 1}, {"Int8", 1},  {"Uint16", 2}, {"Int16", 2},  {"CName", 2},
-        {"Uint32", 4}, {"Int32", 4}, {"Float", 4}, {"Uint64", 8}, {"Int64", 8},  {"Double", 8}};
+        {"Uint32", 4}, {"Int32", 4}, {"Float", 4}, {"Uint64", 8}, {"Int64", 8},  {"Double", 8}, {"TweakDBID", 8}};
     for (const auto& [name, size] : sizes)
         if (type == name)
             return size;
@@ -177,7 +177,12 @@ public:
             if (size < 4 || valueEnd > end)
                 throw std::runtime_error("a property past its end");
             Node node{nameAt(type), {}, {}, {}};
-            value(node, offset + 8, valueEnd, depth);
+            try {
+                value(node, offset + 8, valueEnd, depth);
+            } catch (const std::runtime_error&) { // a type with a form of its own (a String, a curve): kept as its bytes
+                node.fields.clear(), node.items.clear();
+                node.bytes = data_.substr(offset + 8, valueEnd - offset - 8);
+            }
             out.emplace_back(nameAt(name), std::move(node));
             offset = valueEnd;
         }

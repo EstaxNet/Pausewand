@@ -20,6 +20,8 @@ public:
     bool open(const std::filesystem::path& file, std::string& error);
     // A file's bytes (stored or deflated), by its name inside the archive in any case; nullopt if absent or damaged.
     std::optional<std::string> read(std::string_view name) const;
+    // The names (lower case) of the files starting with `prefix`, in any case, in order.
+    std::vector<std::string> names(std::string_view prefix) const;
     std::size_t size() const { return entries_.size(); }
 
 private:

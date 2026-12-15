@@ -27,6 +27,7 @@
 #include "core/detour.hpp"
 #include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
+#include "red4/city_map.hpp"
 #include "red4/resources.hpp"
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
@@ -2995,7 +2996,10 @@ static void red4Resources()
     CHECK(!xm::red4::readCr2w("CR2W", error) && !error.empty());                        // cut short
     CHECK(!xm::red4::readCr2w(cr2wFile(names, {}, kAtlas, atlasFields).substr(0, 300), error)); // an object past its end
     const std::string damagedCount = cr2wProperty(kSlots, kSlotsType, le(std::uint32_t{0xFFFFFFFF}) + slot);
-    CHECK(!xm::red4::readCr2w(cr2wFile(names, {}, kAtlas, damagedCount), error)); // stops at its end, not at 4 billion items
+    const auto damaged = xm::red4::readCr2w(cr2wFile(names, {}, kAtlas, damagedCount), error);
+    CHECK(damaged && !xm::red4::readAtlas(*damaged, error)); // stops at its end, not at 4 billion items: its bytes, no slots
+    // A journal path's hash, as the game's files hold it (Night City's points of interest, 2026-12-15).
+    CHECK(xm::red4::journalHash("points_of_interest/tarot_minor_collectibles/mq033_minor_knight_of_cups") == 1052230481u);
 
     // A texture, 4 x 2, 8-bit RGBA (no compression written: the default), its rows bottom up: read upright.
     const std::vector<std::string> textureNames = {"", "CBitmapTexture", "width", "Uint32", "height"};
@@ -3062,6 +3066,25 @@ static void red4Manifest()
     CHECK(manifest && manifest->addresses == "g.json" && manifest->calls.size() == 1 && manifest->worldCalls.size() == 1 &&
           manifest->amounts.size() == 1 && manifest->amounts[0].amount == "50" && manifest->descriptions.at("Heal") == "Back to full health.");
     // A title line: its calls, as written.
+    // The map: the square drawn, the model's meshes and blocks, the points of interest and the kinds shown.
+    const std::string red4Map = "worldmap \"Night City\" from=-8192,-8192 size=16384 detail=2 levels=6 tile=512\n";
+    const auto city = red4Lines(red4Map + "map mesh a\\t.mesh part=terrain at=-2255,-3050\nmap mesh a\\r.mesh part=roads +turned\n"
+                                          "map blocks a\\w.xbm least=-1,-2,-3 most=4,5,6 size=197.5\nmap pins a.poi journal=b.journal,c.journal\n"
+                                          "map pin \"Assault in Progress\" types=GangWatch,Outpost icon=swords +done\n");
+    CHECK(city && city->worldMap && city->worldMap->label == "Night City" && city->worldMap->x == -8192 && city->worldMap->levels == 6 &&
+          city->worldMap->models.size() == 2 && city->worldMap->models[0].x == -2255.0f && !city->worldMap->models[0].turned &&
+          city->worldMap->models[1].turned && city->worldMap->models[1].part == xm::red4::WorldMap::Part::Roads &&
+          city->worldMap->blocks.size() == 1 && city->worldMap->blocks[0].most[2] == 6.0f && city->worldMap->blocks[0].size == 197.5f);
+    CHECK(city && city->mapPins && city->mapPins->journals.size() == 2 && city->mapPins->kinds.size() == 1 && city->mapPins->kinds[0].ends);
+    CHECK(!red4Lines("worldmap A from=0,0 size=1000 detail=2 levels=6 tile=512\n") && error.contains("whole number of tiles"));
+    for (const char* wrong : {"levels=0.5 tile=512", "levels=1.5 tile=512", "levels=9 tile=512", "levels=1 tile=0.5", "levels=1 tile=2048"})
+        CHECK(!red4Lines(std::string("worldmap A from=0,0 size=16384 detail=2 ") + wrong + "\n") && error.contains("worldmap"));
+    CHECK(!red4Lines("worldmap A from=nan,0 size=16384 detail=2 levels=6 tile=512\n") && !red4Lines("worldmap A from=0,0 size=inf detail=2 levels=6 tile=512\n"));
+    CHECK(!red4Lines(red4Map + red4Map) && error.contains("once"));
+    CHECK(!red4Lines("map mesh a part=terrain\n") && error.contains("after the worldmap"));
+    CHECK(!red4Lines(red4Map + "map mesh a part=sky\n") && error.contains("part="));
+    CHECK(!red4Lines(red4Map + "map blocks a least=1,2 most=3,4,5 size=6\n") && error.contains("least="));
+    CHECK(!red4Lines(red4Map + "map pin A types=B icon=chest\n") && error.contains("after the map pins"));
     const auto titled = red4Lines("title $h = inkMenuScenario.GetSystemRequestsHandler(); $h.IsPreGame()\n");
     CHECK(titled && titled->title == "$h = inkMenuScenario.GetSystemRequestsHandler(); $h.IsPreGame()");
     // An inmenu line: its calls, as written, checked as calls.
@@ -4134,6 +4157,23 @@ static void red3Manifest()
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=2048 c p\n") && error.contains("tile="));
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p\nworldmap W world=m size=10 levels=1-2 tile=16 c p\n") &&
           error.contains("tile="));
+    // map pins and map pin: the pins' state and the kinds shown, after the worldmap lines.
+    const std::string mapHead = "worldmap V world=n size=10 levels=1-2 tile=8 c p\n";
+    const std::string pinsLine = "map pins system=GetMap known=IsKnown,IsFound done=IsDone\n";
+    const auto kinds = red3Lines(mapHead + pinsLine + "map pin \"Hidden treasure\" types=Hunt,Chest icon=chest +done\nmap pin Boards types=Board icon=scroll\n");
+    CHECK(kinds && kinds->mapPins && kinds->mapPins->system == "GetMap" &&
+          (kinds->mapPins->known == std::vector<std::string>{"IsKnown", "IsFound"}) && (kinds->mapPins->done == std::vector<std::string>{"IsDone"}) &&
+          kinds->mapPins->kinds.size() == 2 && kinds->mapPins->kinds[0].label == "Hidden treasure" && kinds->mapPins->kinds[0].ends &&
+          (kinds->mapPins->kinds[0].types == std::vector<std::string>{"Hunt", "Chest"}) && !kinds->mapPins->kinds[1].ends &&
+          kinds->mapPins->kinds[1].icon == "scroll");
+    CHECK(!red3Lines(pinsLine) && error.contains("map pins"));                     // no worldmap before
+    CHECK(!red3Lines(mapHead + pinsLine + pinsLine) && error.contains("once"));
+    CHECK(!red3Lines(mapHead + "map pins system=G known=A\n") && error.contains("done="));
+    CHECK(!red3Lines(mapHead + "map pin A types=B icon=chest\n") && error.contains("after the map pins"));
+    CHECK(!red3Lines(mapHead + pinsLine + "map pin A types=B icon=castle\n") && error.contains("map pin"));
+    CHECK(!red3Lines(mapHead + pinsLine + "map pin A types=B, icon=chest\n") && error.contains("map pin"));
+    CHECK(!red3Lines(mapHead + pinsLine + "map pin A types=B icon=chest +loud\n") && error.contains("map pin"));
+    CHECK(!red3Lines(mapHead + "map place A B\n") && error.contains("map <pins|pin>"));
     {
         // A map pins resource made by hand: names, one export holding the array of one pin.
         const std::vector<std::string> names = {"", "mappinsInfo", "array:2,0,SEntityMapPinInfo", "entityName", "CName", "sign_a",
@@ -4543,6 +4583,22 @@ static void cryManifest()
               map.placesFile == "objects.xml" && map.labelsPak == "../../Data/Tables.pak" && map.textsPak == "../../Localization/{language}_xml.pak");
     }
     // first=: the tile numbers start there (a region whose tile 0 is an inset); a number, not below 0.
+    // map pins and map pin: the table naming the types, the kinds shown, after the worldmap lines.
+    const std::string cryMap = "worldmap T level=t tiles=a.pak:t_{n}.dds grid=3x3 tile=512 affine=1,2,3,4,5,6\n";
+    const std::string cryPins = "map pins types=T.pak:rpg/poi.xml names=ui_\n";
+    const auto typed = cryLines(cryMap + cryPins + "map pin \"Enemy camp\" types=camp_enemy,den icon=flame\n");
+    CHECK(typed && typed->mapPins && typed->mapPins->typesPak == "T.pak" && typed->mapPins->typesFile == "rpg/poi.xml" &&
+          typed->mapPins->names == "ui_" && typed->mapPins->kinds.size() == 1 && typed->mapPins->kinds[0].label == "Enemy camp" &&
+          (typed->mapPins->kinds[0].types == std::vector<std::string>{"camp_enemy", "den"}));
+    const auto things = cryLines(cryMap + "map things \"Locked chests\" icon=chest +done return chests(\"Stash\")\n");
+    CHECK(things && things->mapThings.size() == 1 && things->mapThings[0].label == "Locked chests" && things->mapThings[0].ends &&
+          things->mapThings[0].lua == "return chests(\"Stash\")");
+    CHECK(!cryLines("map things A icon=chest return 1\n") && error.find("after the worldmap") != std::string::npos);
+    CHECK(!cryLines(cryMap + "map things A icon=castle return 1\n") && error.find("map things") != std::string::npos);
+    CHECK(!cryLines(cryPins) && error.find("map pins") != std::string::npos);                 // no worldmap before
+    CHECK(!cryLines(cryMap + "map pins types=T.pak names=u\n") && error.find("map pins") != std::string::npos);
+    CHECK(!cryLines(cryMap + cryPins + "map pin A types=b icon=flame +done\n") && error.find("+done") != std::string::npos);
+    CHECK(!cryLines(cryMap + "map pin A types=b icon=flame\n") && error.find("after the map pins") != std::string::npos);
     const auto firstAt = cryLines("worldmap T level=t tiles=a.pak:t_{n}.dds grid=3x3 first=1 tile=512 affine=1,2,3,4,5,6\n");
     CHECK(firstAt && firstAt->worldMaps.size() == 1 && firstAt->worldMaps[0].first == 1);
     CHECK(!cryLines("worldmap T level=t tiles=a.pak:t_{n}.dds grid=3x3 first=-1 tile=512 affine=1,2,3,4,5,6\n"));
@@ -4699,6 +4755,7 @@ static void cryPakAndPictures()
     CHECK(pak.open(file, error) && pak.size() == 1);
     CHECK(pak.read("icons/sword_ICON.dds") == data);
     CHECK(!pak.read("icons/axe_icon.dds"));
+    CHECK(pak.names("ICONS/").size() == 1 && pak.names("ICONS/")[0] == "icons/sword_icon.dds" && pak.names("maps/").empty());
     std::filesystem::remove(file);
 
     // A DDS header: 2x1 BGRA, then 4x4 BC1 of a single red (color 0 = red in 5:6:5, all indices 0).

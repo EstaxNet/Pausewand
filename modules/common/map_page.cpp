@@ -51,6 +51,12 @@ Source g_source;
 std::atomic<bool> g_sourceSet{false};
 std::vector<View> g_views;  // by layer
 std::size_t g_layer = 0;     // the layer shown
+long long steadyMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::atomic<long long> g_drawnAt{0}; // the page's last draw, in steady milliseconds (shownNow: any thread)
 float g_shownWidth = 0;      // the canvas's width at its last draw: an arrow moves by a share of it
 bool g_findPlayer = true;    // opened, not on the character's layer yet (its layer not known yet)
 auto g_lastDraw = std::chrono::steady_clock::time_point{}; // a pause in drawing is the page opened again
@@ -1069,6 +1075,7 @@ void followCharacterOnOpening(const Snapshot& now)
 
 void draw(PwCanvas* canvas, void*)
 {
+    g_drawnAt = steadyMs();
     g_last = g_source.snapshot();
     followCharacterOnOpening(g_last);
     readTyped(canvas);
@@ -1250,6 +1257,12 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
     g_sourceSet = true;
     if (PwPage* page = host->canvasPage(parent, title.c_str(), draw, nav, nullptr))
         host->decorate(page, "map", "");
+}
+
+bool shownNow()
+{
+    constexpr long long kShownMs = 500;
+    return steadyMs() - g_drawnAt < kShownMs;
 }
 
 std::optional<Goal> goal()

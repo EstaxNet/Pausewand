@@ -169,4 +169,21 @@ std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view n
     return std::nullopt;
 }
 
+std::optional<SystemPlace> nativeSystem(const Image& image, std::string_view name)
+{
+    const auto offset = [](std::int32_t at) { return at >= 0 && at % 8 == 0; };
+    const std::uint8_t* stub = nativeStub(image, name);
+    const auto array = stubOperand(stub, {0x48, 0x8B, 0x81}, offset);  // mov rax, [rcx+disp32]
+    const auto item = stubOperand(stub, {0x48, 0x8B, 0x88}, offset); // mov rcx, [rax+disp32]
+    if (!array || !item)
+        return std::nullopt;
+    return SystemPlace{static_cast<std::uint32_t>(*array), static_cast<std::uint32_t>(*item)};
+}
+
+std::optional<std::uint32_t> nativeNameSet(const Image& image, std::string_view name)
+{
+    const auto root = stubOperand(nativeStub(image, name), {0x48, 0x8B, 0x8F}, [](std::int32_t at) { return at >= 0 && at % 8 == 0; });
+    return root ? std::optional(static_cast<std::uint32_t>(*root)) : std::nullopt;
+}
+
 } // namespace xm::red3

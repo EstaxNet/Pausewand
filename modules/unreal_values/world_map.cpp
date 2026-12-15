@@ -1237,18 +1237,17 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
     for (const xm::ManifestWorldMap& line : lines)
         g_layers.push_back({line, std::vector<Tile>(static_cast<std::size_t>(line.columns) * line.rows)});
     // A kind per +map line, after the travel points: its label, its icon, the overlay's colour for it.
-    std::vector<mappage::Kind> kinds = {{"Travel points", 0xFF7FD8F0, true, "pin"}};
+    std::vector<mappage::Kind> kinds = {mappage::travelKind()};
     g_thingKinds.assign(marks.size(), std::nullopt);
     for (std::size_t l = 0; l < marks.size(); ++l)
         if (marks[l].onMap) {
             g_thingKinds[l] = kinds.size();
             kinds.push_back({marks[l].label, screen::lineColor(l), false, marks[l].icon, "", true});
         }
-    constexpr std::uint32_t kPinColour = 0xFFE8C070; // the game's pins: one warm colour, told apart by their icons
     for (const xm::ManifestWorldMap& line : lines) {
         g_pinKindsFrom.push_back(kinds.size());
         for (const xm::ManifestWorldMap::PinKind& kind : line.pinKinds)
-            kinds.push_back({kind.label, kPinColour, false, kind.icon, "", true});
+            kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon, "", true});
     }
     loadThings();
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {

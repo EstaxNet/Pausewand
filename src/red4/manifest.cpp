@@ -7,6 +7,7 @@
 #include <array>
 #include <set>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <sstream>
 #include <tuple>
@@ -121,6 +122,21 @@ bool callsRead(const std::string& text, std::string& error, std::set<std::string
             known.insert(guarded->name);
     }
     return true;
+}
+
+// Option `name`'s `count` numbers ("from=-8192,-8192"); false when they are not that.
+bool numbersOf(const syntax::Setting& line, const std::string& name, std::size_t count, std::vector<double>& numbers)
+{
+    const std::vector<std::string> texts = syntax::listed(line, name);
+    numbers.clear();
+    for (const std::string& text : texts) {
+        double value = 0;
+        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (failure != std::errc{} || end != text.data() + text.size() || !std::isfinite(value)) // from_chars takes inf, nan
+            return false;
+        numbers.push_back(value);
+    }
+    return numbers.size() == count;
 }
 
 bool callsRead(const std::string& text, std::string& error)
@@ -331,6 +347,70 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!markTarget(row->payload, mark))
                 return bad(usage);
             manifest.marks.push_back(std::move(mark));
+        } else if (key == "worldmap") {
+            const auto setting = syntax::setting(rest, why);
+            WorldMap map;
+            std::vector<double> from, numbers[4];
+            constexpr const char* kNumbers[] = {"size", "detail", "levels", "tile"};
+            bool good = setting && setting->words.size() == 1 && setting->flags.empty() && setting->options.size() == 5 &&
+                        numbersOf(*setting, "from", 2, from) && !manifest.worldMap;
+            for (std::size_t i = 0; good && i < std::size(kNumbers); ++i)
+                good = numbersOf(*setting, kNumbers[i], 1, numbers[i]) && numbers[i][0] > 0;
+            constexpr int kMostTile = 1024, kMostLevels = 8; // the menu's pictures from pixels: 1024 at most each way
+            // Both counts: whole numbers, 1 at least (0.5 would be a map of no level).
+            const auto countUpTo = [](double value, int most) { return value >= 1 && value <= most && value == std::floor(value); };
+            good = good && countUpTo(numbers[2][0], kMostLevels) && countUpTo(numbers[3][0], kMostTile);
+            if (good) {
+                map.label = setting->words[0], map.x = from[0], map.y = from[1];
+                map.size = numbers[0][0], map.detail = numbers[1][0];
+                map.levels = static_cast<int>(numbers[2][0]), map.tile = static_cast<int>(numbers[3][0]);
+            }
+            // Every level a whole number of tiles: the least detailed too.
+            const double tiles = good ? std::ldexp(map.size * map.detail / map.tile, 1 - map.levels) : 0;
+            if (!good || tiles < 1 || tiles != std::floor(tiles))
+                return said("worldmap <label> from=<x>,<y> size=<metres> detail=<pixels a metre> levels=<count> tile=<pixels>, once, "
+                            "each level a whole number of tiles");
+            manifest.worldMap = std::move(map);
+        } else if (key == "map") {
+            const auto setting = syntax::setting(rest, why);
+            const std::string aspect = setting && !setting->words.empty() ? setting->words[0] : "";
+            const std::size_t given = setting ? setting->words.size() : 0;
+            if (aspect == "mesh") {
+                static const std::map<std::string, WorldMap::Part> kParts = {{"terrain", WorldMap::Part::Terrain}, {"water", WorldMap::Part::Water},
+                                                                             {"edges", WorldMap::Part::Edges}, {"roads", WorldMap::Part::Roads},
+                                                                             {"rails", WorldMap::Part::Rails}};
+                const auto part = setting->options.find("part");
+                std::vector<double> at = {0, 0};
+                const bool moved = setting->options.contains("at");
+                const bool turned = setting->flags.contains("turned");
+                if (given != 2 || part == setting->options.end() || !kParts.contains(part->second) || setting->options.size() != (moved ? 2u : 1u) ||
+                    setting->flags.size() != (turned ? 1u : 0u) || (moved && !numbersOf(*setting, "at", 2, at)) || !manifest.worldMap)
+                    return said("map mesh <path> part=<terrain|water|edges|roads|rails> [at=<x>,<y>] [+turned], after the worldmap line");
+                manifest.worldMap->models.push_back({setting->words[1], kParts.at(part->second), turned, static_cast<float>(at[0]), static_cast<float>(at[1])});
+            } else if (aspect == "blocks") {
+                std::vector<double> least, most, size;
+                if (given != 2 || !setting->flags.empty() || setting->options.size() != 3 || !numbersOf(*setting, "least", 3, least) ||
+                    !numbersOf(*setting, "most", 3, most) || !numbersOf(*setting, "size", 1, size) || size[0] <= 0 || !manifest.worldMap)
+                    return said("map blocks <path> least=<x>,<y>,<z> most=<x>,<y>,<z> size=<metres>, after the worldmap line");
+                WorldMap::Blocks blocks{setting->words[1], {}, {}, static_cast<float>(size[0])};
+                std::ranges::transform(least, blocks.least.begin(), [](double v) { return static_cast<float>(v); });
+                std::ranges::transform(most, blocks.most.begin(), [](double v) { return static_cast<float>(v); });
+                manifest.worldMap->blocks.push_back(std::move(blocks));
+            } else if (aspect == "pins") {
+                MapPins pins;
+                pins.journals = syntax::listed(*setting, "journal");
+                if (given != 2 || !setting->flags.empty() || setting->options.size() != 1 || pins.journals.empty() || !manifest.worldMap || manifest.mapPins)
+                    return said("map pins <file> journal=<file>[,<file>...], once, after the worldmap line");
+                pins.file = setting->words[1];
+                manifest.mapPins = std::move(pins);
+            } else if (aspect == "pin") {
+                const auto kind = syntax::pinKind(*setting);
+                if (!kind || !manifest.mapPins)
+                    return said(syntax::kPinKindUsage);
+                manifest.mapPins->kinds.push_back(*kind);
+            } else {
+                return said("map <mesh|blocks|pins|pin> ...");
+            }
         } else if (key == "group") {
             std::string type, group;
             if (!syntax::firstWord(rest, type, group) || group.empty() || !identifier(type))

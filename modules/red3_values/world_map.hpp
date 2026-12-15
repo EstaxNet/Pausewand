@@ -12,6 +12,7 @@
 
 namespace xm::red3 {
 struct WorldMap;
+struct MapPins;
 }
 
 struct PwHost;
@@ -32,9 +33,11 @@ struct Character {
     std::function<void(std::function<void()>)> onWorker;
     std::function<std::unordered_map<std::uint32_t, std::string>()> texts; // the game's, in the menu's language
     std::function<bool(const Where& where, std::string& why)> go;           // on the worker: the teleport line
+    std::function<void(const std::string&)> say;                            // to the log
 };
 
-// The tab under `root` when the manifest has worldmap lines (`lines`, alive as long as the game: its layers).
-void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::red3::WorldMap>& lines);
+// The tab under `root` when the manifest has worldmap lines (`lines`, alive as long as the game: its layers); `pins` its
+// map pins line, as long-lived, null without one.
+void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::red3::WorldMap>& lines, const xm::red3::MapPins* pins);
 
 } // namespace worldmap

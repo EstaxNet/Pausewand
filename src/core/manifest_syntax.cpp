@@ -3,6 +3,7 @@
 #include "core/manifest_syntax.hpp"
 
 #include "core/i18n.hpp"
+#include "core/manifest.hpp" // knownIcon
 #include "core/menu.hpp" // kTitleSeparator
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <ranges>
 #include <sstream>
 #include <utility>
 
@@ -360,6 +362,31 @@ std::string goldNotice(std::string_view currency, int count)
 std::string at(int number, std::string_view text)
 {
     return std::format("line {}: {}", number, text);
+}
+
+std::vector<std::string> listed(const Setting& line, const std::string& name)
+{
+    std::vector<std::string> items;
+    const auto option = line.options.find(name);
+    if (option == line.options.end())
+        return items;
+    for (const auto part : std::views::split(option->second, ','))
+        items.emplace_back(part.begin(), part.end());
+    if (std::ranges::any_of(items, &std::string::empty))
+        items.clear();
+    return items;
+}
+
+std::optional<PinKind> pinKind(const Setting& line)
+{
+    PinKind kind;
+    kind.types = listed(line, "types");
+    kind.ends = line.flags.contains("done");
+    if (line.words.size() != 2 || line.flags.size() != (kind.ends ? 1u : 0u) || line.options.size() != 2 || kind.types.empty() ||
+        !line.options.contains("icon") || !knownIcon(line.options.at("icon")))
+        return std::nullopt;
+    kind.label = line.words[1], kind.icon = line.options.at("icon");
+    return kind;
 }
 
 } // namespace xm::syntax

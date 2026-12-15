@@ -76,8 +76,14 @@
 //     give <Lua>                        adds {count} of the item {key}
 //     remove <Lua>                      removes {count} of the carried item {key}
 //     worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> [first=<n>] tile=<pixels>
-//              affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>] [labels=<pak>:<file>] [texts=<pak>:<file>]
+//              affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>,...] [labels=<pak>:<file>] [texts=<pak>:<file>,...]
 //                                       a layer of the Map tab (see WorldMap)
+//     map things <label> icon=<icon> [+done] <Lua>
+//                                       after the worldmap lines: what the game lists in the level it runs (MapThings)
+//     map pins types=<pak>:<file> names=<key prefix>
+//                                       after the worldmap lines: the level files' other places, by the game's own types (MapPins)
+//     map pin <label> types=<key>,... icon=<icon>
+//                                       after it: those whose type's label key is <prefix><key>, on every layer, as one kind
 //     pictures <pak> <prefix> <suffix>  the items' pictures: <icon> is the file <prefix><icon><suffix> of that pak of the game's
 //                                       folder (a zip of DDS files, BC7 or uncompressed)
 //
@@ -164,8 +170,9 @@ struct Icons {
 // A layer of the Map tab: the game's map, tiles in a pak (relative to the executable's folder), {n} the tile's number
 // (first, 0 unless first=, plus the row from the top times columns, plus the column), each `tile` pixels square; for the level the position line names
 // (`level`); a place lands at the first level's pixel (a x + b y + c, d x + e y + f) from the bottom left. The fast
-// travel points of a level file (places=<pak>:<file>, its POI objects) on it, named through a labels table and the
-// game's texts ({language}: the language's name, French...).
+// travel points of the level's files (places=<pak>:<file>[,<file>...], their POI objects; a file ending in * stands for
+// every one starting so) on it, named through a labels table and the game's texts (texts=, files listed the same way;
+// {language}: the language's name, French...).
 struct WorldMap {
     std::string label, level;
     std::string pak, tiles;
@@ -174,6 +181,20 @@ struct WorldMap {
     std::string placesPak, placesFile;
     std::string labelsPak, labelsFile;
     std::string textsPak, textsFile;
+};
+
+// The level files' other POI objects (map pins, map pin), on every layer: each one's type found in a table of the game
+// (its rows' poi_type_id and label: the text key of its name), shown when a line names that key after the prefix.
+struct MapPins {
+    std::string typesPak, typesFile, names; // the table; its label keys' prefix ("ui_maplegend_")
+    std::vector<syntax::PinKind> kinds;     // their types: label keys without the prefix, in any case
+};
+
+// Things of the level the game itself lists for the Map tab (map things): the Lua giving one per line, "x y z", then by
+// tabs its title (empty for the line's label) and "done" once it is over (a chest emptied).
+struct MapThings {
+    std::string label, icon, lua;
+    bool ends = false; // +done: they say it, leave the map then and count in the kind's progress
 };
 
 struct Manifest {
@@ -198,6 +219,8 @@ struct Manifest {
     std::string carried, catalog, give, remove;
     std::optional<Icons> icons;
     std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
+    std::optional<MapPins> mapPins;  // the map pins line and its map pin lines
+    std::vector<MapThings> mapThings; // map things lines
     std::map<std::string, std::string> descriptions; // row text -> its explanation
     std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
 

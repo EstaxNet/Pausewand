@@ -24,7 +24,7 @@ public:
     // (oo2ext_7_win64.dll's OodleLZ_Decompress) in the game; none in the tests (only stored segments read then).
     using Unpack = std::int64_t (*)(const void* packed, std::int64_t packedSize, void* out, std::int64_t size);
 
-    // Indexes every .archive of `folders` that can be read (the first of two holding a path kept); `unpack` may be null.
+    // Indexes every .archive of `folders` that can be read (the first of two holding a path kept: an expansion's folder before the base's, whose files it replaces); `unpack` may be null.
     Archives(const std::vector<std::filesystem::path>& folders, Unpack unpack);
 
     // A file's segments, unpacked: its CR2W first, then its buffers (a texture's pixels); empty with `error` when it is

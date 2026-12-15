@@ -158,13 +158,13 @@ pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/
 target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
 # REDengine 4 kit: the game's own functions, through the engine's registry, run on its thread (src/red4).
-add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/manifest.cpp src/red4/bindings.cpp src/red4/resources.cpp)
+add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/manifest.cpp src/red4/bindings.cpp src/red4/resources.cpp src/red4/city_map.cpp)
 target_include_directories(xm_red4 PUBLIC src)
 target_link_libraries(xm_red4 PUBLIC xm_core PRIVATE xm_red3 xm_cry) # xm_red3: the engine's key names; xm_cry: its decoder of pixels
 target_compile_definitions(xm_red4 PRIVATE NOMINMAX)
 
 # Player module for REDengine 4 games: the Player and World pages, from a manifest of the game's function calls.
-pausewand_player_module(red4_values modules/red4_values/red4_values.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(red4_values modules/red4_values/red4_values.cpp modules/red4_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(red4_values PRIVATE xm_core xm_red4 xm_pack)
 
 # Memory kit: manifests of values found from the executable's code by signatures, then followed through pointers

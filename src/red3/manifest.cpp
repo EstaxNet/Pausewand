@@ -359,6 +359,26 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (map.tile > kMostTile || (!manifest.worldMaps.empty() && map.tile != manifest.worldMaps.front().tile))
                 return bad("worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)");
             manifest.worldMaps.push_back(std::move(map));
+        } else if (key == "map") {
+            std::string wrong;
+            const auto setting = syntax::setting(rest, wrong);
+            const std::string aspect = setting && !setting->words.empty() ? setting->words[0] : "";
+            if (aspect == "pins") {
+                MapPins pins;
+                pins.known = syntax::listed(*setting, "known"), pins.done = syntax::listed(*setting, "done");
+                if (setting->words.size() != 1 || !setting->flags.empty() || setting->options.size() != 3 || !setting->options.contains("system") ||
+                    pins.known.empty() || pins.done.empty() || manifest.worldMaps.empty() || manifest.mapPins)
+                    return bad("map pins system=<getter> known=<method>[,<method>...] done=<method>[,<method>...], once, after the worldmap lines");
+                pins.system = setting->options.at("system");
+                manifest.mapPins = std::move(pins);
+            } else if (aspect == "pin") {
+                const auto kind = syntax::pinKind(*setting);
+                if (!kind || !manifest.mapPins)
+                    return bad(syntax::kPinKindUsage);
+                manifest.mapPins->kinds.push_back(*kind);
+            } else {
+                return bad("map <pins|pin> ..." + (wrong.empty() ? std::string() : " (" + wrong + ")"));
+            }
         } else if (key == "pictures") {
             if (!syntax::firstWord(rest, manifest.iconCache, manifest.iconPart) || manifest.iconPart.empty() ||
                 manifest.iconPart.find(' ') != std::string::npos)

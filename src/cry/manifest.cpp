@@ -297,11 +297,39 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto map = worldMapOf(rest);
             if (!map)
                 return bad("worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> [first=<n>] tile=<pixels> "
-                           "affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>] [labels=<pak>:<file>] [texts=<pak>:<file>]");
+                           "affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>[,<file>...]] [labels=<pak>:<file>] [texts=<pak>:<file>[,<file>...]]");
             constexpr int kMostTile = 1024; // the menu's pictures from pixels (SDK picture): 1024 at most each way
             if (map->tile > kMostTile || (!manifest.worldMaps.empty() && map->tile != manifest.worldMaps.front().tile))
                 return bad("worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)");
             manifest.worldMaps.push_back(std::move(*map));
+        } else if (std::string first, after; key == "map" && syntax::firstWord(rest, first, after) && first == "things") {
+            const auto row = syntax::row(after, syntax::Pages::Player, why);
+            if (!row || !syntax::onlyKnown(*row, {"icon"}, {"done"}, why) || !xm::knownIcon(row->option("icon")) || manifest.worldMaps.empty())
+                return said("map things <label> icon=<icon> [+done] <Lua>, after the worldmap lines");
+            manifest.mapThings.push_back({row->label, row->option("icon"), row->payload, row->flags.contains("done")});
+        } else if (key == "map") {
+            std::string wrong;
+            const auto setting = syntax::setting(rest, wrong);
+            const std::string aspect = setting && !setting->words.empty() ? setting->words[0] : "";
+            if (aspect == "pins") {
+                MapPins pins;
+                const std::string types = setting->options.contains("types") ? setting->options.at("types") : "";
+                const std::size_t colon = types.find(':');
+                if (setting->words.size() != 1 || !setting->flags.empty() || setting->options.size() != 2 || !setting->options.contains("names") ||
+                    colon == std::string::npos || colon == 0 || colon + 1 == types.size() || manifest.worldMaps.empty() || manifest.mapPins)
+                    return bad("map pins types=<pak>:<file> names=<key prefix>, once, after the worldmap lines");
+                pins.typesPak = types.substr(0, colon), pins.typesFile = types.substr(colon + 1), pins.names = setting->options.at("names");
+                manifest.mapPins = std::move(pins);
+            } else if (aspect == "pin") {
+                const auto kind = syntax::pinKind(*setting);
+                if (!kind || !manifest.mapPins)
+                    return bad(syntax::kPinKindUsage);
+                if (kind->ends) // whether one is done is not read in this kit
+                    return bad("map pin +done: not in this engine's manifests");
+                manifest.mapPins->kinds.push_back(*kind);
+            } else {
+                return bad("map <pins|pin|things> ..." + (wrong.empty() ? std::string() : " (" + wrong + ")"));
+            }
         } else if (key == "pictures") {
             std::istringstream words(rest);
             Icons icons;

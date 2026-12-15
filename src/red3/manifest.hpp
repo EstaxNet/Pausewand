@@ -98,6 +98,11 @@
 //         [pins=<bundle>:<file> travel=<kind>,... names=<key prefix>]
 //                                       a layer of the Map tab (see WorldMap), the cache and bundle from the
 //                                       executable's folder; the pins its places, gone to by the teleport line
+//     map pins system=<getter> known=<method>,... done=<method>,...
+//                                       after the worldmap lines: where the game keeps its pins' state (see MapPins)
+//     map pin <label> types=<kind>,... icon=<icon> [+done]
+//                                       after it: the pins of those kinds, on every layer, as one kind of place;
+//                                       +done: they end once done, then leave the map and count in its progress
 //     pictures <cache> <part>           the items' pictures: the texture cache (from the executable's folder) holding
 //                                       them, each under its item's icon path after <part> ("gui_new\")
 //     exclude <tag>                     the items with this tag are not offered (quest items...)
@@ -213,8 +218,19 @@ struct WorldMap {
     int lowest = 0, highest = 0, tile = 0;
 };
 
+// The map's pins beyond the travel ones (map pins, map pin): the kinds shown, and where their state is. The game object's
+// native getter `system` gives its map manager; the manager's native methods asking whether a pin is known or done look
+// its name up in a set of the manager's, read in place (objects::systemNames).
+struct MapPins {
+    using Kind = syntax::PinKind;
+    std::string system;
+    std::vector<std::string> known, done; // a pin known when in one of the sets, the same for done
+    std::vector<Kind> kinds;
+};
+
 struct Manifest {
     std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
+    std::optional<MapPins> mapPins;  // the map pins line and its map pin lines
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;
     std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;

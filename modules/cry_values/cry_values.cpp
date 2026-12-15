@@ -1458,7 +1458,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's
         worldmap::add(host, host->root,
                       {[]() -> std::optional<worldmap::Where> {
-                           if (!g_playing.load() || !g_defined.load()) // on the map's thread, as the overlay's lines
+                           if (!g_ready.load() || !g_defined.load()) // on the map's thread; not g_playing: a quest may hold the world's time
                                return std::nullopt;
                            const auto place = characterPlace();
                            return place ? std::optional(worldmap::Where{place->map, place->x, place->y, place->z}) : std::nullopt;
@@ -1469,8 +1469,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        [](std::function<void()> job) {
                            if (g_ready) // a move asked while no save is in is dropped, unsaid
                                later(std::move(job));
-                       }},
-                      g_manifest->worldMaps);
+                       },
+                       lua},
+                      g_manifest->worldMaps, g_manifest->mapPins ? &*g_manifest->mapPins : nullptr, g_manifest->mapThings);
     if (g_manifest->inventory())
         addInventory(host);
     if (!g_manifest->summons.empty())

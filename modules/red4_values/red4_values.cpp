@@ -3,6 +3,7 @@
 
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
+#include "world_map.hpp"
 #include "red4/bindings.hpp"
 #include "red4/engine.hpp"
 #include "red4/manifest.hpp"
@@ -15,6 +16,7 @@
 #include "../common/fov.hpp"
 #include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
+#include "../common/map_page.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
 #include "../common/overlay.hpp"
@@ -541,11 +543,18 @@ void putPicture(const std::string& key, std::vector<std::uint8_t> rgba, int side
         say(std::format("picture {}: {}", key, refused.empty() ? why : refused));
 }
 
-// What the pictures are read from, once for the session: the game's icon records (by iconKey) and its archives'
-// index (675,000 files). Read by the first load that needs them; a failure is not kept, the next load tries again.
+// The game's archives, their index (675,000 files) read once for the session by the first that needs them. Any thread.
+const xm::red4::Archives& gameArchives()
+{
+    static const xm::red4::Archives archives({gameFolder() / "archive" / "pc" / "ep1", gameFolder() / "archive" / "pc" / "content"}, unpackKraken);
+    return archives;
+}
+
+// What the pictures are read from, once for the session: the game's icon records (by iconKey) and its archives. Read by
+// the first load that needs them; a failure is not kept, the next load tries again.
 struct PictureSources {
     std::map<std::uint64_t, xm::red4::Icon> icons;
-    std::unique_ptr<xm::red4::Archives> archives;
+    const xm::red4::Archives* archives = nullptr;
 };
 const PictureSources& pictureSources()
 {
@@ -561,8 +570,7 @@ const PictureSources& pictureSources()
             throw std::runtime_error("icons: " + error);
         std::this_thread::sleep_for(std::chrono::milliseconds(kCatalogRetryMs));
     }
-    const std::filesystem::path pc = gameFolder() / "archive" / "pc";
-    sources.archives = std::make_unique<xm::red4::Archives>(std::vector{pc / "content", pc / "ep1"}, unpackKraken);
+    sources.archives = &gameArchives();
     return sources;
 }
 
@@ -749,6 +757,8 @@ void startOverlay(const PwHost* host)
     source.ready = overlayReady;
     source.hides = [] { return xm::red4::gamePaused(kCallWaitMs) || gameMenuShown(); }; // its menus: nothing over them
     source.say = say;
+    source.goal = mappage::goal;
+    source.reached = mappage::reached;
     overlay::start(host, std::move(source));
 }
 
@@ -1782,6 +1792,26 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         host->supportVersion(g_manifest->supportVersion.c_str());
     addPages(host);
     startOverlay(host);
+    if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's
+        worldmap::add(host, host->root,
+                      {[]() -> std::optional<worldmap::Where> {
+                           if (!g_manifest->title.empty() && g_atTitle != false) // on the worker; a character before the game: not one to show or move
+                               return std::nullopt;
+                           const auto place = characterPlace();
+                           return place ? std::optional(worldmap::Where{place->x, place->y, place->z}) : std::nullopt;
+                       },
+                       [](const worldmap::Where& where, std::string& why) { return moveCharacter({g_manifest->game, where.x, where.y, where.z}, why); },
+                       [](std::function<void()> job) { later(std::move(job)); },
+                       []() -> const xm::red4::Archives* {
+                           try {
+                               return &gameArchives();
+                           } catch (const std::exception& error) {
+                               say(std::string("the archives are not read: ") + error.what());
+                               return nullptr;
+                           }
+                       },
+                       say},
+                      *g_manifest);
     // The address file (150 MB) read on the worker: the game's start is not held up; calls wait for it there.
     std::thread([addresses = std::filesystem::path(exe).parent_path() / g_manifest->addresses] {
         if (const std::string error = xm::red4::install(addresses); !error.empty())

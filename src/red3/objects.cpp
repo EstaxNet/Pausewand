@@ -658,6 +658,62 @@ std::optional<std::string> classThrough(std::string_view chain, std::string* why
     return className;
 }
 
+std::optional<std::unordered_set<std::string>> systemNames(std::string_view system, const std::vector<std::string>& methods, std::string& why)
+{
+    // Found before g_lock, each once: the first look reads the executable for seconds.
+    static std::mutex lock;
+    static std::map<std::string, std::optional<SystemPlace>, std::less<>> systems;
+    static std::map<std::string, std::optional<std::uint32_t>, std::less<>> sets;
+    std::optional<SystemPlace> place;
+    std::vector<std::uint32_t> roots;
+    {
+        std::lock_guard guard(lock);
+        place = foundOnce(systems, system, [&] { return nativeSystem(game(), system); });
+        if (!place) {
+            why = std::string(system) + " was not found in the game's code";
+            return std::nullopt;
+        }
+        for (const std::string& method : methods) {
+            const auto root = foundOnce(sets, method, [&] { return nativeNameSet(game(), method); });
+            if (!root) {
+                why = method + " was not found in the game's code";
+                return std::nullopt;
+            }
+            roots.push_back(*root);
+        }
+    }
+    // A set is a tree: each node its name's index, then the nodes of the lower and the higher names.
+    struct Node {
+        std::uint32_t name, unused;
+        std::uintptr_t lower, higher;
+    };
+    constexpr std::size_t kMostNodes = 100'000; // a tree changed while read could send it round
+    constexpr std::uint32_t kMostSystems = 1000;
+    std::lock_guard guard(g_lock);
+    if (!installed())
+        return std::nullopt;
+    const std::uintptr_t object = pointerAt(g_rootAt);
+    const std::optional<Array> all = object ? arrayAt(object + place->array, kMostSystems) : std::nullopt;
+    const std::uintptr_t manager = all && place->item / 8 < all->count ? pointerAt(all->items + place->item) : 0;
+    // The system itself, its handle in it, which names it back: anything else is not one.
+    if (!manager || pointerAt(pointerAt(manager + kHandleObjectAt) + kHandleObjectAt) != manager)
+        return std::nullopt;
+    std::unordered_set<std::string> names;
+    for (const std::uint32_t root : roots) {
+        std::vector<std::uintptr_t> left{pointerAt(manager + root)};
+        for (std::size_t seen = 0; !left.empty() && seen < kMostNodes; ++seen) {
+            const std::uintptr_t at = left.back();
+            left.pop_back();
+            Node node;
+            if (!at || !readAt(at, node))
+                continue;
+            names.insert(textOf(node.name));
+            left.push_back(node.lower), left.push_back(node.higher);
+        }
+    }
+    return names;
+}
+
 bool placeFreeCamera(std::string_view getter, const View& view)
 {
     // No g_lock: 60 times a second, it must not wait for an overlay's walk of the game's storage.

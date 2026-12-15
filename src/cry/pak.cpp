@@ -98,6 +98,17 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
     return true;
 }
 
+std::vector<std::string> Pak::names(std::string_view prefix) const
+{
+    const std::string start = lower(prefix);
+    std::vector<std::string> found;
+    for (const auto& [name, entry] : entries_)
+        if (name.starts_with(start))
+            found.push_back(name);
+    std::ranges::sort(found);
+    return found;
+}
+
 std::optional<std::string> Pak::read(std::string_view name) const
 {
     const auto found = entries_.find(lower(name));

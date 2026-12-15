@@ -108,11 +108,23 @@
 //                                            seen or not, maybe only the entities of those classes or their children,
 //                                            and not those whose Bool getter answers true (IsEmpty); +hostile an
 //                                            enemy (with its health bar), +treasure a treasure
+//     worldmap <label> from=<x>,<y> size=<metres> detail=<pixels a metre> levels=<count> tile=<pixels>
+//                                            the Map tab: the square of the world whose south-west corner is there,
+//                                            drawn from above (see WorldMap), each level half as detailed
+//     map mesh <path> part=<terrain|water|edges|roads|rails> [at=<x>,<y>] [+turned]
+//                                            after it: a mesh of the game's map model, half turned round the world's
+//                                            origin (+turned), then moved by at=
+//     map blocks <path> least=<x>,<y>,<z> most=<x>,<y>,<z> size=<metres>
+//                                            after it: a district's buildings, a texture of blocks (see WorldMap::Blocks)
+//     map pins <file> journal=<file>[,<file>...]   after it: the game's points of interest, their types in the journals
+//     map pin <label> types=<variant>,... icon=<icon> [+done]   after it: those of these variants (GangWatch), as one
+//                                            kind; +done: they leave the map once done and count in its progress
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
 
 #include "core/manifest_syntax.hpp"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -149,7 +161,41 @@ struct MarkLine {
     bool hostile = false, treasure = false;
 };
 
+// The Map tab's one layer: the city drawn from above from the model of the game's own map screen (red4/city_map), a
+// square of the world cut in tiles, each level half as detailed as the one before.
+struct WorldMap {
+    enum class Part { Terrain, Water, Edges, Roads, Rails }; // in the order drawn, the rails over the buildings
+    struct Model {
+        std::string path;
+        Part part = Part::Terrain;
+        bool turned = false; // half a turn round the world's origin, as the game places it
+        float x = 0, y = 0;  // moved by that much after
+    };
+    // A district's buildings: a texture of blocks, their places between `least` and `most`, their sides parts of `size`.
+    struct Blocks {
+        std::string path;
+        std::array<float, 3> least{}, most{};
+        float size = 0;
+    };
+    std::string label;
+    double x = 0, y = 0, size = 0; // the square's south-west corner and side, in metres
+    int levels = 0, tile = 0;      // how many levels, a tile's side in pixels
+    double detail = 0;             // the first level's pixels a metre
+    std::vector<Model> models;
+    std::vector<Blocks> blocks;
+};
+
+// The map's places (map pins, map pin): the game's points of interest, their places in one file, each tied by its
+// journal entry's hash to its type (the entry's variant: GangWatchVariant) in the journals.
+struct MapPins {
+    std::string file;
+    std::vector<std::string> journals;
+    std::vector<syntax::PinKind> kinds; // their types: variants without "Variant"
+};
+
 struct Manifest {
+    std::optional<WorldMap> worldMap; // the worldmap line and its map mesh and map blocks lines
+    std::optional<MapPins> mapPins;   // the map pins line and its map pin lines
     std::string title;  // the title line's calls
     std::string inMenu; // the inmenu line's calls
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,

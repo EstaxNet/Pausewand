@@ -788,6 +788,8 @@ void addOverlay(const PwHost* host)
             return std::ranges::any_of(g_manifest->overlayHides, [](const std::string& line) { return flagOf(line) == true; });
         };
     source.say = say;
+    source.goal = mappage::goal;
+    source.reached = mappage::reached;
     overlay::start(host, std::move(source));
 }
 
@@ -1344,8 +1346,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        },
                        [](const worldmap::Where& where, std::string& why) {
                            return moveCharacter({where.world, where.x, where.y, where.z}, why);
-                       }},
-                      g_manifest->worldMaps);
+                       },
+                       say},
+                      g_manifest->worldMaps, g_manifest->mapPins ? &*g_manifest->mapPins : nullptr);
     std::thread(work).detach();
     if (!g_manifest->freeCamera.empty())
         std::thread(driveFreeCamera).detach();

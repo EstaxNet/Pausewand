@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace xm::red3::objects {
@@ -68,6 +69,9 @@ std::optional<bool> nativeFlag(std::string_view getter);
 // each getter's member read in the object before): "CR4CommonMainMenu"; "" when a step holds nothing, nothing when a
 // getter is not found.
 std::optional<std::string> classThrough(std::string_view chain, std::string* why = nullptr);
+// The names in the sets that one of the game's systems (its native getter `system`, "GetCommonMapManager") looks up in
+// its native `methods` ("IsEntityMapPinKnown"), all together. Nothing when one is not found (then `why`), or no system now.
+std::optional<std::unordered_set<std::string>> systemNames(std::string_view system, const std::vector<std::string>& methods, std::string& why);
 bool placeFreeCamera(std::string_view getter, const View& view);
 
 // The game's camera, as it shows the world now: where it is and looks (View's angles), its field of view in degrees;

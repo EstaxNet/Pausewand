@@ -71,6 +71,20 @@ struct Setting {
 // A setting line's rest; none, with `error`, when a quote is not closed, an option is empty or given twice.
 std::optional<Setting> setting(std::string_view rest, std::string& error);
 
+// The items of option `name` ("types=a,b"); none without it or when one is empty ("a,,b", "a,").
+std::vector<std::string> listed(const Setting& line, const std::string& name);
+
+// A kind of the map's pins ("map pin <label> types=<type>[,<type>...] icon=<icon> [+done]"), the same in the kits reading
+// the game's files: which types it shows, and whether they end (+done: they leave the map once done, counted).
+struct PinKind {
+    std::string label, icon;
+    std::vector<std::string> types;
+    bool ends = false;
+};
+inline constexpr const char* kPinKindUsage = "map pin <label> types=<type>[,<type>...] icon=<icon> [+done], after the map pins line";
+// It from a map line whose first word is "pin"; none when it is not one (kPinKindUsage says its form).
+std::optional<PinKind> pinKind(const Setting& line);
+
 // The parts of a row line's rest, on the pages a kind of row may go on. None, with `error`, when there is no
 // label, a quote is not closed, the page is Pausewand's, or nothing follows the label and the options.
 std::optional<Row> row(std::string_view rest, Pages pages, std::string& error);

@@ -60,6 +60,12 @@ struct Layer {
     double zoom = 0;        // its first zoom (screen pixels per first-level pixel), 0 the page's
 };
 
+// The places one travels to (fast travel points, signposts), first in a kit's Source::kinds.
+inline Kind travelKind()
+{
+    return {"Travel points", 0xFF7FD8F0, true, "pin"};
+}
+
 // What the page shows at a frame, by layer: the character and the places.
 struct Snapshot {
     std::vector<std::optional<Point>> player;
@@ -91,6 +97,8 @@ struct Source {
     std::string unreachable = "No teleport into or out of a dungeon or a cave: only between places of the open map";
 };
 
+inline constexpr std::uint32_t kPinColour = 0xFFE8C070; // ABGR: the game's own pins: one colour, told apart by their icons
+inline constexpr std::uint32_t kThingColour = 0xFF5FC8F0; // ABGR: the things to take (chests), apart from the pins
 inline constexpr std::uint32_t kRouteColour = 0xFF2080FF; // ABGR: the route's orange, apart from the character's yellow
 
 // The route's first stop where the overlay sees it (Source::guide), its name and how many stops are left with it.
@@ -103,6 +111,9 @@ struct Goal {
 
 // The route's first stop, none without a route, a guide, or while the guide cannot place it. The overlay's thread.
 std::optional<Goal> goal();
+
+// Whether the map is on screen now (its page drawn in the last half second): what a kit asks the game for only then. Any thread.
+bool shownNow();
 
 // The goal reached: taken off the route (unless the route changed since), the player told the next one. Any thread.
 void reached(const Goal& goal);

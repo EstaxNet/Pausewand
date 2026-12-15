@@ -10,6 +10,8 @@
 
 namespace xm::cry {
 struct WorldMap;
+struct MapPins;
+struct MapThings;
 }
 
 struct PwHost;
@@ -30,9 +32,13 @@ struct Character {
     std::function<std::optional<Where>()> here;
     std::function<bool(const Where&, std::string& why)> go;
     std::function<void(std::function<void()>)> onWorker;
+    std::function<bool(const std::string& chunk, std::string& out)> lua; // a chunk on the game's main thread
 };
 
-// The tab under `root` when the manifest has worldmap lines (`lines`, alive as long as the game: its layers).
-void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::cry::WorldMap>& lines);
+// The tab under `root` when the manifest has worldmap lines (`lines`, alive as long as the game: its layers); `pins` its
+// map pins line, as long-lived, null without one; `things` its
+// map things lines, as long-lived.
+void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::cry::WorldMap>& lines, const xm::cry::MapPins* pins,
+         const std::vector<xm::cry::MapThings>& things);
 
 } // namespace worldmap

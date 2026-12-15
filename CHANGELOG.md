@@ -11,11 +11,17 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- REDengine 4 kit: a Map tab (`worldmap`, `map mesh`, `map blocks`, `map pins`, `map pin`): the city drawn from above from the model of the game's own map screen, the fast travel points the player knows, the points of interest by kinds with their progress, the route guided in the game.
+- CryEngine and REDengine 3 kits: the Map tab's route is guided in the game, as in the other kits: the overlay points to its next stop with the distance, also with the overlay off or a route kept from before, and the stop leaves once reached.
+- CryEngine and REDengine 3 kits: `map pins` and `map pin` lines after the worldmap lines: the game's other map places, read in its files, shown by kinds in the filters. REDengine 3: those done leave the map and count in their kind's progress, and the map can hide what the player does not know yet.
+- CryEngine kit: `map things` lines after the worldmap lines: things the game itself lists in its level (its chests), on the map with their progress.
+- CryEngine kit: a worldmap line's `places=` and `texts=` take several files, a name ending in `*` standing for every one starting so.
 - Unreal kit: `map regions <class>.<function> table=<DataTable> text=<text field>` after a worldmap line: each place's region asked of the game (a few dozen a second), named by the table's row in the game's language: on the cards, the search and the region's progress chip. With `visited=<function>`, the places of regions the player has not been to yet count as not uncovered: the map's "Hide what is not uncovered yet" hides them.
 - Unreal kit: `map pins` and `map pin` lines after a worldmap line: the game's own map pins (a DataTable's places and types) shown by kinds, each with its icon; taken once the game says them done, uncovered once it shows them, their state asked of the game every 10 seconds.
 
 ### Changed
 
+- CryEngine kit: the map shows where the character is even while the world's time stands still (a quest's scene).
 - Manifests: in every kit, a creature to summon is a `summon` line and the way the game summons a `summoner` line: REDengine 3's and CryEngine's `creature` are `summon`, REDengine 3's `summon <command>` is `summoner`, REDengine 4's `summon`, `summoncharacter` and `summonrow` are `summoner`, `summoner character` and `summon`, the memory kit's `summon`, `summonkeep` and `unsummon` are `summoner`, `summoner keep` and `summoner remove`, its `foesummon` and `foepictures` are `foes summon` and `foes pictures`, the Unreal kit's `summontable` and `unsummon` are `summoner table` and `summoner remove`.
 - Manifests (memory kit): the map's frames are `map frames <Table> ...`, as the Unreal kit's map lines; `mapframes` is no longer read.
 - Manifests (REDengine 3 kit): items left out by a tag are `exclude <tag>`, as in the Unreal kit; `hide` is no longer read.

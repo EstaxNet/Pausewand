@@ -52,4 +52,15 @@ std::optional<int> nativeSlot(const Image& image, std::string_view name);
 // CGame's free camera, "IsFreeCameraEnabled" its flag), as its offset in the object. Nothing when not found.
 std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view name);
 
+// The same, one step further: a getter giving one of the game's systems ("GetCommonMapManager") reads an array of them
+// in its object, then one of its items: their offsets, in the object and in the array. Nothing when not found.
+struct SystemPlace {
+    std::uint32_t array = 0, item = 0;
+};
+std::optional<SystemPlace> nativeSystem(const Image& image, std::string_view name);
+
+// The set of names a native method looks its one name up in ("IsEntityMapPinKnown"): the offset of its root in the
+// object ("mov rcx, [rdi+disp32]", after its parameter is read). Nothing when not found.
+std::optional<std::uint32_t> nativeNameSet(const Image& image, std::string_view name);
+
 } // namespace xm::red3

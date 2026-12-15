@@ -141,6 +141,21 @@ struct TargetSearch {
 // system, or none of the entities found has the `unless` getter.
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error);
 
+// A fast travel point the player knows: its name in the game's language, where its pin stands on the game's map.
+struct TravelPoint {
+    std::string name;
+    float x = 0, y = 0, z = 0;
+};
+// Those on the game's map now (gamemappinsMappinSystem.GetMappins), at the game's next tick; false and `error` when the
+// game did not answer.
+bool readTravelPoints(std::vector<TravelPoint>& points, std::string& error);
+
+// What the game's journal says of an entry: not told yet (a place not discovered), under way, or over.
+enum class EntryState { Unknown, Active, Done };
+// The states of the journal's entries of these hashes, in their order, at the game's ticks a hundred at a time; false
+// and `error` when the game did not answer.
+bool readEntryStates(const std::vector<std::uint32_t>& entries, std::vector<EntryState>& states, std::string& error);
+
 // The active camera (gameCameraSystem): where it is, the directions it looks and its up (unit vectors, z up), its field
 // of view in degrees, as the game gives it.
 struct Camera {
