@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <span>
 
 namespace xm::unreal {
@@ -79,9 +80,11 @@ Inventory::Answers Inventory::askTexts(Reader& ue, const ManifestCall& what, con
 }
 
 // shortcut: the strings the game returns are never freed (one per text, once per session), as in textAt.
-std::vector<std::string> Inventory::translated(Reader& ue, const std::vector<std::string>& keys)
+std::optional<std::vector<std::string>> Inventory::translated(Reader& ue, const std::vector<std::string>& keys)
 {
     const Answers answers = askTexts(ue, manifest_.titled, keys);
+    if (answers.blocks.size() != keys.size())
+        return std::nullopt;
     std::vector<std::string> texts(keys.size());
     for (std::size_t i = 0; i < answers.blocks.size(); ++i)
         if (std::string text = readString(access_, answers.blocks[i].data() + answers.at); !untranslated(text, keys[i]))
@@ -107,6 +110,35 @@ std::unordered_map<std::string, std::uintptr_t> Inventory::listedPictures(Reader
     return pictures;
 }
 
+// The texts of `keys` with that suffix; for those without one, of the key at the same place in `others`. `whole` is false
+// when the game could not be asked them all: those left empty may have a text.
+std::vector<std::string> Inventory::translatedOr(Reader& ue, const std::vector<std::string>& keys, const std::vector<std::string>& others,
+                                                 const std::string& suffix, bool& whole)
+{
+    const auto suffixed = [&](std::vector<std::string> names) {
+        for (std::string& name : names)
+            name += suffix;
+        return names;
+    };
+    const auto own = translated(ue, suffixed(keys));
+    whole = own.has_value();
+    if (!whole)
+        return std::vector<std::string>(keys.size());
+    std::vector<std::string> texts = *own;
+    std::vector<std::size_t> missing;
+    std::vector<std::string> asked;
+    for (std::size_t i = 0; i < texts.size(); ++i)
+        if (texts[i].empty() && others[i] != keys[i])
+            missing.push_back(i), asked.push_back(others[i]);
+    if (asked.empty())
+        return texts;
+    const auto found = translated(ue, suffixed(asked));
+    whole = found.has_value();
+    for (std::size_t i = 0; whole && i < found->size(); ++i)
+        texts[missing[i]] = (*found)[i];
+    return texts;
+}
+
 void Inventory::buildListed(Reader& ue)
 {
     std::vector<std::string> ids;
@@ -115,17 +147,17 @@ void Inventory::buildListed(Reader& ue)
         for (const auto& [id, row] : kind.items)
             ids.push_back(id), filed.emplace_back(kind.category, row);
     setStatus(trf("Reading the catalog: {}", ids.size()));
-    const std::vector<std::string> titles = translated(ue, ids);
-    std::vector<std::string> texts(ids.size());
-    if (!manifest_.describeSuffix.empty()) {
-        std::vector<std::string> keys = ids;
-        for (std::string& key : keys)
-            key += manifest_.describeSuffix;
-        texts = translated(ue, keys);
-    }
+    // An item without a text of its own takes its picture's row's (a recipe shown as what it makes).
+    std::vector<std::string> rows;
+    for (const auto& [kind, row] : filed)
+        rows.push_back(row);
+    bool allNamed = false, allDescribed = false; // a description missing is no reason to do without the catalog
+    const std::vector<std::string> titles = translatedOr(ue, ids, rows, "", allNamed);
+    const std::vector<std::string> texts =
+        manifest_.describeSuffix.empty() ? std::vector<std::string>(ids.size()) : translatedOr(ue, ids, rows, manifest_.describeSuffix, allDescribed);
     // Each id as the game's own name, made by the engine: looked for in its table of names, each would be a walk of it.
     const Answers names = askTexts(ue, {"KismetStringLibrary", "Conv_StringToName", {}}, ids);
-    if (names.blocks.empty() || std::ranges::all_of(titles, &std::string::empty)) {
+    if (!allNamed || names.blocks.empty() || std::ranges::all_of(titles, &std::string::empty)) {
         access_.log("inventory: listed items not readable");
         setStatus(tr("Catalog not readable in this game version"));
         return;

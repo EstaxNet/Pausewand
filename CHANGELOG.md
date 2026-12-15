@@ -18,6 +18,7 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- Unreal kit: a map tile the game is slow to make (in the background, or streaming a world) is waited for up to a minute; it was given up after a second and a half and stayed grey until the next start.
 - Unreal kit: an object attached to another (a chest placed in a camp) is marked where it is: its place relative to its parent was read as the world's, so it was never near.
 
 ## [0.9.2] - 2026-12-15

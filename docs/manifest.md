@@ -909,7 +909,8 @@ remove <function> <arguments>
 ```
 
 `title=` names a static function giving the text of a key in the game's language: an item's id gives its name, the id and
-`describe=`'s suffix its description; an id without a text is left out. An item's picture is the row of its id in the
+`describe=`'s suffix its description; an id without a text takes the one of its picture's row
+(a recipe named after what it makes), and is left out without either. An item's picture is the row of its id in the
 DataTables of that structure, or the row after `=`. `carried` is the function telling how many are carried (an int).
 Arguments may use `{tag}` (the id as a name), `text:{id}` (as a string), `{count}` and `-{count}` (the quantity taken
 away, for a function that adds a negative one). All the items are asked in a few passes of the game's thread.

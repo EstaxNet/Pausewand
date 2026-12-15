@@ -153,7 +153,10 @@ private:
         std::vector<std::vector<std::uint8_t>> blocks;
     };
     Answers askTexts(Reader& ue, const ManifestCall& what, const std::vector<std::string>& texts);
-    std::vector<std::string> translated(Reader& ue, const std::vector<std::string>& keys); // by the listed model's function; "" for none
+    // By the listed model's function: "" for a key without a text; none when the game could not be asked.
+    std::optional<std::vector<std::string>> translated(Reader& ue, const std::vector<std::string>& keys);
+    std::vector<std::string> translatedOr(Reader& ue, const std::vector<std::string>& keys, const std::vector<std::string>& others,
+                                          const std::string& suffix, bool& whole);
     std::unordered_map<std::string, std::uintptr_t> listedPictures(Reader& ue);
     // The rows of a DataTable, by its RowMap's address: each one's name (an FName) and its bytes.
     std::vector<std::pair<std::array<std::uint32_t, 2>, std::uintptr_t>> rowsOf(std::uintptr_t rowMap) const;

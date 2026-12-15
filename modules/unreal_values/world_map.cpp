@@ -51,7 +51,11 @@
 namespace worldmap {
 namespace {
 
-constexpr int kMostTries = 30;           // passes a loaded texture may take to get its Direct3D texture
+// How long a loaded texture may take to get its Direct3D texture: a time, not a count of passes, the game making it at its
+// own pace (a slow one in the background, or streaming a world). Given up after it: the tile stays grey for the session.
+constexpr auto kRenderPatience = std::chrono::seconds(60);
+// The most one pass adds to that wait: the passes stop during a load or a pause, when no tile is looked at.
+constexpr auto kLongestPass = std::chrono::seconds(1);
 constexpr std::size_t kLoadsPerPass = 12;
 // A teleported character held in the air (movement mode none) this long, while the place's ground streams in: landed
 // before it, he would fall through (seen in one game: he came back to his last rest point, the game saving meanwhile).
@@ -70,7 +74,7 @@ struct Tile {
     std::uint64_t width = 0;       // the shown Direct3D texture's: a wider one comes with more detail
     bool kept = false;             // the menu draws its own copy of it (D3D12): shown still once the game frees it
     std::int32_t objectIndex = -1; // the texture's in the object table: another made at its address is not it
-    int tries = 0;
+    std::chrono::steady_clock::duration waited{}; // for its Direct3D texture, over the passes (kRenderPatience)
 };
 
 // A layer: a worldmap line and what is read of it.
@@ -239,6 +243,9 @@ void tilesPass(const xm::unreal::Reader& ue)
         const std::lock_guard lock(g_lock);
         waiting = g_waiting;
     }
+    static std::chrono::steady_clock::time_point lastPass{};
+    const auto now = std::chrono::steady_clock::now();
+    const auto sinceLast = std::min<std::chrono::steady_clock::duration>(now - std::exchange(lastPass, now), kLongestPass);
     std::size_t loads = 0;
     for (auto it = waiting.rbegin(); it != waiting.rend(); ++it) { // the newest first: what is on screen now
         const auto [layer, index] = *it;
@@ -248,6 +255,8 @@ void tilesPass(const xm::unreal::Reader& ue)
             const std::lock_guard lock(g_lock);
             tile = g_layers[layer].tiles[index];
         }
+        if (tile.texture && !objects::alive(ue, *g_host, tile.texture, tile.objectIndex))
+            tile.texture = 0; // freed while it was waited for: loaded again
         if (!tile.texture) {
             if (loads >= kLoadsPerPass)
                 continue;
@@ -270,7 +279,8 @@ void tilesPass(const xm::unreal::Reader& ue)
         // A copy (D3D12) outlives a reload that failed: shown still, as before it was followed.
         const bool shown = tile.texture ? takeNative(tile, objects::nativeOf(*g_host, tile.texture, line.offsets))
                                         : tile.kept && tile.native != 0;
-        const bool done = !tile.texture || shown || ++tile.tries >= kMostTries;
+        tile.waited += sinceLast; // not from zero at a reload: a texture freed each time is given up too
+        const bool done = !tile.texture || shown || tile.waited > kRenderPatience;
         if (tile.texture && !tile.native && done)
             g_host->log(g_host, ("map: no Direct3D texture under " + pathOf(line, index) + " (the worldmap line's offsets?)").c_str());
         tile.state = shown ? Tile::State::Shown : done ? Tile::State::None : Tile::State::Asked;
@@ -316,7 +326,7 @@ void checkTiles(const xm::unreal::Reader& ue)
                 if (!takeNative(tile, objects::nativeOf(*g_host, tile.texture, layer.line.offsets)))
                     tile = Tile{}; // nothing to show: loaded again when the page asks it
             } else if (tile.kept) {
-                tile.texture = 0, tile.state = Tile::State::Asked, tile.tries = 0; // loaded again, its copy shown meanwhile
+                tile.texture = 0, tile.state = Tile::State::Asked, tile.waited = {}; // loaded again, its copy shown meanwhile
             } else {
                 tile = Tile{};
             }
