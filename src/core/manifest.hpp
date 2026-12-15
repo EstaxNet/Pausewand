@@ -279,16 +279,11 @@ struct ManifestInventory {
     // Rows model: catalogClass is the row structure.
     std::string rowDefinition, rowCount;
     std::vector<std::string> slots;
-    // Names model: catalogClass is the row structure, an item's id its row's name (catalog's id field "-"); the items
+    // Names model: catalogClass is the row structure, an item's id its row's name (catalog's id
+    // field "-") or that field of the row (a game whose rows are named in another language); the items
     // carried are objects of carriedClass owned by the inventory, with the id and quantity fields named.
     std::string carriedClass, carriedId, carriedCount;
-    // Optional: a game whose item ids are not its rows' names (the rows named in another language). The ids are the
-    // engine's names matching idsPattern that the owner's idsValid function (a name, a bool) accepts; each goes to the
-    // row whose idsRowIcon field holds the picture the owner's idsIcon function gives for it.
-    // Or idsPattern alone, holding "{row}" ("AC_{row}"): each row's id is its name put in place of {row}.
-    std::string idsPattern, idsValid, idsIcon, idsRowIcon;
-    bool idsBoolsSet = false; // the ids line's fifth word, true: the functions' bool parameters set ("is a normal weapon")
-    // Names model: more catalogs added the same way, each opened by a section line and given its own catalog, ids, icon
+    // Names model: more catalogs added the same way, each opened by a section line and given its own catalog, icon
     // (the field only: the main icon line's offsets serve), give and remove lines; their carried line names the owner's
     // function returning the ids carried (an array of names), each carried once.
     std::vector<ManifestInventory> sections;

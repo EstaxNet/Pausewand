@@ -16,6 +16,9 @@
 namespace xm::cry {
 namespace {
 
+// A damaged or edited archive may give any size: none read beyond what a game file can be.
+constexpr std::uint32_t kLargest = 256u << 20;
+
 template <class T>
 T at(std::string_view bytes, std::size_t offset)
 {
@@ -115,8 +118,6 @@ std::optional<std::string> Pak::read(std::string_view name) const
     if (found == entries_.end())
         return std::nullopt;
     const Entry& entry = found->second;
-    // A damaged or edited archive may give any size: none read beyond what a game file can be.
-    constexpr std::uint32_t kLargest = 256u << 20;
     if (entry.size > kLargest || entry.packed > kLargest)
         return std::nullopt;
     const std::string header = readAt(file_, entry.offset, 30);
@@ -131,6 +132,18 @@ std::optional<std::string> Pak::read(std::string_view name) const
     std::string out(entry.size, '\0');
     const int made = stbi_zlib_decode_noheader_buffer(out.data(), static_cast<int>(out.size()), packed.data(), static_cast<int>(packed.size()));
     if (made != static_cast<int>(entry.size))
+        return std::nullopt;
+    return out;
+}
+
+std::optional<std::vector<std::uint8_t>> unzlib(std::span<const std::uint8_t> packed, std::size_t size)
+{
+    if (size > kLargest || packed.size() > kLargest)
+        return std::nullopt;
+    std::vector<std::uint8_t> out(size);
+    const int made = stbi_zlib_decode_buffer(reinterpret_cast<char*>(out.data()), static_cast<int>(size),
+                                             reinterpret_cast<const char*>(packed.data()), static_cast<int>(packed.size()));
+    if (made != static_cast<int>(size))
         return std::nullopt;
     return out;
 }

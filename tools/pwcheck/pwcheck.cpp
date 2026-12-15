@@ -133,10 +133,14 @@ std::optional<std::string> canonicalOther(std::string_view text, const std::stri
         if (const auto& foes = manifest->foes)
             out += std::format("foes magic={} lists={:x} parts={} kind={:x}:{} data={:x} think={:x} npc={:x}\n", foes->magic, foes->lists,
                                foes->parts, foes->kindAt, foes->kind, foes->data, foes->think, foes->npc);
-        if (const auto& f = manifest->foeSummon)
-            out += std::format("foes summon {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n", f->bosses, f->enemies, f->ash, f->buddy, f->buddyTable,
-                               f->buddyNpc, f->buddyThink, f->npcTable, f->teamAt, f->ally, f->lifeAt, f->boss, f->nameCategory, f->nameBase,
-                               f->modelDivisor, f->modelStep);
+        if (const auto& f = manifest->foeSummon) {
+            out += std::format("foes summon {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}", f->bosses, f->enemies, f->buddy, f->buddyTable, f->buddyNpc,
+                               f->buddyThink, f->npcTable, f->teamAt, f->ally, f->lifeAt, f->boss, f->scaleRow, f->scaleLife, f->nameCategory,
+                               f->nameBase, f->modelDivisor, f->modelStep);
+            for (const std::uint32_t ash : f->ashes)
+                out += std::format(" ash {}", ash);
+            out += "\n";
+        }
         for (const auto& [model, row] : manifest->foePictures)
             out += std::format("foes picture {}={}\n", model, row);
         if (const auto& keep = manifest->summonKeep) {

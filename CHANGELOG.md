@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Games started through me3 (ModEngine 3): the menu reads the mod's files in place of the game's (memory kit: pictures, maps, treasures, characters), and can be one of its DLLs. With online play on, or the Seamless Coop mod loaded, it stays off, as with an anti-cheat.
+- Memory kit: `foes summon` takes several ashes (the first the game has) and scales the health a boss starts at (`life=...:<row>:<n>`), for mods that change them; zlib files are read; the colour tags of the game's texts are left out.
 - REDengine 4 kit: a Map tab (`worldmap`, `map mesh`, `map blocks`, `map pins`, `map pin`): the city drawn from above from the model of the game's own map screen, the fast travel points the player knows, the points of interest by kinds with their progress, the route guided in the game.
 - CryEngine and REDengine 3 kits: the Map tab's route is guided in the game, as in the other kits: the overlay points to its next stop with the distance, also with the overlay off or a route kept from before, and the stop leaves once reached.
 - CryEngine and REDengine 3 kits: `map pins` and `map pin` lines after the worldmap lines: the game's other map places, read in its files, shown by kinds in the filters. REDengine 3: those done leave the map and count in their kind's progress, and the map can hide what the player does not know yet.
@@ -23,6 +25,7 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- Unreal kit, items by name: the catalog line names the row's field holding the item's id (`catalog ItemRow ItemId ItemName`). The `ids` line, which guessed it by the item's picture, is no longer read: it left out many items.
 - CryEngine kit: the map shows where the character is even while the world's time stands still (a quest's scene).
 - Manifests: in every kit, a creature to summon is a `summon` line and the way the game summons a `summoner` line: REDengine 3's and CryEngine's `creature` are `summon`, REDengine 3's `summon <command>` is `summoner`, REDengine 4's `summon`, `summoncharacter` and `summonrow` are `summoner`, `summoner character` and `summon`, the memory kit's `summon`, `summonkeep` and `unsummon` are `summoner`, `summoner keep` and `summoner remove`, its `foesummon` and `foepictures` are `foes summon` and `foes pictures`, the Unreal kit's `summontable` and `unsummon` are `summoner table` and `summoner remove`.
 - Manifests (memory kit): the map's frames are `map frames <Table> ...`, as the Unreal kit's map lines; `mapframes` is no longer read.

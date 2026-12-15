@@ -1030,7 +1030,7 @@ std::optional<Treasures> treasuresOf(std::vector<std::string> words)
 
 constexpr std::string_view kFoesUsage = "foes magic=<text> lists=<hex> parts=<n> kind=<hex>:<n> data=<hex> think=<hex> npc=<hex>";
 constexpr std::string_view kFoeSummonUsage =
-    "foes summon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n> life=<hex>:<n> "
+    "foes summon bosses=<Group> enemies=<Group> ash=<n>[,<n>...] buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n> life=<hex>:<n>[:<row>:<n>] "
     "names=<category>:<first id>:<model divisor>:<model step>";
 
 // A foes line; none when it does not read.
@@ -1045,16 +1045,21 @@ std::optional<Foes> foesOf(std::vector<std::string> words)
     return Foes{*magic, *lists, *partList, kindIs->first, kindIs->second, *data, *think, *npc};
 }
 
-// "a:b:c..." split at its colons.
-std::vector<std::string> colonParts(const std::string& text)
+// "a:b:c..." split at that character.
+std::vector<std::string> partsOf(const std::string& text, char separator)
 {
     std::vector<std::string> parts;
     for (std::size_t start = 0; start <= text.size();) {
-        const std::size_t end = std::min(text.find(':', start), text.size());
+        const std::size_t end = std::min(text.find(separator, start), text.size());
         parts.push_back(text.substr(start, end - start));
         start = end + 1;
     }
     return parts;
+}
+
+std::vector<std::string> colonParts(const std::string& text)
+{
+    return partsOf(text, ':');
 }
 
 // A foesummon line; none when it does not read.
@@ -1067,9 +1072,19 @@ std::optional<FoeSummon> foeSummonOf(std::vector<std::string> words)
     const auto life = takeOption(words, "life"), names = takeOption(words, "names");
     if (!bosses || !enemies || !ash || !buddy || !npc || !team || !life || !names || !words.empty() || bosses->empty() || enemies->empty() || npc->empty())
         return std::nullopt;
-    const auto ashId = wholeNumber<std::uint32_t>(*ash);
     const auto buddyParts = colonParts(*buddy), teamParts = colonParts(*team), lifeParts = colonParts(*life), nameParts = colonParts(*names);
-    if (!ashId || buddyParts.size() != 4 || buddyParts[0].empty() || teamParts.size() != 2 || lifeParts.size() != 2 || nameParts.size() != 4)
+    if (buddyParts.size() != 4 || buddyParts[0].empty() || teamParts.size() != 2 || (lifeParts.size() != 2 && lifeParts.size() != 4) ||
+        nameParts.size() != 4)
+        return std::nullopt;
+    for (const std::string& each : partsOf(*ash, ',')) {
+        const auto ashId = wholeNumber<std::uint32_t>(each);
+        if (!ashId)
+            return std::nullopt;
+        line.ashes.push_back(*ashId);
+    }
+    const auto scaleRow = lifeParts.size() == 4 ? wholeNumber<std::uint32_t>(lifeParts[2]) : 0;
+    const auto scaleLife = lifeParts.size() == 4 ? wholeNumber<std::uint32_t>(lifeParts[3]) : 0;
+    if (!scaleRow || !scaleLife || (lifeParts.size() == 4 && *scaleLife == 0))
         return std::nullopt;
     const auto buddyRow = wholeNumber<std::uint32_t>(buddyParts[1]), buddyNpc = wholeNumber<std::uint32_t>(buddyParts[2], kHex);
     const auto buddyThink = wholeNumber<std::uint32_t>(buddyParts[3], kHex);
@@ -1082,7 +1097,7 @@ std::optional<FoeSummon> foeSummonOf(std::vector<std::string> words)
     if (!buddyRow || !buddyNpc || !buddyThink || !teamAt || !ally || *ally > kMostByte || !lifeAt || !boss || !category || *category < 0 || !base ||
         !divisor || *divisor == 0 || !step || *step == 0)
         return std::nullopt;
-    line = {*bosses, *enemies, *ashId, *buddyRow, buddyParts[0], *buddyNpc, *buddyThink, *npc, *teamAt, *ally, *lifeAt, *boss, *category, *base, *divisor, *step};
+    line = {*bosses, *enemies, std::move(line.ashes), *buddyRow, buddyParts[0], *buddyNpc, *buddyThink, *npc, *teamAt, *ally, *lifeAt, *boss, *scaleRow, *scaleLife, *category, *base, *divisor, *step};
     return line;
 }
 

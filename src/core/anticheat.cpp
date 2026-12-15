@@ -7,11 +7,13 @@
 namespace xm {
 namespace {
 
-// Each anti-cheat's client modules, by the start of their file name (lower case), and its name as the log says it.
+// Each anti-cheat's client modules, and the mods adding online play to a game without one, by the start of their file name
+// (lower case), and its name as the log says it.
 constexpr std::pair<std::string_view, std::string_view> kClients[] = {
     {"easyanticheat", "Easy Anti-Cheat"}, // EasyAntiCheat_x64.dll, EasyAntiCheat_EOS.dll
     {"beclient", "BattlEye"},             // BEClient_x64.dll
     {"eaanticheat", "EA anticheat"},      // EAAntiCheat.GameServiceLauncher.dll
+    {"ersc.dll", "Seamless Coop"},        // its own co-op sessions, also with the mod loader's online play off
 };
 
 } // namespace

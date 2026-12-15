@@ -11,6 +11,19 @@ constexpr std::size_t kFirstAt = 4, kLastAt = 8; // in a group: its first and la
 constexpr std::size_t kOffsetSize = 8;           // one entry of the offsets table
 constexpr unsigned kHighByte = 8;                // a UTF-16 unit's second byte (little-endian)
 
+// A text without its colours ("<font color=...>word</font>"): the menu draws plain text.
+std::u16string uncoloured(std::u16string text)
+{
+    for (const std::u16string_view tag : {u"<font ", u"</font>"})
+        for (std::size_t from = text.find(tag); from != std::u16string::npos; from = text.find(tag, from)) {
+            const std::size_t end = text.find(u'>', from);
+            if (end == std::u16string::npos)
+                break;
+            text.erase(from, end + 1 - from);
+        }
+    return text;
+}
+
 } // namespace
 
 std::map<std::int32_t, std::u16string> parseTexts(std::span<const std::uint8_t> data, std::uint64_t loadedAt)
@@ -47,7 +60,7 @@ std::map<std::int32_t, std::u16string> parseTexts(std::span<const std::uint8_t> 
                     break;
                 value.push_back(unit);
             }
-            texts[id] = std::move(value);
+            texts[id] = uncoloured(std::move(value));
         }
     }
     return texts;

@@ -868,15 +868,13 @@ remove <function> [arguments]
 
 ```
 inventory <owner>
-catalog <row structure> - <title field> [description field] [category field]
+catalog <row structure> <id field or -> <title field> [description field] [category field]
 carried <item class> <id field> <quantity field>
-ids <regex> <valid function or -> <icon function> <row icon field> [true]     (optional)
 unique <enum field> <value>...                                               (optional)
 give <function> [arguments]
 remove <function> [arguments]
 section                                                                      (optional, repeated)
-catalog <row structure> - <title field> [description field] [category field]
-ids ...
+catalog <row structure> <id field or -> <title field> [description field] [category field]
 icon <row icon field>
 carried <function>
 unique ...
@@ -887,22 +885,17 @@ remove <function> [arguments]
 The owner may be a world subsystem, the first live object of its class when the character does not lead to it. An
 item's id is its row's name (`-`); its category the fifth word, a text field or an enum field of the row (its values'
 names, "Book", "Letter"). Texts kept as localization keys (a structure with `Namespace` and `Key`) are read through the
-engine. A game whose rows are named otherwise (in another language) adds by ids of its own: the `ids` line finds them
-among the engine's names matching the regex that the owner's valid function (a name, a bool) accepts, and gives each to
-the row whose icon field holds the picture the owner's icon function returns for it; a row without one is left out.
-Several ids with one picture are one item: the shortest is added, the others are known as it when carried, and rows
-given the same id are shown once. A game whose ids are its rows' names with a prefix or suffix says so in one word:
-`ids AC_{row}` adds the row `Loot` as `AC_Loot`. With `-` instead of a valid function, every matching name is weighed by its picture
-(the game's default picture, given to many names, is left aside): a broad pattern asks the game many times. `true` at
-the end sets the functions' bool parameters ("a normal weapon").
+engine. A game whose rows are named otherwise (in another language) adds by ids of its own: the catalog line names the
+row's field that holds them (`catalog ItemRow ItemId ItemName`); a row without an id is left out.
 
 `unique` makes the rows whose enum field holds one of those values (by name: `unique ItemType Book Letter`) items one
 carries once at most: added one at a time, shown as owned and not added again once carried.
 
 A `section` line opens another catalog added the same way (a game's weapons), whose lines follow: its own `catalog`,
-`ids`, `icon` (the field only: the main `icon` line's offsets serve), `unique`, `give` and `remove`; `carried` names
+`icon` (the field only: the main `icon` line's offsets serve), `unique`, `give` and `remove`; `carried` names
 the owner's function returning the ids carried (an array of names), each carried once, and every section item is
-unique. Without a `remove` line, its items are shown as owned and cannot be taken back.
+unique. A section's rows of one title are one item in its variants (a weapon's copies for a scene): the shortest id is
+added, the others are known as it when carried. Without a `remove` line, its items are shown as owned and cannot be taken back.
 
 `give`, `remove`, `consume` and `items` are functions of the inventory owner; `create`, `handle`, `locked` and `gold`
 of the first live object of their class. Their arguments may use `{count}` (the quantity chosen), `{tag}` (the

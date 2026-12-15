@@ -132,9 +132,10 @@
 //                                       treasurefiles lines' map files place (a part of that kind, its data's pointer,
 //                                       there its AI's and its character's rows)
 //     foes pictures <model>=<row>... a foe of that model shown with the icon of the item of that row (the ash's kind)
-//     foes summon bosses=<Group> enemies=<Group> ash=<n> buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n>
-//         life=<hex>:<n> names=<category>:<first>:<divisor>:<step>   those foes on the Summon page, named, in two groups
-//                                       (bosses from that health up), summoned through the ash's summon, its row holding
+//     foes summon bosses=<Group> enemies=<Group> ash=<n>[,<n>...] buddy=<Table>:<n>:<hex>:<hex> npc=<Table> team=<hex>:<n>
+//         life=<hex>:<n>[:<row>:<n>] names=<category>:<first>:<divisor>:<step>   those foes on the Summon page, named, in two groups
+//                                       (bosses from that health up, scaled as that row's health is to the one written:
+//                                       a mod may raise them all), through the first of those ashes the game has, summoned through the ash's summon, its row holding
 //                                       the foe's character and AI for it; the World page's switch makes them allies
 // The Overlay page (camera, characters and mark lines together): markers over the characters around the player.
 //     camera <place> matrix=<hex> fov=<hex> [widest=<w>:<h>] [+yup]   the game's camera: at matrix, four rows of four
@@ -493,18 +494,21 @@ struct Foes {
 };
 
 // The foes summon line: a foe of the foes line summoned through a spirit's summon. The summoner line's item `ash` (its row
-// id) is summoned while its row `buddy` of `buddyTable` holds the foe's character and AI (at `buddyNpc`, `buddyThink`),
+// id, the first of `ashes` among the items) is summoned while row `buddy` of `buddyTable`, theirs, holds the foe's character and AI (at `buddyNpc`, `buddyThink`),
 // given back after. In `npcTable` (a character's row): its team's byte at `teamAt`, set to `ally` while an ally is
-// summoned (else the foe's own: hostile), its health at `lifeAt` (a boss from `boss` up). Named from text category
+// summoned (else the foe's own: hostile), its health at `lifeAt` (a boss from `boss` up, times row `scaleRow`'s health over
+// `scaleLife`, when given). Named from text category
 // `nameCategory`: a character of model id / `modelDivisor` named by the first text from nameBase + model × modelStep on,
 // modelStep ids; a foe without a name is left out. `bosses` and `enemies`: the Summon page's groups.
 struct FoeSummon {
     std::string bosses, enemies;
-    std::uint32_t ash = 0, buddy = 0;
+    std::vector<std::uint32_t> ashes;
+    std::uint32_t buddy = 0;
     std::string buddyTable;
     std::uint32_t buddyNpc = 0, buddyThink = 0;
     std::string npcTable;
     std::uint32_t teamAt = 0, ally = 0, lifeAt = 0, boss = 0;
+    std::uint32_t scaleRow = 0, scaleLife = 0; // 0: not scaled
     int nameCategory = 0;
     std::uint32_t nameBase = 0, modelDivisor = 1, modelStep = 1;
 };

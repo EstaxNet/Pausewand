@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -32,6 +33,9 @@ private:
     std::filesystem::path file_;
     std::unordered_map<std::string, Entry> entries_; // lower-case names
 };
+
+// A zlib stream that gives `size` bytes; none when it is damaged, gives another size, or is larger than a game's file can be.
+std::optional<std::vector<std::uint8_t>> unzlib(std::span<const std::uint8_t> packed, std::size_t size);
 
 // The pixels of a DDS file's first level, 8-bit RGBA, rows packed; empty when its format is not one of BC1, BC3, BC7 or
 // 8-bit RGBA/BGRA (`error` says which).

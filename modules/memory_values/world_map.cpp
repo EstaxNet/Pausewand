@@ -331,7 +331,8 @@ bool readTreasures(const Reader& reader, const std::string& path, std::uint32_t 
 }
 
 // The characters met named (the foesummon line's names), one per name: its strongest row (a boss's own over a weaker
-// one of its kind); false while the texts or the table are not there yet. The map's thread.
+// one of its kind), a boss by that row's health, or by its weakest one's where a mod raised them all (its soldiers of late
+// regions are as strong as a boss); false while the texts or the table are not there yet. The map's thread.
 bool nameFoes()
 {
     const xm::memory::FoeSummon& line = *g_manifest->foeSummon;
@@ -339,7 +340,14 @@ bool nameFoes()
     if (!rows)
         return false;
     const std::unordered_map<std::uint64_t, std::uintptr_t> byId(rows->begin(), rows->end());
-    std::map<std::string, std::pair<Foe, std::uint32_t>> byName; // with its health
+    std::uint64_t boss = line.boss; // the health a boss starts at: a mod that raises every health raises it as much
+    if (const auto scale = byId.find(line.scaleRow); line.scaleLife && scale != byId.end())
+        boss = boss * readAs<std::uint32_t>(scale->second + line.lifeAt).value_or(line.scaleLife) / line.scaleLife;
+    struct Named {
+        Foe foe;
+        std::uint32_t most = 0, least = 0; // its rows' health
+    };
+    std::map<std::string, Named> byName;
     bool anyNamed = false;
     for (const auto& [npc, think] : g_foeRows) {
         const std::uint32_t model = npc / line.modelDivisor;
@@ -350,15 +358,18 @@ bool nameFoes()
             continue;
         anyNamed = true;
         const std::uint32_t health = readAs<std::uint32_t>(row->second + line.lifeAt).value_or(0);
-        auto [kept, made] = byName.try_emplace(name, Foe{name, health >= line.boss, npc, think}, health);
-        if (!made && health > kept->second.second)
-            kept->second = {Foe{name, health >= line.boss, npc, think}, health};
+        Named& kept = byName.try_emplace(name, Foe{name, false, npc, think}, health, health).first->second;
+        if (health > kept.most)
+            kept.foe = {name, false, npc, think}, kept.most = health;
+        kept.least = std::min(kept.least, health);
     }
     if (!anyNamed && !g_foeRows.empty())
         return false; // the texts not loaded yet (no character met: nothing to wait for)
     std::vector<Foe> named;
-    for (auto& [name, foe] : byName)
-        named.push_back(std::move(foe.first));
+    for (auto& [name, each] : byName) {
+        each.foe.boss = (boss > line.boss ? each.least : each.most) >= boss;
+        named.push_back(std::move(each.foe));
+    }
     const std::lock_guard lock(g_lock);
     g_foes = std::move(named);
     g_foesNamed = true;

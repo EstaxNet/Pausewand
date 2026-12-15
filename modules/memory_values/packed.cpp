@@ -1,5 +1,8 @@
 #include "packed.hpp"
 
+#include "core/mod_loader.hpp"
+#include "cry/pak.hpp"
+
 #include <windows.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -184,8 +187,20 @@ Archives::Located Archives::locate(const std::string& path) const
     return {};
 }
 
+std::optional<std::filesystem::path> Archives::replaced(const std::string& path) const
+{
+    std::error_code error;
+    for (const std::filesystem::path& mod : mods_)
+        if (std::filesystem::path file = mod / std::filesystem::path(path).relative_path(); std::filesystem::is_regular_file(file, error))
+            return file;
+    return std::nullopt;
+}
+
 std::string Archives::open(const std::filesystem::path& folder, const std::vector<std::string>& names)
 {
+    if (const auto loader = modLoader())
+        for (const std::string& package : loader->packages)
+            mods_.emplace_back(std::u8string(package.begin(), package.end()));
     const std::vector<RsaKey> keys = executableKeys();
     if (keys.empty())
         return "no RSA public key in the executable";
@@ -215,6 +230,8 @@ std::string Archives::open(const std::filesystem::path& folder, const std::vecto
 
 std::optional<std::vector<std::uint8_t>> Archives::read(const std::string& path) const
 {
+    if (const auto file = replaced(path))
+        return readAll(*file);
     const auto [archive, file] = locate(path);
     if (!archive)
         return std::nullopt;
@@ -233,6 +250,11 @@ std::optional<std::vector<std::uint8_t>> Archives::read(const std::string& path)
 
 std::optional<std::vector<std::uint8_t>> Archives::readPart(const std::string& path, std::uint64_t offset, std::uint64_t size) const
 {
+    if (const auto file = replaced(path)) {
+        std::error_code error;
+        const std::uint64_t whole = std::filesystem::file_size(*file, error);
+        return error || offset > whole || size > whole - offset ? std::nullopt : readAt(*file, offset, size);
+    }
     const auto [archive, file] = locate(path);
     if (!archive || offset > file->padded || size > file->padded - offset)
         return std::nullopt;
@@ -262,7 +284,9 @@ std::optional<std::vector<std::uint8_t>> Archives::readPart(const std::string& p
 std::optional<std::vector<std::uint8_t>> unpack(const std::filesystem::path& folder, std::span<const std::uint8_t> file)
 {
     const auto packed = archives::compressed(file);
-    constexpr std::string_view kOodleFormat = "KRAK"; // the one compression the game's icons use
+    constexpr std::string_view kOodleFormat = "KRAK", kZlibFormat = "DFLT";
+    if (packed && packed->format == kZlibFormat)
+        return cry::unzlib(packed->body, packed->size);
     if (!packed || packed->format != kOodleFormat)
         return std::nullopt;
     // The game's own Oodle library, loaded once from its folder.

@@ -45,6 +45,16 @@ Some ASI loaders only load `.asi` files from a `plugins` or `scripts` folder bes
 beside the loader with `LoadFromScriptsOnly=1`, as some modding tools set up). Then put `Pausewand.asi` and
 `Pausewand.pak` in that folder, together: the menu looks for its `.pak` next to its `.asi` and writes its log there.
 
+## With a mod started through me3 (ModEngine 3)
+
+The menu reads the mod's files in place of the game's: its items, pictures and maps. Two ways to install it:
+
+- Next to the game's executable, as above: nothing more to do.
+- As one of the mod's DLLs: rename `Pausewand.asi` to `Pausewand.dll`, and put it with `Pausewand.pak` where the mod takes
+  DLLs for offline play. No ASI loader is needed then. Choose one way, not both.
+
+Started with online play on, or with a co-op mod (Seamless Coop), the game runs without the menu: Pausewand is for playing alone.
+
 ## Another key for the menu
 
 If **Insert** does nothing (another program, such as a keyboard tool or a key remapper, may keep it for itself), choose

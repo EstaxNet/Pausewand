@@ -193,7 +193,7 @@ std::optional<std::pair<std::vector<Item>, std::unordered_map<std::uint32_t, Ite
     return std::pair{std::move(items), std::move(names)};
 }
 
-void readPictures(Catalog catalog); // the items' pictures, below: started once the catalog is read
+void readPictures(Catalog catalog, Names names); // the items' pictures, below: started once the catalog is read
 
 void readCatalogLater()
 {
@@ -210,9 +210,9 @@ void readCatalogLater()
         say(std::format("catalog: {} items ({} named in all)", read->first.size(), read->second.size()));
         std::lock_guard lock(g_itemsLock);
         g_catalog = std::make_shared<const std::vector<Item>>(std::move(read->first));
-        if (g_manifest->pictures)
-            std::thread(readPictures, g_catalog).detach(); // long: thousands of textures
         g_names = std::make_shared<const std::unordered_map<std::uint32_t, Item>>(std::move(read->second));
+        if (g_manifest->pictures)
+            std::thread(readPictures, g_catalog, g_names).detach(); // long: thousands of textures
     }
 }
 
@@ -269,8 +269,9 @@ std::vector<std::uint8_t> decodeIcon(const xm::memory::packed::Archives& archive
     return rgba;
 }
 
-// The decoded picture of each icon the catalog uses, from the container the pictures line names.
-void readPictures(Catalog catalog)
+// The decoded picture of each icon the catalog uses, and those of the foes pictures lines (items the catalog may leave
+// out), from the container the pictures line names.
+void readPictures(Catalog catalog, Names names)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // the game's frames first
     const xm::memory::Manifest::Pictures& line = *g_manifest->pictures;
@@ -290,6 +291,9 @@ void readPictures(Catalog catalog)
     std::set<std::uint32_t> icons;
     for (const Item& item : *catalog)
         if (item.icon)
+            icons.insert(*item.icon);
+    for (const auto& [id, item] : *names)
+        if (item.icon && std::ranges::contains(g_manifest->foePictures, item.row, &std::pair<std::uint32_t, std::uint32_t>::second))
             icons.insert(*item.icon);
     g_pictures.expect(icons.size());
     for (const std::uint32_t icon : icons) {
@@ -635,21 +639,26 @@ void summonFoe(const Summonable& through)
 bool addFoes(std::vector<Summonable>& shown)
 {
     const xm::memory::FoeSummon& line = *g_manifest->foeSummon;
-    const auto ash = std::ranges::find_if(shown, [&](const Summonable& each) { return each.item.row == line.ash; });
+    auto ash = shown.end();
+    for (const std::uint32_t row : line.ashes)
+        if (ash == shown.end())
+            ash = std::ranges::find(shown, row, [](const Summonable& each) { return each.item.row; });
     if (ash == shown.end())
         return true; // no ash to go through: nothing to wait for
     const Summonable through = *ash;
-    const Catalog catalog = currentCatalog();
+    Names named; // every item the game names: one the items lines leave out still has its picture
+    {
+        const std::lock_guard lock(g_itemsLock);
+        named = g_names;
+    }
     // A foe's picture: the icon of the item the foepictures lines give its model (an item of the ash's kind), else none.
     const auto pictureOf = [&](const worldmap::Foe& foe) -> std::optional<std::uint32_t> {
         const std::uint32_t model = foe.npc / line.modelDivisor;
         const auto given = std::ranges::find(g_manifest->foePictures, model, &std::pair<std::uint32_t, std::uint32_t>::first);
-        if (given == g_manifest->foePictures.end() || !catalog)
+        if (given == g_manifest->foePictures.end() || !named)
             return std::nullopt;
-        const auto item = std::ranges::find_if(*catalog, [&](const Item& each) {
-            return each.row == given->second && each.id - each.row == through.item.id - through.item.row; // the ash's kind
-        });
-        return item != catalog->end() ? item->icon : std::nullopt;
+        const auto item = named->find(given->second + through.item.id - static_cast<std::uint32_t>(through.item.row)); // the ash's kind
+        return item != named->end() ? item->second.icon : std::nullopt;
     };
     bool complete = false;
     for (const worldmap::Foe& foe : worldmap::foes(complete)) {

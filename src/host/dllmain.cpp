@@ -3,6 +3,7 @@
 
 #include "core/anticheat.hpp"
 #include "core/i18n.hpp"
+#include "core/mod_loader.hpp"
 #include "host/files.hpp"
 #include "host/log.hpp"
 #include "host/modules.hpp"
@@ -229,6 +230,16 @@ bool antiCheatLoaded()
     return found.has_value();
 }
 
+// A mod loader that leaves online play on (a mod's own servers, the game's): said in the log, Pausewand stays off too.
+bool onlineModLoader()
+{
+    const std::optional<xm::ModLoader> loader = xm::modLoader();
+    if (!loader || !loader->online)
+        return false;
+    xm::log("the game was started through me3 with online play on, and Pausewand is for single-player play only: it stays off");
+    return true;
+}
+
 DWORD WINAPI start(LPVOID module)
 {
     wchar_t path[MAX_PATH];
@@ -249,7 +260,7 @@ DWORD WINAPI start(LPVOID module)
     if (GetPrivateProfileIntW(L"debug", L"clear", 0, (dir / L"Pausewand.ini").wstring().c_str()))
         xm::enableClearTest();
     readMenuKey(dir);
-    if (antiCheatLoaded() || !xm::installD3D12Overlay())
+    if (onlineModLoader() || antiCheatLoaded() || !xm::installD3D12Overlay())
         return 0;
     // The ASI is also loaded by processes that render nothing (crashpad_handler.exe, launch
     // relays): modules never start there.

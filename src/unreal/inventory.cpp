@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <array>
-#include <regex>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -21,6 +20,7 @@
 #include <tuple>
 #include <format>
 #include <optional>
+#include <regex>
 #include <unordered_set>
 #include <thread>
 #include <unordered_map>
@@ -740,7 +740,7 @@ void Inventory::buildNames(Reader& ue)
     std::vector<std::pair<std::uintptr_t, std::string>> titles;
     std::deque<std::pair<std::uintptr_t, std::uintptr_t>> descriptions;
     // idNames_ is not cleared: the menu's copy of the catalog keeps pointing into it until it takes the new one (a few
-    // hundred bytes per read). The lookups are made again, and given back if the main catalog cannot be read.
+    // thousand bytes per read). The lookups are made again, and given back if the main catalog cannot be read.
     auto rowTags = std::exchange(rowTags_, {});
     auto aliases = std::exchange(aliases_, {});
     auto keyedOf = std::exchange(keyedOf_, {});
@@ -795,6 +795,9 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
     std::unordered_map<std::uintptr_t, std::uintptr_t> defaults;
     const std::uintptr_t rowStruct = findRowTables(ue, tables, defaults, source.catalogClass);
     const auto title = rowStruct ? fieldNamed(ue, rowStruct, source.titleField) : std::nullopt;
+    // The row's field holding its id, for a game that does not add by its rows' names ("-").
+    const bool ownId = source.tagField != "-";
+    const auto id = rowStruct && ownId ? fieldNamed(ue, rowStruct, source.tagField) : std::nullopt;
     const auto described = rowStruct && !source.descriptionField.empty() ? fieldNamed(ue, rowStruct, source.descriptionField) : std::nullopt;
     const auto grouped = rowStruct && !source.categoryField.empty() ? fieldNamed(ue, rowStruct, source.categoryField) : std::nullopt;
     const auto picture = rowStruct && !source.iconField.empty() ? fieldNamed(ue, rowStruct, source.iconField) : std::nullopt;
@@ -809,9 +812,10 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
     } else {
         keyedKey_ = -1;
     }
-    if (!title || (title->type != "TextProperty" && keyedKey_ < 0)) {
-        access_.log(std::format("inventory: rows not readable ({} tables of {}, title {})", tables.size(), source.catalogClass,
-                                title ? "not a text" : "-"));
+    const bool idRead = !ownId || (id && id->type == "NameProperty");
+    if (!title || (title->type != "TextProperty" && keyedKey_ < 0) || !idRead) {
+        access_.log(std::format("inventory: rows not readable ({} tables of {}, title {}, id {})", tables.size(), source.catalogClass,
+                                title ? title->type : "-", idRead ? "ok" : "not a name"));
         if (section == 0)
             setStatus(tr("Catalog not readable in this game version"));
         return std::nullopt;
@@ -843,12 +847,20 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
             std::uintptr_t row = 0;
             access_.read(pair, name, 8);
             access_.read(pair + 8, &row, 8);
-            const std::string tag = name[0] ? ue.name(name[0], name[1]) : "";
-            if (!row || tag.empty() || !seen.insert(tag).second)
+            const std::string rowName = name[0] ? ue.name(name[0], name[1]) : "";
+            if (!row || rowName.empty())
                 continue;
-            const std::string text = cachedText(ue, keyOf(tag, source.titleField), row + static_cast<std::uintptr_t>(title->offset));
+            if (id && !access_.read(row + static_cast<std::uintptr_t>(id->offset), name, 8))
+                continue;
+            const std::string tag = !id ? rowName : name[0] ? ue.name(name[0], name[1]) : "";
+            if (tag.empty() || tag == "None" || seen.contains(tag))
+                continue;
+            // Its texts' name in the cache: with its id, as rows of two tables may be named alike.
+            const std::string textName = id ? tag + "@" + rowName : rowName;
+            const std::string text = cachedText(ue, keyOf(textName, source.titleField), row + static_cast<std::uintptr_t>(title->offset));
             if (text.empty())
-                continue; // a row the game never shows (no name)
+                continue; // a row the game never shows (no name): it must not hide a named one of the same id
+            seen.insert(tag);
             std::string category = tableName;
             if (grouped && grouped->enumeration) { // an enum: its value's name ("Book", "Letter")
                 std::int64_t value = 0;
@@ -857,7 +869,7 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
                     if (number == value)
                         category = displayName(kind); // "MemoryFlower": "Memory Flower"
             } else if (grouped && (grouped->type == "TextProperty" || keyedKey_ >= 0))
-                if (std::string subhead = cachedText(ue, keyOf(tag, source.categoryField), row + static_cast<std::uintptr_t>(grouped->offset));
+                if (std::string subhead = cachedText(ue, keyOf(textName, source.categoryField), row + static_cast<std::uintptr_t>(grouped->offset));
                     !subhead.empty())
                     category = std::move(subhead);
             titles.emplace_back(row, text);
@@ -865,7 +877,9 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
                 excludedDefinitions_[row] = true;
                 continue;
             }
-            items.push_back({tag, text, category, row, pair, row});
+            idNames_.push_back({name[0], name[1]}); // {tag} is copied from here: the game may free its table later
+            items.push_back({tag, text, category, row, reinterpret_cast<std::uintptr_t>(idNames_.back().data()), row});
+            rowTags_[row] = keyOf(textName, source.descriptionField); // its description's key
             items.back().details = detailsOf(ue, row, rowStruct);
             items.back().section = section;
             items.back().unique = section != 0; // a section's items are carried once each
@@ -883,50 +897,19 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
         }
         setStatus(trf("Reading the catalog: {}", items.size()));
     }
-    constexpr std::string_view kRowName = "{row}"; // in an ids line of one word: where the row's name goes
-    if (const std::size_t row = source.idsPattern.find(kRowName); row != std::string::npos && source.idsValid.empty()) {
-        // Ids made of the rows' names ("AC_{row}": the game adds AC_Loot for the row Loot): those the engine knows, found
-        // in its names (asking Conv_StringToName would make any text a name, a row without an id of its own included);
-        // the walk stops once every one is found.
-        const auto idOf = [&](const CatalogItem& item) { return std::string(source.idsPattern).replace(row, kRowName.size(), item.tag); };
-        std::unordered_set<std::string> texts;
-        for (const CatalogItem& item : items)
-            texts.insert(idOf(item));
-        std::unordered_map<std::string, std::uint64_t> named;
-        ue.forEachName([&](std::uint32_t index, const std::string& text) {
-            if (texts.contains(text))
-                named.emplace(text, index);
-            return named.size() < texts.size();
-        });
-        std::erase_if(items, [&](CatalogItem& item) {
-            const auto id = named.find(idOf(item));
-            if (id == named.end())
-                return true;
-            item.tag = id->first;
-            idNames_.push_back({static_cast<std::uint32_t>(id->second), static_cast<std::uint32_t>(id->second >> 32)});
-            item.tagAddress = reinterpret_cast<std::uintptr_t>(idNames_.back().data()); // {tag}: this id, copied from here
-            return false;
-        });
-        access_.log(std::format("inventory: {} ids made of row names ({})", items.size(), source.idsPattern));
-    } else if (!source.idsPattern.empty()) {
-        // Items added by the game's own ids, not by row names: each row keeps the id whose picture is its own; a row
-        // without one cannot be added, and is left out.
-        const auto ids = findIds(ue, items, source, section);
-        std::erase_if(items, [&](CatalogItem& item) {
-            const auto id = ids.find(item.definition);
-            if (id == ids.end())
-                return true;
-            item.tag = id->second.second;
-            idNames_.push_back({static_cast<std::uint32_t>(id->second.first), static_cast<std::uint32_t>(id->second.first >> 32)});
-            item.tagAddress = reinterpret_cast<std::uintptr_t>(idNames_.back().data()); // {tag}: this id, copied from here
-            return false;
-        });
-        // Rows given one id are one item (a weapon's copies for a scene): the shortest title stays.
-        std::ranges::stable_sort(items, {}, [](const CatalogItem& item) { return std::pair{item.tag, item.title.size()}; });
-        const auto [first, last] = std::ranges::unique(items, {}, &CatalogItem::tag);
-        items.erase(first, last);
+    // A section's rows of one title are one item in its variants (a weapon's copies for a scene): the shortest id is added,
+    // the others are known as it when carried.
+    if (section) {
+        std::ranges::stable_sort(items, {}, [](const CatalogItem& item) { return std::pair{item.title, item.tag.size()}; });
+        for (std::size_t i = 1, first = 0; i < items.size(); ++i)
+            if (items[i].title == items[first].title)
+                aliases_[sectionKey(section, items[i].tag)] = items[first].tag;
+            else
+                first = i;
+        const auto [from, to] = std::ranges::unique(items, {}, &CatalogItem::title);
+        items.erase(from, to);
     }
-    // Rows left out (no id, a copy of another) are no item: their texts are not read.
+    // Rows left out (a copy of another) are no item: their texts are not read.
     std::unordered_set<std::uintptr_t> kept;
     for (const CatalogItem& item : items)
         kept.insert(item.definition);
@@ -935,252 +918,9 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
                  titles.end());
     for (auto at = descriptions.begin() + static_cast<std::ptrdiff_t>(descriptionsFrom); at != descriptions.end();)
         at = kept.contains(at->first) ? at + 1 : descriptions.erase(at);
-    for (const CatalogItem& item : items)
-        rowTags_[item.definition] = keyOf(item.tag, source.descriptionField); // its description's key
     access_.log(std::format("inventory: catalog of {} items from rows of {} by name ({} tables)", items.size(), source.catalogClass,
                             tables.size()));
     return items;
-}
-
-// The names model's ids, for a game whose rows are named otherwise: the engine's names matching the ids line's pattern
-// that the owner's valid function accepts, each matched to the row whose icon field holds the picture the owner's icon
-// function gives for it (a soft object path, compared by its package and asset names). Both asked in batches, one pass
-// of the game thread each. Row (its address) -> id.
-std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Inventory::findIds(Reader& ue, const std::vector<CatalogItem>& items,
-                                                                                             const ManifestInventory& source, std::size_t section)
-{
-    // An id as an FName's 8 bytes: its index, then its number ("Weapon_Material" numbered 20 is Weapon_Material_19).
-    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> out;
-    const std::uintptr_t inventory = owner(ue);
-    // No valid function ("-"): an id is valid when the icon function gives it a picture.
-    const bool byPicture = source.idsValid == "-";
-    const std::uintptr_t valid = inventory && !byPicture ? calls::findFunction(ue, ue.classOf(inventory), source.idsValid) : 0;
-    const std::uintptr_t icon = inventory ? calls::findFunction(ue, ue.classOf(inventory), source.idsIcon) : 0;
-    const auto rowIcon = items.empty() ? std::nullopt : fieldNamed(ue, ue.findStruct(source.catalogClass), source.idsRowIcon);
-    if ((!valid && !byPicture) || !icon || !rowIcon) {
-        access_.log(std::format("inventory: ids not found ({} {} {})", valid ? "-" : source.idsValid, icon ? "-" : source.idsIcon,
-                                rowIcon ? "-" : source.idsRowIcon));
-        return out;
-    }
-    std::regex pattern;
-    try {
-        pattern = std::regex(source.idsPattern);
-    } catch (const std::regex_error&) {
-        access_.log("inventory: the ids pattern is not a regular expression");
-        return out;
-    }
-    // The ids found last time (the text cache keeps them, with how many rows the catalog had and they matched): asked
-    // first, a few hundred names instead of every one the pattern takes. The whole search again when the catalog's rows
-    // changed in number (a game update adding items) or the ids match fewer. Kept by everything the search depends on.
-    const std::string remembered = std::format("ids:{}|{}|{}|{}|{}", section, source.catalogClass, source.idsPattern, source.idsValid,
-                                               source.idsIcon);
-    const auto [before, rowsBefore] = rememberedIds(remembered, items.size());
-    const IdsSearch how{std::move(pattern), valid, icon, *rowIcon};
-    std::vector<std::string> keep; // the ids of the rows matched, saved for next time
-    const auto remember = [&] {
-        rememberIds(remembered, items.size(), out.size(), keep);
-        return out;
-    };
-    if (!before.empty()) {
-        out = searchIds(ue, items, source, section, &before, how, keep);
-        if (out.size() >= rowsBefore)
-            return remember();
-        access_.log(std::format("inventory: the {} ids found last time match {} rows of {}: every name asked again", before.size(),
-                                out.size(), rowsBefore));
-        keep.clear();
-    }
-    out = searchIds(ue, items, source, section, nullptr, how, keep);
-    return remember();
-}
-
-// The ids saved under `key` ("<rows in the catalog> <rows matched> <ids>..."), and how many rows they matched; none if
-// the catalog had another number of rows then (a game update adding items).
-std::pair<std::unordered_set<std::string>, std::size_t> Inventory::rememberedIds(const std::string& key, std::size_t rows) const
-{
-    std::unordered_set<std::string> ids;
-    std::size_t rowsThen = 0, matched = 0;
-    if (const auto hit = cached_.find(key); hit != cached_.end()) {
-        std::istringstream words(hit->second);
-        if (words >> rowsThen >> matched && rowsThen == rows)
-            for (std::string word; words >> word;)
-                ids.insert(word);
-    }
-    return {std::move(ids), matched};
-}
-
-// The ids saved under `key` for the next session (with the text cache), as rememberedIds reads them.
-void Inventory::rememberIds(const std::string& key, std::size_t rows, std::size_t matched, const std::vector<std::string>& ids)
-{
-    std::string saved = std::format("{} {}", rows, matched);
-    for (const std::string& id : ids)
-        saved += " " + id;
-    used_[key] = std::move(saved);
-}
-
-// The engine's names for these texts (an FName's index, then its number), asked of KismetStringLibrary's
-// Conv_StringToName in one pass of the game thread; none if it cannot be (its default object looked for once).
-std::vector<std::pair<std::uint64_t, std::string>> Inventory::namesOf(Reader& ue, const std::unordered_set<std::string>& texts)
-{
-    std::vector<std::pair<std::uint64_t, std::string>> out;
-    if (!stringLibrary_)
-        stringLibrary_ = defaultObject(ue, "KismetStringLibrary");
-    const std::uintptr_t toName = stringLibrary_ ? ue.findFunction(ue.classOf(stringLibrary_), "Conv_StringToName") : 0;
-    std::int32_t returnAt = -1;
-    for (const Field& p : toName ? ue.fields(toName) : std::vector<Field>{})
-        if (p.flags & kReturnParm)
-            returnAt = p.offset;
-    if (returnAt < 0)
-        return out;
-    // shortcut: names passed as ASCII text arguments, as the ids pattern takes; another script would not be asked.
-    std::vector<std::string> asked(texts.begin(), texts.end());
-    std::vector<std::vector<std::uint8_t>> params(asked.size());
-    std::vector<void*> blocks;
-    for (std::size_t i = 0; i < asked.size(); ++i) {
-        if (!calls::fillParams(ue, access_.read, toName, {"text:" + asked[i]}, params[i]).empty() ||
-            static_cast<std::size_t>(returnAt) + 8 > params[i].size())
-            return out;
-        blocks.push_back(params[i].data());
-    }
-    if (!calls::callEach(stringLibrary_, toName, blocks).empty())
-        return out;
-    for (std::size_t i = 0; i < asked.size(); ++i) {
-        std::uint64_t name = 0;
-        std::memcpy(&name, params[i].data() + returnAt, 8);
-        if (static_cast<std::uint32_t>(name))
-            out.emplace_back(name, asked[i]);
-    }
-    return out;
-}
-
-// One search of findIds: the engine's names that the pattern takes (all of them, or only those in `only`), each asked of
-// the valid function (or weighed by its picture), then matched to the rows by picture; `keep` gets the ids of the rows
-// matched (variants included, a numbered id by its base name), for the next search.
-std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> Inventory::searchIds(
-    Reader& ue, const std::vector<CatalogItem>& items, const ManifestInventory& source, std::size_t section,
-    const std::unordered_set<std::string>* only, const IdsSearch& how, std::vector<std::string>& keep)
-{
-    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> out;
-    const std::uintptr_t inventory = owner(ue);
-    const bool byPicture = source.idsValid == "-";
-    // A soft object path's package and asset names (FSoftObjectPtr: a weak pointer, a tag, then the path).
-    const auto pictureOf = [&](const std::uint8_t* soft) {
-        std::uint32_t names[4] = {};
-        std::memcpy(names, soft + 0x10, 16);
-        return names[0] ? ue.name(names[0], names[1]) + "." + ue.name(names[2], names[3]) : std::string{};
-    };
-    // The names given: asked of the engine (KismetStringLibrary.Conv_StringToName, in one pass of the game thread)
-    // rather than found among its 278,000 (a walk of seconds). Every name the pattern takes: the engine's table walked.
-    std::vector<std::pair<std::uint64_t, std::string>> names = only ? namesOf(ue, *only) : decltype(names){};
-    if (!only)
-        ue.forEachName([&](std::uint32_t index, const std::string& text) {
-            if (std::ranges::all_of(text, [](char c) { return c > 0x20 && c < 0x7F; }) && std::regex_match(text, how.pattern))
-                names.emplace_back(index, text);
-            return true;
-        });
-    // Each function takes the name first; the answer is its return value. Its bool parameters set, when the ids line says.
-    const auto layout = [&](std::uintptr_t function) {
-        std::int32_t nameAt = -1, answerAt = -1, size = 16;
-        std::vector<std::int32_t> boolsAt;
-        for (const Field& p : ue.fields(function)) {
-            if (p.type == "NameProperty" && nameAt < 0 && !(p.flags & kReturnParm))
-                nameAt = p.offset;
-            if (p.flags & kReturnParm)
-                answerAt = p.offset;
-            else if (p.type == "BoolProperty" && source.idsBoolsSet)
-                boolsAt.push_back(p.offset);
-            size = std::max(size, p.offset + p.size);
-        }
-        return std::tuple{nameAt, answerAt, static_cast<std::size_t>(size) + 16, boolsAt};
-    };
-    const auto ask = [&](std::uintptr_t function, const std::vector<std::pair<std::uint64_t, std::string>>& asked,
-                         const std::function<void(std::size_t, const std::uint8_t*)>& answer) {
-        const auto [nameAt, answerAt, block, boolsAt] = layout(function);
-        if (nameAt < 0 || answerAt < 0)
-            return false;
-        constexpr std::size_t kBatch = 4096;
-        for (std::size_t first = 0; first < asked.size(); first += kBatch) {
-            const std::size_t count = std::min(kBatch, asked.size() - first);
-            std::vector<std::uint8_t> params(block * count, 0);
-            std::vector<void*> blocks;
-            for (std::size_t i = 0; i < count; ++i) {
-                std::memcpy(params.data() + i * block + nameAt, &asked[first + i].first, 8);
-                for (const std::int32_t at : boolsAt)
-                    params[i * block + static_cast<std::size_t>(at)] = 1;
-                blocks.push_back(params.data() + i * block);
-            }
-            if (!calls::callEach(inventory, function, blocks).empty())
-                return false;
-            for (std::size_t i = 0; i < count; ++i)
-                answer(first + i, params.data() + i * block + answerAt);
-        }
-        return true;
-    };
-    std::vector<std::pair<std::uint64_t, std::string>> ids;
-    if (byPicture)
-        ids = names; // weighed by their pictures below. shortcut: every name the pattern takes is one call (278,000
-                     // names: 10 s of batches, the game thread held a moment for each); a narrower pattern costs less
-    else
-        ask(how.valid, names, [&](std::size_t i, const std::uint8_t* yes) {
-            if (*yes)
-                ids.push_back(names[i]);
-        });
-    // Numbered variants: an id not ending in a digit may stand for a family the game numbers in its FName ("Weapon_Material"
-    // numbered 1 to 99), which no name of the table spells out.
-    std::vector<std::pair<std::uint64_t, std::string>> numbered;
-    for (const auto& [name, text] : byPicture ? decltype(ids){} : ids) // by picture, every name is a candidate: too many
-        if (!text.empty() && !std::isdigit(static_cast<unsigned char>(text.back())))
-            for (std::uint64_t number = 1; number < 100; ++number)
-                numbered.emplace_back(name | number << 32, std::format("{}_{}", text, number - 1));
-    if (!byPicture)
-        ask(how.valid, numbered, [&](std::size_t i, const std::uint8_t* yes) {
-        if (*yes)
-            ids.push_back(numbered[i]);
-    });
-    // Several ids with one picture are one item in its variants ("Tang", "Tang_Carriage"): the shortest is added, the
-    // others are known as it when carried.
-    std::unordered_map<std::string, std::pair<std::uint64_t, std::string>> idOfPicture;
-    std::unordered_map<std::string, std::vector<std::string>> idsOfPicture;
-    ask(how.icon, ids, [&](std::size_t i, const std::uint8_t* soft) {
-        if (const std::string picture = pictureOf(soft); !picture.empty()) {
-            if (const auto [at, made] = idOfPicture.emplace(picture, ids[i]); !made && ids[i].second.size() < at->second.second.size())
-                at->second = ids[i];
-            idsOfPicture[picture].push_back(ids[i].second);
-        }
-    });
-    // A picture the game gives to many names is its default, for a name it does not know: no id's own.
-    constexpr std::size_t kDefaultPicture = 8;
-    if (byPicture) { // ids a valid function accepted may share a picture (a numbered family): they stay
-        const auto most = std::ranges::max_element(idsOfPicture, {}, [](const auto& entry) { return entry.second.size(); });
-        if (most != idsOfPicture.end() && most->second.size() > kDefaultPicture) {
-            access_.log(std::format("inventory: {} given to {} names, the game's default: left out", most->first, most->second.size()));
-            idOfPicture.erase(most->first);
-        }
-    }
-    for (const auto& [picture, id] : idOfPicture)
-        for (const std::string& alias : idsOfPicture[picture])
-            if (alias != id.second)
-                aliases_[sectionKey(section, alias)] = id.second;
-    std::unordered_set<std::string> matched; // pictures given to a row
-    for (const CatalogItem& item : items) {
-        std::uint8_t soft[40] = {};
-        access_.read(item.definition + static_cast<std::uintptr_t>(how.rowIcon.offset), soft, sizeof(soft));
-        if (const std::string picture = pictureOf(soft); idOfPicture.contains(picture)) {
-            out.emplace(item.definition, idOfPicture[picture]);
-            matched.insert(picture);
-        }
-    }
-    // Kept by the name the engine's table spells: a numbered id ("Weapon_Material_19") by its base, numbered again.
-    std::unordered_map<std::string, std::string> baseOf;
-    for (const auto& [name, text] : ids)
-        baseOf.emplace(text, ue.name(static_cast<std::uint32_t>(name)));
-    for (const std::string& picture : matched)
-        for (const std::string& id : idsOfPicture[picture])
-            keep.push_back(baseOf.contains(id) ? baseOf[id] : id);
-    std::ranges::sort(keep);
-    keep.erase(std::ranges::unique(keep).begin(), keep.end());
-    access_.log(std::format("inventory: {} ids of {} names, {} rows matched by picture", byPicture ? idOfPicture.size() : ids.size(),
-                            names.size(), out.size()));
-    return out;
 }
 
 // The names model's carried items: the objects of the carried class the inventory owns, each with its id (the catalog

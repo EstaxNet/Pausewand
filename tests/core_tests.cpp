@@ -1,4 +1,5 @@
 #include "core/anticheat.hpp"
+#include "core/mod_loader.hpp"
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
@@ -1621,29 +1622,26 @@ static void manifestParsing()
     CHECK(byName->inventory->tagField == "-" && byName->inventory->categoryField == "Subhead");
     const auto byNameAgain = parseManifest(toText(*byName), error);
     CHECK(byNameAgain && byNameAgain->inventory->names() && toText(*byNameAgain) == toText(*byName));
-    const auto withIds = parseManifest(toText(*byName) + "ids [A-Z]_[0-9]+ IsValidItemID GetPropIcon ItemIcon\n", error);
-    CHECK(withIds && withIds->inventory->idsPattern == "[A-Z]_[0-9]+" && withIds->inventory->idsRowIcon == "ItemIcon");
+    const auto withIds = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId CurrentAmount\n" // an id field
+                                       "catalog ItemRow ItemId ItemName ItemDescription Subhead\n"
+                                       "give AddProps {count} {tag} false\nremove RemoveProps {count} {tag} true\n", error);
+    CHECK(withIds && withIds->inventory->names() && withIds->inventory->tagField == "ItemId");
     CHECK(parseManifest(toText(*withIds), error) && toText(*parseManifest(toText(*withIds), error)) == toText(*withIds));
     // Sections: more catalogs, each with its own catalog, ids, icon and give lines; the main ones stay as they were.
-    const auto withSection = parseManifest(toText(*withIds) + "section\ncatalog WeaponRow - WeaponName EquipDescription WeaponType\n"
-                                                              "ids [A-Za-z]+ - GetWeaponIcon Icon true\nicon Icon\n"
+    const auto withSection = parseManifest(toText(*withIds) + "section\ncatalog WeaponRow ItemId WeaponName EquipDescription WeaponType\n"
+                                                              "icon Icon\n"
                                                               "carried GetAllWeapons\ngive AddWeapon {tag} true true false false\n"
                                                               "remove RemoveWeapon {tag} true\n", error);
     CHECK(withSection && withSection->inventory->sections.size() == 1 && withSection->inventory->catalogClass == "ItemRow");
     if (!withSection || withSection->inventory->sections.empty())
         return;
     const ManifestInventory& section = withSection->inventory->sections[0];
-    CHECK(section.catalogClass == "WeaponRow" && section.idsValid == "-" && section.idsBoolsSet && section.iconField == "Icon");
+    CHECK(section.catalogClass == "WeaponRow" && section.tagField == "ItemId" && section.iconField == "Icon");
     CHECK(section.give.function == "AddWeapon" && section.give.args.size() == 5 && withSection->inventory->give.function == "AddProps");
     CHECK(section.carriedFunction == "GetAllWeapons" && section.remove.function == "RemoveWeapon" &&
           withSection->inventory->carriedClass == "InventoryInfo" && withSection->inventory->remove.function == "RemoveProps");
     CHECK(toText(*parseManifest(toText(*withSection), error)) == toText(*withSection));
-    // Ids made of the rows' names: one word holding {row}; one without it is still the long form.
-    const auto ofRows = parseManifest(toText(*withSection) + "section\ncatalog RingRow - RingName\nids AC_{row}\ngive PushRing {tag}\n", error);
-    CHECK(ofRows && ofRows->inventory->sections.size() == 2 && ofRows->inventory->sections[1].idsPattern == "AC_{row}" &&
-          ofRows->inventory->sections[1].idsValid.empty());
-    CHECK(ofRows && toText(*parseManifest(toText(*ofRows), error)) == toText(*ofRows));
-    CHECK(!parseManifest(toText(*byName) + "ids AC_[A-Z]+\n", error));
+    CHECK(!parseManifest(toText(*byName) + "ids AC_{row}\n", error)); // no longer read: the catalog line names the id field
     // Unique items: by an enum field of the row and the names of its values.
     const auto withUnique = parseManifest(toText(*byName) + "unique ItemType Book Letter\n", error);
     CHECK(withUnique && withUnique->inventory->unique.size() == 1 && withUnique->inventory->unique[0].second.size() == 2);
@@ -1656,7 +1654,6 @@ static void manifestParsing()
     CHECK(sectionUnique && toText(*parseManifest(toText(*sectionUnique), error)) == toText(*sectionUnique));
     // A section without its give line: said as the section's.
     CHECK(!parseManifest(toText(*byName) + "section\ncatalog WeaponRow - WeaponName\n", error) && error.starts_with("section 1"));
-    CHECK(!parseManifest(toText(*byName) + "ids [A-Z]+ - GetIcon Icon false\n", error));        // only true may follow
     // Enemies listed only (no super damage, no killing), and the game asked of each character whether it is an enemy.
     const auto asked = parseManifest("enemies BasicAttributeSet Health only kill Kill 0\n"
                                      "hostiles - FactionUtils GetFactionRelation {pawn} {character} = 2\n", error);
@@ -2284,7 +2281,21 @@ static void antiCheats()
     CHECK(xm::antiCheatOf("easyanticheat_x64.dll") == "Easy Anti-Cheat"); // any case
     CHECK(xm::antiCheatOf("BEClient_x64.dll") == "BattlEye");
     CHECK(!xm::antiCheatOf("EOSSDK-Win64-Shipping.dll")); // Epic's online services, not its anti-cheat
+    CHECK(xm::antiCheatOf("ERSC.dll") == "Seamless Coop"); // a co-op mod: online without an anti-cheat
     CHECK(!xm::antiCheatOf("dinput8.dll") && !xm::antiCheatOf(""));
+}
+
+// me3's configuration: online play, its packages the last first, those turned off and the other lists' paths left out.
+static void modLoaders()
+{
+    const auto loader = xm::modLoaderOf(R"({"game":"g","natives":[{"path":"C:/a.dll","enabled":true,"load_before":[]}],"early_natives":[],)"
+                                        R"("packages":[{"id":"one","enabled":true,"path":"D:/Mods/one","load_after":[{"id":"x","path":"no"}]},)"
+                                        R"({"id":"off","enabled":false,"path":"D:/Mods/off"},{"id":"two","path":"D:\\Mods\\a, {b}"}],)"
+                                        R"("savefile":null,"start_online":false,"property_overrides":{"packages":"0"}})");
+    CHECK(loader && !loader->online && loader->packages == (std::vector<std::string>{"D:\\Mods\\a, {b}", "D:/Mods/one"}));
+    const auto online = xm::modLoaderOf(R"({"packages":[],"start_online":true})");
+    CHECK(online && online->online && online->packages.empty());
+    CHECK(!xm::modLoaderOf("") && !xm::modLoaderOf("profile") && !xm::modLoaderOf(R"({"packages":[{"path":"a)"));
 }
 
 static void literalLines()
@@ -3435,6 +3446,11 @@ static void memoryArchives()
     bytes[0x23] = 9; // more compressed bytes than the file holds
     CHECK(!archives::compressed(bytes));
 
+    // A mod's compressed body: a zlib stream (one stored block of "abc"), its size checked.
+    const std::vector<std::uint8_t> zlib{0x78, 0x01, 0x01, 0x03, 0x00, 0xFC, 0xFF, 'a', 'b', 'c', 0x02, 0x4D, 0x01, 0x27};
+    CHECK(xm::cry::unzlib(zlib, 3) == (std::vector<std::uint8_t>{'a', 'b', 'c'}));
+    CHECK(!xm::cry::unzlib(zlib, 4) && !xm::cry::unzlib(std::vector<std::uint8_t>{1, 2}, 3));
+
     // TPF: one texture, 4 bytes at 0x20.
     bytes.assign(0x24, 0);
     std::memcpy(bytes.data(), "TPF\0", 4);
@@ -3467,6 +3483,12 @@ static void memoryTexts()
     put(0x50, u'C');
     const auto texts = xm::memory::parseTexts(file, kLoadedAt);
     CHECK(texts.size() == 2 && texts.at(10) == u"Ab" && texts.at(11) == u"C");
+    // Its colours taken out; another tag, and one never closed, kept.
+    const std::u16string coloured = u"<font color=\"#a\">x</font> <?k?><font ";
+    std::vector<std::uint8_t> painted = file;
+    painted.resize(0x50 + 2 * (coloured.size() + 1));
+    std::memcpy(painted.data() + 0x50, coloured.c_str(), 2 * (coloured.size() + 1));
+    CHECK(xm::memory::parseTexts(painted, kLoadedAt).at(11) == u"x <?k?><font ");
     put(0x30, std::int32_t{0x7FFFFFFF}); // a group past the count of texts: not a text file, nothing read
     CHECK(xm::memory::parseTexts(file, kLoadedAt).empty());
     CHECK(xm::memory::parseTexts(std::span<const std::uint8_t>(file.data(), 8), kLoadedAt).empty()); // no header
@@ -3806,11 +3828,20 @@ static void memoryCatalog()
         CHECK(foes->foes->parts == 5 && foes->foes->kindAt == 0xC && foes->foes->kind == 2 && foes->foes->data == 0x68 && foes->foes->think == 8 &&
               foes->foes->npc == 0xC);
         const xm::memory::FoeSummon& summon = *foes->foeSummon;
-        CHECK(summon.bosses == "Bosses" && summon.ash == 200000 && summon.buddy == 20000000 && summon.buddyTable == "BuddyParam" &&
+        CHECK(summon.bosses == "Bosses" && summon.ashes == std::vector<std::uint32_t>{200000} && summon.buddy == 20000000 && summon.scaleLife == 0 && summon.buddyTable == "BuddyParam" &&
               summon.buddyNpc == 8 && summon.buddyThink == 0xC && summon.npcTable == "NpcParam" && summon.teamAt == 0x133 && summon.ally == 47 &&
               summon.lifeAt == 0x24 && summon.boss == 1000 && summon.nameCategory == 18 && summon.nameBase == 900000000 &&
               summon.modelDivisor == 10000 && summon.modelStep == 1000);
     }
+    // An ash a mod put in another's place, and a health scaled by a row's.
+    const auto modded = memoryLines(summonHead + spiritLine + foesLines +
+                                    "foes summon bosses=B enemies=E ash=3,1 buddy=B:30:8:C npc=N team=133:47 life=24:1000:213:2500 names=18:9:10000:1000\n");
+    CHECK(modded && modded->foeSummon->ashes == (std::vector<std::uint32_t>{3, 1}) &&
+          modded->foeSummon->scaleRow == 213 && modded->foeSummon->scaleLife == 2500);
+    for (const char* wrong : {"ash=3, buddy=B:30:8:C npc=N team=133:47 life=24:1000", "ash=3 buddy=B:30:8:C npc=N team=133:47 life=24:1000:213",
+                              "ash=3 buddy=B:30:8:C npc=N team=133:47 life=24:1000:213:0"})
+        CHECK(!memoryLines(summonHead + spiritLine + foesLines + "foes summon bosses=B enemies=E " + wrong + " names=18:9:10000:1000\n") &&
+              error.contains("foes summon bosses="));
     CHECK(!memoryLines(summonHead + "foes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8 npc=C\n") && error.contains("foes: needs treasurefiles"));
     const auto foesPictured = memoryLines(summonHead + spiritLine + foesLines +
                                       "foes summon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:47 life=24:1000 names=18:9:10000:1000\n"
@@ -4957,6 +4988,7 @@ int main()
     boolArguments();
     literalLines();
     antiCheats();
+    modLoaders();
     stopLines();
     detectLines();
     recipesLine();

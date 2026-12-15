@@ -21,7 +21,8 @@ public:
     // keys that gives one. "" when all opened, else what failed.
     std::string open(const std::filesystem::path& folder, const std::vector<std::string>& names);
 
-    // A file of the archives by its path, decrypted; none when no archive holds it or it cannot be read.
+    // A file of the archives by its path, decrypted, or the one a mod puts in its place (me3's packages: core/mod_loader);
+    // none when no archive holds it or it cannot be read.
     std::optional<std::vector<std::uint8_t>> read(const std::string& path) const;
     // `size` bytes of it from `offset` (a file within a container held whole in the archive), decrypted where its
     // ranges cross them; none when it cannot be read.
@@ -34,16 +35,18 @@ private:
         std::unordered_map<std::uint64_t, archives::ArchiveFile> files;
     };
     std::vector<Archive> archives_;
+    std::vector<std::filesystem::path> mods_; // the folders of files replacing the archives', the first one that has it wins
 
     struct Located {
         const Archive* archive = nullptr; // null: no archive holds it
         const archives::ArchiveFile* file = nullptr;
     };
     Located locate(const std::string& path) const;
+    std::optional<std::filesystem::path> replaced(const std::string& path) const; // the mod's file in its place, if any
 };
 
-// A compressed file (DCX) unpacked with the game's Oodle library (its folder's oo2core*.dll, KRAK); none when it is not
-// one, or not that compression.
+// A compressed file (DCX) unpacked: with the game's Oodle library (its folder's oo2core*.dll, KRAK), or zlib (DFLT, the
+// mods' files); none when it is not one, or another compression.
 std::optional<std::vector<std::uint8_t>> unpack(const std::filesystem::path& folder, std::span<const std::uint8_t> file);
 
 } // namespace xm::memory::packed

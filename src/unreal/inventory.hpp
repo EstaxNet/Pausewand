@@ -11,7 +11,6 @@
 
 #include <array>
 #include <unordered_set>
-#include <regex>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -144,21 +143,6 @@ private:
                                      std::deque<std::pair<std::uintptr_t, std::uintptr_t>>& descriptions);
     std::vector<std::pair<Field, std::vector<std::int64_t>>> uniqueValues(Reader& ue, std::uintptr_t rowStruct,
                                                                           const ManifestInventory& source);
-    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> findIds(Reader& ue, const std::vector<CatalogItem>& items,
-                                                                                      const ManifestInventory& source, std::size_t section); // row -> id
-    std::vector<std::pair<std::uint64_t, std::string>> namesOf(Reader& ue, const std::unordered_set<std::string>& texts);
-    std::pair<std::unordered_set<std::string>, std::size_t> rememberedIds(const std::string& key, std::size_t rows) const;
-    void rememberIds(const std::string& key, std::size_t rows, std::size_t matched, const std::vector<std::string>& ids);
-    // How an ids line searches, found once: its pattern, the owner's valid (0 by picture) and icon functions, the row's
-    // icon field.
-    struct IdsSearch {
-        std::regex pattern;
-        std::uintptr_t valid = 0, icon = 0;
-        Field rowIcon;
-    };
-    std::unordered_map<std::uintptr_t, std::pair<std::uint64_t, std::string>> searchIds(
-        Reader& ue, const std::vector<CatalogItem>& items, const ManifestInventory& source, std::size_t section,
-        const std::unordered_set<std::string>* only, const IdsSearch& how, std::vector<std::string>& keep);
     void readNames(Reader& ue, std::uintptr_t inventory);         // the names model's readCarried
     // A carried id's catalog row (its address, its title), or null, by catalog (0 the main one, else a section's number).
     using RowOf = std::function<const std::pair<std::uintptr_t, std::string>*(std::size_t section, std::string id)>;
@@ -197,12 +181,11 @@ private:
     bool sectionsStale_ = true; // an add or a removal since: asked again at once
     bool mainEmpty_ = false;    // names model: the main catalog read no item (a title screen's): read again later
     int mainTries_ = 0;         // reads in a row that found it empty: given up after kMainTries (each reads the sections)
-    std::unordered_map<std::string, std::string> aliases_; // names model with ids: "section|id" -> the id it is known as
-    std::deque<std::array<std::uint32_t, 2>> idNames_; // names model with ids: each id's FName, where {tag} copies it from
+    std::unordered_map<std::string, std::string> aliases_; // names model: "section|id" of a variant -> the id it is known as
+    std::deque<std::array<std::uint32_t, 2>> idNames_; // names model: each item's id (an FName), where {tag} copies it from
     // Names model whose texts are localization keys (a structure with Namespace and Key strings, as a game's rows keep
     // their names): those offsets, and the engine's FindTextInLocalizationTable; -1 for plain FTexts (worker only).
     std::int32_t keyedNamespace_ = -1, keyedKey_ = -1, findTextOut_ = -1;
-    std::uintptr_t stringLibrary_ = 0; // KismetStringLibrary's default object, for names asked by their text
     // names model: each row's catalog text mode (its keyedNamespace_ and keyedKey_), for its description read later
     std::unordered_map<std::uintptr_t, std::pair<std::int32_t, std::int32_t>> keyedOf_;
     std::uintptr_t findText_ = 0;

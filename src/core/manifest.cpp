@@ -272,7 +272,7 @@ std::string offsetsText(const std::vector<std::int32_t>& offsets)
 bool inventoryKey(const std::string& key)
 {
     static constexpr const char* kKeys[] = {"inventory", "itemdefinition", "itemcount", "catalog", "exclude", "items", "create", "handle",
-                                            "locked", "gold", "give", "remove", "consume", "rows", "slots", "icon", "carried", "ids", "section", "unique"};
+                                            "locked", "gold", "give", "remove", "consume", "rows", "slots", "icon", "carried", "section", "unique"};
     return std::ranges::find(kKeys, key) != std::end(kKeys);
 }
 
@@ -282,8 +282,6 @@ std::pair<std::size_t, bool> inventoryWords(const std::string& key, bool ofSecti
 {
     if (key == "items")
         return {4, true};
-    if (key == "ids")
-        return {4, false}; // a fifth may follow: true
     if (key == "catalog")
         return {3, false};
     if (key == "carried")
@@ -322,22 +320,17 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
     }
     // After a section line, its own lines; the others stay the inventory's.
     const bool ofSection = !whole.sections.empty() &&
-                           (key == "catalog" || key == "ids" || key == "icon" || key == "give" || key == "remove" || key == "carried" ||
+                           (key == "catalog" || key == "icon" || key == "give" || key == "remove" || key == "carried" ||
                             key == "unique");
     ManifestInventory& inventory = ofSection ? whole.sections.back() : whole;
     // Words each line takes: a call names its function, after a class for the ones not called on the owner.
     const bool hasClass = key == "create" || key == "handle" || key == "locked" || key == "gold";
     const bool isCall = hasClass || key == "give" || key == "remove" || key == "consume";
     const auto [needed, exact] = inventoryWords(key, ofSection, isCall, hasClass);
-    const bool idsOfRows = key == "ids" && w.size() == 1 && w[0].contains("{row}"); // "ids AC_{row}": each row's name made the id
-    if (idsOfRows)
-        inventory.idsPattern = w[0];
-    else if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5) ||
-        (key == "ids" && (w.size() > 5 || (w.size() == 5 && w[4] != "true")))) {
+    if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5)) {
         error = key == "inventory" ? std::format("line {}: inventory takes 1 or 2 words", number)
                 : key == "catalog"   ? std::format("line {}: catalog takes 3 to 5 words", number)
-                : key == "ids"       ? std::format("line {}: ids <pattern> <valid function or -> <icon function> <row icon field> [true], or ids <id with {{row}}>", number)
-                                  : std::format("line {}: {} takes {}{} words", number, key, exact ? "" : "at least ", needed);
+                                     : std::format("line {}: {} takes {}{} words", number, key, exact ? "" : "at least ", needed);
         return false;
     }
     if (key == "inventory") {
@@ -361,9 +354,6 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
         inventory.carriedFunction = w[0];
     } else if (key == "carried") {
         inventory.carriedClass = w[0], inventory.carriedId = w[1], inventory.carriedCount = w[2];
-    } else if (key == "ids" && !idsOfRows) {
-        inventory.idsPattern = w[0], inventory.idsValid = w[1], inventory.idsIcon = w[2], inventory.idsRowIcon = w[3];
-        inventory.idsBoolsSet = w.size() == 5;
     } else if (key == "icon") {
         inventory.iconField = w[0];
         if (!ofSection && !parseOffsets(w, 1, inventory.iconPath)) {
@@ -1748,11 +1738,6 @@ std::string inventoryLines(const ManifestInventory& i)
                            c.descriptionField.empty() && !c.categoryField.empty() ? " -" : c.descriptionField.empty() ? "" : " " + c.descriptionField,
                            c.categoryField.empty() ? "" : " " + c.categoryField);
     };
-    const auto idsLine = [](const ManifestInventory& c) {
-        return c.idsPattern.empty() ? std::string{}
-               : c.idsValid.empty() ? std::format("ids {}\n", c.idsPattern)
-                                    : std::format("ids {} {} {} {}{}\n", c.idsPattern, c.idsValid, c.idsIcon, c.idsRowIcon, c.idsBoolsSet ? " true" : "");
-    };
     const auto uniqueLines = [](const ManifestInventory& c) {
         std::string lines;
         for (const auto& [field, values] : c.unique) {
@@ -1764,7 +1749,7 @@ std::string inventoryLines(const ManifestInventory& i)
         return lines;
     };
     if (i.names()) {
-        text += std::format("inventory {}\ncarried {} {} {}\n", i.owner, i.carriedClass, i.carriedId, i.carriedCount) + idsLine(i);
+        text += std::format("inventory {}\ncarried {} {} {}\n", i.owner, i.carriedClass, i.carriedId, i.carriedCount);
     } else if (i.rows()) {
         text += std::format("inventory {}\nrows {} {}\nslots", i.owner, i.rowDefinition, i.rowCount);
         for (const std::string& slot : i.slots)
@@ -1792,7 +1777,7 @@ std::string inventoryLines(const ManifestInventory& i)
     text += call("create", i.create) + call("handle", i.handle) + call("give", i.give) + call("remove", i.remove) +
             call("consume", i.consume) + call("locked", i.locked) + call("gold", i.gold);
     for (const ManifestInventory& s : i.sections) {
-        text += "section\n" + catalogLine(s) + idsLine(s);
+        text += "section\n" + catalogLine(s);
         if (!s.iconField.empty())
             text += "icon " + s.iconField + "\n";
         if (!s.carriedFunction.empty())
