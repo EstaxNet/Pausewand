@@ -15,6 +15,8 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: a map drawn from a virtual texture (`worldmap ... chunk:<id>`) and places kept in a SQLite database (`map pins sqlite:...`, `map pin ... types=<tables> names=... travel=...`), both read from the game's own files, never encrypted ones.
 - Unreal kit, maps: a building by floors, the one the character stands on shown (`worldmap ... floors=...`, `{floor}` in the path); the places of a database with the state of each, asked of the game or read in the player's save (`map pins sqlite:... state=... slots=... done=... known=...`): what is done leaves the map and counts in its kind's progress, what is not found yet can be hidden.
 - Unreal kit, summons: creatures made by the game's own id (`text:{row}`, `{world}` in the summoner's words), named by a function of the game (`summoner table ... <Class.Function>`), their picture from another row (`row Wolf=WolfPicture`).
+- Unreal kit, maps: virtual textures made of BC1 blocks are read too; `map pin ... state=none` for places the game keeps no state of (shops): always shown, not counted; `map pins same` for another map of the same world.
+- Unreal kit, maps: a town's own map inside the world's, shown when the character is there; the regions of a game that outlines them with splines (`map regions outlines:<class> key=... names=...`).
 
 ### Fixed
 

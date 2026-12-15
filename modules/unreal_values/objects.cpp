@@ -2,7 +2,6 @@
 
 #include "core/manifest.hpp"
 
-#include "unreal/attachment.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/inventory.hpp"
 #include "unreal/map_entry.hpp"
@@ -482,6 +481,13 @@ bool placedInWorld(const xm::unreal::Reader& ue, const PwHost& host, std::uintpt
 
 } // namespace
 
+std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component)
+{
+    const auto location = threeOf(ue, host, component, "RelativeLocation"), rotation = threeOf(ue, host, component, "RelativeRotation"),
+               scale = threeOf(ue, host, component, "RelativeScale3D");
+    return location && rotation && scale ? std::optional(xm::unreal::Attachment{*location, *rotation, *scale}) : std::nullopt;
+}
+
 // shortcut: a component attached to a bone (a socket) is placed at its parent's own place: read the component's
 // ComponentToWorld if a game's marks need it.
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor)
@@ -493,11 +499,10 @@ std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const
         component = follow(ue, host, component, std::string_view("AttachParent"));
         if (!component)
             break;
-        const auto location = threeOf(ue, host, component, "RelativeLocation"), rotation = threeOf(ue, host, component, "RelativeRotation"),
-                   scale = threeOf(ue, host, component, "RelativeScale3D");
-        if (!location || !rotation || !scale)
+        const auto attachment = attachmentOf(ue, host, component);
+        if (!attachment)
             return std::nullopt;
-        at = xm::unreal::outOf({*location, *rotation, *scale}, *at);
+        at = xm::unreal::outOf(*attachment, *at);
     }
     return at;
 }

@@ -15,6 +15,7 @@
 #include "core/manifest.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/inventory.hpp"
+#include "unreal/outline.hpp"
 #include "unreal/holder.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
@@ -61,7 +62,7 @@ constexpr std::size_t kLoadsPerPass = 12;
 // before it, he would fall through (seen in one game: he came back to his last rest point, the game saving meanwhile).
 constexpr auto kGroundWait = std::chrono::seconds(6);
 constexpr const char* kMoveNone = "0";
-constexpr double kFloorsZoom = 2; // a building's picture is small: its first zoom, screen pixels per pixel
+constexpr double kPartWidth = 2048; // a building's or a town's picture as first shown, in screen pixels: about the page's height
 constexpr const char* kMoveWalking = "1"; // EMovementMode // tiles loaded in one holder pass (about 20 a second): the game's frame first
 
 const PwHost* g_host = nullptr;
@@ -104,6 +105,7 @@ struct Layer {
     std::vector<int> placeRegions;        // by place: its region's number, -1 not asked yet (g_lock)
     std::vector<std::string> regionNames; // by region's number: its name in the game's language (g_lock)
     bool regionsRead = false;             // the names read (the holder's thread only)
+    std::vector<xm::unreal::Outline> outlines; // where the regions are, when actors outline them (the holder's thread only)
     std::vector<bool> regionVisited;      // by region's number: the player went there (mapregions visited=; g_lock)
     // The game's own pins (mappins): read once, their state asked again every few seconds (g_lock).
     struct Pin {
@@ -381,10 +383,17 @@ bool onPicture(const xm::ManifestWorldMap& line, const mappage::Point& point)
     return point.u >= 0 && point.u < static_cast<double>(line.columns) * line.tile && point.v >= 0 && point.v < static_cast<double>(line.rows) * line.tile;
 }
 
-// Whether the layer shows a place there: a building's only within its picture, the rest of the world being on the next map.
+// Whether a layer (`line` is its own) is only a part of the world, a building or a town, the rest being on a next map: one
+// placed by its axes with another after it.
+bool partOfWorld(const xm::ManifestWorldMap& line)
+{
+    return !line.floors.empty() || (line.projectClass.empty() && &line != &g_layers.back().line);
+}
+
+// Whether the layer shows a place there: a part of the world only within its picture.
 bool shows(const xm::ManifestWorldMap& line, const mappage::Point& point)
 {
-    return line.floors.empty() || onPicture(line, point);
+    return !partOfWorld(line) || onPicture(line, point);
 }
 
 // Set when the game's projection cannot be asked at all (no live object, no such function, a call refused), as opposed
@@ -842,7 +851,122 @@ std::optional<std::vector<std::vector<std::uint8_t>>> callBatch(const xm::unreal
     return blocks;
 }
 
+// The text of an FString a call gave back, at `bytes` in this process.
+std::string textIn(const std::uint8_t* bytes)
+{
+    constexpr std::int32_t kLongest = 1024; // characters: a name, a path
+    return objects::stringOf(*g_host, bytes, kLongest);
+}
+
+// Whether a call can take it as a "text:" argument.
+bool ascii(const std::string& text)
+{
+    return std::ranges::all_of(text, [](unsigned char c) { return c < 0x80; });
+}
+
+// The texts a static function gives for keys, in the game's language: "" for one it does not have (it gives the key back,
+// in brackets). None when it cannot be asked, `known` false when there is no such function. The holder's thread.
+// shortcut: the strings returned are never freed (one per key, once per session).
+std::optional<std::vector<std::string>> textsOf(const xm::unreal::Reader& ue, const std::string& className, const std::string& functionName,
+                                                const std::vector<std::string>& keys, bool& known)
+{
+    std::vector<std::vector<std::string>> arguments;
+    for (const std::string& key : keys)
+        arguments.push_back({"text:" + key});
+    const std::uintptr_t library = objects::defaultOf(ue, *g_host, ue.findClass(className));
+    const std::uintptr_t function = library ? calls::findFunction(ue, ue.classOf(library), functionName) : 0;
+    const auto returned = returnField(ue, function);
+    known = returned.has_value();
+    const auto blocks = returned ? callBatch(ue, library, function, arguments) : std::nullopt;
+    if (!blocks) {
+        static std::set<std::string> said; // once for each
+        if (said.insert(className + "." + functionName).second)
+            g_host->log(g_host, std::format("map: no names from {}.{}", className, functionName).c_str());
+        return std::nullopt;
+    }
+    std::vector<std::string> texts;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        texts.push_back(textIn((*blocks)[i].data() + returned->offset));
+        if (xm::unreal::untranslated(texts.back(), keys[i]))
+            texts.back().clear();
+    }
+    return texts;
+}
+
 // ---- Regions (mapregions): each place's region, asked of the game a few at a time, named by its table's row.
+// Or found by the menu in the outlines actors of the world draw on the ground.
+
+// The regions' outlines: every actor of the line's class, its spline's points in the world, its region named by the text
+// of its key (one without a text is no region the player knows). False until they are there. The holder's thread.
+bool readOutlines(const xm::unreal::Reader& ue, Layer& layer)
+{
+    const std::uintptr_t first = liveObject(ue, layer.line.regionClass); // looked for every few seconds at most
+    if (!first)
+        return false;
+    const std::uintptr_t actorClass = ue.classOf(first);
+    const auto root = objects::fieldOf(ue, actorClass, "RootComponent"), name = objects::fieldOf(ue, actorClass, layer.line.regionField);
+    std::uintptr_t component = 0;
+    if (!root || !name || name->type != "StrProperty" || !g_host->read(first + static_cast<std::uintptr_t>(root->offset), &component, sizeof component) || !component)
+        return true; // not what the line says: never asked again
+    const auto inside = [&](const std::optional<xm::unreal::Field>& field, const char* next) {
+        return field && field->structure ? objects::fieldOf(ue, field->structure, next) : std::nullopt;
+    };
+    const auto curves = objects::fieldOf(ue, ue.classOf(component), "SplineCurves");
+    const auto position = inside(curves, "Position"), points = inside(position, "Points");
+    const auto value = points && points->elementStructure ? objects::fieldOf(ue, points->elementStructure, "OutVal") : std::nullopt;
+    if (!value || points->elementSize <= 0)
+        return true;
+    std::vector<xm::unreal::Outline> outlines;
+    std::vector<std::string> keys;
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+        const std::uintptr_t actor = ue.object(i);
+        std::array<std::uint8_t, objects::kFStringBytes> text{};
+        std::uintptr_t spline = 0, data = 0;
+        std::int32_t made = 0;
+        if (!actor || ue.classOf(actor) != actorClass || !g_host->read(actor + static_cast<std::uintptr_t>(root->offset), &spline, sizeof spline) || !spline ||
+            !g_host->read(actor + static_cast<std::uintptr_t>(name->offset), text.data(), text.size()))
+            continue;
+        const std::uintptr_t array = spline + static_cast<std::uintptr_t>(curves->offset + position->offset + points->offset);
+        constexpr std::int32_t kMostPoints = 4096; // more: not an outline
+        const auto attachment = objects::attachmentOf(ue, *g_host, spline); // shortcut: an actor attached to another is not looked through
+        if (!attachment || !g_host->read(array, &data, sizeof data) || !g_host->read(array + sizeof data, &made, sizeof made) || made < 3 || made > kMostPoints)
+            continue;
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(made) * static_cast<std::size_t>(points->elementSize));
+        const std::string called = textIn(text.data());
+        if (called.empty() || !ascii(called) || !g_host->read(data, bytes.data(), bytes.size()))
+            continue;
+        xm::unreal::Outline outline;
+        for (std::int32_t p = 0; p < made; ++p) {
+            const std::uint8_t* at = bytes.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(points->elementSize) + value->offset;
+            std::array<double, 3> local{};
+            if (value->size == kVectorDoubles) {
+                std::memcpy(local.data(), at, sizeof local);
+            } else {
+                float narrow[3];
+                std::memcpy(narrow, at, sizeof narrow);
+                local = {narrow[0], narrow[1], narrow[2]};
+            }
+            const auto world = xm::unreal::outOf(*attachment, local);
+            outline.points.push_back({world[0], world[1]});
+        }
+        outlines.push_back(std::move(outline)), keys.push_back(called);
+    }
+    bool known = false;
+    const auto names = textsOf(ue, layer.line.regionNamesClass, layer.line.regionNamesFunction, keys, known);
+    if (!names)
+        return !known; // the game did not answer: again next second
+    std::vector<std::string> regions{""}; // 0: none
+    for (std::size_t i = 0; i < outlines.size(); ++i)
+        if (!(*names)[i].empty()) {
+            outlines[i].region = static_cast<int>(regions.size());
+            regions.push_back((*names)[i]);
+            layer.outlines.push_back(std::move(outlines[i]));
+        }
+    g_host->log(g_host, std::format("map: {} regions outlined by {} of {} actors", regions.size() - 1, layer.line.regionClass, keys.size()).c_str());
+    const std::lock_guard lock(g_lock);
+    layer.regionNames = std::move(regions);
+    return true;
+}
 
 // The regions' names, in their table's order (row 0: none). The holder's thread; false while the table is not there.
 bool readRegionNames(const xm::unreal::Reader& ue, Layer& layer)
@@ -925,8 +1049,10 @@ void askVisited(const xm::unreal::Reader& ue, Layer& layer)
 // Some of the layer's places and things without a region asked theirs (the holder's thread).
 void askRegions(const xm::unreal::Reader& ue, Layer& layer)
 {
-    constexpr std::size_t kPerPass = 48; // the game's thread spared: a few dozen calls a second
-    if (!layer.regionsRead && !(layer.regionsRead = readRegionNames(ue, layer)))
+    constexpr std::size_t kAskedPerPass = 48, kFoundPerPass = 4096; // the game's thread spared: a few dozen calls a second
+    const bool outlined = layer.line.regionOutlines();
+    const std::size_t perPass = outlined ? kFoundPerPass : kAskedPerPass;
+    if (!layer.regionsRead && !(layer.regionsRead = outlined ? readOutlines(ue, layer) : readRegionNames(ue, layer)))
         return;
     askVisited(ue, layer);
     std::vector<std::array<double, 3>> spots;
@@ -936,19 +1062,24 @@ void askRegions(const xm::unreal::Reader& ue, Layer& layer)
     {
         const std::lock_guard lock(g_lock);
         layer.placeRegions.resize(layer.places.size(), -1);
-        for (std::size_t i = 0; i < layer.places.size() && spots.size() < kPerPass; ++i)
+        for (std::size_t i = 0; i < layer.places.size() && spots.size() < perPass; ++i)
             if (layer.placeRegions[i] < 0)
                 spots.push_back({layer.places[i].x, layer.places[i].y, layer.places[i].z}), placesAsked.push_back(i);
         for (const auto& [id, thing] : layer.things)
-            if (thing.region < 0 && spots.size() < kPerPass)
+            if (thing.region < 0 && spots.size() < perPass)
                 spots.push_back(thing.at), thingsAsked.push_back(id);
-        for (std::size_t i = 0; i < layer.pins.size() && spots.size() < kPerPass; ++i)
+        for (std::size_t i = 0; i < layer.pins.size() && spots.size() < perPass; ++i)
             if (layer.pins[i].region < 0)
                 spots.push_back(layer.pins[i].at), pinsAsked.push_back(i);
     }
     if (spots.empty())
         return;
-    const std::vector<std::optional<int>> numbers = regionsOf(ue, layer.line, spots);
+    std::vector<std::optional<int>> numbers;
+    if (outlined)
+        for (const auto& spot : spots)
+            numbers.push_back(xm::unreal::regionAt(layer.outlines, spot[0], spot[1]));
+    else
+        numbers = regionsOf(ue, layer.line, spots);
     const std::lock_guard lock(g_lock);
     for (std::size_t i = 0; i < placesAsked.size(); ++i)
         if (numbers[i] && placesAsked[i] < layer.placeRegions.size())
@@ -972,49 +1103,29 @@ std::string hexOf(std::uint64_t value)
     return hex;
 }
 
-// The text of an FString a call gave back, at `bytes` in this process.
-std::string textIn(const std::uint8_t* bytes)
-{
-    constexpr std::int32_t kLongest = 1024; // characters: a name, a path
-    return objects::stringOf(*g_host, bytes, kLongest);
-}
-
-// Whether a call can take it as a "text:" argument.
-bool ascii(const std::string& text)
-{
-    return std::ranges::all_of(text, [](unsigned char c) { return c < 0x80; });
-}
-
-// The names the kinds' functions give to a database's pins, in the game's language: none for a text they do not have (they
-// give the key back, in brackets). False when the game did not answer (a load under way): to be asked again. The holder's
-// thread. shortcut: the strings returned are never freed (one per pin, once per session).
+// The names the kinds' functions give to a database's pins. False when the game did not answer (a load under way): to be asked again. The holder's
+// thread.
 bool namePins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
 {
-    static bool said = false; // the failure, once
     bool answered = true;
     for (std::size_t k = 0; k < layer.line.pinKinds.size(); ++k) {
         const xm::ManifestWorldMap::PinKind& kind = layer.line.pinKinds[k];
         std::vector<Layer::Pin*> pins; // changed by this thread only: read here without the lock
-        std::vector<std::vector<std::string>> arguments;
+        std::vector<std::string> keys;
         for (Layer::Pin& pin : layer.pins)
             if (!kind.namesClass.empty() && pin.kind == g_pinKindsFrom[index] + k && pin.name.empty() && ascii(pin.row)) // text: takes ASCII only
-                pins.push_back(&pin), arguments.push_back({"text:" + pin.row});
+                pins.push_back(&pin), keys.push_back(pin.row);
         if (pins.empty())
             continue;
-        const std::uintptr_t library = objects::defaultOf(ue, *g_host, ue.findClass(kind.namesClass));
-        const std::uintptr_t function = library ? calls::findFunction(ue, ue.classOf(library), kind.namesFunction) : 0;
-        const auto returned = returnField(ue, function);
-        const auto blocks = returned ? callBatch(ue, library, function, arguments) : std::nullopt;
-        if (!blocks) {
-            if (!std::exchange(said, true))
-                g_host->log(g_host, std::format("map: no names from {}.{}", kind.namesClass, kind.namesFunction).c_str());
-            answered = answered && !returned; // no such function: not asked again
+        bool known = false;
+        auto names = textsOf(ue, kind.namesClass, kind.namesFunction, keys, known);
+        if (!names) {
+            answered = answered && !known; // no such function: not asked again
             continue;
         }
         const std::lock_guard lock(g_lock);
         for (std::size_t i = 0; i < pins.size(); ++i)
-            if (std::string name = textIn((*blocks)[i].data() + returned->offset); !xm::unreal::untranslated(name, pins[i]->row))
-                pins[i]->name = std::move(name);
+            pins[i]->name = std::move((*names)[i]);
     }
     return answered;
 }
@@ -1471,8 +1582,9 @@ mappage::Snapshot snapshot()
             mappage::Place place{pin.point, pin.at[0], pin.at[1], pin.at[2], true, kind.label, pin.kind};
             if (!pin.name.empty())
                 place.name = pin.name;
-            place.taken = layer.line.pinsHaveState() && pin.state == layer.line.pinsDone;
-            place.uncovered = !layer.line.pinsHaveState() || std::ranges::contains(layer.line.pinsKnown, pin.state);
+            const bool hasState = layer.line.pinsHaveState() && !kind.stateless;
+            place.taken = hasState && pin.state == layer.line.pinsDone;
+            place.uncovered = !hasState || std::ranges::contains(layer.line.pinsKnown, pin.state);
             place.region = regionName(pin.region);
             now.places.back().push_back(std::move(place));
         }
@@ -1517,7 +1629,7 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
         // A layer showing the same kinds as the one before (a building in the same world): theirs, one line in the filters.
         const auto before = &line == &lines.front() ? nullptr : &line - 1;
         const auto same = [](const xm::ManifestWorldMap::PinKind& a, const xm::ManifestWorldMap::PinKind& b) {
-            return a.label == b.label && a.icon == b.icon && a.travelClass.empty() == b.travelClass.empty();
+            return a.label == b.label && a.icon == b.icon && a.travelClass.empty() == b.travelClass.empty() && a.stateless == b.stateless;
         };
         if (before && !line.pinKinds.empty() && line.pinsHaveState() == before->pinsHaveState() && std::ranges::equal(line.pinKinds, before->pinKinds, same)) {
             g_pinKindsFrom.push_back(g_pinKindsFrom.back());
@@ -1525,7 +1637,7 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
         }
         g_pinKindsFrom.push_back(kinds.size());
         for (const xm::ManifestWorldMap::PinKind& kind : line.pinKinds)
-            if (const bool travel = !kind.travelClass.empty(); travel || !line.pinsHaveState()) // no progress to count
+            if (const bool travel = !kind.travelClass.empty(); travel || !line.pinsHaveState() || kind.stateless) // no progress to count
                 kinds.push_back({kind.label, travel ? mappage::travelKind().colour : mappage::kPinColour, travel, kind.icon});
             else
                 kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon, "", true});
@@ -1561,19 +1673,23 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
                 layer.floor = layer.line.floorAt((*place)[2]);
         }
         checkTiles(ue);
+        if (set && calls::worldSettled(ue))
+            for (Layer& layer : g_layers)
+                if (layer.line.regionOutlines()) // the menu's own work: for every layer, not only the one the character is on
+                    askRegions(ue, layer);
         if (set)
             for (std::size_t i = 0; i < g_layers.size(); ++i)
                 if (g_layers[i].player) { // the first layer the character is on (snapshot's)
                     rememberThings(ue, i, *place);
-                    if (!g_layers[i].line.regionClass.empty() && calls::worldSettled(ue))
+                    if (!g_layers[i].line.regionFunction.empty() && calls::worldSettled(ue))
                         askRegions(ue, g_layers[i]);
                     break;
                 }
     });
     mappage::Source source;
-    for (const xm::ManifestWorldMap& line : lines)
-        source.layers.push_back({.label = line.label, .levels = {{1, 0, 0}}, .tileWidth = line.tile, .tileHeight = line.tile,
-                                 .zoom = line.floors.empty() ? 0 : kFloorsZoom});
+    for (const Layer& layer : g_layers)
+        source.layers.push_back({.label = layer.line.label, .levels = {{1, 0, 0}}, .tileWidth = layer.line.tile, .tileHeight = layer.line.tile,
+                                 .zoom = partOfWorld(layer.line) ? kPartWidth / (layer.line.columns * layer.line.tile) : 0});
     source.tile = tile;
     source.ready = [](std::size_t) { return true; };
     source.middle = [](std::size_t layer) {

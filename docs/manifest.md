@@ -1041,7 +1041,7 @@ worldmap Castle grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=0.02 floors=-
 
 A map the game draws from a virtual texture has no texture to load whole: its path is then `chunk:` and the id (24 hex
 digits) of the file holding its tiles in the game's IoStore containers (a `.ubulk`), without offsets. The menu reads the
-file itself: tiles of 128 pixels with a border of 4, BC3, each packed with zlib, the most detailed first in Morton order;
+file itself: tiles of 128 pixels with a border of 4, BC3 or BC1, each packed with zlib, the most detailed first in Morton order;
 `tile=` is a multiple of 128. Only containers that are not encrypted are read; their Oodle blocks are unpacked by the
 game's own function, found in its executable.
 
@@ -1055,10 +1055,12 @@ map place <row name> "<label>"
 map travel <actor class> field=<its string field>
 map project <object class>.<function> maps=<map id>[,<map id>...]
 map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]
+map regions outlines:<actor class> key=<its name's key field> names=<class>.<function>
 map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...]
 map pin "<label>" types=<type>[,<type>...] icon=<icon>
 map pins sqlite:<path in the game's .pak files> [state=<class>.<function>|sqlite:<save's property>/<table> [slots=<class>.<function>[,...]] done=<state> known=<state>[,<state>...]]
-map pin "<label>" types=<table>[:<prefix>][?<column>],... icon=<icon> [names=<class>.<function>] [travel=<class>.<function>]
+map pins same
+map pin "<label>" types=<table>[:<prefix>][?<column>],... icon=<icon> [names=<class>.<function>] [travel=<class>.<function>] [state=none]
 map label <DataTable path> row=<row> text=<its text field>
 ```
 
@@ -1086,7 +1088,9 @@ number is a row of the `table=` (in its order, row 0 meaning none), named by its
 Shown on each place's card, with the region's progress at the map's top left; a place in no region keeps the layer's
 name. A few dozen places are asked each second, those the map knows first. With `visited=`, that object's function taking a region's
 number and saying whether the player went there: the places of a region not visited yet are not uncovered, hidden
-by the map's "Hide what is not uncovered yet".
+by the map's "Hide what is not uncovered yet". With `outlines:`, for a game whose regions are actors drawing their edge
+with a spline: the menu reads the points of each and finds the smallest one around a place; `key=` is the actor's text
+field (an FString) holding its name's key, `names=` a static function giving the name (an actor without one is left out).
 
 `map pins`, after the `worldmap` line: the game's own map pins. Each row of the DataTable is one, at its `place=` field
 (an FVector) and of its `type=` field's type (one byte); the `map pin` lines after it show the types they list as a
@@ -1107,7 +1111,9 @@ with `slots=<class>.<function>[,<function>...]`: the state as the player's save 
 database packed in its saves. The functions list the character's slots (arrays of entries starting with a slot's name);
 the newest of their files is read, again each time the game writes one: the table's rows are a name and a number.
 `names=` is a static function giving a row's name in the game's language; `travel=` the game's own travel, a function
-of a live object taking the row's name, when such a place is clicked twice.
+of a live object taking the row's name, when such a place is clicked twice. `state=none` is for
+places the game keeps no state of (shops): always shown, no progress counted. `map pins same`, after another
+`worldmap` line of the same world (a town inside it), gives it the pins of the one before, without writing them again.
 
 ```
 map pins sqlite:MyGame/Content/Data/Game.sqlite

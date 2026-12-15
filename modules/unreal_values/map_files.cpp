@@ -23,10 +23,12 @@ namespace {
 using xm::unreal::containers::Bytes;
 
 // ---- Virtual textures: the most detailed level's tiles first in the chunk, one after the other, in Morton order (the
-// column's and the row's bits in turn). A tile: BC3 blocks, its border around it, packed with zlib.
+// column's and the row's bits in turn). A tile: BC3 or BC1 blocks (the same for the whole
+// texture), its border around it, packed with zlib.
 
 constexpr int kVirtualTile = xm::ManifestWorldMap::kChunkTile, kBorder = 4, kWithBorder = kVirtualTile + 2 * kBorder; // pixels
-constexpr std::size_t kTileBytes = static_cast<std::size_t>(kWithBorder) * kWithBorder; // BC3: a byte a pixel
+constexpr std::size_t kBc3Bytes = static_cast<std::size_t>(kWithBorder) * kWithBorder; // a byte a pixel
+constexpr std::size_t kBc1Bytes = kBc3Bytes / 2;                                         // half a byte a pixel
 constexpr int kPixel = 4;                                                                // bytes, RGBA
 
 std::size_t mortonIndex(unsigned column, unsigned row)
@@ -52,16 +54,17 @@ std::array<std::uint8_t, 4> checkOf(std::span<const std::uint8_t> plain)
 struct VirtualTexture {
     Bytes bytes;
     std::vector<std::size_t> starts; // each tile's place in the bytes, in order
+    std::size_t tileBytes = kBc3Bytes; // unpacked: says which blocks they are
 };
 
 // Where each of the first `count` tiles starts: the table saying it is in another file, so they are unpacked one after
 // the other, each ending with its check value.
-std::vector<std::size_t> tileStarts(const Bytes& bytes, std::size_t count)
+std::vector<std::size_t> tileStarts(const Bytes& bytes, std::size_t count, std::size_t tileBytes)
 {
     std::vector<std::size_t> starts;
     for (std::size_t at = 0; starts.size() < count && at < bytes.size();) {
         const auto rest = std::span(bytes).subspan(at);
-        const auto plain = xm::cry::unzlib(rest, kTileBytes);
+        const auto plain = xm::cry::unzlib(rest, tileBytes);
         if (!plain)
             break;
         const auto end = std::ranges::search(rest, checkOf(*plain));
@@ -87,7 +90,9 @@ const VirtualTexture& textureOf(const PwHost* host, const xm::ManifestWorldMap& 
     auto bytes = id ? containers::chunk(containers::folder(), *id, containers::gameOodle()) : std::nullopt;
     if (bytes) {
         const std::size_t count = static_cast<std::size_t>(line.columns) * line.rows * (line.tile / kVirtualTile) * (line.tile / kVirtualTile);
-        found->second.starts = tileStarts(*bytes, count);
+        for (const std::size_t tileBytes : {kBc3Bytes, kBc1Bytes})
+            if (found->second.starts.empty())
+                found->second.starts = tileStarts(*bytes, count, found->second.tileBytes = tileBytes);
         found->second.bytes = std::move(*bytes);
     }
     host->log(host, std::format("map: {} tiles read from {}", found->second.starts.size(), line.path).c_str());
@@ -264,11 +269,12 @@ std::vector<std::uint8_t> tile(const PwHost* host, const xm::ManifestWorldMap& l
         for (int x = 0; x < across; ++x) {
             const std::size_t index = mortonIndex(static_cast<unsigned>(column * across + x), static_cast<unsigned>(row * across + y));
             const auto packed = index < texture.starts.size() ? std::span(texture.bytes).subspan(texture.starts[index]) : std::span<const std::uint8_t>();
-            const auto blocks = packed.empty() ? std::nullopt : xm::cry::unzlib(packed, kTileBytes);
+            const auto blocks = packed.empty() ? std::nullopt : xm::cry::unzlib(packed, texture.tileBytes);
             if (!blocks)
                 return {};
             std::string error;
-            const auto pixels = xm::cry::decodePixels(xm::cry::PixelKind::Bc3, {reinterpret_cast<const char*>(blocks->data()), blocks->size()},
+            const auto pixels = xm::cry::decodePixels(texture.tileBytes == kBc1Bytes ? xm::cry::PixelKind::Bc1 : xm::cry::PixelKind::Bc3,
+                                                      {reinterpret_cast<const char*>(blocks->data()), blocks->size()},
                                                       kWithBorder, kWithBorder, error);
             if (pixels.empty())
                 return {};

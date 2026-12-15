@@ -4,6 +4,7 @@
 // fields, an actor's place.
 
 #include "core/unreal.hpp"
+#include "unreal/attachment.hpp"
 #include "unreal/holder.hpp"
 
 #include <array>
@@ -130,5 +131,7 @@ void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal
 
 // An actor's place: its RootComponent's RelativeLocation, doubles (UE5) or floats (UE4).
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);
+// How a component lies in its parent (in the world when it has none); none when it cannot be read.
+std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component);
 
 } // namespace objects

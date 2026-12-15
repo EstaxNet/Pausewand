@@ -33,6 +33,7 @@
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
 #include "unreal/attachment.hpp"
+#include "unreal/outline.hpp"
 #include "unreal/containers.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
@@ -1706,6 +1707,26 @@ static void manifestParsing()
     CHECK(withState && withState->worldMaps[0].pinsHaveState() && withState->worldMaps[0].pinsDone == 11 && withState->worldMaps[0].pinsKnown.size() == 2);
     CHECK(withState && toText(*parseManifest(toText(*withState), error)) == toText(*withState) && withState->worldMaps[0].pinsClass == "MapManager");
     CHECK(!parseManifest(plainMap + "map pins sqlite:a.db state=MapManager.GetState done=11\n", error)); // no known states
+    // Another map of the same world: its pins written once.
+    const std::string pinned = plainMap + "map pins sqlite:a.db state=sqlite:RawImage/PlaceStates slots=SaveManager.GetAuto,GetUser done=11 known=2,9\n"
+                                          "map pin Chests types=Chests icon=chest\nmap pin Shops types=Shops icon=bag names=Texts.Get state=none\n";
+    const auto twin = parseManifest(pinned + plainMap + "map pins same\n", error);
+    CHECK(twin && twin->worldMaps.size() == 2 && twin->worldMaps[1].pinsSame && twin->worldMaps[1].pinKinds.size() == 2);
+    if (twin && twin->worldMaps.size() == 2) { // as if its lines were written again
+        auto copy = *twin;
+        copy.worldMaps[1].pinsSame = false;
+        CHECK(toText(copy) == toText(*parseManifest(pinned + pinned, error)));
+        CHECK(toText(*twin).contains("map pins same\n") && toText(*parseManifest(toText(*twin), error)) == toText(*twin));
+    }
+    CHECK(!parseManifest(plainMap + "map pins same\n", error) && error.contains("map pins same"));                    // no map before
+    CHECK(!parseManifest(plainMap + plainMap + "map pins same\n", error));                                           // the one before has none
+    CHECK(!parseManifest(pinned + plainMap + "map pins same\nmap pin Chests types=Chests icon=chest\n", error)); // kinds of its own
+    const auto shops = parseManifest(plainMap + "map pins sqlite:a.db state=MapManager.GetState done=11 known=2\n"
+                                                "map pin \"Old shops\" types=Shops icon=bag names=Texts.Get state=none\n"
+                                                "map pin Chests types=Chests icon=chest\n", error);
+    CHECK(shops && shops->worldMaps[0].pinKinds.size() == 2 && shops->worldMaps[0].pinKinds[0].stateless && !shops->worldMaps[0].pinKinds[1].stateless);
+    CHECK(shops && shops->worldMaps[0].pinKinds[0].label == "Old shops" && toText(*parseManifest(toText(*shops), error)) == toText(*shops));
+    CHECK(!parseManifest(plainMap + "map pins sqlite:a.db\nmap pin Shops types=Shops icon=bag state=3\n", error)); // none is its only value
     CHECK(!parseManifest(plainMap + "mappins sqlite:a.db MapManager GetState 11 2\n", error)); // no done=, known=: refused, not read past their end
     const auto ofSave = parseManifest(plainMap + "map pins sqlite:a.db state=sqlite:RawImage/PlaceStates slots=SaveManager.GetAuto,GetUser done=11 known=2,9\n"
                                                  "map pin Chests types=Chests icon=chest\n", error);
@@ -2736,6 +2757,18 @@ static void worldMapLine()
           toText(*regions).contains("map regions RegionsSubsystem.GetRegionIndexForPosition table=/Game/DT_Regions.DT_Regions text=RegionDisplayText\n"));
     CHECK(!parseManifest(line + "map regions RegionsSubsystem.GetRegionIndexForPosition table=DT_Regions text=RegionDisplayText\n", error) &&
           error.contains("map regions")); // a table's object path
+    const auto outlined = parseManifest(line + "map regions outlines:BP_Region_C key=RegionName names=UIManager.Translate\n", error);
+    CHECK(outlined && outlined->worldMaps[0].regionOutlines() && outlined->worldMaps[0].regionClass == "BP_Region_C" &&
+          toText(*outlined).contains("map regions outlines:BP_Region_C key=RegionName names=UIManager.Translate\n"));
+    CHECK(regions && !regions->worldMaps[0].regionOutlines());
+    CHECK(!parseManifest(line + "map regions outlines:BP_Region_C key=RegionName\n", error) && error.contains("map regions")); // no names
+    CHECK(!parseManifest(line + "map regions outlines: key=RegionName names=UIManager.Translate\n", error));                   // no class
+    // The region of a place: the smallest outline around it.
+    const std::vector<xm::unreal::Outline> land{{{{0, 0}, {10, 0}, {10, 10}, {0, 10}}, 1}, {{{2, 2}, {4, 2}, {4, 4}, {2, 4}}, 2}};
+    CHECK(xm::unreal::regionAt(land, 8, 8) == 1);
+    CHECK(xm::unreal::regionAt(land, 3, 3) == 2);
+    CHECK(xm::unreal::regionAt(land, 11, 3) == 0);
+    CHECK(xm::unreal::areaOf(land[1]) == 4);
     const auto visited = parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=HasVisitedRegion\n", error);
     CHECK(visited && visited->worldMaps[0].regionVisited == "HasVisitedRegion" &&
           toText(*visited).contains("map regions R.F table=/Game/T.T text=Name visited=HasVisitedRegion\n"));

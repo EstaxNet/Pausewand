@@ -223,7 +223,11 @@ struct ManifestWorldMap {
     // DataTable naming it by a text field; places in no region keep the layer's name. After them, visited=<function>:
     // that object's function taking a region's number and saying whether the player went there; the places of the
     // others are not uncovered yet (the map's spoiler-free filter).
-    std::string regionClass, regionFunction, regionTable, regionField, regionVisited;
+    // Or outlined by actors with a spline (map regions outlines:<regionClass>): regionField is their text field holding the
+    // key of the region's name, regionNamesClass.regionNamesFunction the static function giving the name.
+    std::string regionClass, regionFunction, regionTable, regionField, regionVisited, regionNamesClass, regionNamesFunction;
+    static constexpr std::string_view kOutlines = "outlines:";
+    bool regionOutlines() const { return !regionNamesFunction.empty(); }
     // The game's own map pins (map pins line, after it): a DataTable's rows, each a pin with its world place (an FVector
     // field) and its type (a byte field), shown by kinds (map pin lines: the types, an icon, a label). Their state asked
     // of the game: a live object of pinsClass keeps the pins in a TMap at pinsMap (a 64-bit id first in each element,
@@ -241,6 +245,7 @@ struct ManifestWorldMap {
         std::vector<PinTable> tables;
         // A static function giving a pin's name by its row's, and the game's own travel to it by that name; "" without.
         std::string namesClass, namesFunction, travelClass, travelFunction;
+        bool stateless = false; // `state=none`: places the game keeps no state of (shops): always uncovered, never counted
     };
     static constexpr std::string_view kDatabase = "sqlite:";
     bool pinsDatabase() const { return pinsTable.starts_with(kDatabase); }
@@ -255,6 +260,7 @@ struct ManifestWorldMap {
     int pinsDone = -1;
     std::vector<int> pinsKnown;
     std::vector<PinKind> pinKinds;
+    bool pinsSame = false; // `map pins same`: the pins and their kinds are those of the worldmap line before, copied here
 };
 
 // Where the game keeps the marker the player sets on its map, out of reflection: an object (the first live one of a
