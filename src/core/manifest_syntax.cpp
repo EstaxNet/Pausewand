@@ -213,6 +213,51 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
     return true;
 }
 
+std::optional<Setting> setting(std::string_view rest, std::string& error)
+{
+    Setting parsed;
+    std::string word;
+    bool quoted = false, any = false, startedQuoted = false;
+    // A word ended: a flag, an option (never a quoted word, never the first: what the line is), or a word.
+    const auto ended = [&] {
+        const std::size_t equals = word.find('=');
+        if (!startedQuoted && !parsed.words.empty() && word.size() > 1 && word[0] == '+' && optionName(std::string_view(word).substr(1))) {
+            parsed.flags.insert(word.substr(1));
+        } else if (!startedQuoted && !parsed.words.empty() && equals != std::string::npos && optionName(std::string_view(word).substr(0, equals))) {
+            if (equals + 1 == word.size()) {
+                error = std::format("option {} is empty", word.substr(0, equals));
+                return false;
+            }
+            if (!parsed.options.emplace(word.substr(0, equals), word.substr(equals + 1)).second) {
+                error = std::format("option {} given twice", word.substr(0, equals));
+                return false;
+            }
+        } else {
+            parsed.words.push_back(word);
+        }
+        word.clear(), any = false, startedQuoted = false;
+        return true;
+    };
+    for (const char c : trimmed(rest)) {
+        if (c == '"') {
+            startedQuoted = startedQuoted || !any;
+            quoted = !quoted, any = true;
+        } else if (c == ' ' && !quoted) {
+            if (any && !ended())
+                return std::nullopt;
+        } else {
+            word += c, any = true;
+        }
+    }
+    if (quoted) {
+        error = "a quote is not closed";
+        return std::nullopt;
+    }
+    if (any && !ended())
+        return std::nullopt;
+    return parsed;
+}
+
 std::optional<std::vector<std::string_view>> commaParts(std::string_view text)
 {
     std::vector<std::string_view> parts;

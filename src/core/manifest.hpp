@@ -187,32 +187,32 @@ struct ManifestWorldMap {
     double left = 0, bottom = 0, scale = 1;
     std::string path;
     std::vector<std::int32_t> offsets;
-    // Its places (mapplaces and mapplace lines, after it): the DataTable holding them, the field of a row with its place
+    // Its places (map places and map place lines, after it): the DataTable holding them, the field of a row with its place
     // (an FTransform or an FVector), and each row shown, by name, with its label (translated when shown).
     // `placesNames`: a row's text field naming it in the game's language (an FText or a localization key), for the rows
-    // no mapplace line names.
+    // no map place line names.
     std::string placesTable, placesField, placesNames;
     std::vector<std::pair<std::string, std::string>> places;
-    // How a place is gone to (maptravel line, after mapplaces): the game's own travel, an actor of this class spawned
+    // How a place is gone to (map travel line, after map places): the game's own travel, an actor of this class spawned
     // with this string field set to the row's name; empty: the character moved there at once.
     std::string travelClass, travelField;
-    // Where the character is, asked of the game (mapproject line, after it) rather than by the axes and scale: an
+    // Where the character is, asked of the game (map project line, after it) rather than by the axes and scale: an
     // object of this class (a live one: a subsystem), its function taking a world location and the map's id (an FName;
     // several, comma-separated, for maps sharing the picture: the first that has the place) and giving the place on the
     // picture in fractions from its top left (0, 0 outside that map). For a map drawn out of true, its anchors only the
     // game knows.
     std::string projectClass, projectFunction, projectMap;
-    // The layer's name as the game gives it (maplabel line, after it): a DataTable row's text field (an FText or a
+    // The layer's name as the game gives it (map label line, after it): a DataTable row's text field (an FText or a
     // localization key), read in the game's language; the label until then.
     std::string labelTable, labelRow, labelField;
-    // The region each place lies in (mapregions line, after it): an object of this class (a live one), its function
+    // The region each place lies in (map regions line, after it): an object of this class (a live one), its function
     // taking a world location and giving a region's number, the row of that number (in its order, 0 none) of a
     // DataTable naming it by a text field; places in no region keep the layer's name. After them, visited=<function>:
     // that object's function taking a region's number and saying whether the player went there; the places of the
     // others are not uncovered yet (the map's spoiler-free filter).
     std::string regionClass, regionFunction, regionTable, regionField, regionVisited;
-    // The game's own map pins (mappins line, after it): a DataTable's rows, each a pin with its world place (an FVector
-    // field) and its type (a byte field), shown by kinds (mappin lines: the types, an icon, a label). Their state asked
+    // The game's own map pins (map pins line, after it): a DataTable's rows, each a pin with its world place (an FVector
+    // field) and its type (a byte field), shown by kinds (map pin lines: the types, an icon, a label). Their state asked
     // of the game: a live object of pinsClass keeps the pins in a TMap at pinsMap (a 64-bit id first in each element,
     // pinsStride bytes apart); a library's functions give an id's world place and its state. A pin in state pinsDone
     // is taken; in one of pinsKnown, uncovered; in another or none, not yet.
@@ -230,7 +230,7 @@ struct ManifestWorldMap {
 // Where the game keeps the marker the player sets on its map, out of reflection: an object (the first live one of a
 // class) and the offset of an FVector in it. The World page gets "Go to the map marker". After them, a call returning
 // true while a marker is set (the game may keep the place of one taken away).
-//     marker MapMarkerSystem 0x568 MapLibrary IsMarkerSet {object:MapMarkerSystem}
+//     map marker MapMarkerSystem at=0x568 check=MapLibrary.IsMarkerSet {object:MapMarkerSystem}
 
 struct ManifestMarker {
     std::string objectClass;
@@ -510,7 +510,7 @@ struct ManifestChoice {
     ManifestSet set;
     std::vector<float> factors; // the times form's factors (its option and value unused); empty for an option's line
 };
-inline constexpr std::string_view kTimesChoice = "times"; // a choice line's value making it a choice of factors
+inline constexpr std::string_view kTimesChoice = "times"; // the value a factors= choice line is given: a choice of factors
 
 // A choice's field by its offset and size ("0x1E8:i64"): past UObject's own fields and aligned to its size; nullopt for
 // a field by name or one that is not so.

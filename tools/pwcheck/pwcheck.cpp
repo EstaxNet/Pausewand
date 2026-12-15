@@ -1,9 +1,13 @@
 // pwcheck: a game's manifest read as its kit reads it, and its translations file beside it, without the game.
 //
 //     pwcheck <manifest>...
+//     pwcheck --canonical <manifest>
 //
 // For each: the engine line picks the parser (unreal4/unreal5, cryengine, redengine3, redengine4, memory); the translations line's
 // file is read as the menu reads it. Prints "ok" or what is wrong; exits 1 when anything is.
+// --canonical prints the manifest as its kit understood it, in one written form: two manifests saying the same print
+// the same, the proof that a rewrite of a manifest's lines changed nothing. The Unreal kit's whole manifest (its own
+// toText); the other kits' parts the manifest audit's slices rewrote so far, field by field (their ×N choices).
 
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
@@ -14,6 +18,7 @@
 #include "red4/manifest.hpp"
 
 #include <cstdio>
+#include <format>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -63,6 +68,62 @@ std::string parsed(std::string_view text, const std::string& engine)
     return read ? "" : error.empty() ? "refused" : error;
 }
 
+// A list of numbers, comma-separated, as read.
+template <typename Number>
+std::string listOf(const std::vector<Number>& values)
+{
+    std::string text;
+    for (const Number value : values)
+        text += (text.empty() ? "" : ",") + std::format("{}", value);
+    return text;
+}
+
+// The parts of a manifest of another kit than Unreal's that the audit's slices rewrote, field by field; none with why.
+std::optional<std::string> canonicalOther(std::string_view text, const std::string& engine, std::string& error)
+{
+    std::string out;
+    if (engine == "memory") {
+        const auto manifest = xm::memory::parseManifest(text, error);
+        if (!manifest)
+            return std::nullopt;
+        for (const xm::memory::Multiplier& m : manifest->multipliers) {
+            out += std::format("choice world={} label={} factors={} base={} offset={:x} hops={} table={}", m.world, m.label, listOf(m.factors),
+                               m.place.base, m.place.offset, listOf(m.place.hops), m.table);
+            for (const xm::memory::TableField& f : m.fields)
+                out += std::format(" field={}@{:x}={}", static_cast<int>(f.width), f.at, f.value);
+            if (m.from) {
+                out += std::format(" from={}:{}@{:x}", m.from->table, static_cast<int>(m.from->field.width), m.from->field.at);
+                for (const xm::memory::ItemFilter& f : m.from->filters)
+                    out += std::format(" filter={}@{:x}{}{}", static_cast<int>(f.field), f.at, f.negated ? "!=" : "=", listOf(f.values));
+            }
+            out += "\n";
+        }
+    } else if (engine == "redengine3") {
+        const auto manifest = xm::red3::parseManifest(text, error);
+        if (!manifest)
+            return std::nullopt;
+        for (const xm::red3::MultiplierLine& m : manifest->multipliers)
+            out += std::format("choice label={} factors={} paths={}\n", m.label, listOf(m.factors), listOf(m.paths));
+        for (const xm::red3::FactorLine& f : manifest->factorLines)
+            out += std::format("choice label={} factors={} base={} divide={} world={} command={}\n", f.label, listOf(f.factors), f.base,
+                               f.divide, f.world, f.command);
+    } else if (engine == "cryengine") {
+        const auto manifest = xm::cry::parseManifest(text, error);
+        if (!manifest)
+            return std::nullopt;
+        for (const xm::cry::ParamMultiplier& m : manifest->paramMultipliers) {
+            out += std::format("choice label={} factors={}", m.label, listOf(m.factors));
+            for (const auto& [key, divided] : m.keys)
+                out += std::format(" {}{}", divided ? "/" : "", key);
+            out += "\n";
+        }
+    } else {
+        error = "no canonical form for engine \"" + engine + "\" yet";
+        return std::nullopt;
+    }
+    return out;
+}
+
 // The translations file `name` beside the manifest read as the menu reads it; "" when it reads, else why not.
 std::string translationsRead(const std::filesystem::path& folder, const std::string& name)
 {
@@ -101,6 +162,24 @@ bool check(const std::filesystem::path& path)
 
 int main(int argc, char** argv)
 {
+    if (argc == 3 && std::string_view(argv[1]) == "--canonical") {
+        const auto text = readFile(argv[2]);
+        std::string error;
+        const std::string engine = text ? lineValue(*text, "engine") : "";
+        std::optional<std::string> canonical;
+        if (engine == "unreal5" || engine == "unreal4") {
+            if (const auto manifest = xm::parseManifest(*text, error))
+                canonical = xm::toText(*manifest);
+        } else if (text) {
+            canonical = canonicalOther(*text, engine, error);
+        }
+        if (!canonical) {
+            std::printf("%s: %s\n", argv[2], text ? error.c_str() : "not readable");
+            return 1;
+        }
+        std::fputs(canonical->c_str(), stdout);
+        return 0;
+    }
     if (argc < 2) {
         std::printf("pwcheck <manifest>...\n");
         return 2;

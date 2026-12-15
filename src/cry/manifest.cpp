@@ -247,16 +247,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (seen != 6 || hold.whose.empty())
                 return bad(usage);
             manifest.timerHolds.push_back(std::move(hold));
-        } else if (key == "parammultiplier") {
-            // parammultiplier <label> <factors> <key>|/<key>...: a label, then words that are no row's options.
-            constexpr const char* usage = "parammultiplier <label> <factors: 1,2,...> <key>|/<key>...";
-            ParamMultiplier multiplier;
-            std::string factorList, keys;
-            if (!syntax::firstWord(rest, multiplier.label, keys) || !syntax::firstWord(std::string(keys), factorList, keys))
+        } else if (key == "choice") {
+            // choice <label> factors=<factors> <key>|/<key>...: the engine's RPG parameters multiplied.
+            constexpr const char* usage = "choice <label> factors=<1,2,...> <key>|/<key>...";
+            std::string optionError;
+            const auto row = syntax::row(rest, syntax::Pages::Player, optionError);
+            if (!row || !syntax::onlyKnown(*row, {"factors"}, {}, optionError))
                 return bad(usage);
-            if (const auto factors = syntax::factorsDownToZero(factorList))
+            ParamMultiplier multiplier{.label = row->label};
+            if (const auto factors = syntax::factorsDownToZero(row->option("factors")))
                 multiplier.factors = *factors;
-            std::istringstream words(keys);
+            std::istringstream words(row->payload);
             for (std::string word; words >> word;) {
                 const bool divided = word.starts_with('/');
                 if (divided)

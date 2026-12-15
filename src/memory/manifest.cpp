@@ -1513,15 +1513,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!place)
                 return bad(usage);
             manifest.shows.push_back({row->first.label, *kind, *place});
-        } else if (key == "multiplier") {
-            const std::string usage = std::format("multiplier [world] <label> <factors: 1,1.5,2...> {}", kPlaceUsage);
-            auto row = placeRow({"from"}, syntax::Pages::PlayerOrWorld);
-            auto factors = row && !row->second.empty() ? syntax::numbers(row->second.front()) : std::nullopt;
+        } else if (key == "choice") {
+            const std::string usage = std::format("choice [world] <label> factors=<1,1.5,2...> {}", kPlaceUsage);
+            auto row = placeRow({"from", "factors"}, syntax::Pages::PlayerOrWorld);
+            auto factors = row ? syntax::numbers(row->first.option("factors")) : std::nullopt;
             if (factors && (std::ranges::find(*factors, 1.0f) == factors->end() ||
                             std::ranges::any_of(*factors, [](float factor) { return factor <= 0; })))
                 factors.reset(); // above 0, and one of them the game's own
-            if (factors)
-                row->second.erase(row->second.begin());
             const bool world = row && row->first.page == syntax::Page::World;
             // A table's fields, then (with from=) the filters on the rows of from='s table.
             const auto filtersAt = row ? std::ranges::find_if(row->second, [](const std::string& word) { return word.contains('='); })
@@ -1540,7 +1538,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 const std::size_t colon = from.find(':');
                 const auto field = colon == std::string::npos ? std::nullopt : tableFieldOf(std::string_view(from).substr(colon + 1));
                 if (!fields || !field || field->width != TableField::Width::Int)
-                    return bad("multiplier ... from=<Table>:int@<hex> <factors> <Table> <width>@<hex>... [filters on from's rows]");
+                    return bad("choice ... from=<Table>:int@<hex> factors=<factors> <Table> <width>@<hex>... [filters on from's rows]");
                 manifest.multipliers.push_back({world, row->first.label, *factors, {}, row->second[0], std::move(*fields),
                                                 Multiplier::Source{from.substr(0, colon), *field, std::move(filters)}});
             } else if (fields) {

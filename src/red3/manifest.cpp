@@ -231,41 +231,42 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (equal == std::string::npos || equal == 0 || equal + 1 == copied.size())
                 return bad(usage);
             manifest.heldEaches.push_back({row->label, parts[0], when ? parts[2] : "", copied.substr(0, equal), copied.substr(equal + 1)});
-        } else if (key == "multiplier") {
-            constexpr const char* usage = "multiplier <label> <factors: 1,2,...> <path>...";
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            std::string factorList, paths;
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !syntax::firstWord(row->payload, factorList, paths))
-                return said(usage);
-            MultiplierLine multiplier{.label = row->label};
-            if (const auto factors = syntax::factors(factorList))
-                multiplier.factors = *factors;
-            std::istringstream words(paths);
-            for (std::string path; words >> path;)
-                multiplier.paths.push_back(path);
-            if (multiplier.factors.empty() || multiplier.paths.empty())
-                return bad(usage);
-            // A path multiplied twice would read the other's write as its own: both rewritten at each pass, without end.
-            std::set<std::string_view> named;
-            for (const MultiplierLine& other : manifest.multipliers)
-                named.insert(other.paths.begin(), other.paths.end());
-            for (const std::string& path : multiplier.paths)
-                if (!named.insert(path).second)
-                    return bad(std::string(usage) + ": " + path + " multiplied twice");
-            manifest.multipliers.push_back(std::move(multiplier));
-        } else if (key == "factor") {
-            constexpr const char* usage = "factor [world] <label> base=<number above 0> [+divide] <factors: 1,0.5,...> <command with {value}>";
+        } else if (key == "choice") {
+            // Without base=: factors multiplying float properties (on the Player page). With it: factors running a
+            // command with {value}, the base times the factor chosen.
+            constexpr const char* usage = "choice <label> factors=<1,2,...> <path>..., or "
+                                          "choice [world] <label> factors=<1,0.5,...> base=<number above 0> [+divide] <command with {value}>";
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            std::string factorList, command;
-            if (!row || !syntax::onlyKnown(*row, {"base"}, {"divide"}, why) || !syntax::firstWord(row->payload, factorList, command))
+            if (!row || !syntax::onlyKnown(*row, {"base", "factors"}, {"divide"}, why))
                 return said(usage);
-            FactorLine factor{.label = row->label, .command = command, .divide = row->flags.contains("divide"),
-                              .world = row->page == syntax::Page::World};
-            const auto factors = syntax::factors(factorList);
-            if (!factors || !positiveNumber(row->option("base"), factor.base) || command.find("{value}") == std::string::npos)
-                return bad(usage);
-            factor.factors = *factors;
-            manifest.factorLines.push_back(std::move(factor));
+            const auto factors = syntax::factors(row->option("factors"));
+            if (row->options.contains("base")) {
+                FactorLine factor{.label = row->label, .command = row->payload, .divide = row->flags.contains("divide"),
+                                  .world = row->page == syntax::Page::World};
+                if (!factors || !positiveNumber(row->option("base"), factor.base) || factor.command.find("{value}") == std::string::npos)
+                    return bad(usage);
+                factor.factors = *factors;
+                manifest.factorLines.push_back(std::move(factor));
+            } else {
+                if (row->page == syntax::Page::World || !row->flags.empty())
+                    return bad(usage); // a paths' choice is on the Player page, without flags
+                MultiplierLine multiplier{.label = row->label};
+                if (factors)
+                    multiplier.factors = *factors;
+                std::istringstream words(row->payload);
+                for (std::string path; words >> path;)
+                    multiplier.paths.push_back(path);
+                if (multiplier.factors.empty() || multiplier.paths.empty())
+                    return bad(usage);
+                // A path multiplied twice would read the other's write as its own: both rewritten at each pass, without end.
+                std::set<std::string_view> named;
+                for (const MultiplierLine& other : manifest.multipliers)
+                    named.insert(other.paths.begin(), other.paths.end());
+                for (const std::string& path : multiplier.paths)
+                    if (!named.insert(path).second)
+                        return bad(std::string(usage) + ": " + path + " multiplied twice");
+                manifest.multipliers.push_back(std::move(multiplier));
+            }
         } else if (key == "mark") {
             constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <array, or classes [if|unless <condition>]>";
             const auto row = syntax::row(rest, syntax::Pages::Player, why);

@@ -415,7 +415,7 @@ one of those names, or holds such a name or gameplay tag; `where key=...` keeps 
 store's money held in its stock, among its items:
 
 ```
-choice "Rich merchants" 1,2,5 StoreAsset Sets[].Groups[].Items[].MaxQuantity times where Item=ITM_Coin
+choice "Rich merchants" factors=1,2,5 StoreAsset Sets[].Groups[].Items[].MaxQuantity where Item=ITM_Coin
 set "Fewer shouts" ReactionsConfig Overrides{}.Limit 0 where key=VoiceSet.Danger.Base
 ```
 
@@ -430,7 +430,7 @@ set "Travel from anywhere" MapScreen TravelEnabled true watch
 
 ```
 choice <label> <option> <class> <field> <number>
-choice <label> <factors> <class> <field> times
+choice <label> factors=<factors> <class> <field> [where ...]
 ```
 
 The lines with the same label make one choice row, its options in the order the lines give them. The first option is
@@ -452,14 +452,14 @@ choice "Main quest deadline" "Game's own" QuestSettings DaysToPass 31
 choice "Main quest deadline" 60 QuestSettings DaysToPass 60
 ```
 
-Ending with `times`, the line is a choice of factors instead, comma-separated, the first 1 (`1,1.25,1.5,2,3`, shown
+With `factors=`, the line is a choice of factors instead, comma-separated, the first 1 (`1,1.25,1.5,2,3`, shown
 ×1, ×1.25...): ×1 is the game's own, and another factor gives the field (an int, a float or a double, by name) of
 every object of the class (its default object left alone: objects made from it later would be multiplied twice) its
 own value times it, rounded for an int; each object gets its own value back at ×1. Every line of the label is of this form, with the same factors: one line per object or field the choice multiplies.
 
 ```
-choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile MovementConfig.RootSpeedScale times
-choice "Easy parry" 1,1.5,2,3,5 CombatConfig "Perfect Window Frames" times
+choice "Fast run" factors=1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile MovementConfig.RootSpeedScale
+choice "Easy parry" factors=1,1.5,2,3,5 CombatConfig "Perfect Window Frames"
 ```
 
 What the game drew once from a value (a HUD's bar of segments, a quest's days left) stays as drawn: a refresh line
@@ -910,13 +910,14 @@ row, its quantity set to `{count}`), `{entry}` (the carried row) and `{field:Nam
 ## The map's marker
 
 ```
-marker <class> <hex offset> [<class> <function> [arguments]]
+map marker <class> at=<hex offset> [check=<class>.<function> [arguments]]
 ```
 
 Where the game keeps the marker the player sets on its map, when no function gives it: the first live object of that
-class, and the offset of an FVector in it. The World page then gets "Go to the map marker": the character is placed far
-above the marker, then moved straight down until it meets the ground there (a map click gives no altitude). The call
-after the offset, when there is one, returns true while a marker is set: a game may keep the place of one taken away.
+class, and the offset (`at=`, written `0x...`) of an FVector in it. The World page then gets "Go to the map marker":
+the character is placed far above the marker, then moved straight down until it meets the ground there (a map click
+gives no altitude). `check=`, when there is one, names a call returning true while a marker is set, with its
+arguments after it: a game may keep the place of one taken away.
 
 ## Overlay hidden in the game's menus
 
@@ -993,48 +994,52 @@ the picture's left and bottom edges, `scale` the pixels per world unit. The char
 `icon`. Calibrated from two far apart places: their world positions and where the game's own map shows them.
 
 ```
-mapplaces <DataTable path> <field> [<name field>]
-mapplace <row name> <label>
-maptravel <actor class> <string field>
-mapproject <object class> <function> <map id>[,<map id>...]
-mapregions <object class> <function> <DataTable path> <its text field> [visited=<function>]
-mappins <DataTable path> <place field> <type field> <object class>@<map offset>/<element size> <library class> <place function> <state function> done=<state> known=<state>[,<state>...]
-mappin <type>[,<type>...] <icon> <label>
-maplabel <DataTable path> <row> <text field>
+map places <DataTable path> field=<a row's place field> [names=<its name's text field>]
+map place <row name> "<label>"
+map travel <actor class> field=<its string field>
+map project <object class>.<function> maps=<map id>[,<map id>...]
+map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]
+map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...]
+map pin "<label>" types=<type>[,<type>...] icon=<icon>
+map label <DataTable path> row=<row> text=<its text field>
 ```
 
-After it, its places: the rows of a DataTable whose `field` (its full name, as reflection gives it) holds a place, an
-FTransform or an FVector. Each `mapplace` line shows one row, by name (`*`: every row not named, for rows only ids
-tell apart), with its label (translated through the game's translations); rows without one are left out, unless
-`mapplaces` names a third field, the rows' own name (an FText, or a structure holding a localization key), read in
-the game's language for every row no `mapplace` line names. A place clicked twice moves the character there; with `maptravel`, the
-game's own travel takes it there instead, as its map's buttons do: an actor of that class (its name, or its path
-`/Game/.../X.X_C`) spawned with its string field (the rest of the line: a name may hold spaces) set to the row's name,
-which loads the place's levels before moving the character (a direct move can leave the world there half loaded).
+Every line about the map is `map <aspect>`: what it acts on first, the rest named. A value holding spaces is quoted
+(`field="Trigger ID"`), and so is a label.
 
-`mapproject`, after the `worldmap` line: where the character (and each place) is drawn, asked of the game rather than
+`map places`, after the `worldmap` line: its places, the rows of a DataTable whose `field` (its full name, as
+reflection gives it) holds a place, an FTransform or an FVector. Each `map place` line shows one row, by name (`*`:
+every row not named, for rows only ids tell apart), with its label (translated through the game's translations); rows
+without one are left out, unless `names=` gives the rows' own name (an FText, or a structure holding a localization
+key), read in the game's language for every row no `map place` line names. A place clicked twice moves the character
+there; with `map travel`, the game's own travel takes it there instead, as its map's buttons do: an actor of that class
+(its name, or its path `/Game/.../X.X_C`) spawned with its string field set to the row's name, which loads the place's
+levels before moving the character (a direct move can leave the world there half loaded).
+
+`map project`, after the `worldmap` line: where the character (and each place) is drawn, asked of the game rather than
 found by the axes, origin and scale: a live object of that class (a subsystem) and its function taking a world
-location and the map's id (an FName; several, comma-separated, for maps that share the picture: the first that has
+location and the map's id (`maps=`) (an FName; several, comma-separated, for maps that share the picture: the first that has
 the place), which gives the place on the picture in fractions from its top left (0, 0:
 not on that map). For a map the game draws out of true, through anchors only it knows.
 
-`mapregions`, after the `worldmap` line: the region each place of the map lies in, asked of the game: a live object of
-that class, its function taking a world location and giving a region's number (its own regions' subsystem); that
-number is a row of the DataTable (in its order, row 0 meaning none), named by its text field in the game's language.
+`map regions`, after the `worldmap` line: the region each place of the map lies in, asked of the game: a live object of
+that class, its function (`Class.Function`) taking a world location and giving a region's number (its own regions' subsystem); that
+number is a row of the `table=` (in its order, row 0 meaning none), named by its `text=` field in the game's language.
 Shown on each place's card, with the region's progress at the map's top left; a place in no region keeps the layer's
 name. A few dozen places are asked each second, those the map knows first. With `visited=`, that object's function taking a region's
 number and saying whether the player went there: the places of a region not visited yet are not uncovered, hidden
 by the map's "Hide what is not uncovered yet".
 
-`mappins`, after the `worldmap` line: the game's own map pins. Each row of the DataTable is one, at its place field (an
-FVector) and of its type field's type (one byte); the `mappin` lines after it show the types they list as a kind of
-the map, with an icon of the overlay's and a label (a game text: its translations in the game's `.lang`). Their state
-is asked of the game every 10 seconds: a live object of that class keeps its pins in a TMap at that offset (out of
-reflection: a 64-bit id first in each element, that many bytes apart), and the library's two functions take that
-object and an id and give the pin's world place and its state. A row takes the state of the game's pin at its place.
-In state `done` it is taken (counted, not drawn); in one of the `known` states it is uncovered; else not yet.
+`map pins`, after the `worldmap` line: the game's own map pins. Each row of the DataTable is one, at its `place=` field
+(an FVector) and of its `type=` field's type (one byte); the `map pin` lines after it show the types they list as a
+kind of the map, with an icon of the overlay's and a label (a game text: its translations in the game's `.lang`).
+Their state is asked of the game every 10 seconds while the map is shown: a live object of the `system=` class keeps
+its pins in a TMap at `map=` (out of reflection: a 64-bit id first in each element, `stride=` bytes apart), and the
+`library=`'s two functions (`placeof=`, `stateof=`) take that object and an id and give the pin's world place and its
+state. A row takes the state of the game's pin at its place. In state `done=` it is taken (counted, not drawn); in one
+of the `known=` states it is uncovered; else not yet.
 
-`maplabel`, after the `worldmap` line: the layer's name as the game gives it, a DataTable row's text field (an FText
+`map label`, after the `worldmap` line: the layer's name as the game gives it, a DataTable row's `text=` field (an FText
 or a structure holding a localization key) read in the game's language; the line's label until it is read.
 
 ## Finding names

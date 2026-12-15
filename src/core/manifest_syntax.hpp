@@ -59,6 +59,18 @@ struct Row {
     }
 };
 
+// A setting line's parts after its kind ("map regions Subsystem.GetRegion table=/Game/T.T text=Name +flag"): its
+// words (what it acts on; a quoted phrase is one word, without its quotes, and never an option), its options
+// (`name=value` anywhere after the first word, a value holding spaces quoted: `field="Trigger ID"`) and its flags.
+// The manifest audit's form for lines that are not rows: few words, the rest named.
+struct Setting {
+    std::vector<std::string> words;
+    std::map<std::string, std::string> options;
+    std::set<std::string> flags;
+};
+// A setting line's rest; none, with `error`, when a quote is not closed, an option is empty or given twice.
+std::optional<Setting> setting(std::string_view rest, std::string& error);
+
 // The parts of a row line's rest, on the pages a kind of row may go on. None, with `error`, when there is no
 // label, a quote is not closed, the page is Pausewand's, or nothing follows the label and the options.
 std::optional<Row> row(std::string_view rest, Pages pages, std::string& error);

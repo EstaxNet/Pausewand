@@ -11,11 +11,13 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
-- Unreal kit: `mapregions <class> <function> <DataTable> <text field>` after a worldmap line: each place's region asked of the game (a few dozen a second), named by the table's row in the game's language: on the cards, the search and the region's progress chip. With `visited=<function>`, the places of regions the player has not been to yet count as not uncovered: the map's "Hide what is not uncovered yet" hides them.
-- Unreal kit: `mappins` and `mappin` lines after a worldmap line: the game's own map pins (a DataTable's places and types) shown by kinds, each with its icon; taken once the game says them done, uncovered once it shows them, their state asked of the game every 10 seconds.
+- Unreal kit: `map regions <class>.<function> table=<DataTable> text=<text field>` after a worldmap line: each place's region asked of the game (a few dozen a second), named by the table's row in the game's language: on the cards, the search and the region's progress chip. With `visited=<function>`, the places of regions the player has not been to yet count as not uncovered: the map's "Hide what is not uncovered yet" hides them.
+- Unreal kit: `map pins` and `map pin` lines after a worldmap line: the game's own map pins (a DataTable's places and types) shown by kinds, each with its icon; taken once the game says them done, uncovered once it shows them, their state asked of the game every 10 seconds.
 
 ### Changed
 
+- Manifests: a choice of factors is one kind in every engine, `choice <label> factors=<1,2,5> ...`: the memory kit's and REDengine 3's `multiplier`, REDengine 3's `factor` (now `choice ... factors=... base=...`), CryEngine's `parammultiplier` and the Unreal kit's `choice ... times` are no longer read.
+- Manifests: the map's lines are one kind, `map <aspect>`, with named options: `map places`, `map place`, `map travel`, `map project`, `map label`, `map marker` (and the new `map regions`, `map pins`, `map pin`) replace `mapplaces`, `mapplace`, `maptravel`, `mapproject`, `maplabel` and `marker`, which are no longer read. A value or a label with spaces is quoted (`field="Trigger ID"`).
 - Unreal kit, things on the map: an actor made while playing (a body's loot bag, its name's number near an int's top) is never remembered, those saved by an older version left out.
 
 ### Added

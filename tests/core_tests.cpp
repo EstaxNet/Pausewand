@@ -2333,12 +2333,13 @@ static void orderLines()
 static void markerLine()
 {
     std::string error;
-    const auto manifest = parseManifest("marker MapMarkerSystem 0x568\n", error);
+    const auto manifest = parseManifest("map marker MapMarkerSystem at=0x568\n", error);
     CHECK(manifest && manifest->marker && manifest->marker->objectClass == "MapMarkerSystem" && manifest->marker->offset == 0x568);
-    CHECK(toText(*manifest).contains("marker MapMarkerSystem 0x568\n"));
+    CHECK(toText(*manifest).contains("map marker MapMarkerSystem at=0x568\n"));
     CHECK(parseManifest(toText(*manifest), error)->marker->offset == 0x568);
-    CHECK(!parseManifest("marker MapMarkerSystem\n", error) && error.starts_with("line 1: marker"));
-    CHECK(!parseManifest("marker MapMarkerSystem 568\n", error));
+    CHECK(!parseManifest("map marker MapMarkerSystem\n", error) && error.starts_with("line 1: map marker"));
+    CHECK(!parseManifest("marker MapMarkerSystem 0x568\n", error) && error.contains("unknown line kind")); // the older form: gone
+    CHECK(!parseManifest("map marker MapMarkerSystem at=568\n", error));
     // The Overlay page's marks hidden while the game shows its mouse cursor.
     const auto hidden = parseManifest("overlayhide cursor\n", error);
     CHECK(hidden && hidden->overlayHidesWithCursor && toText(*hidden).contains("overlayhide cursor\n"));
@@ -2355,11 +2356,11 @@ static void markerLine()
     CHECK(!parseManifest("version 1.x\n", error) && error.starts_with("line 1: version"));
     CHECK(!parseManifest("requires 99.0.0\nunknownkey x\n", error) && error.starts_with("this game's support needs Pausewand 99.0.0"));
     CHECK(xm::versionNumbers("1.2.0") == (std::vector<int>{1, 2, 0}) && !xm::versionNumbers("1.2.3.4") && !xm::versionNumbers("1..2"));
-    const auto checked = parseManifest("marker MapMarkerSystem 0x568 MapLibrary IsMarkerSet {object:MapMarkerSystem}\n", error);
+    const auto checked = parseManifest("map marker MapMarkerSystem at=0x568 check=MapLibrary.IsMarkerSet {object:MapMarkerSystem}\n", error);
     CHECK(checked && checked->marker->isSetClass == "MapLibrary" && checked->marker->isSetFunction == "IsMarkerSet" &&
           checked->marker->isSetArgs == std::vector<std::string>{"{object:MapMarkerSystem}"});
-    CHECK(toText(*checked).contains("marker MapMarkerSystem 0x568 MapLibrary IsMarkerSet {object:MapMarkerSystem}\n"));
-    CHECK(!parseManifest("marker MapMarkerSystem 0x568 MapLibrary\n", error));
+    CHECK(toText(*checked).contains("map marker MapMarkerSystem at=0x568 check=MapLibrary.IsMarkerSet {object:MapMarkerSystem}\n"));
+    CHECK(!parseManifest("map marker MapMarkerSystem at=0x568 check=MapLibrary\n", error));
 }
 
 static void describeLines()
@@ -2428,16 +2429,17 @@ static void setLines()
                             "choice A 1 C Field\n"})
         CHECK(!parseManifest(bad, error) && error.starts_with("line 1: choice"));
     // The times form: the factors (the first 1), a field by name, the label's lines all of it with the same factors.
-    const auto timesChoice = parseManifest("choice \"Fast run\" 1,1.25,1.5,2,3 Profile:DA_Run Config.RootSpeedScale times\n"
-                                           "choice \"Fast run\" 1,1.25,1.5,2,3 Profile:DA_Sprint Config.RootSpeedScale times\n", error);
+    const auto timesChoice = parseManifest("choice \"Fast run\" factors=1,1.25,1.5,2,3 Profile:DA_Run Config.RootSpeedScale\n"
+                                           "choice \"Fast run\" factors=1,1.25,1.5,2,3 Profile:DA_Sprint Config.RootSpeedScale\n", error);
     CHECK(timesChoice && timesChoice->choices.size() == 2 && timesChoice->choices[1].factors == std::vector<float>({1, 1.25f, 1.5f, 2, 3}) &&
           timesChoice->choices[1].set.objectClass == "Profile:DA_Sprint" && timesChoice->choices[1].set.value == "times");
     CHECK(timesChoice && parseManifest(toText(*timesChoice), error) &&
           parseManifest(toText(*timesChoice), error)->choices[0].factors == timesChoice->choices[0].factors);
-    for (const char* bad : {"choice A 2,3 C F times\n", "choice A 1 C F times\n", "choice A 1,2 C 0x418:i32 times\n"})
+    for (const char* bad : {"choice A factors=2,3 C F\n", "choice A factors=1 C F\n", "choice A factors=1,2 C 0x418:i32\n"})
         CHECK(!parseManifest(bad, error) && error.starts_with("line 1: choice"));
-    CHECK(!parseManifest("choice A 1,2 C F times\nchoice A 1,3 C G times\n", error) && error.starts_with("choice A"));
-    CHECK(!parseManifest("choice A 1,2 C F times\nchoice A 8 C G 8\n", error) && error.starts_with("choice A"));
+    CHECK(!parseManifest("choice A factors=1,2 C F\nchoice A factors=1,3 C G\n", error) && error.starts_with("choice A"));
+    CHECK(!parseManifest("choice A 1,2 C F times\n", error)); // the older form: gone
+    CHECK(!parseManifest("choice A factors=1,2 C F\nchoice A 8 C G 8\n", error) && error.starts_with("choice A"));
     CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 extra\n", error));
     // "watch": objects the game makes often (a menu's widgets) looked for every second.
     const auto watched = parseManifest("set \"Travel anywhere\" MapScreen TravelEnabled true watch\n", error);
@@ -2446,15 +2448,15 @@ static void setLines()
     CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 watch extra\n", error));
     // A field through containers, and the elements chosen by a field beside it (an object's, a name's) or a map's key.
     const auto nested = parseManifest("set Quiet Config Overrides{}.Limit 0 where key=Tag.A,Tag.B watch\n"
-                                      "choice Rich 1,2,5 StoreAsset Sets[].Items[].MaxQuantity times where Item=ITM_Coin\n"
-                                      "choice More 1,2 LootAsset Levels[].MaxCurrency times\n", error);
+                                      "choice Rich factors=1,2,5 StoreAsset Sets[].Items[].MaxQuantity where Item=ITM_Coin\n"
+                                      "choice More factors=1,2 LootAsset Levels[].MaxCurrency\n", error);
     const std::vector<std::string> tags{"Tag.A", "Tag.B"};
     CHECK(nested && nested->sets[0].nested() && nested->sets[0].whereField == "key" && nested->sets[0].watch &&
           nested->sets[0].whereNames == tags);
     CHECK(nested && nested->choices[0].set.whereField == "Item" && nested->choices[0].set.whereNames.size() == 1 &&
           nested->choices[1].set.whereField.empty() && nested->choices[1].set.nested());
     CHECK(nested && toText(*nested).contains("set Quiet Config Overrides{}.Limit 0 where key=Tag.A,Tag.B watch\n") &&
-          toText(*nested).contains("times where Item=ITM_Coin\n"));
+          toText(*nested).contains("choice Rich factors=1,2,5 StoreAsset Sets[].Items[].MaxQuantity where Item=ITM_Coin\n"));
     CHECK(!parseManifest("set Quiet Config Limit 0 where key=Tag.A\n", error) && error.starts_with("line 1: set")); // no container
     CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key\n", error) && error.starts_with("line 1: set"));   // no names
     CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key=A,,B\n", error));                                 // an empty name
@@ -2545,72 +2547,82 @@ static void worldMapLine()
     CHECK(!parseManifest(sameAxis, error) && error.starts_with("line 1: worldmap"));
     CHECK(!parseManifest("worldmap Map grid=1x1 tile=4096 right=+Y up=+X origin=0,0 /Game/M.M 0x10\n", error) &&
           error.starts_with("line 1: worldmap"));
-    const std::string places = line + "mapplaces /Game/Map/DT_Travel.DT_Travel Location_2_AB\nmapplace 1-1_camp Woodcutters' camp\n";
+    const std::string places = line + "map places /Game/Map/DT_Travel.DT_Travel field=Location_2_AB\nmap place 1-1_camp \"Woodcutters' camp\"\n";
     const auto placed = parseManifest(places, error);
     CHECK(placed && placed->worldMaps.size() == 1 && placed->worldMaps[0].placesTable == "/Game/Map/DT_Travel.DT_Travel" &&
           placed->worldMaps[0].placesField == "Location_2_AB" && placed->worldMaps[0].places.size() == 1 &&
           placed->worldMaps[0].places[0].first == "1-1_camp" && placed->worldMaps[0].places[0].second == "Woodcutters' camp");
-    CHECK(placed && toText(*placed).contains("mapplaces /Game/Map/DT_Travel.DT_Travel Location_2_AB\nmapplace 1-1_camp Woodcutters' camp\n"));
-    CHECK(!parseManifest("mapplaces /Game/T.T Location\n", error) && error.starts_with("line 1: mapplaces"));
-    CHECK(!parseManifest(line + "mapplace 1-1_camp Camp\n", error) && error.starts_with("line 2: mapplace"));
-    CHECK(!parseManifest(line + "mapplaces /Game/T.T Location\nmapplace 1-1_camp\n", error) && error.starts_with("line 3: mapplace"));
-    // mapplaces' third word: the rows' names read from the game; a fourth is refused.
-    const auto named = parseManifest(line + "mapplaces /Game/T.T BellLocation BellName\n", error);
-    CHECK(named && named->worldMaps[0].placesNames == "BellName" && toText(*named).contains("mapplaces /Game/T.T BellLocation BellName\n"));
-    CHECK(!parseManifest(line + "mapplaces /Game/T.T BellLocation BellName extra\n", error) && error.starts_with("line 2: mapplaces"));
-    // maplabel: the layer named by a table row's text; three words, after worldmap.
-    const auto labelled = parseManifest(line + "maplabel /Game/DT.DT LuJiaCun MapName\n", error);
+    CHECK(placed && toText(*placed).contains("map places /Game/Map/DT_Travel.DT_Travel field=Location_2_AB\nmap place 1-1_camp \"Woodcutters' camp\"\n"));
+    CHECK(!parseManifest("map places /Game/T.T field=Location\n", error) && error.starts_with("line 1: map places"));
+    CHECK(!parseManifest(line + "map place 1-1_camp \"Camp\"\n", error) && error.starts_with("line 2: map place"));
+    CHECK(!parseManifest(line + "map places /Game/T.T field=Location\nmap place 1-1_camp\n", error) && error.starts_with("line 3: map place"));
+    // map places' names=: the rows' names read from the game; another word is refused.
+    const auto named = parseManifest(line + "map places /Game/T.T field=BellLocation names=BellName\n", error);
+    CHECK(named && named->worldMaps[0].placesNames == "BellName" && toText(*named).contains("map places /Game/T.T field=BellLocation names=BellName\n"));
+    CHECK(!parseManifest(line + "map places /Game/T.T field=BellLocation names=BellName extra\n", error) && error.starts_with("line 2: map places"));
+    // Refused rather than read otherwise: a spaced value the inner line would split, an empty or repeated option.
+    CHECK(!parseManifest(line + "map places /Game/T.T field=\"Bell Location\"\n", error) && error.starts_with("line 2: map places"));
+    CHECK(!parseManifest(line + "map places /Game/T.T field=BellLocation names=\n", error) && error.starts_with("line 2: map places"));
+    CHECK(!parseManifest(line + "map places /Game/T.T field=A field=B\n", error) && error.starts_with("line 2: map places"));
+    CHECK(!parseManifest(line + "map places /Game/T.T field=L\nmap place \"row a\" \"Camp\"\n", error) && error.starts_with("line 3: map place"));
+    // A quoted label holding "=" is a label, not an option.
+    const auto equalsLabel = parseManifest(line + "map places /Game/T.T field=L\nmap place r \"camp=north\"\n", error);
+    CHECK(equalsLabel && equalsLabel->worldMaps[0].places.at(0).second == "camp=north");
+    // map label: the layer named by a table row's text, after worldmap.
+    const auto labelled = parseManifest(line + "map label /Game/DT.DT row=LuJiaCun text=MapName\n", error);
     CHECK(labelled && labelled->worldMaps[0].labelRow == "LuJiaCun" && labelled->worldMaps[0].labelField == "MapName" &&
-          toText(*labelled).contains("maplabel /Game/DT.DT LuJiaCun MapName\n"));
-    CHECK(!parseManifest("maplabel /Game/DT.DT LuJiaCun MapName\n", error) && error.starts_with("line 1: maplabel"));
-    // mapproject: the character placed by the game's own projection; after worldmap only, three words.
-    const auto projected = parseManifest(line + "mapproject MapSubsystem ProjectWorldLocationToMap LuJiaCun\n", error);
+          toText(*labelled).contains("map label /Game/DT.DT row=LuJiaCun text=MapName\n"));
+    CHECK(!parseManifest("map label /Game/DT.DT row=LuJiaCun text=MapName\n", error) && error.starts_with("line 1: map label"));
+    // map project: the character placed by the game's own projection; after worldmap only.
+    const auto projected = parseManifest(line + "map project MapSubsystem.ProjectWorldLocationToMap maps=LuJiaCun\n", error);
     CHECK(projected && projected->worldMaps[0].projectClass == "MapSubsystem" && projected->worldMaps[0].projectFunction == "ProjectWorldLocationToMap" &&
           projected->worldMaps[0].projectMap == "LuJiaCun");
-    CHECK(projected && toText(*projected).contains("mapproject MapSubsystem ProjectWorldLocationToMap LuJiaCun\n"));
-    CHECK(!parseManifest("mapproject MapSubsystem Project LuJiaCun\n", error) && error.starts_with("line 1: mapproject"));
-    const auto regions = parseManifest(line + "mapregions RegionsSubsystem GetRegionIndexForPosition /Game/DT_Regions.DT_Regions RegionDisplayText\n", error);
+    CHECK(projected && toText(*projected).contains("map project MapSubsystem.ProjectWorldLocationToMap maps=LuJiaCun\n"));
+    CHECK(!parseManifest("map project MapSubsystem.Project maps=LuJiaCun\n", error) && error.starts_with("line 1: map project"));
+    const auto regions = parseManifest(line + "map regions RegionsSubsystem.GetRegionIndexForPosition table=/Game/DT_Regions.DT_Regions text=RegionDisplayText\n", error);
     CHECK(regions && regions->worldMaps.at(0).regionClass == "RegionsSubsystem" && regions->worldMaps[0].regionTable == "/Game/DT_Regions.DT_Regions" &&
-          toText(*regions).contains("mapregions RegionsSubsystem GetRegionIndexForPosition /Game/DT_Regions.DT_Regions RegionDisplayText\n"));
-    CHECK(!parseManifest(line + "mapregions RegionsSubsystem GetRegionIndexForPosition DT_Regions RegionDisplayText\n", error) &&
-          error.contains("mapregions")); // a table's object path
-    const auto visited = parseManifest(line + "mapregions R F /Game/T.T Name visited=HasVisitedRegion\n", error);
+          toText(*regions).contains("map regions RegionsSubsystem.GetRegionIndexForPosition table=/Game/DT_Regions.DT_Regions text=RegionDisplayText\n"));
+    CHECK(!parseManifest(line + "map regions RegionsSubsystem.GetRegionIndexForPosition table=DT_Regions text=RegionDisplayText\n", error) &&
+          error.contains("map regions")); // a table's object path
+    const auto visited = parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=HasVisitedRegion\n", error);
     CHECK(visited && visited->worldMaps[0].regionVisited == "HasVisitedRegion" &&
-          toText(*visited).contains("mapregions R F /Game/T.T Name visited=HasVisitedRegion\n"));
-    CHECK(!parseManifest(line + "mapregions R F /Game/T.T Name HasVisitedRegion\n", error) && error.contains("mapregions"));
-    CHECK(!parseManifest(line + "mapregions R F /Game/T.T Name visited=\n", error) && error.contains("mapregions"));
-    CHECK(!parseManifest(line + "mapregions R F /Game/T.T Name visited=A B\n", error) && error.contains("mapregions"));
-    // mappins and its kinds: the game's pins, their state from a TMap of the system's.
-    const std::string pins = "mappins /Game/C.C MappinLocation MappinType MappinSystemImpl@0x338/32 Lib GetLocation GetState done=5 known=4,5\n";
-    const auto pinned = parseManifest(line + pins + "mappin 37,38 flame Camps and outposts\nmappin 42 spirit Monster nests\n", error);
+          toText(*visited).contains("map regions R.F table=/Game/T.T text=Name visited=HasVisitedRegion\n"));
+    CHECK(!parseManifest(line + "map regions R.F table=/Game/T.T text=Name HasVisitedRegion\n", error) && error.contains("map regions"));
+    CHECK(!parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=\n", error) && error.contains("map regions"));
+    CHECK(!parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=A B\n", error) && error.contains("map regions"));
+    // map pins and its kinds (map pin): the game's pins, their state from a TMap of the system's.
+    const std::string pins = "map pins /Game/C.C place=MappinLocation type=MappinType system=MappinSystemImpl map=0x338 stride=32 library=Lib placeof=GetLocation stateof=GetState done=5 known=4,5\n";
+    const auto pinned = parseManifest(line + pins + "map pin \"Camps and outposts\" types=37,38 icon=flame\nmap pin \"Monster nests\" types=42 icon=spirit\n", error);
     CHECK(pinned && pinned->worldMaps[0].pinsMap == 0x338 && pinned->worldMaps[0].pinsStride == 32 && pinned->worldMaps[0].pinsDone == 5 &&
           (pinned->worldMaps[0].pinsKnown == std::vector<int>{4, 5}) && pinned->worldMaps[0].pinKinds.size() == 2 &&
           (pinned->worldMaps[0].pinKinds[0].types == std::vector<int>{37, 38}) && pinned->worldMaps[0].pinKinds[0].label == "Camps and outposts");
-    CHECK(pinned && toText(*pinned).contains(pins) && toText(*pinned).contains("mappin 37,38 flame Camps and outposts\n"));
-    for (const char* wrong : {"mappins /Game/C.C L T Sys@0x338 Lib F G done=5 known=4\n", "mappins /Game/C.C L T Sys@338/32 Lib F G done=5 known=4\n",
-                              "mappins /Game/C.C L T Sys@0x338/32 Lib F G done=5,6 known=4\n", "mappins C L T Sys@0x338/32 Lib F G done=5 known=4\n",
-                              "mappins /Game/C.C L T Sys@0x338/32 Lib F G done=5 known=4,\n"})
-        CHECK(!parseManifest(line + wrong, error) && error.contains("mappins"));
-    CHECK(!parseManifest(line + "mappin 37 flame Camps\n", error) && error.contains("mappin <type>")); // no mappins before
-    CHECK(!parseManifest(line + pins + "mappin 300 flame Camps\n", error) && error.contains("mappin <type>"));
-    CHECK(!parseManifest(line + pins + "mappin 37 flame\n", error) && error.contains("mappin <type>"));
-    CHECK(!parseManifest(line + "mapproject MapSubsystem Project\n", error) && error.starts_with("line 2: mapproject"));
-    CHECK(!parseManifest(line + "mapproject MapSubsystem Project A,\n", error) && error.starts_with("line 2: mapproject"));
-    CHECK(!parseManifest(line + "mapproject MapSubsystem Project A,,B\n", error) && error.starts_with("line 2: mapproject"));
-    CHECK(parseManifest(line + "mapproject MapSubsystem Project A,B\n", error));
+    CHECK(pinned && toText(*pinned).contains(pins) && toText(*pinned).contains("map pin \"Camps and outposts\" types=37,38 icon=flame\n"));
+    for (const char* wrong : {"map pins /Game/C.C place=L type=T system=Sys map=0x338 stride= library=Lib placeof=F stateof=G done=5 known=4\n", "map pins /Game/C.C place=L type=T system=Sys map=338 stride=32 library=Lib placeof=F stateof=G done=5 known=4\n",
+                              "map pins /Game/C.C place=L type=T system=Sys map=0x338 stride=32 library=Lib placeof=F stateof=G done=5,6 known=4\n", "map pins C place=L type=T system=Sys map=0x338 stride=32 library=Lib placeof=F stateof=G done=5 known=4\n",
+                              "map pins /Game/C.C place=L type=T system=Sys map=0x338 stride=32 library=Lib placeof=F stateof=G done=5 known=4,\n"})
+        CHECK(!parseManifest(line + wrong, error) && error.contains("map pins"));
+    CHECK(!parseManifest(line + "map pin \"Camps\" types=37 icon=flame\n", error) && error.contains("map pin")); // no map pins before
+    CHECK(!parseManifest(line + pins + "map pin \"Camps\" types=300 icon=flame\n", error) && error.contains("map pin"));
+    CHECK(!parseManifest(line + pins + "map pin types=37 icon=flame\n", error) && error.contains("map pin"));
+    CHECK(!parseManifest(line + pins + "map pin \"Camps\" types=37 icon=flame colour=red\n", error) && error.contains("map pin")); // no such option
+    CHECK(!parseManifest(line + "map project MapSubsystem.Project\n", error) && error.starts_with("line 2: map project"));
+    CHECK(!parseManifest(line + "map project MapSubsystem maps=A\n", error) && error.starts_with("line 2: map project")); // no .Function
+    CHECK(!parseManifest(line + "map project MapSubsystem.Project maps=A,\n", error) && error.starts_with("line 2: map project"));
+    CHECK(!parseManifest(line + "map project MapSubsystem.Project maps=A,,B\n", error) && error.starts_with("line 2: map project"));
+    CHECK(parseManifest(line + "map project MapSubsystem.Project maps=A,B\n", error));
     // Several worldmap lines: a layer each, the lines after one its own, kept in order through toText.
     const std::string second = "worldmap Valley grid=1x1 tile=2048 right=+Y up=+X origin=0,0 scale=1 /Game/V.V 0x10\n";
-    const auto layered = parseManifest(line + "mapproject MapSubsystem Project LuJiaCun\n" + second + "mapproject MapSubsystem Project XiGu\n", error);
+    const auto layered = parseManifest(line + "map project MapSubsystem.Project maps=LuJiaCun\n" + second + "map project MapSubsystem.Project maps=XiGu\n", error);
     CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[0].projectMap == "LuJiaCun" &&
           layered->worldMaps[1].label == "Valley" && layered->worldMaps[1].projectMap == "XiGu");
     const auto again = layered ? parseManifest(toText(*layered), error) : std::nullopt;
     CHECK(again && again->worldMaps.size() == 2 && again->worldMaps[1].projectMap == "XiGu" && again->worldMaps[0].projectMap == "LuJiaCun");
-    // maptravel: the game's own travel actor and its string field, which may hold spaces; after mapplaces only.
-    const auto travelled = parseManifest(places + "maptravel gs_teleport_process_C Trigger ID\n", error);
+    // map travel: the game's own travel actor and its string field, quoted when it holds spaces; after map places only.
+    const auto travelled = parseManifest(places + "map travel gs_teleport_process_C field=\"Trigger ID\"\n", error);
     CHECK(travelled && travelled->worldMaps[0].travelClass == "gs_teleport_process_C" && travelled->worldMaps[0].travelField == "Trigger ID");
-    CHECK(travelled && toText(*travelled).contains("maptravel gs_teleport_process_C Trigger ID\n"));
-    CHECK(!parseManifest(line + "maptravel gs_teleport_process_C Trigger ID\n", error) && error.starts_with("line 2: maptravel"));
-    CHECK(!parseManifest(places + "maptravel gs_teleport_process_C\n", error) && error.starts_with("line 4: maptravel"));
+    CHECK(travelled && toText(*travelled).contains("map travel gs_teleport_process_C field=\"Trigger ID\"\n"));
+    CHECK(!parseManifest(line + "map travel gs_teleport_process_C field=\"Trigger ID\"\n", error) && error.starts_with("line 2: map travel"));
+    CHECK(!parseManifest(places + "map travel gs_teleport_process_C field=\n", error) && error.starts_with("line 4: map travel"));
 }
 
 // The enemies line: where characters other than the player keep their health (for super damage); it round-trips, and a
@@ -2814,6 +2826,17 @@ static void manifestSyntax()
     CHECK(ending && (*ending)[0].rest == "X\n\ta()");
 
     // A row: a page word, a quoted label, options, flags, then the payload as written.
+    // A setting line: its words (a quoted phrase one word, never an option), options anywhere after the first word (a
+    // value quoted when it has spaces), flags; an empty or repeated option, an open quote refused.
+    {
+        const auto set = xm::syntax::setting("pin \"a=b c\" types=1,2 field=\"Trigger ID\" +loud x", error);
+        CHECK(set && (set->words == std::vector<std::string>{"pin", "a=b c", "x"}) && set->options.at("types") == "1,2" &&
+              set->options.at("field") == "Trigger ID" && set->flags.contains("loud"));
+        CHECK(xm::syntax::setting("a=b c", error) && xm::syntax::setting("a=b c", error)->words.front() == "a=b"); // the first word is what
+        CHECK(!xm::syntax::setting("pins t a=", error) && error.contains("empty"));
+        CHECK(!xm::syntax::setting("pins t a=1 a=2", error) && error.contains("twice"));
+        CHECK(!xm::syntax::setting("pin \"open", error) && error.contains("quote"));
+    }
     auto r = xm::syntax::row("world \"Freeze time\" icon=clock +hostile testpause() / testunpause()", xm::syntax::Pages::PlayerOrWorld, error);
     CHECK(r && r->page == xm::syntax::Page::World && r->label == "Freeze time" && r->quoted);
     CHECK(r && r->options.size() == 1 && r->options.at("icon") == "clock" && r->flags == std::set<std::string>{"hostile"});
@@ -3974,25 +3997,25 @@ static void memoryManifest()
     }
     CHECK(!memoryLines("base Time 48 8B 05 ?? ?? ?? ??\nwrite Morning Time 0 28=int:{id}\n") && error.contains("numbers only"));
     CHECK(!memoryLines("base Time 48 8B 05 ?? ?? ?? ??\nwrite Morning Time 0\n") && error.contains("write [world]"));
-    // multiplier of a table's field: the runes each foe gives.
-    const auto runes = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Runes 1,2,5 NpcParam int@2C\n");
+    // A choice of factors over a table's field: the runes each foe gives.
+    const auto runes = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Runes factors=1,2,5 NpcParam int@2C\n");
     CHECK(runes && runes->multipliers.size() == 1 && runes->multipliers[0].table == "NpcParam" &&
           runes->multipliers[0].fields.size() == 1 && runes->multipliers[0].fields[0].width == xm::memory::TableField::Width::Int &&
           runes->multipliers[0].fields[0].at == 0x2C);
-    const auto damage = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Damage 1,2 AtkParam_Pc u16@3E u16@40 u16@186\n");
+    const auto damage = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Damage factors=1,2 AtkParam_Pc u16@3E u16@40 u16@186\n");
     CHECK(damage && damage->multipliers.at(0).fields.size() == 3 && damage->multipliers[0].fields[2].at == 0x186 &&
           damage->multipliers[0].fields[2].width == xm::memory::TableField::Width::U16);
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier Damage 1,2 AtkParam_Pc u16@3E P\n") && error.contains("multiplier"));
-    CHECK(!memoryLines("multiplier Runes 1,2,5 NpcParam int@2C\n") && error.contains("needs a params line"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Damage factors=1,2 AtkParam_Pc u16@3E P\n") && error.contains("choice"));
+    CHECK(!memoryLines("choice Runes factors=1,2,5 NpcParam int@2C\n") && error.contains("needs a params line"));
     // from=: only the rows another table's kept rows name (the effects consumables give).
     const auto lasting = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\n"
-                                     "multiplier Lasting from=EquipParamGoods:int@4 1,2 SpEffectParam float@8 byte@3E=0 byte@3F=2\n");
+                                     "choice Lasting factors=1,2 from=EquipParamGoods:int@4 SpEffectParam float@8 byte@3E=0 byte@3F=2\n");
     CHECK(lasting && lasting->multipliers.at(0).from && lasting->multipliers[0].from->table == "EquipParamGoods" &&
           lasting->multipliers[0].from->field.at == 4 && lasting->multipliers[0].from->filters.size() == 2 &&
           lasting->multipliers[0].fields.size() == 1 && lasting->multipliers[0].fields[0].at == 8);
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier L 1,2 SpEffectParam float@8 byte@3E=0\n") && error.contains("from="));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier L from=Goods:float@4 1,2 SpEffectParam float@8\n") && error.contains("from="));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nmultiplier L from=Goods:int@4 1,2 SpEffectParam float@8 x=1\n") && error.contains("not a filter"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 SpEffectParam float@8 byte@3E=0\n") && error.contains("from="));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 from=Goods:float@4 SpEffectParam float@8\n") && error.contains("from="));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 from=Goods:int@4 SpEffectParam float@8 x=1\n") && error.contains("not a filter"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods\n") && error.contains("raise <label>"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=300\n") && error.contains("0 to 255"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=1,2\n") && error.contains("u16@"));
@@ -4013,13 +4036,14 @@ static void memoryManifest()
     const auto located = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 190 68 70\narea World 1E508 6D0\n"
                                      "located World 1E508 6C0\n");
     CHECK(located && located->located && located->located->hops.back() == 0x6C0 && located->tile == 0);
-    const auto multiplied = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 1,1.5,2 World 1E508 190 28 17C8\n");
+    const auto multiplied = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=1,1.5,2 World 1E508 190 28 17C8\n");
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 1,1.5,2 World 70\n")); // the older form: gone
     CHECK(multiplied && multiplied->multipliers.size() == 1 && multiplied->multipliers[0].factors == std::vector<float>({1.0f, 1.5f, 2.0f}) &&
           multiplied->multipliers[0].place.hops.back() == 0x17C8);
-    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 2,3 World 70\n") && error.contains("multiplier"));
-    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 1,2\n") && error.contains("multiplier"));
-    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 0,1,2 World 70\n") && error.contains("multiplier"));
-    const auto slowed = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier world \"Game speed\" 0.25,0.5,1,2,4 World 2CC\n");
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=2,3 World 70\n") && error.contains("choice"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=1,2\n") && error.contains("choice"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=0,1,2 World 70\n") && error.contains("choice"));
+    const auto slowed = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice world \"Game speed\" factors=0.25,0.5,1,2,4 World 2CC\n");
     CHECK(slowed && slowed->multipliers.at(0).world && slowed->multipliers[0].label == "Game speed" &&
           slowed->multipliers[0].factors.front() == 0.25f && multiplied && !multiplied->multipliers[0].world);
     const auto tiled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=256 World 1E508 6D0\n");
@@ -4264,20 +4288,21 @@ static void red3Manifest()
     for (const char* line : {"title\n", "title !\n", "title !()\n", "title GetRootMenu()=\n", "title =CR4Menu\n",
                              "title GetGuiManager.GetRootMenu()=CR4Menu\n", "title GetGuiManager()..GetRootMenu()=CR4Menu\n"})
         CHECK(!red3Lines(line) && error.find("title <getter()>") != std::string::npos);
-    // A multiplier line: a choice of factors, the first 1, over float properties.
-    const auto scaled = red3Lines("root R\nmultiplier \"Experience multiplier\" 1,2,3,5,10 expA expB\n");
+    // A choice of factors (factors=, the first 1) over float properties.
+    const auto scaled = red3Lines("root R\nchoice \"Experience multiplier\" factors=1,2,3,5,10 expA expB\n");
+    CHECK(!red3Lines("root R\nmultiplier X 1,2 a\n") && !red3Lines("root R\nfactor X base=1 1,2 c({value})\n")); // the older forms: gone
     CHECK(scaled && scaled->multipliers.size() == 1 && scaled->multipliers[0].label == "Experience multiplier" &&
           (scaled->multipliers[0].factors == std::vector<float>{1, 2, 3, 5, 10}) &&
           (scaled->multipliers[0].paths == std::vector<std::string>{"expA", "expB"}));
-    for (const char* line : {"root R\nmultiplier X 2,3 a\n", "root R\nmultiplier X 1 a\n", "root R\nmultiplier X 1,2,2 a\n",
-                             "root R\nmultiplier X 1,0 a\n", "root R\nmultiplier X 1,2, a\n", "root R\nmultiplier X 1,2\n",
-                             "root R\nmultiplier X 1,x a\n", "root R\nmultiplier X 1,inf a\n", "root R\nmultiplier X 1,nan a\n",
-                             "root R\nmultiplier X 1,2 a a\n", "root R\nmultiplier X 1,2 a\nmultiplier Y 1,3 a\n"})
-        CHECK(!red3Lines(line) && error.find("multiplier <label>") != std::string::npos);
-    CHECK(!red3Lines("multiplier X 1,2 a\n") && error.find("need the root line") != std::string::npos);
-    // A factor line: a choice of factors running a command with {value}, the base times the factor (or divided by it).
-    const auto flowing = red3Lines("factor world \"Time flow\" base=0.25 1,0.5,0.333 settime({value})\n"
-                                   "factor Range base=1 +divide 1,1.5,2 setzoom({value}); refresh()\n");
+    for (const char* line : {"root R\nchoice X factors=2,3 a\n", "root R\nchoice X factors=1 a\n", "root R\nchoice X factors=1,2,2 a\n",
+                             "root R\nchoice X factors=1,0 a\n", "root R\nchoice X factors=1,2, a\n", "root R\nchoice X factors=1,2\n",
+                             "root R\nchoice X factors=1,x a\n", "root R\nchoice X factors=1,inf a\n", "root R\nchoice X factors=1,nan a\n",
+                             "root R\nchoice X factors=1,2 a a\n", "root R\nchoice X factors=1,2 a\nchoice Y factors=1,3 a\n"})
+        CHECK(!red3Lines(line) && error.find("choice <label>") != std::string::npos);
+    CHECK(!red3Lines("choice X factors=1,2 a\n") && error.find("need the root line") != std::string::npos);
+    // A choice with base=: factors running a command with {value}, the base times the factor (or divided by it).
+    const auto flowing = red3Lines("choice world \"Time flow\" factors=1,0.5,0.333 base=0.25 settime({value})\n"
+                                   "choice Range factors=1,1.5,2 base=1 +divide setzoom({value}); refresh()\n");
     CHECK(flowing && flowing->factorLines.size() == 2 && flowing->factorLines[0].label == "Time flow" &&
           flowing->factorLines[0].world && !flowing->factorLines[0].divide && flowing->factorLines[0].base == 0.25f &&
           (flowing->factorLines[0].factors == std::vector<float>{1, 0.5f, 0.333f}) &&
@@ -4286,12 +4311,13 @@ static void red3Manifest()
     CHECK(flowing && xm::red3::factorCommand(flowing->factorLines[0], 1) == "settime(0.25)" &&
           xm::red3::factorCommand(flowing->factorLines[0], 0.5f) == "settime(0.125)" &&
           xm::red3::factorCommand(flowing->factorLines[1], 2) == "setzoom(0.5); refresh()");
-    for (const char* line : {"factor X 1,2 c({value})\n", "factor X base=0 1,2 c({value})\n", "factor X base=-1 1,2 c({value})\n",
-                             "factor X base=nan 1,2 c({value})\n", "factor X base=1x 1,2 c({value})\n",
-                             "factor X base=1 2,3 c({value})\n", "factor X base=1 1,0 c({value})\n",
-                             "factor X base=1 1,2 c()\n", "factor X base=1 1,2\n", "factor X base=1 +times 1,2 c({value})\n",
-                             "factor X base=1 step=2 1,2 c({value})\n"})
-        CHECK(!red3Lines(line) && error.find("factor [world] <label>") != std::string::npos);
+    // Without base=, a choice is the paths' form (above): "choice X factors=1,2 c({value})" multiplies the path c({value}).
+    for (const char* line : {"choice X factors=1,2 base=0 c({value})\n", "choice X factors=1,2 base=-1 c({value})\n",
+                             "choice X factors=1,2 base=nan c({value})\n", "choice X factors=1,2 base=1x c({value})\n",
+                             "choice X factors=2,3 base=1 c({value})\n", "choice X factors=1,0 base=1 c({value})\n",
+                             "choice X factors=1,2 base=1 c()\n", "choice X factors=1,2 base=1\n", "choice X factors=1,2 base=1 +times c({value})\n",
+                             "choice X factors=1,2 base=1 step=2 c({value})\n"})
+        CHECK(!red3Lines(line) && error.find("choice [world] <label>") != std::string::npos);
     CHECK(xm::syntax::factorName(2) == "×2" && xm::syntax::factorName(0.5f) == "×0.5");
     // Several properties on one line: one entry each, the line's label.
     const auto pairs = red3Lines("root R\nhold \"No wear\" params.A int:0 params.B int:0 flag 1\n");
@@ -4582,19 +4608,20 @@ static void cryManifest()
           cryLines("playing return true\nholddrawing playing\n")->holdDrawing == "playing");
     CHECK(!cryLines("holddrawing playing\n") && error.find("holddrawing playing") != std::string::npos);
     CHECK(!cryLines("playing return true\nholddrawing ready\n"));
-    // A parammultiplier line: a choice of factors over parameters, a "/" key divided.
-    const auto multiplied = cryLines("parammultiplier \"Experience multiplier\" 1,2,5 SkillXPKill /AthleticXPAwardDistance\n");
+    // A choice of factors over parameters, a "/" key divided.
+    const auto multiplied = cryLines("choice \"Experience multiplier\" factors=1,2,5 SkillXPKill /AthleticXPAwardDistance\n");
     CHECK(multiplied && multiplied->paramMultipliers.size() == 1 &&
           multiplied->paramMultipliers[0].label == "Experience multiplier" &&
           (multiplied->paramMultipliers[0].factors == std::vector<float>{1, 2, 5}) &&
           multiplied->paramMultipliers[0].keys.size() == 2 && !multiplied->paramMultipliers[0].keys[0].second &&
           multiplied->paramMultipliers[0].keys[1].first == "AthleticXPAwardDistance" &&
           multiplied->paramMultipliers[0].keys[1].second);
-    const auto toNothing = cryLines("parammultiplier \"Gear wear\" 1,0.5,0 DamageToArmorStatus\n"); // ×0: never wears
+    CHECK(!cryLines("parammultiplier X 1,2 SkillXPKill\n")); // the older form: gone
+    const auto toNothing = cryLines("choice \"Gear wear\" factors=1,0.5,0 DamageToArmorStatus\n"); // ×0: never wears
     CHECK(toNothing && (toNothing->paramMultipliers[0].factors == std::vector<float>{1, 0.5f, 0}));
-    for (const char* line : {"parammultiplier X 2,3 Key\n", "parammultiplier X 1,2\n", "parammultiplier X 1,2 /\n",
-                             "parammultiplier X\n", "parammultiplier X 1,0 /Distance\n", "parammultiplier X 1,-1 Key\n"})
-        CHECK(!cryLines(line) && error.find("parammultiplier <label>") != std::string::npos);
+    for (const char* line : {"choice X factors=2,3 Key\n", "choice X factors=1,2\n", "choice X factors=1,2 /\n",
+                             "choice X\n", "choice X factors=1,0 /Distance\n", "choice X factors=1,-1 Key\n"})
+        CHECK(!cryLines(line) && error.find("choice <label>") != std::string::npos);
     CHECK(!cryLines("switch\n"));
     // A switch +console: its on and off console commands, split at the last " / ".
     const auto consoleSwitch = cryLines("switch Herbs +console herb_time 0.1 / herb_time 1.4\n");

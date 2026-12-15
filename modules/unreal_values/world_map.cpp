@@ -1,7 +1,7 @@
 // The Map tab of an Unreal game, a layer per worldmap line: each tile a texture loaded through the engine (objects::loadAsset, as the artwork
 // line's; one already loaded comes back at once), kept from garbage collection, followed down to its Direct3D texture
-// and handed to the menu; the character's place read once a second. With mapplaces, the places of a DataTable's rows,
-// read once the world is in, gone to by the game's own travel (maptravel: an actor spawned with the row's name) or by
+// and handed to the menu; the character's place read once a second. With map places, the places of a DataTable's rows,
+// read once the world is in, gone to by the game's own travel (map travel: an actor spawned with the row's name) or by
 // K2_SetActorLocation (positions::goTo). The page is modules/common/map_page's.
 
 #include "world_map.hpp"

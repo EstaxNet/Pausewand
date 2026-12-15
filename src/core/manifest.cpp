@@ -9,7 +9,10 @@
 #include <format>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
+#include <tuple>
 
 namespace xm {
 
@@ -193,7 +196,7 @@ std::optional<std::vector<int>> byteList(std::string_view text)
     }
 }
 
-// A mappins line's words into the map's; false when one is missing or wrong.
+// A map pins line's words (as its inner line) into the map's; false when one is missing or wrong.
 bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
 {
     std::istringstream parts(rest);
@@ -758,6 +761,126 @@ std::optional<RawField> rawField(std::string_view field)
     return RawField{offset[0], bytes};
 }
 
+// ---- The map's lines: "map <aspect> <what> name=value...". Each is turned into an inner line ("mapplaces ...",
+// "mapregions ...": the map's older form, proved to read the same with pwcheck --canonical) and read by that line's
+// code below. A manifest writing an inner line itself is refused, and their code's errors are said in the map line's
+// words (MapLineError).
+
+// Each map aspect's form, as the error says it.
+std::string mapUsage(std::string_view aspect)
+{
+    static const std::map<std::string, std::string, std::less<>> kUsage = {
+        {"places", "map places <DataTable path> field=<a row's place field> [names=<its name's text field>]"},
+        {"place", "map place <row name> \"<label>\""},
+        {"travel", "map travel <actor class> field=<its string field taking the row's name>"},
+        {"project", "map project <object class>.<function> maps=<map id>[,<map id>...]"},
+        {"label", "map label <DataTable path> row=<row> text=<its text field>"},
+        {"regions", "map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]"},
+        {"pins", "map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> "
+                 "library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...]"},
+        {"pin", "map pin \"<label>\" types=<type>[,<type>...] icon=<icon>"},
+        {"marker", "map marker <class> at=<hex offset> [check=<class>.<function> [arguments]]"},
+    };
+    const auto found = kUsage.find(aspect);
+    return found != kUsage.end() ? found->second : "map <places|place|travel|project|label|regions|pins|pin|marker> ...";
+}
+
+// A map line's rest ("regions RegionsSubsystem.GetRegion table=/Game/... text=Name") as the older line it replaces
+// ({"mapregions", "RegionsSubsystem GetRegion /Game/... Name"}); none, with why, when it is not one.
+std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view rest, std::string& why)
+{
+    std::string error;
+    const auto parsed = syntax::setting(rest, error);
+    if (!parsed || parsed->words.empty() || !parsed->flags.empty()) {
+        const std::string_view first = rest.substr(0, rest.find(' '));
+        why = mapUsage(first) + (parsed ? "" : " (" + error + ")");
+        return std::nullopt;
+    }
+    const std::string& aspect = parsed->words[0];
+    const std::vector<std::string> positional(parsed->words.begin() + 1, parsed->words.end());
+    std::map<std::string, std::string> named = parsed->options;
+    // Only a label (map place's second word, map pin's first) and map travel's field may hold spaces: the inner lines
+    // split the rest at spaces, so a spaced word elsewhere would be read as two.
+    const auto spaced = [&](std::size_t position, const std::string& word) {
+        return word.contains(' ') && !(aspect == "place" && position == 1) && !(aspect == "pin" && position == 0);
+    };
+    // The form's words: `positions` positional words (more when `more`), the names it needs, those it may have; none
+    // holding a space where the inner line cannot.
+    const auto fits = [&](std::size_t positions, bool more, std::initializer_list<std::string_view> needed,
+                          std::initializer_list<std::string_view> optional) {
+        if (positional.size() < positions || (!more && positional.size() > positions))
+            return false;
+        for (std::size_t i = 0; i < positional.size(); ++i)
+            if (spaced(i, positional[i]))
+                return false;
+        for (const std::string_view name : needed)
+            if (!named.contains(std::string(name)))
+                return false;
+        for (const auto& [name, value] : named)
+            if (value.contains(' ') && !(aspect == "travel" && name == "field"))
+                return false;
+        std::vector<std::string_view> known(needed);
+        known.insert(known.end(), optional);
+        return std::ranges::all_of(named, [&](const auto& option) { return std::ranges::contains(known, option.first); });
+    };
+    // "Class.Function" as "Class Function"; "" when it is not one.
+    const auto classAndFunction = [](const std::string& word) {
+        const std::size_t dot = word.rfind('.');
+        return dot == std::string::npos || dot == 0 || dot + 1 == word.size() ? std::string() : word.substr(0, dot) + " " + word.substr(dot + 1);
+    };
+    std::optional<std::pair<std::string, std::string>> older;
+    if (aspect == "places" && fits(1, false, {"field"}, {"names"}))
+        older = {{"mapplaces", positional[0] + " " + named["field"] + (named.contains("names") ? " " + named["names"] : "")}};
+    else if (aspect == "place" && fits(2, false, {}, {}))
+        older = {{"mapplace", positional[0] + " " + positional[1]}};
+    else if (aspect == "travel" && fits(1, false, {"field"}, {}))
+        older = {{"maptravel", positional[0] + " " + named["field"]}};
+    else if (aspect == "project" && fits(1, false, {"maps"}, {}) && !classAndFunction(positional[0]).empty())
+        older = {{"mapproject", classAndFunction(positional[0]) + " " + named["maps"]}};
+    else if (aspect == "label" && fits(1, false, {"row", "text"}, {}))
+        older = {{"maplabel", positional[0] + " " + named["row"] + " " + named["text"]}};
+    else if (aspect == "regions" && fits(1, false, {"table", "text"}, {"visited"}) && !classAndFunction(positional[0]).empty())
+        older = {{"mapregions", classAndFunction(positional[0]) + " " + named["table"] + " " + named["text"] +
+                                    (named.contains("visited") ? " visited=" + named["visited"] : "")}};
+    else if (aspect == "pins" &&
+             fits(1, false, {"place", "type", "system", "map", "stride", "library", "placeof", "stateof", "done", "known"}, {}))
+        older = {{"mappins", std::format("{} {} {} {}@{}/{} {} {} {} done={} known={}", positional[0], named["place"], named["type"],
+                                         named["system"], named["map"], named["stride"], named["library"], named["placeof"],
+                                         named["stateof"], named["done"], named["known"])}};
+    else if (aspect == "pin" && fits(1, false, {"types", "icon"}, {}))
+        older = {{"mappin", named["types"] + " " + named["icon"] + " " + positional[0]}};
+    else if (aspect == "marker" && fits(1, named.contains("check"), {"at"}, {"check"}) &&
+             (!named.contains("check") || !classAndFunction(named["check"]).empty())) {
+        std::string line = positional[0] + " " + named["at"];
+        if (named.contains("check")) {
+            line += " " + classAndFunction(named["check"]);
+            for (std::size_t i = 1; i < positional.size(); ++i)
+                line += " " + positional[i];
+        }
+        older = {{"marker", line}};
+    }
+    if (!older)
+        why = mapUsage(aspect);
+    return older;
+}
+
+// A map line refused by the older line's code: the error said in the map line's own words, with the line it follows.
+struct MapLineError {
+    std::string& error;
+    const std::string& aspect;
+    int number;
+    ~MapLineError()
+    {
+        if (aspect.empty() || error.empty())
+            return;
+        const std::string after = aspect == "place" || aspect == "travel" ? ", after the map places line"
+                                  : aspect == "pin"                       ? ", after the map pins line"
+                                  : aspect == "marker"                    ? ""
+                                                                          : ", after the worldmap line";
+        error = std::format("line {}: {}{}", number, mapUsage(aspect), after);
+    }
+};
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     if (text.starts_with("\xEF\xBB\xBF")) // a UTF-8 byte order mark (Notepad, PowerShell 5): not the first key
@@ -770,8 +893,27 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     Manifest manifest;
     for (const syntax::Line& line : *read) {
         const int number = line.number;
-        const std::string& key = line.kind;
+        std::string key = line.kind;
         std::string rest = line.rest; // trimmed: "exe Game.exe " is not part of the name
+        // The older map keys are only this reader's inner names now: a manifest says "map <aspect>".
+        static const std::set<std::string, std::less<>> kInnerMapKeys = {"mapplaces", "mapplace", "maptravel", "mapproject", "maplabel",
+                                                                         "mapregions", "mappins", "mappin", "marker"};
+        if (kInnerMapKeys.contains(key)) {
+            error = std::format("line {}: unknown line kind \"{}\" (the map's lines are \"map <aspect> ...\")", number, key);
+            return std::nullopt;
+        }
+        std::string mapAspect; // a map line's ("map regions ..."): read as the older line, its errors in its own words
+        const MapLineError mapError{error, mapAspect, number};
+        if (key == "map") {
+            std::string why;
+            const auto older = olderMapLine(rest, why);
+            if (!older) {
+                error = std::format("line {}: {}", number, why);
+                return std::nullopt;
+            }
+            mapAspect = rest.substr(0, rest.find(' ')); // its first word: olderMapLine read it
+            std::tie(key, rest) = *older;
+        }
         // The rows of the grammar every engine shares (core/manifest_syntax): their page, label, options and flags read
         // here. A mark or an effect is read from the row; a button and a held value by parseCommand and parseValue, given
         // the label back first (quoted when it was: a quoted label is a switch's whole text) and the payload.
@@ -1081,15 +1223,21 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.refreshes.push_back(std::move(refresh));
         } else if (key == "choice") {
-            // choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>
+            // choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or
+            // choice <label> factors=<factors> <class> <field> [where ...]: the field's own value times the factor chosen.
             std::string_view remaining = rest;
             ManifestChoice choice;
             std::string extra;
-            bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option) &&
-                          takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
-                          takeWord(remaining, choice.set.value);
-            // A times line may choose among a container's elements (where ...); an option's line takes no where.
-            parsed = parsed && (choice.set.value != kTimesChoice || takeWhere(remaining, choice.set)) && !takeWord(remaining, extra);
+            bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option);
+            const bool byFactors = parsed && choice.option.starts_with("factors=");
+            if (byFactors) {
+                choice.option.erase(0, std::string_view("factors=").size());
+                choice.set.value = kTimesChoice;
+            }
+            parsed = parsed && takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
+                     (byFactors || (takeWord(remaining, choice.set.value) && choice.set.value != kTimesChoice));
+            // A factors line may choose among a container's elements (where ...); an option's line takes no where.
+            parsed = parsed && (!byFactors || takeWhere(remaining, choice.set)) && !takeWord(remaining, extra);
             // A field by offset: well formed, and given a whole number (the bytes written).
             const std::string& value = choice.set.value;
             std::int64_t given = 0;
@@ -1100,14 +1248,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (times) {
                 const auto factors = syntax::factors(choice.option);
                 if (!factors || choice.set.field.starts_with("0x")) {
-                    error = std::format("line {}: choice <label> <factors: 1,1.5,2> <class> <field by name> times", number);
+                    error = std::format("line {}: choice <label> factors=<1,1.5,2> <class> <field by name>", number);
                     return std::nullopt;
                 }
                 choice.factors = *factors;
             }
             if (!parsed || (!times && choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric))) {
                 error = std::format("line {}: choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
-                                    "choice <label> <factors> <class> <field> times [where <field>=<names>]", number);
+                                    "choice <label> factors=<factors> <class> <field> [where <field>=<names>]", number);
                 return std::nullopt;
             }
             manifest.choices.push_back(std::move(choice));
@@ -1445,7 +1593,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     for (const ManifestChoice& a : manifest.choices)
         for (const ManifestChoice& b : manifest.choices)
             if (a.set.label == b.set.label && a.factors != b.factors) {
-                error = std::format("choice {}: its lines give different factors, or some are times lines and others not", a.set.label);
+                error = std::format("choice {}: its lines give different factors, or some are factors= lines and others not", a.set.label);
                 return std::nullopt;
             }
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
@@ -1728,9 +1876,11 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("set {} {} {} {}{}{}\n", labelWord(set.label), set.objectClass,
                             labelWord(set.field), set.value, whereText(set), set.watch ? " watch" : "");
     for (const ManifestChoice& choice : manifest.choices)
-        text += std::format("choice {} {} {} {} {}{}\n", labelWord(choice.set.label),
-                            choice.factors.empty() ? labelWord(choice.option) : syntax::factorsText(choice.factors),
-                            choice.set.objectClass, labelWord(choice.set.field), choice.set.value, whereText(choice.set));
+        text += choice.factors.empty()
+                    ? std::format("choice {} {} {} {} {}\n", labelWord(choice.set.label), labelWord(choice.option), choice.set.objectClass,
+                                  labelWord(choice.set.field), choice.set.value)
+                    : std::format("choice {} factors={} {} {}{}\n", labelWord(choice.set.label), syntax::factorsText(choice.factors),
+                                  choice.set.objectClass, labelWord(choice.set.field), whereText(choice.set));
     for (const ManifestRefresh& refresh : manifest.refreshes)
         text += std::format("refresh {} {} {}\n", labelWord(refresh.label), refresh.objectClass, labelWord(refresh.function));
     for (const ManifestWeights& weights : manifest.weights) {
@@ -1771,9 +1921,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     }
     if (manifest.marker)
     {
-        text += std::format("marker {} 0x{:X}", manifest.marker->objectClass, manifest.marker->offset);
+        text += std::format("map marker {} at=0x{:X}", manifest.marker->objectClass, manifest.marker->offset);
         if (!manifest.marker->isSetFunction.empty())
-            text += " " + manifest.marker->isSetClass + " " + manifest.marker->isSetFunction;
+            text += " check=" + manifest.marker->isSetClass + "." + manifest.marker->isSetFunction;
         for (const std::string& arg : manifest.marker->isSetArgs)
             text += " " + arg;
         text += "\n";
@@ -1795,9 +1945,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
                             map.rows, map.tile, map.rightSign > 0 ? '+' : '-', map.rightAxis, map.upSign > 0 ? '+' : '-',
                             map.upAxis, map.left, map.bottom, map.scale, map.path, offsetsText(map.offsets));
         if (!map.projectClass.empty())
-            text += std::format("mapproject {} {} {}\n", map.projectClass, map.projectFunction, map.projectMap);
+            text += std::format("map project {}.{} maps={}\n", map.projectClass, map.projectFunction, map.projectMap);
         if (!map.labelTable.empty())
-            text += std::format("maplabel {} {} {}\n", map.labelTable, map.labelRow, map.labelField);
+            text += std::format("map label {} row={} text={}\n", map.labelTable, map.labelRow, map.labelField);
         const auto listText = [](const std::vector<int>& values) {
             std::string out;
             for (const int value : values)
@@ -1805,21 +1955,22 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             return out;
         };
         if (!map.pinsTable.empty()) {
-            text += std::format("mappins {} {} {} {}@0x{:X}/{} {} {} {} done={} known={}\n", map.pinsTable, map.pinsPlace, map.pinsType, map.pinsClass,
-                                map.pinsMap, map.pinsStride, map.pinsLibrary, map.pinsPlaceFunction, map.pinsStateFunction, map.pinsDone,
-                                listText(map.pinsKnown));
+            text += std::format("map pins {} place={} type={} system={} map=0x{:X} stride={} library={} placeof={} stateof={} done={} known={}\n",
+                                map.pinsTable, map.pinsPlace, map.pinsType, map.pinsClass, map.pinsMap, map.pinsStride, map.pinsLibrary,
+                                map.pinsPlaceFunction, map.pinsStateFunction, map.pinsDone, listText(map.pinsKnown));
             for (const ManifestWorldMap::PinKind& kind : map.pinKinds)
-                text += std::format("mappin {} {} {}\n", listText(kind.types), kind.icon, kind.label);
+                text += std::format("map pin \"{}\" types={} icon={}\n", kind.label, listText(kind.types), kind.icon);
         }
         if (!map.regionClass.empty())
-            text += std::format("mapregions {} {} {} {}{}\n", map.regionClass, map.regionFunction, map.regionTable, map.regionField,
+            text += std::format("map regions {}.{} table={} text={}{}\n", map.regionClass, map.regionFunction, map.regionTable, map.regionField,
                                 map.regionVisited.empty() ? "" : " visited=" + map.regionVisited);
         if (!map.placesTable.empty()) {
-            text += std::format("mapplaces {} {}{}\n", map.placesTable, map.placesField, map.placesNames.empty() ? "" : " " + map.placesNames);
+            text += std::format("map places {} field={}{}\n", map.placesTable, map.placesField, map.placesNames.empty() ? "" : " names=" + map.placesNames);
             for (const auto& [row, label] : map.places)
-                text += std::format("mapplace {} {}\n", row, label);
+                text += std::format("map place {} \"{}\"\n", row, label);
             if (!map.travelClass.empty())
-                text += std::format("maptravel {} {}\n", map.travelClass, map.travelField);
+                text += std::format("map travel {} field={}\n", map.travelClass,
+                                    map.travelField.contains(' ') ? "\"" + map.travelField + "\"" : map.travelField);
         }
     }
     if (manifest.enemies) {
