@@ -18,6 +18,8 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- Unreal kit: the free camera fills a wide screen; it showed black bars at the sides, keeping 16:9.
+- Unreal kit: the free camera and flying find the keys of a game whose axes are named `Move_X` and `Move_Y`, take its jump key to go up, and read letters by their place on the keyboard when the manifest says so (`movekeys inputsettings +byplace`).
 - Unreal kit: a map tile the game is slow to make (in the background, or streaming a world) is waited for up to a minute; it was given up after a second and a half and stayed grey until the next start.
 - Unreal kit: an object attached to another (a chest placed in a camp) is marked where it is: its place relative to its parent was read as the world's, so it was never near.
 

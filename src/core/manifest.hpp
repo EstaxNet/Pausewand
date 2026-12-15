@@ -623,7 +623,9 @@ struct Manifest {
     int processEventSlot = -1; // -1: not given
     // movekeys inputsettings: the free camera and flying read the player's keys from the input settings' axis and
     // action mappings (Unreal 4's input), when the game has no Enhanced Input mappings. Without it: keys by position.
+    // `+byplace`: this game takes a letter there by its place on a QWERTY keyboard, not by what it types.
     bool moveKeysFromInputSettings = false;
+    bool moveKeysByPlace = false;
     std::vector<ManifestValue> values;
     std::vector<ManifestEffect> effects;
     std::optional<ManifestEnemies> enemies;

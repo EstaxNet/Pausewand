@@ -135,7 +135,7 @@ what to look for again. The rest of this page lists every line.
 | `theme <file>` | A [theme](themes.md) file in `modules/`. |
 | `currency <word>` | The money's name, in the game's words (`groschen`, `dust`): the gold line's row becomes *Groschen to add* and its notices *Added 50 groschen*, *Removed 5 groschen*. These texts go in the game's translations file. Without it, *Gold to add*. |
 | `translations <file>` | The game's own texts in the player's languages (its places, its items' kinds, its switches' names): a file in `modules/`, sealed in the pack with the manifest. See below. |
-| `movekeys inputsettings` | The free camera and flying read the player's movement, jump, crouch and sprint keys from the input settings' mappings (Unreal 4's input) when the game has no Enhanced Input mappings; a letter is the key that types it. Without this line, such a game's keys are taken by position (WASD, ZQSD on AZERTY). |
+| `movekeys inputsettings [+byplace]` | The free camera and flying read the player's movement, jump, crouch and sprint keys from the input settings' mappings (Unreal 4's input) when the game has no Enhanced Input mappings; a letter is the key that types it, or with `+byplace` the key at its place on a QWERTY keyboard (try it on another layout: games differ). Without this line, such a game's keys are taken by position (WASD, ZQSD on AZERTY). |
 
 ### The game's translations
 

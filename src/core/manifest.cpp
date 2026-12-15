@@ -1137,11 +1137,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.build = rest.substr(0, space);
             manifest.buildVersion = space == std::string::npos ? std::string{} : rest.substr(rest.find_first_not_of(" 	", space));
         } else if (key == "movekeys") {
-            if (rest != "inputsettings") {
-                error = std::format("line {}: movekeys inputsettings", number);
+            if (rest != "inputsettings" && rest != "inputsettings +byplace") {
+                error = std::format("line {}: movekeys inputsettings [+byplace]", number);
                 return std::nullopt;
             }
             manifest.moveKeysFromInputSettings = true;
+            manifest.moveKeysByPlace = rest.ends_with("+byplace");
         } else if (key == "processevent") {
             const auto [end, failure] = std::from_chars(rest.data(), rest.data() + rest.size(), manifest.processEventSlot);
             if (failure != std::errc{} || end != rest.data() + rest.size() || manifest.processEventSlot < 0) {
@@ -2003,7 +2004,7 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     if (manifest.processEventSlot >= 0)
         text += std::format("processevent {}\n", manifest.processEventSlot);
     if (manifest.moveKeysFromInputSettings)
-        text += "movekeys inputsettings\n";
+        text += manifest.moveKeysByPlace ? "movekeys inputsettings +byplace\n" : "movekeys inputsettings\n";
     for (const ManifestValue& value : manifest.values)
         text += toLine(value) + "\n";
     for (const ManifestEffect& effect : manifest.effects)

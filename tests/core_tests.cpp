@@ -2320,7 +2320,11 @@ static void summonLines()
         CHECK(!parseManifest("summoner Statics BeginSpawn {pawn} then {made}\n", error) && error.starts_with("line 1: summoner")); // no function
         // The player's keys from the input settings, for the free camera: asked for, else not.
         const auto keys = parseManifest("movekeys inputsettings\n", error);
-        CHECK(keys && keys->moveKeysFromInputSettings && toText(*keys).contains("movekeys inputsettings\n"));
+        CHECK(keys && keys->moveKeysFromInputSettings && !keys->moveKeysByPlace && toText(*keys).contains("movekeys inputsettings\n"));
+        const auto places = parseManifest("movekeys inputsettings +byplace\n", error);
+        CHECK(places && places->moveKeysFromInputSettings && places->moveKeysByPlace &&
+              toText(*places).contains("movekeys inputsettings +byplace\n"));
+        CHECK(!parseManifest("movekeys inputsettings +other\n", error) && error.starts_with("line 1: movekeys"));
         const auto plain = parseManifest("exe Game.exe\n", error);
         CHECK(plain && !plain->moveKeysFromInputSettings);
         CHECK(!parseManifest("movekeys other\n", error) && error.starts_with("line 1: movekeys"));

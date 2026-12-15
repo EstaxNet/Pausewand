@@ -188,16 +188,19 @@ std::vector<Key>* actionKeys(Bindings& out, const std::string& original, bool st
     const std::string name = lowered(original);
     if (name.contains("jump"))
         return &out.up;
-    if (name.contains("crouch") || (stance && name.contains("stance") && !name.contains("combat")))
+    if (name.contains("crouch") || (stance && name.contains("stance") && !name.contains("combat") && !name.contains("distance")))
         return &out.down;
     if (name.contains("sprint"))
         return &out.fast;
     return nullptr;
 }
 
+constexpr std::uint8_t kModifierBits = 0x0F; // bShift, bCtrl, bAlt, bCmd; the byte's other bits are never set by the engine
+
 // Unreal 4: the input settings' axis and action mappings (the default object holds the player's own, a key settings
-// page changing them there). Moving: an axis named "Move..." with "forward" or "right" in it, its scale's sign the way.
-Bindings readLegacyBindings(const Reader& ue)
+// page changing them there). Moving: an axis whose name starts with "Move" (not a drone's or a camera's "..._MoveForward")
+// and says "forward" or "right", or ends in "_Y" or "_X"; its scale's sign the way.
+Bindings readLegacyBindings(const Reader& ue, bool lettersByPlace)
 {
     Bindings out;
     // Found once (two walks of the object table), kept while it lives: the camera asks again at each controller.
@@ -242,18 +245,18 @@ Bindings readLegacyBindings(const Reader& ue)
                 readMemory(entry + static_cast<std::uintptr_t>(scaleAt), &scale, 4);
             if (flagsAt >= 0)
                 readMemory(entry + static_cast<std::uintptr_t>(flagsAt), &flags, 1);
-            const Key key = keyOf(ue.name(keyName), false);
-            if ((key.vk || key.scan) && !flags) // a key with Shift or Ctrl held is another action
+            const Key key = keyOf(ue.name(keyName), lettersByPlace);
+            if ((key.vk || key.scan) && !(flags & kModifierBits)) // a key with Shift or Ctrl held is another action
                 each(ue.name(name), scale, key);
         }
     };
     list("AxisMappings", "InputAxisKeyMapping", [&](const std::string& axis, float scale, const Key& key) {
         const std::string name = lowered(axis);
-        if (!name.contains("move") || scale == 0)
+        if (!name.starts_with("move") || scale == 0)
             return;
-        if (name.contains("forward"))
+        if (name.contains("forward") || name.ends_with("_y"))
             (scale > 0 ? out.forward : out.back).push_back(key);
-        else if (name.contains("right"))
+        else if (name.contains("right") || name.ends_with("_x"))
             (scale > 0 ? out.right : out.left).push_back(key);
     });
     list("ActionMappings", "InputActionKeyMapping", [&](const std::string& name, float, const Key& key) {
@@ -263,12 +266,13 @@ Bindings readLegacyBindings(const Reader& ue)
     return out;
 }
 
+bool g_lettersByPlace = false;    // and a letter there is a place on the keyboard (its `+byplace`)
 bool g_inputSettingsKeys = false; // the manifest asks for the input settings' mappings (set once, before the thread)
 
 // Enhanced Input's mappings, else the input settings' when the manifest asks for them, else none (keys by position).
 Bindings readBindings(const Reader& ue, std::uintptr_t controller)
 {
-    const auto fallback = [&ue] { return g_inputSettingsKeys ? readLegacyBindings(ue) : Bindings{}; };
+    const auto fallback = [&ue] { return g_inputSettingsKeys ? readLegacyBindings(ue, g_lettersByPlace) : Bindings{}; };
     Bindings out;
     const std::int32_t inputAt = ue.offsetOf(ue.classOf(controller), "PlayerInput");
     std::uintptr_t input = 0;
@@ -520,6 +524,9 @@ private:
             readMemory(camera_ + static_cast<std::uintptr_t>(componentOffset), &component, 8);
         fovCall_ = prepare(*ue_, component, "SetFieldOfView");
         component_ = component;
+        // The engine's camera actors keep 16:9, with black bars on a wider screen: this one fills it, as the game's does.
+        if (auto fill = prepare(*ue_, component, "SetConstraintAspectRatio")) // its one parameter left at zero: false
+            call(component, *fill, "SetConstraintAspectRatio");
 
         // What the game was looking through, given back when the camera is closed: the character in most games, a camera
         // of its own in others (a turn-based RPG's top-down BP_TacticalCamera).
@@ -794,9 +801,10 @@ private:
 
 } // namespace
 
-void start(Switches switches, int processEventSlot, Host host, bool inputSettingsKeys)
+void start(Switches switches, int processEventSlot, Host host, bool inputSettingsKeys, bool lettersByPlace)
 {
     g_inputSettingsKeys = inputSettingsKeys;
+    g_lettersByPlace = lettersByPlace;
     std::thread([switches, processEventSlot, host = std::move(host)] {
         FreeCamera camera(switches, processEventSlot, host);
         camera.run();
