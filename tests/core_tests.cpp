@@ -32,6 +32,7 @@
 #include "red4/resources.hpp"
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
+#include "unreal/attachment.hpp"
 #include "unreal/containers.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
@@ -1669,6 +1670,11 @@ static void manifestParsing()
                                       "give AddProps {count} {tag} false\nremove RemoveProps {count} {tag} true\n", error);
     CHECK(byName && byName->inventory->names() && !byName->inventory->rows() && byName->inventory->carriedCount == "CurrentAmount");
     CHECK(byName->inventory->tagField == "-" && byName->inventory->categoryField == "Subhead");
+    // An attached component's place: 2 ahead and 1 to the right of a parent turned a quarter, twice as large, at (10, 20, 30).
+    const auto attached = xm::unreal::outOf({{10, 20, 30}, {0, 90, 0}, {2, 2, 2}}, {2, 1, 0});
+    CHECK(std::abs(attached[0] - 8) < 1e-9 && std::abs(attached[1] - 24) < 1e-9 && std::abs(attached[2] - 30) < 1e-9);
+    const auto pitched = xm::unreal::outOf({{0, 0, 0}, {90, 0, 0}, {1, 1, 1}}, {3, 0, 0}); // looking up: ahead is above
+    CHECK(std::abs(pitched[0]) < 1e-9 && std::abs(pitched[2] - 3) < 1e-9);
     // A map from the game's own files: a virtual texture's chunk, the places of a database's tables.
     const std::string filesMap = "worldmap Land grid=16x16 tile=512 right=+X up=-Y origin=0,-98437 scale=0.0125 chunk:6278cae74d85a23d00000003\n"
                                  "map pins sqlite:MyGame/Content/Data.sqlite\n"
@@ -2328,6 +2334,11 @@ static void summonLines()
     const auto tableAgain = table ? parseManifest(toText(*table), error) : std::nullopt;
     CHECK(tableAgain && tableAgain->summonTable && tableAgain->summonTable->path == "/Game/Codex/DT_Codex.DT_Codex" &&
           tableAgain->summons[0].row == "Monster_Wolf" && tableAgain->summons[1].row == "Bear");
+    const auto pictured = parseManifest("summoner A B {world} text:{row}\nsummoner table /Game/T.T Icon TextLibrary.Translate\n"
+                                        "summon Beasts /Game/Wolf.Wolf_C row Wolf=WolfPicture\n", error);
+    CHECK(pictured && pictured->summons[0].row == "Wolf" && pictured->summons[0].picture == "WolfPicture" && pictured->summonTable->name == "TextLibrary.Translate");
+    CHECK(pictured && toText(*parseManifest(toText(*pictured), error)) == toText(*pictured) && toText(*pictured).contains("row Wolf=WolfPicture"));
+    CHECK(!parseManifest("summoner A B\nsummoner table /Game/T.T Icon Name\nsummon Beasts /Game/Wolf.Wolf_C row Wolf=\n", error)); // no picture's row
     CHECK(!parseManifest("summoner A B\nsummon Beasts /Game/Wolf.Wolf_C row\n", error) && error.starts_with("line 2: summon")); // no row name
     CHECK(!parseManifest("summoner table /Game/T.T Image\n", error) && error.starts_with("line 1: summoner table"));                 // a field missing
     CHECK(!parseManifest("summontable /Game/T.T Image Name\n", error) && !parseManifest("unsummon Stats/Spawner K2_DestroyActor\n", error)); // the older kinds: gone

@@ -2,7 +2,9 @@
 
 #include "core/manifest.hpp"
 
+#include "unreal/attachment.hpp"
 #include "unreal/calls.hpp"
+#include "unreal/inventory.hpp"
 #include "unreal/map_entry.hpp"
 
 #include <pausewand.h>
@@ -107,6 +109,15 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
     for (std::size_t start = 0; object && structure;) {
         const std::size_t end = std::min(path.find_first_of("/.", start), path.size());
         std::string_view name = path.substr(start, end - start);
+        // The last step may be a float kept out of reflection, by its offset: "+0x1A4".
+        if (name.starts_with("+0x")) {
+            const auto out = xm::unreal::parseLocation(name);
+            if (!out || out->inner >= 0 || end != path.size())
+                return std::nullopt;
+            xm::unreal::Field number;
+            number.offset = out->offset, number.size = 4, number.type = "FloatProperty";
+            return FieldAt{object + static_cast<std::uintptr_t>(out->offset), number};
+        }
         // The last step may name an entry of a map whose keys are a byte or an int: "Stats[1]".
         int key = -1;
         if (name.find('[') != std::string_view::npos) {
@@ -342,6 +353,24 @@ std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintpt
     return returned.size() >= 16 ? stringOf(host, returned.data(), kLongest) : std::string{};
 }
 
+// shortcut: the string returned is never freed (a name, once per session).
+std::string textBy(const xm::unreal::Reader& ue, const PwHost& host, const std::string& function, const std::string& key)
+{
+    const std::size_t dot = function.rfind('.');
+    const std::uintptr_t structure = dot == std::string::npos ? 0 : classNamed(ue, host, function.substr(0, dot));
+    const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
+    const std::uintptr_t called = library ? calls::findFunction(ue, ue.classOf(library), function.substr(dot + 1)) : 0;
+    const xm::unreal::Access access{.read = [&host](std::uintptr_t at, void* to, std::size_t size) { return host.read(at, to, size); }};
+    std::vector<std::uint8_t> params;
+    if (!called || !calls::fillParams(ue, access.read, called, {"text:" + key}, params).empty() || !calls::call(library, called, params.data()).empty())
+        return {};
+    for (const xm::unreal::Field& p : ue.fields(called))
+        if (p.flags & xm::unreal::kReturnParm && p.type == "StrProperty")
+            if (std::string text = xm::unreal::readString(access, params.data() + p.offset); !xm::unreal::untranslated(text, key))
+                return text;
+    return {};
+}
+
 std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address, std::int32_t space, std::int32_t key)
 {
     constexpr std::int32_t kLongestKey = 255;
@@ -423,20 +452,53 @@ bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t 
     return false;
 }
 
-std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor)
+namespace {
+
+// A component's three numbers (a place, a rotation, a scale): floats on Unreal 4, doubles on Unreal 5.
+std::optional<std::array<double, 3>> threeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component, std::string_view name)
 {
-    const std::uintptr_t root = follow(ue, host, actor, std::string_view("RootComponent"));
-    const auto location = root ? fieldOf(ue, ue.classOf(root), "RelativeLocation") : std::nullopt;
-    if (!location)
+    const auto field = fieldOf(ue, ue.classOf(component), name);
+    if (!field)
         return std::nullopt;
-    std::array<double, 3> at{};
-    const std::uintptr_t address = root + static_cast<std::uintptr_t>(location->offset);
-    if (location->size == 24)
-        return host.read(address, at.data(), 24) ? std::optional(at) : std::nullopt;
+    const std::uintptr_t address = component + static_cast<std::uintptr_t>(field->offset);
+    std::array<double, 3> numbers{};
+    if (field->size == sizeof(numbers))
+        return host.read(address, numbers.data(), sizeof(numbers)) ? std::optional(numbers) : std::nullopt;
     float f[3] = {};
-    if (!host.read(address, f, 12))
+    if (!host.read(address, f, sizeof(f)))
         return std::nullopt;
     return std::array<double, 3>{f[0], f[1], f[2]};
+}
+
+// Whether an attached component's place is kept in world coordinates all the same (bAbsoluteLocation). Not when its bit
+// was not read: its byte holds other flags.
+bool placedInWorld(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component)
+{
+    const auto field = fieldOf(ue, ue.classOf(component), "bAbsoluteLocation");
+    std::uint8_t flags = 0;
+    return field && host.read(component + static_cast<std::uintptr_t>(field->offset + field->boolByte), &flags, 1) && (flags & field->boolMask);
+}
+
+} // namespace
+
+// shortcut: a component attached to a bone (a socket) is placed at its parent's own place: read the component's
+// ComponentToWorld if a game's marks need it.
+std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor)
+{
+    constexpr int kMostParents = 16; // more: a damaged chain
+    std::uintptr_t component = follow(ue, host, actor, std::string_view("RootComponent"));
+    auto at = component ? threeOf(ue, host, component, "RelativeLocation") : std::nullopt;
+    for (int depth = 0; at && depth < kMostParents && !placedInWorld(ue, host, component); ++depth) {
+        component = follow(ue, host, component, std::string_view("AttachParent"));
+        if (!component)
+            break;
+        const auto location = threeOf(ue, host, component, "RelativeLocation"), rotation = threeOf(ue, host, component, "RelativeRotation"),
+                   scale = threeOf(ue, host, component, "RelativeScale3D");
+        if (!location || !rotation || !scale)
+            return std::nullopt;
+        at = xm::unreal::outOf({*location, *rotation, *scale}, *at);
+    }
+    return at;
 }
 
 void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal::Reader& ue, std::uintptr_t pawn)> pass)

@@ -490,7 +490,8 @@ struct ManifestSummon {
     std::string group;
     std::string path;
     std::string title; // empty: from the path
-    std::string row;   // the summoner table's row giving its picture and name; empty: none
+    std::string row;   // the summoner table's row giving its picture and name (and the game's id, {row}); empty: none
+    std::string picture; // the row of its picture when it is another ("row Wolf=WolfPicture"); empty: `row`'s
 
     // The title shown: its own, else the asset's name without a type prefix (one ending in "Def", or in capitals) and
     // the class suffix, underscores as spaces ("/Game/A/CreatureDef_Wolf.CreatureDef_Wolf_C": "Wolf").

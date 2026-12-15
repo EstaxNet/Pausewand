@@ -94,6 +94,10 @@ std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most)
 // shortcut: the FString returned is the game's allocation and is never freed (one per text read).
 std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address);
 
+// The text a static function ("Class.Function", a string in, a string out) gives for `key`, in the game's language; ""
+// when it cannot be called, or has none for it (it gives the key back, in brackets).
+std::string textBy(const xm::unreal::Reader& ue, const PwHost& host, const std::string& function, const std::string& key);
+
 // What a text kept as a localization key shows (a structure whose FStrings at `space` and `key` are its namespace and
 // key, at `address` in the game's memory): KismetTextLibrary.FindTextInLocalizationTable finds it, textOf reads it.
 // "" for a key the game lacks, or one not in ASCII. The holder's thread.

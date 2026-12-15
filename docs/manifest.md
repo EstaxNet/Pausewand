@@ -617,7 +617,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   `spirit`, `scroll` (another name is refused); a ring without. The map's marker is a pin.
 
 Paths go through objects with `/` and into structures with `.` (`Config.Item`); the last step may be an entry of a map
-whose keys are a byte or an int, read as a float (`Stats/Stats[1]`, a character's health in its stats map).
+whose keys are a byte or an int, read as a float (`Stats/Stats[1]`, a character's health in its stats map), or a float the game keeps out of
+reflection, by its offset (`StateInfo/+0x1A4`).
 
 An object goes to the first line it passes: write the narrower lines first (rare items before items).
 
@@ -703,6 +704,19 @@ reference to a texture) and a name in the game's language (an FText), such as a 
 A summon line takes them from the row it names after `row`; the name replaces its title only when the line has none, so
 a variant keeps its own title with its base's picture. The pictures need the inventory's `icon` line (its offsets lead
 from a texture to the Direct3D one) and load in the background, twenty a second; a creature without a row keeps its letter.
+`row Wolf=WolfPicture` takes the picture from another row. Instead of a name field, the table line may give a static
+function (`Class.Function`, a string in, a string out): given a line's row, it gives its name in the game's language.
+
+A game that makes a character by an id of its own takes it from the line's row, `text:{row}` among the summoner's words,
+with `{world}`, the character's world. Two kinds of creatures each made by a function of its own: both steps, the one that
+does not know the id giving nothing. The character a step gives back is the creature summoned.
+
+```
+summoner NpcManager Spawn {world} {transform} text:{row} then BeastManager Spawn {world} {transform} text:{row}
+summoner table /Game/UI/DT_Icons.DT_Icons Icon TextLibrary.Translate
+summon Beasts /Game/Creatures/Wolf/BP_Wolf.BP_Wolf_C row Wolf
+```
+
 Groups are shown through the menu's translations when it has them (Beasts, Monsters, Undead, Humans, Bosses), or the
 game's translations file.
 

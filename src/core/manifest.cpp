@@ -152,6 +152,16 @@ bool literalValue(const std::string& value, ManifestLiteral& literal)
     return value == "true" || value == "false";
 }
 
+// A name and the row of its picture when that is another: "Wolf" ("Wolf", "") or "Wolf=WolfPicture"; none when a side is
+// empty.
+std::optional<std::pair<std::string, std::string>> nameAndPicture(const std::string& word)
+{
+    const std::size_t equal = word.find('=');
+    if (word.empty() || equal == 0 || equal + 1 == word.size())
+        return std::nullopt;
+    return std::pair(word.substr(0, equal), equal == std::string::npos ? std::string() : word.substr(equal + 1));
+}
+
 // What a summon line has after its path: an optional title in quotes, then optionally "row <name>", nothing else.
 bool summonOptions(std::string_view remaining, ManifestSummon& summon)
 {
@@ -160,7 +170,13 @@ bool summonOptions(std::string_view remaining, ManifestSummon& summon)
     std::string word, extra;
     if (!(parts >> word))
         return remaining.find('"') == std::string_view::npos; // an empty or unclosed quote is no title
-    return word == "row" && parts >> summon.row && !(parts >> extra);
+    std::string row;
+    if (word != "row" || !(parts >> row) || parts >> extra)
+        return false;
+    const auto named = nameAndPicture(row);
+    if (named)
+        std::tie(summon.row, summon.picture) = *named;
+    return named.has_value();
 }
 
 // Hex offsets written "0x110", from words[first] on: false if one is not, or is out of reach.
@@ -349,10 +365,10 @@ bool parseKind(std::string_view remaining, int number, ManifestInventory& invent
     bool good = inventory.listed() && takeWord(remaining, kind.category) && takeWord(remaining, list) && !takeWord(remaining, extra);
     for (std::size_t start = 0; good && start <= list.size();) {
         const std::size_t end = std::min(list.find(',', start), list.size());
-        const std::string item = list.substr(start, end - start);
-        const std::size_t equal = item.find('=');
-        kind.items.emplace_back(item.substr(0, equal), equal == std::string::npos ? item : item.substr(equal + 1));
-        good = !kind.items.back().first.empty() && !kind.items.back().second.empty();
+        const auto item = nameAndPicture(list.substr(start, end - start));
+        good = item.has_value();
+        if (good)
+            kind.items.emplace_back(item->first, item->second.empty() ? item->first : item->second);
         start = end + 1;
     }
     if (!good) {
@@ -2001,7 +2017,7 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         }
     for (const ManifestSummon& summon : manifest.summons)
         text += std::format("summon {} {}{}{}\n", labelWord(summon.group), summon.path, summon.title.empty() ? "" : " \"" + summon.title + "\"",
-                            summon.row.empty() ? "" : " row " + summon.row);
+                            summon.row.empty() ? "" : " row " + summon.row + (summon.picture.empty() ? "" : "=" + summon.picture));
     if (manifest.summonTable)
         text += std::format("summoner table {} {} {}\n", manifest.summonTable->path, manifest.summonTable->picture, manifest.summonTable->name);
     for (const ManifestStop& stop : manifest.stops)

@@ -1213,6 +1213,7 @@ void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::
     // Walks begun after the first miss: one whole walk since weighed every live object again (a load or a save reloaded
     // makes new objects, met only as the walk reaches them).
     constexpr unsigned kGoneWalks = 2;
+    constexpr double kMovedCm = 100; // first met this session farther than this from its saved place: saved again
     static unsigned long long used = 0; // the pass taken last
     unsigned long long when = 0;
     unsigned walks = 0;
@@ -1234,8 +1235,9 @@ void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::
         now.insert(thing.id);
         auto [kept, made] = layer.things.try_emplace(thing.id);
         Layer::Thing& known = kept->second;
-        g_thingsChanged = g_thingsChanged || made || known.usedUp != thing.usedUp || known.title != oneLine(thing.title);
-        const int region = made ? -1 : known.region; // asked once: the place does not move
+        const bool moved = !known.seenNow && std::hypot(known.at[0] - thing.at[0], known.at[1] - thing.at[1], known.at[2] - thing.at[2]) > kMovedCm;
+        g_thingsChanged = g_thingsChanged || made || moved || known.usedUp != thing.usedUp || known.title != oneLine(thing.title);
+        const int region = made || moved ? -1 : known.region; // asked once a session, at the right place
         known = {thing.line, thing.at, *points[i], oneLine(thing.title), thing.usedUp, true, thing.definition, std::nullopt, region};
     }
     // The projection failing (a load under way) places none: nothing says a thing is gone then.

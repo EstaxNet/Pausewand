@@ -116,6 +116,7 @@ struct Definition {
     std::uintptr_t structure = 0;
     std::uintptr_t defaults = 0;
     std::vector<std::uint8_t> soft;
+    std::string id; // its line's row: what the game knows it by ("text:{row}")
 };
 
 // The steps left of creatures being made, each tried at a later tick: a step on a field of {made} still empty (a
@@ -220,7 +221,9 @@ void adopt(const xm::unreal::Reader& ue, std::size_t line, std::uintptr_t creatu
 {
     g_host->log(g_host, std::format("summon: {} appeared", g_lines[line].shownTitle()).c_str());
     const std::uintptr_t leftover = g_unsummon ? objects::follow(ue, *g_host, creature, std::string_view(g_unsummon->objectClass)) : 0;
-    g_made[line].push_back({creature, objects::indexOf(*g_host, creature), false, leftover, objects::indexOf(*g_host, leftover)});
+    const std::int32_t index = objects::indexOf(*g_host, creature);
+    g_made[line].push_back({creature, index, false, leftover, objects::indexOf(*g_host, leftover)});
+    g_known.insert_or_assign(creature, index); // not new to the next look: one still awaited beside it would take it too
 }
 
 // shortcut: another character appearing there in those seconds (an enemy arriving) is taken too; a summoner
@@ -370,14 +373,18 @@ void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t paw
 }
 
 // A summoner's word as the call takes it, for a parameter of `size` bytes and the creature to make at `place`:
-// {definition}, {default:Field}, {class}, {place}, {transform}, {rotation}, {yaw}, {made} (what the step before gave), else the
-// module's own words. `failed` says why when it cannot be given.
+// {definition}, {default:Field}, {class}, text:{row}, {world}, {place}, {transform}, {rotation}, {yaw}, {made} (what the
+// step before gave), else the module's own words. `failed` says why when it cannot be given.
 std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::string& word, std::int32_t size,
                         const Definition& definition, const std::array<double, 3>& place, double yaw, std::uintptr_t made,
                         std::string& failed)
 {
     if (word == "{class}")
         return std::format("{:X}", definition.structure);
+    if (word == "text:{row}")
+        return "text:" + definition.id;
+    if (word == "{world}") // the character's: its level's owner
+        return std::format("{:X}", ue.outerOf(ue.outerOf(pawn)));
     if (word == "{made}") {
         if (!made)
             failed = "{made}: the step before gave no object";
@@ -494,6 +501,8 @@ std::string summonOne(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::si
     // one of the others that come with it (a dog tamer's dog). Else the character appearing near the place.
     if ((step.target == "{made}" || step.target.starts_with("{made}/")) && isCharacter(ue, object)) {
         adopt(ue, line, object);
+    } else if (made && isCharacter(ue, made)) { // given back by a step, the last or one before (a game's two kinds of creatures)
+        adopt(ue, line, made);
     } else if (g_madeReachesCreature) {
         // No snapshot of the characters there was taken (see next()): one appearing nearby cannot be told apart.
         return step.target + " is no character: the creature is not counted";
@@ -507,7 +516,7 @@ std::string summonOne(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::si
 std::string summon(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::size_t line, int count)
 {
     const xm::ManifestSummon& summon = g_lines[line];
-    Definition loaded;
+    Definition loaded{.id = summon.row};
     loaded.structure = objects::loadAsset(ue, *g_host, summon.path, true); // the game waits for it
     // Its default object and its soft reference only when a step's words take them: finding the default object walks
     // the object table (a second on a game of many objects).
@@ -586,7 +595,10 @@ bool readTable(const xm::unreal::Reader& ue)
     const auto rows = rowsOf(ue, loaded);
     const std::uintptr_t rowStruct = objects::follow(ue, *g_host, loaded, std::string_view("RowStruct"));
     // Only the types the engine's calls take: another field would be read as one and crash the game.
-    auto name = rowStruct ? objects::fieldOf(ue, rowStruct, table.name) : std::nullopt;
+    // "Class.Function", given the row's name; its class looked for once here, not again for each line when the game lacks it.
+    const std::size_t dot = table.name.rfind('.');
+    const bool nameByFunction = dot != std::string::npos && objects::classNamed(ue, *g_host, table.name.substr(0, dot)) != 0;
+    auto name = rowStruct && !nameByFunction ? objects::fieldOf(ue, rowStruct, table.name) : std::nullopt;
     auto picture = rowStruct ? objects::fieldOf(ue, rowStruct, table.picture) : std::nullopt;
     // A name kept as a localization key (a structure with Namespace and Key strings) is read through the engine.
     const auto keyedParts = name && name->type == "StructProperty" ? calls::keyedTextParts(ue, name->structure) : std::nullopt;
@@ -602,8 +614,11 @@ bool readTable(const xm::unreal::Reader& ue)
     }
     std::vector<std::string> names(g_lines.size());
     for (std::size_t line = 0; line < g_lines.size(); ++line) {
-        const auto row = rows.find(rowKey(g_lines[line].row));
-        if (g_lines[line].row.empty() || row == rows.end())
+        const xm::ManifestSummon& summon = g_lines[line];
+        if (nameByFunction && summon.title.empty() && !summon.row.empty())
+            names[line] = objects::textBy(ue, *g_host, table.name, summon.row);
+        const auto row = rows.find(rowKey(summon.picture.empty() ? summon.row : summon.picture));
+        if (summon.row.empty() || row == rows.end())
             continue;
         if (picture && !g_pictures.iconPath.empty()) {
             g_looks[line].soft.resize(static_cast<std::size_t>(std::max(picture->size, 0)));
