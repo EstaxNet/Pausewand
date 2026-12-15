@@ -13,11 +13,13 @@
 #include "../common/map_tiles.hpp"
 
 #include <pausewand.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -31,6 +33,7 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 namespace worldmap {
 namespace {
@@ -41,7 +44,7 @@ using Line = xm::cry::WorldMap;
 
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr int kMostSplit = 9;                         // a split DDS's parts .dds.1 to .dds.9
-constexpr auto kThingsEvery = std::chrono::seconds(10);       // the map things lines asked again
+constexpr auto kThingsEvery = std::chrono::seconds(10);       // the map states and things lines asked again
 constexpr double kAboveGround = 0.5;                  // a teleport lands this high over the point (metres)
 
 const PwHost* g_host = nullptr;
@@ -252,12 +255,52 @@ std::vector<mappage::Place> readPlaces(const Line& line)
             name = textOf(kind ? type : labelIn(locations, attribute(object, "LocationId")));
         mappage::Place place{pointOf(line, xyz[0], xyz[1]), xyz[0], xyz[1], xyz[2] + kAboveGround, true, name.empty() ? unnamed : name};
         place.kind = kind;
+        place.uncovered = !(g_pins && g_pins->states); // with a map states line, until the game says it is known
         places.push_back(std::move(place));
     };
     for (const std::string& file : filesOf(level, line.placesFile))
         if (const auto objects = level.read(file))
             elements(*objects, "Object", add);
     return places;
+}
+
+// Whether the player knows each of the running level's places (the map states line), each told by where it stands. None
+// found in the game's list (another build): all known, rather than a map that hides everything.
+void readStates(std::vector<mappage::Place>& places)
+{
+    constexpr std::uint32_t kMostPlaces = 10000; // more: no list of places
+    constexpr int kMostState = 8;                // more: no state
+    constexpr double kSame = 0.5;                // metres: the file's place and the game's are the same
+    const xm::cry::MapPins::States& line = *g_pins->states;
+    const auto pointerAt = [](std::uintptr_t at) {
+        std::uintptr_t value = 0;
+        return at && g_host->read(at, &value, sizeof(value)) ? value : 0;
+    };
+    const auto module = reinterpret_cast<std::uintptr_t>(GetModuleHandleA(line.module.c_str()));
+    const std::uintptr_t root = module ? pointerAt(module + line.offset) : 0;
+    const std::uintptr_t manager = root ? pointerAt(root + line.manager) : 0;
+    const std::uintptr_t head = manager ? pointerAt(manager + line.list) : 0;
+    std::size_t told = 0;
+    std::uintptr_t node = pointerAt(head);
+    for (std::uint32_t seen = 0; node && node != head && seen < kMostPlaces; ++seen, node = pointerAt(node)) {
+        const std::uintptr_t item = pointerAt(node + line.item);
+        const std::uintptr_t shape = item ? pointerAt(item + line.shape) : 0;
+        float xyz[3] = {};
+        std::int32_t state = 0;
+        if (!shape || !g_host->read(shape + line.place, xyz, sizeof(xyz)) || !g_host->read(item + line.state, &state, sizeof(state)) || state < 0 ||
+            state > kMostState)
+            continue;
+        for (mappage::Place& place : places)
+            if (std::abs(place.x - xyz[0]) < kSame && std::abs(place.y - xyz[1]) < kSame)
+                place.uncovered = state > 0, ++told;
+    }
+    if (told)
+        return;
+    for (mappage::Place& place : places)
+        place.uncovered = true;
+    static bool said = false;
+    if (!std::exchange(said, true))
+        g_host->log(g_host, "map states: none of the places found in the game (another build?): this region's are all shown as known");
 }
 
 // What the map things lines give in the level of layer `layer`, their kinds from `kind` on; a line refused is said when
@@ -315,9 +358,11 @@ void run()
             g_player = player;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (!player || g_things->empty() || now - thingsAt < kThingsEvery || !mappage::shownNow())
+        if (!player || (g_things->empty() && !(g_pins && g_pins->states)) || now - thingsAt < kThingsEvery || !mappage::shownNow())
             continue;
         thingsAt = now;
+        if (g_pins && g_pins->states)
+            readStates(places[player->first]);
         std::vector<mappage::Place> all = places[player->first]; // the level's own, then its things now
         std::ranges::move(readThings(player->first, firstThings), std::back_inserter(all));
         const std::lock_guard lock(g_lock);
@@ -426,6 +471,7 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
     source.go = go;
     source.guide = guide;
     source.kinds = {mappage::travelKind()}; // its places, one kind: a legend line hiding them, drawn as such
+    source.uncovers = pins && pins->states;
     if (pins)
         for (const xm::syntax::PinKind& kind : pins->kinds)
             source.kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon});

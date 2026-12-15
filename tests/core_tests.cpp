@@ -4590,6 +4590,13 @@ static void cryManifest()
     CHECK(typed && typed->mapPins && typed->mapPins->typesPak == "T.pak" && typed->mapPins->typesFile == "rpg/poi.xml" &&
           typed->mapPins->names == "ui_" && typed->mapPins->kinds.size() == 1 && typed->mapPins->kinds[0].label == "Enemy camp" &&
           (typed->mapPins->kinds[0].types == std::vector<std::string>{"camp_enemy", "den"}));
+    const std::string cryStates = "map states G.dll+53322A0 list=B8,28 item=20 place=40,8 state=9C\n";
+    const auto known = cryLines(cryMap + cryPins + cryStates);
+    CHECK(known && known->mapPins && known->mapPins->states && known->mapPins->states->module == "G.dll" && known->mapPins->states->offset == 0x53322A0 &&
+          known->mapPins->states->manager == 0xB8 && known->mapPins->states->list == 0x28 && known->mapPins->states->shape == 0x40 &&
+          known->mapPins->states->state == 0x9C);
+    CHECK(!cryLines(cryMap + cryStates) && error.find("after the map pins") != std::string::npos);
+    CHECK(!cryLines(cryMap + cryPins + "map states G.dll+5 list=B8 item=20 place=40,8 state=9C\n") && error.find("map states") != std::string::npos);
     const auto things = cryLines(cryMap + "map things \"Locked chests\" icon=chest +done return chests(\"Stash\")\n");
     CHECK(things && things->mapThings.size() == 1 && things->mapThings[0].label == "Locked chests" && things->mapThings[0].ends &&
           things->mapThings[0].lua == "return chests(\"Stash\")");

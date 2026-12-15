@@ -90,6 +90,15 @@ std::optional<WorldMap> worldMapOf(const std::string& rest)
     return map;
 }
 
+// An offset in hexadecimal, with or without its 0x.
+bool hex(std::string_view text, std::uint32_t& out)
+{
+    if (text.starts_with("0x"))
+        text.remove_prefix(2);
+    const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), out, 16);
+    return failure == std::errc() && end == text.data() + text.size();
+}
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     const auto read = syntax::lines(text, error);
@@ -206,11 +215,6 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (whose == std::string::npos)
                 return bad(usage);
             hold.whose = after.substr(whose + 7);
-            const auto hex = [](std::string_view text, auto& out) {
-                const bool prefixed = text.starts_with("0x");
-                const auto [end, failure] = std::from_chars(text.data() + (prefixed ? 2 : 0), text.data() + text.size(), out, 16);
-                return failure == std::errc() && end == text.data() + text.size();
-            };
             std::istringstream words(after.substr(0, whose));
             std::string place;
             words >> place;
@@ -320,6 +324,22 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     return bad("map pins types=<pak>:<file> names=<key prefix>, once, after the worldmap lines");
                 pins.typesPak = types.substr(0, colon), pins.typesFile = types.substr(colon + 1), pins.names = setting->options.at("names");
                 manifest.mapPins = std::move(pins);
+            } else if (aspect == "states") {
+                // Option `name`'s hex offsets, as many as `outs`.
+                const auto offsets = [&](const char* name, std::initializer_list<std::uint32_t*> outs) {
+                    const std::vector<std::string> texts = syntax::listed(*setting, name);
+                    std::size_t i = 0;
+                    return texts.size() == outs.size() && std::ranges::all_of(outs, [&](std::uint32_t* out) { return hex(texts[i++], *out); });
+                };
+                MapPins::States states;
+                const std::string place = setting->words.size() == 2 ? setting->words[1] : "";
+                const std::size_t plus = place.rfind('+');
+                if (plus == std::string::npos || plus == 0 || !hex(std::string_view(place).substr(plus + 1), states.offset) || !setting->flags.empty() ||
+                    setting->options.size() != 4 || !offsets("list", {&states.manager, &states.list}) || !offsets("item", {&states.item}) ||
+                    !offsets("place", {&states.shape, &states.place}) || !offsets("state", {&states.state}) || !manifest.mapPins || manifest.mapPins->states)
+                    return bad("map states <module>+<offset> list=<o>,<o> item=<o> place=<o>,<o> state=<o>, hexadecimal, once, after the map pins line");
+                states.module = place.substr(0, plus);
+                manifest.mapPins->states = std::move(states);
             } else if (aspect == "pin") {
                 const auto kind = syntax::pinKind(*setting);
                 if (!kind || !manifest.mapPins)
@@ -328,7 +348,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     return bad("map pin +done: not in this engine's manifests");
                 manifest.mapPins->kinds.push_back(*kind);
             } else {
-                return bad("map <pins|pin|things> ..." + (wrong.empty() ? std::string() : " (" + wrong + ")"));
+                return bad("map <pins|states|pin|things> ..." + (wrong.empty() ? std::string() : " (" + wrong + ")"));
             }
         } else if (key == "pictures") {
             std::istringstream words(rest);

@@ -82,6 +82,8 @@
 //                                       after the worldmap lines: what the game lists in the level it runs (MapThings)
 //     map pins types=<pak>:<file> names=<key prefix>
 //                                       after the worldmap lines: the level files' other places, by the game's own types (MapPins)
+//     map states <module>+<offset> list=<o>,<o> item=<o> place=<o>,<o> state=<o>
+//                                       after it: whether the player knows each, read in memory (MapPins::States; hex)
 //     map pin <label> types=<key>,... icon=<icon>
 //                                       after it: those whose type's label key is <prefix><key>, on every layer, as one kind
 //     pictures <pak> <prefix> <suffix>  the items' pictures: <icon> is the file <prefix><icon><suffix> of that pak of the game's
@@ -186,8 +188,17 @@ struct WorldMap {
 // The level files' other POI objects (map pins, map pin), on every layer: each one's type found in a table of the game
 // (its rows' poi_type_id and label: the text key of its name), shown when a line names that key after the prefix.
 struct MapPins {
+    // Where the game keeps the places it runs and whether the player knows each (map states), for the build it was found
+    // on: the pointer at `module` + `offset`, then at `manager` in it, then at `list` in that one: a circular list, each
+    // node its next one first, then at `item` the place's object; in it at `shape` a pointer to its coordinates (three
+    // floats, at `place`), and at `state` a whole number: 0 unknown, more known.
+    struct States {
+        std::string module;
+        std::uint32_t offset = 0, manager = 0, list = 0, item = 0, shape = 0, place = 0, state = 0;
+    };
     std::string typesPak, typesFile, names; // the table; its label keys' prefix ("ui_maplegend_")
     std::vector<syntax::PinKind> kinds;     // their types: label keys without the prefix, in any case
+    std::optional<States> states;
 };
 
 // Things of the level the game itself lists for the Map tab (map things): the Lua giving one per line, "x y z", then by
