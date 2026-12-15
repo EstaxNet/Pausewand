@@ -399,13 +399,13 @@ struct Camera {
     double widest = 0; // widest=W:H: the game's picture at most that wide (black bands beside on a wider screen); 0 any
 };
 
-// The free camera (freecamera, freecameramove and freecamerahold lines): a camera of the game driven from the module,
+// The free camera (freecamera, freecamera move and freecamera hold lines): a camera of the game driven from the module,
 // turned as the camera line's (the game's own, which the mouse still turns) and moved by the game's own movement input
 // (the player's keys as the game reads them), while the holds keep the game showing it and the character still.
 struct FreeCamera {
     Place view; // the camera driven: its matrix at the camera line's offset
     Place move; // the game's movement input: left at 0, back at 8 (floats, -1 to 1)
-    // freecameraactions: the game's own action requests (64 bits, the player's keys as the game reads them), the bits
+    // freecamera actions: the game's own action requests (64 bits, the player's keys as the game reads them), the bits
     // that move the camera up, down and faster; none without the line.
     std::optional<Place> actions;
     int up = -1, down = -1, fast = -1;

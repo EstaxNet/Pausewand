@@ -162,7 +162,7 @@ void act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
         callOn(ue, object, line.label, line.function, on ? line.onArgs : line.offArgs);
 }
 
-// Whether the line acts on the object now: its "when" function returns true (false after "when not"), or it has none.
+// Whether the line acts on the object now: its "if" function returns true (false after "unless"), or it has none.
 // The condition may also be a Bool field of the object, read (a flag no function tells: an item's bDestroyed).
 bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
 {

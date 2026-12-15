@@ -16,6 +16,11 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- Manifests (REDengine 3 kit): items left out by a tag are `exclude <tag>`, as in the Unreal kit; `hide` is no longer read.
+- Manifests (memory kit): the free camera's lines are `freecamera move|actions|hold <place> ...`; `freecameramove`, `freecameraactions` and `freecamerahold` are no longer read.
+- Manifests: a regeneration is `hold <label> regen=<percents> ...` in every kit (the Unreal kit's trailing `regen <percent>...` and the memory kit's `regen` line are no longer read); the memory kit's `holdmax` is `hold <label> max=<hex> count=<n> <place>`.
+- Manifests: conditions say `if` or `unless`: the Unreal kit's `each ... when [not]` and the memory kit's `summonkeep ... while` are no longer read (an `each` line holding `when` is refused rather than read as an argument).
+- Manifests (Unreal kit): a row goes on the World page by `world` right after its kind, on its lines (`set world "Travel from anywhere" ...`), as every other kit says it; the `world <rows>` line is no longer read.
 - Manifests: a choice of factors is one kind in every engine, `choice <label> factors=<1,2,5> ...`: the memory kit's and REDengine 3's `multiplier`, REDengine 3's `factor` (now `choice ... factors=... base=...`), CryEngine's `parammultiplier` and the Unreal kit's `choice ... times` are no longer read.
 - Manifests: the map's lines are one kind, `map <aspect>`, with named options: `map places`, `map place`, `map travel`, `map project`, `map label`, `map marker` (and the new `map regions`, `map pins`, `map pin`) replace `mapplaces`, `mapplace`, `maptravel`, `mapproject`, `maplabel` and `marker`, which are no longer read. A value or a label with spaces is quoted (`field="Trigger ID"`).
 - Unreal kit, things on the map: an actor made while playing (a body's loot bag, its name's number near an int's top) is never remembered, those saved by an older version left out.

@@ -74,7 +74,7 @@ std::optional<HeldFlag> heldValue(std::string_view text)
 
 // The keys a line may repeat, each value added to its list.
 constexpr std::pair<std::string_view, std::vector<std::string> Manifest::*> kListKeys[] = {
-    {"itembundle", &Manifest::itemBundles}, {"itemfiles", &Manifest::itemFiles}, {"hide", &Manifest::hiddenTags},
+    {"itembundle", &Manifest::itemBundles}, {"itemfiles", &Manifest::itemFiles}, {"exclude", &Manifest::hiddenTags},
 };
 
 // The keys whose line is a key then a value, each kept in its map; the usage said when one lacks its value.

@@ -100,7 +100,7 @@
 //                                       executable's folder; the pins its places, gone to by the teleport line
 //     pictures <cache> <part>           the items' pictures: the texture cache (from the executable's folder) holding
 //                                       them, each under its item's icon path after <part> ("gui_new\")
-//     hide <tag>                        the items with this tag are not offered (quest items...)
+//     exclude <tag>                     the items with this tag are not offered (quest items...)
 //     give <command>                    adds {count} of the item {key} ("additem('{key}',{count})")
 //     remove <command>                  takes away the item {key} on the Inventory page (with inventory): {count} at
 //                                       once, or one each time when it has no {count} ("removeitem('{key}')", run as

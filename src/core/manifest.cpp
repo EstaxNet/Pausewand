@@ -504,7 +504,8 @@ bool readValueHead(const std::string& rest, ManifestValue& value, std::string& k
     return (value.whole || parts >> value.label) && (parts >> value.owner >> value.field >> kind);
 }
 
-std::optional<ManifestValue> parseValue(const std::string& rest, int number, std::string& error)
+// A hold line's value: `rest` its label and payload, `regen` its regen= option's list ("" without).
+std::optional<ManifestValue> parseValue(const std::string& rest, std::string regenList, int number, std::string& error)
 {
     ManifestValue value;
     std::istringstream parts;
@@ -546,42 +547,45 @@ std::optional<ManifestValue> parseValue(const std::string& rest, int number, std
             }
         }
     }
-    // After a max field: `regen <percent>...`, the field raised toward it by that much of it per second (several: the
-    // player's choice, from the slowest up).
+    // regen=<percent>,...: the field raised toward its max field by that much of it per second (several: the player's
+    // choice, from the slowest up).
     constexpr double kMostRegen = 100;     // percent of the max per second: all of it back in a second
     constexpr std::size_t kMostRates = 8;  // a choice's options beside Off
-    if (std::string word; parts >> word) {
-        const auto bad = [&] {
-            error = std::format("line {}: a hold ends with its max field, then maybe regen <percent per second, above 0, "
-                                "{} at most>, up to {} rising (float or gas)", number, kMostRegen, kMostRates);
-            return std::nullopt;
-        };
-        if (word != "regen" || value.maxField.empty() || value.kind == ValueKind::Int32)
-            return bad();
-        bool more = false;
-        while ((more = static_cast<bool>(parts >> word)) && word != "by") {
+    const auto badRegen = [&] {
+        error = std::format("line {}: hold <label> regen=<percents per second, above 0, {} at most, up to {} rising> <owner> <field> "
+                            "<float|gas> <max field> [by <function> <arguments>]", number, kMostRegen, kMostRates);
+        return std::nullopt;
+    };
+    if (!regenList.empty()) {
+        const auto rates = syntax::commaParts(regenList);
+        if (!rates || value.maxField.empty() || value.kind == ValueKind::Int32)
+            return badRegen();
+        for (const std::string_view word : *rates) {
             double percent = 0;
             const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), percent);
             if (failure != std::errc{} || end != word.data() + word.size() || !std::isfinite(percent) || percent <= 0 ||
                 percent > kMostRegen || (!value.regen.empty() && percent <= value.regen.back()) ||
                 value.regen.size() == kMostRates)
-                return bad();
+                return badRegen();
             value.regen.push_back(percent);
         }
-        if (value.regen.empty())
-            return bad();
-        // Then maybe `by <function> <arguments>`, one of them {amount}: the game's own function gives the health.
-        if (more) {
-            if (!(parts >> value.regenBy)) {
-                error = std::format("line {}: after regen <percent>, only by <function> <arguments with {{amount}}>", number);
-                return std::nullopt;
-            }
-            for (std::string argument; parts >> argument;)
-                value.regenArgs.push_back(argument);
-            if (std::ranges::count(value.regenArgs, std::string(kRegenAmount)) != 1) {
-                error = std::format("line {}: regen ... by {}: one argument must be {}", number, value.regenBy, kRegenAmount);
-                return std::nullopt;
-            }
+    }
+    if (std::string word; parts >> word) {
+        // After the max field, only `by <function> <arguments>`, one of them {amount}, with regen=: the game's own
+        // function gives the health.
+        if (word != "by" || value.regen.empty()) {
+            error = std::format("line {}: a hold ends with its max field (and, with regen=, maybe by <function> <arguments>)", number);
+            return std::nullopt;
+        }
+        if (!(parts >> value.regenBy)) {
+            error = std::format("line {}: after regen=, only by <function> <arguments with {{amount}}>", number);
+            return std::nullopt;
+        }
+        for (std::string argument; parts >> argument;)
+            value.regenArgs.push_back(argument);
+        if (std::ranges::count(value.regenArgs, std::string(kRegenAmount)) != 1) {
+            error = std::format("line {}: regen= ... by {}: one argument must be {}", number, value.regenBy, kRegenAmount);
+            return std::nullopt;
         }
     }
     return value;
@@ -864,6 +868,10 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
     return older;
 }
 
+// The rows that may go on the World page with "world" after their kind (a button reads it itself: syntax::row).
+const std::set<std::string, std::less<>> kPageableKinds = {"set",    "each", "choice",  "scale", "show",    "block",
+                                                           "answer", "tag",  "literal", "stop",  "weights", "tablescale"};
+
 // A map line refused by the older line's code: the error said in the map line's own words, with the line it follows.
 struct MapLineError {
     std::string& error;
@@ -902,6 +910,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             error = std::format("line {}: unknown line kind \"{}\" (the map's lines are \"map <aspect> ...\")", number, key);
             return std::nullopt;
         }
+        // A row on the World page: "world" right after its kind (a button reads it itself: syntax::row). Taken off here,
+        // and the row's label (its first word) kept in the World page's list once the line is read.
+        std::string worldLabel;
+        if (kPageableKinds.contains(key) && rest.starts_with("world ")) {
+            rest.erase(0, std::string_view("world ").size());
+            std::string after;
+            syntax::firstWord(rest, worldLabel, after);
+        }
         std::string mapAspect; // a map line's ("map regions ..."): read as the older line, its errors in its own words
         const MapLineError mapError{error, mapAspect, number};
         if (key == "map") {
@@ -920,12 +936,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         std::optional<syntax::Row> row;
         if (key == "button" || key == "hold" || key == "mark") {
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
-            if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {}, {"effect", "grant"}, error)
+            if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen"}, {"effect", "grant"}, error)
                          : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map"}, error)
                                          : syntax::onlyKnown(*row, {}, {}, error)))
                 row.reset();
             if (row && row->flags.contains("effect") && row->flags.contains("grant"))
                 error = "+effect or +grant, not both", row.reset();
+            if (row && row->options.contains("regen") && (row->flags.contains("effect") || row->flags.contains("grant")))
+                error = "regen= is a held value's, not an effect's", row.reset();
             if (!row) {
                 error = syntax::at(line.number, error);
                 return std::nullopt;
@@ -1015,10 +1033,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             }
             manifest.descriptions[label] = said;
-        } else if (key == "order" || key == "world") {
+        } else if (key == "order") {
             std::string why;
-            if (!syntax::labels(rest, key == "order" ? manifest.order : manifest.world, why)) {
-                error = syntax::at(number, key + " <row text> [row text...]: " + why);
+            if (!syntax::labels(rest, manifest.order, why)) {
+                error = syntax::at(number, "order <row text> [row text...]: " + why);
                 return std::nullopt;
             }
         } else if (key == "section" && !rest.empty()) { // alone, the line opens an inventory's catalog section
@@ -1289,29 +1307,34 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!command)
                 return std::nullopt;
             ManifestEach each{command->label, command->objectClass, command->function, {}, {}, false, {}};
-            // "near <metres>", after the arguments and before when: only the objects that close to the character, the
-            // others once it comes.
+            // "near <metres>", after the arguments and before its condition: only the objects that close to the
+            // character, the others once it comes.
             constexpr double kMostNear = 1000; // metres: farther, the world around is not loaded anyway
-            const auto whenWord = std::ranges::find(command->args, std::string("when"));
+            const auto isCondition = [](const std::string& word) { return word == "if" || word == "unless"; };
+            // "when" was this line's condition word: read as an argument now, it would call the game with it.
+            if (std::ranges::contains(command->args, std::string("when"))) {
+                error = std::format("line {}: each ... if|unless <function of the object>: \"when\" is no longer read", number);
+                return std::nullopt;
+            }
+            const auto whenWord = std::ranges::find_if(command->args, isCondition);
             if (const auto nearWord = std::find(command->args.begin(), whenWord, std::string("near")); nearWord != whenWord) {
                 double metres = 0;
                 const auto metresWord = nearWord + 1 != whenWord ? *(nearWord + 1) : std::string();
                 const auto [end, failure] = std::from_chars(metresWord.data(), metresWord.data() + metresWord.size(), metres);
                 if (failure != std::errc{} || end != metresWord.data() + metresWord.size() || !std::isfinite(metres) ||
                     metres <= 0 || metres > kMostNear || nearWord + 2 != whenWord) {
-                    error = std::format("line {}: each ... near <metres, above 0, {} at most> [when ...], after the "
+                    error = std::format("line {}: each ... near <metres, above 0, {} at most> [if|unless ...], after the "
                                         "arguments", number, kMostNear);
                     return std::nullopt;
                 }
                 each.nearMetres = metres;
                 command->args.erase(nearWord, whenWord);
             }
-            if (const auto when = std::ranges::find(command->args, std::string("when")); when != command->args.end()) {
-                auto word = when + 1;
-                each.conditionNot = word != command->args.end() && *word == "not";
-                word += each.conditionNot;
+            if (const auto when = std::ranges::find_if(command->args, isCondition); when != command->args.end()) {
+                each.conditionNot = *when == "unless";
+                const auto word = when + 1;
                 if (word == command->args.end() || std::find(word, command->args.end(), "/") != command->args.end()) {
-                    error = std::format("line {}: each ... when [not] <function of the object> [arguments]", number);
+                    error = std::format("line {}: each ... if|unless <function of the object> [arguments]", number);
                     return std::nullopt;
                 }
                 each.condition = *word;
@@ -1556,7 +1579,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.hostiles = std::move(hostiles);
         } else if (key == "hold" || key == "scale") {
-            auto value = key == "hold" ? parseValue(rest, number, error) : parseScale(rest, number, error);
+            auto value = key == "hold" ? parseValue(rest, row ? row->option("regen") : std::string(), number, error)
+                                       : parseScale(rest, number, error);
             if (!value)
                 return std::nullopt;
             manifest.values.push_back(std::move(*value));
@@ -1567,6 +1591,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             error = std::format("line {}: unknown key {}", number, key);
             return std::nullopt;
         }
+        if (!worldLabel.empty() && !std::ranges::contains(manifest.world, worldLabel))
+            manifest.world.push_back(worldLabel); // a row of several lines: one name
     }
     // Weights lines of one owner and path work on the same chances: one choice of factors (tilt) and one switch (unlock) at most.
     for (std::size_t i = 0; i < manifest.weights.size(); ++i)
@@ -1664,8 +1690,11 @@ std::string ManifestSummon::shownTitle() const
 std::string toLine(const ManifestValue& value)
 {
     static constexpr const char* kKinds[] = {"float", "int32", "gas"};
-    std::string line = std::format("{} {} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,
-                                   value.owner, value.field, kKinds[static_cast<int>(value.kind)]);
+    std::string regen;
+    for (const double percent : value.regen)
+        regen += std::format("{}{}", regen.empty() ? " regen=" : ",", percent);
+    std::string line = std::format("{} {}{} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,
+                                   regen, value.owner, value.field, kKinds[static_cast<int>(value.kind)]);
     if (value.scale) {
         line += value.scale->factors.empty() ? std::format(" {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step)
                                              : " " + syntax::factorsText(value.scale->factors);
@@ -1676,11 +1705,6 @@ std::string toLine(const ManifestValue& value)
         line += std::format(" ={}", *value.constant);
     else if (!value.maxField.empty())
         line += " " + value.maxField + (value.maxTimes.empty() ? "" : "*" + value.maxTimes);
-    if (!value.regen.empty()) {
-        line += " regen";
-        for (const double percent : value.regen)
-            line += std::format(" {}", percent);
-    }
     if (!value.regenBy.empty()) {
         line += " by " + value.regenBy;
         for (const std::string& argument : value.regenArgs)
@@ -1862,8 +1886,6 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
                             literal.with.empty() ? "" : " with " + literal.with);
     for (const std::string& label : manifest.order)
         text += std::format("order {}\n", labelWord(label));
-    for (const std::string& label : manifest.world)
-        text += std::format("world {}\n", labelWord(label));
     for (const syntax::Section& section : manifest.sections) {
         text += "section " + labelWord(section.title);
         for (const std::string& label : section.labels)
@@ -1914,7 +1936,7 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         if (each.nearMetres > 0)
             text += std::format(" near {}", each.nearMetres);
         if (!each.condition.empty())
-            text += (each.conditionNot ? " when not " : " when ") + each.condition;
+            text += (each.conditionNot ? " unless " : " if ") + each.condition;
         for (const std::string& arg : each.conditionArgs)
             text += " " + arg;
         text += "\n";
@@ -2010,7 +2032,19 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         command("button", c);
     for (const ManifestCondition& c : manifest.conditions)
         text += std::format("unavailable \"{}\" \"{}\" {} {}\n", c.label, c.reason, c.objectClass, c.function);
-    return text;
+    // The World page's rows: "world" after the kind of each of their lines (written above without it).
+    std::string paged;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = std::min(text.find('\n', at), text.size());
+        std::string line = text.substr(at, end - at);
+        std::string kind, label, after;
+        if (syntax::firstWord(line, kind, after) && (kind == "button" || kPageableKinds.contains(kind)) && !after.starts_with("world ") &&
+            syntax::firstWord(after, label, after) && std::ranges::contains(manifest.world, label))
+            line.insert(kind.size(), " world");
+        paged += line + (end < text.size() ? "\n" : "");
+        at = end + 1;
+    }
+    return paged;
 }
 
 } // namespace xm

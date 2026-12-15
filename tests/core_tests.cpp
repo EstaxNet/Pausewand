@@ -1408,37 +1408,40 @@ static void manifestParsing()
 
     CHECK(!parseManifest("hold Health HeroAttributeSet\n", error) && error.starts_with("line 1:"));
     // A regen hold: its percent read and written back; refused without a max field, on an int, out of range, or followed.
-    const auto regen = parseManifest("hold \"Health regeneration\" A Health gas MaxHealth regen 2.5\n", error);
+    const auto regen = parseManifest("hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth\n", error);
     CHECK(regen && regen->values.size() == 1 && (regen->values[0].regen == std::vector<double>{2.5}) &&
-          xm::toLine(regen->values[0]) == "hold \"Health regeneration\" A Health gas MaxHealth regen 2.5");
+          xm::toLine(regen->values[0]) == "hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth");
     // Several rates: the player's choice, rising only.
-    const auto rates = parseManifest("hold R A Health gas MaxHealth regen 0.5 1 2 by Heal {amount}\n", error);
+    const auto rates = parseManifest("hold R regen=0.5,1,2 A Health gas MaxHealth by Heal {amount}\n", error);
     CHECK(rates && (rates->values[0].regen == std::vector<double>{0.5, 1, 2}) && rates->values[0].regenBy == "Heal" &&
-          xm::toLine(rates->values[0]).ends_with("regen 0.5 1 2 by Heal {amount}"));
-    CHECK(!parseManifest("hold R A Health gas MaxHealth regen 2 1\n", error));
-    CHECK(!parseManifest("hold R A Health gas MaxHealth regen\n", error));
+          xm::toLine(rates->values[0]) == "hold R regen=0.5,1,2 A Health gas MaxHealth by Heal {amount}");
+    CHECK(!parseManifest("hold R regen=2,1 A Health gas MaxHealth\n", error));
+    CHECK(!parseManifest("hold R regen= A Health gas MaxHealth\n", error));
     // A max of two fields multiplied: segments times each one's size.
-    const auto product = parseManifest("hold Blood VampireAttributeSet Blood gas BloodPerSegment*BloodSegmentCount regen 1\n", error);
+    const auto product = parseManifest("hold Blood regen=1 VampireAttributeSet Blood gas BloodPerSegment*BloodSegmentCount\n", error);
     CHECK(product && product->values[0].maxField == "BloodPerSegment" && product->values[0].maxTimes == "BloodSegmentCount" &&
-          xm::toLine(product->values[0]).contains("gas BloodPerSegment*BloodSegmentCount regen 1"));
+          xm::toLine(product->values[0]).contains("regen=1 VampireAttributeSet Blood gas BloodPerSegment*BloodSegmentCount"));
     CHECK(!parseManifest("hold B A F gas *Count\n", error) && error.find("two fields") != std::string::npos);
     CHECK(!parseManifest("hold B A F gas Per*\n", error));
     CHECK(!parseManifest("hold B A F gas A*B*C\n", error));
     CHECK(!parseManifest("hold B A F int32 A*B\n", error));
-    CHECK(!parseManifest("hold H A Health gas =5 regen 2\n", error) && error.find("regen") != std::string::npos);
-    CHECK(!parseManifest("hold H A Health int32 Max regen 2\n", error));
-    CHECK(!parseManifest("hold H A Health gas Max regen 0\n", error));
-    CHECK(!parseManifest("hold H A Health gas Max regen 101\n", error));
-    CHECK(!parseManifest("hold H A Health gas Max regen 2 more\n", error));
+    CHECK(!parseManifest("hold H regen=2 A Health gas =5\n", error) && error.find("regen") != std::string::npos);
+    CHECK(!parseManifest("hold H regen=2 A Health int32 Max\n", error));
+    CHECK(!parseManifest("hold H regen=0 A Health gas Max\n", error));
+    CHECK(!parseManifest("hold H regen=101 A Health gas Max\n", error));
+    CHECK(!parseManifest("hold H regen=2 A Health gas Max more\n", error));
+    CHECK(!parseManifest("hold H A Health gas Max regen 2\n", error)); // the older trailing regen: gone
     CHECK(!parseManifest("hold H A Health gas Max extra\n", error));
+    CHECK(!parseManifest("hold H regen=2 +effect Owner Effect_C\n", error) && error.contains("regen")); // an effect has no regen
+    CHECK(!parseManifest("hold H regen=2 +grant Owner Effect_C\n", error) && error.contains("regen"));
     // Through the game's own function: its arguments kept, {amount} once among them.
-    const auto by = parseManifest("hold \"Health regeneration\" AC_Stats_C Stats[4] float Stats[44] regen 2 by Add_Stat_Value 4 {amount}\n", error);
+    const auto by = parseManifest("hold \"Health regeneration\" regen=2 AC_Stats_C Stats[4] float Stats[44] by Add_Stat_Value 4 {amount}\n", error);
     CHECK(by && by->values[0].regenBy == "Add_Stat_Value" &&
           (by->values[0].regenArgs == std::vector<std::string>{"4", "{amount}"}) &&
-          xm::toLine(by->values[0]).ends_with("regen 2 by Add_Stat_Value 4 {amount}"));
-    CHECK(!parseManifest("hold H A F float M regen 2 by Add_Stat_Value 4 5\n", error) && error.find("{amount}") != std::string::npos);
-    CHECK(!parseManifest("hold H A F float M regen 2 by\n", error));
-    CHECK(!parseManifest("hold H A F float M regen 2 with X {amount}\n", error));
+          xm::toLine(by->values[0]).ends_with("float Stats[44] by Add_Stat_Value 4 {amount}"));
+    CHECK(!parseManifest("hold H regen=2 A F float M by Add_Stat_Value 4 5\n", error) && error.find("{amount}") != std::string::npos);
+    CHECK(!parseManifest("hold H regen=2 A F float M by\n", error));
+    CHECK(!parseManifest("hold H regen=2 A F float M with X {amount}\n", error));
     CHECK(!parseManifest("game x\nhold A B C double\n", error) && error.starts_with("line 2:"));
     CHECK(!parseManifest("speed 2\n", error));
 
@@ -1966,8 +1969,8 @@ static void eachLines()
 {
     std::string error;
     // "when": a function of the object, true for the ones to act on (a character present in the world).
-    const auto manifest = parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false / true when HasPawn\n"
-                                        "each Invisibility GuardAIAgent ResetSenses true when HasPawn\n"
+    const auto manifest = parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false / true if HasPawn\n"
+                                        "each Invisibility GuardAIAgent ResetSenses true if HasPawn\n"
                                         "each \"Calm animals\" AnimalAgent SetCalm 1\n", error);
     CHECK(manifest && manifest->eaches.size() == 3);
     const auto& first = manifest->eaches[0];
@@ -1978,7 +1981,7 @@ static void eachLines()
           manifest->eaches[1].condition == "HasPawn");
     CHECK(manifest->eaches[2].label == "Calm animals" && manifest->eaches[2].condition.empty());
     const std::string text = toText(*manifest);
-    CHECK(text.contains("each Invisibility GuardAIAgent SetSensesEnabled false / true when HasPawn\n") &&
+    CHECK(text.contains("each Invisibility GuardAIAgent SetSensesEnabled false / true if HasPawn\n") &&
           text.contains("each \"Calm animals\" AnimalAgent SetCalm 1\n"));
     // One object reached from a class's: a sky's timeline, stopped then given its rate back.
     const auto one = parseManifest("each \"Freeze time\" Sky_C>DayTimer SetPlayRate 0 / 0.5\n", error);
@@ -1997,31 +2000,32 @@ static void eachLines()
     CHECK(!parseManifest("currency {coins}\n", error) && error.starts_with("line 1: currency"));
     CHECK(!parseManifest("currency two words\n", error) && error.starts_with("line 1: currency"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent\n", error) && error.starts_with("line 1: each"));
-    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when\n", error) && error.starts_with("line 1: each"));
+    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false if\n", error) && error.starts_with("line 1: each"));
     // "when not" with arguments: a flag the game clears, set again (and the line written back the same).
-    const auto flag = parseManifest("each \"Travel anywhere\" Quests_C SetFlag text:map_open true when not HasFlag text:map_open\n", error);
+    const auto flag = parseManifest("each \"Travel anywhere\" Quests_C SetFlag text:map_open true unless HasFlag text:map_open\n", error);
     CHECK(flag && flag->eaches[0].onArgs == (std::vector<std::string>{"text:map_open", "true"}) && flag->eaches[0].conditionNot &&
           flag->eaches[0].condition == "HasFlag" && flag->eaches[0].conditionArgs == std::vector<std::string>{"text:map_open"});
-    CHECK(toText(*flag).contains("each \"Travel anywhere\" Quests_C SetFlag text:map_open true when not HasFlag text:map_open\n"));
-    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false when not\n", error) && error.starts_with("line 1: each"));
+    CHECK(toText(*flag).contains("each \"Travel anywhere\" Quests_C SetFlag text:map_open true unless HasFlag text:map_open\n"));
+    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false unless\n", error) && error.starts_with("line 1: each"));
+    CHECK(!parseManifest("each L C F a when not Flag\n", error) && error.contains("no longer read")); // the older word: refused, not an argument
     // "near <metres>": only the objects that close, read before when and written back.
-    const auto loot = parseManifest("each \"Auto loot\" BP_Rubbish_C Pickup near 4 when not Not_Has_AnyValidItem\n", error);
+    const auto loot = parseManifest("each \"Auto loot\" BP_Rubbish_C Pickup near 4 unless Not_Has_AnyValidItem\n", error);
     CHECK(loot && loot->eaches[0].nearMetres == 4 && loot->eaches[0].onArgs.empty() &&
           loot->eaches[0].condition == "Not_Has_AnyValidItem" && loot->eaches[0].conditionNot);
-    CHECK(toText(*loot).contains("each \"Auto loot\" BP_Rubbish_C Pickup near 4 when not Not_Has_AnyValidItem\n"));
+    CHECK(toText(*loot).contains("each \"Auto loot\" BP_Rubbish_C Pickup near 4 unless Not_Has_AnyValidItem\n"));
     CHECK(!parseManifest("each L C F near\n", error) && error.find("near") != std::string::npos);
     CHECK(!parseManifest("each L C F near 0\n", error));
     CHECK(!parseManifest("each L C F near 4 extra\n", error));
     // After off arguments too; a "near" among the when's arguments is one of them.
-    const auto offNear = parseManifest("each L C F a / b near 4 when not Flag\n", error);
+    const auto offNear = parseManifest("each L C F a / b near 4 unless Flag\n", error);
     CHECK(offNear && offNear->eaches[0].offArgs == std::vector<std::string>{"b"} && offNear->eaches[0].nearMetres == 4 &&
-          toText(*offNear).contains("each L C F a / b near 4 when not Flag\n"));
-    const auto whenNear = parseManifest("each L C F a when HasTag near\n", error);
+          toText(*offNear).contains("each L C F a / b near 4 unless Flag\n"));
+    const auto whenNear = parseManifest("each L C F a if HasTag near\n", error);
     CHECK(whenNear && whenNear->eaches[0].nearMetres == 0 && whenNear->eaches[0].conditionArgs == std::vector<std::string>{"near"});
     // Regen lines of one label: one list of rates.
-    CHECK(!parseManifest("hold R A F gas M regen 1 2\nhold R A G gas N regen 1 3\n", error) && error.find("different rates") != std::string::npos);
-    CHECK(parseManifest("hold R A F gas M regen 1 2\nhold R A G gas N regen 1 2\n", error));
-    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled when HasPawn / true\n", error) && error.starts_with("line 1: each"));
+    CHECK(!parseManifest("hold R regen=1,2 A F gas M\nhold R regen=1,3 A G gas N\n", error) && error.find("different rates") != std::string::npos);
+    CHECK(parseManifest("hold R regen=1,2 A F gas M\nhold R regen=1,2 A G gas N\n", error));
+    CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled if HasPawn / true\n", error) && error.starts_with("line 1: each"));
 }
 
 // The detect lines: what the Overlay page marks, with its conditions and options. Each one round-trips (read again
@@ -2325,9 +2329,16 @@ static void orderLines()
     CHECK((manifest && manifest->order == std::vector<std::string>{"Level", "Gain a level", "Infinite Health", "Invisibility"}));
     CHECK(parseManifest(toText(*manifest), error)->order == manifest->order);
     CHECK(!parseManifest("order \"Gain a level\n", error) && error.starts_with("line 1: order"));
-    const auto world = parseManifest("world \"Reveal the map\" Teleport\n", error);
+    // The World page: "world" after a row's kind, on each of its lines (one name kept for a row of several lines).
+    const auto world = parseManifest("set world \"Reveal the map\" A F true\nset world \"Reveal the map\" B F true\n"
+                                     "stop world Teleport C 0x10\nset Other A F true\n", error);
     CHECK((world && world->world == std::vector<std::string>{"Reveal the map", "Teleport"} && world->order.empty()));
-    CHECK(parseManifest(toText(*world), error)->world == world->world);
+    CHECK(world && toText(*world).contains("set world \"Reveal the map\" A F true\n") && toText(*world).contains("stop world \"Teleport\"") &&
+          !toText(*world).contains("set world \"Other\"") && !toText(*world).contains("set world Other"));
+    // Read back, the same rows on the World page (the list's order is the lines' and tells nothing: rows show in theirs).
+    const auto reread = world ? parseManifest(toText(*world), error) : std::nullopt;
+    CHECK(reread && std::set<std::string>(reread->world.begin(), reread->world.end()) == std::set<std::string>(world->world.begin(), world->world.end()));
+    CHECK(!parseManifest("world \"Reveal the map\" Teleport\n", error)); // the older world line: gone
 }
 
 static void markerLine()
@@ -3686,20 +3697,21 @@ static void memoryCatalog()
     CHECK(!memoryLines(flagsHead + "flags B Missing Flags 5\n") && error.contains("no base line names Missing"));
     // The free camera: the camera driven, the game's movement input, what is held while on; with the camera line.
     const std::string cameraHead = "base World 48 8B 05 ?? ?? ?? ??\nbase Field 48 8B 0D ?? ?? ?? ??\ncamera World 1ECF0 0 matrix=10 fov=50 +yup\n";
-    const auto freeCam = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove World 1E508 588 C0\n"
-                                                   "freecamerahold Field 20 C8 int:3\nfreecamerahold World 1E508 190 28 17C8 float:0\n");
+    const auto freeCam = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 1E508 588 C0\n"
+                                                   "freecamera hold Field 20 C8 int:3\nfreecamera hold World 1E508 190 28 17C8 float:0\n");
     CHECK(freeCam && freeCam->freeCamera && freeCam->freeCamera->view.base == "Field" && freeCam->freeCamera->move.hops.size() == 3 &&
           freeCam->freeCamera->holds.size() == 2 && freeCam->freeCamera->holds[0].kind == xm::memory::Kind::Int &&
           freeCam->freeCamera->holds[0].value == 3 && freeCam->freeCamera->holds[1].kind == xm::memory::Kind::Float);
     CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\n") && error.contains("need a freecamera line"));
-    const auto actioned = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove World 8\nfreecameraactions World 1E508 190 80 10 up:6 down:13 fast:5\n");
+    const auto actioned = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 8\nfreecamera actions World 1E508 190 80 10 up:6 down:13 fast:5\n");
     CHECK(actioned && actioned->freeCamera->actions && actioned->freeCamera->up == 6 && actioned->freeCamera->down == 13 &&
           actioned->freeCamera->fast == 5 && actioned->freeCamera->actions->hops.size() == 4);
-    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove World 8\nfreecameraactions World 10 up:64\n") && error.contains("0 to 63"));
-    CHECK(!memoryLines("base Field 48 8B 0D ?? ?? ?? ??\nfreecamera Field 20 D0\nfreecameramove Field 8\n") && error.contains("camera line"));
-    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove Field 8\nfreecamerahold Field 20 C8\n") && error.contains("freecamerahold"));
-    CHECK(!memoryLines(cameraHead + "freecamera Missing 20\nfreecameramove Field 8\n") && error.contains("no base line names Missing"));
-    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove Field 8\noverlayhide Field CD bit:1\n") &&
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 8\nfreecamera actions World 10 up:64\n") && error.contains("0 to 63"));
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecameramove Field 8\n") && error.contains("unknown line kind")); // the older kinds: gone
+    CHECK(!memoryLines("base Field 48 8B 0D ?? ?? ?? ??\nfreecamera Field 20 D0\nfreecamera move Field 8\n") && error.contains("camera line"));
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move Field 8\nfreecamera hold Field 20 C8\n") && error.contains("freecamera hold"));
+    CHECK(!memoryLines(cameraHead + "freecamera Missing 20\nfreecamera move Field 8\n") && error.contains("no base line names Missing"));
+    CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move Field 8\noverlayhide Field CD bit:1\n") &&
           error.contains("overlayhide lines need"));
     // talk: a button sending a talk event (open the chest) through the game's dispatcher.
     const auto talked = memoryLines(flagsHead + "talk \"Open the chest\" SetFlag 30\ntalk world Shop SetFlag 22 100 0.5\n");
@@ -3723,7 +3735,7 @@ static void memoryCatalog()
           error.contains("need a tick line"));
     const auto summoned = memoryLines(summonHead + "position World 1E508 190 68 70\narea World 1E508 6D0\n"
                                                    "summon Spirits World 1E538 0 A0=position+1.5,0,1.5 3C=int:0 E0=int:{id} 20=int:{row@4}\n"
-                                                   "summonkeep Range B5=byte:1 B7=byte:0 while 3C=int:0 E4=int:{id}\n"
+                                                   "summonkeep Range B5=byte:1 B7=byte:0 if 3C=int:0 E4=int:{id}\n"
                                                    "unsummon World 1E538 0 28=byte:1\n");
     CHECK(summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon);
     if (summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon) {
@@ -3782,9 +3794,9 @@ static void memoryCatalog()
     CHECK(!memoryLines(summonHead + spiritLine + foesLines +
                        "foesummon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:300 life=24:1000 names=18:9:10000:1000\n") &&
           error.contains("foesummon bosses=")); // a team is a byte
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep World B5=byte:1 while 3C=int:0\n") &&
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep World B5=byte:1 if 3C=int:0\n") &&
           error.contains("no function"));
-    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Missing B5=byte:1 while 3C=int:0\n") &&
+    CHECK(!memoryLines(summonHead + "summon Spirits World 1E538 0 20=int:{id}\nsummonkeep Missing B5=byte:1 if 3C=int:0\n") &&
           error.contains("no base line names Missing"));
     // The Inventory page: the entries' place and form, and how many are used.
     const auto carried = memoryLines(catalogHead + "items X names=10 kind=0 Goods\n"
@@ -4062,17 +4074,19 @@ static void memoryManifest()
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:8\n") && error.contains("a bit is 0 to 7"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:1,1\n") && error.contains("each once"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:0,\n") && error.contains("a bit is 0 to 7"));
-    const auto regen = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health max=4 0.5,1,2 Data 1E508 190 0 138\n");
+    const auto regen = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=0.5,1,2 max=4 Data 1E508 190 0 138\n");
     CHECK(regen && regen->regens.size() == 1 && regen->regens[0].max == 4 && regen->regens[0].percents == std::vector<float>({0.5f, 1, 2}) &&
           regen->regens[0].place.hops.back() == 0x138);
-    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health max=4 0,1 Data 138\n") && error.contains("regen"));
-    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health 1,2 Data 138\n") && error.contains("regen"));
-    const auto gauges = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=7 Data 1E508 190 20 10\n");
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=0,1 max=4 Data 138\n") && error.contains("regen"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=1,2 Data 138\n") && error.contains("regen"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=7 Data 10\n") &&
+          !memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health max=4 1,2 Data 138\n")); // the older kinds: gone
+    const auto gauges = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Resist max=1C count=7 Data 1E508 190 20 10\n");
     CHECK(gauges && gauges->holdMaxes.size() == 1 && gauges->holdMaxes[0].max == 0x1C && gauges->holdMaxes[0].count == 7 &&
           gauges->holdMaxes[0].place.hops.back() == 0x10 && gauges->holdMaxes[0].label == "Resist");
-    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=0 Data 10\n") && error.contains("holdmax"));
-    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist count=7 Data 10\n") && error.contains("holdmax"));
-    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=33 Data 10\n") && error.contains("holdmax"));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Resist max=1C count=0 Data 10\n") && error.contains("max="));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Resist count=7 Data 10\n") && error.contains("max="));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Resist max=1C count=33 Data 10\n") && error.contains("max="));
     const auto whole = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Y Data 8 int:1\n");
     CHECK(whole && whole->holds.at(0).bits == 0);
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data byte:256\n") && error.contains("hold"));
@@ -4412,12 +4426,13 @@ static void red3Manifest()
           error.find("unknown flag +loud") != std::string::npos);
     // The Add items page's lines, all four together; groups and hidden tags.
     const auto items = red3Lines("itembundle ../a.bundle\nitembundle ../b.bundle\nitemfiles gameplay\\items\n"
-                            "texts ../{language}.w3strings\ntextlanguage ja jp\ngroup alchemy_recipe Recipes and diagrams\nhide Quest\n"
+                            "texts ../{language}.w3strings\ntextlanguage ja jp\ngroup alchemy_recipe Recipes and diagrams\nexclude Quest\n"
                             "give additem('{key}',{count})\n");
     CHECK(items && items->catalog() && items->itemBundles.size() == 2 &&
           items->itemFiles == std::vector<std::string>{"gameplay\\items"});
     CHECK(items && items->textLanguages.at("ja") == "jp" && items->groups.at("alchemy_recipe") == "Recipes and diagrams");
     CHECK(items && items->hiddenTags == std::vector<std::string>{"Quest"});
+    CHECK(!red3Lines("root R\nhide Quest\n")); // the older kind: gone, "exclude" as in the Unreal kit
     CHECK(!red3Lines("itembundle ../a.bundle\n") &&
           error.find("together") != std::string::npos);
 

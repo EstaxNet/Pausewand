@@ -7,7 +7,8 @@
 // file is read as the menu reads it. Prints "ok" or what is wrong; exits 1 when anything is.
 // --canonical prints the manifest as its kit understood it, in one written form: two manifests saying the same print
 // the same, the proof that a rewrite of a manifest's lines changed nothing. The Unreal kit's whole manifest (its own
-// toText); the other kits' parts the manifest audit's slices rewrote so far, field by field (their ×N choices).
+// toText); the other kits' parts the manifest audit's slices rewrote so far, field by field (their ×N choices, the
+// memory kit's summonkeep).
 
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
@@ -98,12 +99,40 @@ std::optional<std::string> canonicalOther(std::string_view text, const std::stri
             }
             out += "\n";
         }
+        // A place, every part.
+        const auto place = [](const xm::memory::Place& p) { return std::format("{}+{:x}>{}", p.base, p.offset, listOf(p.hops)); };
+        for (const xm::memory::Hold& h : manifest->holds)
+            out += std::format("hold world={} label={} place={} kind={} value={} bits={}\n", h.world, h.label, place(h.place),
+                               static_cast<int>(h.kind), h.value, h.bits);
+        for (const xm::memory::HoldMax& h : manifest->holdMaxes)
+            out += std::format("hold label={} place={} max={:x} count={}\n", h.label, place(h.place), h.max, h.count);
+        for (const xm::memory::Regen& r : manifest->regens)
+            out += std::format("hold label={} regen={} place={} max={:x}\n", r.label, listOf(r.percents), place(r.place), r.max);
+        if (const auto& camera = manifest->freeCamera) {
+            out += std::format("freecamera view={} move={} actions={} up={} down={} fast={}", place(camera->view), place(camera->move),
+                               camera->actions ? place(*camera->actions) : "-", camera->up, camera->down, camera->fast);
+            for (const auto& held : camera->holds)
+                out += std::format(" hold={}:{}={}", place(held.place), static_cast<int>(held.kind), held.value);
+            out += "\n";
+        }
+        if (const auto& keep = manifest->summonKeep) {
+            // A summon field's every part, as read.
+            const auto fields = [](const std::vector<xm::memory::SummonField>& list) {
+                std::string text;
+                for (const xm::memory::SummonField& f : list)
+                    text += std::format(" {}@{:x}:{}={}/{}/{},{},{}", static_cast<int>(f.source), f.at, static_cast<int>(f.kind), f.number,
+                                        f.rowAt, f.moved[0], f.moved[1], f.moved[2]);
+                return text;
+            };
+            out += std::format("summonkeep function={} fields{} conditions{}\n", keep->function, fields(keep->fields), fields(keep->conditions));
+        }
     } else if (engine == "redengine3") {
         const auto manifest = xm::red3::parseManifest(text, error);
         if (!manifest)
             return std::nullopt;
         for (const xm::red3::MultiplierLine& m : manifest->multipliers)
             out += std::format("choice label={} factors={} paths={}\n", m.label, listOf(m.factors), listOf(m.paths));
+        out += std::format("exclude {}\n", listOf(manifest->hiddenTags));
         for (const xm::red3::FactorLine& f : manifest->factorLines)
             out += std::format("choice label={} factors={} base={} divide={} world={} command={}\n", f.label, listOf(f.factors), f.base,
                                f.divide, f.world, f.command);

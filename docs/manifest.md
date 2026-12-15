@@ -161,7 +161,7 @@ menu version that reads it tells the player to update instead.
 ## Values and effects
 
 ```
-hold <label> <owner> <field> <kind> <hold> [regen <percent>... [by <function> <arguments>]]
+hold <label> [regen=<percent>,...] <owner> <field> <kind> <hold> [by <function> <arguments>]
 hold <label> +effect <owner> <gameplay effect class>
 hold <label> +grant <owner> <gameplay effect class>
 ```
@@ -172,13 +172,13 @@ another form at once, and a quoted `"Super damage"` can group several values.
 A **value** (a `hold` line without a flag) is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
 base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), two fields multiplied
 (`BloodPerSegment*BloodSegmentCount`: a max made of segments; `float` or `gas`), or `=` and a number (`=0`, for a
-"damage taken" counter). After a max field, `regen <percent>` makes it a regeneration instead (`float` or
+"damage taken" counter). With a max field, `regen=<percent>` makes it a regeneration instead (`float` or
 `gas`): the field is raised toward its max by that percent of it each second, never past it, and left alone at 0 (a
 death stays the game's). Several percents, rising, make the row a choice instead of a switch: Off, then each rate
 ("1% a second"), Off at first:
 
 ```
-hold "Health regeneration" PlayerAttributeSet Health gas MaxHealth regen 0.5 1 2
+hold "Health regeneration" regen=0.5,1,2 PlayerAttributeSet Health gas MaxHealth
 ```
 
 Better, when the game has its own function that heals: `by <function> <arguments>` calls it on the owner once a
@@ -186,7 +186,7 @@ second, `{amount}` among its arguments replaced by the health due, rather than w
 updates what shows it and runs its own events.
 
 ```
-hold "Health regeneration" AC_Stats_C Stats[4] float Stats[44] regen 0.5 1 2 by Add_Stat_Value 4 {amount}
+hold "Health regeneration" regen=0.5,1,2 AC_Stats_C Stats[4] float Stats[44] by Add_Stat_Value 4 {amount}
 ```
 
 ```
@@ -291,20 +291,20 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 ## Calling a function on many objects
 
 ```
-each <label> <class> <function> [arguments] [/ arguments] [near <metres>] [when [not] <function> [arguments]]
+each <label> <class> <function> [arguments] [/ arguments] [near <metres>] [if|unless <function> [arguments]]
 ```
 
 While the switch is on, the function is called once on every object of that class (that class exactly), and on the
-ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one walk; the first line of a class gives the `when` for its objects. After `/`, the arguments of a call made when the switch goes off. After `when`, a function of
-the object, with its arguments, that returns true for the objects to act on (false after `when not`); an object for
+ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one walk; the first line of a class gives the condition for its objects. After `/`, the arguments of a call made when the switch goes off. After `if`, a function of
+the object, with its arguments, that returns true for the objects to act on (false after `unless`); an object for
 which that changes is left, and acted on again when it changes back (looked at every 2 s). So a flag the game clears
-is set again. `when` may name a Bool field of the object instead of a function (a flag no function tells). After
+is set again. The condition may name a Bool field of the object instead of a function (a flag no function tells). After
 `near`, only the objects within that many metres of the character, the others once it comes close: items picked up
 as the character walks by.
 
 ```
-each "Travel from anywhere" Quests_C SetFlag text:map_open true when not HasFlag text:map_open
-each "Auto loot" BP_Rubbish_C Pickup near 5 when not bDestroyed
+each "Travel from anywhere" Quests_C SetFlag text:map_open true unless HasFlag text:map_open
+each "Auto loot" BP_Rubbish_C Pickup near 5 unless bDestroyed
 ```
 
 A class with `>`, as a button line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
@@ -355,10 +355,12 @@ order "Infinite Health" Invincible "Damage ×5"
 ```
 
 ```
-world <row text> [row text...]
+set world "Travel from anywhere" MapWidget FastTravelEnabled true
 ```
 
-Rows named by world lines show on the World page instead (a button says it on its own line: `button world`): the values shown at its top, the others after its buttons
+A row whose lines say `world` right after their kind shows on the World page instead (`set`, `each`, `choice`,
+`scale`, `show`, `block`, `answer`, `tag`, `literal`, `stop`, `weights`, `tablescale`, and `button world`): the values
+shown at its top, the others after its buttons
 (positions, the map's marker) and before its switches, in the order the order lines give them. For what concerns the world rather than the character, such as
 revealing the map.
 
@@ -371,7 +373,7 @@ section <title> <row text> [row text...]
 A long page in sections: the rows a section line names show under a heading with its title, which the player opens and
 closes (Enter or a click on it, Right opens, Left closes; Left on a row closes its section, but on a slider or a choice,
 which Left steps back). The heading says how many rows it holds and how many of its switches are on. A section belongs
-to the page its rows are on: the Player page, or the World page for rows a world line moved there. Its rows show by kind,
+to the page its rows are on: the Player page, or the World page for rows whose lines say `world`. Its rows show by kind,
 values first, then sliders and choices, then buttons, amounts and pages, then switches, in the order its lines name
 them within a kind; several lines with the same title add to it. On a page in sections, the rows no section
 names show in a last one, "Other"; a page that no section line names a row of shows no headings, as before. Rows are

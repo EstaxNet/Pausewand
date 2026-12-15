@@ -571,7 +571,7 @@ std::string raiseOverlap(const std::vector<Raise>& raises)
 }
 
 constexpr std::string_view kSummonUsage = "summon <Group> <place> <hex>=<byte|int|float>:<number|{id}|{row@<hex>}>|position[+<x>,<y>,<z>]...";
-constexpr std::string_view kSummonKeepUsage = "summonkeep <function> <hex>=<kind>:<value>... while <hex>=<kind>:<value>...";
+constexpr std::string_view kSummonKeepUsage = "summonkeep <function> <hex>=<kind>:<value>... if <hex>=<kind>:<value>...";
 constexpr std::string_view kUnsummonUsage = "unsummon <place> <hex>=<kind>:<value>...";
 
 // A summon line's field, "E0=int:{id}", "20=int:{row@4}", "28=byte:1" or "A0=position+1.5,0,1.5"; none when it does
@@ -879,36 +879,34 @@ std::optional<Characters> charactersOf(const std::vector<std::string>& words, st
 }
 
 // A holdmax line's switch, "<label> max=<hex> count=<n> <place>"; none (with `why` from the row) when it does not read.
-std::optional<HoldMax> holdMaxOf(const std::string& rest, std::string& why)
+// A hold with max= and count=: the ints held at their most (on the Player page).
+std::optional<HoldMax> holdMaxOf(const syntax::Row& row, std::string& why)
 {
     constexpr std::uint32_t kMostInts = 32; // more ints held in a row is no gauge list: a typo
-    const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"max", "count"}, {}, why))
+    if (row.page == syntax::Page::World || !syntax::onlyKnown(row, {"max", "count"}, {}, why))
         return std::nullopt;
-    const auto max = wholeNumber<std::uint32_t>(row->option("max"), 16);
-    const auto count = wholeNumber<std::uint32_t>(row->option("count"));
-    const auto place = max && count && *count >= 1 && *count <= kMostInts ? placeOf(wordsOf(row->payload)) : std::nullopt;
+    const auto max = wholeNumber<std::uint32_t>(row.option("max"), 16);
+    const auto count = wholeNumber<std::uint32_t>(row.option("count"));
+    const auto place = max && count && *count >= 1 && *count <= kMostInts ? placeOf(wordsOf(row.payload)) : std::nullopt;
     if (!place)
         return std::nullopt;
-    return HoldMax{row->label, *place, *max, *count};
+    return HoldMax{row.label, *place, *max, *count};
 }
 
 // A regen line's choice, "<label> max=<hex> <percents> <place>"; none (with `why` from the row) when it does not read.
-std::optional<Regen> regenOf(const std::string& rest, std::string& why)
+// A hold with regen=: an int raised toward its most (on the Player page).
+std::optional<Regen> regenOf(const syntax::Row& row, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"max"}, {}, why))
+    if (row.page == syntax::Page::World || !syntax::onlyKnown(row, {"max", "regen"}, {}, why))
         return std::nullopt;
-    const auto max = wholeNumber<std::uint32_t>(row->option("max"), 16);
-    std::vector<std::string> words = wordsOf(row->payload);
-    auto percents = max && words.size() >= 2 ? syntax::numbers(words.front()) : std::nullopt;
+    const auto max = wholeNumber<std::uint32_t>(row.option("max"), 16);
+    auto percents = max ? syntax::numbers(row.option("regen")) : std::nullopt;
     if (!percents || std::ranges::any_of(*percents, [](float percent) { return percent <= 0; }))
         return std::nullopt;
-    words.erase(words.begin());
-    const auto place = placeOf(words);
+    const auto place = placeOf(wordsOf(row.payload));
     if (!place)
         return std::nullopt;
-    return Regen{row->label, std::move(*percents), *place, *max};
+    return Regen{row.label, std::move(*percents), *place, *max};
 }
 
 // A patch line's switch, "<label> <base>[+<hex>] <hex byte>..."; none (with `why` when a byte is wrong) when it does
@@ -1422,13 +1420,22 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     Manifest manifest;
     std::vector<std::pair<int, std::string>> placeBases; // each place's line and base, checked once every base is in
     for (const syntax::Line& line : *read) {
-        const std::string& key = line.kind;
-        const std::string& rest = line.rest;
+        std::string key = line.kind;
+        std::string rest = line.rest;
         std::string why;
         const auto bad = [&](std::string usage) {
             error = syntax::at(line.number, why.empty() ? usage : usage + ": " + why);
             return std::nullopt;
         };
+        // The free camera's aspects: "freecamera move|actions|hold ...", read by the code of their inner kinds
+        // (freecameramove...), which a manifest may not write itself.
+        if (key == "freecameramove" || key == "freecameraactions" || key == "freecamerahold")
+            return bad(std::format("unknown line kind \"{}\" (the free camera's lines are \"freecamera move|actions|hold ...\")", key));
+        if (key == "freecamera") {
+            std::string aspect, after;
+            if (syntax::firstWord(rest, aspect, after) && (aspect == "move" || aspect == "actions" || aspect == "hold"))
+                key = "freecamera" + aspect, rest = after;
+        }
         // A row whose payload holds a place: the row, and its payload's words; none when the row does not read.
         const auto placeRow = [&](std::initializer_list<std::string_view> options, syntax::Pages pages = syntax::Pages::Player,
                                   std::initializer_list<std::string_view> flags = {}) -> std::optional<std::pair<syntax::Row, std::vector<std::string>>> {
@@ -1466,6 +1473,22 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!base)
                 return bad(std::string(kBaseUsage));
             manifest.bases.push_back(std::move(*base));
+        } else if (const auto special = key == "hold" ? syntax::row(rest, syntax::Pages::PlayerOrWorld, why) : std::nullopt;
+                   special && (special->options.contains("regen") || special->options.contains("max") || special->options.contains("count"))) {
+            // A hold with regen= (an int raised toward its most), or with max= and count= (ints held at their most).
+            if (special->options.contains("regen")) {
+                auto regen = regenOf(*special, why);
+                if (!regen)
+                    return bad(std::format("hold <label> regen=<percents: 0.5,1,2...> max=<hex> {}", kPlaceUsage));
+                placeBases.emplace_back(line.number, regen->place.base);
+                manifest.regens.push_back(std::move(*regen));
+            } else {
+                auto held = holdMaxOf(*special, why);
+                if (!held)
+                    return bad(std::format("hold <label> max=<hex> count=<n> {}", kPlaceUsage));
+                placeBases.emplace_back(line.number, held->place.base);
+                manifest.holdMaxes.push_back(std::move(*held));
+            }
         } else if (key == "hold") {
             const std::string usage = std::format("hold [world] <label> {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
             auto row = placeRow({}, syntax::Pages::PlayerOrWorld);
@@ -1485,18 +1508,6 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!place)
                 return bad(usage);
             manifest.holds.push_back({row->first.page == syntax::Page::World, row->first.label, *place, value->first, value->second, bits});
-        } else if (key == "holdmax") {
-            auto held = holdMaxOf(rest, why);
-            if (!held)
-                return bad(std::format("holdmax <label> max=<hex> count=<n> {}", kPlaceUsage));
-            placeBases.emplace_back(line.number, held->place.base);
-            manifest.holdMaxes.push_back(std::move(*held));
-        } else if (key == "regen") {
-            auto regen = regenOf(rest, why);
-            if (!regen)
-                return bad(std::format("regen <label> max=<hex> <percents: 0.5,1,2...> {}", kPlaceUsage));
-            placeBases.emplace_back(line.number, regen->place.base);
-            manifest.regens.push_back(std::move(*regen));
         } else if (key == "patch") {
             auto patch = patchOf(rest, why);
             if (!patch)
@@ -1616,7 +1627,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             const auto place = placed(words);
             if (!place)
-                return bad(std::format("freecameraactions {} [up:<bit>] [down:<bit>] [fast:<bit>]", kPlaceUsage));
+                return bad(std::format("freecamera actions {} [up:<bit>] [down:<bit>] [fast:<bit>]", kPlaceUsage));
             camera.actions = *place;
         } else if (key == "freecamera" || key == "freecameramove" || key == "freecamerahold") {
             std::vector<std::string> words = wordsOf(rest);
@@ -1626,7 +1637,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 words.pop_back();
             const auto place = !hold || value ? placed(words) : std::nullopt;
             if (!place)
-                return bad(std::format("{} {}{}", key, kPlaceUsage, hold ? " <byte:<n>|int:<n>|float:<x>>" : ""));
+                return bad(std::format("{} {}{}", key == "freecamera" ? "freecamera" : "freecamera " + key.substr(std::string_view("freecamera").size()),
+                                       kPlaceUsage, hold ? " <byte:<n>|int:<n>|float:<x>>" : ""));
             FreeCamera& camera = manifest.freeCamera ? *manifest.freeCamera : manifest.freeCamera.emplace();
             if (hold)
                 camera.holds.push_back({*place, value->first, value->second});
@@ -1757,7 +1769,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.summons.push_back(std::move(summon));
         } else if (key == "summonkeep") {
             const std::vector<std::string> words = wordsOf(rest);
-            const auto whileAt = std::ranges::find(words, "while");
+            const auto whileAt = std::ranges::find(words, "if");
             SummonKeep keep;
             const std::vector<std::string> before(words.begin(), whileAt);
             if (words.size() < 2 || whileAt == words.end() ||
