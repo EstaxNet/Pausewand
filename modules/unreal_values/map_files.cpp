@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <utility>
+#include <optional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -113,7 +115,142 @@ struct Sqlite {
     bool complete() const { return open && close && deserialize && prepare && step && finalize && text && number; }
 };
 
-constexpr int kRow = 100; // SQLITE_ROW
+constexpr int kRow = 100, kDone = 101; // SQLITE_ROW, SQLITE_DONE
+
+const Sqlite& sqlite()
+{
+    static const Sqlite loaded;
+    return loaded;
+}
+
+// A database in memory, read only. Its bytes outlive it.
+class Database {
+public:
+    // Why it cannot be read; "" when it can.
+    std::string open(std::span<std::uint8_t> bytes)
+    {
+        constexpr unsigned kReadOnly = 4; // SQLITE_DESERIALIZE_READONLY
+        if (!sqlite().complete())
+            return "no winsqlite3.dll";
+        void* opened = nullptr;
+        if (sqlite().open(":memory:", &opened) != 0)
+            return "SQLite does not open";
+        database_.reset(opened);
+        const auto size = static_cast<long long>(bytes.size());
+        return sqlite().deserialize(opened, "main", bytes.data(), size, size, kReadOnly) == 0 ? "" : "not a SQLite database";
+    }
+    // `each` called for every row the query gives, with the statement to read its columns from; false when it is refused,
+    // or stops before the last row (a damaged database).
+    template <class Each>
+    bool rows(const std::string& query, Each each) const
+    {
+        void* statement = nullptr;
+        if (sqlite().prepare(database_.get(), query.c_str(), -1, &statement, nullptr) != 0 || !statement)
+            return false;
+        int result = 0;
+        while ((result = sqlite().step(statement)) == kRow)
+            each(statement);
+        sqlite().finalize(statement);
+        return result == kDone;
+    }
+
+private:
+    struct Close {
+        void operator()(void* opened) const { sqlite().close(opened); }
+    };
+    std::unique_ptr<void, Close> database_;
+};
+
+// A text column; "" for none.
+std::string textAt(void* statement, int column)
+{
+    const auto* text = reinterpret_cast<const char*>(sqlite().text(statement, column));
+    return text ? text : "";
+}
+
+// ---- A save file's property holding packed bytes (an array of them): the engine's chunks one after the other, each a
+// mark, the size its blocks have once unpacked, the whole's sizes, each block's two sizes, then the blocks (Oodle). An
+// older save of the same game has them as they are, without chunks.
+
+constexpr std::uint64_t kChunkMark = 0x9E2A83C1;
+constexpr std::uint64_t kMostImage = 256u << 20; // more: misread
+
+// A save file's bytes, read at once and the file let go before anything is made of them: the game cannot write its save
+// while it is open here. None when it cannot be read whole.
+std::optional<Bytes> readAtOnce(const std::filesystem::path& file)
+{
+    const HANDLE opened = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (opened == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    LARGE_INTEGER size{};
+    DWORD read = 0;
+    Bytes bytes;
+    if (GetFileSizeEx(opened, &size) && static_cast<std::uint64_t>(size.QuadPart) <= kMostImage)
+        bytes.resize(static_cast<std::size_t>(size.QuadPart));
+    const bool whole = !bytes.empty() && ReadFile(opened, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && read == bytes.size();
+    CloseHandle(opened);
+    return whole ? std::optional(std::move(bytes)) : std::nullopt;
+}
+
+std::optional<std::uint64_t> wordAt(std::span<const std::uint8_t> bytes, std::size_t at)
+{
+    std::uint64_t word = 0;
+    if (at > bytes.size() || bytes.size() - at < sizeof(word))
+        return std::nullopt;
+    std::memcpy(&word, bytes.data() + at, sizeof(word));
+    return word;
+}
+
+// The bytes of `name`'s array, unpacked; empty when there is none, it is cut short (the file being written), or it cannot be.
+Bytes unpackedProperty(std::span<const std::uint8_t> save, const std::string& name, const xm::unreal::containers::Oodle& oodle)
+{
+    const auto after = [&](std::size_t from, const std::string& text) -> std::optional<std::size_t> {
+        const auto found = std::ranges::search(save.subspan(from), std::span(reinterpret_cast<const std::uint8_t*>(text.c_str()), text.size() + 1));
+        return found.empty() ? std::nullopt : std::optional(static_cast<std::size_t>(found.end() - save.begin()));
+    };
+    const auto property = after(0, name);
+    const auto kind = property ? after(*property, "ByteProperty") : std::nullopt;
+    std::uint32_t count = 0;
+    constexpr std::size_t kBeforeCount = 1; // a byte: no id
+    if (!kind || save.size() - *kind < kBeforeCount + sizeof(count))
+        return {};
+    std::memcpy(&count, save.data() + *kind + kBeforeCount, sizeof(count));
+    std::size_t at = *kind + kBeforeCount + sizeof(count);
+    if (count > save.size() - at)
+        return {};
+    save = save.first(at + count);
+    if (wordAt(save, at) != kChunkMark)
+        return Bytes(save.begin() + static_cast<std::ptrdiff_t>(at), save.end());
+    if (!oodle)
+        return {};
+    Bytes out;
+    while (at < save.size()) {
+        constexpr std::size_t kWord = 8;
+        const auto whole = wordAt(save, at + 3 * kWord);
+        if (wordAt(save, at) != kChunkMark || !whole || *whole > kMostImage - out.size())
+            return {};
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> blocks; // packed, plain
+        std::size_t next = at + 4 * kWord;
+        for (std::uint64_t plain = 0; plain < *whole; next += 2 * kWord) {
+            const auto packed = wordAt(save, next), size = wordAt(save, next + kWord);
+            if (!packed || !size || !*size || *size > *whole - plain)
+                return {};
+            blocks.emplace_back(*packed, *size);
+            plain += *size;
+        }
+        for (const auto& [packed, size] : blocks) {
+            const std::size_t from = out.size();
+            if (packed > save.size() - next)
+                return {};
+            out.resize(from + static_cast<std::size_t>(size));
+            if (!oodle(save.subspan(next, static_cast<std::size_t>(packed)), std::span(out).subspan(from)))
+                return {};
+            next += static_cast<std::size_t>(packed);
+        }
+        at = next;
+    }
+    return out;
+}
 
 } // namespace
 
@@ -153,43 +290,51 @@ std::vector<Place> places(const PwHost* host, const std::string& path, const std
         host->log(host, std::format("map: {} not read: {}", path, why).c_str());
         return std::vector<Place>{};
     };
-    const Sqlite sqlite;
-    if (!sqlite.complete())
-        return fail("no winsqlite3.dll");
     auto bytes = containers::file(containers::folder(), path, containers::gameOodle());
     if (!bytes)
         return fail("no such file in the game's .pak files");
-    void* opened = nullptr;
-    if (sqlite.open(":memory:", &opened) != 0)
-        return fail("SQLite does not open");
-    const std::unique_ptr<void, int (*)(void*)> database(opened, sqlite.close); // closed before the bytes go
-    constexpr unsigned kReadOnly = 4; // SQLITE_DESERIALIZE_READONLY
-    if (sqlite.deserialize(database.get(), "main", bytes->data(), static_cast<long long>(bytes->size()), static_cast<long long>(bytes->size()), kReadOnly) != 0)
-        return fail("not a SQLite database");
+    Database database;
+    if (const std::string why = database.open(*bytes); !why.empty())
+        return fail(why);
     for (std::size_t kind = 0; kind < kinds.size(); ++kind)
         for (const xm::ManifestWorldMap::PinTable& table : kinds[kind].tables) {
             // The names are the manifest's, letters, digits and _ only (checked when it was read).
-            void* statement = nullptr;
-            for (const std::string_view columns : {"XPos, YPos, ZPos, *", "LocationX, LocationY, LocationZ, *"})
-                if (!statement) {
-                    const std::string text = std::format("SELECT {} FROM {}{}", columns, table.table,
-                                                         table.column.empty() ? "" : " WHERE " + table.column + " <> 0");
-                    sqlite.prepare(database.get(), text.c_str(), -1, &statement, nullptr);
-                }
-            if (!statement) {
+            const auto read = [&](std::string_view columns) {
+                const std::string where = table.column.empty() ? "" : " WHERE " + table.column + " <> 0";
+                return database.rows(std::format("SELECT {}, * FROM {}{}", columns, table.table, where), [&](void* row) {
+                    const std::string name = textAt(row, 3); // the table's first column
+                    const std::array<double, 3> at{sqlite().number(row, 0), sqlite().number(row, 1), sqlite().number(row, 2)};
+                    if (!name.empty() && name.starts_with(table.prefix) && at != std::array<double, 3>{}) // all 0: a row never placed
+                        found.push_back({kind, name, at});
+                });
+            };
+            if (!read("XPos, YPos, ZPos") && !read("LocationX, LocationY, LocationZ"))
                 host->log(host, std::format("map: no table {} with a place in {}", table.table, path).c_str());
-                continue;
-            }
-            while (sqlite.step(statement) == kRow) {
-                const auto* name = reinterpret_cast<const char*>(sqlite.text(statement, 3)); // the table's first column
-                const std::array<double, 3> at{sqlite.number(statement, 0), sqlite.number(statement, 1), sqlite.number(statement, 2)};
-                if (name && std::string_view(name).starts_with(table.prefix) && at != std::array<double, 3>{}) // all 0: a row never placed
-                    found.push_back({kind, name, at});
-            }
-            sqlite.finalize(statement);
         }
     host->log(host, std::format("map: {} places from {}", found.size(), path).c_str());
     return found;
+}
+
+std::optional<States> savedStates(const PwHost* host, const std::filesystem::path& file, const std::string& image, const std::string& table)
+{
+    States states;
+    const auto save = readAtOnce(file);
+    Bytes bytes = save ? unpackedProperty(*save, image, xm::unreal::containers::gameOodle()) : Bytes{};
+    constexpr std::string_view kHeader = "SQLite format 3"; // after the sizes the game writes first
+    const auto start = std::ranges::search(bytes, kHeader, [](std::uint8_t a, char b) { return a == static_cast<std::uint8_t>(b); });
+    Database database;
+    std::string why = !save ? "cannot be read now" : start.empty() ? "no whole database in " + image : database.open(std::span(start.begin(), bytes.end()));
+    if (why.empty() && !database.rows("SELECT * FROM " + table, [&](void* row) {
+            states[textAt(row, 0)] = static_cast<int>(sqlite().number(row, 1));
+        }))
+        why = "no table " + table + ", or damaged";
+    const std::u8string name = file.filename().u8string();
+    const std::string say = std::format("map: {}: {}", std::string(name.begin(), name.end()), why.empty() ? std::format("{} states", states.size()) : why);
+    static std::string said; // a save that cannot be read is tried again every few seconds: said once
+    if (say != said)
+        host->log(host, say.c_str());
+    said = say;
+    return why.empty() ? std::optional(std::move(states)) : std::nullopt;
 }
 
 } // namespace mapfiles

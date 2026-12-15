@@ -13,6 +13,7 @@ date; until then, everything is under "Unreleased".
 
 - Unreal kit, listed items: for a game that keeps its items in a database, the manifest lists their ids by kind (`catalog +kind`); their names and descriptions come from the game's own function (`catalog ... title=... describe=...`), their pictures from its table, how many are carried from its count (`carried <class> <function> ...`). `text:{id}` and `-{count}` in the calls.
 - Unreal kit: a map drawn from a virtual texture (`worldmap ... chunk:<id>`) and places kept in a SQLite database (`map pins sqlite:...`, `map pin ... types=<tables> names=... travel=...`), both read from the game's own files, never encrypted ones.
+- Unreal kit, maps: a building by floors, the one the character stands on shown (`worldmap ... floors=...`, `{floor}` in the path); the places of a database with the state of each, asked of the game or read in the player's save (`map pins sqlite:... state=... slots=... done=... known=...`): what is done leaves the map and counts in its kind's progress, what is not found yet can be hidden.
 - Unreal kit, summons: creatures made by the game's own id (`text:{row}`, `{world}` in the summoner's words), named by a function of the game (`summoner table ... <Class.Function>`), their picture from another row (`row Wolf=WolfPicture`).
 
 ### Fixed

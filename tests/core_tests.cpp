@@ -1690,6 +1690,30 @@ static void manifestParsing()
         const auto ofFilesAgain = parseManifest(toText(*ofFiles), error);
         CHECK(ofFilesAgain && toText(*ofFilesAgain) == toText(*ofFiles) && ofFilesAgain->worldMaps[0].pinKinds[1].travelFunction == "GoTo");
     }
+    // A building by floors: a picture each, the one of the character's height.
+    const std::string floorsMap = "worldmap Castle grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=1 floors=-100,0,250.5 /Game/F_{floor}.F_{floor} 0x10\n";
+    const auto castle = parseManifest(floorsMap, error);
+    const std::vector<double> heights{-100, 0, 250.5};
+    CHECK(castle && castle->worldMaps[0].floors == heights && castle->worldMaps[0].offsets.size() == 1);
+    CHECK(castle && castle->worldMaps[0].floorAt(-500) == 0 && castle->worldMaps[0].floorAt(-1) == 0 && castle->worldMaps[0].floorAt(0) == 1 &&
+          castle->worldMaps[0].floorAt(9000) == 2);
+    CHECK(castle && toText(*parseManifest(toText(*castle), error)) == toText(*castle) && toText(*castle).contains("floors=-100,0,250.5 /Game"));
+    CHECK(!parseManifest("worldmap Castle grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=1 floors=1,2 /Game/F.F 0x10\n", error)); // no {floor}
+    CHECK(!parseManifest("worldmap Castle grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=1 floors=2,1 /Game/F_{floor}.F 0x10\n", error)); // falling
+    const std::string plainMap = "worldmap Land grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=1 /Game/T.T 0x10\n";
+    const auto withState = parseManifest(plainMap + "map pins sqlite:a.db state=MapManager.GetState done=11 known=2,9\n"
+                                                    "map pin Chests types=Chests icon=chest\n", error);
+    CHECK(withState && withState->worldMaps[0].pinsHaveState() && withState->worldMaps[0].pinsDone == 11 && withState->worldMaps[0].pinsKnown.size() == 2);
+    CHECK(withState && toText(*parseManifest(toText(*withState), error)) == toText(*withState) && withState->worldMaps[0].pinsClass == "MapManager");
+    CHECK(!parseManifest(plainMap + "map pins sqlite:a.db state=MapManager.GetState done=11\n", error)); // no known states
+    CHECK(!parseManifest(plainMap + "mappins sqlite:a.db MapManager GetState 11 2\n", error)); // no done=, known=: refused, not read past their end
+    const auto ofSave = parseManifest(plainMap + "map pins sqlite:a.db state=sqlite:RawImage/PlaceStates slots=SaveManager.GetAuto,GetUser done=11 known=2,9\n"
+                                                 "map pin Chests types=Chests icon=chest\n", error);
+    CHECK(ofSave && ofSave->worldMaps[0].pinsSaveTable == "PlaceStates" && ofSave->worldMaps[0].pinsSaveImage == "RawImage" &&
+          ofSave->worldMaps[0].pinsSlotsFunctions.size() == 2 && ofSave->worldMaps[0].pinsHaveState() && ofSave->worldMaps[0].pinsDone == 11);
+    CHECK(ofSave && toText(*parseManifest(toText(*ofSave), error)) == toText(*ofSave) && toText(*ofSave).contains("slots=SaveManager.GetAuto,GetUser"));
+    CHECK(!parseManifest(plainMap + "map pins sqlite:a.db state=sqlite:RawImage/Place;DROP slots=S.Get done=11 known=2\n", error)); // not a table's name
+    CHECK(!parseManifest(plainMap + "map pins sqlite:a.db state=sqlite:RawImage slots=S.Get done=11 known=2\n", error));            // no table
     CHECK(!parseManifest("worldmap Land grid=1x1 tile=128 right=+X up=-Y origin=0,0 scale=1 chunk:00112233445566778899aabb\nmap pins sqlite:\n", error));       // no path
     CHECK(!parseManifest("worldmap Land grid=1x1 tile=128 right=+X up=-Y origin=0,0 scale=1 chunk:00112233445566778899aabb\nmap pins sqlite:a\n"
                          "map pin Chests types=Misc;DROP icon=chest\n", error)); // not a table's name

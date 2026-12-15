@@ -356,17 +356,18 @@ std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintpt
 // shortcut: the string returned is never freed (a name, once per session).
 std::string textBy(const xm::unreal::Reader& ue, const PwHost& host, const std::string& function, const std::string& key)
 {
+    constexpr std::int32_t kLongest = 1024; // characters: a name
     const std::size_t dot = function.rfind('.');
     const std::uintptr_t structure = dot == std::string::npos ? 0 : classNamed(ue, host, function.substr(0, dot));
     const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
     const std::uintptr_t called = library ? calls::findFunction(ue, ue.classOf(library), function.substr(dot + 1)) : 0;
-    const xm::unreal::Access access{.read = [&host](std::uintptr_t at, void* to, std::size_t size) { return host.read(at, to, size); }};
+    const auto read = [&host](std::uintptr_t at, void* to, std::size_t size) { return host.read(at, to, size); };
     std::vector<std::uint8_t> params;
-    if (!called || !calls::fillParams(ue, access.read, called, {"text:" + key}, params).empty() || !calls::call(library, called, params.data()).empty())
+    if (!called || !calls::fillParams(ue, read, called, {"text:" + key}, params).empty() || !calls::call(library, called, params.data()).empty())
         return {};
     for (const xm::unreal::Field& p : ue.fields(called))
         if (p.flags & xm::unreal::kReturnParm && p.type == "StrProperty")
-            if (std::string text = xm::unreal::readString(access, params.data() + p.offset); !xm::unreal::untranslated(text, key))
+            if (std::string text = stringOf(host, params.data() + p.offset, kLongest); !xm::unreal::untranslated(text, key))
                 return text;
     return {};
 }

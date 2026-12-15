@@ -10,6 +10,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -212,12 +213,39 @@ std::optional<std::vector<int>> byteList(std::string_view text)
     }
 }
 
+// Whether a table's or a column's name may go into a query: letters, digits and _ only.
+bool databaseName(const std::string& name)
+{
+    return !name.empty() && std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) || c == '_'; });
+}
+
 // A map pins line's words (as its inner line) into the map's; false when one is missing or wrong.
 bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
 {
     std::istringstream parts(rest);
     const std::vector<std::string> w{std::istream_iterator<std::string>(parts), {}};
-    if (w.size() == 1 && w[0].starts_with(ManifestWorldMap::kDatabase) && w[0].size() > ManifestWorldMap::kDatabase.size()) {
+    constexpr std::size_t kWithState = 5; // the database, class, function, done=, known=
+    constexpr std::size_t kWithSave = 7;  // the database, the save's property, its table, class, functions, done=, known=
+    if (!w.empty() && (w.size() == 1 || w.size() == kWithState || w.size() == kWithSave) && w[0].starts_with(ManifestWorldMap::kDatabase) &&
+        w[0].size() > ManifestWorldMap::kDatabase.size()) {
+        if (w.size() > 1) {
+            if (!w[w.size() - 2].starts_with("done=") || !w.back().starts_with("known="))
+                return false;
+            const auto done = byteList(std::string_view(w[w.size() - 2]).substr(std::string_view("done=").size()));
+            const auto known = byteList(std::string_view(w.back()).substr(std::string_view("known=").size()));
+            if (!done || done->size() != 1 || !known)
+                return false;
+            map.pinsDone = done->front(), map.pinsKnown = *known;
+        }
+        if (w.size() == kWithState)
+            map.pinsClass = w[1], map.pinsStateFunction = w[2];
+        if (w.size() == kWithSave) {
+            map.pinsSaveImage = w[1], map.pinsSaveTable = w[2], map.pinsSlotsClass = w[3];
+            for (const auto function : std::views::split(w[4], ','))
+                map.pinsSlotsFunctions.emplace_back(std::string_view(function));
+            if (!databaseName(map.pinsSaveTable) || std::ranges::contains(map.pinsSlotsFunctions, std::string()))
+                return false;
+        }
         map.pinsTable = w[0];
         return true;
     }
@@ -256,11 +284,7 @@ std::vector<ManifestWorldMap::PinTable> pinTables(std::string_view text)
         if (const std::size_t colon = one.find(':'); colon != std::string_view::npos)
             table.prefix = one.substr(colon + 1), one = one.substr(0, colon);
         table.table = one;
-        // Names that go into a query: letters, digits and _ only.
-        const auto plain = [](const std::string& name) {
-            return std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) || c == '_'; });
-        };
-        if (table.table.empty() || !plain(table.table) || !plain(table.column))
+        if (!databaseName(table.table) || !(table.column.empty() || databaseName(table.column)))
             return {};
         tables.push_back(std::move(table));
         start = end + 1;
@@ -280,12 +304,26 @@ std::string pinTablesText(const std::vector<ManifestWorldMap::PinTable>& tables)
 std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
 {
     std::istringstream parts(rest);
-    const std::vector<std::string> words{std::istream_iterator<std::string>(parts), {}};
+    std::vector<std::string> words{std::istream_iterator<std::string>(parts), {}};
+    std::vector<double> floors;
+    constexpr std::string_view kFloors = "floors=";
+    if (const auto given = std::ranges::find_if(words, [&](const std::string& word) { return word.starts_with(kFloors); }); given != words.end()) {
+        for (const auto part : std::views::split(std::string_view(*given).substr(kFloors.size()), ',')) {
+            const std::string_view text(part);
+            double height = 0;
+            const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), height);
+            if (failure != std::errc{} || end != text.data() + text.size() || (!floors.empty() && height <= floors.back()))
+                return std::nullopt;
+            floors.push_back(height);
+        }
+        words.erase(given);
+    }
     constexpr std::size_t kLeastWords = 9; // the label, six options, the path, an offset
     const bool ofChunk = words.size() >= kLeastWords - 1 && words[kLeastWords - 2].starts_with(ManifestWorldMap::kChunk);
     if (ofChunk ? words.size() != kLeastWords - 1 : words.size() < kLeastWords) // a chunk takes no offset
         return std::nullopt;
     ManifestWorldMap map{.label = words[0]};
+    map.floors = std::move(floors);
     const auto option = [&](std::size_t k, std::string_view key) -> std::optional<std::string> {
         return words[k].starts_with(key) ? std::optional(words[k].substr(key.size())) : std::nullopt;
     };
@@ -312,6 +350,8 @@ std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
         map.rows <= 0 || map.tile <= 0 || map.scale <= 0 || (!ofChunk && !parseOffsets(words, kLeastWords - 1, map.offsets)))
         return std::nullopt;
     map.path = words[kLeastWords - 2];
+    if (map.path.contains(ManifestWorldMap::kFloor) == map.floors.empty() || (ofChunk && !map.floors.empty()))
+        return std::nullopt; // floors and no picture each, or the other way round
     const std::string_view id = ofChunk ? std::string_view(map.path).substr(ManifestWorldMap::kChunk.size()) : std::string_view();
     if (ofChunk && (id.size() != ManifestWorldMap::kChunkDigits || map.tile % ManifestWorldMap::kChunkTile != 0 ||
                     !std::ranges::all_of(id, [](unsigned char c) { return std::isxdigit(c) != 0; })))
@@ -881,7 +921,7 @@ std::string mapUsage(std::string_view aspect)
         {"regions", "map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]"},
         {"pins", "map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> "
                  "library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...]"},
-        {"pin", "map pin \"<label>\" types=<type>[,<type>...] icon=<icon>, or after map pins sqlite:... types=<table>[:<prefix>][?<column>][,...] "
+        {"pin", "map pin \"<label>\" types=<type>[,<type>...] icon=<icon>, or after map pins sqlite:<path> [state=<class>.<function>|sqlite:<save's property>/<table> [slots=<class>.<function>[,...]] done=<state> known=<state>[,...]] types=<table>[:<prefix>][?<column>][,...] "
                 "icon=<icon> [names=<class>.<function>] [travel=<class>.<function>]"},
         {"marker", "map marker <class> at=<hex offset> [check=<class>.<function> [arguments]]"},
     };
@@ -953,6 +993,15 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
                                          named["stateof"], named["done"], named["known"])}};
     else if (aspect == "pins" && fits(1, false, {}, {}) && positional[0].starts_with(ManifestWorldMap::kDatabase))
         older = {{"mappins", positional[0]}};
+    else if (aspect == "pins" && fits(1, false, {"state", "slots", "done", "known"}, {}) && positional[0].starts_with(ManifestWorldMap::kDatabase) &&
+             named["state"].starts_with(ManifestWorldMap::kDatabase) && !classAndFunction(named["slots"]).empty()) {
+        const std::string image = named["state"].substr(ManifestWorldMap::kDatabase.size()); // "Property/Table"
+        if (const std::size_t slash = image.find('/'); slash != std::string::npos && slash > 0 && slash + 1 < image.size())
+            older = {{"mappins", std::format("{} {} {} {} done={} known={}", positional[0], image.substr(0, slash), image.substr(slash + 1),
+                                             classAndFunction(named["slots"]), named["done"], named["known"])}};
+    } else if (aspect == "pins" && fits(1, false, {"state", "done", "known"}, {}) && positional[0].starts_with(ManifestWorldMap::kDatabase) &&
+             !classAndFunction(named["state"]).empty())
+        older = {{"mappins", std::format("{} {} done={} known={}", positional[0], classAndFunction(named["state"]), named["done"], named["known"])}};
     else if (aspect == "pin" && fits(1, false, {"types", "icon"}, {"names", "travel"}) &&
              (!named.contains("names") || !classAndFunction(named["names"]).empty()) &&
              (!named.contains("travel") || !classAndFunction(named["travel"]).empty())) {
@@ -2105,9 +2154,13 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     if (manifest.artwork)
         text += "artwork " + manifest.artwork->path + offsetsText(manifest.artwork->offsets) + "\n";
     for (const ManifestWorldMap& map : manifest.worldMaps) { // each with the lines after it that are its own
-        text += std::format("worldmap {} grid={}x{} tile={} right={}{} up={}{} origin={},{} scale={} {}{}\n", map.label, map.columns,
+        std::string floorsText;
+        for (const double height : map.floors)
+            floorsText += std::format("{}{}", floorsText.empty() ? "floors=" : ",", height);
+        floorsText += floorsText.empty() ? "" : " ";
+        text += std::format("worldmap {} grid={}x{} tile={} right={}{} up={}{} origin={},{} scale={} {}{}{}\n", map.label, map.columns,
                             map.rows, map.tile, map.rightSign > 0 ? '+' : '-', map.rightAxis, map.upSign > 0 ? '+' : '-',
-                            map.upAxis, map.left, map.bottom, map.scale, map.path, offsetsText(map.offsets));
+                            map.upAxis, map.left, map.bottom, map.scale, floorsText, map.path, offsetsText(map.offsets));
         if (!map.projectClass.empty())
             text += std::format("map project {}.{} maps={}\n", map.projectClass, map.projectFunction, map.projectMap);
         if (!map.labelTable.empty())
@@ -2119,7 +2172,17 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             return out;
         };
         if (map.pinsDatabase()) {
-            text += "map pins " + map.pinsTable + "\n";
+            text += "map pins " + map.pinsTable;
+            if (!map.pinsSaveTable.empty()) {
+                text += std::format(" state=sqlite:{}/{} slots={}.", map.pinsSaveImage, map.pinsSaveTable, map.pinsSlotsClass);
+                for (const std::string& function : map.pinsSlotsFunctions)
+                    text += (&function == &map.pinsSlotsFunctions.front() ? "" : ",") + function;
+            } else if (map.pinsHaveState()) {
+                text += std::format(" state={}.{}", map.pinsClass, map.pinsStateFunction);
+            }
+            if (map.pinsHaveState())
+                text += std::format(" done={} known={}", map.pinsDone, listText(map.pinsKnown));
+            text += "\n";
             for (const ManifestWorldMap::PinKind& kind : map.pinKinds) {
                 text += std::format("map pin \"{}\" types={} icon={}", kind.label, pinTablesText(kind.tables), kind.icon);
                 if (!kind.namesClass.empty())

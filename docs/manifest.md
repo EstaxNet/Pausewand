@@ -1030,6 +1030,14 @@ The world axis to the picture's right and the one up, each with its sign; `origi
 the picture's left and bottom edges, `scale` the pixels per world unit. The character shows on it. The offsets as for
 `icon`. Calibrated from two far apart places: their world positions and where the game's own map shows them.
 
+A building the game draws floor by floor takes `floors=` before the path: the height each floor starts at, rising, with
+`{floor}` in the path (`01` the first). The picture shown is the floor the character stands on; they are on this map only
+within its picture, so its line comes before the world's.
+
+```
+worldmap Castle grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=0.02 floors=-500,0,450 /Game/UI/T_Castle_{floor}.T_Castle_{floor} 0xA8 0x10 0xC0 0x20
+```
+
 A map the game draws from a virtual texture has no texture to load whole: its path is then `chunk:` and the id (24 hex
 digits) of the file holding its tiles in the game's IoStore containers (a `.ubulk`), without offsets. The menu reads the
 file itself: tiles of 128 pixels with a border of 4, BC3, each packed with zlib, the most detailed first in Morton order;
@@ -1048,7 +1056,7 @@ map project <object class>.<function> maps=<map id>[,<map id>...]
 map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]
 map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...]
 map pin "<label>" types=<type>[,<type>...] icon=<icon>
-map pins sqlite:<path in the game's .pak files>
+map pins sqlite:<path in the game's .pak files> [state=<class>.<function>|sqlite:<save's property>/<table> [slots=<class>.<function>[,...]] done=<state> known=<state>[,<state>...]]
 map pin "<label>" types=<table>[:<prefix>][?<column>],... icon=<icon> [names=<class>.<function>] [travel=<class>.<function>]
 map label <DataTable path> row=<row> text=<its text field>
 ```
@@ -1091,7 +1099,12 @@ of the `known=` states it is uncovered; else not yet.
 `map pins sqlite:...`: the places of a SQLite database the game ships in a `.pak` (`MyGame/Content/Data/Game.sqlite`),
 read by the menu and opened by the SQLite Windows carries (`winsqlite3.dll`). A kind lists its tables: their rows with a
 place (columns `XPos`, `YPos`, `ZPos` or `LocationX`, `LocationY`, `LocationZ`), those whose name (the first column)
-starts with the prefix, and whose column after `?` is not 0; a row at 0, 0, 0 was never placed and is left out. Whether they are found or taken is not known: no progress.
+starts with the prefix, and whose column after `?` is not 0; a row at 0, 0, 0 was never placed and is left out. `state=` is a
+function of a live object giving the state of a row by its name (a number): `done=` is taken (counted, not drawn), those
+of `known=` uncovered, the others not yet; without it, no progress is shown. Or `state=sqlite:<property>/<table>`
+with `slots=<class>.<function>[,<function>...]`: the state as the player's save has it, for a game that keeps it in a
+database packed in its saves. The functions list the character's slots (arrays of entries starting with a slot's name);
+the newest of their files is read, again each time the game writes one: the table's rows are a name and a number.
 `names=` is a static function giving a row's name in the game's language; `travel=` the game's own travel, a function
 of a live object taking the row's name, when such a place is clicked twice.
 

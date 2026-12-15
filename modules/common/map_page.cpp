@@ -1113,7 +1113,7 @@ void draw(PwCanvas* canvas, void*)
     static const std::vector<Place> kNone;
     const std::vector<Place>& all = index < g_last.places.size() ? g_last.places[index] : kNone;
     const std::vector<const Place*> places = shownPlaces(all);
-    const bool reachable = g_last.playerLayer == index && g_last.playerDirect;
+    const bool reachable = g_last.playerDirect && (g_last.playerLayer == index || (index < g_last.reached.size() && g_last.reached[index]));
     g_host->drawRect(canvas, 0, 0, width, height, kLand, 0, 0);
     if (!g_source.ready(index)) {
         drawLoading(canvas);

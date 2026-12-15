@@ -73,6 +73,7 @@ struct Snapshot {
     bool playerDirect = false; // on its layer's own map
     std::vector<std::vector<Place>> places;
     std::vector<std::string> layerNames; // by layer, as the game names them (already in its language); "" or none: the label
+    std::vector<bool> reached; // by layer: a move goes there from the character's layer too (the same world); none: its own only
 };
 
 // All on the render thread, quick (what they give read earlier on the kit's own thread).

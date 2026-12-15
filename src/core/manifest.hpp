@@ -72,6 +72,7 @@
 
 #include "core/manifest_syntax.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -188,6 +189,15 @@ struct ManifestWorldMap {
     std::string path; // a texture's; or "chunk:" and the id of the game's file holding a virtual texture's tiles (no offsets)
     std::vector<std::int32_t> offsets;
     static constexpr std::string_view kChunk = "chunk:";
+    // A building drawn floor by floor, a picture each ({floor} in the path: 01, 02...): the height each starts at, rising
+    // (floors=<height>,<height>...). The one shown is the character's; they are on this map only within its picture.
+    std::vector<double> floors;
+    static constexpr std::string_view kFloor = "{floor}";
+    std::size_t floorAt(double height) const // the last one starting below, else the first
+    {
+        const auto above = std::ranges::upper_bound(floors, height);
+        return above == floors.begin() ? 0 : static_cast<std::size_t>(above - floors.begin()) - 1;
+    }
     static constexpr std::size_t kChunkDigits = 24; // its id's, in hex
     static constexpr int kChunkTile = 128;          // a virtual texture's tiles, in pixels: `tile` is a multiple of it
     // Its places (map places and map place lines, after it): the DataTable holding them, the field of a row with its place
@@ -220,7 +230,8 @@ struct ManifestWorldMap {
     // pinsStride bytes apart); a library's functions give an id's world place and its state. A pin in state pinsDone
     // is taken; in one of pinsKnown, uncovered; in another or none, not yet.
     // With a database (pinsTable "sqlite:<its path in the game's .pak files>"), the kinds are its tables instead: each
-    // row a pin, its name and its place in the table's own columns, its state not known.
+    // row a pin, its name and its place in the table's own columns. Their state, when the game tells it, asked by name: a
+    // function of a live object (pinsClass, pinsStateFunction) taking the row's name; pinsDone and pinsKnown as above.
     struct PinTable {
         std::string table, prefix, column; // "Table[:<its names' start>][?<a column, for the rows where it is not 0>]"
     };
@@ -233,6 +244,12 @@ struct ManifestWorldMap {
     };
     static constexpr std::string_view kDatabase = "sqlite:";
     bool pinsDatabase() const { return pinsTable.starts_with(kDatabase); }
+    // Or their state as the player's save has it: a table (name, state) of the SQLite database a property of the save file
+    // holds, packed. The files: those the functions of pinsSlotsClass list (an array of entries starting with a slot's name),
+    // the newest one read again each time the game writes it.
+    std::string pinsSaveImage, pinsSaveTable, pinsSlotsClass;
+    std::vector<std::string> pinsSlotsFunctions;
+    bool pinsHaveState() const { return !pinsStateFunction.empty() || !pinsSaveTable.empty(); } // else never taken, always uncovered
     std::string pinsTable, pinsPlace, pinsType, pinsClass, pinsLibrary, pinsPlaceFunction, pinsStateFunction;
     std::int32_t pinsMap = 0, pinsStride = 0;
     int pinsDone = -1;

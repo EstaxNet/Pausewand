@@ -8,6 +8,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,5 +34,17 @@ struct Place {
 // Every such row but those at 0, 0, 0 (never placed). `path`: the database's in the game's .pak files. Empty, the reason in the log, when it cannot be read.
 // A row's name is its first column; its place the columns XPos, YPos, ZPos or LocationX, LocationY, LocationZ.
 std::vector<Place> places(const PwHost* host, const std::string& path, const std::vector<xm::ManifestWorldMap::PinKind>& kinds);
+
+// The states by row name, whatever its case: the games' tables compare their names so (COLLATE NOCASE), and a save may spell
+// one otherwise than the shipped database.
+struct NoCase {
+    bool operator()(const std::string& a, const std::string& b) const { return _stricmp(a.c_str(), b.c_str()) < 0; }
+};
+using States = std::map<std::string, int, NoCase>;
+
+// The states a save file keeps: the rows (a name, a number) of `table`, in the SQLite database packed in the file's
+// property `image`. None, the reason in the log, when it cannot be read, or not whole (the game writing it): to be tried
+// again. The holder's thread.
+std::optional<States> savedStates(const PwHost* host, const std::filesystem::path& file, const std::string& image, const std::string& table);
 
 } // namespace mapfiles
