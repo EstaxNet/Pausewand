@@ -2998,8 +2998,8 @@ static void red4Resources()
     const std::string damagedCount = cr2wProperty(kSlots, kSlotsType, le(std::uint32_t{0xFFFFFFFF}) + slot);
     const auto damaged = xm::red4::readCr2w(cr2wFile(names, {}, kAtlas, damagedCount), error);
     CHECK(damaged && !xm::red4::readAtlas(*damaged, error)); // stops at its end, not at 4 billion items: its bytes, no slots
-    // A journal path's hash, as the game's files hold it (Night City's points of interest, 2026-12-15).
-    CHECK(xm::red4::journalHash("points_of_interest/tarot_minor_collectibles/mq033_minor_knight_of_cups") == 1052230481u);
+    // A journal path's hash: checked once against a game's own list (554 of 554 found, 2026-12-15).
+    CHECK(xm::red4::journalHash("points_of_interest/some_group/one_of_its_points") == 3001377020u);
 
     // A texture, 4 x 2, 8-bit RGBA (no compression written: the default), its rows bottom up: read upright.
     const std::vector<std::string> textureNames = {"", "CBitmapTexture", "width", "Uint32", "height"};
@@ -3067,11 +3067,11 @@ static void red4Manifest()
           manifest->amounts.size() == 1 && manifest->amounts[0].amount == "50" && manifest->descriptions.at("Heal") == "Back to full health.");
     // A title line: its calls, as written.
     // The map: the square drawn, the model's meshes and blocks, the points of interest and the kinds shown.
-    const std::string red4Map = "worldmap \"Night City\" from=-8192,-8192 size=16384 detail=2 levels=6 tile=512\n";
+    const std::string red4Map = "worldmap \"Old Town\" from=-8192,-8192 size=16384 detail=2 levels=6 tile=512\n";
     const auto city = red4Lines(red4Map + "map mesh a\\t.mesh part=terrain at=-2255,-3050\nmap mesh a\\r.mesh part=roads +turned\n"
                                           "map blocks a\\w.xbm least=-1,-2,-3 most=4,5,6 size=197.5\nmap pins a.poi journal=b.journal,c.journal\n"
                                           "map pin \"Assault in Progress\" types=GangWatch,Outpost icon=swords +done\n");
-    CHECK(city && city->worldMap && city->worldMap->label == "Night City" && city->worldMap->x == -8192 && city->worldMap->levels == 6 &&
+    CHECK(city && city->worldMap && city->worldMap->label == "Old Town" && city->worldMap->x == -8192 && city->worldMap->levels == 6 &&
           city->worldMap->models.size() == 2 && city->worldMap->models[0].x == -2255.0f && !city->worldMap->models[0].turned &&
           city->worldMap->models[1].turned && city->worldMap->models[1].part == xm::red4::WorldMap::Part::Roads &&
           city->worldMap->blocks.size() == 1 && city->worldMap->blocks[0].most[2] == 6.0f && city->worldMap->blocks[0].size == 197.5f);
@@ -3599,14 +3599,14 @@ static void memoryCatalog()
     CHECK(!memoryLines(noTexts) && error.contains("names="));
     // A map page: its tiles in the archives, the pieces of the map obtained by their event flags.
     const std::string mapHead = treasuresHead + "mark Items icon=bag +treasure *\narchives Data0 Data1\n";
-    const std::string mapLine = "worldmap \"Lands Between\" area=3C world=8000,7000,0.25 tiles=/menu/t.tpfbhd,/menu/t.tpfbdt "
+    const std::string mapLine = "worldmap \"Far Lands\" area=3C world=8000,7000,0.25 tiles=/menu/t.tpfbhd,/menu/t.tpfbdt "
                                 "masks=/menu/t.mtmskbnd.dcx:0 levels=1,0.75,0.2:0.5:-218.7 pieces=WorldMapPieceParam:0-2,70 flag=4 "
                                 "MENU_MapTile_M00_L{level}_{x}_{y}_{mask}.tpf.dcx\n";
     const auto mapped = memoryLines(mapHead + mapLine);
     CHECK(mapped && mapped->worldMaps.size() == 1);
     if (mapped && mapped->worldMaps.size() == 1) {
         const auto& map = mapped->worldMaps[0];
-        CHECK(map.label == "Lands Between" && map.area == 0x3C && map.x == 8000 && map.z == 7000 && map.scale == 0.25 &&
+        CHECK(map.label == "Far Lands" && map.area == 0x3C && map.x == 8000 && map.z == 7000 && map.scale == 0.25 &&
               map.index == "/menu/t.tpfbhd" && map.data == "/menu/t.tpfbdt" && map.masks == "/menu/t.mtmskbnd.dcx" &&
               map.masksFile == 0 && map.levels == std::vector<xm::memory::Manifest::WorldMap::Level>({{1, 0, 0}, {0.75, 0, 0}, {0.2, 0.5, -218.7}}) && map.table == "WorldMapPieceParam" &&
               map.pieces == std::vector<std::uint32_t>({0, 1, 2, 70}) && map.flag == 4);
@@ -4142,13 +4142,13 @@ static void red3Manifest()
               first.field == "timeLeft" && first.from == "duration" && eachesParsed->heldEaches.at(1).when.empty());
     }
     CHECK(!red3Lines("root CR4Game\nholdeach Potions player.effectManager.effects timeLeft\n") && error.contains("holdeach"));
-    const auto mapped = red3Lines("worldmap Velen world=novigrad size=8625 levels=2-4 tile=1024 ../../content/content0/texture.cache gui_new\\maps\\novigrad\\\n");
-    CHECK(mapped && mapped->worldMaps.size() == 1 && mapped->worldMaps[0].world == "novigrad" && mapped->worldMaps[0].size == 8625 &&
+    const auto mapped = red3Lines("worldmap Vale world=northland size=8625 levels=2-4 tile=1024 ../../content/content0/texture.cache gui_new\\maps\\northland\\\n");
+    CHECK(mapped && mapped->worldMaps.size() == 1 && mapped->worldMaps[0].world == "northland" && mapped->worldMaps[0].size == 8625 &&
           mapped->worldMaps[0].lowest == 2 && mapped->worldMaps[0].highest == 4 && mapped->worldMaps[0].tile == 1024 &&
-          mapped->worldMaps[0].prefix == "gui_new\\maps\\novigrad\\");
-    CHECK(!red3Lines("worldmap Velen world=novigrad size=8625 levels=4-2 tile=1024 c p\n") && error.contains("worldmap"));
-    const auto quoted = red3Lines("worldmap \"White Orchard\" world=prolog_village size=2000 levels=1-3 tile=1024 c p\n");
-    CHECK(quoted && quoted->worldMaps.size() == 1 && quoted->worldMaps[0].label == "White Orchard");
+          mapped->worldMaps[0].prefix == "gui_new\\maps\\northland\\");
+    CHECK(!red3Lines("worldmap Vale world=northland size=8625 levels=4-2 tile=1024 c p\n") && error.contains("worldmap"));
+    const auto quoted = red3Lines("worldmap \"White Field\" world=first_village size=2000 levels=1-3 tile=1024 c p\n");
+    CHECK(quoted && quoted->worldMaps.size() == 1 && quoted->worldMaps[0].label == "White Field");
     const auto pinned = red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p pins=b.bundle:game\\pins.w2em travel=RoadSign,Harbor names=map_location_\n");
     CHECK(pinned && pinned->worldMaps[0].pinsBundle == "b.bundle" && pinned->worldMaps[0].pinsFile == "game\\pins.w2em" &&
           (pinned->worldMaps[0].travel == std::vector<std::string>{"RoadSign", "Harbor"}) && pinned->worldMaps[0].names == "map_location_");
@@ -4224,7 +4224,7 @@ static void red3Manifest()
         CHECK(pins.size() == 1 && pins[0].name == "sign_a" && pins[0].type == "RoadSign" && pins[0].x == 1.5 && pins[0].y == -2.0 && pins[0].z == 3.0);
         CHECK(xm::red3::mapPins(file.substr(0, file.size() - 6)).empty()); // cut short: nothing, no read past the end
     }
-    CHECK(!red3Lines("worldmap Velen world=novigrad size=8625 levels=2-4 c p\n") && error.contains("worldmap"));
+    CHECK(!red3Lines("worldmap Vale world=northland size=8625 levels=2-4 c p\n") && error.contains("worldmap"));
     CHECK(!red3Lines("holdeach Potions player.effects timeLeft=duration\n") && error.contains("root line"));
     const auto manifest = xm::red3::parseManifest(
         "# a comment\ngame Some Game\nexe Game.exe\nengine redengine3\nversion 1.0.0\n"
@@ -4572,13 +4572,13 @@ static void cryManifest()
     // Half an inventory, an unknown key, a continuation with nothing before it, another engine: refused, said why.
     CHECK(!cryLines("carried return list()\n") && error.find("inventory") != std::string::npos);
     CHECK(!cryLines("position return where()\n") && error.find("teleport") != std::string::npos);
-    const auto mapped = cryLines("worldmap Map level=kutnohorsko tiles=../../Data/G.pak:Maps/global_{n}.dds grid=7x5 tile=512 "
+    const auto mapped = cryLines("worldmap Map level=eastland tiles=../../Data/G.pak:Maps/global_{n}.dds grid=7x5 tile=512 "
                                  "affine=0.5,-0.5,100,-0.5,-0.5,2000 places=../../Data/Levels/k/level.pak:objects.xml "
                                  "labels=../../Data/Tables.pak:labels.xml texts=../../Localization/{language}_xml.pak:quest.xml\n");
     CHECK(mapped && mapped->worldMaps.size() == 1);
     if (mapped && mapped->worldMaps.size() == 1) {
         const auto& map = mapped->worldMaps[0];
-        CHECK(map.label == "Map" && map.level == "kutnohorsko" && map.pak == "../../Data/G.pak" && map.tiles == "Maps/global_{n}.dds" &&
+        CHECK(map.label == "Map" && map.level == "eastland" && map.pak == "../../Data/G.pak" && map.tiles == "Maps/global_{n}.dds" &&
               map.columns == 7 && map.rows == 5 && map.tile == 512 && map.first == 0 && map.affine[1] == -0.5 && map.affine[5] == 2000 &&
               map.placesFile == "objects.xml" && map.labelsPak == "../../Data/Tables.pak" && map.textsPak == "../../Localization/{language}_xml.pak");
     }
@@ -4719,9 +4719,9 @@ static void cryManifest()
     CHECK(view && view->place[2] == 3 && view->ahead[1] == 1 && view->up[2] == 1 && view->fov == 0.76);
     CHECK(!cry::parseView("1 2 3 0 1 0 0 0 1") && !cry::parseView("1 2 3 0 1 0 0 0 1 0"));
     // A position as the position line gives it; anything else is no place.
-    const auto place = cry::parsePlace("3010.26 785.94 57.41 kutnohorsko");
-    CHECK(place && place->x == 3010.26 && place->z == 57.41 && place->map == "kutnohorsko");
-    CHECK(!cry::parsePlace("3010.26 785.94 kutnohorsko") && !cry::parsePlace("1 2 3 map extra") && !cry::parsePlace(""));
+    const auto place = cry::parsePlace("3010.26 785.94 57.41 eastland");
+    CHECK(place && place->x == 3010.26 && place->z == 57.41 && place->map == "eastland");
+    CHECK(!cry::parsePlace("3010.26 785.94 eastland") && !cry::parsePlace("1 2 3 map extra") && !cry::parsePlace(""));
     CHECK(!cryLines("value Health a b float\n") && error.find("line 3") != std::string::npos);
     CHECK(!cry::parseManifest("\tstray\nexe G.exe\nengine cryengine\n", error) && error.find("line 1") != std::string::npos);
     CHECK(!cry::parseManifest("exe G.exe\nengine unreal5\nvalue Health a b float\n", error) && error.find("not a CryEngine") != std::string::npos);
