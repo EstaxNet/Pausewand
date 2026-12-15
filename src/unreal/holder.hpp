@@ -61,6 +61,7 @@ public:
     // lowers a value to see it held. Any thread (waits for the pass in progress).
     struct Where {
         std::uintptr_t value = 0, max = 0;
+        std::uintptr_t maxTimes = 0; // a max field "A*B": B's field, the max being A times B; 0 for none
     };
     std::vector<Where> where() const;
     void holdSpeed(std::function<float()> factor)

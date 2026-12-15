@@ -611,7 +611,7 @@ std::vector<Holder::Where> Holder::where() const
     const std::lock_guard guard(lock_);
     std::vector<Where> found;
     for (const auto& item : items_)
-        found.push_back(item->value && item->ready() ? Where{item->address, item->max} : Where{});
+        found.push_back(item->value && item->ready() ? Where{item->address, item->max, item->maxTimes} : Where{});
     return found;
 }
 
