@@ -185,8 +185,11 @@ struct ManifestWorldMap {
     char rightAxis = 'Y', upAxis = 'X';
     int rightSign = 1, upSign = 1;
     double left = 0, bottom = 0, scale = 1;
-    std::string path;
+    std::string path; // a texture's; or "chunk:" and the id of the game's file holding a virtual texture's tiles (no offsets)
     std::vector<std::int32_t> offsets;
+    static constexpr std::string_view kChunk = "chunk:";
+    static constexpr std::size_t kChunkDigits = 24; // its id's, in hex
+    static constexpr int kChunkTile = 128;          // a virtual texture's tiles, in pixels: `tile` is a multiple of it
     // Its places (map places and map place lines, after it): the DataTable holding them, the field of a row with its place
     // (an FTransform or an FVector), and each row shown, by name, with its label (translated when shown).
     // `placesNames`: a row's text field naming it in the game's language (an FText or a localization key), for the rows
@@ -216,10 +219,20 @@ struct ManifestWorldMap {
     // of the game: a live object of pinsClass keeps the pins in a TMap at pinsMap (a 64-bit id first in each element,
     // pinsStride bytes apart); a library's functions give an id's world place and its state. A pin in state pinsDone
     // is taken; in one of pinsKnown, uncovered; in another or none, not yet.
+    // With a database (pinsTable "sqlite:<its path in the game's .pak files>"), the kinds are its tables instead: each
+    // row a pin, its name and its place in the table's own columns, its state not known.
+    struct PinTable {
+        std::string table, prefix, column; // "Table[:<its names' start>][?<a column, for the rows where it is not 0>]"
+    };
     struct PinKind {
         std::vector<int> types;
         std::string icon, label;
+        std::vector<PinTable> tables;
+        // A static function giving a pin's name by its row's, and the game's own travel to it by that name; "" without.
+        std::string namesClass, namesFunction, travelClass, travelFunction;
     };
+    static constexpr std::string_view kDatabase = "sqlite:";
+    bool pinsDatabase() const { return pinsTable.starts_with(kDatabase); }
     std::string pinsTable, pinsPlace, pinsType, pinsClass, pinsLibrary, pinsPlaceFunction, pinsStateFunction;
     std::int32_t pinsMap = 0, pinsStride = 0;
     int pinsDone = -1;
@@ -251,6 +264,12 @@ struct ManifestCall {
 struct ManifestDetail {
     std::string label;
     std::vector<std::string> fields;
+};
+
+// Items a catalog lists by their ids (listed model), under the kind they are shown in.
+struct ManifestKind {
+    std::string category;
+    std::vector<std::pair<std::string, std::string>> items; // id, the row of its picture (the id itself, or "id=Row")
 };
 
 struct ManifestInventory {
@@ -293,10 +312,17 @@ struct ManifestInventory {
     // UTexture::Resource, the resource's RHI texture, its native object. Not reflected: they depend on the engine version.
     std::string iconField;
     std::vector<std::int32_t> iconPath;
+    // Listed model: the game keeps its items out of reflection (a database), so the manifest lists their ids, by kind.
+    // catalogClass is the row structure of the table of pictures; `titled`, the static function giving the text of a key
+    // (an item's id; the id and describeSuffix: its description); `counted`, the function giving how many are carried.
+    std::vector<ManifestKind> kinds;
+    ManifestCall titled, counted;
+    std::string describeSuffix; // "" without descriptions
 
     bool handles() const { return !itemsFunction.empty(); }
     bool rows() const { return !slots.empty(); }
     bool names() const { return !carriedClass.empty(); }
+    bool listed() const { return !titled.function.empty(); }
 };
 
 // A game function the menu shows the result of ("show": a level) or calls from a button ("button": gain a level), on the

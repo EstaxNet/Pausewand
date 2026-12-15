@@ -88,9 +88,9 @@ target_link_libraries(xm_core PRIVATE Zydis) # core/detour: whole instructions m
 
 # Unreal game values held for the player (holder) and calls of game functions (ProcessEvent detour):
 # shared by the player module and creator tools.
-add_library(xm_unreal STATIC src/unreal/calls.cpp src/unreal/holder.cpp src/unreal/inventory.cpp)
+add_library(xm_unreal STATIC src/unreal/calls.cpp src/unreal/holder.cpp src/unreal/inventory.cpp src/unreal/inventory_listed.cpp src/unreal/containers.cpp)
 target_include_directories(xm_unreal PUBLIC src)
-target_link_libraries(xm_unreal PUBLIC xm_core Synchronization PRIVATE Zydis) # Synchronization: WaitOnAddress
+target_link_libraries(xm_unreal PUBLIC xm_core Synchronization PRIVATE Zydis xm_cry) # Synchronization: WaitOnAddress; xm_cry: its zlib reader
 target_compile_definitions(xm_unreal PRIVATE NOMINMAX)
 
 # CryEngine games: Lua chunks run in the game's own script system, on its main thread. Shared by the player module and
@@ -142,9 +142,9 @@ function(pausewand_player_module name)
 endfunction()
 
 # Player module: infinite health, stamina... in Unreal 5 games, from a manifest placed next to it.
-pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/world_map.cpp modules/common/map_page.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/tables.cpp modules/unreal_values/factor_rows.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
+pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp modules/unreal_values/camera.cpp modules/unreal_values/enemies.cpp modules/unreal_values/artwork.cpp modules/unreal_values/world_map.cpp modules/unreal_values/map_files.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/unreal_values/eaches.cpp modules/unreal_values/sets.cpp modules/unreal_values/weights.cpp modules/unreal_values/tables.cpp modules/unreal_values/factor_rows.cpp modules/unreal_values/fov.cpp modules/unreal_values/literals.cpp modules/unreal_values/stops.cpp modules/unreal_values/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp modules/unreal_values/objects.cpp modules/unreal_values/rows.cpp modules/unreal_values/blocks.cpp modules/unreal_values/summons.cpp
             modules/unreal_values/positions.cpp)
-target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_pack winmm)
+target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_cry xm_pack winmm) # xm_cry: its decoder of pixels
 
 # REDengine 3 kit: the game's console commands run on its thread, and its manifests (src/red3).
 add_library(xm_red3 STATIC src/red3/bindings.cpp src/red3/console.cpp src/red3/image.cpp src/red3/objects.cpp src/red3/manifest.cpp src/red3/files.cpp)
@@ -196,7 +196,7 @@ add_executable(pwcheck tools/pwcheck/pwcheck.cpp)
 target_link_libraries(pwcheck PRIVATE xm_core xm_cry xm_red3 xm_red4 xm_memory)
 
 add_executable(core_tests tests/core_tests.cpp)
-target_link_libraries(core_tests PRIVATE xm_core xm_cry xm_red3 xm_red4 xm_memory xm_pack xm_store)
+target_link_libraries(core_tests PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory xm_pack xm_store)
 target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)
 

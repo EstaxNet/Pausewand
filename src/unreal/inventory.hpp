@@ -50,6 +50,12 @@ struct CarriedItem {
     std::uintptr_t tagAddress = 0; // a section's item: the id the game holds it by (a variant's), for its removal
 };
 
+// An FString (character pointer, count with the terminating zero, capacity) as UTF-8.
+std::string readString(const Access& access, const std::uint8_t* bytes);
+
+// Whether a key's text is one the game does not have: it gives the key back in brackets ("[enUS:OldItem]").
+bool untranslated(const std::string& text, const std::string& key);
+
 class Inventory {
 public:
     // `notify` shows a banner to the player.
@@ -127,6 +133,7 @@ private:
         std::uintptr_t owner = 0;
         std::string row;          // rows model: hex bytes of the catalog row, quantity set
         std::uintptr_t entry = 0; // rows model: the carried row
+        std::string id;           // listed model: the item's id, in an argument's {id}
     };
     // Calls a manifest function on `object`; `returned` receives the bytes of its return value.
     std::string call(Reader& ue, std::uintptr_t object, const ManifestCall& what, const Slots& slots,
@@ -136,6 +143,20 @@ private:
     void readRows(Reader& ue, std::uintptr_t inventory);    // the rows model's readCarried
     // Rows model: the catalog from every DataTable of the row structure.
     void buildRows(Reader& ue);
+    void buildListed(Reader& ue);  // the listed model's catalog (inventory_listed.cpp)
+    void readListed(Reader& ue, std::uintptr_t inventory); // the listed model's readCarried
+    std::string listedId(std::uintptr_t definition) const; // an item's id, as the catalog listed it
+    // A function of a class's object (a library's) called with each text, its one string argument, a few per pass of the
+    // game: each call's parameters after it, what it returns at `at`; no blocks when it could not (said in the log).
+    struct Answers {
+        std::int32_t at = -1;
+        std::vector<std::vector<std::uint8_t>> blocks;
+    };
+    Answers askTexts(Reader& ue, const ManifestCall& what, const std::vector<std::string>& texts);
+    std::vector<std::string> translated(Reader& ue, const std::vector<std::string>& keys); // by the listed model's function; "" for none
+    std::unordered_map<std::string, std::uintptr_t> listedPictures(Reader& ue);
+    // The rows of a DataTable, by its RowMap's address: each one's name (an FName) and its bytes.
+    std::vector<std::pair<std::array<std::uint32_t, 2>, std::uintptr_t>> rowsOf(std::uintptr_t rowMap) const;
     void buildNames(Reader& ue);                                  // the names model's catalog
     // One catalog of the names model (the main one, or a section), its rows' titles and descriptions added to the lists.
     std::optional<std::vector<CatalogItem>> namesOf(Reader& ue, const ManifestInventory& source, std::size_t section,
@@ -153,7 +174,7 @@ private:
     std::string rowTitle(Reader& ue, std::uintptr_t row, const std::optional<Field>& titleInRow, std::uintptr_t itemClass,
                          const std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults,
                          const std::function<std::string(std::uintptr_t)>& titleOf);
-    bool quantities() const { return manifest_.handles() || manifest_.rows() || manifest_.names(); } // removes a quantity
+    bool quantities() const { return manifest_.handles() || manifest_.rows() || manifest_.names() || manifest_.listed(); } // removes a quantity
     void setStatus(std::string text);
 
     Access access_;
@@ -174,6 +195,11 @@ private:
     std::int32_t rowSize_ = 0, rowDefinitionOffset_ = -1, rowCountOffset_ = -1; // rows model (worker only)
     std::unordered_map<std::uintptr_t, bool> excludedDefinitions_;               // rows model: kept, never removed
     std::int32_t carriedIdOffset_ = -1;                                          // names model: the carried item's id
+    // Listed model (worker only): each item's id as the game's name ({tag}, and the item's definition: its address), and
+    // the parameters of the call counting it, made once.
+    std::vector<std::array<std::uint32_t, 2>> listedNames_;
+    std::vector<std::vector<std::uint8_t>> countParams_;
+    std::chrono::steady_clock::time_point listedRead_{}; // when they were last counted, none since an add: long to count
     std::unordered_map<std::uintptr_t, std::string> rowTags_; // names model: row -> its id, the texts' cache key (worker)
     std::vector<CarriedItem> sectionCarried_; // the sections' items, as last asked of the game
     std::deque<std::array<std::uint32_t, 2>> sectionIds_; // their ids as the game holds them ({tag} copies from here)

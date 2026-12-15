@@ -32,6 +32,7 @@
 #include "red4/resources.hpp"
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
+#include "unreal/containers.hpp"
 #include "unreal/details.hpp"
 #include "unreal/location.hpp"
 #include "unreal/map_entry.hpp"
@@ -1395,6 +1396,54 @@ static void unrealReflection()
     CHECK(reader.follow(controller, "Pawn/Actor", &parent) == hero && parent == reader.outerOf(hero) && parent == controller);
 }
 
+// An Unreal 5 container of one chunk, stored, with the table of hashes between the chunks' places and the blocks.
+static void writeContainer(const std::filesystem::path& toc, const xm::unreal::containers::ChunkId& id, std::string_view content)
+{
+    const auto put = [](std::string& out, std::uint64_t value, std::size_t bytes) {
+        for (std::size_t i = 0; i < bytes; ++i)
+            out += static_cast<char>(value >> (8 * i) & 0xFF);
+    };
+    constexpr std::size_t kHeader = 144, kSeedsAt = 84, kUnseededAt = 96;
+    std::string text = "-==--==--==--==-";
+    put(text, 8, 4); // its version
+    for (const std::uint32_t value : {144u, 1u, 1u, 12u, 0u, 32u, 65536u}) // header, chunks, blocks, a block's entry, methods, a name, a block
+        put(text, value, 4);
+    text.resize(kHeader);
+    text[kSeedsAt] = 2, text[kUnseededAt] = 1;
+    text.append(reinterpret_cast<const char*>(id.data()), id.size());
+    text += std::string(9, '\0') + static_cast<char>(content.size()); // its place: offset and size, the high byte first
+    text += std::string(3 * 4, '\x7F');                               // the hashes
+    put(text, 0, 5), put(text, content.size(), 3), put(text, content.size(), 3), put(text, 0, 1);
+    std::ofstream(toc, std::ios::binary) << text;
+    std::string data(content);
+    data.resize(16 * ((data.size() + 15) / 16));
+    std::ofstream(std::filesystem::path(toc).replace_extension(L".ucas"), std::ios::binary) << data;
+}
+
+static void unrealContainers()
+{
+    namespace containers = xm::unreal::containers;
+    const auto dir = std::filesystem::temp_directory_path() / L"pausewand_containers_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto id = containers::chunkId("00112233445566778899aabb");
+    CHECK(id && !containers::chunkId("62") && !containers::chunkId("00112233445566778899aabg"));
+    const auto read = [&] {
+        const auto bytes = containers::chunk(dir, *id, {});
+        return bytes ? std::string(bytes->begin(), bytes->end()) : std::string("none");
+    };
+    CHECK(read() == "none");
+    writeContainer(dir / L"main.utoc", *id, "first");
+    CHECK(read() == "first");
+    writeContainer(dir / L"main_P.utoc", *id, "patch"); // patches before the others, the newest first
+    CHECK(read() == "patch");
+    writeContainer(dir / L"main_2_P.utoc", *id, "patch 2");
+    CHECK(read() == "patch 2");
+    writeContainer(dir / L"main_10_P.utoc", *id, "patch 10");
+    CHECK(read() == "patch 10");
+    std::filesystem::remove_all(dir);
+}
+
 static void manifestParsing()
 {
     std::string error;
@@ -1620,6 +1669,46 @@ static void manifestParsing()
                                       "give AddProps {count} {tag} false\nremove RemoveProps {count} {tag} true\n", error);
     CHECK(byName && byName->inventory->names() && !byName->inventory->rows() && byName->inventory->carriedCount == "CurrentAmount");
     CHECK(byName->inventory->tagField == "-" && byName->inventory->categoryField == "Subhead");
+    // A map from the game's own files: a virtual texture's chunk, the places of a database's tables.
+    const std::string filesMap = "worldmap Land grid=16x16 tile=512 right=+X up=-Y origin=0,-98437 scale=0.0125 chunk:6278cae74d85a23d00000003\n"
+                                 "map pins sqlite:MyGame/Content/Data.sqlite\n"
+                                 "map pin \"Treasure chests\" types=Misc:Chest_,Vaults icon=chest\n"
+                                 "map pin \"Travel points\" types=Travel?ShowOnMap icon=pin names=UIManager.Translate travel=TravelManager.GoTo\n";
+    const auto ofFiles = parseManifest(filesMap, error);
+    CHECK(ofFiles && ofFiles->worldMaps[0].offsets.empty() && ofFiles->worldMaps[0].pinsDatabase() && ofFiles->worldMaps[0].pinKinds.size() == 2);
+    if (ofFiles && ofFiles->worldMaps[0].pinKinds.size() == 2) {
+        const auto& chests = ofFiles->worldMaps[0].pinKinds[0];
+        const auto& travels = ofFiles->worldMaps[0].pinKinds[1];
+        CHECK(chests.label == "Treasure chests" && chests.tables.size() == 2 && chests.tables[0].prefix == "Chest_" && chests.tables[1].table == "Vaults");
+        CHECK(travels.tables[0].column == "ShowOnMap" && travels.namesFunction == "Translate" && travels.travelClass == "TravelManager");
+        const auto ofFilesAgain = parseManifest(toText(*ofFiles), error);
+        CHECK(ofFilesAgain && toText(*ofFilesAgain) == toText(*ofFiles) && ofFilesAgain->worldMaps[0].pinKinds[1].travelFunction == "GoTo");
+    }
+    CHECK(!parseManifest("worldmap Land grid=1x1 tile=128 right=+X up=-Y origin=0,0 scale=1 chunk:00112233445566778899aabb\nmap pins sqlite:\n", error));       // no path
+    CHECK(!parseManifest("worldmap Land grid=1x1 tile=128 right=+X up=-Y origin=0,0 scale=1 chunk:00112233445566778899aabb\nmap pins sqlite:a\n"
+                         "map pin Chests types=Misc;DROP icon=chest\n", error)); // not a table's name
+    const auto chunkMap = [&error](const std::string& tile, const std::string& end) {
+        return parseManifest("worldmap Land grid=1x1 tile=" + tile + " right=+X up=-Y origin=0,0 scale=1 chunk:" + end + "\n", error).has_value();
+    };
+    CHECK(chunkMap("256", "00112233445566778899aabb"));
+    CHECK(!chunkMap("256", "62") && !chunkMap("256", "00112233445566778899aabg")); // not 24 hex digits
+    CHECK(!chunkMap("200", "00112233445566778899aabb"));                           // not a multiple of 128
+    CHECK(!chunkMap("256", "00112233445566778899aabb 0x10"));                      // an offset
+    // Listed items: their ids by kind, the pictures' row after "=", the functions naming and counting them.
+    const std::string listedLines = "inventory Bag\ncatalog IconRow - title=UIManager.Translate describe=_desc\n"
+                                    "catalog +kind \"Healing potions\" Potion_1,Potion_2=BigPotion\ncarried BagLibrary GetCount name:Player {tag}\n"
+                                    "icon Icon 0xA8 0x10\ngive Add text:{id} {count}\nremove Add text:{id} -{count}\n";
+    const auto byId = parseManifest(listedLines, error);
+    CHECK(byId && byId->inventory->listed() && byId->inventory->titled.function == "Translate" && byId->inventory->describeSuffix == "_desc");
+    CHECK(byId && byId->inventory->kinds.size() == 1 && byId->inventory->kinds[0].category == "Healing potions");
+    const std::vector<std::pair<std::string, std::string>> listedItems{{"Potion_1", "Potion_1"}, {"Potion_2", "BigPotion"}};
+    CHECK(byId && byId->inventory->kinds[0].items == listedItems);
+    CHECK(byId && byId->inventory->counted.function == "GetCount" && byId->inventory->counted.args.size() == 2);
+    const auto byIdAgain = byId ? parseManifest(toText(*byId), error) : std::nullopt;
+    CHECK(byIdAgain && toText(*byIdAgain) == toText(*byId) && byIdAgain->inventory->kinds[0].items.size() == 2);
+    CHECK(!parseManifest("inventory Bag\ncatalog +kind Potions Potion_1\n", error));                       // before its catalog line
+    CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=Translate\n", error));                     // no class
+    CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=UIManager.Translate\ncatalog +kind Potions =Row\n", error)); // no id
     const auto byNameAgain = parseManifest(toText(*byName), error);
     CHECK(byNameAgain && byNameAgain->inventory->names() && toText(*byNameAgain) == toText(*byName));
     const auto withIds = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId CurrentAmount\n" // an id field
@@ -5037,6 +5126,7 @@ int main()
     pixelConversion();
     unrealReflection();
     manifestParsing();
+    unrealContainers();
     playScript();
     cryManifest();
     cryPakAndPictures();

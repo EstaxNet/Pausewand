@@ -26,16 +26,6 @@
 #include <unordered_map>
 
 namespace xm::unreal {
-namespace {
-
-// The marker Unreal shows for a text whose translation is missing: an item left over from development.
-constexpr const char* kMissingText = "<MISSING STRING TABLE ENTRY>";
-constexpr int kCacheChecks = 3; // the first saved texts used, checked against the game's (see cachedText)
-
-std::string hex(std::uintptr_t value)
-{
-    return std::format("{:X}", value);
-}
 
 // An FString (character pointer, count with the terminating zero, capacity) as UTF-8.
 std::string readString(const Access& access, const std::uint8_t* bytes)
@@ -54,6 +44,17 @@ std::string readString(const Access& access, const std::uint8_t* bytes)
     std::string utf8(static_cast<std::size_t>(size), '\0');
     WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), utf8.data(), size, nullptr, nullptr);
     return utf8;
+}
+
+namespace {
+
+// The marker Unreal shows for a text whose translation is missing: an item left over from development.
+constexpr const char* kMissingText = "<MISSING STRING TABLE ENTRY>";
+constexpr int kCacheChecks = 3; // the first saved texts used, checked against the game's (see cachedText)
+
+std::string hex(std::uintptr_t value)
+{
+    return std::format("{:X}", value);
 }
 
 // "Equipment.Potion.Healing" -> "Potion".
@@ -270,6 +271,8 @@ std::string Inventory::call(Reader& ue, std::uintptr_t object, const ManifestCal
                        : arg == "{count}"      ? std::to_string(slots.count)
                        : arg == "{tag}"        ? "copy:" + hex(slots.tagAddress)
                        : arg == "{handle}"     ? "hex:" + slots.handle
+                       : arg == "-{count}"     ? std::to_string(-slots.count)
+                       : arg == "text:{id}"    ? "text:" + slots.id
                                                : arg);
     }
     std::vector<std::uint8_t> params;
@@ -319,6 +322,10 @@ void Inventory::buildCatalog(Reader& ue)
     for (const auto& p : toString ? ue.fields(toString) : std::vector<Field>{})
         if (p.flags & kReturnParm)
             textReturn_ = p.offset;
+    if (manifest_.listed()) {
+        buildListed(ue);
+        return;
+    }
     if (manifest_.names()) {
         buildNames(ue);
         return;
@@ -566,6 +573,23 @@ std::uintptr_t Inventory::findRowTables(Reader& ue, std::vector<std::pair<std::u
     return rowStruct;
 }
 
+// shortcut: a RowMap with removed rows (holes in its sparse array) would show stale rows; cooked tables have none.
+std::vector<std::pair<std::array<std::uint32_t, 2>, std::uintptr_t>> Inventory::rowsOf(std::uintptr_t rowMap) const
+{
+    constexpr std::int32_t kMostRows = 100000;
+    constexpr std::size_t kEntry = 24; // the row's name, its bytes' address, the set's links
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    access_.read(rowMap, &data, 8);
+    access_.read(rowMap + 8, &count, 4);
+    std::vector<std::pair<std::array<std::uint32_t, 2>, std::uintptr_t>> rows(static_cast<std::size_t>(std::clamp(count, 0, kMostRows)));
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        access_.read(data + kEntry * r, rows[r].first.data(), 8);
+        access_.read(data + kEntry * r + 8, &rows[r].second, 8);
+    }
+    return rows;
+}
+
 // A catalog row's id: its string or name field `id`.
 std::string Inventory::rowTag(Reader& ue, std::uintptr_t row, const Field& id)
 {
@@ -629,18 +653,13 @@ void Inventory::buildRows(Reader& ue)
     std::unordered_set<std::string> seen;
     std::string read;
     for (const auto& [table, rowMap] : tables) {
-        std::uintptr_t data = 0;
-        std::int32_t count = 0;
-        access_.read(rowMap, &data, 8);
-        access_.read(rowMap + 8, &count, 4);
         std::string category = ue.nameOf(table);
         if (category.starts_with("DT_"))
             category = category.substr(3);
+        const auto rows = rowsOf(rowMap);
+        const int count = static_cast<int>(rows.size());
         int kept = 0;
-        // shortcut: a RowMap with removed rows (holes in its sparse array) would show stale rows; cooked tables have none.
-        for (std::int32_t r = 0; r < std::clamp(count, 0, 100000); ++r) {
-            std::uintptr_t row = 0;
-            access_.read(data + 24 * static_cast<std::uintptr_t>(r) + 8, &row, 8);
+        for (const auto& [name, row] : rows) {
             if (!row)
                 continue;
             const std::string tag = rowTag(ue, row, *id);
@@ -833,24 +852,14 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
         return (section ? source.catalogClass + ":" + name : name) + "|" + field;
     };
     for (const auto& [table, rowMap] : tables) {
-        std::uintptr_t data = 0;
-        std::int32_t count = 0;
-        access_.read(rowMap, &data, 8);
-        access_.read(rowMap + 8, &count, 4);
         std::string tableName = ue.nameOf(table);
         if (tableName.starts_with("DT_"))
             tableName = tableName.substr(3);
-        // shortcut: a RowMap with removed rows (holes in its sparse array) would show stale rows; cooked tables have none.
-        for (std::int32_t r = 0; r < std::clamp(count, 0, 100000); ++r) {
-            const std::uintptr_t pair = data + 24 * static_cast<std::uintptr_t>(r); // the row's name, then its bytes
-            std::uint32_t name[2] = {};
-            std::uintptr_t row = 0;
-            access_.read(pair, name, 8);
-            access_.read(pair + 8, &row, 8);
+        for (auto [name, row] : rowsOf(rowMap)) {
             const std::string rowName = name[0] ? ue.name(name[0], name[1]) : "";
             if (!row || rowName.empty())
                 continue;
-            if (id && !access_.read(row + static_cast<std::uintptr_t>(id->offset), name, 8))
+            if (id && !access_.read(row + static_cast<std::uintptr_t>(id->offset), name.data(), 8))
                 continue;
             const std::string tag = !id ? rowName : name[0] ? ue.name(name[0], name[1]) : "";
             if (tag.empty() || tag == "None" || seen.contains(tag))
@@ -1032,6 +1041,10 @@ void Inventory::readCarried(Reader& ue)
         readEntries(ue, inventory);
         return;
     }
+    if (manifest_.listed()) {
+        readListed(ue, inventory);
+        return;
+    }
     if (manifest_.names()) {
         readNames(ue, inventory);
         return;
@@ -1156,7 +1169,7 @@ void Inventory::add(const CatalogItem& item, int count)
     post([this, item, count](Reader& ue) {
         const std::uintptr_t inventory = owner(ue);
         std::string failed = inventory ? "" : "no character";
-        Slots slots{.definition = item.definition, .tagAddress = item.tagAddress, .count = count, .owner = inventory};
+        Slots slots{.definition = item.definition, .tagAddress = item.tagAddress, .count = count, .owner = inventory, .id = item.tag};
         if (failed.empty() && manifest_.rows()) {
             // A copy of the catalog row, its quantity set: the game copies it into the inventory.
             std::vector<std::uint8_t> row(static_cast<std::size_t>(std::max(rowSize_, 0)));
@@ -1169,7 +1182,7 @@ void Inventory::add(const CatalogItem& item, int count)
             }
         } else if (failed.empty() && manifest_.handles()) {
             failed = makeHandle(ue, inventory, item.definition, slots.handle);
-        } else if (manifest_.names()) {
+        } else if (manifest_.names() || manifest_.listed()) {
             // The game adds by id ({tag}: the row's name, as the catalog read it).
         } else if (failed.empty()) {
             std::vector<std::uint8_t> created;
@@ -1185,6 +1198,12 @@ void Inventory::add(const CatalogItem& item, int count)
         sectionsStale_ = true;
         if (!failed.empty())
             notify_(trf("Could not add {}", item.title));
+        if (manifest_.listed()) { // several items added: counted once, after the last
+            listedRead_ = {};
+            const std::lock_guard guard(lock_);
+            if (!tasks_.empty())
+                return;
+        }
         readCarried(ue);
     });
 }
@@ -1193,8 +1212,10 @@ void Inventory::remove(const CarriedItem& item, int count)
 {
     post([this, item, count](Reader& ue) {
         // The menu may show a list older than the last change: only an item still carried is removed, and the
-        // quantity is the one carried now.
-        readCarried(ue);
+        // quantity is the one carried now. Listed items just counted (several removed) are not counted again: each
+        // removal keeps the list right.
+        if (!manifest_.listed() || std::chrono::steady_clock::now() - listedRead_ > std::chrono::seconds(2))
+            readCarried(ue);
         const auto now = carried();
         const auto current = std::ranges::find(now, item.object, &CarriedItem::object);
         if (current == now.end() || current->locked) {
@@ -1208,6 +1229,8 @@ void Inventory::remove(const CarriedItem& item, int count)
                     .entry = item.object};
         if (manifest_.names() && carriedIdOffset_ >= 0) // {tag}: the carried item's id
             slots.tagAddress = item.object + static_cast<std::uintptr_t>(carriedIdOffset_);
+        if (manifest_.listed())
+            slots.tagAddress = item.object, slots.id = listedId(item.object);
         if (item.section) // a section's item: the id the game holds it by, as read just now
             slots.tagAddress = current->tagAddress;
         const ManifestCall& removal = part && !quantities() ? manifest_.consume
@@ -1482,7 +1505,7 @@ void Inventory::loop()
             continue;
         // Every 2 s, so that the menu opens on what the character carries now. The handle model calls the game to read
         // its items: only while the inventory page has been opened in the last 30 s.
-        const bool wanted = !manifest_.handles() || std::chrono::steady_clock::now() - wanted_.load() < std::chrono::seconds(30);
+        const bool wanted = !(manifest_.handles() || manifest_.listed()) || std::chrono::steady_clock::now() - wanted_.load() < std::chrono::seconds(30);
         if (iconsPending_ || !iconsQueued_)
             loadIcons(*ue);
         if (descriptionsPending_)

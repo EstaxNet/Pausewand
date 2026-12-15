@@ -9,6 +9,11 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Unreal kit, listed items: for a game that keeps its items in a database, the manifest lists their ids by kind (`catalog +kind`); their names and descriptions come from the game's own function (`catalog ... title=... describe=...`), their pictures from its table, how many are carried from its count (`carried <class> <function> ...`). `text:{id}` and `-{count}` in the calls.
+- Unreal kit: a map drawn from a virtual texture (`worldmap ... chunk:<id>`) and places kept in a SQLite database (`map pins sqlite:...`, `map pin ... types=<tables> names=... travel=...`), both read from the game's own files, never encrypted ones.
+
 ## [0.9.2] - 2026-12-15
 
 ### Added

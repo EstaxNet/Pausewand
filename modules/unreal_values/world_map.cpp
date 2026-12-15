@@ -6,14 +6,18 @@
 
 #include "world_map.hpp"
 
+#include "map_files.hpp"
+
 #include "objects.hpp"
 #include "overlay.hpp"
 #include "positions.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest.hpp"
 #include "unreal/calls.hpp"
+#include "unreal/inventory.hpp"
 #include "unreal/holder.hpp"
 #include "../common/map_page.hpp"
+#include "../common/map_tiles.hpp"
 #include "../common/overlay_screen.hpp"
 
 #include <pausewand.h>
@@ -101,9 +105,11 @@ struct Layer {
         std::size_t kind = 0; // on the page
         int state = -1;       // the game's, -1 none (not made yet)
         int region = -1;      // its region's number, -1 not asked yet
+        std::string row, name; // a database's: its row's name, its own in the game's language ("": its kind's label)
     };
     std::vector<Pin> pins;
     bool pinsRead = false; // the holder's thread only
+    bool pinsNamed = true; // a database's: false until the game gave their names (the holder's thread only)
     // askPinStates' (the holder's thread only): when it last asked, and the game's pins' places by id, kept while the
     // game's object holding them lives (another one, after a load, may give an id to another pin).
     std::chrono::steady_clock::time_point pinsAskedAt{};
@@ -121,6 +127,7 @@ std::uintptr_t g_lastHeld = 0;                               // the movement com
 std::vector<xm::ManifestDetect> g_marks;            // the overlay's mark lines (start's)
 std::function<void*(std::uintptr_t)> g_picture;     // start's: an item definition's icon
 std::vector<std::optional<std::size_t>> g_thingKinds; // by mark line: its kind on the page (+map lines)
+std::vector<std::optional<maptiles::Loader>> g_files; // by layer: the loader of the tiles read from the game's files
 std::vector<std::size_t> g_pinKindsFrom;              // by layer: its first mappin line's kind on the page
 bool g_thingsChanged = false;                         // under g_lock: not saved yet
 const char* const kThingsFile = "map-things.txt";     // a thing a line: layer, actor, mark line, x y z, u v, used up, title
@@ -708,22 +715,35 @@ void go(std::size_t index, const mappage::Place& place)
 {
     const Layer& layer = g_layers[index];
     std::string row;
+    const xm::ManifestWorldMap::PinKind* pinKind = nullptr; // a pin with the game's own travel: its kind (kept as long as the game)
     {
         const std::lock_guard lock(g_lock);
         for (std::size_t i = 0; i < layer.places.size() && i < layer.placeRows.size(); ++i)
             if (layer.places[i].x == place.x && layer.places[i].y == place.y && layer.places[i].z == place.z)
                 row = layer.placeRows[i];
+        for (const Layer::Pin& pin : layer.pins)
+            if (!pin.row.empty() && pin.at == std::array{place.x, place.y, place.z} && pin.kind == place.kind)
+                if (const auto& kind = layer.line.pinKinds[pin.kind - g_pinKindsFrom[index]]; !kind.travelClass.empty())
+                    row = pin.row, pinKind = &kind;
     }
     // The game's travel loads the place's levels, the game held meanwhile (seen up to 50 s for a far place): the menu,
     // open over it, would show a game seemingly frozen. Closed, as the game's own map closes.
-    const bool travelling = !layer.line.travelClass.empty() && !row.empty();
+    const bool travelling = pinKind || (!layer.line.travelClass.empty() && !row.empty());
     if (travelling)
         g_host->play("x");
-    g_holder->run([at = std::array{place.x, place.y, place.z}, name = place.name, row, travelling, line = &layer.line](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+    g_holder->run([at = std::array{place.x, place.y, place.z}, name = place.name, row, travelling, pinKind, line = &layer.line](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         std::string why;
         bool gone = false;
         if (travelling) {
-            why = positions::leaving(ue, pawn, at, [&] { return travel(ue, pawn, *line, row); });
+            why = positions::leaving(ue, pawn, at, [&] {
+                if (!pinKind)
+                    return travel(ue, pawn, *line, row);
+                const std::uintptr_t object = liveObject(ue, pinKind->travelClass);
+                std::string failed = object ? "" : "no " + pinKind->travelClass;
+                if (object)
+                    callOn(ue, object, pinKind->travelFunction.c_str(), {"text:" + row}, failed);
+                return failed;
+            });
             gone = why.empty();
         } else {
             gone = moveHeld(ue, pawn, at, why);
@@ -743,6 +763,8 @@ void* tile(std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, boo
         return nullptr;
     const std::size_t index = (line.rows - 1 - y) * line.columns + x; // the page's rows go up, the textures' down
     g_tilesShownAt = nowMs(); // the page shows tiles: checkTiles keeps them sharp
+    if (g_files[layer])
+        return g_files[layer]->tile(layer, 0, x, y, 0, pending);
     const std::lock_guard lock(g_lock);
     Tile& asked = g_layers[layer].tiles[index];
     if (asked.state == Tile::State::Shown || (asked.state == Tile::State::Asked && asked.kept && asked.native))
@@ -919,11 +941,82 @@ std::string hexOf(std::uint64_t value)
     return hex;
 }
 
+// The names the kinds' functions give to a database's pins, in the game's language: none for a text they do not have (they
+// give the key back, in brackets). False when the game did not answer (a load under way): to be asked again. The holder's
+// thread. shortcut: the strings returned are never freed (one per pin, once per session).
+bool namePins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
+{
+    const auto ascii = [](const std::string& text) { return std::ranges::all_of(text, [](unsigned char c) { return c < 0x80; }); };
+    const xm::unreal::Access access{.read = [](std::uintptr_t at, void* to, std::size_t size) { return g_host->read(at, to, size); }};
+    static bool said = false; // the failure, once
+    bool answered = true;
+    for (std::size_t k = 0; k < layer.line.pinKinds.size(); ++k) {
+        const xm::ManifestWorldMap::PinKind& kind = layer.line.pinKinds[k];
+        std::vector<Layer::Pin*> pins; // changed by this thread only: read here without the lock
+        std::vector<std::vector<std::string>> arguments;
+        for (Layer::Pin& pin : layer.pins)
+            if (!kind.namesClass.empty() && pin.kind == g_pinKindsFrom[index] + k && pin.name.empty() && ascii(pin.row)) // text: takes ASCII only
+                pins.push_back(&pin), arguments.push_back({"text:" + pin.row});
+        if (pins.empty())
+            continue;
+        const std::uintptr_t library = objects::defaultOf(ue, *g_host, ue.findClass(kind.namesClass));
+        const std::uintptr_t function = library ? calls::findFunction(ue, ue.classOf(library), kind.namesFunction) : 0;
+        const auto returned = returnField(ue, function);
+        const auto blocks = returned ? callBatch(ue, library, function, arguments) : std::nullopt;
+        if (!blocks) {
+            if (!std::exchange(said, true))
+                g_host->log(g_host, std::format("map: no names from {}.{}", kind.namesClass, kind.namesFunction).c_str());
+            answered = answered && !returned; // no such function: not asked again
+            continue;
+        }
+        const std::lock_guard lock(g_lock);
+        for (std::size_t i = 0; i < pins.size(); ++i)
+            if (std::string name = xm::unreal::readString(access, (*blocks)[i].data() + returned->offset); !xm::unreal::untranslated(name, pins[i]->row))
+                pins[i]->name = std::move(name);
+    }
+    return answered;
+}
+
+// The pins of a database's tables, placed on the layer's picture (the holder's thread).
+void readDatabase(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
+{
+    const xm::ManifestWorldMap& line = layer.line;
+    // The game's map not up yet (its projection failing): read again next second. Asked of one place first, the database
+    // being long to read.
+    g_projectionFailed = false;
+    mapPoints(ue, line, std::vector<std::array<double, 3>>(1));
+    if (g_projectionFailed) {
+        layer.pinsRead = false;
+        return;
+    }
+    const auto places = mapfiles::places(g_host, line.pinsTable.substr(xm::ManifestWorldMap::kDatabase.size()), line.pinKinds);
+    std::vector<std::array<double, 3>> spots;
+    for (const mapfiles::Place& place : places)
+        spots.push_back(place.at);
+    const auto points = mapPoints(ue, line, spots);
+    if (g_projectionFailed) {
+        layer.pinsRead = false;
+        return;
+    }
+    const mappage::Point size{static_cast<double>(line.columns) * line.tile, static_cast<double>(line.rows) * line.tile};
+    std::vector<Layer::Pin> pins;
+    for (std::size_t i = 0; i < places.size(); ++i)
+        if (points[i] && points[i]->u >= 0 && points[i]->u < size.u && points[i]->v >= 0 && points[i]->v < size.v) // else another world's
+            pins.push_back({.point = *points[i], .at = spots[i], .kind = g_pinKindsFrom[index] + places[i].kind, .row = places[i].name});
+    layer.pinsNamed = false;
+    const std::lock_guard lock(g_lock);
+    layer.pins = std::move(pins);
+}
+
 // The pins of the layer's table, those of a mappin line's types, placed on its picture (the holder's thread).
 void readPins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
 {
     const xm::ManifestWorldMap& line = layer.line;
     layer.pinsRead = true;
+    if (line.pinsDatabase()) {
+        readDatabase(ue, layer, index);
+        return;
+    }
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.pinsTable, false);
     const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
     const auto place = rowStruct ? objects::fieldOf(ue, rowStruct, line.pinsPlace) : std::nullopt;
@@ -1211,8 +1304,10 @@ mappage::Snapshot snapshot()
         for (const Layer::Pin& pin : layer.pins) {
             const xm::ManifestWorldMap::PinKind& kind = layer.line.pinKinds[pin.kind - g_pinKindsFrom[i]];
             mappage::Place place{pin.point, pin.at[0], pin.at[1], pin.at[2], true, kind.label, pin.kind};
-            place.taken = pin.state == layer.line.pinsDone;
-            place.uncovered = std::ranges::contains(layer.line.pinsKnown, pin.state);
+            if (!pin.name.empty())
+                place.name = pin.name;
+            place.taken = !layer.line.pinsDatabase() && pin.state == layer.line.pinsDone;
+            place.uncovered = layer.line.pinsDatabase() || std::ranges::contains(layer.line.pinsKnown, pin.state);
             place.region = regionName(pin.region);
             now.places.back().push_back(std::move(place));
         }
@@ -1234,8 +1329,15 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
     g_holder = &holder;
     g_marks = marks;
     g_picture = std::move(picture);
-    for (const xm::ManifestWorldMap& line : lines)
+    for (const xm::ManifestWorldMap& line : lines) {
         g_layers.push_back({line, std::vector<Tile>(static_cast<std::size_t>(line.columns) * line.rows)});
+        g_files.emplace_back();
+        if (line.path.starts_with(xm::ManifestWorldMap::kChunk)) // a loader, and its thread, for each such map
+            g_files.back().emplace(host, "unreal-map", line.tile, line.tile,
+                                   [line](std::size_t, std::size_t, std::uint32_t x, std::uint32_t y, std::uint32_t) {
+                                       return mapfiles::tile(g_host, line, static_cast<int>(x), line.rows - 1 - static_cast<int>(y));
+                                   });
+    }
     // A kind per +map line, after the travel points: its label, its icon, the overlay's colour for it.
     std::vector<mappage::Kind> kinds = {mappage::travelKind()};
     g_thingKinds.assign(marks.size(), std::nullopt);
@@ -1247,7 +1349,10 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
     for (const xm::ManifestWorldMap& line : lines) {
         g_pinKindsFrom.push_back(kinds.size());
         for (const xm::ManifestWorldMap::PinKind& kind : line.pinKinds)
-            kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon, "", true});
+            if (const bool travel = !kind.travelClass.empty(); travel || line.pinsDatabase()) // their state not known: no progress
+                kinds.push_back({kind.label, travel ? mappage::travelKind().colour : mappage::kPinColour, travel, kind.icon});
+            else
+                kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon, "", true});
     }
     loadThings();
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
@@ -1261,7 +1366,9 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             if (!layer.line.pinsTable.empty() && calls::worldSettled(ue)) {
                 if (!layer.pinsRead)
                     readPins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
-                if (nowMs() - g_tilesShownAt.load() <= kPageShownMs) // only the page shows them: the game's thread spared
+                if (!layer.pinsNamed)
+                    layer.pinsNamed = namePins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
+                if (!layer.line.pinsDatabase() && nowMs() - g_tilesShownAt.load() <= kPageShownMs) // only the page shows them: the game's thread spared
                     askPinStates(ue, layer);
             }
             const auto point = set ? mapPoints(ue, layer.line, {*place}).front() : std::nullopt;

@@ -882,6 +882,34 @@ give <function> [arguments]
 remove <function> [arguments]
 ```
 
+**Listed**, a game that keeps its items out of reflection (in a database): the manifest lists their ids:
+
+```
+inventory <owner>
+catalog <row structure of the pictures> - title=<class>.<function> [describe=<suffix>]
+catalog +kind <kind> <id>[=<picture's row>],...                              (repeatable: lines of one kind add up)
+icon <row icon field> <hex offsets>
+carried <class> <function> <arguments>
+give <function> <arguments>
+remove <function> <arguments>
+```
+
+`title=` names a static function giving the text of a key in the game's language: an item's id gives its name, the id and
+`describe=`'s suffix its description; an id without a text is left out. An item's picture is the row of its id in the
+DataTables of that structure, or the row after `=`. `carried` is the function telling how many are carried (an int).
+Arguments may use `{tag}` (the id as a name), `text:{id}` (as a string), `{count}` and `-{count}` (the quantity taken
+away, for a function that adds a negative one). All the items are asked in a few passes of the game's thread.
+
+```
+inventory BagManager
+catalog IconRow - title=TextLibrary.Translate describe=_desc
+catalog +kind Potions HealingPotion,StrengthPotion=Potion_Red
+icon Icon 0xA8 0x10 0xC0 0x20
+carried BagLibrary GetCount name:Player {tag}
+give AddItem text:{id} {count}
+remove AddItem text:{id} -{count}
+```
+
 The owner may be a world subsystem, the first live object of its class when the character does not lead to it. An
 item's id is its row's name (`-`); its category the fifth word, a text field or an enum field of the row (its values'
 names, "Book", "Letter"). Texts kept as localization keys (a structure with `Namespace` and `Key`) are read through the
@@ -988,6 +1016,16 @@ The world axis to the picture's right and the one up, each with its sign; `origi
 the picture's left and bottom edges, `scale` the pixels per world unit. The character shows on it. The offsets as for
 `icon`. Calibrated from two far apart places: their world positions and where the game's own map shows them.
 
+A map the game draws from a virtual texture has no texture to load whole: its path is then `chunk:` and the id (24 hex
+digits) of the file holding its tiles in the game's IoStore containers (a `.ubulk`), without offsets. The menu reads the
+file itself: tiles of 128 pixels with a border of 4, BC3, each packed with zlib, the most detailed first in Morton order;
+`tile=` is a multiple of 128. Only containers that are not encrypted are read; their Oodle blocks are unpacked by the
+game's own function, found in its executable.
+
+```
+worldmap Land grid=16x16 tile=512 right=+X up=-Y origin=0,-98437 scale=0.0102 chunk:00112233445566778899aabb
+```
+
 ```
 map places <DataTable path> field=<a row's place field> [names=<its name's text field>]
 map place <row name> "<label>"
@@ -996,6 +1034,8 @@ map project <object class>.<function> maps=<map id>[,<map id>...]
 map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]
 map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...]
 map pin "<label>" types=<type>[,<type>...] icon=<icon>
+map pins sqlite:<path in the game's .pak files>
+map pin "<label>" types=<table>[:<prefix>][?<column>],... icon=<icon> [names=<class>.<function>] [travel=<class>.<function>]
 map label <DataTable path> row=<row> text=<its text field>
 ```
 
@@ -1033,6 +1073,19 @@ its pins in a TMap at `map=` (out of reflection: a 64-bit id first in each eleme
 `library=`'s two functions (`placeof=`, `stateof=`) take that object and an id and give the pin's world place and its
 state. A row takes the state of the game's pin at its place. In state `done=` it is taken (counted, not drawn); in one
 of the `known=` states it is uncovered; else not yet.
+
+`map pins sqlite:...`: the places of a SQLite database the game ships in a `.pak` (`MyGame/Content/Data/Game.sqlite`),
+read by the menu and opened by the SQLite Windows carries (`winsqlite3.dll`). A kind lists its tables: their rows with a
+place (columns `XPos`, `YPos`, `ZPos` or `LocationX`, `LocationY`, `LocationZ`), those whose name (the first column)
+starts with the prefix, and whose column after `?` is not 0; a row at 0, 0, 0 was never placed and is left out. Whether they are found or taken is not known: no progress.
+`names=` is a static function giving a row's name in the game's language; `travel=` the game's own travel, a function
+of a live object taking the row's name, when such a place is clicked twice.
+
+```
+map pins sqlite:MyGame/Content/Data/Game.sqlite
+map pin "Travel points" types=TravelPlaces?ShowOnMap icon=flame names=TextLibrary.Translate travel=TravelManager.TravelTo
+map pin "Treasure chests" types=MiscPlaces:Chest_ icon=chest
+```
 
 `map label`, after the `worldmap` line: the layer's name as the game gives it, a DataTable row's `text=` field (an FText
 or a structure holding a localization key) read in the game's language; the line's label until it is read.

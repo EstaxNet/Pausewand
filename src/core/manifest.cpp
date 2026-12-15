@@ -201,6 +201,10 @@ bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
 {
     std::istringstream parts(rest);
     const std::vector<std::string> w{std::istream_iterator<std::string>(parts), {}};
+    if (w.size() == 1 && w[0].starts_with(ManifestWorldMap::kDatabase) && w[0].size() > ManifestWorldMap::kDatabase.size()) {
+        map.pinsTable = w[0];
+        return true;
+    }
     constexpr std::size_t kWords = 9; // table, place, type, class@map/stride, library, two functions, done=, known=
     if (w.size() != kWords || !w[0].starts_with('/') || !w[7].starts_with("done=") || !w[8].starts_with("known="))
         return false;
@@ -223,13 +227,47 @@ bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
     return true;
 }
 
+// A map pin line's tables of a database: "Table[:<prefix>][?<column>]", comma-separated; empty when one is wrong.
+std::vector<ManifestWorldMap::PinTable> pinTables(std::string_view text)
+{
+    std::vector<ManifestWorldMap::PinTable> tables;
+    for (std::size_t start = 0; start <= text.size();) {
+        const std::size_t end = std::min(text.find(',', start), text.size());
+        std::string_view one = text.substr(start, end - start);
+        ManifestWorldMap::PinTable table;
+        if (const std::size_t mark = one.find('?'); mark != std::string_view::npos)
+            table.column = one.substr(mark + 1), one = one.substr(0, mark);
+        if (const std::size_t colon = one.find(':'); colon != std::string_view::npos)
+            table.prefix = one.substr(colon + 1), one = one.substr(0, colon);
+        table.table = one;
+        // Names that go into a query: letters, digits and _ only.
+        const auto plain = [](const std::string& name) {
+            return std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) || c == '_'; });
+        };
+        if (table.table.empty() || !plain(table.table) || !plain(table.column))
+            return {};
+        tables.push_back(std::move(table));
+        start = end + 1;
+    }
+    return tables;
+}
+
+std::string pinTablesText(const std::vector<ManifestWorldMap::PinTable>& tables)
+{
+    std::string text;
+    for (const auto& [table, prefix, column] : tables)
+        text += (text.empty() ? "" : ",") + table + (prefix.empty() ? "" : ":" + prefix) + (column.empty() ? "" : "?" + column);
+    return text;
+}
+
 // A worldmap line's words after its kind; none when one is missing or wrong.
 std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
 {
     std::istringstream parts(rest);
     const std::vector<std::string> words{std::istream_iterator<std::string>(parts), {}};
     constexpr std::size_t kLeastWords = 9; // the label, six options, the path, an offset
-    if (words.size() < kLeastWords)
+    const bool ofChunk = words.size() >= kLeastWords - 1 && words[kLeastWords - 2].starts_with(ManifestWorldMap::kChunk);
+    if (ofChunk ? words.size() != kLeastWords - 1 : words.size() < kLeastWords) // a chunk takes no offset
         return std::nullopt;
     ManifestWorldMap map{.label = words[0]};
     const auto option = [&](std::size_t k, std::string_view key) -> std::optional<std::string> {
@@ -255,9 +293,13 @@ std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
         !number(*tile, map.tile) || !axis(*right, map.rightAxis, map.rightSign) || !axis(*up, map.upAxis, map.upSign) ||
         map.rightAxis == map.upAxis || !number(std::string_view(*origin).substr(0, comma), map.left) ||
         !number(std::string_view(*origin).substr(comma + 1), map.bottom) || !number(*scale, map.scale) || map.columns <= 0 ||
-        map.rows <= 0 || map.tile <= 0 || map.scale <= 0 || !parseOffsets(words, kLeastWords - 1, map.offsets))
+        map.rows <= 0 || map.tile <= 0 || map.scale <= 0 || (!ofChunk && !parseOffsets(words, kLeastWords - 1, map.offsets)))
         return std::nullopt;
     map.path = words[kLeastWords - 2];
+    const std::string_view id = ofChunk ? std::string_view(map.path).substr(ManifestWorldMap::kChunk.size()) : std::string_view();
+    if (ofChunk && (id.size() != ManifestWorldMap::kChunkDigits || map.tile % ManifestWorldMap::kChunkTile != 0 ||
+                    !std::ranges::all_of(id, [](unsigned char c) { return std::isxdigit(c) != 0; })))
+        return std::nullopt;
     return map;
 }
 
@@ -299,9 +341,49 @@ std::pair<std::size_t, bool> inventoryWords(const std::string& key, bool ofSecti
     return {2, true};
 }
 
+// The listed model's ids: what follows "catalog +kind": <kind> <id>[=<picture's row>],... Lines of one kind add up.
+bool parseKind(std::string_view remaining, int number, ManifestInventory& inventory, std::string& error)
+{
+    ManifestKind kind;
+    std::string list, extra;
+    bool good = inventory.listed() && takeWord(remaining, kind.category) && takeWord(remaining, list) && !takeWord(remaining, extra);
+    for (std::size_t start = 0; good && start <= list.size();) {
+        const std::size_t end = std::min(list.find(',', start), list.size());
+        const std::string item = list.substr(start, end - start);
+        const std::size_t equal = item.find('=');
+        kind.items.emplace_back(item.substr(0, equal), equal == std::string::npos ? item : item.substr(equal + 1));
+        good = !kind.items.back().first.empty() && !kind.items.back().second.empty();
+        start = end + 1;
+    }
+    if (!good) {
+        error = std::format("line {}: catalog +kind <kind> <id>[=<picture's row>],..., after a catalog line with title=", number);
+        return false;
+    }
+    inventory.kinds.push_back(std::move(kind));
+    return true;
+}
+
+// A listed model's catalog line: <row structure of the pictures> - title=<class>.<function> [describe=<suffix>].
+bool parseListed(const std::vector<std::string>& words, int number, ManifestInventory& inventory, std::string& error)
+{
+    const std::string title = words[2].substr(std::string_view("title=").size());
+    const std::size_t dot = title.find('.');
+    const bool described = words.size() == 4 && words[3].starts_with("describe=");
+    if (words[1] != "-" || dot == std::string::npos || dot == 0 || dot + 1 == title.size() || words.size() > 4 || (words.size() == 4 && !described)) {
+        error = std::format("line {}: catalog <row structure> - title=<class>.<function> [describe=<suffix>]", number);
+        return false;
+    }
+    inventory.catalogClass = words[0], inventory.tagField = words[1];
+    inventory.titled = {title.substr(0, dot), title.substr(dot + 1), {}};
+    inventory.describeSuffix = described ? words[3].substr(std::string_view("describe=").size()) : "";
+    return true;
+}
+
 // An inventory line ("inventory", "catalog", "create"...) into `inventory`; false and `error` set if it is malformed.
 bool parseInventoryLine(const std::string& key, const std::string& rest, int number, ManifestInventory& whole, std::string& error)
 {
+    if (key == "catalog" && rest.starts_with("+kind "))
+        return parseKind(std::string_view(rest).substr(6), number, whole, error);
     std::istringstream parts(rest);
     std::vector<std::string> w;
     for (std::string word; parts >> word;)
@@ -326,6 +408,14 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
     // Words each line takes: a call names its function, after a class for the ones not called on the owner.
     const bool hasClass = key == "create" || key == "handle" || key == "locked" || key == "gold";
     const bool isCall = hasClass || key == "give" || key == "remove" || key == "consume";
+    if (key == "carried" && inventory.listed()) { // a call giving how many of an id are carried
+        if (w.size() < 3) {
+            error = std::format("line {}: carried <class> <function> <arguments>, {{tag}} or {{id}} among them", number);
+            return false;
+        }
+        inventory.counted = {w[0], w[1], {w.begin() + 2, w.end()}};
+        return true;
+    }
     const auto [needed, exact] = inventoryWords(key, ofSection, isCall, hasClass);
     if (w.size() < needed || (exact && w.size() != needed) || (key == "inventory" && w.size() > 2) || (key == "catalog" && w.size() > 5)) {
         error = key == "inventory" ? std::format("line {}: inventory takes 1 or 2 words", number)
@@ -333,6 +423,8 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
                                      : std::format("line {}: {} takes {}{} words", number, key, exact ? "" : "at least ", needed);
         return false;
     }
+    if (key == "catalog" && !ofSection && w[2].starts_with("title="))
+        return parseListed(w, number, inventory, error);
     if (key == "inventory") {
         inventory.owner = w[0];
         inventory.array = w.size() > 1 ? w[1] : "";
@@ -684,7 +776,8 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
 bool complete(const ManifestInventory& i)
 {
     const bool common = !i.owner.empty() && !i.catalogClass.empty() && !i.give.function.empty() && !i.remove.function.empty();
-    const bool model = i.names()     ? true
+    const bool model = i.listed()    ? !i.kinds.empty() && !i.counted.function.empty()
+                       : i.names()   ? true
                        : i.rows()    ? !i.rowDefinition.empty()
                        : i.handles() ? !i.handle.function.empty()
                                      : !i.array.empty() && !i.definitionClass.empty() && !i.countClass.empty() && !i.create.function.empty();
@@ -772,7 +865,8 @@ std::string mapUsage(std::string_view aspect)
         {"regions", "map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]"},
         {"pins", "map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> "
                  "library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...]"},
-        {"pin", "map pin \"<label>\" types=<type>[,<type>...] icon=<icon>"},
+        {"pin", "map pin \"<label>\" types=<type>[,<type>...] icon=<icon>, or after map pins sqlite:... types=<table>[:<prefix>][?<column>][,...] "
+                "icon=<icon> [names=<class>.<function>] [travel=<class>.<function>]"},
         {"marker", "map marker <class> at=<hex offset> [check=<class>.<function> [arguments]]"},
     };
     const auto found = kUsage.find(aspect);
@@ -841,8 +935,17 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
         older = {{"mappins", std::format("{} {} {} {}@{}/{} {} {} {} done={} known={}", positional[0], named["place"], named["type"],
                                          named["system"], named["map"], named["stride"], named["library"], named["placeof"],
                                          named["stateof"], named["done"], named["known"])}};
-    else if (aspect == "pin" && fits(1, false, {"types", "icon"}, {}))
-        older = {{"mappin", named["types"] + " " + named["icon"] + " " + positional[0]}};
+    else if (aspect == "pins" && fits(1, false, {}, {}) && positional[0].starts_with(ManifestWorldMap::kDatabase))
+        older = {{"mappins", positional[0]}};
+    else if (aspect == "pin" && fits(1, false, {"types", "icon"}, {"names", "travel"}) &&
+             (!named.contains("names") || !classAndFunction(named["names"]).empty()) &&
+             (!named.contains("travel") || !classAndFunction(named["travel"]).empty())) {
+        std::string line = named["types"] + " " + named["icon"];
+        for (const std::string option : {"names", "travel"})
+            if (named.contains(option))
+                line += " " + option + "=" + named[option];
+        older = {{"mappin", line + " " + positional[0]}};
+    }
     else if (aspect == "marker" && fits(1, named.contains("check"), {"at"}, {"check"}) &&
              (!named.contains("check") || !classAndFunction(named["check"]).empty())) {
         std::string line = positional[0] + " " + named["at"];
@@ -1452,7 +1555,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto map = worldMapOf(rest);
             if (!map) {
                 error = std::format("line {}: worldmap <label> grid=<columns>x<rows> tile=<pixels> right=<+|-><X|Y> up=<+|-><X|Y> "
-                                    "origin=<left>,<bottom> scale=<pixels per unit> <texture path with {{x}} {{y}}> <hex offsets 0x...>",
+                                    "origin=<left>,<bottom> scale=<pixels per unit> <texture path with {{x}} {{y}}> <hex offsets 0x...>, or chunk:<24 hex digits> "
+                                    "alone at the end (tile= then a multiple of 128)",
                                     number);
                 return std::nullopt;
             }
@@ -1499,12 +1603,28 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string types, icon, label;
             parts >> types >> icon;
             std::getline(parts >> std::ws, label);
-            const auto numbers = byteList(types);
-            if (manifest.worldMaps.empty() || manifest.worldMaps.back().pinsTable.empty() || !numbers || icon.empty() || label.empty()) {
+            ManifestWorldMap::PinKind kind;
+            const std::tuple<std::string_view, std::string*, std::string*> calls[] = {{"names=", &kind.namesClass, &kind.namesFunction},
+                                                                                      {"travel=", &kind.travelClass, &kind.travelFunction}};
+            for (const auto& [option, ofClass, function] : calls)
+                if (label.starts_with(option)) {
+                    const std::size_t space = std::min(label.find(' '), label.size());
+                    const std::string call = label.substr(option.size(), space - option.size());
+                    const std::size_t dot = call.rfind('.'); // there is one: olderMapLine's check
+                    *ofClass = call.substr(0, dot), *function = call.substr(dot + 1);
+                    label = label.substr(std::min(space + 1, label.size()));
+                }
+            const bool database = !manifest.worldMaps.empty() && manifest.worldMaps.back().pinsDatabase();
+            auto numbers = database ? std::optional(std::vector<int>{}) : byteList(types);
+            if (database)
+                kind.tables = pinTables(types);
+            if (manifest.worldMaps.empty() || manifest.worldMaps.back().pinsTable.empty() || !numbers || icon.empty() || label.empty() ||
+                (database ? kind.tables.empty() : !kind.namesClass.empty() || !kind.travelClass.empty())) {
                 error = std::format("line {}: mappin <type>[,<type>...] <icon> <label>, after the mappins line", number);
                 return std::nullopt;
             }
-            manifest.worldMaps.back().pinKinds.push_back({*numbers, icon, label});
+            kind.types = std::move(*numbers), kind.icon = icon, kind.label = label;
+            manifest.worldMaps.back().pinKinds.push_back(std::move(kind));
         } else if (key == "mapregions") {
             std::istringstream parts(rest);
             std::string objectClass, function, table, field, visited, extra;
@@ -1734,6 +1854,17 @@ std::string inventoryLines(const ManifestInventory& i)
     };
     // The lines a catalog of the names model and its sections share.
     const auto catalogLine = [](const ManifestInventory& c) {
+        if (c.listed()) {
+            std::string lines = std::format("catalog {} - title={}.{}{}\n", c.catalogClass, c.titled.objectClass, c.titled.function,
+                                            c.describeSuffix.empty() ? "" : " describe=" + c.describeSuffix);
+            for (const ManifestKind& kind : c.kinds) {
+                lines += "catalog +kind " + labelWord(kind.category);
+                for (char before = ' '; const auto& [id, row] : kind.items)
+                    lines += std::exchange(before, ',') + (row == id ? id : id + "=" + row);
+                lines += "\n";
+            }
+            return lines;
+        }
         return std::format("catalog {} {} {}{}{}\n", c.catalogClass, c.tagField, c.titleField,
                            c.descriptionField.empty() && !c.categoryField.empty() ? " -" : c.descriptionField.empty() ? "" : " " + c.descriptionField,
                            c.categoryField.empty() ? "" : " " + c.categoryField);
@@ -1748,7 +1879,9 @@ std::string inventoryLines(const ManifestInventory& i)
         }
         return lines;
     };
-    if (i.names()) {
+    if (i.listed()) {
+        text += "inventory " + i.owner + "\n";
+    } else if (i.names()) {
         text += std::format("inventory {}\ncarried {} {} {}\n", i.owner, i.carriedClass, i.carriedId, i.carriedCount);
     } else if (i.rows()) {
         text += std::format("inventory {}\nrows {} {}\nslots", i.owner, i.rowDefinition, i.rowCount);
@@ -1775,7 +1908,7 @@ std::string inventoryLines(const ManifestInventory& i)
         text += "icon " + i.iconField + offsetsText(i.iconPath) + "\n";
     }
     text += call("create", i.create) + call("handle", i.handle) + call("give", i.give) + call("remove", i.remove) +
-            call("consume", i.consume) + call("locked", i.locked) + call("gold", i.gold);
+            call("consume", i.consume) + call("carried", i.counted) + call("locked", i.locked) + call("gold", i.gold);
     for (const ManifestInventory& s : i.sections) {
         text += "section\n" + catalogLine(s);
         if (!s.iconField.empty())
@@ -1969,7 +2102,17 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
                 out += (out.empty() ? "" : ",") + std::to_string(value);
             return out;
         };
-        if (!map.pinsTable.empty()) {
+        if (map.pinsDatabase()) {
+            text += "map pins " + map.pinsTable + "\n";
+            for (const ManifestWorldMap::PinKind& kind : map.pinKinds) {
+                text += std::format("map pin \"{}\" types={} icon={}", kind.label, pinTablesText(kind.tables), kind.icon);
+                if (!kind.namesClass.empty())
+                    text += std::format(" names={}.{}", kind.namesClass, kind.namesFunction);
+                if (!kind.travelClass.empty())
+                    text += std::format(" travel={}.{}", kind.travelClass, kind.travelFunction);
+                text += "\n";
+            }
+        } else if (!map.pinsTable.empty()) {
             text += std::format("map pins {} place={} type={} system={} map=0x{:X} stride={} library={} placeof={} stateof={} done={} known={}\n",
                                 map.pinsTable, map.pinsPlace, map.pinsType, map.pinsClass, map.pinsMap, map.pinsStride, map.pinsLibrary,
                                 map.pinsPlaceFunction, map.pinsStateFunction, map.pinsDone, listText(map.pinsKnown));
