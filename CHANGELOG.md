@@ -14,6 +14,7 @@ date; until then, everything is under "Unreleased".
 - REDengine 4 kit: a Map tab (`worldmap`, `map mesh`, `map blocks`, `map pins`, `map pin`): the city drawn from above from the model of the game's own map screen, the fast travel points the player knows, the points of interest by kinds with their progress, the route guided in the game.
 - CryEngine and REDengine 3 kits: the Map tab's route is guided in the game, as in the other kits: the overlay points to its next stop with the distance, also with the overlay off or a route kept from before, and the stop leaves once reached.
 - CryEngine and REDengine 3 kits: `map pins` and `map pin` lines after the worldmap lines: the game's other map places, read in its files, shown by kinds in the filters. REDengine 3: those done leave the map and count in their kind's progress, and the map can hide what the player does not know yet.
+- REDengine 4 kit: `button ... +place`: a button that moves the character to the place its calls give, Back to the last point returning from it.
 - CryEngine kit: a `map states` line after the map pins line: which places the player knows, so that the map can hide the others.
 - CryEngine kit: `map things` lines after the worldmap lines: things the game itself lists in its level (its chests), on the map with their progress.
 - CryEngine kit: a worldmap line's `places=` and `texts=` take several files, a name ending in `*` standing for every one starting so.

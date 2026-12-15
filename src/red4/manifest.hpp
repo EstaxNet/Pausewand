@@ -34,6 +34,9 @@
 //
 //     button [world] <label> <call>          a button on the Player page, or the World page (several calls: separated
 //                                            by "; ", one frame)
+//     button [world] <label> +place <calls>  a button that moves the character to the place its last call gives (x, y
+//                                            and z floats first; all 0: none now), as a saved position does: the place
+//                                            it left is the last point, Fly goes on from there; needs position, teleport
 //     switch [world] <label> <on> / <off>    a switch on the Player page, or the World page: its on calls at each
 //                                            turn on, and again after a load (the game remade what they changed);
 //                                            its off calls at each turn off
@@ -144,6 +147,7 @@ struct Line {
     std::string group;  // a summon line's group on the Summon page
     std::vector<float> options; // a choice's: its factors (the first 1) or, with `amounts`, its amounts (the first 0)
     bool amounts = false;
+    bool place = false; // a button with +place: its last call gives where the character goes
     bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
 };
 

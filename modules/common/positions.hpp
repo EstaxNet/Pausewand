@@ -251,6 +251,8 @@ inline void fillPositions(PwPage* page, void*)
 
 } // namespace detail
 
+using detail::teleport; // for a module's own rows that go somewhere
+
 // Adds the rows to the World page and reads the positions kept in `file`. `host` lives as long as the game.
 inline void add(const PwHost& host, PwPage* world, std::string file, Engine engine)
 {

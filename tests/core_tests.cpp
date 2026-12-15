@@ -3065,6 +3065,12 @@ static void red4Manifest()
                                     "describe Heal Back to full health.\n");
     CHECK(manifest && manifest->addresses == "g.json" && manifest->calls.size() == 1 && manifest->worldCalls.size() == 1 &&
           manifest->amounts.size() == 1 && manifest->amounts[0].amount == "50" && manifest->descriptions.at("Heal") == "Back to full health.");
+    // A button to a place: its flag, its lines needed; no other kind takes it.
+    const std::string goes = "position player.Here()\nteleport T.Go(player, {x} {y} {z} 1)\n";
+    const auto placed = red4Lines(goes + "button world Objective +place $m = Pins.Tracked(); $m.Where()\nbutton Heal player.Heal(1)\n");
+    CHECK(placed && placed->worldCalls.at(0).place && placed->worldCalls[0].call == "$m = Pins.Tracked(); $m.Where()" && !placed->calls.at(0).place);
+    CHECK(!red4Lines("button Objective +place Pins.Where()\n") && error.contains("position and teleport"));
+    CHECK(!red4Lines(goes + "hold Objective +place Pins.Where()\n") && error.contains("+place"));
     // A title line: its calls, as written.
     // The map: the square drawn, the model's meshes and blocks, the points of interest and the kinds shown.
     const std::string red4Map = "worldmap \"Old Town\" from=-8192,-8192 size=16384 detail=2 levels=6 tile=512\n";

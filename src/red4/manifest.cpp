@@ -52,6 +52,7 @@ constexpr std::string_view kAmounts = "+"; // a choice's options starting so: am
 // What a choice's on calls are given: a factor's placeholders, or an amount's.
 constexpr std::string_view kFactor = "factor", kBonus = "bonus", kInverse = "inverse", kAmount = "amount";
 constexpr std::string_view kHeld = "hold"; // a choice's flag: its on calls run at every pass, as a hold's
+constexpr std::string_view kPlace = "place"; // a button's flag: its last call gives where the character goes
 
 // The Player page's list or the World page's, by the row's page.
 std::vector<Line>& onPage(const syntax::Row& row, std::vector<Line>& player, std::vector<Line>& world)
@@ -291,11 +292,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const bool periodRead = !row || periodOf(row->option("every"), every);
             // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
             const auto [calls, off] = row && key == "hold" ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
-            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : ""}, {}, why) || !periodRead ||
+            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : ""}, {key == "button" ? kPlace : ""}, why) || !periodRead ||
                 !onOffRead(calls, off, key == "hold", why))
-                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] <calls> [/ <off calls>]" : "button [world] <label> <calls>");
+                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] <calls> [/ <off calls>]" : "button [world] <label> [+place] <calls>");
             auto& lines = key == "button" ? onPage(*row, manifest.calls, manifest.worldCalls) : onPage(*row, manifest.holds, manifest.worldHolds);
-            lines.push_back({row->label, calls, {}, off, every, order});
+            lines.push_back({.label = row->label, .call = calls, .off = off, .every = every, .order = order,
+                             .place = row->flags.contains(std::string(kPlace))});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();
@@ -439,6 +441,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     for (const auto& [line, key] : kFromTheCharacter)
         if (!(manifest.*line).empty() && (manifest.position.empty() || manifest.facing.empty())) {
             error = std::string(key) + " needs the position and facing lines (where the character stands and faces)";
+            return std::nullopt;
+        }
+    for (const auto* buttons : {&manifest.calls, &manifest.worldCalls})
+        if (manifest.teleport.empty() && std::ranges::any_of(*buttons, &Line::place)) {
+            error = "a button with +place needs the position and teleport lines";
             return std::nullopt;
         }
     for (const auto& [first, second, why] : kPairs)

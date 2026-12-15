@@ -1639,6 +1639,21 @@ bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
     return true;
 }
 
+// A +place button: to where its last call says, as to a saved position. No place now (no handle on the way: zeros): said.
+void goToPlace(const xm::red4::Line& line)
+{
+    later([&line] {
+        float xyz[3] = {};
+        std::string why;
+        if (!resultFloats(line.call, xyz, std::size(xyz), why) || std::ranges::all_of(xyz, [](float v) { return v == 0; })) {
+            say(std::format("{}: no place{}", line.label, why.empty() ? "" : ": " + why));
+            sayRefused(line.label);
+            return;
+        }
+        xm::modules::positions::teleport({g_manifest->game, xyz[0], xyz[1], xyz[2]}, line.label);
+    });
+}
+
 // ---- Pages
 
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& calls)
@@ -1646,7 +1661,10 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line
     for (const xm::red4::Line& call : calls) {
         host->action(page, call.label.c_str(), [](void* user) {
             const auto* line = static_cast<const xm::red4::Line*>(user);
-            runCalls(line->call, line->label, xm::tr(line->label.c_str()));
+            if (line->place)
+                goToPlace(*line);
+            else
+                runCalls(line->call, line->label, xm::tr(line->label.c_str()));
         }, const_cast<xm::red4::Line*>(&call));
         host->describe(page, describedOr(call.label, kThroughGame));
     }
