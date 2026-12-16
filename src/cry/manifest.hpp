@@ -46,6 +46,9 @@
 //     switch [world] <label> +console <on command> / <off command>   a switch running one of the game's console
 //                                       commands, cheat-protected ones too (the engine's dev mode on while it runs):
 //                                       the first when switched on (again after each load), the second when off
+//     switch [world] <label> +object <class> <hex>=<n>   a switch holding a number (64 bits) at that offset of the one
+//                                       object of that class (its RTTI name, "C_Table@module@game") the engine's library
+//                                       keeps: a table's count of rows at 0, the table empty; its own given back when off
 //     button world <label> +console <console command>   a button running one of the game's console commands,
 //                                       cheat-protected ones too (the engine's dev mode on while it runs)
 //
@@ -111,6 +114,13 @@ struct Line {
     bool onPlayerPage = false; // a switch line without world: on the Player page
     bool console = false;      // a switch +console: `lua` and `off` are console commands, run with the dev mode on
     std::string off;           // a switch +console's command when switched off
+    // A switch +object: a number of the one object of that class the engine's library keeps, held at `value` while on.
+    struct Object {
+        std::string name;
+        std::uint32_t offset = 0;
+        std::uint64_t value = 0;
+    };
+    std::optional<Object> object;
 };
 
 struct Mark {

@@ -33,6 +33,7 @@ constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kRowKeys[] 
 // A soul's GUID as the game's tables write it: 8-4-4-4-12 hexadecimal digits and their dashes.
 constexpr std::size_t kGuidLength = 36;
 
+
 } // namespace
 
 // A worldmap line's words after its kind; none when one is missing or wrong.
@@ -99,6 +100,22 @@ bool hex(std::string_view text, std::uint32_t& out)
     return failure == std::errc() && end == text.data() + text.size();
 }
 
+// A switch +object's payload, "<class> <hex>=<n>"; none when it does not read.
+std::optional<Line::Object> objectOf(const std::string& payload)
+{
+    Line::Object object;
+    std::istringstream words(payload);
+    std::string place, more;
+    words >> object.name >> place;
+    const std::size_t equal = place.find('=');
+    if (equal == std::string::npos || words >> more || !hex(std::string_view(place).substr(0, equal), object.offset))
+        return std::nullopt;
+    const char* const begin = place.data() + equal + 1;
+    const char* const last = place.data() + place.size();
+    const auto [end, failure] = std::from_chars(begin, last, object.value);
+    return failure == std::errc() && end == last ? std::optional(std::move(object)) : std::nullopt;
+}
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     const auto read = syntax::lines(text, error);
@@ -151,8 +168,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             list.push_back({row->label, row->quoted, row->payload, false});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {"console"}, why))
-                return said("switch [world] <label> [+console] <Lua, or on and off console commands split by \" / \">");
+            if (!row || !syntax::onlyKnown(*row, {}, {"console", "object"}, why))
+                return said("switch [world] <label> [+console | +object] <Lua, <class> <hex>=<n>, or on and off console commands split by \" / \">");
             Line toggle{row->label, row->quoted, row->payload, row->page == syntax::Page::Player};
             if (row->flags.contains("console")) { // two of the game's console commands, on and off, rather than Lua
                 auto parts = syntax::onOff(toggle.lua);
@@ -160,6 +177,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     return bad("switch <label> +console <on command> / <off command>");
                 toggle.console = true;
                 std::tie(toggle.lua, toggle.off) = std::move(*parts);
+            }
+            if (row->flags.contains("object")) { // "<class> <hex>=<n>"
+                toggle.object = toggle.console ? std::nullopt : objectOf(toggle.lua);
+                if (!toggle.object)
+                    return bad("switch <label> +object <class> <hex>=<n>");
             }
             manifest.switches.push_back(std::move(toggle));
         } else if (key == "mark") {

@@ -15,6 +15,7 @@
 #include <deque>
 #include <format>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -462,6 +463,32 @@ std::uintptr_t paramsGlobal(std::size_t offset)
     return found;
 }
 
+// The object of class `name` (RTTI, without its marks) kept in the image's writable memory, its zero-filled end included:
+// 0 when none or several.
+std::uintptr_t onlyObject(const std::string& name)
+{
+    const std::uintptr_t vtable = vtableOf(g_image, ".?AV" + name + "@@");
+    if (!vtable) // nothing hooked yet included: no image to read
+        return 0;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_image.base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_image.base + dos->e_lfanew);
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+    std::uintptr_t found = 0;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+        const std::uintptr_t begin = g_image.base + section->VirtualAddress;
+        if (!(section->Characteristics & IMAGE_SCN_MEM_WRITE) || !readable(reinterpret_cast<const std::uint8_t*>(begin), section->Misc.VirtualSize))
+            continue;
+        for (std::uintptr_t at = begin; at + 8 <= begin + section->Misc.VirtualSize; at += 8) {
+            if (*reinterpret_cast<const std::uintptr_t*>(at) != vtable)
+                continue;
+            if (found)
+                return 0;
+            found = at;
+        }
+    }
+    return found;
+}
+
 // ---- Running chunks
 
 struct Chunk {
@@ -657,6 +684,31 @@ float* rpgParam(std::string_view name)
     if (!structure || structure % 4 != 0 || !readable(reinterpret_cast<const std::uint8_t*>(structure), known->second + 4))
         return nullptr;
     return reinterpret_cast<float*>(structure + known->second);
+}
+
+std::string holdObject(const std::string& name, std::size_t offset, std::optional<std::uint64_t> value)
+{
+    static std::map<std::pair<std::string, std::size_t>, std::uint64_t> owns; // main thread only, as the writes
+    const std::uintptr_t object = onlyObject(name); // on this thread: it reads the library's whole data, a frame held up otherwise
+    std::string failed = "no script update within 3 s";
+    const bool ran = runNative([&] {
+        auto* const at = reinterpret_cast<std::uint64_t*>(object + offset);
+        if (!object || !readable(reinterpret_cast<const std::uint8_t*>(at), sizeof(*at))) {
+            failed = "no object, or several, of class " + name;
+            return;
+        }
+        failed.clear();
+        const auto own = owns.find({name, offset});
+        if (value && own == owns.end())
+            owns.emplace(std::pair{name, offset}, *at);
+        if (value)
+            *at = *value;
+        else if (own != owns.end()) {
+            *at = own->second;
+            owns.erase(own);
+        }
+    });
+    return ran ? failed : failed.empty() ? "the write failed" : failed;
 }
 
 bool spawnFound()

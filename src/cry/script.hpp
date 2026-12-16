@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -50,6 +51,12 @@ std::uintptr_t entityClassOf(std::uintptr_t entity);
 // (the name unknown to the code, or no structure, or several candidates). The first call for a name searches the code
 // (a moment). Not to be kept: the game may make the structure again (a save loaded), each call gives where it is now.
 float* rpgParam(std::string_view name);
+
+// A number (64 bits) at `offset` of the one object of class `name` the engine's library keeps in its own memory (a table's
+// count of rows), by its RTTI name without its marks ("C_Table@module@game"): held at `value`, or its own given back
+// with none. "" once done, else why not. From any thread but the main one: the object is searched on the caller's (a
+// moment), the number written on the main one, at the next script update.
+std::string holdObject(const std::string& name, std::size_t offset, std::optional<std::uint64_t> value);
 
 // Whether the engine's spawn request was found at install (what spawnLikeSpawners needs).
 bool spawnFound();

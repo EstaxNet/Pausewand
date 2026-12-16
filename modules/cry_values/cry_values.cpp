@@ -185,7 +185,7 @@ std::vector<float> g_multiplierSet;             // the factor each was last give
 std::vector<std::vector<float>> g_multiplierOwn; // each line's parameters as the game had them (worker only)
 std::unique_ptr<xm::modules::FactorChoice[]> g_multiplierRows; // each line's choice, its options kept for the host
 
-constexpr auto kParamRetryAfter = std::chrono::seconds(10); // a failed search reads the whole code: not at each pass
+constexpr auto kParamRetryAfter = std::chrono::seconds(10); // a failed search reads the whole library: not at each pass
 
 // Where the engine keeps each RPG parameter of `keys` (key, anything pairs), all of them; none when one is not found,
 // said once in the log for `label` and looked for again kParamRetryAfter later (until `nextTry`).
@@ -593,21 +593,27 @@ std::string consoleChunk(const std::string& command)
 void applySwitches(const xm::cry::Manifest& manifest)
 {
     static std::vector<std::string> lastError(manifest.switches.size());
+    static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.switches.size()); // +object lines' only
     for (std::size_t i = 0; i < manifest.switches.size(); ++i) {
         const int on = std::atomic_ref(g_switches[i]).load() ? 1 : 0;
         // Off and never given: the game's own state left alone. Given already and not to give again: nothing to do.
-        if ((!on && g_switchesSet[i] < 0) || (on == g_switchesSet[i] && !g_switchesAgain[i]))
+        if ((!on && g_switchesSet[i] < 0) || (on == g_switchesSet[i] && !g_switchesAgain[i]) || std::chrono::steady_clock::now() < nextTry[i])
             continue;
         std::string out;
         const xm::cry::Line& line = manifest.switches[i];
-        const bool given = line.console ? xm::cry::run(consoleChunk(on ? line.lua : line.off), out, kActionWaitMs, true)
-                                        : lua(xm::cry::fill(line.lua, {{"on", on ? "true" : "false"}}), out);
+        if (line.object)
+            out = xm::cry::holdObject(line.object->name, line.object->offset, on ? std::optional(line.object->value) : std::nullopt);
+        const bool given = line.object    ? out.empty()
+                           : line.console ? xm::cry::run(consoleChunk(on ? line.lua : line.off), out, kActionWaitMs, true)
+                                          : lua(xm::cry::fill(line.lua, {{"on", on ? "true" : "false"}}), out);
         if (given) {
             g_switchesSet[i] = on;
             g_switchesAgain[i] = false;
             sayChanged(lastError[i], "");
         } else {
             sayChanged(lastError[i], line.label + ": " + out);
+            if (line.object)
+                nextTry[i] = std::chrono::steady_clock::now() + kParamRetryAfter;
         }
     }
 }

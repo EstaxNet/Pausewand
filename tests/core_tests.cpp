@@ -4985,6 +4985,14 @@ static void cryManifest()
     const auto consoleSwitch = cryLines("switch Herbs +console herb_time 0.1 / herb_time 1.4\n");
     CHECK(consoleSwitch && consoleSwitch->switches[0].console && consoleSwitch->switches[0].lua == "herb_time 0.1" &&
           consoleSwitch->switches[0].off == "herb_time 1.4");
+    // A switch +object: a number of an object of the engine's library.
+    const auto objectSwitch = cryLines("switch Both +object C_Table@module@game A0=0\n");
+    CHECK(objectSwitch && objectSwitch->switches.size() == 1 && objectSwitch->switches[0].object &&
+          objectSwitch->switches[0].object->name == "C_Table@module@game" && objectSwitch->switches[0].object->offset == 0xA0 &&
+          objectSwitch->switches[0].object->value == 0);
+    for (const char* line : {"switch Both +object C_Table A0\n", "switch Both +object C_Table A0=0 x\n", "switch Both +object C_Table -8=0\n",
+                             "switch Both +object C_Table A0=-1\n", "switch Both +object C_Table =0\n", "switch Both +object +console C_Table A0=0 / b\n"})
+        CHECK(!cryLines(line) && error.find("+object <class> <hex>=<n>") != std::string::npos);
     for (const char* line : {"switch Herbs +console herb_time 0.1\n", "switch Herbs +console a / \n"})
         CHECK(!cryLines(line) && error.find("+console <on command> / <off command>") != std::string::npos);
     // A console command only as a World page button; a mark without its icon; an option a line does not know: refused.

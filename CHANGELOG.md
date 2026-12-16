@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- CryEngine kit: `switch ... +object <class> <hex>=<n>`, a number of one of the engine's own objects held while on (a table emptied).
 - Memory kit: `patch ... +fullwidth`, for a game whose black bands are removed: the overlay follows the wider picture.
 - Memory kit: `characters ... posture=`, a thinner bar under an enemy's health on the overlay: what is left before it staggers.
 - Memory kit: `patch world ... +menuopen`, written only while the menu is open (a pause); `choice ... events=`, how long animation events last; `raise ... bit:<n>@<hex>=`, one bit of every row; choice lines of one label make one choice.
