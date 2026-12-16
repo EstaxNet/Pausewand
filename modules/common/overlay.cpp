@@ -240,6 +240,7 @@ screen::Mark markOf(const Point& point)
     mark.stolen = point.stolen;
     mark.locked = point.locked;
     mark.bar = point.bar;
+    mark.posture = point.posture;
     return mark;
 }
 
@@ -290,7 +291,7 @@ void draw(PwCanvas* canvas)
                     (height / 2.0) / std::tan(view.fov / 2.0)}; // the field of view is vertical
     std::copy(std::begin(view.place), std::end(view.place), frame.centre);
     frame.enemyMetres = fresh(g_enemyMetres);
-    frame.widest = g_source.widest;
+    frame.widest = g_source.widest ? g_source.widest() : 0;
     frame.marks.reserve(points.size());
     for (const Point& point : points)
         frame.marks.push_back(markOf(point));

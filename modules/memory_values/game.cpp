@@ -98,6 +98,7 @@ std::atomic<bool> g_tickHooked{false};           // the tick function detoured: 
 std::atomic<DWORD> g_workerThread{0};            // the worker's id, for the log
 std::atomic<std::chrono::steady_clock::time_point> g_asked{}; // when the game was last asked something (askGame)
 std::atomic<bool> g_paused{false};
+std::atomic<bool> g_fullWidth{false};
 
 bool expired(const GameJob& job, std::chrono::steady_clock::time_point now)
 {
@@ -198,7 +199,7 @@ bool findBases()
 }
 
 // The bases looked for until all are found; those missing after kBasesSaid said once (their rows do nothing).
-void findAllBases()
+void findAllBases(const std::function<void()>& meanwhile)
 {
     const auto giveUp = std::chrono::steady_clock::now() + kBasesSaid;
     while (!findBases()) {
@@ -209,6 +210,7 @@ void findAllBases()
             break;
         }
         runLater(); // a click meanwhile answered now (the position not read yet), not minutes later
+        meanwhile();
         std::this_thread::sleep_for(kBasesRetry);
     }
 }

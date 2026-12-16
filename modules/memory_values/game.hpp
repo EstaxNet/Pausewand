@@ -51,7 +51,7 @@ std::optional<T> readAs(std::uintptr_t address)
 
 // The bases: made before the worker starts, then looked for by it (findAllBases), each usable once found.
 void makeBases();
-void findAllBases();
+void findAllBases(const std::function<void()>& meanwhile); // `meanwhile` at each look that leaves one missing
 std::uintptr_t baseNamed(const std::string& name);
 std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place);
 std::optional<std::uint32_t> valueAt(const xm::memory::Place& place, xm::memory::Kind kind);
@@ -86,6 +86,7 @@ void dropStaleGameJobs();
 void askGame();   // the game is asked something now: left a moment to do it, the menu open or not (+menuopen lines)
 bool gameAsked(); // in that moment, or with jobs the game has not run yet
 extern std::atomic<bool> g_paused; // a +menuopen line is in the game: it stands still (written by the worker)
+extern std::atomic<bool> g_fullWidth; // a +fullwidth patch was on as the game started: no black bands (written by the worker)
 void hookTick();
 bool tickHooked(); // gives run on the game's own thread (synchronous with its state)
 void setWorkerThread(); // the worker's id, for the log

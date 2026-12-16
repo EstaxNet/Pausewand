@@ -42,7 +42,8 @@
 //                                       back when off; written with the game's other threads held (core/detour).
 //                                       Lines of one label make one switch (a place each)
 //     patch world <label> +menuopen ...   the same on the World page; +menuopen: written only while the menu is open too
-//                                       (hold lines too: one of a patch line's label follows its switch)
+//                                       (hold lines too: one of a patch line's label follows its switch);
+//                                       +fullwidth: on as the game starts, the picture fills a wide screen (no black bands)
 //     show <label> <byte|int|float> <place>   a value shown at the top of the Player page
 //     amount <label> default=<n> <place> [with <place>]   an amount typed on the Player page, added to the int there at
 //                                       each Enter (a negative one takes away; never below 0); with: what was added is
@@ -147,11 +148,12 @@
 //                                       of view in radians; widest: the game's picture never wider than w:h (black
 //                                       bands beside it on a wider screen: the overlay's arrows kept inside); +yup: the
 //                                       game's y is up and its axes left-handed (turned into the page's z up)
-//     characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>]   the
+//     characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops> [posture=<hops>]] [name=<hex>:<Table>@<hex>:<n>]   the
 //                                       characters around the player: the place holds a list's begin and end
 //                                       pointers, entries of that size with a character's pointer first; from an
 //                                       entry, comma-separated hops (as a place's) reach the character's three
-//                                       floats, and its health and most health (ints). name: the int at that offset
+//                                       floats, its health and most health (ints), and its posture (two floats: what
+//                                       is left before it staggers, then its most). name: the int at that offset
 //                                       of the character is a row of the table (params line), whose int at that
 //                                       offset is a text of category n (messages line): its name, when it has one
 //     mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...   one switch of the page: the
@@ -326,6 +328,7 @@ struct CodePatch {
     std::vector<std::uint8_t> bytes;
     bool world = false;            // on the World page
     bool menuOpen = false;         // +menuopen: written only while the menu is open too
+    bool fullWidth = false;        // +fullwidth: on as the game starts, its picture fills the screen: the camera line's widest= aside
     bool pausewand = false;        // `patch pausewand`: its switch on the Pausewand page (the game's start: its logos)
 };
 
@@ -445,6 +448,7 @@ struct Characters {
     Place list;
     std::uint32_t entry = 0;
     Place position, health, most; // from an entry (no base): hops, the first reading the character's pointer
+    Place posture;                // the same: two floats, what is left before a stagger, then its most; no hops for none
     std::optional<CharacterName> name;
 };
 

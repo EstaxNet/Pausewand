@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Memory kit: `patch ... +fullwidth`, for a game whose black bands are removed: the overlay follows the wider picture.
+- Memory kit: `characters ... posture=`, a thinner bar under an enemy's health on the overlay: what is left before it staggers.
 - Memory kit: `patch world ... +menuopen`, written only while the menu is open (a pause); `choice ... events=`, how long animation events last; `raise ... bit:<n>@<hex>=`, one bit of every row; choice lines of one label make one choice.
 - Memory kit: `title <place>`, the game's title screen told to the menu, which shows Pausewand's logo there.
 - Unreal kit: `each ... amounts=0,100,200`, a choice giving a function the amount chosen; names by pattern in `set` and `choice` lines (`AnimMontage:Hero_*_A**`); `scale ... times own=<value>` for a field the game sets to other values for a moment.

@@ -81,6 +81,7 @@ struct Mark {
     bool pinned = false;  // the map's marker: its arrow whatever the arrows switch, at the radar's edge when far
     bool goal = false;    // the route's goal (pinned too): its own arrow, larger, in a disc, with its distance
     float bar = -1;       // a health bar's fill, 0 to 1, -1 none
+    float posture = -1;   // a thinner bar under it (what is left before a stagger), 0 to 1, -1 none
 };
 
 // One frame: the camera, the radar's middle (the player: the marks' distances are from it), the marks, the session so

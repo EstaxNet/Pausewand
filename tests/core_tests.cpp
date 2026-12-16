@@ -3738,7 +3738,7 @@ static void memoryCatalog()
     // The Overlay page: the camera, the characters around, a switch per mark line.
     const std::string overlayHead = "base World 48 8B 05 ?? ?? ?? ??\n";
     const auto marked = memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 +yup\n"
-                                                  "characters World 1F1E8 entry=10 position=190,68,70 health=190,0,138 most=190,0,13C\n"
+                                                  "characters World 1F1E8 entry=10 position=190,68,70 health=190,0,138 most=190,0,13C posture=190,40,10\n"
                                                   "mark Enemies icon=swords +hostile byte@6C=6,7\nmark \"Other characters\" icon=ring byte@68=5\n");
     CHECK(marked && marked->camera && marked->characters && marked->marks.size() == 2);
     if (marked && marked->camera && marked->characters && marked->marks.size() == 2) {
@@ -3746,6 +3746,7 @@ static void memoryCatalog()
               marked->camera->place.hops == std::vector<std::uint32_t>({0x1ECF0, 0}));
         CHECK(marked->characters->entry == 0x10 && marked->characters->position.hops == std::vector<std::uint32_t>({0x190, 0x68, 0x70}) &&
               marked->characters->most.hops == std::vector<std::uint32_t>({0x190, 0, 0x13C}));
+        CHECK(marked->characters->posture.hops == std::vector<std::uint32_t>({0x190, 0x40, 0x10}));
         CHECK(marked->marks[0].label == "Enemies" && marked->marks[0].icon == "swords" && marked->marks[0].hostile &&
               marked->marks[0].filters.size() == 1 && marked->marks[0].filters[0].at == 0x6C && !marked->marks[1].hostile &&
               marked->marks[1].filters.size() == 1);
@@ -3768,6 +3769,7 @@ static void memoryCatalog()
               people->marks[1].filters[0].negated && people->marks[1].filters[0].values == std::vector<std::int64_t>({6, 7, 48}));
     }
     CHECK(!memoryLines(namesHead + "mark M icon=ring +named +unnamed byte@6C=0\n") && error.contains("not both"));
+    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=190,68,70 posture=190,40,10\n") && error.contains("posture=")); // no health
     CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\ncharacters World 1F1E8 entry=10 position=0\n"
                                      "mark M icon=ring +named byte@6C=0\n") && error.contains("need the characters line's name="));
     // Asset marks: objects placed on the maps, with the assets line and the map frames.
@@ -4223,6 +4225,8 @@ static void memoryManifest()
     // patch world +menuopen: on the World page, written while the menu is open.
     const auto paused = memoryLines("base Pause +code 0F 84\npatch world \"Pause with the menu\" +menuopen Pause 0F 85\n");
     CHECK(paused && paused->patches.size() == 1 && paused->patches[0].world && paused->patches[0].menuOpen && !paused->patches[0].pausewand);
+    const auto wide = memoryLines("base Bars +code 74 4F\npatch pausewand \"Remove black bars\" +fullwidth Bars EB\n");
+    CHECK(wide && wide->patches.size() == 1 && wide->patches[0].fullWidth && wide->patches[0].pausewand && !wide->patches[0].menuOpen);
     const auto menuSlowed = memoryLines("base Speed 48 8B 05 ?? ?? ?? ??\nhold world Pause +menuopen Speed 2CC float:0.001\n");
     CHECK(menuSlowed && menuSlowed->holds.size() == 1 && menuSlowed->holds[0].menuOpen && menuSlowed->holds[0].world);
     // raise bit:<n>: one bit of a byte.

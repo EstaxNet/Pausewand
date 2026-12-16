@@ -327,6 +327,7 @@ void addFieldOfView(const PwHost* host)
 struct PatchState {
     bool on = false;                    // the menu's switch (read through atomic_ref)
     bool applied = false;               // the worker's: the line's bytes are in the code
+    bool looked = false;                // the worker's: the switch seen once, as the game starts
     std::vector<std::uint8_t> original; // the worker's: the code's own bytes, read before the first write
 };
 std::unique_ptr<PatchState[]> g_patches;
@@ -337,11 +338,16 @@ void applyPatches()
         const xm::memory::CodePatch& line = g_manifest->patches[i];
         PatchState& state = g_patches[i];
         const bool on = std::atomic_ref(g_patches[switchOf(g_manifest->patches, i)].on).load() && (!line.menuOpen || g_menuHolds);
+        const bool first = !std::exchange(state.looked, true);
         if (on == state.applied)
             continue;
         const auto at = addressOf(line.place);
         if (!at)
             continue; // its base not found yet
+        // shortcut: the game sizes its picture as it starts; one resized later (its resolution changed with the switch
+        // changed since) is followed only from the next start.
+        if (first && line.fullWidth && on)
+            g_fullWidth = true;
         if (state.original.empty()) {
             state.original.resize(line.bytes.size());
             if (!readBytes(*at, state.original.data(), state.original.size())) {
@@ -911,7 +917,7 @@ void applyRegens()
 void work()
 {
     setWorkerThread();
-    findAllBases();
+    findAllBases(applyPatches); // a patch acting as the game starts does not wait for a base missing elsewhere
     hookTick();
     catalog::hookSummonKeep();
     auto nextShown = std::chrono::steady_clock::now();

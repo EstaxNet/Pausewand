@@ -196,6 +196,17 @@ std::optional<float> healthOf(std::uintptr_t entry)
     return std::clamp(static_cast<float>(now) / static_cast<float>(full), 0.0f, 1.0f);
 }
 
+// A character's posture bar (what is left before it staggers, over its most); none without one (an animal: below 0).
+std::optional<float> postureOf(std::uintptr_t entry)
+{
+    const xm::memory::Place& line = g_manifest->characters->posture;
+    const auto at = line.hops.empty() ? std::nullopt : xm::memory::follow(entry, line, readPointer);
+    std::array<float, 2> posture{}; // now, then its most
+    if (!at || !readBytes(*at, posture.data(), sizeof(posture)) || !(posture[1] > 0))
+        return std::nullopt;
+    return std::clamp(posture[0] / posture[1], 0.0f, 1.0f);
+}
+
 // ---- The assets line's objects (asset marks): every map's objects whose name an asset mark asks for, read again every
 // kAssetsEvery (maps load and unload as the character goes); placed in the character's frame at each view.
 
@@ -605,10 +616,11 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
             return; // +named / +unnamed: by the name the game gives it
         point.line = line;
         point.hostile = mark.hostile;
-        if (const auto bar = healthOf(entry)) {
-            if (mark.hostile && *bar <= 0)
+        if (const auto bar = mark.hostile ? healthOf(entry) : std::nullopt) {
+            if (*bar <= 0)
                 return; // dead
-            point.bar = mark.hostile ? *bar : -1.0f;
+            point.bar = *bar;
+            point.posture = postureOf(entry).value_or(-1.0f);
         }
         found.push_back(std::move(point));
     });
@@ -774,7 +786,7 @@ void start(const PwHost* host, std::function<bool()> ready)
     source.ready = std::move(ready);
     source.say = say;
     source.goal = mappage::goal;
-    source.widest = g_manifest->camera ? g_manifest->camera->widest : 0;
+    source.widest = [] { return g_manifest->camera && !g_fullWidth ? g_manifest->camera->widest : 0; };
     source.reached = mappage::reached;
     if (!g_manifest->overlayHides.empty())
         source.hides = [] { // the game's map, its menus: nothing over them

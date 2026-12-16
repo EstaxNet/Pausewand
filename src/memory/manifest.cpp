@@ -862,6 +862,7 @@ std::optional<Characters> charactersOf(const std::vector<std::string>& words, st
     const auto position = option("position") ? hopsOf(*option("position")) : std::nullopt;
     const auto health = option("health") ? hopsOf(*option("health")) : std::nullopt;
     const auto most = option("most") ? hopsOf(*option("most")) : std::nullopt;
+    const auto posture = option("posture") ? hopsOf(*option("posture")) : std::nullopt;
     const auto list = placeOf(options.rest);
     Characters characters;
     if (const auto name = option("name")) {
@@ -873,11 +874,11 @@ std::optional<Characters> charactersOf(const std::vector<std::string>& words, st
     }
     constexpr std::uint32_t kPointer = sizeof(std::uint64_t), kMostEntry = 0x1000;
     const bool known = std::ranges::all_of(options.named, [](const auto& pair) {
-        return std::ranges::contains(std::array{"entry", "position", "health", "most", "name"}, std::string_view(pair.first));
+        return std::ranges::contains(std::array{"entry", "position", "health", "most", "posture", "name"}, std::string_view(pair.first));
     });
     if (!list || !entry || *entry < kPointer || *entry > kMostEntry || !position || health.has_value() != most.has_value() ||
-        !known || !options.flags.empty()) {
-        why = "a place, entry (8 to 0x1000 bytes), position, and health with most";
+        option("posture").has_value() != posture.has_value() || (posture && !health) || !known || !options.flags.empty()) {
+        why = "a place, entry (8 to 0x1000 bytes), position, and health with most (posture= with them)";
         return std::nullopt;
     }
     characters.list = *list;
@@ -885,6 +886,7 @@ std::optional<Characters> charactersOf(const std::vector<std::string>& words, st
     characters.position = *position;
     characters.health = health.value_or(Place{});
     characters.most = most.value_or(Place{});
+    characters.posture = posture.value_or(Place{});
     return characters;
 }
 
@@ -929,12 +931,12 @@ std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
     const bool pausewand = rest.starts_with(kMenuPage);
     const auto row = syntax::row(pausewand ? rest.substr(kMenuPage.size()) : rest, pausewand ? syntax::Pages::Player : syntax::Pages::PlayerOrWorld, why);
     const std::vector<std::string> words = row ? wordsOf(row->payload) : std::vector<std::string>{};
-    if (!row || !syntax::onlyKnown(*row, {}, {"menuopen"}, why) || words.size() < 2 || words.size() - 1 > kMostBytes)
+    if (!row || !syntax::onlyKnown(*row, {}, {"menuopen", "fullwidth"}, why) || words.size() < 2 || words.size() - 1 > kMostBytes)
         return std::nullopt;
     const auto place = placeOf({words.front()});
     if (!place)
         return std::nullopt;
-    CodePatch patch{row->label, *place, {}, row->page == syntax::Page::World, row->flags.contains("menuopen"), pausewand};
+    CodePatch patch{row->label, *place, {}, row->page == syntax::Page::World, row->flags.contains("menuopen"), row->flags.contains("fullwidth"), pausewand};
     for (std::size_t k = 1; k < words.size(); ++k) {
         const auto byte = words[k].size() == 2 ? wholeNumber<std::uint32_t>(words[k], 16) : std::nullopt;
         if (!byte) {

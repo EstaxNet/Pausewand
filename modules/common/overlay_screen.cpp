@@ -24,7 +24,7 @@ constexpr std::array<double, 4> kRangeMetres{30, 50, 80, 120};
 constexpr std::array<std::uint32_t, 6> kLineColors{0xFF3FC8FF, 0xFF6BD96B, 0xFFFFB45A, 0xFFE070E0, 0xFF5A8CFF, 0xFFE0E0E0};
 constexpr std::uint32_t kShade = 0x90101010;       // under a marker's ring: readable over any ground
 constexpr std::uint32_t kMissingColor = 0xFF40D0FF; // gold
-constexpr std::uint32_t kBarBack = 0xC0101010, kBarFill = 0xFF4040E0;
+constexpr std::uint32_t kBarBack = 0xC0101010, kBarFill = 0xFF4040E0, kPostureFill = 0xFF40C8F0;
 constexpr float kEdgePx = 40;          // nearer the screen's edge than this, a point counts as out of view
 constexpr float kArrowInsetPx = 60;    // the arrows' ellipse, inside the screen's edge
 constexpr double kNearMetres = 0.1;    // ahead of the camera by less: behind it, for the screen
@@ -125,10 +125,16 @@ void drawMarker(const PwHost& host, PwCanvas* canvas, const Mark& mark, double d
         host.drawCircle(canvas, sx, sy, r * 1.45f, kMissingColor, 2.0f * scale);
     if (mark.goal) // the route's: ringed in its colour, apart from the overlay's marks
         host.drawCircle(canvas, sx, sy, r * 1.45f, mark.color, 2.5f * scale);
-    if (mark.bar >= 0) { // a health bar over the marker
-        const float w = 40.0f * scale, h = 5.0f * scale, top = sy - r - 9.0f * scale;
-        host.drawRect(canvas, sx - w / 2, top, sx + w / 2, top + h, kBarBack, 2.0f * scale, 0.0f);
-        host.drawRect(canvas, sx - w / 2, top, sx - w / 2 + w * mark.bar, top + h, kBarFill, 2.0f * scale, 0.0f);
+    if (mark.bar >= 0) { // a health bar over the marker, the posture's thinner one right under it
+        const float w = 40.0f * scale, left = sx - w / 2;
+        const auto bar = [&](float top, float h, float fill, std::uint32_t color, float rounding) {
+            host.drawRect(canvas, left, top, left + w, top + h, kBarBack, rounding, 0.0f);
+            host.drawRect(canvas, left, top, left + w * fill, top + h, color, rounding, 0.0f);
+        };
+        const float h = 5.0f * scale, top = sy - r - 9.0f * scale;
+        bar(top, h, mark.bar, kBarFill, 2.0f * scale);
+        if (mark.posture >= 0)
+            bar(top + h + 1.0f * scale, 3.0f * scale, mark.posture, kPostureFill, 1.0f * scale);
     }
     if (mark.locked) { // a small padlock at the icon's lower right
         const float px = sx + r * 0.95f, py = sy + r * 0.75f, k = r * 0.45f;

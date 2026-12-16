@@ -31,6 +31,7 @@ struct Point {
     std::size_t line = 0;
     bool stolen = false, locked = false, hostile = false, treasure = false;
     float bar = -1; // a health bar's fill, 0 to 1; -1 none
+    float posture = -1; // under it, what is left before the enemy staggers, 0 to 1; -1 none
 };
 
 // One switch of the page: its label, its icon (chest, gem, sword, swords, leaf, bag, scales, or another word for a ring),
@@ -57,7 +58,7 @@ struct Source {
     // taken off once the camera is there (mappage::reached); may be empty.
     std::function<std::optional<mappage::Goal>()> goal;
     std::function<void(const mappage::Goal&)> reached;
-    double widest = 0; // the game's picture's widest aspect, 0 any (screen::Frame::widest)
+    std::function<double()> widest; // the game's picture's widest aspect now, 0 any (screen::Frame::widest); may be empty
 };
 
 // Adds the page and starts its threads. Nothing without marks, or with a menu older than SDK 1.2.
