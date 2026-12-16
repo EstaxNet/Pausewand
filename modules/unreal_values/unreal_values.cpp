@@ -116,6 +116,8 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
     if (const std::size_t arrow = className.find('>'); arrow != std::string::npos) {
         const std::string baseClass = className.substr(0, arrow);
         const std::uintptr_t base = commandObject(ue, baseClass, pawn);
+        if (arrow + 1 == className.size()) // "Class>": that object itself, the default one for a library of static functions
+            return base;
         // Its default object (no live one yet, a level still streaming): its fields lead to template parts, whose calls
         // do nothing. None for now, and looked for again next time.
         // Missed then: looked for again 5 s later only (each look walks the object table; unavailable lines ask every

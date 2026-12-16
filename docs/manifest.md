@@ -308,7 +308,15 @@ each "Auto loot" BP_Rubbish_C Pickup near 5 unless bDestroyed
 ```
 
 A class with `>`, as a button line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
-call is made on it while the switch is on (on the new one after a load), the call after `/` when it goes off.
+call is made on it while the switch is on (on the new one after a load), the call after `/` when it goes off. With
+nothing after the `>` it is the object of that class itself, the default one for a library of static functions; the
+call is made again every 2 s, which keeps a stock full when the function refuses what is too much:
+
+```
+each "Infinite potions" InventoryLibrary> AddItem name:Potion 99
+```
+
+Another way to name one object, a field of it:
 
 ```
 each "Freeze time" Sky_C>DayTimeline SetPlayRate 0 / 0.5
@@ -443,7 +451,9 @@ the row leaves it. An option may set several fields: one the game reads, and the
 A field the game keeps out of reflection is given by its offset and size, `0x1E8:i64` (`i8`, `i32` or `i64`): it is
 written only while it holds one of the numbers the label's lines give it (the game's own option lists its values), so
 that after a game update that moved it, it is left alone and the log says so. The class's default object is left
-alone: it holds none of what the game copies at start.
+alone: it holds none of what the game copies at start. In a table kept out of reflection, the entry is named:
+`0xD8[Backpack/32].0xC:i32` is the field at `0xC` of the entry `Backpack` of the table at `0xD8` (its data pointer, then its
+count), whose entries are 32 bytes each and start with their name (an FName).
 
 ```
 choice "Segments per phase" 8 TimeSettings SegmentsPer12H 8

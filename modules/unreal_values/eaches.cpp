@@ -65,10 +65,12 @@ struct Group {
                 return &lines[i];
         return nullptr;
     }
-    std::chrono::steady_clock::time_point missedAt; // ">": its object not found then (each look walks the table)
+    // ">": its object not found then, or a call failed (each look walks a table, the objects' or the names')
+    std::chrono::steady_clock::time_point missedAt;
     bool told = false;              // the count logged since it was switched on
     bool timed = false;             // a scan's duration logged once
     std::uintptr_t pawn = 0;        // the player's character at the last request: another one means a load
+    std::int32_t pawnIndex = -1;    // its index in the object table: a load may make the new one at the old one's address
     std::chrono::steady_clock::time_point settled; // nothing done before then, after a load
     std::size_t scanAt = 0;          // where the walk of the object table goes on; 0: none under way
     std::chrono::milliseconds walked{}; // time spent on the walk under way
@@ -99,7 +101,7 @@ std::uintptr_t functionOf(const xm::unreal::Reader& ue, std::uintptr_t object, c
 }
 
 // Calls `name` on the object; false if it could not (no such function, wrong arguments, an exception in the game),
-// said in the log. `returned`, if given, receives the first byte of the return value, or of the
+// said in the log, once for the same failure (the work retries). `returned`, if given, receives the first byte of the return value, or of the
 // first out parameter (a bool).
 bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& label, const std::string& name,
             const std::vector<std::string>& args, bool* returned = nullptr)
@@ -113,7 +115,9 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
     if (failed.empty())
         failed = calls::call(object, function, params.data());
     if (!failed.empty()) {
-        g_host->log(g_host, std::format("{}: {} on {}: {}", label, name, ue.nameOf(object), failed).c_str());
+        static std::set<std::string> told; // the holder's thread only
+        if (const auto [text, fresh] = told.insert(std::format("{}: {} on {}: {}", label, name, ue.nameOf(object), failed)); fresh)
+            g_host->log(g_host, text->c_str());
         return false;
     }
     // The return value, else the first out parameter (Blueprint functions give their answer that way).
@@ -148,18 +152,16 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
     return failed.empty();
 }
 
-// The line's call on the object: its function with the on or off arguments, or a tag line's.
-void act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on)
+// The line's call on the object: its function with the on or off arguments, or a tag line's. False if it failed.
+bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on)
 {
     // Loose tags count their adds, and the work acts on an object again (every 2 s, after a load): taken off first
     // (a count never goes below 0), so that one add stays and one removal undoes it.
     if (!line.tags.empty()) {
         const bool taken = tagCall(ue, object, line, false);
-        if (on && taken)
-            tagCall(ue, object, line, true);
+        return on && taken ? tagCall(ue, object, line, true) : taken;
     }
-    else
-        callOn(ue, object, line.label, line.function, on ? line.onArgs : line.offArgs);
+    return callOn(ue, object, line.label, line.function, on ? line.onArgs : line.offArgs);
 }
 
 // Whether the line acts on the object now: its "if" function returns true (false after "unless"), or it has none.
@@ -212,8 +214,9 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     // A new character: a load. What was done belongs to a world gone; nothing done until this one is in place.
     const auto now = std::chrono::steady_clock::now();
-    if (pawn != group.pawn) {
+    if (const std::int32_t index = objects::indexOf(*g_host, pawn); pawn != group.pawn || index != group.pawnIndex) {
         group.pawn = pawn;
+        group.pawnIndex = index;
         group.applied.clear();
         group.pending.clear();
         group.scanAt = 0;
@@ -307,9 +310,11 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
             const auto* first = group.lineFor(objectClass);
             if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, first->nearMetres) || !wanted(ue, object, *first))
                 continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
-            for (std::size_t l = 0; l < group.lines.size(); ++l)
-                if (group.acts(l, objectClass))
-                    act(ue, object, group.lines[l], true);
+            // Each call may wait seconds for the game thread: the rest not made once the switch is off or a load took the
+            // character away (a library's object outlives the world, nothing else would stop them).
+            for (std::size_t l = 0; l < group.lines.size() && std::atomic_ref(group.on).load() && objects::alive(ue, *g_host, pawn, group.pawnIndex); ++l)
+                if (group.acts(l, objectClass) && !act(ue, object, group.lines[l], true))
+                    group.missedAt = now; // read for ">" only: the next round later
             group.applied.insert(object);
         }
         if (group.pending.empty() && !group.told && !group.applied.empty()) {

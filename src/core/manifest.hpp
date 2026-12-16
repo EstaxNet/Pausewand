@@ -562,6 +562,11 @@ inline constexpr std::string_view kTimesChoice = "times"; // the value a factors
 struct RawField {
     std::int32_t offset = 0;
     std::size_t size = 0; // in bytes: 1, 4 or 8
+    // "0xD8[Backpack/32].0xC:i32": in the entry of that name of a table out of reflection, its header (data, count) at
+    // `table`, its entries `stride` bytes each starting with their name (an FName); the offset is in the entry.
+    std::int32_t table = -1; // -1: in the object itself
+    std::int32_t stride = 0;
+    std::string entry;
 };
 std::optional<RawField> rawField(std::string_view field);
 

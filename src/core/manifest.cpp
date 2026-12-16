@@ -889,19 +889,48 @@ std::string newerMenuNeeded(std::string_view wanted)
     return {};
 }
 
+namespace {
+
+// A raw field's size in bytes by its name; 0 for another word.
+std::size_t rawSize(std::string_view name)
+{
+    return name == "i8" ? 1 : name == "i32" ? 4 : name == "i64" ? 8 : 0;
+}
+
+} // namespace
+
 std::optional<RawField> rawField(std::string_view field)
 {
+    constexpr std::int32_t kObjectHeader = 0x28; // past UObject's own fields
+    // A table's entry: "<table>[<name>/<stride>].<offset>:<size>".
+    if (const std::size_t open = field.find('['); open != std::string_view::npos) {
+        constexpr std::int32_t kSmallestEntry = 8, kLargestEntry = 1024; // bytes: more than its name, less than a misread
+        const std::size_t slash = field.find('/', open), close = field.find("].", open);
+        const std::size_t colon = field.find(':');
+        std::vector<std::int32_t> table, offset;
+        RawField found;
+        if (slash == std::string_view::npos || close == std::string_view::npos || colon == std::string_view::npos || slash > close || colon < close ||
+            slash == open + 1 || !parseOffsets({std::string(field.substr(0, open))}, 0, table) ||
+            !parseOffsets({std::string(field.substr(close + 2, colon - close - 2))}, 0, offset) || table[0] < kObjectHeader || table[0] % 8)
+            return std::nullopt;
+        const std::string_view stride = field.substr(slash + 1, close - slash - 1);
+        const auto [end, failed] = std::from_chars(stride.data(), stride.data() + stride.size(), found.stride);
+        found.size = rawSize(field.substr(colon + 1));
+        if (failed != std::errc{} || end != stride.data() + stride.size() || found.stride <= kSmallestEntry || found.stride > kLargestEntry || !found.size ||
+            offset[0] < kSmallestEntry || offset[0] % static_cast<std::int32_t>(found.size) || offset[0] + static_cast<std::int32_t>(found.size) > found.stride)
+            return std::nullopt;
+        found.table = table[0], found.offset = offset[0], found.entry = field.substr(open + 1, slash - open - 1);
+        return found;
+    }
     const std::size_t colon = field.find(':');
     if (!field.starts_with("0x") || colon == std::string_view::npos)
         return std::nullopt;
-    const std::string_view size = field.substr(colon + 1);
-    const std::size_t bytes = size == "i8" ? 1 : size == "i32" ? 4 : size == "i64" ? 8 : 0;
+    const std::size_t bytes = rawSize(field.substr(colon + 1));
     std::vector<std::int32_t> offset;
-    constexpr std::int32_t kObjectHeader = 0x28; // past UObject's own fields
     if (!bytes || !parseOffsets({std::string(field.substr(0, colon))}, 0, offset) || offset[0] < kObjectHeader ||
         offset[0] % static_cast<std::int32_t>(bytes))
         return std::nullopt;
-    return RawField{offset[0], bytes};
+    return RawField{.offset = offset[0], .size = bytes};
 }
 
 // ---- The map's lines: "map <aspect> <what> name=value...". Each is turned into an inner line ("mapplaces ...",

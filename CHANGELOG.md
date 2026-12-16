@@ -17,6 +17,7 @@ date; until then, everything is under "Unreleased".
 - Unreal kit, summons: creatures made by the game's own id (`text:{row}`, `{world}` in the summoner's words), named by a function of the game (`summoner table ... <Class.Function>`), their picture from another row (`row Wolf=WolfPicture`).
 - Unreal kit, maps: virtual textures made of BC1 blocks are read too; `map pin ... state=none` for places the game keeps no state of (shops): always shown, not counted; `map pins same` for another map of the same world.
 - Unreal kit, maps: a town's own map inside the world's, shown when the character is there; the regions of a game that outlines them with splines (`map regions outlines:<class> key=... names=...`).
+- Unreal kit: `each <label> <class>>` calls a library's function again and again (a stock kept full), and a choice's field may be in a named entry of a table the game keeps out of reflection (`0xD8[Backpack/32].0xC:i32`).
 
 ### Fixed
 

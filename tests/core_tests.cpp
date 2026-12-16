@@ -2584,6 +2584,12 @@ static void setLines()
     // A field by offset and size: its offset and bytes; one inside UObject's fields, misaligned or of no size is none.
     CHECK(rawField("0x1E8:i64") && rawField("0x1E8:i64")->offset == 0x1E8 && rawField("0x1E8:i64")->size == 8);
     CHECK(rawField("0x41B:i8") && rawField("0x41B:i8")->size == 1);
+    const auto entry = rawField("0xD8[Backpack/32].0xC:i32");
+    CHECK(entry && entry->table == 0xD8 && entry->entry == "Backpack" && entry->stride == 32 && entry->offset == 0xC && entry->size == 4);
+    CHECK(rawField("0x1E8:i64")->table == -1);
+    for (const char* bad : {"0xD8[Backpack].0xC:i32", "0xD8[/32].0xC:i32", "0xD8[Backpack/32]0xC:i32", "0xD8[Backpack/32].0xC", "0xD8[Backpack/32].0x20:i32",
+                            "0xD8[Backpack/32].0x4:i32", "0xD8[Backpack/x].0xC:i32", "0xD4[Backpack/32].0xC:i32", "0xD8[Backpack/32].0xD:i32", "0xD8[Backpack/4].0xC:i32"})
+        CHECK(!rawField(bad));
     CHECK(!rawField("0x10:i32") && !rawField("0x41A:i32") && !rawField("0x418") && !rawField("0x418:i16") && !rawField("DaysToPass"));
     // Refresh lines: a label, a class, a function quoted when it has spaces.
     const auto refreshes = parseManifest("refresh \"Segments per phase\" WBP_HudTimer_C \"Setup Segment Display\"\n", error);

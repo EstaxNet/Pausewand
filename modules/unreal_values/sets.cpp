@@ -109,7 +109,8 @@ struct Line {
     std::unordered_map<std::uintptr_t, std::vector<Spotted>> spots;
     bool templateOnly = false;  // the walk under way met its class's template, which a line through containers leaves
     bool toldTemplate = false;  // said once that only a template holds it
-    bool nested() const { return !steps.empty(); }
+    std::optional<xm::RawField> entry; // a choice's field in a named entry of a table out of reflection: one spot
+    bool nested() const { return !steps.empty() || entry; }
 };
 
 // The object as it was set: still alive, at the same index.
@@ -458,10 +459,30 @@ void hold(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t
     put(object, target, original.written);
 }
 
+// The field in the entry of that name of the object's table (RawField's); none when there is no such entry.
+std::vector<Spot> entrySpot(const Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
+{
+    constexpr std::int32_t kMostEntries = 4096; // more: not a table's count
+    const std::uintptr_t header = object + static_cast<std::uintptr_t>(line.entry->table);
+    std::uintptr_t entries = 0;
+    std::int32_t count = 0;
+    if (!g_host->read(header, &entries, sizeof entries) || !g_host->read(header + sizeof entries, &count, sizeof count) || count <= 0 || count > kMostEntries)
+        return {};
+    for (std::int32_t i = 0; i < count; ++i) {
+        const std::uintptr_t at = entries + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(line.entry->stride);
+        std::uint32_t name[2] = {}; // an FName: its index, its number; its case is the first spelling the engine met
+        if (g_host->read(at, name, sizeof name) && _stricmp(ue.name(name[0], name[1]).c_str(), line.entry->entry.c_str()) == 0)
+            return {{at + static_cast<std::uintptr_t>(line.entry->offset), Target{0, line.entry->size, bitsOfNumber(line.set.value, line.entry->size)}}};
+    }
+    return {};
+}
+
 // Each instance of a line through containers in the object, where it is now: a container the game grew or rebuilt
 // holds its elements elsewhere, the old addresses freed (never written to again).
 std::vector<Spot> spotsOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t structure)
 {
+    if (line.entry)
+        return entrySpot(line, ue, object);
     std::vector<Spot> found;
     spotsIn(line, ue, object, structure, line.steps, MapKey{}, found);
     return found;
@@ -539,6 +560,13 @@ void setSpots(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintp
             continue; // left as 0, 0: unread, so never given back over
         const std::uint64_t own = bitsOf(spot.target, *now);
         const bool ours = match[i] && own == bitsOf(spot.target, kept[*match[i]].written);
+        // An entry's field holds one of the values its label knows (ours is one), or the game moved it: left alone, said
+        // once. Asked even of a field matched: one left alone is kept as 0, and would pass for ours while it holds 0.
+        if (!line.allowed.empty() && !std::ranges::contains(line.allowed, own)) {
+            if (!std::exchange(line.told, true))
+                g_host->log(g_host, std::format("{}: {} holds {:#x}, none of the values known: left alone", group.label, line.set.field, own).c_str());
+            continue;
+        }
         spots[i].original = ours ? kept[*match[i]].original : own;
         spots[i].written = valueOf(group, line, spot.target, spots[i].original);
         put(spot.address, spot.target, spots[i].written);
@@ -739,7 +767,10 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
                 if (times)
                     added.times = choice.factors[static_cast<std::size_t>(option)];
                 if (const auto raw = xm::rawField(choice.set.field)) { // checked by the manifest's reader
-                    added.offset = raw->offset;
+                    if (raw->table >= 0)
+                        added.entry = raw;
+                    else
+                        added.offset = raw->offset;
                     added.rawSize = raw->size;
                     // What the field may hold: the values the label's lines give it, the game's own among them.
                     for (const xm::ManifestChoice& other : lines)
