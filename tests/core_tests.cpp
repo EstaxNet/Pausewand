@@ -1569,6 +1569,10 @@ static void manifestParsing()
     CHECK(timesScale && parseManifest(toText(*timesScale), error) && parseManifest(toText(*timesScale), error)->values[0].scale->times);
     CHECK(!parseManifest("scale A B C gas 1 20 1 times more\n", error) && error.starts_with("line 1:"));
     // A less scale: 1 less the factor (a reduction), nothing at rest; its highest factor 1 at most; written back.
+    const auto ownScale = parseManifest("scale Gravity Movement GravityScale float 1,0.5 times own=2.2\n", error);
+    CHECK(ownScale && ownScale->values[0].scale->times && ownScale->values[0].scale->own == 2.2f &&
+          toText(*ownScale).contains(" Movement GravityScale float 1,0.5 times own=2.2\n"));
+    CHECK(!parseManifest("scale Gravity Movement GravityScale float 1,0.5 times own=x\n", error) && error.contains("own="));
     const auto lessScale = parseManifest("scale \"Damage taken\" Set Reduction gas 0 1 0.05 less slider\n", error);
     CHECK(lessScale && lessScale->values[0].scale->less && !lessScale->values[0].scale->times && lessScale->values[0].constant == 0.0 &&
           lessScale->values[0].scale->slider);
@@ -2128,6 +2132,13 @@ static void eachLines()
     const auto one = parseManifest("each \"Freeze time\" Sky_C>DayTimer SetPlayRate 0 / 0.5\n", error);
     CHECK(one && one->eaches.size() == 1 && one->eaches[0].objectClass == "Sky_C>DayTimer" && one->eaches[0].restores &&
           one->eaches[0].offArgs == std::vector<std::string>{"0.5"});
+    // amounts=: a choice of those, {amount} the one chosen, the first given back.
+    const auto far = parseManifest("each \"Camera distance\" HeroCamera_C AddDistance name:Far {amount} 0.5 amounts=0,100,250\n", error);
+    CHECK(far && far->eaches.size() == 1 && (far->eaches[0].amounts == std::vector<std::string>{"0", "100", "250"}) && far->eaches[0].restores &&
+          (far->eaches[0].onArgs == std::vector<std::string>{"name:Far", "{amount}", "0.5"}) && far->eaches[0].offArgs == far->eaches[0].onArgs &&
+          toText(*far).contains("each \"Camera distance\" HeroCamera_C AddDistance name:Far {amount} 0.5 amounts=0,100,250\n"));
+    CHECK(!parseManifest("each Far HeroCamera_C AddDistance 1 amounts=0,100\n", error) && error.contains("amounts="));
+    CHECK(!parseManifest("each Far HeroCamera_C AddDistance {amount} amounts=0\n", error));
     // A tag line: loose gameplay tags on each object of the class while on, round-tripping as written.
     const auto tagged = parseManifest("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n", error);
     CHECK(tagged && tagged->eaches.size() == 1 && tagged->eaches[0].tags == "State.Debug.Perfect,State.Debug.Other" &&
@@ -3343,6 +3354,9 @@ static void red4Manifest()
           xm::red4::choiceCalls(held->choices[0], 4).contains("S.Make(CycleTime, Multiplier, 0.25)") &&
           held->choices[0].off == "?S.Remove($id, $m)");
     CHECK(held && held->worldChoices.size() == 1 && held->worldChoices[0].held && held->worldChoices[0].every == 0);
+    CHECK(xm::nameMatches("Hero_*_A**,Hero_*_C", "Hero_Sword_AAB_Ex") && xm::nameMatches("Hero_*_A**,Hero_*_C", "Hero_Axe_C"));
+    CHECK(!xm::nameMatches("Hero_*_A**,Hero_*_C", "Hero_Finish_M_04_A") && !xm::nameMatches("Hero_*_C", "Hero_Axe_Climb") &&
+          xm::nameMatches("One", "One") && !xm::nameMatches("One", "One2"));
     // each=: the calls for each word, what they keep apart.
     const auto hands = red4Lines("hold Aim every=100 each=Right,Left $w = T.Get(player, S.{each}); $m ?= F(1); S.Add($w, $m) / ?S.Remove($w, $m)\n"
                                  "choice Rate +hold each=Right,Left 1,2 $w = T.Get(S.{each}); $w.Set({factor}) / $w.Off()\n");

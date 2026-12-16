@@ -199,7 +199,8 @@ switches, of the factors from `lowest` to `highest` by `step` (shown "×2"), at 
 factor plus `offset` (`float` or `gas`). At ×1 nothing is held: the game keeps its own number, and gets back the one it
 had when the choice leaves ×1. Lines with the same label share one choice: a damage factor over every kind of damage.
 With `times`, the field is held at its own value (read when the choice leaves ×1) times the factor instead: a multiplier
-the character's skills already raise keeps their bonus. Ending with `slider`, the row is a slider instead, any number
+the character's skills already raise keeps their bonus. A `float` the game itself sets to other values for a moment (a
+plunge's gravity) takes `times own=<its normal value>`: only that value is replaced, the others are left to the game. Ending with `slider`, the row is a slider instead, any number
 of the range at hand (finer steps, many of them). A damage amplification that is the factor less 1 takes `-1`. With `less`, the field is a reduction: what it lets through, 1 less its own value, is held at that times the factor (×0.25 damage taken: 0 becomes 0.75, an armor's 0.2 becomes 0.8), its highest factor 1 at most. The
 lowest factor (the range's, or a list's smallest) plus the offset may not be below 0: with `-1`, the lowest is 1 at
 least. In place of the range, a list of factors, comma-separated, the first 1 (`1,1.5,2,3,5`: steps that grow), gives the choice those
@@ -316,6 +317,14 @@ call is made again every 2 s, which keeps a stock full when the function refuses
 each "Infinite potions" InventoryLibrary> AddItem name:Potion 99
 ```
 
+With `amounts=<the game's own>,<another>...` among its arguments, the line is a choice of those instead of a switch,
+`{amount}` standing for the one chosen: the game's own function given 0, 100 or 200, and the first again when the choice
+comes back to it (no `/` then):
+
+```
+each "Camera distance" HeroCameraComponent AddDistance name:Distance {amount} 0.5 amounts=0,100,200,300
+```
+
 Another way to name one object, a field of it:
 
 ```
@@ -406,7 +415,9 @@ set <label> <class> <field> <true, false or a number>
 The label and the field are quoted when they have spaces (a blueprint's `"Perfect Window Frames"`). The
 field may be inside a structure the object holds, its names joined by dots (`Config.RunScale`). The
 class may name one object of it, after a colon (`MovementProfile:PlayerRunProfile`): only that object is set, so that
-a definition shared with other characters is left alone; one line per object.
+a definition shared with other characters is left alone; one line per object. The name may be a list of patterns,
+comma-separated, `*` standing for any run of characters but `_` and `**` for any run (`AnimMontage:Hero_*_A**,Hero_*_Dash**`:
+the hero's blows, whatever the weapon).
 
 While the switch is on, the field of every live object of that class (or deriving from it) holds the value, the
 objects loaded later too; when it goes off, each object gets back the value it had. The field is a bool (one of a bit

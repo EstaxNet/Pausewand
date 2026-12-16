@@ -782,6 +782,18 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
         scale.slider = true;
         words.pop_back();
     }
+    constexpr std::string_view kOwn = "own=";
+    if (words.size() == 2 && words[0] == "times" && words[1].starts_with(kOwn) && kind == "float") {
+        const std::string text = words[1].substr(kOwn.size());
+        float own = 0;
+        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), own);
+        if (failure != std::errc{} || end != text.data() + text.size() || !std::isfinite(own) || own == 0) {
+            error = std::format("line {}: a scale's own= is the field's normal value, a number other than 0, not {}", number, text);
+            return std::nullopt;
+        }
+        scale.own = own;
+        words.pop_back();
+    }
     if (words.size() > 1) {
         error = std::format("line {}: a scale ends with an offset, times or less, then slider, not {}", number, words[1]);
         return std::nullopt;
@@ -1081,6 +1093,39 @@ struct MapLineError {
         error = std::format("line {}: {}{}", number, mapUsage(aspect), after);
     }
 };
+
+namespace {
+
+bool patternMatches(std::string_view pattern, std::string_view name)
+{
+    const std::size_t star = pattern.find('*');
+    if (star == std::string_view::npos)
+        return pattern == name;
+    if (!name.starts_with(pattern.substr(0, star)))
+        return false;
+    const bool any = pattern.substr(star).starts_with("**");
+    const std::string_view after = pattern.substr(star + (any ? 2 : 1));
+    for (std::size_t end = star; end <= name.size(); ++end) {
+        if (patternMatches(after, name.substr(end)))
+            return true;
+        if (end < name.size() && !any && name[end] == '_')
+            return false;
+    }
+    return false;
+}
+
+} // namespace
+
+bool nameMatches(std::string_view patterns, std::string_view name)
+{
+    for (std::size_t from = 0; from <= patterns.size();) {
+        const std::size_t comma = std::min(patterns.find(',', from), patterns.size());
+        if (patternMatches(patterns.substr(from, comma - from), name))
+            return true;
+        from = comma + 1;
+    }
+    return false;
+}
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
@@ -1543,6 +1588,20 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 each.conditionArgs.assign(word + 1, command->args.end());
                 command->args.erase(when, command->args.end());
             }
+            constexpr std::string_view kAmounts = "amounts=", kAmount = "{amount}";
+            if (const auto word = std::ranges::find_if(command->args, [&](const std::string& w) { return w.starts_with(kAmounts); });
+                word != command->args.end()) {
+                const auto numbers = syntax::numbers(std::string_view(*word).substr(kAmounts.size()));
+                command->args.erase(word);
+                if (!numbers || numbers->size() < 2 || !std::ranges::contains(command->args, kAmount) || std::ranges::contains(command->args, std::string("/"))) {
+                    error = std::format("line {}: each <label> <class> <function> <arguments, {{amount}} among them> amounts=<the game's own>,<another>...", number);
+                    return std::nullopt;
+                }
+                for (const float amount : *numbers)
+                    each.amounts.push_back(std::format("{}", amount));
+                each.restores = true;
+                each.offArgs = command->args;
+            }
             const auto slash = std::ranges::find(command->args, std::string("/"));
             each.onArgs.assign(command->args.begin(), slash);
             if (slash != command->args.end()) {
@@ -1942,7 +2001,7 @@ std::string toLine(const ManifestValue& value)
     if (value.scale) {
         line += value.scale->factors.empty() ? std::format(" {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step)
                                              : " " + syntax::factorsText(value.scale->factors);
-        line += value.scale->times ? std::string(" times") : value.scale->less ? std::string(" less") : std::format(" {}", value.scale->offset);
+        line += value.scale->times ? value.scale->own ? std::format(" times own={}", *value.scale->own) : std::string(" times") : value.scale->less ? std::string(" less") : std::format(" {}", value.scale->offset);
         if (value.scale->slider)
             line += " slider";
     } else if (value.constant)
@@ -2181,10 +2240,15 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("each {} {} {}", labelWord(each.label), each.objectClass, each.function);
         for (const std::string& arg : each.onArgs)
             text += " " + arg;
-        if (each.restores)
+        if (!each.amounts.empty()) { // its off arguments are the same, the first amount in them
+            text += " amounts=";
+            for (std::size_t i = 0; i < each.amounts.size(); ++i)
+                text += (i ? "," : "") + each.amounts[i];
+        } else if (each.restores) {
             text += " /";
-        for (const std::string& arg : each.offArgs)
-            text += " " + arg;
+            for (const std::string& arg : each.offArgs)
+                text += " " + arg;
+        }
         if (each.nearMetres > 0)
             text += std::format(" near {}", each.nearMetres);
         if (!each.condition.empty())

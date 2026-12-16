@@ -147,14 +147,16 @@ bool keep(const xm::unreal::Reader& ue, std::uintptr_t object);
 bool worldSettled(const xm::unreal::Reader& ue);
 
 // The asset (a class with `isClass`) of the soft reference at `soft`, loaded in the background by the engine, the caller's
-// thread waiting for it, never the game's: 0 if it has not come in kLoadPatience (no such asset). `library`:
+// thread waiting for it, never the game's: 0 if it has not come whole in kLoadPatience (or no such asset). `library`:
 // KismetSystemLibrary's default object. Never LoadAsset_Blocking: queued calls run inside whatever the game is doing, and
 // run while it was making an object, under a lock its loading thread wanted, it froze the game for good (2026-12-16).
 inline constexpr std::chrono::seconds kLoadPatience{10};
 std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, const void* soft, bool isClass);
-// The same loads only asked, nothing waited for: many asked together come together. All in one pass of the game.
-bool askSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, std::span<const void* const> softs, bool isClass);
-// What each reference points at now, without loading it, 0 if nothing: all in one pass of the game.
+// The same loads only asked, nothing waited for: many asked together come together. All in one pass of the game. Their ids
+// (loadSoft's), none when they could not be asked.
+std::vector<std::int32_t> askSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, std::span<const void* const> softs, bool isClass);
+// What each reference points at now, without loading it, 0 if nothing: all in one pass of the game. Maybe before all it
+// needs is loaded: enough for a texture, not for a class to make an object of (loadSoft).
 std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
                                        std::span<const void* const> softs, bool isClass);
 

@@ -24,6 +24,7 @@
 #include <type_traits>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace calls {
 namespace {
@@ -79,6 +80,13 @@ std::atomic<std::uintptr_t> g_addFunction{0};
 std::atomic<std::uint64_t> g_addCalls{0};
 std::atomic<float> g_addLast{0}, g_addLastIn{0}, g_addLastSeconds{0}, g_addRate{0};
 std::atomic<bool> g_adding{true};
+
+// The loads askSoft asked which the engine said done, by their ids: it calls this function of the world with the id.
+constexpr std::int32_t kFirstLoad = 0x50570000;
+constexpr std::uintptr_t kObjectName = 0x18; // UObjectBase::NamePrivate
+std::atomic<std::uintptr_t> g_loadDone{0};
+std::mutex g_loadLock;
+std::unordered_set<std::int32_t> g_loadsDone; // under g_loadLock, each taken out by the one waiting for it
 
 std::atomic<bool> g_tracing{false};
 std::mutex g_traceLock;
@@ -253,6 +261,11 @@ void __fastcall detour(void* object, void* function, void* params)
         capture(object, function, params);
     if (dropped(function, params))
         return;
+    if (params && reinterpret_cast<std::uintptr_t>(function) == g_loadDone.load(std::memory_order_relaxed))
+        if (const std::int32_t id = *static_cast<const std::int32_t*>(params); id > kFirstLoad) {
+            const std::lock_guard guard(g_loadLock);
+            g_loadsDone.insert(id);
+        }
     g_original(object, function, params);
     if (params && reinterpret_cast<std::uintptr_t>(function) == g_addFunction.load(std::memory_order_acquire)) {
         const float in = *reinterpret_cast<const float*>(static_cast<std::uint8_t*>(params) + g_addIn);
@@ -934,39 +947,46 @@ bool worldSettled(const xm::unreal::Reader& ue)
     return world && std::chrono::steady_clock::now() - since >= kSettled;
 }
 
-bool askSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, std::span<const void* const> softs, bool isClass)
+std::vector<std::int32_t> askSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, std::span<const void* const> softs, bool isClass)
 {
     const std::uintptr_t load = library ? ue.findFunction(ue.classOf(library), isClass ? "LoadAssetClass" : "LoadAsset") : 0;
     const std::uintptr_t world = ue.viewportWorld();
     if (!load || !world)
-        return false;
-    // Where a load's latent action says whose it is (the world's), its id (one of its own), and what to run once done.
-    std::int32_t targetAt = -1, idAt = -1, linkAt = -1;
+        return {};
+    // A load's latent action says whose it is (the world's), its id (one of its own), and what to call once done: that
+    // object's function of that name, given the link. Every object has ExecuteUbergraph, empty on a world: it only tells.
+    const std::uintptr_t told = ue.findFunction(ue.classOf(world), "ExecuteUbergraph");
+    std::uint64_t toldName = 0;
+    if (!told || !read(told + kObjectName, &toldName, sizeof(toldName)))
+        return {};
+    g_loadDone = told;
+    std::int32_t targetAt = -1, idAt = -1, linkAt = -1, functionAt = -1;
+    const std::pair<std::string_view, std::int32_t&> parts[] = {
+        {"CallbackTarget", targetAt}, {"UUID", idAt}, {"Linkage", linkAt}, {"ExecutionFunction", functionAt}};
     for (const auto& p : ue.fields(load))
         if (p.type == "StructProperty" && p.structure)
-            for (const auto& part : ue.fields(p.structure))
-                if (part.name == "CallbackTarget")
-                    targetAt = p.offset + part.offset;
-                else if (part.name == "UUID")
-                    idAt = p.offset + part.offset;
-                else if (part.name == "Linkage")
-                    linkAt = p.offset + part.offset;
-    if (targetAt < 0 || idAt < 0 || linkAt < 0)
-        return false;
-    static std::atomic<std::int32_t> lastId{0x50570000};
-    const std::int32_t noLink = -1;
+            for (const auto& field : ue.fields(p.structure))
+                for (const auto& [name, at] : parts)
+                    if (field.name == name)
+                        at = p.offset + field.offset;
+    if (std::ranges::any_of(parts, [](const auto& part) { return part.second < 0; }))
+        return {};
+    static std::atomic<std::int32_t> lastId{kFirstLoad};
+    std::vector<std::int32_t> ids;
     std::vector<std::vector<std::uint8_t>> blocks(softs.size());
     std::vector<void*> params;
     for (std::size_t i = 0; i < softs.size(); ++i) {
         if (!fillParams(ue, read, load, {std::format("{:X}", world), std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(softs[i]))}, blocks[i]).empty())
-            return false;
+            return {};
         const std::int32_t id = ++lastId;
         std::memcpy(blocks[i].data() + targetAt, &world, 8);
         std::memcpy(blocks[i].data() + idAt, &id, 4);
-        std::memcpy(blocks[i].data() + linkAt, &noLink, 4);
+        std::memcpy(blocks[i].data() + linkAt, &id, 4);
+        std::memcpy(blocks[i].data() + functionAt, &toldName, sizeof(toldName));
+        ids.push_back(id);
         params.push_back(blocks[i].data());
     }
-    return callEach(library, load, params).empty();
+    return callEach(library, load, params).empty() ? ids : std::vector<std::int32_t>{};
 }
 
 std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
@@ -994,19 +1014,43 @@ std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const xm::u
     return objects;
 }
 
+// Whether the game is paused (its world's settings say by whom): the engine then tells no load done. False if not found.
+static bool paused(const xm::unreal::Reader& ue, const xm::unreal::Read& read)
+{
+    std::uintptr_t at = ue.viewportWorld();
+    for (const char* field : {"PersistentLevel", "WorldSettings", "PauserPlayerState"}) {
+        const std::int32_t offset = at ? ue.offsetOf(ue.classOf(at), field) : -1;
+        std::uintptr_t next = 0;
+        if (offset < 0 || !read(at + static_cast<std::uintptr_t>(offset), &next, sizeof(next)))
+            return false;
+        at = next;
+    }
+    return at != 0;
+}
+
 std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, const void* soft, bool isClass)
 {
     constexpr DWORD kLookEveryMs = 20;
+    constexpr std::chrono::seconds kPausedPatience{1}; // one there already, the engine telling nothing while the game is paused
     const std::span<const void* const> one(&soft, 1);
-    const auto loaded = [&] { return loadedSoft(ue, read, library, one, isClass)[0]; };
-    if (const std::uintptr_t already = loaded())
-        return already;
-    if (!askSoft(ue, read, library, one, isClass))
+    const bool already = loadedSoft(ue, read, library, one, isClass)[0] != 0;
+    const std::vector<std::int32_t> ids = askSoft(ue, read, library, one, isClass);
+    if (ids.empty())
         return 0;
-    for (const auto until = std::chrono::steady_clock::now() + kLoadPatience; std::chrono::steady_clock::now() < until; Sleep(kLookEveryMs))
-        if (const std::uintptr_t object = loaded())
-            return object;
-    return 0;
+    const auto done = [&] {
+        const std::lock_guard guard(g_loadLock);
+        return g_loadsDone.erase(ids[0]) != 0;
+    };
+    // Waited for until the engine says it done: the reference points at an object before all it needs is loaded, and a
+    // creature made of one then crashed the game (2026-12-16). Not told in time, it is taken as it is only in a paused game.
+    for (const auto asked = std::chrono::steady_clock::now(); !done(); Sleep(kLookEveryMs)) {
+        const auto waited = std::chrono::steady_clock::now() - asked;
+        if (waited >= (already ? kPausedPatience : kLoadPatience) && paused(ue, read))
+            break;
+        if (waited >= kLoadPatience)
+            return 0;
+    }
+    return loadedSoft(ue, read, library, one, isClass)[0];
 }
 
 } // namespace calls

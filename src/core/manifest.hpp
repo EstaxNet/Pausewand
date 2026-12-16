@@ -111,6 +111,7 @@ struct ManifestValue {
     struct Scale {
         double lowest = 0, highest = 0, step = 0, offset = 0; // a list's: its lowest, its highest, its nearest to 1's distance
         bool times = false;
+        std::optional<float> own; // "times own=2.2": the field's normal value, held only while it is there (the game sets others)
         bool less = false; // 1 - (1 - its own) x the factor; its highest factor 1 at most (more let through: unknown)
         bool slider = false; // shown as a slider (any number in the range) rather than a choice of its factors
         std::vector<float> factors; // a list's factors, the first 1; empty for a range
@@ -381,6 +382,9 @@ struct ManifestEach {
     std::string condition; // after "when"; empty: every object
     std::vector<std::string> conditionArgs; // its arguments
     bool conditionNot = false; // "when not": the objects for which it returns false
+    // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
+    // first is the game's own: called with it once when the choice comes back to it.
+    std::vector<std::string> amounts;
     double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
     // A tag line ("tag <label> <class> <tags>"): these gameplay tags, comma-separated, added to each object as loose
     // tags while on, taken off when off; function and arguments unused.
@@ -526,6 +530,10 @@ struct ManifestSummon {
 // only the elements whose field there (beside the last one) is an object, a name or a gameplay tag of one of those
 // names, or, with `key`, the map values whose key is.
 //     set "No panic shouts" ReactionsConfig Overrides{}.Limit 0 where key=VoiceSet.Danger.Base
+// Whether an object's name is one of `patterns`, comma-separated ("Hero_*_A**,Hero_*_B"): "*" stands for any run of
+// characters but "_", "**" for any run.
+bool nameMatches(std::string_view patterns, std::string_view name);
+
 struct ManifestSet {
     std::string label;
     std::string objectClass;

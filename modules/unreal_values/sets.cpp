@@ -83,7 +83,7 @@ struct Original {
 
 struct Line {
     xm::ManifestSet set;
-    std::string objectClass, objectName; // "Class:ObjectName": only the object of that name
+    std::string objectClass, objectName; // "Class:ObjectName": only the objects so named (xm::nameMatches)
     bool adds = false;                   // a float field given its own value plus the group's degrees
     // A times choice's factor: an int, float or double field given its own value times it, its own read when first set.
     // shortcut: a value the game writes itself later is overwritten, and not given back; adopt it (as gameWrote does
@@ -612,7 +612,7 @@ void work(Group& group, const xm::unreal::Reader& ue)
         const std::vector<bool>& kind = kindOf(group, ue, structure);
         for (std::size_t l = 0; l < group.lines.size(); ++l) {
             Line& line = group.lines[l];
-            if (!kind[l] || line.originals.contains(object) || (!line.objectName.empty() && ue.nameOf(object) != line.objectName))
+            if (!kind[l] || line.originals.contains(object) || (!line.objectName.empty() && !xm::nameMatches(line.objectName, ue.nameOf(object))))
                 continue;
             // Degrees go to live objects, not to a template (the class's default object, a blueprint's component
             // template): an object made from it would copy them, and get them twice.

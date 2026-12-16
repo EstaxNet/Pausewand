@@ -360,7 +360,9 @@ std::uintptr_t loadAsset(const xm::unreal::Reader& ue, const PwHost& host, const
     thread_local std::unordered_map<std::string, unsigned long long> failedAt;
     const void* const data = soft.data();
     if (const auto failed = failedAt.find(path); failed != failedAt.end() && GetTickCount64() - failed->second < kWaitAgainMs)
-        return calls::loadedSoft(ue, read, system, std::span<const void* const>(&data, 1), isClass)[0];
+        // A class there may still be loading what it needs: waited for below (calls::loadSoft).
+        if (const std::uintptr_t there = calls::loadedSoft(ue, read, system, std::span<const void* const>(&data, 1), isClass)[0]; !there || !isClass)
+            return there;
     const std::uintptr_t loaded = calls::loadSoft(ue, read, system, data, isClass);
     if (loaded)
         failedAt.erase(path);

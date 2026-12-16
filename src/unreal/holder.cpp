@@ -42,6 +42,7 @@ struct Holder::Item {
     std::uintptr_t owner = 0;
     std::uintptr_t address = 0;  // value: the field (float, int32 or FGameplayAttributeData)
     std::uintptr_t max = 0;      // value: the field to copy, if the manifest names one instead of a number
+    float held = 0;              // a scale with own=: what was last written, 0 for nothing
     std::uintptr_t maxTimes = 0; // value: a max field "A*B": B, the max being A times B
     std::uintptr_t function = 0; // effect: the owner's RemoveActiveGameplayEffectBySourceEffect
     // grant: the owner's BP_ApplyGameplayEffectToSelf (returns the copy's handle), GetGameplayEffectCount (returns the
@@ -422,7 +423,24 @@ void Holder::raise(const Reader& ue, Item& item)
 void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
 {
     const auto write = [this](std::uintptr_t address, float value) { access_.write(address, &value, 4); };
+    // A field the game sets to other values for a moment (a plunge's gravity): whether it reads `value` now.
+    const auto reads = [this](const Item& item, float value) {
+        float now = 0;
+        return access_.read(item.address, &now, 4) && std::abs(now - value) < 1e-4f * std::max(1.0f, std::abs(value));
+    };
     for (const auto& item : items_) {
+        if (item->value && item->value->scale && item->value->scale->own) {
+            const float own = *item->value->scale->own;
+            if (!item->ready())
+                continue;
+            const float held = item->isOn() ? own * std::atomic_ref(const_cast<float&>(*item->value->source)).load() : own;
+            if (reads(*item, own) || (item->held != 0 && reads(*item, item->held))) {
+                if (held != own || item->held != 0)
+                    write(item->address, held);
+                item->held = held != own ? held : 0;
+            }
+            continue;
+        }
         if (item->value && item->value->constant && !item->isOn() && item->savedAt) {
             // shortcut: a change the game made to the field while the switch was on is lost; fine for the multipliers
             // and speeds such lines hold.

@@ -48,6 +48,12 @@ struct Group {
     std::vector<xm::ManifestEach> lines;
     std::chrono::milliseconds recheck = kRecheck; // kRecheckNear when a line acts near the character
     bool on = false; // the switch, written by the menu
+    int chosen = 0;  // a choice of amounts' instead, written by the menu: 0 the game's own, off
+    std::vector<const char*> names; // its options' texts, kept for the menu
+
+    int option() { return std::atomic_ref(chosen).load(); }
+    bool isOn() { return option() != 0 || std::atomic_ref(on).load(); }
+    int acted = 0; // the option last acted with (the holder's thread)
     // The holder's thread only.
     std::unordered_set<std::uintptr_t> applied;
     std::deque<std::uintptr_t> pending;
@@ -153,7 +159,7 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
 }
 
 // The line's call on the object: its function with the on or off arguments, or a tag line's. False if it failed.
-bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on)
+bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on, int option)
 {
     // Loose tags count their adds, and the work acts on an object again (every 2 s, after a load): taken off first
     // (a count never goes below 0), so that one add stays and one removal undoes it.
@@ -161,7 +167,10 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
         const bool taken = tagCall(ue, object, line, false);
         return on && taken ? tagCall(ue, object, line, true) : taken;
     }
-    return callOn(ue, object, line.label, line.function, on ? line.onArgs : line.offArgs);
+    std::vector<std::string> args = on ? line.onArgs : line.offArgs;
+    if (!line.amounts.empty())
+        std::ranges::replace(args, std::string("{amount}"), line.amounts[on ? static_cast<std::size_t>(option) % line.amounts.size() : 0]);
+    return callOn(ue, object, line.label, line.function, args);
 }
 
 // Whether the line acts on the object now: its "if" function returns true (false after "unless"), or it has none.
@@ -226,10 +235,13 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         group.settled = now + kSettle;
     }
     if (now < group.settled) {
-        group.busy = std::atomic_ref(group.on).load();
+        group.busy = group.isOn();
         return;
     }
-    const bool on = std::atomic_ref(group.on).load();
+    const bool on = group.isOn();
+    const int option = group.option();
+    if (on && std::exchange(group.acted, option) != option) // another amount: given at once to the objects known, or the one named
+        (group.one ? group.scanned : group.knownAt) = {};
     if (on) {
         // Once the last ones are done: pending stays bounded, and a walk (which waits for it to empty) can start. Not
         // while a walk is due: refilled before it starts, it would never start, and new objects never be found.
@@ -312,8 +324,8 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
             // Each call may wait seconds for the game thread: the rest not made once the switch is off or a load took the
             // character away (a library's object outlives the world, nothing else would stop them).
-            for (std::size_t l = 0; l < group.lines.size() && std::atomic_ref(group.on).load() && objects::alive(ue, *g_host, pawn, group.pawnIndex); ++l)
-                if (group.acts(l, objectClass) && !act(ue, object, group.lines[l], true))
+            for (std::size_t l = 0; l < group.lines.size() && group.isOn() && objects::alive(ue, *g_host, pawn, group.pawnIndex); ++l)
+                if (group.acts(l, objectClass) && !act(ue, object, group.lines[l], true, option))
                     group.missedAt = now; // read for ">" only: the next round later
             group.applied.insert(object);
         }
@@ -337,7 +349,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 continue;
             for (std::size_t l = 0; l < group.lines.size(); ++l)
                 if (group.acts(l, objectClass) && group.lines[l].restores)
-                    act(ue, object, group.lines[l], false);
+                    act(ue, object, group.lines[l], false, 0);
         }
     }
     group.busy = !group.applied.empty() || !group.pending.empty();
@@ -356,7 +368,14 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         if (group == g_groups.end()) {
             g_groups.emplace_back().label = line.label;
             group = std::prev(g_groups.end());
-            host->toggle(page, line.label.c_str(), &group->on);
+            if (line.amounts.empty()) {
+                host->toggle(page, line.label.c_str(), &group->on);
+            } else {
+                static std::deque<std::string> texts; // for the process's life, as the rows
+                for (const std::string& amount : line.amounts)
+                    group->names.push_back(texts.emplace_back("+" + amount).c_str());
+                host->choice(page, line.label.c_str(), &group->chosen, group->names.data(), static_cast<int>(group->names.size()));
+            }
             // One object (">"): no default, only the manifest's own description.
             group->one = line.objectClass.find('>') != std::string::npos;
             host->describe(page, descriptions::of(line.label, group->one || !line.tags.empty() ? "" : "Every character the game has, the ones that appear later too."));
@@ -372,7 +391,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         for (;; Sleep(100))
             for (Group& group : g_groups) {
                 const unsigned long long now = GetTickCount64();
-                if (!std::atomic_ref(group.on).load() && !group.busy)
+                if (!group.isOn() && !group.busy)
                     continue;
                 if (const unsigned long long asked = group.queuedAt; asked && now - asked < 2000)
                     continue;
