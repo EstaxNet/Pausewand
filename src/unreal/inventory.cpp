@@ -1275,7 +1275,27 @@ void Inventory::addGold(int amount)
 std::pair<std::size_t, std::size_t> Inventory::iconProgress() const
 {
     const std::lock_guard guard(lock_);
-    return {icons_.size(), iconsPending_ ? iconsToLoad_.load() : icons_.size()};
+    return {icons_.size(), icons_.size() + iconsLeft_.size()};
+}
+
+std::size_t Inventory::wantIcons(const std::vector<std::uintptr_t>& definitions, bool page)
+{
+    std::size_t left = 0;
+    const std::lock_guard guard(lock_);
+    if (page) {
+        iconPageAt_ = std::chrono::steady_clock::now();
+        iconsAsked_.clear();
+        iconsReplaced_ = true;
+    }
+    for (const std::uintptr_t definition : definitions)
+        if (iconsLeft_.contains(definition)) {
+            ++left;
+            if (std::ranges::find(iconsAsked_, definition) == iconsAsked_.end())
+                iconsAsked_.push_back(definition);
+        }
+    if (left > 0)
+        wake_.notify_one(); // the worker sleeps 2 s at a time while nothing loads
+    return left;
 }
 
 std::uintptr_t Inventory::icon(std::uintptr_t definition) const
@@ -1285,10 +1305,9 @@ std::uintptr_t Inventory::icon(std::uintptr_t definition) const
     return found == icons_.end() ? 0 : found->second;
 }
 
-// Each picture: the texture object, loaded through the game's own KismetSystemLibrary.LoadAsset_Blocking when the
-// field is a soft reference (a load blocks the game thread a moment: two per pass); kept from garbage collection
-// (RootSet internal flag); then the manifest's offsets down to the Direct3D texture, which the render thread creates
-// a little after the load: retried.
+// Each picture: the texture object, loaded in the background by the engine when the field is a soft reference
+// (calls::askSoft), several together; kept from garbage collection (RootSet internal flag); then the manifest's offsets
+// down to the Direct3D texture, which the render thread creates a little after the load: retried.
 // Loads per picture whose texture the game freed before it was handed (loaded again each time).
 constexpr int kIconTries = 200;
 // How long the render thread may take to make a loaded picture's Direct3D texture: a time, not a count of tries, since
@@ -1296,25 +1315,55 @@ constexpr int kIconTries = 200;
 // more while it streams a world).
 constexpr std::chrono::minutes kRenderPatience{2};
 
-bool Inventory::loadTexture(Reader& ue, IconJob& job)
+// The next pictures, those asked first (the rest of the catalog only while its page is `open`): their loads asked of the
+// engine together, then taken as they come. None is waited for: one the game cannot load would hold the player's adds and
+// removals for calls::kLoadPatience. Its wait is counted in passes: its page may close meanwhile.
+void Inventory::loadNext(Reader& ue, bool open)
 {
-    std::vector<std::uint8_t> returned;
-    if (!iconSoft_)
-        access_.read(job.source, &job.texture, 8);
-    else if (systemLibrary_ && call(ue, systemLibrary_, {{}, "LoadAsset_Blocking", {"copy:" + hex(job.source)}}, {}, &returned).empty() &&
-             returned.size() >= 8)
-        std::memcpy(&job.texture, returned.data(), 8);
-    if (!job.texture) {
-        access_.log(std::format("inventory: no picture loaded for {}", hex(job.definition)));
-        return false;
-    }
-    job.name = ue.nameOf(job.texture);
-    job.loaded = std::chrono::steady_clock::now();
-    if (calls::keep(ue, job.texture))
-        ++iconsKept_;
+    if (iconSoft_ && !calls::worldSettled(ue))
+        return; // a picture asked while the game leaves for another map may never come
+    constexpr std::size_t kAtOnce = 16;
+    constexpr int kLooks = 200, kAskEvery = 100; // passes a load has to come (10 s, one every 50 ms), and those between two asks
+    std::vector<IconJob> next;
+    for (std::deque<IconJob>* jobs : {&iconUrgent_, open ? &iconQueue_ : nullptr})
+        for (; jobs && !jobs->empty() && next.size() < kAtOnce; jobs->pop_front())
+            next.push_back(std::move(jobs->front()));
+    if (next.empty())
+        return;
+    std::vector<const void*> softs;
+    for (const IconJob& job : next)
+        softs.push_back(job.soft.data());
+    std::vector<std::uintptr_t> textures(next.size());
+    if (iconSoft_)
+        textures = calls::loadedSoft(ue, access_.read, systemLibrary_, softs, false);
     else
-        ++iconsUnkept_;
-    return true;
+        for (std::size_t n = 0; n < next.size(); ++n)
+            access_.read(next[n].source, &textures[n], 8);
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<const void*> asked;
+    std::vector<IconJob> waiting;
+    for (std::size_t n = 0; n < next.size(); ++n) {
+        IconJob& job = next[n];
+        if (textures[n]) {
+            job.texture = textures[n];
+            job.name = ue.nameOf(job.texture);
+            job.loaded = now;
+            ++(calls::keep(ue, job.texture) ? iconsKept_ : iconsUnkept_);
+            settling_.push_back(std::move(job));
+            continue;
+        }
+        if (!iconSoft_ || job.looks >= kLooks) {
+            access_.log(std::format("inventory: no picture loaded for {}", hex(job.definition)));
+            iconDone(job.definition);
+            continue;
+        }
+        if (job.looks++ % kAskEvery == 0) // again: one that came while it was not looked at may be freed since
+            asked.push_back(softs[n]);
+        waiting.push_back(std::move(job));
+    }
+    if (!asked.empty())
+        calls::askSoft(ue, access_.read, systemLibrary_, asked, false);
+    iconUrgent_.insert(iconUrgent_.begin(), std::make_move_iterator(waiting.begin()), std::make_move_iterator(waiting.end()));
 }
 
 bool Inventory::sameTexture(const Reader& ue, const IconJob& job) const
@@ -1322,11 +1371,43 @@ bool Inventory::sameTexture(const Reader& ue, const IconJob& job) const
     return ue.itemOf(job.texture) && ue.nameOf(job.texture) == job.name;
 }
 
+void Inventory::iconDone(std::uintptr_t definition)
+{
+    const std::lock_guard guard(lock_);
+    iconsLeft_.erase(definition);
+}
+
+// A texture the game freed: loaded again next, kIconTries at most.
 void Inventory::reloadFreed(IconJob& job)
 {
-    ++job.tries;
+    if (++job.tries >= kIconTries) {
+        access_.log(std::format("inventory: picture {} freed by the game at each load", job.name));
+        iconDone(job.definition);
+        return;
+    }
     job.texture = job.native = 0;
-    iconQueue_.push_front(job);
+    job.looks = 0;
+    iconUrgent_.push_front(job);
+}
+
+// The pictures asked since the last pass put first, in their order; with a page's, those it no longer shows go back.
+void Inventory::takeAskedIcons()
+{
+    std::vector<std::uintptr_t> asked;
+    bool replaced = false;
+    {
+        const std::lock_guard guard(lock_);
+        asked.swap(iconsAsked_);
+        replaced = std::exchange(iconsReplaced_, false);
+    }
+    if (replaced)
+        for (; !iconUrgent_.empty(); iconUrgent_.pop_back())
+            iconQueue_.push_front(std::move(iconUrgent_.back()));
+    for (const std::uintptr_t definition : asked)
+        if (const auto found = std::ranges::find(iconQueue_, definition, &IconJob::definition); found != iconQueue_.end()) {
+            iconUrgent_.push_back(std::move(*found));
+            iconQueue_.erase(found);
+        }
 }
 
 void Inventory::loadIcons(Reader& ue)
@@ -1337,60 +1418,53 @@ void Inventory::loadIcons(Reader& ue)
     }
     if (!iconsQueued_) {
         iconsQueued_ = true;
-        std::unordered_set<std::uintptr_t> carriedDefinitions, queued;
-        for (const CarriedItem& item : carried())
-            carriedDefinitions.insert(item.definition);
         const auto items = catalog();
-        for (const bool carriedPass : {true, false})
-            for (const CatalogItem& item : items)
-                if (item.iconSource && carriedDefinitions.contains(item.definition) == carriedPass && queued.insert(item.definition).second)
-                    iconQueue_.push_back({item.definition, item.iconSource});
-        iconsToLoad_ = iconQueue_.size();
-        access_.log(std::format("inventory: {} pictures to load", iconQueue_.size()));
         if (iconSoft_ && !systemLibrary_)
             systemLibrary_ = defaultObject(ue, "KismetSystemLibrary");
-    }
-    // Loads wait for a settled world: a picture asked while the game leaves for another map froze it (calls::worldSettled).
-    const bool settled = !iconSoft_ || iconQueue_.empty() || calls::worldSettled(ue);
-    for (int n = 0; n < 2 && settled && !iconQueue_.empty(); ++n) {
-        IconJob job = iconQueue_.front();
-        iconQueue_.pop_front();
-        if (!job.texture && !loadTexture(ue, job))
-            continue;
-        const bool alive = sameTexture(ue, job);
-        if (const std::uintptr_t native = alive ? followIcon(job.texture) : 0) {
-            job.native = native;
-            job.seen = std::chrono::steady_clock::now();
-            settling_.push_back(std::move(job));
-        } else if (!alive && job.tries + 1 < kIconTries) {
-            reloadFreed(job); // freed before the render thread made it (the game frees despite RootSet)
-        } else if (alive && std::chrono::steady_clock::now() - job.loaded < kRenderPatience) {
-            iconQueue_.push_back(job); // the render thread has not made it yet
-        } else {
-            access_.log(std::format("inventory: picture {} {}", job.name,
-                                    alive ? "never made by the render thread" : "freed by the game at each load"));
+        std::size_t softSize = 0; // a soft reference's: the load function's parameter
+        if (const std::uintptr_t load = iconSoft_ && systemLibrary_ ? ue.findFunction(ue.classOf(systemLibrary_), "LoadAsset") : 0)
+            for (const Field& p : ue.fields(load))
+                if (p.type == "SoftObjectProperty")
+                    softSize = static_cast<std::size_t>(std::max(p.size, 0));
+        std::size_t pictures = 0;
+        {
+            const std::lock_guard guard(lock_);
+            for (const CatalogItem& item : items) {
+                if (!item.iconSource || iconsLeft_.contains(item.definition))
+                    continue;
+                ++pictures;
+                IconJob job{item.definition, item.iconSource};
+                job.soft.resize(softSize);
+                if (iconSoft_ && (!softSize || !access_.read(job.source, job.soft.data(), softSize)))
+                    continue;
+                iconsLeft_.insert(item.definition);
+                iconQueue_.push_back(std::move(job));
+            }
         }
+        iconsToLoad_ = pictures;
+        access_.log(std::format("inventory: {} pictures, loaded as they are shown", iconQueue_.size()));
     }
+    takeAskedIcons();
+    bool open = false;
+    {
+        const std::lock_guard guard(lock_);
+        open = iconPageOpen();
+    }
+    loadNext(ue, open);
     settleIcons(ue);
-    if (iconQueue_.empty() && settling_.empty() && iconsPending_ && iconsToLoad_ > 0 && onMissing_) {
-        bool none = false;
-        {
-            const std::lock_guard guard(lock_);
-            none = icons_.empty();
-        }
-        if (none) // called without the lock: the host's own locks are taken in the other order by the menu
-            onMissing_({"Item pictures"}); // the icon field or the offsets to the texture no longer hold
+    const bool none = iconQueue_.empty() && iconUrgent_.empty() && settling_.empty();
+    iconsPending_ = !iconUrgent_.empty() || !settling_.empty() || (open && !iconQueue_.empty());
+    if (!none || iconsToLoad_.exchange(0) == 0)
+        return;
+    std::size_t loaded = 0;
+    {
+        const std::lock_guard guard(lock_);
+        loaded = icons_.size();
     }
-    if (iconQueue_.empty() && settling_.empty() && iconsPending_) {
-        std::size_t loaded = 0;
-        {
-            const std::lock_guard guard(lock_);
-            loaded = icons_.size();
-        }
-        access_.log(std::format("inventory: {} pictures loaded, {} textures kept from garbage collection, {} without an object table entry",
-                                loaded, iconsKept_, iconsUnkept_));
-    }
-    iconsPending_ = !iconQueue_.empty() || !settling_.empty();
+    if (!loaded && onMissing_) // called without the lock: the host's own locks are taken in the other order by the menu
+        onMissing_({"Item pictures"}); // the icon field or the offsets to the texture no longer hold
+    access_.log(std::format("inventory: {} pictures loaded, {} textures kept from garbage collection, {} without an object table entry",
+                            loaded, iconsKept_, iconsUnkept_));
 }
 
 // A picture is handed to the menu 3 s after its Direct3D texture appears (the engine uploads the picture into it a
@@ -1400,22 +1474,31 @@ void Inventory::loadIcons(Reader& ue)
 void Inventory::settleIcons(Reader& ue)
 {
     const auto now = std::chrono::steady_clock::now();
-    std::vector<IconJob> waiting;
-    for (IconJob& job : settling_) {
-        if (now - job.seen < std::chrono::seconds(3)) {
-            waiting.push_back(std::move(job));
+    for (IconJob& job : std::exchange(settling_, {})) {
+        if (!sameTexture(ue, job)) {
+            reloadFreed(job);
             continue;
         }
-        if (sameTexture(ue, job) && followIcon(job.texture) == job.native) {
-            if (iconReady_)
-                iconReady_(job.native); // copied at the next frame
-            const std::lock_guard guard(lock_);
-            icons_[job.definition] = job.native;
-        } else if (job.tries + 1 < kIconTries) {
-            reloadFreed(job); // freed meanwhile
+        const std::uintptr_t native = followIcon(job.texture);
+        if (!native && now - job.loaded >= kRenderPatience) {
+            access_.log(std::format("inventory: picture {} never made by the render thread", job.name));
+            iconDone(job.definition);
+            continue;
         }
+        if (native != job.native) {
+            job.native = native;
+            job.seen = now;
+        }
+        if (!native || now - job.seen < std::chrono::seconds(3)) {
+            settling_.push_back(std::move(job));
+            continue;
+        }
+        if (iconReady_)
+            iconReady_(native); // copied at the next frame
+        const std::lock_guard guard(lock_);
+        icons_[job.definition] = native;
+        iconsLeft_.erase(job.definition);
     }
-    settling_ = std::move(waiting);
 }
 
 std::uintptr_t Inventory::followIcon(std::uintptr_t texture) const
@@ -1436,7 +1519,7 @@ void Inventory::loop()
             std::unique_lock guard(lock_);
             // Faster while pictures load, a few at a time.
             wake_.wait_for(guard, iconsPending_ || descriptionsPending_ ? std::chrono::milliseconds(50) : std::chrono::milliseconds(2000),
-                           [this] { return !tasks_.empty(); });
+                           [this] { return !tasks_.empty() || (!iconsPending_ && !iconsAsked_.empty()); });
             if (!tasks_.empty()) {
                 task = std::move(tasks_.front());
                 tasks_.pop_front();
@@ -1506,8 +1589,7 @@ void Inventory::loop()
         // Every 2 s, so that the menu opens on what the character carries now. The handle model calls the game to read
         // its items: only while the inventory page has been opened in the last 30 s.
         const bool wanted = !(manifest_.handles() || manifest_.listed()) || std::chrono::steady_clock::now() - wanted_.load() < std::chrono::seconds(30);
-        if (iconsPending_ || !iconsQueued_)
-            loadIcons(*ue);
+        loadIcons(*ue); // nothing to do: the pictures asked looked at
         if (descriptionsPending_)
             loadDescriptions(*ue);
         if ((iconsPending_ || descriptionsPending_) && std::chrono::steady_clock::now() - lastRead_ < std::chrono::seconds(2))

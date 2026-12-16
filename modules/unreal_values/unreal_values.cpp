@@ -996,11 +996,19 @@ bool ready(PwPage* page, const char* icon, const std::string& subtitle)
     return status.empty();
 }
 
-// The pictures still loading, after the tiles: a small spinner in the grid header.
-void picturesLoading(PwPage* page)
+// The pictures of the tiles on screen asked first (those of the first tiles as the page opens), then a few rows more:
+// `before` is the list its last fill showed, `now` this one. Those still to come are said by a small spinner.
+template <class Items>
+void askPictures(PwPage* page, const Items& before, const Items& now)
 {
-    if (const auto [loaded, total] = g_inventory->iconProgress(); loaded < total)
-        g_host->loading(page, xm::later("Loading pictures {}/{}", loaded, total).c_str());
+    std::vector<std::uintptr_t> definitions;
+    for (const std::size_t tile : objects::shownTiles(*g_host, page))
+        if (tile < before.size())
+            definitions.push_back(before[tile].definition);
+    for (std::size_t i = 0, first = definitions.empty() ? std::min(objects::kShownTiles, now.size()) : 0; i < first; ++i)
+        definitions.push_back(now[i].definition);
+    if (const std::size_t left = g_inventory->wantIcons(definitions, true))
+        g_host->loading(page, xm::later("Loading pictures {}/{}", definitions.size() - left, definitions.size()).c_str());
 }
 
 // An item's text in the grid: its details, then the game's description, a blank line between.
@@ -1011,7 +1019,7 @@ std::string described(const std::string& details, const std::string& description
 
 void fillCarried(PwPage* page, void*)
 {
-    g_carried = g_inventory->carried();
+    const auto before = std::exchange(g_carried, g_inventory->carried());
     if (!ready(page, "inventory", xm::later("Items carried: {}", g_carried.size())))
         return;
     g_inventory->refresh();
@@ -1040,7 +1048,7 @@ void fillCarried(PwPage* page, void*)
         const auto detail = details.find(item.definition);
         g_host->describe(page, described(detail == details.end() ? "" : detail->second, g_inventory->description(item.definition)).c_str());
     }
-    picturesLoading(page);
+    askPictures(page, before, g_carried);
 }
 
 // More of the items carried: their catalog entry, found by definition (the same object in every model), or by title.
@@ -1069,7 +1077,7 @@ void removeCarried(void*, const size_t* tiles, size_t count, int quantity)
 
 void fillCatalog(PwPage* page, void*)
 {
-    g_catalog = g_inventory->catalog();
+    const auto before = std::exchange(g_catalog, g_inventory->catalog());
     if (!ready(page, "add", xm::later("Items in the catalog: {}", g_catalog.size())))
         return;
     std::unordered_map<std::string, int> owned, titles;
@@ -1091,7 +1099,7 @@ void fillCatalog(PwPage* page, void*)
         g_host->image(page, reinterpret_cast<void*>(g_inventory->icon(item.definition)));
         g_host->describe(page, described(item.details, g_inventory->description(item.definition)).c_str());
     }
-    picturesLoading(page);
+    askPictures(page, before, g_catalog);
 }
 
 void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
@@ -1511,7 +1519,12 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{},
                         .hideWithCursor = manifest->overlayHidesWithCursor});
         worldmap::start(host, host->root, *g_holder, manifest->worldMaps, manifest->detects, // a tab of its own, below the Overlay's
-                        [](std::uintptr_t definition) { return g_inventory ? reinterpret_cast<void*>(g_inventory->icon(definition)) : nullptr; });
+                        [](std::uintptr_t definition) -> void* {
+                            const std::uintptr_t icon = g_inventory ? g_inventory->icon(definition) : 0;
+                            if (g_inventory && !icon)
+                                g_inventory->wantIcons({definition}, false); // drawn now: loaded next
+                            return reinterpret_cast<void*>(icon);
+                        });
     }
     // This game's support version (its manifest's), at the bottom right beside the menu's and the game's.
     if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))

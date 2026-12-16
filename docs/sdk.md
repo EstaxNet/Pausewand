@@ -216,6 +216,9 @@ the order `fill` added them. In `fill`:
 - `describe(page, text)` gives it a description, lines separated by `\n`: the game's text for the item, and anything
   worth knowing (its weight, its price);
 - `loading(page, text)` shows what is still loading, with a spinner, until a fill gives none.
+- `tilesShown(page, tiles, capacity)`, since 1.10 (`PW_HAS(host, tilesShown)` first): the tiles the player sees, then those
+  after them in the order shown, by their index in the fill before this one; 0 at the page's opening. Pictures that are long
+  to load: these first, the rest after, and nothing while the page is closed.
 
 `alternate(grid, verb, run, user)` adds a second command, on Delete ("Remove" where Enter adds). `keep(texture)` hands
 a texture to the menu as soon as it exists: in Direct3D 12 the menu copies it at once, since games free textures they

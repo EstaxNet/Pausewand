@@ -699,6 +699,7 @@ static void itemGrid()
     CHECK(grid.isGrid() && grid.verb() == "Add" && fills == 1);
     CHECK(grid.visible().size() == 10 && grid.groups().size() == 5 && grid.groups()[1].first == "Potions" && grid.groups()[1].second == 2);
     CHECK(grid.tiles()[1].description == "A sharp blade." && grid.tiles()[0].description.empty());
+    CHECK(grid.shown().empty()); // just opened: nothing was on screen before this fill
 
     // Five columns: down from the first tile is the sixth; two full rows, so down stops there.
     CHECK(menu.play("d") == '\0' && grid.selected() == 5);
@@ -728,7 +729,9 @@ static void itemGrid()
     // Refill keeps the group, the focus and the checks by content, though indices moved.
     CHECK(menu.play("nnnnrc") =='\0' && grid.groups()[grid.group()].first == "Potions" && grid.focused()->title == "Potion de feu");
     potionsTwice = true;
+    grid.firstShown(1); // the second potion is the first tile on screen
     menu.refill();
+    CHECK(std::ranges::equal(grid.shown(), std::vector<std::size_t>{3})); // by its index before this fill
     CHECK(fills == 2 && grid.groups()[grid.group()].first == "Potions" && grid.visible().size() == 3);
     CHECK(grid.focused()->title == "Potion de feu" && grid.checks().size() == 1 && grid.tiles()[grid.checks()[0]].title == "Potion de feu");
 

@@ -81,15 +81,15 @@ constexpr unsigned long long kHitMs = 1000;     // the pace of those hits
 constexpr unsigned long long kDyingRetryMs = 25000;
 constexpr unsigned long long kDyingMs = 75000;
 constexpr double kDegrees = 3.14159265358979323846 / 180.0;
-// The pictures: loads per pass (the game waits a moment for each), passes a load has to show its Direct3D texture,
-// loads of one picture (the game frees many before they are filled), the wait for a texture to be filled, and the
-// tries at loading the table.
-constexpr int kLoadsPerPass = 2;
+// The pictures: loads asked of the engine together, passes a load has to show its Direct3D texture, loads of one picture
+// (the game frees many before they are filled), the wait for a texture to be filled, and the tries at loading the table.
+constexpr std::size_t kLoadsAtOnce = 16;
+constexpr int kLooksPerLoad = 100, kAskEvery = 50; // passes a load has to come (10 s), and those between two asks
 constexpr int kTriesPerLoad = 400; // 40 s, at one pass every 100 ms while pictures load
 constexpr int kReloads = 100;
 constexpr unsigned long long kFilledMs = 3000;
 constexpr int kTableTries = 10;                     // tries at loading the table, kTableTryMs apart
-constexpr unsigned long long kTableTryMs = 1000;    // a load blocks the game a moment: not at each pass
+constexpr unsigned long long kTableTryMs = 1000;    // a load may be waited for: not at each pass
 constexpr unsigned long long kCountsMs = 1000;      // the creatures' steps and counts, while no summoner's steps wait
 
 // The holder's thread only.
@@ -153,6 +153,7 @@ struct Look {
     unsigned long long seen = 0;
     int tries = kTriesPerLoad; // passes left for this load to show its Direct3D texture
     int reloads = kReloads;    // loads left
+    int looks = 0;             // passes it was looked for in, its load asked of the engine
 };
 std::vector<Look> g_looks;
 std::atomic<bool> g_looking = false; // pictures still being loaded
@@ -162,7 +163,9 @@ std::mutex g_tileLock;
 std::vector<int> g_counts;
 std::vector<std::string> g_names;           // per line: its name in the game's language, "" for its title
 std::vector<std::uintptr_t> g_pictureOf;   // per line: its Direct3D texture, 0 for its letter
-std::size_t g_picturesToLoad = 0;          // the lines with a picture to load (a row with one, in the table)
+std::vector<bool> g_pictureLeft;           // per line: its picture still to come
+std::vector<std::size_t> g_shown;          // the lines on screen, then those after them, as the page's last fill said
+unsigned long long g_pageAt = 0;           // that fill's time: pictures load only while the page is open
 std::atomic<int> g_tracked = 0; // pending and summoned: while there are none, nothing is looked at
 // Steps of a summoner waiting (g_later): ticks every 100 ms meanwhile, a step needing only a few frames of the game
 // after the last (a summoner of one step never has any: its pace is unchanged).
@@ -517,7 +520,7 @@ std::string summon(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::size_
 {
     const xm::ManifestSummon& summon = g_lines[line];
     Definition loaded{.id = summon.row};
-    loaded.structure = objects::loadAsset(ue, *g_host, summon.path, true); // the game waits for it
+    loaded.structure = objects::loadAsset(ue, *g_host, summon.path, true);
     // Its default object and its soft reference only when a step's words take them: finding the default object walks
     // the object table (a second on a game of many objects).
     bool wantsDefaults = false, wantsSoft = false;
@@ -566,14 +569,14 @@ std::unordered_map<std::string, std::uintptr_t> rowsOf(const xm::unreal::Reader&
 }
 
 // The summontable loaded through the engine: one try per kTableTryMs (the passes run every 100 ms while pictures load,
-// and a load blocks the game a moment), kTableTries at most (a wrong path would block it each time). 0 until then.
+// and a load is waited for), kTableTries at most. 0 until then.
 std::uintptr_t loadTable(const xm::unreal::Reader& ue)
 {
     static unsigned long long lastTry = 0;
     static int failures = 0;
     const unsigned long long now = GetTickCount64();
     if (now - lastTry < kTableTryMs || !calls::worldSettled(ue))
-        return 0; // not settled: loadSoft would refuse it, not counted as a failure
+        return 0; // not settled: loadAsset would refuse it, not counted as a failure
     lastTry = now;
     const std::uintptr_t loaded = objects::loadAsset(ue, *g_host, g_pictures.table->path, false);
     if (!loaded && ++failures >= kTableTries) {
@@ -633,29 +636,46 @@ bool readTable(const xm::unreal::Reader& ue)
                                     std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(rowKey(line.row)); })).c_str());
     const std::lock_guard guard(g_tileLock);
     g_names = std::move(names);
-    g_picturesToLoad = static_cast<std::size_t>(std::ranges::count_if(g_looks, [](const Look& look) { return !look.soft.empty(); }));
+    g_pictureLeft.resize(g_looks.size());
+    for (std::size_t line = 0; line < g_looks.size(); ++line)
+        g_pictureLeft[line] = !g_looks[line].soft.empty();
     return true;
 }
 
-// One line's picture a step further: loaded (when `mayLoad`: the game waits a moment), kept from garbage collection,
-// loaded again if freed, then its Direct3D texture handed to the menu once filled. True while it is still on its way.
-bool advance(const xm::unreal::Reader& ue, std::size_t line, bool mayLoad)
+// The textures of the first lines of `order` without theirs: asked of the engine together, taken as they come and kept from
+// garbage collection. None is waited for: the holder's thread holds the player's values meanwhile.
+void loadLooks(const xm::unreal::Reader& ue, const std::vector<std::size_t>& order)
+{
+    std::vector<Look*> next;
+    std::vector<const void*> softs, asked;
+    for (std::size_t n = 0; n < order.size() && next.size() < kLoadsAtOnce; ++n)
+        if (Look& look = g_looks[order[n]]; !look.texture)
+            next.push_back(&look), softs.push_back(look.soft.data());
+    if (next.empty())
+        return;
+    const std::vector<std::uintptr_t> loaded = objects::loadedSoft(ue, *g_host, softs);
+    for (std::size_t n = 0; n < next.size(); ++n)
+        if (Look& look = *next[n]; loaded[n]) {
+            look.texture = loaded[n];
+            look.name = ue.nameOf(look.texture);
+            calls::keep(ue, look.texture);
+        } else if (look.looks++ % kAskEvery == 0) { // again: one that came while the page was closed may be freed since
+            asked.push_back(softs[n]);
+        }
+    objects::askSoft(ue, *g_host, asked);
+}
+
+// One line's picture a step further, once asked (loadLooks): loaded again if freed, then its Direct3D texture handed to the
+// menu once filled. True while it is still on its way.
+bool advance(const xm::unreal::Reader& ue, std::size_t line)
 {
     Look& look = g_looks[line];
-    if (!look.texture) {
-        if (!mayLoad || !calls::worldSettled(ue))
-            return true; // at a next pass (loadSoft refuses a load while the world is not settled)
-        look.texture = objects::loadSoft(ue, *g_host, look.soft.data(), false);
-        if (!look.texture) {
-            look.tries = 0; // no picture for this one
-            return false;
-        }
-        look.name = ue.nameOf(look.texture);
-        calls::keep(ue, look.texture);
-    }
+    if (!look.texture)
+        return look.looks < kLooksPerLoad; // else no picture for this one
     // Freed meanwhile despite the RootSet flag (Unreal 5 games do, the inventory saw it too): loaded again.
     if (!ue.itemOf(look.texture) || ue.nameOf(look.texture) != look.name) {
         look.texture = look.native = 0;
+        look.looks = 0;
         look.tries = --look.reloads > 0 ? kTriesPerLoad : 0;
         return look.tries > 0;
     }
@@ -678,30 +698,58 @@ bool advance(const xm::unreal::Reader& ue, std::size_t line, bool mayLoad)
     return false;
 }
 
-// The tiles' names and pictures, a few per pass: the table read once, then kLoadsPerPass textures loaded per pass, each
-// followed down to its Direct3D texture, which the render thread makes a little after the load and fills after that.
+// Whether the Summon page was filled lately: it is open.
+bool pageOpen()
+{
+    constexpr unsigned long long kOpenMs = 3000; // filled about once a second while open
+    const std::lock_guard guard(g_tileLock);
+    return GetTickCount64() - g_pageAt < kOpenMs;
+}
+
+// Whether the pictures have something to do: the table to read, or the open page's.
+bool wantsLook()
+{
+    if (!g_looking)
+        return false;
+    {
+        const std::lock_guard guard(g_tileLock);
+        if (g_pictureLeft.empty()) // readTable's
+            return true;
+    }
+    return pageOpen();
+}
+
+// The tiles' names, once, then, while the page is open, their pictures a few per pass, those on screen first: each
+// texture followed down to its Direct3D texture, which the render thread makes a little after the load and fills after
+// that.
 void lookUp(const xm::unreal::Reader& ue)
 {
-    if (g_looks.empty() && !readTable(ue))
+    if ((g_looks.empty() && !readTable(ue)) || !pageOpen() || !calls::worldSettled(ue))
         return;
-    int loads = 0;
-    bool waiting = false;
-    for (std::size_t line = 0; line < g_looks.size(); ++line) {
-        const Look& look = g_looks[line];
-        if (look.soft.empty() || look.tries <= 0)
-            continue;
-        const bool loading = !look.texture;
-        if (advance(ue, line, loads < kLoadsPerPass))
-            waiting = true;
-        if (loading && loads < kLoadsPerPass)
-            ++loads;
-    }
-    if (!waiting) {
+    std::vector<std::size_t> order; // the lines whose picture is still to come
+    {
         const std::lock_guard guard(g_tileLock);
+        std::vector<bool> left = g_pictureLeft;
+        const auto take = [&](std::size_t line) {
+            if (line < left.size() && left[line])
+                order.push_back(line), left[line] = false;
+        };
+        std::ranges::for_each(g_shown, take);
+        for (std::size_t line = 0; line < left.size(); ++line)
+            take(line);
+    }
+    loadLooks(ue, order);
+    for (const std::size_t line : order)
+        if (!advance(ue, line)) {
+            const std::lock_guard guard(g_tileLock);
+            g_pictureLeft[line] = false;
+        }
+    const std::lock_guard guard(g_tileLock);
+    if (std::ranges::find(g_pictureLeft, true) == g_pictureLeft.end()) {
         g_host->log(g_host, std::format("summon: {} pictures shown, of {} lines with a row", std::ranges::count_if(g_pictureOf, [](std::uintptr_t native) { return native != 0; }),
                                         std::ranges::count_if(g_looks, [](const Look& look) { return !look.soft.empty(); })).c_str());
+        g_looking = false;
     }
-    g_looking = waiting;
 }
 
 void fill(PwPage* page, void*)
@@ -709,13 +757,18 @@ void fill(PwPage* page, void*)
     std::vector<int> counts;
     std::vector<std::string> names;
     std::vector<std::uintptr_t> pictures;
-    std::size_t toLoad = 0;
+    std::vector<std::size_t> shown = objects::shownTiles(*g_host, page);
+    for (std::size_t line = 0, first = shown.empty() ? std::min(objects::kShownTiles, g_lines.size()) : 0; line < first; ++line)
+        shown.push_back(line); // just opened: the first ones
+    std::size_t left = 0;
     {
         const std::lock_guard guard(g_tileLock);
         counts = g_counts;
         names = g_names;
         pictures = g_pictureOf;
-        toLoad = g_picturesToLoad;
+        g_shown = shown;
+        g_pageAt = GetTickCount64();
+        left = static_cast<std::size_t>(std::ranges::count_if(shown, [](std::size_t line) { return line < g_pictureLeft.size() && g_pictureLeft[line]; }));
     }
     int alive = 0;
     for (std::size_t i = 0; i < g_lines.size(); ++i) {
@@ -727,11 +780,9 @@ void fill(PwPage* page, void*)
             g_host->image(page, reinterpret_cast<void*>(pictures[i]));
     }
     g_host->decorate(page, "summon", xm::later("Creatures summoned: {}", alive).c_str());
-    // While the pictures load, a spinner says how far, of the lines with a picture to load.
-    if (g_looking) {
-        const auto loaded = std::ranges::count_if(pictures, [](std::uintptr_t native) { return native != 0; });
-        g_host->loading(page, xm::later("Loading pictures {}/{}", loaded, toLoad).c_str());
-    }
+    // While the pictures on screen load, a spinner says how far.
+    if (left)
+        g_host->loading(page, xm::later("Loading pictures {}/{}", shown.size() - left, shown.size()).c_str());
 }
 
 // A tile that could not be summoned: why in the log, and a banner.
@@ -889,10 +940,10 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCal
     host->alternate(page, "Remove", remove, nullptr);
     host->decorate(page, "summon", "");
     // Once a second while creatures are asked for or summoned (the new ones taken, the counts kept); every 100 ms while a
-    // summoner's steps wait or pictures load (kLoadsPerPass each pass: 20 a second, as the inventory loads its own).
+    // summoner's steps wait or pictures load (the page open).
     std::thread([] {
-        for (;; Sleep(g_stepping || g_looking ? 100 : 1000))
-            if ((g_tracked > 0 || g_looking) && !g_queued.exchange(true))
+        for (;; Sleep(g_stepping || wantsLook() ? 100 : 1000))
+            if ((g_tracked > 0 || wantsLook()) && !g_queued.exchange(true))
                 g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                     // Not while creatures are awaited: a load waits for the game's own under way (see next()).
                     if (g_looking && g_pending.empty() && g_later.empty() && objects::settled(*g_host, pawn))

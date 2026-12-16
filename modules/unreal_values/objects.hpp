@@ -18,6 +18,7 @@
 #include <vector>
 
 struct PwHost;
+struct PwPage;
 
 namespace objects {
 
@@ -78,10 +79,20 @@ std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::
 // TSoftObjectPtr or TSoftClassPtr parameter holds it: a weak pointer left empty, then the path the engine's
 // KismetSystemLibrary.MakeSoftObjectPath (or MakeSoftClassPath) makes. Empty if it cannot. The holder's thread.
 std::vector<std::uint8_t> softReference(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass);
-// The asset loaded through the engine (LoadAsset_Blocking, LoadClassAsset_Blocking: the game waits for it); 0 if not.
+// Several, made in one pass of the game; none at all if it cannot.
+std::vector<std::vector<std::uint8_t>> softReferences(const xm::unreal::Reader& ue, const PwHost& host, const std::vector<std::string>& paths,
+                                                      bool isClass);
+// The asset loaded through the engine, in the background: the calling thread waits for it (calls::loadSoft); 0 if not, and
+// then not waited for again for a minute.
 std::uintptr_t loadAsset(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass);
-// The same from a soft reference at `soft` (ours, or a field in the game's memory, as a DataTable row's).
-std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const PwHost& host, const void* soft, bool isClass);
+// Objects' loads asked, nothing waited for, and what each points at now, 0 if not loaded (calls::askSoft, loadedSoft).
+void askSoft(const xm::unreal::Reader& ue, const PwHost& host, std::span<const void* const> softs);
+std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const PwHost& host, std::span<const void* const> softs);
+
+// The tiles of a grid whose pictures to load first, from its fill: those on screen and a few rows after, by their index in
+// the fill before; none at the page's opening (or with an older menu).
+std::vector<std::size_t> shownTiles(const PwHost& host, PwPage* page);
+inline constexpr std::size_t kShownTiles = 40; // at most: about what a page shows, and the rows after
 
 // An FString's size: its data pointer, its count, its capacity.
 inline constexpr std::size_t kFStringBytes = 16;

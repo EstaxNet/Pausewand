@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -141,9 +142,20 @@ std::vector<Event> takeEvents();
 // entry in the object table.
 bool keep(const xm::unreal::Reader& ue, std::uintptr_t object);
 
-// Whether the world the game shows (Reader::viewportWorld) has stayed the same for a few seconds. A blocking load
-// (LoadAsset_Blocking) is asked only then: one asked while the game tears a world down (a travel, back to the title
-// screen) waited for it forever, the game frozen (2026-12-08). Any thread.
+// Whether the world the game shows (Reader::viewportWorld) has stayed the same for a few seconds. A load is asked only
+// then: one asked while the game tears a world down (a travel, back to the title screen) may never come. Any thread.
 bool worldSettled(const xm::unreal::Reader& ue);
+
+// The asset (a class with `isClass`) of the soft reference at `soft`, loaded in the background by the engine, the caller's
+// thread waiting for it, never the game's: 0 if it has not come in kLoadPatience (no such asset). `library`:
+// KismetSystemLibrary's default object. Never LoadAsset_Blocking: queued calls run inside whatever the game is doing, and
+// run while it was making an object, under a lock its loading thread wanted, it froze the game for good (2026-12-16).
+inline constexpr std::chrono::seconds kLoadPatience{10};
+std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, const void* soft, bool isClass);
+// The same loads only asked, nothing waited for: many asked together come together. All in one pass of the game.
+bool askSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, std::span<const void* const> softs, bool isClass);
+// What each reference points at now, without loading it, 0 if nothing: all in one pass of the game.
+std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
+                                       std::span<const void* const> softs, bool isClass);
 
 } // namespace calls

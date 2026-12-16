@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 9
+#define PW_SDK_VERSION_MINOR 10
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
@@ -286,6 +286,11 @@ typedef struct PwHost {
      * typed rather than given as PW_NAV_MORE and PW_NAV_LESS (Space stays PW_NAV_CHECK, Backspace PW_NAV_ERASE). Only in
      * a drawing page's draw. */
     size_t (*canvasText)(PwCanvas* canvas, char* buffer, size_t capacity, int typing);
+    /* since 1.10 (PW_HAS(host, tilesShown) first): which tiles of an item grid the player sees, from its fill: those on
+     * screen before this fill, then those after them in the order shown (their filter, search and order applied), by
+     * their index in the fill before, `capacity` at most; returns how many (0 at the page's opening). For pictures that
+     * are long to load: these first. */
+    size_t (*tilesShown)(PwPage* page, size_t* tiles, size_t capacity);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

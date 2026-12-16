@@ -78,6 +78,10 @@ public:
     bool carriedRead() const { return carriedRead_; } // the items carried have been read once
     // Pictures loaded so far, and how many there are to load (0 before the catalog, or without pictures).
     std::pair<std::size_t, std::size_t> iconProgress() const;
+    // Pictures load only while asked: those of `definitions` next. With `page` (an item page open, said at each of its
+    // fills) they replace the ones asked before, and the rest of the catalog follows while the page stays open. Returns
+    // how many of them are still to come.
+    std::size_t wantIcons(const std::vector<std::uintptr_t>& definitions, bool page);
 
     // Queued for the worker. refresh rereads the items carried, and keeps them read every 2 s for 30 s.
     void refresh();
@@ -89,7 +93,7 @@ public:
     bool hasGold() const { return !manifest_.gold.function.empty(); }
     void addGold(int amount);
     // The item's picture: the Direct3D texture the game draws it with (ID3D11Resource or ID3D12Resource), 0 until
-    // loaded. Pictures load in the background once the catalog is read, the items carried first.
+    // loaded (wantIcons).
     std::uintptr_t icon(std::uintptr_t definition) const;
     // The item's description, from the manifest's catalog line; "" without one, or until read: descriptions are read in
     // the background once the catalog is, a few per pass.
@@ -238,15 +242,25 @@ private:
         std::string name;                           // the texture object's name, to tell it is still the same object
         std::chrono::steady_clock::time_point seen; // when native was found
         std::chrono::steady_clock::time_point loaded; // when the texture object was loaded, the render thread's to make
+        std::vector<std::uint8_t> soft; // its soft reference, copied with the catalog: the game may free its table later
+        int looks = 0;                  // passes it was looked for in, its load asked of the engine
     };
-    bool loadTexture(Reader& ue, IconJob& job);              // its texture object loaded and kept; false (logged) if none
+    void loadNext(Reader& ue, bool open);                         // the next ones' texture objects asked, taken and kept
     bool sameTexture(const Reader& ue, const IconJob& job) const; // its texture object still alive and still that one
     void reloadFreed(IconJob& job);                           // a texture the game freed: loaded again first, kIconTries at most
     std::vector<IconJob> settling_; // native found, waiting for the engine to fill it
     std::unordered_map<std::uintptr_t, std::uintptr_t> icons_; // definition -> Direct3D texture
-    std::deque<IconJob> iconQueue_;
+    std::deque<IconJob> iconQueue_;  // the catalog's pictures not asked yet
+    std::deque<IconJob> iconUrgent_; // those asked, taken first
+    std::unordered_set<std::uintptr_t> iconsLeft_; // under lock_: the definitions whose picture is still to come
+    std::vector<std::uintptr_t> iconsAsked_;       // under lock_: wantIcons's, for the worker to take
+    bool iconsReplaced_ = false;                   // under lock_: they replace the urgent ones
+    std::chrono::steady_clock::time_point iconPageAt_{}; // under lock_: an item page's last fill
+    bool iconPageOpen() const { return std::chrono::steady_clock::now() - iconPageAt_ < std::chrono::seconds(3); } // under lock_
+    void takeAskedIcons();
+    void iconDone(std::uintptr_t definition);
     bool iconsQueued_ = false, iconSoft_ = false;
-    std::atomic<bool> iconsPending_{false};
+    std::atomic<bool> iconsPending_{false}; // pictures to load now
     std::uintptr_t systemLibrary_ = 0; // Default__KismetSystemLibrary
     std::function<void(std::uintptr_t)> iconReady_;
     std::function<void(const std::vector<std::string>&)> onMissing_;

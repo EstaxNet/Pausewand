@@ -1520,6 +1520,7 @@ void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& pag
     // keep their shape).
     const float rowGap = rows > capacity && capacity > 1 ? (area.height() - height * static_cast<float>(capacity)) / static_cast<float>(capacity - 1) : gap;
     const std::size_t firstRow = firstVisible(page.selected() / columns, rows, capacity);
+    page.firstShown(firstRow * columns);
     for (std::size_t i = firstRow * columns; i < std::min(page.visible().size(), (firstRow + capacity) * columns); ++i) {
         const std::size_t index = page.visible()[i];
         const Tile& tile = page.tiles()[index];

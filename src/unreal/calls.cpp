@@ -934,4 +934,79 @@ bool worldSettled(const xm::unreal::Reader& ue)
     return world && std::chrono::steady_clock::now() - since >= kSettled;
 }
 
+bool askSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, std::span<const void* const> softs, bool isClass)
+{
+    const std::uintptr_t load = library ? ue.findFunction(ue.classOf(library), isClass ? "LoadAssetClass" : "LoadAsset") : 0;
+    const std::uintptr_t world = ue.viewportWorld();
+    if (!load || !world)
+        return false;
+    // Where a load's latent action says whose it is (the world's), its id (one of its own), and what to run once done.
+    std::int32_t targetAt = -1, idAt = -1, linkAt = -1;
+    for (const auto& p : ue.fields(load))
+        if (p.type == "StructProperty" && p.structure)
+            for (const auto& part : ue.fields(p.structure))
+                if (part.name == "CallbackTarget")
+                    targetAt = p.offset + part.offset;
+                else if (part.name == "UUID")
+                    idAt = p.offset + part.offset;
+                else if (part.name == "Linkage")
+                    linkAt = p.offset + part.offset;
+    if (targetAt < 0 || idAt < 0 || linkAt < 0)
+        return false;
+    static std::atomic<std::int32_t> lastId{0x50570000};
+    const std::int32_t noLink = -1;
+    std::vector<std::vector<std::uint8_t>> blocks(softs.size());
+    std::vector<void*> params;
+    for (std::size_t i = 0; i < softs.size(); ++i) {
+        if (!fillParams(ue, read, load, {std::format("{:X}", world), std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(softs[i]))}, blocks[i]).empty())
+            return false;
+        const std::int32_t id = ++lastId;
+        std::memcpy(blocks[i].data() + targetAt, &world, 8);
+        std::memcpy(blocks[i].data() + idAt, &id, 4);
+        std::memcpy(blocks[i].data() + linkAt, &noLink, 4);
+        params.push_back(blocks[i].data());
+    }
+    return callEach(library, load, params).empty();
+}
+
+std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
+                                       std::span<const void* const> softs, bool isClass)
+{
+    std::vector<std::uintptr_t> objects(softs.size(), 0);
+    const std::uintptr_t resolve =
+        library ? ue.findFunction(ue.classOf(library), isClass ? "Conv_SoftClassReferenceToClass" : "Conv_SoftObjectReferenceToObject") : 0;
+    std::int32_t returnAt = -1;
+    for (const auto& p : resolve ? ue.fields(resolve) : std::vector<xm::unreal::Field>{})
+        if (p.flags & xm::unreal::kReturnParm && p.size == 8)
+            returnAt = p.offset;
+    if (returnAt < 0)
+        return objects;
+    std::vector<std::vector<std::uint8_t>> blocks(softs.size());
+    std::vector<void*> params;
+    for (std::size_t i = 0; i < softs.size(); ++i) {
+        if (!fillParams(ue, read, resolve, {std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(softs[i]))}, blocks[i]).empty())
+            return objects;
+        params.push_back(blocks[i].data());
+    }
+    if (callEach(library, resolve, params).empty())
+        for (std::size_t i = 0; i < softs.size(); ++i)
+            std::memcpy(&objects[i], blocks[i].data() + returnAt, 8);
+    return objects;
+}
+
+std::uintptr_t loadSoft(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library, const void* soft, bool isClass)
+{
+    constexpr DWORD kLookEveryMs = 20;
+    const std::span<const void* const> one(&soft, 1);
+    const auto loaded = [&] { return loadedSoft(ue, read, library, one, isClass)[0]; };
+    if (const std::uintptr_t already = loaded())
+        return already;
+    if (!askSoft(ue, read, library, one, isClass))
+        return 0;
+    for (const auto until = std::chrono::steady_clock::now() + kLoadPatience; std::chrono::steady_clock::now() < until; Sleep(kLookEveryMs))
+        if (const std::uintptr_t object = loaded())
+            return object;
+    return 0;
+}
+
 } // namespace calls

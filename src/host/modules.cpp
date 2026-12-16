@@ -227,6 +227,14 @@ void setImage(PwPage* handle, void* texture)
     page(handle).image(texture);
 }
 
+size_t tilesShown(PwPage* handle, size_t* tiles, size_t capacity)
+{
+    const auto shown = page(handle).shown();
+    const std::size_t count = tiles ? std::min(shown.size(), capacity) : 0;
+    std::copy_n(shown.begin(), count, tiles);
+    return count;
+}
+
 void setPixels(PwPage* handle, const char* key, const void* rgba, int width, int height)
 {
     if (const void* picture = key ? modulePicture(key, rgba, width, height) : nullptr)
@@ -430,6 +438,7 @@ PwHost hostApi(Menu& menu)
                 forgetModulePicture(key);
         },
         .canvasText = canvasText,
+        .tilesShown = tilesShown,
     };
 }
 

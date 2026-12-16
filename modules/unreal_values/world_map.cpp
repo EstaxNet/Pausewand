@@ -57,13 +57,16 @@ namespace {
 constexpr auto kRenderPatience = std::chrono::seconds(60);
 // The most one pass adds to that wait: the passes stop during a load or a pause, when no tile is looked at.
 constexpr auto kLongestPass = std::chrono::seconds(1);
-constexpr std::size_t kLoadsPerPass = 12;
+constexpr std::size_t kLoadsAtOnce = 64; // tiles the engine loads together
+// The passes a tile's load has to come (20 s, one every 50 ms), and those between two asks. Counted in passes, not by the
+// clock: each waits for the game, held up to a minute by a travel.
+constexpr int kLooks = 400, kAskEvery = 200;
 // A teleported character held in the air (movement mode none) this long, while the place's ground streams in: landed
 // before it, he would fall through (seen in one game: he came back to his last rest point, the game saving meanwhile).
 constexpr auto kGroundWait = std::chrono::seconds(6);
 constexpr const char* kMoveNone = "0";
 constexpr double kPartWidth = 2048; // a building's or a town's picture as first shown, in screen pixels: about the page's height
-constexpr const char* kMoveWalking = "1"; // EMovementMode // tiles loaded in one holder pass (about 20 a second): the game's frame first
+constexpr const char* kMoveWalking = "1"; // EMovementMode
 
 const PwHost* g_host = nullptr;
 xm::unreal::Holder* g_holder = nullptr;
@@ -76,6 +79,8 @@ struct Tile {
     bool kept = false;             // the menu draws its own copy of it (D3D12): shown still once the game frees it
     std::int32_t objectIndex = -1; // the texture's in the object table: another made at its address is not it
     std::chrono::steady_clock::duration waited{}; // for its Direct3D texture, over the passes (kRenderPatience)
+    std::vector<std::uint8_t> soft;                // its soft reference, made once
+    int looks = 0;                                 // passes its texture was looked for in, its load asked of the engine
 };
 
 // A layer: a worldmap line and what is read of it.
@@ -132,7 +137,6 @@ struct Layer {
 std::mutex g_lock;                                           // guards the layers' tiles, points, places, and the queue
 std::vector<Layer> g_layers;                                 // sized once at start
 std::vector<std::pair<std::size_t, std::size_t>> g_waiting;  // tiles asked (layer, index), not shown yet
-std::atomic<bool> g_passQueued = false;                      // one tiles pass at a time
 std::atomic<unsigned> g_holds = 0;                           // teleports held in the air so far (moveHeld)
 std::uintptr_t g_lastHeld = 0;                               // the movement component the last one held (the holder's thread)
 
@@ -237,7 +241,70 @@ bool takeNative(Tile& tile, std::uintptr_t native)
     return true;
 }
 
-// The holder's thread: a few waiting tiles loaded and followed down to Direct3D; asked again while some wait.
+// The textures of the waiting tiles (`waiting`, the newest last), all asked of the engine together, then taken as they
+// come: a whole map is some 200 tiles, too many to wait for one after the other. False: none may be asked yet.
+bool loadTiles(const xm::unreal::Reader& ue, const std::vector<std::pair<std::size_t, std::size_t>>& waiting)
+{
+    if (!calls::worldSettled(ue)) {
+        static bool said = false;
+        if (!std::exchange(said, true))
+            g_host->log(g_host, "map: tiles wait for the world to settle");
+        return false;
+    }
+    std::vector<std::pair<std::size_t, std::size_t>> loading; // without their texture, the newest first
+    std::vector<Tile> tiles;
+    {
+        const std::lock_guard lock(g_lock);
+        for (auto it = waiting.rbegin(); it != waiting.rend() && loading.size() < kLoadsAtOnce; ++it)
+            if (const Tile& tile = g_layers[it->first].tiles[it->second]; !tile.texture)
+                loading.push_back(*it), tiles.push_back(tile);
+    }
+    if (loading.empty())
+        return true;
+    std::vector<std::string> paths; // of those without their soft reference yet
+    for (std::size_t i = 0; i < loading.size(); ++i)
+        if (tiles[i].soft.empty())
+            paths.push_back(pathOf(g_layers[loading[i].first].line, loading[i].second));
+    auto references = objects::softReferences(ue, *g_host, paths, false);
+    for (std::size_t i = 0, next = 0; i < loading.size() && !references.empty(); ++i)
+        if (tiles[i].soft.empty())
+            tiles[i].soft = std::move(references[next++]), tiles[i].looks = 0; // its load asked at once
+    std::vector<const void*> softs;
+    std::vector<std::size_t> of; // each one's tile
+    for (std::size_t i = 0; i < tiles.size(); ++i)
+        if (!tiles[i].soft.empty())
+            softs.push_back(tiles[i].soft.data()), of.push_back(i);
+    const std::vector<std::uintptr_t> found = objects::loadedSoft(ue, *g_host, softs);
+    std::vector<std::uintptr_t> loaded(tiles.size(), 0);
+    for (std::size_t n = 0; n < of.size(); ++n)
+        loaded[of[n]] = found[n];
+    std::vector<const void*> asked;
+    for (std::size_t i = 0; i < tiles.size(); ++i) {
+        Tile& tile = tiles[i];
+        if (loaded[i]) {
+            calls::keep(ue, loaded[i]);
+            tile.texture = loaded[i];
+            tile.objectIndex = objects::indexOf(*g_host, loaded[i]);
+            tile.looks = 0;
+        } else if (tile.looks >= kLooks) { // no such texture, or no soft reference made of its path
+            const auto& [layer, index] = loading[i];
+            g_host->log(g_host, ("map: cannot load " + pathOf(g_layers[layer].line, index)).c_str());
+            tile.state = tile.kept && tile.native ? Tile::State::Shown : Tile::State::None; // its copy outlives it
+        } else if (tile.looks++ % kAskEvery == 0 && !tile.soft.empty()) { // again: one the game freed before it was taken here
+            asked.push_back(tile.soft.data());
+        }
+    }
+    objects::askSoft(ue, *g_host, asked);
+    const std::lock_guard lock(g_lock);
+    for (std::size_t i = 0; i < loading.size(); ++i) {
+        if (tiles[i].state != Tile::State::Asked)
+            std::erase(g_waiting, loading[i]);
+        g_layers[loading[i].first].tiles[loading[i].second] = std::move(tiles[i]);
+    }
+    return true;
+}
+
+// The tiles' thread: the waiting tiles loaded and followed down to Direct3D; asked again while some wait.
 void tilesPass(const xm::unreal::Reader& ue)
 {
     std::vector<std::pair<std::size_t, std::size_t>> waiting;
@@ -245,52 +312,48 @@ void tilesPass(const xm::unreal::Reader& ue)
         const std::lock_guard lock(g_lock);
         waiting = g_waiting;
     }
-    static std::chrono::steady_clock::time_point lastPass{};
+    static std::chrono::steady_clock::time_point lastPass{}, since{};
+    static std::size_t shownSince = 0;
     const auto now = std::chrono::steady_clock::now();
     const auto sinceLast = std::min<std::chrono::steady_clock::duration>(now - std::exchange(lastPass, now), kLongestPass);
-    std::size_t loads = 0;
-    for (auto it = waiting.rbegin(); it != waiting.rend(); ++it) { // the newest first: what is on screen now
-        const auto [layer, index] = *it;
+    if (!shownSince)
+        since = now;
+    for (const auto& [layer, index] : waiting) {
+        const std::lock_guard lock(g_lock);
+        Tile& tile = g_layers[layer].tiles[index];
+        if (tile.texture && !objects::alive(ue, *g_host, tile.texture, tile.objectIndex))
+            tile.texture = 0, tile.looks = 0; // freed while it was waited for: loaded again
+    }
+    if (!loadTiles(ue, waiting))
+        return;
+    for (const auto& item : waiting) {
+        const auto [layer, index] = item;
         const xm::ManifestWorldMap& line = g_layers[layer].line;
         Tile tile;
         {
             const std::lock_guard lock(g_lock);
             tile = g_layers[layer].tiles[index];
         }
-        if (tile.texture && !objects::alive(ue, *g_host, tile.texture, tile.objectIndex))
-            tile.texture = 0; // freed while it was waited for: loaded again
-        if (!tile.texture) {
-            if (loads >= kLoadsPerPass)
-                continue;
-            if (!calls::worldSettled(ue)) {
-                static bool said = false;
-                if (!std::exchange(said, true))
-                    g_host->log(g_host, "map: tiles wait for the world to settle");
-                continue; // later: loadAsset refuses during a travel
-            }
-            ++loads;
-            const std::string path = pathOf(line, index);
-            tile.texture = objects::loadAsset(ue, *g_host, path, false); // one already loaded comes back at once
-            if (tile.texture) {
-                calls::keep(ue, tile.texture);
-                tile.objectIndex = objects::indexOf(*g_host, tile.texture);
-            }
-            else
-                g_host->log(g_host, ("map: cannot load " + path).c_str());
-        }
-        // A copy (D3D12) outlives a reload that failed: shown still, as before it was followed.
-        const bool shown = tile.texture ? takeNative(tile, objects::nativeOf(*g_host, tile.texture, line.offsets))
-                                        : tile.kept && tile.native != 0;
+        if (!tile.texture)
+            continue; // on its way, or given up
+        const bool shown = takeNative(tile, objects::nativeOf(*g_host, tile.texture, line.offsets));
         tile.waited += sinceLast; // not from zero at a reload: a texture freed each time is given up too
-        const bool done = !tile.texture || shown || tile.waited > kRenderPatience;
-        if (tile.texture && !tile.native && done)
+        const bool done = shown || tile.waited > kRenderPatience;
+        if (!tile.native && done)
             g_host->log(g_host, ("map: no Direct3D texture under " + pathOf(line, index) + " (the worldmap line's offsets?)").c_str());
         tile.state = shown ? Tile::State::Shown : done ? Tile::State::None : Tile::State::Asked;
+        shownSince += shown;
         const std::lock_guard lock(g_lock);
         g_layers[layer].tiles[index] = tile;
         if (done)
-            std::erase(g_waiting, *it);
+            std::erase(g_waiting, item);
     }
+    const std::lock_guard lock(g_lock);
+    if (g_waiting.empty() && shownSince > 1)
+        g_host->log(g_host, std::format("map: {} tiles shown in {} ms", shownSince,
+                                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count()).c_str());
+    if (g_waiting.empty())
+        shownSince = 0;
 }
 
 // While the page shows tiles (one asked within this long), the shown ones are followed every few seconds: their
@@ -303,9 +366,7 @@ long long nowMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void askPass(); // below
-
-// The shown tiles followed (the holder's thread).
+// The shown tiles followed (the tiles' thread).
 void checkTiles(const xm::unreal::Reader& ue)
 {
     static long long checkedAt = 0;
@@ -313,7 +374,6 @@ void checkTiles(const xm::unreal::Reader& ue)
     if (now - g_tilesShownAt.load() > kPageShownMs || now - checkedAt < kTilesCheckMs)
         return;
     checkedAt = now;
-    bool asked = false;
     for (std::size_t l = 0; l < g_layers.size(); ++l) {
         Layer& layer = g_layers[l];
         for (std::size_t i = 0; i < layer.tiles.size(); ++i) {
@@ -327,6 +387,8 @@ void checkTiles(const xm::unreal::Reader& ue)
             if (objects::alive(ue, *g_host, tile.texture, tile.objectIndex)) {
                 if (!takeNative(tile, objects::nativeOf(*g_host, tile.texture, layer.line.offsets)))
                     tile = Tile{}; // nothing to show: loaded again when the page asks it
+            } else if (tile.kept && tile.width >= static_cast<std::uint64_t>(layer.line.tile)) {
+                tile.texture = 0; // its copy has every detail: nothing to load again
             } else if (tile.kept) {
                 tile.texture = 0, tile.state = Tile::State::Asked, tile.waited = {}; // loaded again, its copy shown meanwhile
             } else {
@@ -335,25 +397,36 @@ void checkTiles(const xm::unreal::Reader& ue)
             const std::lock_guard lock(g_lock);
             layer.tiles[i] = tile;
             if (tile.state == Tile::State::Asked)
-                g_waiting.emplace_back(l, i), asked = true;
+                g_waiting.emplace_back(l, i);
         }
     }
-    if (asked)
-        askPass();
 }
 
-// A tiles pass asked of the holder, unless one is waiting.
-void askPass()
+// The tiles' own thread: the holder's, busy for seconds after a load and at each look of the overlay, kept them waiting.
+void followTiles(xm::unreal::Holder& holder)
 {
-    if (g_passQueued.exchange(true))
-        return;
-    g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t) {
-        tilesPass(ue);
-        g_passQueued = false;
-        const std::lock_guard lock(g_lock);
-        if (!g_waiting.empty())
-            askPass();
+    // The holder's reader, copied once a character is there (the holder runs requests only then).
+    static std::optional<xm::unreal::Reader> reader;
+    static std::atomic<bool> ready = false;
+    holder.run([](const xm::unreal::Reader& ue, std::uintptr_t) {
+        reader = ue;
+        ready = true;
     });
+    std::thread([] {
+        constexpr DWORD kPassMs = 50;
+        for (;; Sleep(kPassMs)) {
+            if (!ready)
+                continue;
+            checkTiles(*reader);
+            bool waiting = false;
+            {
+                const std::lock_guard lock(g_lock);
+                waiting = !g_waiting.empty();
+            }
+            if (waiting)
+                tilesPass(*reader);
+        }
+    }).detach();
 }
 
 // Numbers as a parameter's bytes for calls::fillParams ("hex:..."): doubles (Unreal 5) or floats (Unreal 4).
@@ -815,7 +888,6 @@ void* tile(std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, boo
     if (asked.state == Tile::State::Unasked) {
         asked.state = Tile::State::Asked;
         g_waiting.emplace_back(layer, index);
-        askPass();
     }
     return nullptr;
 }
@@ -1643,6 +1715,7 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
                 kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon, "", true});
     }
     loadThings();
+    followTiles(holder);
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         const auto place = objects::placeOf(ue, *g_host, pawn);
         const bool set = place && ((*place)[0] != 0 || (*place)[1] != 0 || (*place)[2] != 0); // all 0: the character not placed yet
@@ -1672,7 +1745,6 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             if (point && !layer.line.floors.empty())
                 layer.floor = layer.line.floorAt((*place)[2]);
         }
-        checkTiles(ue);
         if (set && calls::worldSettled(ue))
             for (Layer& layer : g_layers)
                 if (layer.line.regionOutlines()) // the menu's own work: for every layer, not only the one the character is on

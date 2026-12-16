@@ -250,7 +250,9 @@ void Page::rebuild(bool keepState)
     std::vector<std::string> checks;
     std::string focus, group;
     const std::size_t oldSelected = selected_;
+    shown_.clear();
     if (keepState) {
+        shown_.assign(visible_.begin() + static_cast<std::ptrdiff_t>(std::min(firstShown_, visible_.size())), visible_.end());
         for (const std::size_t i : checked_)
             checks.push_back(key(tiles_[i]));
         if (const Tile* tile = focused())

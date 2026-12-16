@@ -21,6 +21,9 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- Unreal kit: pictures, maps and tables are loaded in the background. The game was made to wait for each load, and one asked while it was making an object froze it for good.
+- Unreal kit: item and creature pictures load when their page is open, those on screen first; they were all loaded as a save came in, hundreds at once, each slowing the others. SDK 1.10: `tilesShown`, the tiles of a grid the player sees.
+- Unreal kit: the map's tiles are asked of the game together, on a thread of their own; they came one after the other, behind all the menu does for its options.
 - Unreal kit: the free camera fills a wide screen; it showed black bars at the sides, keeping 16:9.
 - Unreal kit: the free camera and flying find the keys of a game whose axes are named `Move_X` and `Move_Y`, take its jump key to go up, and read letters by their place on the keyboard when the manifest says so (`movekeys inputsettings +byplace`).
 - Unreal kit: a map tile the game is slow to make (in the background, or streaming a world) is waited for up to a minute; it was given up after a second and a half and stayed grey until the next start.

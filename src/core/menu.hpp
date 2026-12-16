@@ -176,6 +176,10 @@ public:
     // What is still loading, from a fill ("Reading the items carried"): a spinner shows with it. Cleared at each fill.
     void loading(std::string text) { loading_ = std::move(text); }
     const std::string& loadingText() const { return loading_; }
+    // During a fill: the tiles on screen before it, then those after them in the order shown (group, search, sort), by their
+    // index in the fill before; none at the page's opening.
+    void firstShown(std::size_t position) const { firstShown_ = position; } // the view's: the first one it draws, in visible()
+    std::span<const std::size_t> shown() const { return shown_; }
     // A grid's second command, on the Delete key ("Remove" where Enter adds).
     void alternate(std::string verb, GridRun run);
 
@@ -241,6 +245,8 @@ private:
     GridRun run2_;
     std::vector<Tile> tiles_;
     std::vector<std::size_t> visible_;
+    mutable std::size_t firstShown_ = 0; // a position in visible_
+    std::vector<std::size_t> shown_;     // visible_ from there, taken at each rebuild
     std::vector<std::pair<std::string, std::size_t>> groups_;
     std::size_t builtIn_ = 1; // groups_ made by the menu: All, then Favorites and Recent when they have tiles
     std::size_t group_ = 0;
