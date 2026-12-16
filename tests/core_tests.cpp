@@ -3343,6 +3343,17 @@ static void red4Manifest()
           xm::red4::choiceCalls(held->choices[0], 4).contains("S.Make(CycleTime, Multiplier, 0.25)") &&
           held->choices[0].off == "?S.Remove($id, $m)");
     CHECK(held && held->worldChoices.size() == 1 && held->worldChoices[0].held && held->worldChoices[0].every == 0);
+    // each=: the calls for each word, what they keep apart.
+    const auto hands = red4Lines("hold Aim every=100 each=Right,Left $w = T.Get(player, S.{each}); $m ?= F(1); S.Add($w, $m) / ?S.Remove($w, $m)\n"
+                                 "choice Rate +hold each=Right,Left 1,2 $w = T.Get(S.{each}); $w.Set({factor}) / $w.Off()\n");
+    CHECK(hands && hands->holds.size() == 1 && hands->holds[0].every == 100 &&
+          hands->holds[0].call == "$w = T.Get(player, S.Right); $m ?= F(1); S.Add($w, $m); $w_2 = T.Get(player, S.Left); $m_2 ?= F(1); S.Add($w_2, $m_2)" &&
+          hands->holds[0].off == "?S.Remove($w, $m); ?S.Remove($w_2, $m_2)");
+    CHECK(hands && hands->choices.size() == 1 && xm::red4::choiceCalls(hands->choices[0], 2).ends_with("$w_2 = T.Get(S.Left); $w_2.Set(2)") &&
+          hands->choices[0].off == "$w.Off(); $w_2.Off()");
+    for (const char* wrong : {"hold A each=R,L T.Get(player)\n", "hold A T.Get(S.{each})\n", "hold A each=R,,L T.Get(S.{each})\n",
+                              "choice A each=R,L 1,2 T.Set(S.{each}, {factor}) / T.Off()\n", "button A each=R,L T.Get(S.{each})\n"})
+        CHECK(!red4Lines(wrong) && error.find("each") != std::string::npos);
     const auto holds = red4Lines("hold \"Infinite health\" P.Max(playerid, Health, player)\nhold world Day T.Set(12, 0, 0, P)\n");
     CHECK(holds && holds->holds.size() == 1 && holds->holds[0].call == "P.Max(playerid, Health, player)" && holds->worldHolds.size() == 1);
 

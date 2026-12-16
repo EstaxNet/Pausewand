@@ -52,6 +52,7 @@ constexpr std::string_view kAmounts = "+"; // a choice's options starting so: am
 // What a choice's on calls are given: a factor's placeholders, or an amount's.
 constexpr std::string_view kFactor = "factor", kBonus = "bonus", kInverse = "inverse", kAmount = "amount";
 constexpr std::string_view kHeld = "hold"; // a choice's flag: its on calls run at every pass, as a hold's
+constexpr std::string_view kEach = "each"; // an option of a hold or a held choice, and its placeholder: its calls for each word
 constexpr std::string_view kPlace = "place"; // a button's flag: its last call gives where the character goes
 
 // The Player page's list or the World page's, by the row's page.
@@ -217,6 +218,34 @@ bool uses(const std::string& calls, std::string_view name)
     return calls.contains(std::format("{{{}}}", name));
 }
 
+// A hold's or a held choice's each= ("WeaponRight,WeaponLeft"): its calls written once for each of those words, {each} the
+// word, what they keep kept apart ("$id", then "$id_2"). False when there is {each} without words, or words without it.
+bool repeated(const std::string& given, std::string& on, std::string& off)
+{
+    if (given.empty())
+        return !uses(on, kEach) && !uses(off, kEach);
+    const std::string name(kEach);
+    const std::vector<std::string> words = syntax::listed(syntax::Setting{.options = {{name, given}}}, name);
+    if (words.empty() || !uses(on, kEach))
+        return false;
+    for (std::string* calls : {&on, &off}) {
+        if (calls->empty())
+            continue;
+        std::string all;
+        for (std::size_t n = 0; n < words.size(); ++n) {
+            std::string one = fill(*calls, {{std::string(kEach), words[n]}});
+            const auto named = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+            for (std::size_t at = one.find('$'); n && at != std::string::npos; at = one.find('$', at)) {
+                at = static_cast<std::size_t>(std::find_if_not(one.begin() + static_cast<std::ptrdiff_t>(at) + 1, one.end(), named) - one.begin());
+                one.insert(at, std::format("_{}", n + 1));
+            }
+            all += (n ? "; " : "") + one;
+        }
+        *calls = std::move(all);
+    }
+    return true;
+}
+
 // A choice's options and its on calls: factors ("1,1.5,2": syntax::factors) with {factor}, {bonus} or {inverse}, or amounts
 // ("+0,50,100", the first 0) with {amount}, never the other kind's; false for anything else.
 bool choiceRead(const std::string& options, Line& choice)
@@ -291,10 +320,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             int every = 0;
             const bool periodRead = !row || periodOf(row->option("every"), every);
             // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
-            const auto [calls, off] = row && key == "hold" ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
-            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : ""}, {key == "button" ? kPlace : ""}, why) || !periodRead ||
-                !onOffRead(calls, off, key == "hold", why))
-                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] <calls> [/ <off calls>]" : "button [world] <label> [+place] <calls>");
+            auto [calls, off] = row && key == "hold" ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
+            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : "", key == "hold" ? kEach : ""}, {key == "button" ? kPlace : ""}, why) ||
+                !periodRead || !repeated(row->option(std::string(kEach)), calls, off) || !onOffRead(calls, off, key == "hold", why))
+                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>]" : "button [world] <label> [+place] <calls>");
             auto& lines = key == "button" ? onPage(*row, manifest.calls, manifest.worldCalls) : onPage(*row, manifest.holds, manifest.worldHolds);
             lines.push_back({.label = row->label, .call = calls, .off = off, .every = every, .order = order,
                              .place = row->flags.contains(std::string(kPlace))});
@@ -310,14 +339,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             std::string options, payload;
             const bool split = row && syntax::firstWord(row->payload, options, payload);
-            const auto [on, off] = onOff(payload);
+            auto [on, off] = onOff(payload);
             const bool held = row && row->flags.contains(std::string(kHeld));
             int every = 0;
             const bool periodRead = row && periodOf(row->option("every"), every) && (held || every == 0);
+            const std::string each = row ? row->option(std::string(kEach)) : "";
+            const bool eachRead = (held || each.empty()) && repeated(each, on, off);
             Line choice{.label = row ? row->label : "", .call = on, .off = off, .every = every, .order = order, .held = held};
-            if (!split || !syntax::onlyKnown(*row, {"every"}, {kHeld}, why) || !periodRead || off.empty() || !choiceRead(options, choice) ||
+            if (!split || !syntax::onlyKnown(*row, {"every", kEach}, {kHeld}, why) || !periodRead || !eachRead || off.empty() || !choiceRead(options, choice) ||
                 !onOffRead(choiceCalls(choice, choice.options[1]), off, true, why))
-                return said("choice [world] <label> [+hold [every=<ms>, 50 at least]] <factors 1,1.5,2 | amounts +0,50,100> "
+                return said("choice [world] <label> [+hold [every=<ms>, 50 at least] [each=<words>]] <factors 1,1.5,2 | amounts +0,50,100> "
                             "<on calls with {factor}, {bonus}, {inverse} | {amount}> / <off calls>");
             onPage(*row, manifest.choices, manifest.worldChoices).push_back(std::move(choice));
         } else if (key == "show") {

@@ -59,6 +59,8 @@
 //                                            past the first is chosen (twice a second, or every <ms>: 50 at least;
 //                                            waiting while the game is paused), its off calls once when back to the
 //                                            first (a stat of the weapon in hand, kept as the player changes weapons)
+//     hold and choice +hold: each=<word>,<word>   their calls for each of these words, {each} in them the word, what they
+//                                            keep ($names) apart (the weapon of each hand: WeaponRight, WeaponLeft)
 //     show <label> <calls>                   a value at the top of the Player page: the last call's result (a number),
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
 //     title <calls>                          true (not 0) while the game shows its title screen: Pausewand's logo
