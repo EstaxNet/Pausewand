@@ -1418,6 +1418,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
 {
     if (host->version >> 16 != PW_SDK_VERSION_MAJOR || !PW_HAS(host, info))
         return false;
+    host = xm::modules::codedHost(host);
     g_host = host;
     xm::setLanguageSource(host->language);
     std::string sealedTheme, sealedTranslations;

@@ -53,7 +53,7 @@ struct FieldAt {
 };
 std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
 
-// A manifest's path of fields joined by dots ("Sets[].Items[].MaxQuantity"): its steps, in order.
+// A manifest's path of fields joined by dots ("Sets[].Items[].MostHeld"): its steps, in order.
 std::vector<std::string> pathSteps(std::string_view path);
 // One step of such a path: its field's name, and whether it goes into each value of a map ("Name{}") or each element of
 // an array ("Name[]").

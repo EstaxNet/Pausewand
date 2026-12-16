@@ -392,7 +392,7 @@ std::optional<std::array<std::uint8_t, 16>> guidBytes(std::string_view text)
     return out;
 }
 
-// ---- The engine's RPG parameters (its rpg_param table: "BaseInventoryCapacity" 90...): read at start into a structure
+// ---- The engine's RPG parameters (its rpg_param table: "BaseCarryLimit" 90...): read at start into a structure
 // the code reads them from, each at an offset of its own. A table mod changes them before that; here they are found
 // where the code reads them, and changed while the game runs (they take effect at the next computation).
 Image g_image; // the module hooked, kept for the searches done later (rpgParam)
@@ -427,7 +427,7 @@ std::optional<std::size_t> paramOffset(std::string_view name)
 
 // The structure: a global pointer the code loads (mov rax, [rip+disp32]: 48 8B 05) right before reading [rax+offset]
 // as a float (into an XMM register). Read as a float only: other objects are read at the same offsets for other things
-// (KCD2: a game object read at BaseInventoryCapacity's, as an int). The global, 0 when none or several: a small offset
+// (KCD2: a game object read at BaseCarryLimit's, as an int). The global, 0 when none or several: a small offset
 // read the same way in unrelated objects is no proof of which one it is.
 std::uintptr_t paramsGlobal(std::size_t offset)
 {
@@ -674,7 +674,7 @@ float* rpgParam(std::string_view name)
             return nullptr;
         known = g_paramOffsets.emplace(key, *offset).first;
     }
-    // One structure holds them all, but the code reads only some right after loading it (BaseInventoryCapacity: never):
+    // One structure holds them all, but the code reads only some right after loading it (BaseCarryLimit: never):
     // found through any parameter met so far.
     for (auto it = g_paramOffsets.begin(); !g_paramsGlobal && it != g_paramOffsets.end(); ++it)
         g_paramsGlobal = paramsGlobal(it->second);

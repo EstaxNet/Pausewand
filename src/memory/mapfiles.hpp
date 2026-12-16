@@ -14,7 +14,7 @@
 
 namespace xm::memory {
 
-// A treasure of a map's file: its part's name (an asset's, "AEG099_630_9000"), where the part lies in the map's frame,
+// A treasure of a map's file: its part's name (an asset's, "OBJ012_630_9000"), where the part lies in the map's frame,
 // its lot (the treasures line's table's row).
 struct FileTreasure {
     std::string part;

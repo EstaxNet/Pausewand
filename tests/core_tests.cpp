@@ -2,6 +2,7 @@
 #include "core/mod_loader.hpp"
 #include "core/build.hpp"
 #include "core/i18n.hpp"
+#include "core/log_codes.hpp"
 #include "core/manifest.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/weights.hpp"
@@ -1475,9 +1476,9 @@ static void manifestParsing()
     CHECK(!parseManifest("hold R regen=2,1 A Health gas MaxHealth\n", error));
     CHECK(!parseManifest("hold R regen= A Health gas MaxHealth\n", error));
     // A max of two fields multiplied: segments times each one's size.
-    const auto product = parseManifest("hold Blood regen=1 VampireAttributeSet Blood gas BloodPerSegment*BloodSegmentCount\n", error);
-    CHECK(product && product->values[0].maxField == "BloodPerSegment" && product->values[0].maxTimes == "BloodSegmentCount" &&
-          xm::toLine(product->values[0]).contains("regen=1 VampireAttributeSet Blood gas BloodPerSegment*BloodSegmentCount"));
+    const auto product = parseManifest("hold Blood regen=1 AlternateStatSet Blood gas PointsPerStep*GaugeStepCount\n", error);
+    CHECK(product && product->values[0].maxField == "PointsPerStep" && product->values[0].maxTimes == "GaugeStepCount" &&
+          xm::toLine(product->values[0]).contains("regen=1 AlternateStatSet Blood gas PointsPerStep*GaugeStepCount"));
     CHECK(!parseManifest("hold B A F gas *Count\n", error) && error.find("two fields") != std::string::npos);
     CHECK(!parseManifest("hold B A F gas Per*\n", error));
     CHECK(!parseManifest("hold B A F gas A*B*C\n", error));
@@ -1492,11 +1493,11 @@ static void manifestParsing()
     CHECK(!parseManifest("hold H regen=2 +effect Owner Effect_C\n", error) && error.contains("regen")); // an effect has no regen
     CHECK(!parseManifest("hold H regen=2 +grant Owner Effect_C\n", error) && error.contains("regen"));
     // Through the game's own function: its arguments kept, {amount} once among them.
-    const auto by = parseManifest("hold \"Health regeneration\" regen=2 AC_Stats_C Stats[4] float Stats[44] by Add_Stat_Value 4 {amount}\n", error);
-    CHECK(by && by->values[0].regenBy == "Add_Stat_Value" &&
+    const auto by = parseManifest("hold \"Health regeneration\" regen=2 AC_Gauge_C Stats[4] float Stats[44] by Add_Gauge_Val 4 {amount}\n", error);
+    CHECK(by && by->values[0].regenBy == "Add_Gauge_Val" &&
           (by->values[0].regenArgs == std::vector<std::string>{"4", "{amount}"}) &&
-          xm::toLine(by->values[0]).ends_with("float Stats[44] by Add_Stat_Value 4 {amount}"));
-    CHECK(!parseManifest("hold H regen=2 A F float M by Add_Stat_Value 4 5\n", error) && error.find("{amount}") != std::string::npos);
+          xm::toLine(by->values[0]).ends_with("float Stats[44] by Add_Gauge_Val 4 {amount}"));
+    CHECK(!parseManifest("hold H regen=2 A F float M by Add_Gauge_Val 4 5\n", error) && error.find("{amount}") != std::string::npos);
     CHECK(!parseManifest("hold H regen=2 A F float M by\n", error));
     CHECK(!parseManifest("hold H regen=2 A F float M with X {amount}\n", error));
     CHECK(!parseManifest("game x\nhold A B C double\n", error) && error.starts_with("line 2:"));
@@ -1509,15 +1510,15 @@ static void manifestParsing()
     CHECK(!parseManifest("hold A B C gas =x\n", error) && error.starts_with("line 1:"));
 
     // A value held at a slider's number, plus an offset (a damage amplification is the factor less 1); written back the same.
-    const auto scaled = parseManifest("scale \"Damage dealt\" BasicAttributeSet Amplification_Physical gas 1 20 0.25 -1\n", error);
+    const auto scaled = parseManifest("scale \"Damage dealt\" CommonStatSet Boost_Blunt gas 1 20 0.25 -1\n", error);
     CHECK(scaled && scaled->values.size() == 1 && scaled->values[0].scale && scaled->values[0].scale->highest == 20.0 &&
           scaled->values[0].scale->step == 0.25 && scaled->values[0].scale->offset == -1.0 && scaled->values[0].constant == 0.0);
     CHECK(scaled && parseManifest(toText(*scaled), error) && parseManifest(toText(*scaled), error)->values[0].scale->offset == -1.0);
 
     // Weights lines: a slider tilting chances toward the higher ranks, a switch unlocking the ranks left at 0.
-    const std::string path = "Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities";
-    const auto weighed = parseManifest("weights \"Rarer loot\" LootRarityPoolsDataAsset " + path + " tilt 1 3 0.25\n" +
-                                       "weights \"Locked rarities unlocked\" LootRarityPoolsDataAsset " + path + " unlock 4=0.13 5=0.07 6=0.04\n",
+    const std::string path = "Pools{}.ZoneTierPools{}.TierSettings[].TierChances";
+    const auto weighed = parseManifest("weights \"Rarer loot\" DropTiersDataAsset " + path + " tilt 1 3 0.25\n" +
+                                       "weights \"Locked rarities unlocked\" DropTiersDataAsset " + path + " unlock 4=0.13 5=0.07 6=0.04\n",
                                        error);
     CHECK(weighed && weighed->weights.size() == 2 && weighed->weights[0].tilt && weighed->weights[0].highest == 3.0 &&
           weighed->weights[0].path == path && !weighed->weights[1].tilt && weighed->weights[1].seeds.size() == 3 &&
@@ -1548,15 +1549,15 @@ static void manifestParsing()
           error.find("different ranges") != std::string::npos);
     CHECK(!parseManifest("tablescale X /Game/T.T XP 1 10 0.5\ntablescale Y /Game/T.T XP 1 10 0.5\n", error) &&
           error.find("a second line") != std::string::npos);
-    const auto tabbed = parseManifest("build 6B072F6D-485600760\t1.0304629\n", error);
-    CHECK(tabbed && tabbed->build == "6B072F6D-485600760" && tabbed->buildVersion == "1.0304629");
+    const auto tabbed = parseManifest("build 1A2B3C4D-123456789\t1.0000001\n", error);
+    CHECK(tabbed && tabbed->build == "1A2B3C4D-123456789" && tabbed->buildVersion == "1.0000001");
 
     // A build and the version its publisher gives it; a build alone gives none.
-    const auto built = parseManifest("build 6B072F6D-485600760 1.0304629\n", error);
-    CHECK(built && built->build == "6B072F6D-485600760" && built->buildVersion == "1.0304629");
-    CHECK(built && parseManifest(toText(*built), error) && parseManifest(toText(*built), error)->buildVersion == "1.0304629");
-    const auto bare = parseManifest("build 6B072F6D-485600760\n", error);
-    CHECK(bare && bare->build == "6B072F6D-485600760" && bare->buildVersion.empty());
+    const auto built = parseManifest("build 1A2B3C4D-123456789 1.0000001\n", error);
+    CHECK(built && built->build == "1A2B3C4D-123456789" && built->buildVersion == "1.0000001");
+    CHECK(built && parseManifest(toText(*built), error) && parseManifest(toText(*built), error)->buildVersion == "1.0000001");
+    const auto bare = parseManifest("build 1A2B3C4D-123456789\n", error);
+    CHECK(bare && bare->build == "1A2B3C4D-123456789" && bare->buildVersion.empty());
     CHECK(!parseManifest("scale A B C gas 2 5 1\n", error) && error.starts_with("line 1:")); // 1 out of the range
     CHECK(!parseManifest("scale A B C int32 0 5 1\n", error) && error.starts_with("line 1:"));
     CHECK(!parseManifest("scale A B C gas 0.1 20 0.25\n", error) && error.starts_with("line 1:"));        // 1 off its steps
@@ -1674,10 +1675,10 @@ static void manifestParsing()
     CHECK(handlesAgain && toText(*handlesAgain) == toText(*handles));
     CHECK(!parseManifest("items ListItems 16 x 8\n", error) && error.starts_with("line 1:"));
     // The names model: items by their catalog row's name, carried as objects the inventory owns.
-    const auto byName = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId CurrentAmount\n"
+    const auto byName = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId HeldQuantity\n"
                                       "catalog ItemRow - ItemName ItemDescription Subhead\n"
                                       "give AddProps {count} {tag} false\nremove RemoveProps {count} {tag} true\n", error);
-    CHECK(byName && byName->inventory->names() && !byName->inventory->rows() && byName->inventory->carriedCount == "CurrentAmount");
+    CHECK(byName && byName->inventory->names() && !byName->inventory->rows() && byName->inventory->carriedCount == "HeldQuantity");
     CHECK(byName->inventory->tagField == "-" && byName->inventory->categoryField == "Subhead");
     // An attached component's place: 2 ahead and 1 to the right of a parent turned a quarter, twice as large, at (10, 20, 30).
     const auto attached = xm::unreal::outOf({{10, 20, 30}, {0, 90, 0}, {2, 2, 2}}, {2, 1, 0});
@@ -1685,7 +1686,7 @@ static void manifestParsing()
     const auto pitched = xm::unreal::outOf({{0, 0, 0}, {90, 0, 0}, {1, 1, 1}}, {3, 0, 0}); // looking up: ahead is above
     CHECK(std::abs(pitched[0]) < 1e-9 && std::abs(pitched[2] - 3) < 1e-9);
     // A map from the game's own files: a virtual texture's chunk, the places of a database's tables.
-    const std::string filesMap = "worldmap Land grid=16x16 tile=512 right=+X up=-Y origin=0,-98437 scale=0.0125 chunk:6278cae74d85a23d00000003\n"
+    const std::string filesMap = "worldmap Land grid=16x16 tile=512 right=+X up=-Y origin=0,-98437 scale=0.0125 chunk:1a2b3c4d5e6f708100000003\n"
                                  "map pins sqlite:MyGame/Content/Data.sqlite\n"
                                  "map pin \"Treasure chests\" types=Misc:Chest_,Vaults icon=chest\n"
                                  "map pin \"Travel points\" types=Travel?ShowOnMap icon=pin names=UIManager.Translate travel=TravelManager.GoTo\n";
@@ -1770,13 +1771,13 @@ static void manifestParsing()
     CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=UIManager.Translate\ncatalog +kind Potions =Row\n", error)); // no id
     const auto byNameAgain = parseManifest(toText(*byName), error);
     CHECK(byNameAgain && byNameAgain->inventory->names() && toText(*byNameAgain) == toText(*byName));
-    const auto withIds = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId CurrentAmount\n" // an id field
+    const auto withIds = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId HeldQuantity\n" // an id field
                                        "catalog ItemRow ItemId ItemName ItemDescription Subhead\n"
                                        "give AddProps {count} {tag} false\nremove RemoveProps {count} {tag} true\n", error);
     CHECK(withIds && withIds->inventory->names() && withIds->inventory->tagField == "ItemId");
     CHECK(parseManifest(toText(*withIds), error) && toText(*parseManifest(toText(*withIds), error)) == toText(*withIds));
     // Sections: more catalogs, each with its own catalog, ids, icon and give lines; the main ones stay as they were.
-    const auto withSection = parseManifest(toText(*withIds) + "section\ncatalog WeaponRow ItemId WeaponName EquipDescription WeaponType\n"
+    const auto withSection = parseManifest(toText(*withIds) + "section\ncatalog WeaponRow ItemId BladeName GearDescription BladeType\n"
                                                               "icon Icon\n"
                                                               "carried GetAllWeapons\ngive AddWeapon {tag} true true false false\n"
                                                               "remove RemoveWeapon {tag} true\n", error);
@@ -1797,22 +1798,22 @@ static void manifestParsing()
     CHECK(!parseManifest(toText(*byName) + "unique ItemType\n", error)); // a field without values
     CHECK(!parseManifest(toText(*handles) + "unique ItemType Book\n", error)); // only items by name read it
     // After a section line, a unique line is the section's.
-    const auto sectionUnique = parseManifest(toText(*withSection) + "unique WeaponType Legendary\n", error);
+    const auto sectionUnique = parseManifest(toText(*withSection) + "unique BladeType Legendary\n", error);
     CHECK(sectionUnique && sectionUnique->inventory->unique.empty() && sectionUnique->inventory->sections.back().unique.size() == 1);
     CHECK(sectionUnique && toText(*parseManifest(toText(*sectionUnique), error)) == toText(*sectionUnique));
     // A section without its give line: said as the section's.
-    CHECK(!parseManifest(toText(*byName) + "section\ncatalog WeaponRow - WeaponName\n", error) && error.starts_with("section 1"));
+    CHECK(!parseManifest(toText(*byName) + "section\ncatalog WeaponRow - BladeName\n", error) && error.starts_with("section 1"));
     // Enemies listed only (no super damage, no killing), and the game asked of each character whether it is an enemy.
-    const auto asked = parseManifest("enemies BasicAttributeSet Health only kill Kill 0\n"
-                                     "hostiles - FactionUtils GetFactionRelation {pawn} {character} = 2\n", error);
+    const auto asked = parseManifest("enemies CommonStatSet Health only kill Kill 0\n"
+                                     "hostiles - SidesHelper GetSideRelation {pawn} {character} = 2\n", error);
     CHECK(asked && asked->enemies->listOnly && asked->enemies->killFunction == "Kill" && asked->enemies->killArgs.size() == 1);
     CHECK(asked && !asked->enemies->killOnce);
     // once: the kill function is the game's own death, called once.
-    const auto once = parseManifest("enemies BasicAttributeSet Health only once kill Kill 0\n", error);
+    const auto once = parseManifest("enemies CommonStatSet Health only once kill Kill 0\n", error);
     CHECK(once && once->enemies->killOnce && once->enemies->listOnly && once->enemies->killArgs.size() == 1);
     CHECK(once && toText(*parseManifest(toText(*once), error)) == toText(*once));
-    CHECK(!parseManifest("enemies BasicAttributeSet Health only once\n", error)); // once says how kill is called: it needs one
-    CHECK(!parseManifest("enemies BasicAttributeSet Health once kill Kill 0\n", error)); // and only: no Super damage hitting again
+    CHECK(!parseManifest("enemies CommonStatSet Health only once\n", error)); // once says how kill is called: it needs one
+    CHECK(!parseManifest("enemies CommonStatSet Health once kill Kill 0\n", error)); // and only: no Super damage hitting again
     CHECK(asked->hostiles->equals == "2" && asked->hostiles->args.size() == 2 && asked->hostiles->args[1] == "{character}");
     const auto askedAgain = parseManifest(toText(*asked), error);
     CHECK(askedAgain && askedAgain->enemies->listOnly && askedAgain->hostiles->equals == "2" && toText(*askedAgain) == toText(*asked));
@@ -2027,9 +2028,9 @@ static void wholeValueLabels()
     CHECK(toLine(cooldownEffect) == "hold \"No skill cooldown\" +effect AbilitySystemComponent GE_SkillCooldown_C");
     CHECK(!cooldownEffect.grant);
     // A grant line: the effect applied while its switch is on.
-    const auto granted = parseManifest("hold \"No fall damage\" +grant AbilitySystemComponent GE_FallingImmunity_C\n", error);
+    const auto granted = parseManifest("hold \"No fall damage\" +grant AbilitySystemComponent GE_SoftLanding_C\n", error);
     CHECK(granted && granted->effects.size() == 1 && granted->effects[0].grant && granted->effects[0].switchText() == "No fall damage");
-    CHECK(granted && toLine(granted->effects[0]) == "hold \"No fall damage\" +grant AbilitySystemComponent GE_FallingImmunity_C");
+    CHECK(granted && toLine(granted->effects[0]) == "hold \"No fall damage\" +grant AbilitySystemComponent GE_SoftLanding_C");
 }
 
 // Super damage kills on the first hit (the game sees 0 and runs its death).
@@ -2162,10 +2163,10 @@ static void eachLines()
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false unless\n", error) && error.starts_with("line 1: each"));
     CHECK(!parseManifest("each L C F a when not Flag\n", error) && error.contains("no longer read")); // the older word: refused, not an argument
     // "near <metres>": only the objects that close, read before when and written back.
-    const auto loot = parseManifest("each \"Auto loot\" BP_Rubbish_C Pickup near 4 unless Not_Has_AnyValidItem\n", error);
+    const auto loot = parseManifest("each \"Auto loot\" BP_Debris_C Pickup near 4 unless Not_Has_AnyValidItem\n", error);
     CHECK(loot && loot->eaches[0].nearMetres == 4 && loot->eaches[0].onArgs.empty() &&
           loot->eaches[0].condition == "Not_Has_AnyValidItem" && loot->eaches[0].conditionNot);
-    CHECK(toText(*loot).contains("each \"Auto loot\" BP_Rubbish_C Pickup near 4 unless Not_Has_AnyValidItem\n"));
+    CHECK(toText(*loot).contains("each \"Auto loot\" BP_Debris_C Pickup near 4 unless Not_Has_AnyValidItem\n"));
     CHECK(!parseManifest("each L C F near\n", error) && error.find("near") != std::string::npos);
     CHECK(!parseManifest("each L C F near 0\n", error));
     CHECK(!parseManifest("each L C F near 4 extra\n", error));
@@ -2241,20 +2242,20 @@ static void detectLines()
     CHECK(!parseManifest("mark Items PickupComponent quest x\n", error));
     CHECK(!parseManifest("mark Items PickupComponent lowest 300\n", error));
     CHECK(!parseManifest("mark Enemies HealthSet bar Health\n", error)); // a bar without its maximum
-    const auto mapped = parseManifest("mark Chests icon=chest +map BP_Chest_C state CurSwitchState 0-0\n", error);
+    const auto mapped = parseManifest("mark Chests icon=chest +map BP_Crate_C state CurLeverState 0-0\n", error);
     CHECK(mapped && mapped->detects.size() == 1 && mapped->detects[0].onMap && !mapped->detects[0].treasure &&
-          xm::toText(*mapped).contains("+map BP_Chest_C"));
-    const auto looted = parseManifest("mark Items +map BP_Rubbish_C loot Loot_Item_ID /Game/DT_Loot.DT_Loot lootitem EntryDatas/LootItems/ItemId "
-                                      "lootitem EntryDatas/Weapons/WeaponID\n", error);
-    CHECK(looted && looted->detects.at(0).lootPath == "Loot_Item_ID" && looted->detects[0].lootTable == "/Game/DT_Loot.DT_Loot" &&
-          looted->detects[0].lootItems.size() == 2 && xm::toText(*looted).contains("lootitem EntryDatas/Weapons/WeaponID"));
-    CHECK(!parseManifest("mark Items BP_Rubbish_C loot Loot_Item_ID /Game/DT_Loot.DT_Loot\n", error)); // no lootitem
-    CHECK(!parseManifest("mark Items BP_Rubbish_C lootitem EntryDatas/LootItems/ItemId\n", error)); // no loot
-    const auto money = parseManifest("mark Items BP_Rubbish_C loot Loot_Item_ID /Game/DT_Loot.DT_Loot lootitem EntryDatas/LootItems/ItemId "
-                                     "lootmoney EntryDatas/LootDusts Dust\n", error);
-    CHECK(money && money->detects.at(0).lootMoneyPath == "EntryDatas/LootDusts" && money->detects[0].lootMoneyName == "Dust" &&
-          xm::toText(*money).contains("lootmoney EntryDatas/LootDusts Dust"));
-    CHECK(!parseManifest("mark Items BP_Rubbish_C lootmoney EntryDatas/LootDusts Dust\n", error)); // without loot
+          xm::toText(*mapped).contains("+map BP_Crate_C"));
+    const auto looted = parseManifest("mark Items +map BP_Debris_C loot Drop_Thing_ID /Game/DT_Loot.DT_Loot lootitem RowParts/DropItems/ItemId "
+                                      "lootitem RowParts/Weapons/BladeID\n", error);
+    CHECK(looted && looted->detects.at(0).lootPath == "Drop_Thing_ID" && looted->detects[0].lootTable == "/Game/DT_Loot.DT_Loot" &&
+          looted->detects[0].lootItems.size() == 2 && xm::toText(*looted).contains("lootitem RowParts/Weapons/BladeID"));
+    CHECK(!parseManifest("mark Items BP_Debris_C loot Drop_Thing_ID /Game/DT_Loot.DT_Loot\n", error)); // no lootitem
+    CHECK(!parseManifest("mark Items BP_Debris_C lootitem RowParts/DropItems/ItemId\n", error)); // no loot
+    const auto money = parseManifest("mark Items BP_Debris_C loot Drop_Thing_ID /Game/DT_Loot.DT_Loot lootitem RowParts/DropItems/ItemId "
+                                     "lootmoney RowParts/DropDusts Dust\n", error);
+    CHECK(money && money->detects.at(0).lootMoneyPath == "RowParts/DropDusts" && money->detects[0].lootMoneyName == "Dust" &&
+          xm::toText(*money).contains("lootmoney RowParts/DropDusts Dust"));
+    CHECK(!parseManifest("mark Items BP_Debris_C lootmoney RowParts/DropDusts Dust\n", error)); // without loot
     CHECK(!parseManifest("mark Chests\n", error));                       // no class
     CHECK(!parseManifest("mark Chests ChestActor color red\n", error));  // an unknown option
     CHECK(!parseManifest("mark Plants icon=lef PlantActor\n", error));   // an unknown icon
@@ -2264,11 +2265,11 @@ static void detectLines()
 static void recipesLine()
 {
     std::string error;
-    const auto recipes = parseManifest("recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients\n", error);
+    const auto recipes = parseManifest("recipes WorkshopSystem GetKnownRecipes RecipeTable Ingredients\n", error);
     CHECK(recipes && recipes->recipes && recipes->recipes->table == "RecipeTable" && recipes->recipes->ingredients == "Ingredients");
     const auto again = parseManifest(toText(*recipes), error);
     CHECK(again && again->recipes && again->recipes->function == "GetKnownRecipes");
-    CHECK(!parseManifest("recipes CraftingSystem GetKnownRecipes RecipeTable\n", error) && error.starts_with("line 1: recipes"));
+    CHECK(!parseManifest("recipes WorkshopSystem GetKnownRecipes RecipeTable\n", error) && error.starts_with("line 1: recipes"));
 }
 
 // Several classes in one detect line, and the merchants' icon.
@@ -2277,25 +2278,25 @@ static void detectClasses()
     {
         // Enemies whose health is a map's entry, told by their list of names, killed by a game function.
         std::string error;
-        const auto line = parseManifest("enemies NpcStats_C Stats[1] tagged EnemyTags Player kill TakeHit - 100000 {pawn}\n", error);
-        CHECK(line && line->enemies && line->enemies->health == "Stats[1]" && line->enemies->tagPath == "EnemyTags" &&
+        const auto line = parseManifest("enemies NpcStats_C Stats[1] tagged FoeTags Player kill TakeHit - 100000 {pawn}\n", error);
+        CHECK(line && line->enemies && line->enemies->health == "Stats[1]" && line->enemies->tagPath == "FoeTags" &&
               line->enemies->tag == "Player" && line->enemies->killFunction == "TakeHit" && line->enemies->killArgs.size() == 3);
         const auto again = line ? parseManifest(toText(*line), error) : std::nullopt;
         CHECK(again && again->enemies->tag == "Player" && again->enemies->killArgs[2] == "{pawn}");
         const auto plain = parseManifest("enemies HealthSet Health\n", error); // the GAS form, as before
         CHECK(plain && plain->enemies->tag.empty() && plain->enemies->killFunction.empty());
-        CHECK(!parseManifest("enemies NpcStats_C Stats[1] tagged EnemyTags\n", error)); // no name
+        CHECK(!parseManifest("enemies NpcStats_C Stats[1] tagged FoeTags\n", error)); // no name
         CHECK(!parseManifest("enemies NpcStats_C Stats[1] extra\n", error));
     }
     {
         // Whom a character fights, by its own list of names; its health in a stats map, by key.
         std::string error;
-        const auto foes = parseManifest("mark Enemies icon=swords +hostile NPC_C tagged Stats/EnemyTags Player bar Stats/Values[1] Stats/Values[2]\n", error);
+        const auto foes = parseManifest("mark Enemies icon=swords +hostile NPC_C tagged Stats/FoeTags Player bar Stats/Values[1] Stats/Values[2]\n", error);
         CHECK(foes && foes->detects[0].conditions.size() == 1 && foes->detects[0].conditions[0].tag == "Player" &&
-              foes->detects[0].conditions[0].path == "Stats/EnemyTags" && foes->detects[0].barPath == "Stats/Values[1]");
+              foes->detects[0].conditions[0].path == "Stats/FoeTags" && foes->detects[0].barPath == "Stats/Values[1]");
         const auto again = foes ? parseManifest(toText(*foes), error) : std::nullopt;
         CHECK(again && again->detects[0].conditions[0].tag == "Player" && again->detects[0].barMaxPath == "Stats/Values[2]");
-        CHECK(!parseManifest("mark Enemies NPC_C tagged Stats/EnemyTags\n", error)); // no name
+        CHECK(!parseManifest("mark Enemies NPC_C tagged Stats/FoeTags\n", error)); // no name
     }
     std::string error;
     const auto vendors = parseManifest("mark Merchants icon=scales ShopPin|SmithPin\n", error);
@@ -2348,7 +2349,7 @@ static void summonLines()
     {
         // Steps: an actor made, finished, asked to make its character, which is moved to the place.
         const auto steps = parseManifest("summoner Statics BeginSpawn {pawn} {class} {transform} 1 - then Statics FinishSpawn {made} {transform} "
-                                         "then {made} SpawnCharacter then {made}/SpawnedActor SetLocation {place}\n",
+                                         "then {made} MakeCharacter then {made}/SpawnedActor SetLocation {place}\n",
                                          error);
         CHECK(steps && steps->summoner && steps->summoner->function == "BeginSpawn" && steps->summoner->args.size() == 17);
         const auto again = steps ? parseManifest(toText(*steps), error) : std::nullopt;
@@ -2391,13 +2392,13 @@ static void summonLines()
     CHECK(tabbed && tabbed->summons[0].title == "Grey wolf");
     // A table giving pictures and names, and the rows the lines take them from, with or without a title.
     const auto table = parseManifest("summoner A B\nsummoner table /Game/Codex/DT_Codex.DT_Codex Image Name\n"
-                                     "summon Beasts /Game/Wolf.Wolf_C \"Wolf\" row Monster_Wolf\nsummon Beasts /Game/Bear.Bear_C row Bear\n",
+                                     "summon Beasts /Game/Wolf.Wolf_C \"Wolf\" row Monster_Toad\nsummon Beasts /Game/Bear.Bear_C row Bear\n",
                                      error);
     CHECK(table && table->summonTable && table->summonTable->picture == "Image" && table->summonTable->name == "Name");
-    CHECK(table && table->summons[0].row == "Monster_Wolf" && table->summons[0].title == "Wolf" && table->summons[1].row == "Bear");
+    CHECK(table && table->summons[0].row == "Monster_Toad" && table->summons[0].title == "Wolf" && table->summons[1].row == "Bear");
     const auto tableAgain = table ? parseManifest(toText(*table), error) : std::nullopt;
     CHECK(tableAgain && tableAgain->summonTable && tableAgain->summonTable->path == "/Game/Codex/DT_Codex.DT_Codex" &&
-          tableAgain->summons[0].row == "Monster_Wolf" && tableAgain->summons[1].row == "Bear");
+          tableAgain->summons[0].row == "Monster_Toad" && tableAgain->summons[1].row == "Bear");
     const auto pictured = parseManifest("summoner A B {world} text:{row}\nsummoner table /Game/T.T Icon TextLibrary.Translate\n"
                                         "summon Beasts /Game/Wolf.Wolf_C row Wolf=WolfPicture\n", error);
     CHECK(pictured && pictured->summons[0].row == "Wolf" && pictured->summons[0].picture == "WolfPicture" && pictured->summonTable->name == "TextLibrary.Translate");
@@ -2465,12 +2466,12 @@ static void modLoaders()
 static void literalLines()
 {
     std::string error;
-    const auto manifest = parseManifest("literal \"Free crafting\" CraftingScreen_C CraftingSystem.CraftItem bFree true\n", error);
+    const auto manifest = parseManifest("literal \"Free crafting\" CraftingScreen_C WorkshopSystem.MakeItem bFree true\n", error);
     CHECK(manifest && manifest->literals.size() == 1 && manifest->literals[0].blueprintClass == "CraftingScreen_C" &&
-          manifest->literals[0].callee == "CraftingSystem.CraftItem" && manifest->literals[0].parameter == "bFree" && manifest->literals[0].value);
+          manifest->literals[0].callee == "WorkshopSystem.MakeItem" && manifest->literals[0].parameter == "bFree" && manifest->literals[0].value);
     CHECK(parseManifest(toText(*manifest), error)->literals[0].label == "Free crafting");
-    CHECK(!parseManifest("literal Free CraftingScreen_C CraftItem bFree true\n", error)); // no class before the function
-    CHECK(!parseManifest("literal Free CraftingScreen_C CraftingSystem.CraftItem bFree yes\n", error));
+    CHECK(!parseManifest("literal Free CraftingScreen_C MakeItem bFree true\n", error)); // no class before the function
+    CHECK(!parseManifest("literal Free CraftingScreen_C WorkshopSystem.MakeItem bFree yes\n", error));
     // A float constant, in the calls that also pass a text (a timer's function name).
     const auto timer = parseManifest("literal \"Easy parry\" Combat_C Lib.K2_SetTimer Time 0.3 with ParryOff\n", error);
     CHECK(timer && timer->literals[0].number && *timer->literals[0].number == 0.3f && timer->literals[0].with == "ParryOff");
@@ -2587,12 +2588,12 @@ static void setLines()
     CHECK(!parseManifest("set Parry CombatConfig \"\" 24\n", error) && error.starts_with("line 1: set"));           // empty
 
     // Choice lines: a label, an option (the first the game's own), a field by name or by offset and size.
-    const auto choices = parseManifest("choice \"Segments per phase\" 8 TimeSystemImpl 0x418:i32 8\n"
-                                       "choice \"Segments per phase\" 12 TimeSystemImpl 0x1E8:i64 3600000\n"
-                                       "choice Deadline \"Game's own\" QuestSettings DaysToPass 31\n", error);
+    const auto choices = parseManifest("choice \"Segments per phase\" 8 ClockSystemImpl 0x418:i32 8\n"
+                                       "choice \"Segments per phase\" 12 ClockSystemImpl 0x1E8:i64 3600000\n"
+                                       "choice Deadline \"Game's own\" TaskSettings HoursToWait 31\n", error);
     CHECK(choices && choices->choices.size() == 3);
     CHECK(choices && choices->choices[1].set.label == "Segments per phase" && choices->choices[1].option == "12" &&
-          choices->choices[1].set.objectClass == "TimeSystemImpl" && choices->choices[1].set.field == "0x1E8:i64" &&
+          choices->choices[1].set.objectClass == "ClockSystemImpl" && choices->choices[1].set.field == "0x1E8:i64" &&
           choices->choices[1].set.value == "3600000");
     CHECK(choices && choices->choices[2].set.label == "Deadline" && choices->choices[2].option == "Game's own");
     CHECK(choices && parseManifest(toText(*choices), error)->choices.size() == 3);
@@ -2605,13 +2606,13 @@ static void setLines()
     for (const char* bad : {"0xD8[Backpack].0xC:i32", "0xD8[/32].0xC:i32", "0xD8[Backpack/32]0xC:i32", "0xD8[Backpack/32].0xC", "0xD8[Backpack/32].0x20:i32",
                             "0xD8[Backpack/32].0x4:i32", "0xD8[Backpack/x].0xC:i32", "0xD4[Backpack/32].0xC:i32", "0xD8[Backpack/32].0xD:i32", "0xD8[Backpack/4].0xC:i32"})
         CHECK(!rawField(bad));
-    CHECK(!rawField("0x10:i32") && !rawField("0x41A:i32") && !rawField("0x418") && !rawField("0x418:i16") && !rawField("DaysToPass"));
+    CHECK(!rawField("0x10:i32") && !rawField("0x41A:i32") && !rawField("0x418") && !rawField("0x418:i16") && !rawField("HoursToWait"));
     // Refresh lines: a label, a class, a function quoted when it has spaces.
-    const auto refreshes = parseManifest("refresh \"Segments per phase\" WBP_HudTimer_C \"Setup Segment Display\"\n", error);
+    const auto refreshes = parseManifest("refresh \"Segments per phase\" WBP_HudClock_C \"Setup Segment Display\"\n", error);
     CHECK(refreshes && refreshes->refreshes.size() == 1 && refreshes->refreshes[0].label == "Segments per phase" &&
-          refreshes->refreshes[0].objectClass == "WBP_HudTimer_C" && refreshes->refreshes[0].function == "Setup Segment Display");
+          refreshes->refreshes[0].objectClass == "WBP_HudClock_C" && refreshes->refreshes[0].function == "Setup Segment Display");
     CHECK(refreshes && parseManifest(toText(*refreshes), error)->refreshes[0].function == "Setup Segment Display");
-    CHECK(!parseManifest("refresh A WBP_HudTimer_C\n", error) && error.starts_with("line 1: refresh"));
+    CHECK(!parseManifest("refresh A WBP_HudClock_C\n", error) && error.starts_with("line 1: refresh"));
     CHECK(!parseManifest("refresh A C F extra\n", error) && error.starts_with("line 1: refresh"));
     // Empty quotes are no word; a tab separates words as a space does.
     CHECK(!parseManifest("choice A \"\" Cls Field 5\n", error) && error.starts_with("line 1: choice"));
@@ -2623,8 +2624,8 @@ static void setLines()
                             "choice A 1 C Field\n"})
         CHECK(!parseManifest(bad, error) && error.starts_with("line 1: choice"));
     // The times form: the factors (the first 1), a field by name, the label's lines all of it with the same factors.
-    const auto timesChoice = parseManifest("choice \"Fast run\" factors=1,1.25,1.5,2,3 Profile:DA_Run Config.RootSpeedScale\n"
-                                           "choice \"Fast run\" factors=1,1.25,1.5,2,3 Profile:DA_Sprint Config.RootSpeedScale\n", error);
+    const auto timesChoice = parseManifest("choice \"Fast run\" factors=1,1.25,1.5,2,3 Profile:DA_Run Config.BaseSpeedScale\n"
+                                           "choice \"Fast run\" factors=1,1.25,1.5,2,3 Profile:DA_Sprint Config.BaseSpeedScale\n", error);
     CHECK(timesChoice && timesChoice->choices.size() == 2 && timesChoice->choices[1].factors == std::vector<float>({1, 1.25f, 1.5f, 2, 3}) &&
           timesChoice->choices[1].set.objectClass == "Profile:DA_Sprint" && timesChoice->choices[1].set.value == "times");
     CHECK(timesChoice && parseManifest(toText(*timesChoice), error) &&
@@ -2642,15 +2643,15 @@ static void setLines()
     CHECK(!parseManifest("set Slow GameSettings TimeScale 0.5 watch extra\n", error));
     // A field through containers, and the elements chosen by a field beside it (an object's, a name's) or a map's key.
     const auto nested = parseManifest("set Quiet Config Overrides{}.Limit 0 where key=Tag.A,Tag.B watch\n"
-                                      "choice Rich factors=1,2,5 StoreAsset Sets[].Items[].MaxQuantity where Item=ITM_Coin\n"
-                                      "choice More factors=1,2 LootAsset Levels[].MaxCurrency\n", error);
+                                      "choice Rich factors=1,2,5 StoreAsset Sets[].Items[].MostHeld where Item=ITM_Coin\n"
+                                      "choice More factors=1,2 LootAsset Levels[].MostMoney\n", error);
     const std::vector<std::string> tags{"Tag.A", "Tag.B"};
     CHECK(nested && nested->sets[0].nested() && nested->sets[0].whereField == "key" && nested->sets[0].watch &&
           nested->sets[0].whereNames == tags);
     CHECK(nested && nested->choices[0].set.whereField == "Item" && nested->choices[0].set.whereNames.size() == 1 &&
           nested->choices[1].set.whereField.empty() && nested->choices[1].set.nested());
     CHECK(nested && toText(*nested).contains("set Quiet Config Overrides{}.Limit 0 where key=Tag.A,Tag.B watch\n") &&
-          toText(*nested).contains("choice Rich factors=1,2,5 StoreAsset Sets[].Items[].MaxQuantity where Item=ITM_Coin\n"));
+          toText(*nested).contains("choice Rich factors=1,2,5 StoreAsset Sets[].Items[].MostHeld where Item=ITM_Coin\n"));
     CHECK(!parseManifest("set Quiet Config Limit 0 where key=Tag.A\n", error) && error.starts_with("line 1: set")); // no container
     CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key\n", error) && error.starts_with("line 1: set"));   // no names
     CHECK(!parseManifest("set Quiet Config A{}.Limit 0 where key=A,,B\n", error));                                 // an empty name
@@ -2670,7 +2671,7 @@ static void blockLines()
     std::string error;
     // After the parameter, the path from the player's character to the object it holds, when it is not the character
     // itself (its AI stub: the character's AgentComponent, then that component's Stub).
-    const auto manifest = parseManifest("block Invisibility OnTargetPerceptionUpdated Actor\n"
+    const auto manifest = parseManifest("block Invisibility OnSomeoneNoticed Actor\n"
                                         "block \"Quiet steps\" OnNoiseHeard Instigator\n"
                                         "block Invisibility BP_MarkEnemy Agent AgentComponent.Agent\n"
                                         "answer Invisibility IsWatchedByGuards false\n", error);
@@ -2680,16 +2681,16 @@ static void blockLines()
     CHECK(manifest->blocks[0].answer.empty());
     CHECK(!parseManifest("answer Invisibility IsWatchedByGuards\n", error) && error.contains("answer <label>"));
     CHECK(!parseManifest("answer Invisibility IsWatchedByGuards false extra\n", error));
-    CHECK(manifest->blocks[0].label == "Invisibility" && manifest->blocks[0].function == "OnTargetPerceptionUpdated" &&
+    CHECK(manifest->blocks[0].label == "Invisibility" && manifest->blocks[0].function == "OnSomeoneNoticed" &&
           manifest->blocks[0].parameter == "Actor" && manifest->blocks[0].fromPlayer.empty());
     CHECK(manifest->blocks[1].label == "Quiet steps");
     CHECK(manifest->blocks[2].fromPlayer == (std::vector<std::string>{"AgentComponent", "Agent"}));
     const std::string text = toText(*manifest);
-    CHECK(text.contains("block Invisibility OnTargetPerceptionUpdated Actor\n") && text.contains("block \"Quiet steps\" OnNoiseHeard Instigator\n") &&
+    CHECK(text.contains("block Invisibility OnSomeoneNoticed Actor\n") && text.contains("block \"Quiet steps\" OnNoiseHeard Instigator\n") &&
           text.contains("block Invisibility BP_MarkEnemy Agent AgentComponent.Agent\n") &&
           text.contains("answer Invisibility IsWatchedByGuards false\n"));
     CHECK(parseManifest(text, error)->blocks[3].answer == "false");
-    CHECK(!parseManifest("block Invisibility OnTargetPerceptionUpdated\n", error) && error.starts_with("line 1: block"));
+    CHECK(!parseManifest("block Invisibility OnSomeoneNoticed\n", error) && error.starts_with("line 1: block"));
     CHECK(!parseManifest("block Invisibility BP_MarkEnemy Agent AgentComponent..Agent\n", error) && error.starts_with("line 1: block"));
 }
 
@@ -2725,14 +2726,14 @@ static void worldMapLine()
 {
     std::string error;
     const std::string line = "worldmap Map grid=12x15 tile=2048 right=+Y up=-X origin=64666,-372834 scale=0.050436 "
-                             "/Game/Map/MapTile_4_{x}_{y}.MapTile_4_{x}_{y} 0x110 0x10\n";
+                             "/Game/Map/AtlasTile_4_{x}_{y}.AtlasTile_4_{x}_{y} 0x110 0x10\n";
     const auto manifest = parseManifest(line, error);
     CHECK(manifest && manifest->worldMaps.size() == 1);
     if (manifest && manifest->worldMaps.size() == 1) {
         const auto& map = manifest->worldMaps[0];
         CHECK(map.label == "Map" && map.columns == 12 && map.rows == 15 && map.tile == 2048 && map.rightAxis == 'Y' &&
               map.rightSign == 1 && map.upAxis == 'X' && map.upSign == -1 && map.left == 64666 && map.bottom == -372834 &&
-              map.scale == 0.050436 && map.path == "/Game/Map/MapTile_4_{x}_{y}.MapTile_4_{x}_{y}" &&
+              map.scale == 0.050436 && map.path == "/Game/Map/AtlasTile_4_{x}_{y}.AtlasTile_4_{x}_{y}" &&
               map.offsets == (std::vector<std::int32_t>{0x110, 0x10}));
         CHECK(toText(*manifest).contains(line));
     }
@@ -2751,53 +2752,53 @@ static void worldMapLine()
     CHECK(!parseManifest(line + "map place 1-1_camp \"Camp\"\n", error) && error.starts_with("line 2: map place"));
     CHECK(!parseManifest(line + "map places /Game/T.T field=Location\nmap place 1-1_camp\n", error) && error.starts_with("line 3: map place"));
     // map places' names=: the rows' names read from the game; another word is refused.
-    const auto named = parseManifest(line + "map places /Game/T.T field=BellLocation names=BellName\n", error);
-    CHECK(named && named->worldMaps[0].placesNames == "BellName" && toText(*named).contains("map places /Game/T.T field=BellLocation names=BellName\n"));
-    CHECK(!parseManifest(line + "map places /Game/T.T field=BellLocation names=BellName extra\n", error) && error.starts_with("line 2: map places"));
+    const auto named = parseManifest(line + "map places /Game/T.T field=SpotPosition names=SpotName\n", error);
+    CHECK(named && named->worldMaps[0].placesNames == "SpotName" && toText(*named).contains("map places /Game/T.T field=SpotPosition names=SpotName\n"));
+    CHECK(!parseManifest(line + "map places /Game/T.T field=SpotPosition names=SpotName extra\n", error) && error.starts_with("line 2: map places"));
     // Refused rather than read otherwise: a spaced value the inner line would split, an empty or repeated option.
     CHECK(!parseManifest(line + "map places /Game/T.T field=\"Bell Location\"\n", error) && error.starts_with("line 2: map places"));
-    CHECK(!parseManifest(line + "map places /Game/T.T field=BellLocation names=\n", error) && error.starts_with("line 2: map places"));
+    CHECK(!parseManifest(line + "map places /Game/T.T field=SpotPosition names=\n", error) && error.starts_with("line 2: map places"));
     CHECK(!parseManifest(line + "map places /Game/T.T field=A field=B\n", error) && error.starts_with("line 2: map places"));
     CHECK(!parseManifest(line + "map places /Game/T.T field=L\nmap place \"row a\" \"Camp\"\n", error) && error.starts_with("line 3: map place"));
     // A quoted label holding "=" is a label, not an option.
     const auto equalsLabel = parseManifest(line + "map places /Game/T.T field=L\nmap place r \"camp=north\"\n", error);
     CHECK(equalsLabel && equalsLabel->worldMaps[0].places.at(0).second == "camp=north");
     // map label: the layer named by a table row's text, after worldmap.
-    const auto labelled = parseManifest(line + "map label /Game/DT.DT row=LuJiaCun text=MapName\n", error);
-    CHECK(labelled && labelled->worldMaps[0].labelRow == "LuJiaCun" && labelled->worldMaps[0].labelField == "MapName" &&
-          toText(*labelled).contains("map label /Game/DT.DT row=LuJiaCun text=MapName\n"));
-    CHECK(!parseManifest("map label /Game/DT.DT row=LuJiaCun text=MapName\n", error) && error.starts_with("line 1: map label"));
+    const auto labelled = parseManifest(line + "map label /Game/DT.DT row=OldVillage text=MapName\n", error);
+    CHECK(labelled && labelled->worldMaps[0].labelRow == "OldVillage" && labelled->worldMaps[0].labelField == "MapName" &&
+          toText(*labelled).contains("map label /Game/DT.DT row=OldVillage text=MapName\n"));
+    CHECK(!parseManifest("map label /Game/DT.DT row=OldVillage text=MapName\n", error) && error.starts_with("line 1: map label"));
     // map project: the character placed by the game's own projection; after worldmap only.
-    const auto projected = parseManifest(line + "map project MapSubsystem.ProjectWorldLocationToMap maps=LuJiaCun\n", error);
-    CHECK(projected && projected->worldMaps[0].projectClass == "MapSubsystem" && projected->worldMaps[0].projectFunction == "ProjectWorldLocationToMap" &&
-          projected->worldMaps[0].projectMap == "LuJiaCun");
-    CHECK(projected && toText(*projected).contains("map project MapSubsystem.ProjectWorldLocationToMap maps=LuJiaCun\n"));
-    CHECK(!parseManifest("map project MapSubsystem.Project maps=LuJiaCun\n", error) && error.starts_with("line 1: map project"));
-    const auto regions = parseManifest(line + "map regions RegionsSubsystem.GetRegionIndexForPosition table=/Game/DT_Regions.DT_Regions text=RegionDisplayText\n", error);
-    CHECK(regions && regions->worldMaps.at(0).regionClass == "RegionsSubsystem" && regions->worldMaps[0].regionTable == "/Game/DT_Regions.DT_Regions" &&
-          toText(*regions).contains("map regions RegionsSubsystem.GetRegionIndexForPosition table=/Game/DT_Regions.DT_Regions text=RegionDisplayText\n"));
-    CHECK(!parseManifest(line + "map regions RegionsSubsystem.GetRegionIndexForPosition table=DT_Regions text=RegionDisplayText\n", error) &&
+    const auto projected = parseManifest(line + "map project AtlasSubsystem.WorldPointToAtlas maps=OldVillage\n", error);
+    CHECK(projected && projected->worldMaps[0].projectClass == "AtlasSubsystem" && projected->worldMaps[0].projectFunction == "WorldPointToAtlas" &&
+          projected->worldMaps[0].projectMap == "OldVillage");
+    CHECK(projected && toText(*projected).contains("map project AtlasSubsystem.WorldPointToAtlas maps=OldVillage\n"));
+    CHECK(!parseManifest("map project AtlasSubsystem.Project maps=OldVillage\n", error) && error.starts_with("line 1: map project"));
+    const auto regions = parseManifest(line + "map regions ZonesSubsystem.GetZoneIndexAtPoint table=/Game/DT_Regions.DT_Regions text=ZoneShownText\n", error);
+    CHECK(regions && regions->worldMaps.at(0).regionClass == "ZonesSubsystem" && regions->worldMaps[0].regionTable == "/Game/DT_Regions.DT_Regions" &&
+          toText(*regions).contains("map regions ZonesSubsystem.GetZoneIndexAtPoint table=/Game/DT_Regions.DT_Regions text=ZoneShownText\n"));
+    CHECK(!parseManifest(line + "map regions ZonesSubsystem.GetZoneIndexAtPoint table=DT_Regions text=ZoneShownText\n", error) &&
           error.contains("map regions")); // a table's object path
-    const auto outlined = parseManifest(line + "map regions outlines:BP_Region_C key=RegionName names=UIManager.Translate\n", error);
+    const auto outlined = parseManifest(line + "map regions outlines:BP_Region_C key=ZoneTitle names=UIManager.Translate\n", error);
     CHECK(outlined && outlined->worldMaps[0].regionOutlines() && outlined->worldMaps[0].regionClass == "BP_Region_C" &&
-          toText(*outlined).contains("map regions outlines:BP_Region_C key=RegionName names=UIManager.Translate\n"));
+          toText(*outlined).contains("map regions outlines:BP_Region_C key=ZoneTitle names=UIManager.Translate\n"));
     CHECK(regions && !regions->worldMaps[0].regionOutlines());
-    CHECK(!parseManifest(line + "map regions outlines:BP_Region_C key=RegionName\n", error) && error.contains("map regions")); // no names
-    CHECK(!parseManifest(line + "map regions outlines: key=RegionName names=UIManager.Translate\n", error));                   // no class
+    CHECK(!parseManifest(line + "map regions outlines:BP_Region_C key=ZoneTitle\n", error) && error.contains("map regions")); // no names
+    CHECK(!parseManifest(line + "map regions outlines: key=ZoneTitle names=UIManager.Translate\n", error));                   // no class
     // The region of a place: the smallest outline around it.
     const std::vector<xm::unreal::Outline> land{{{{0, 0}, {10, 0}, {10, 10}, {0, 10}}, 1}, {{{2, 2}, {4, 2}, {4, 4}, {2, 4}}, 2}};
     CHECK(xm::unreal::regionAt(land, 8, 8) == 1);
     CHECK(xm::unreal::regionAt(land, 3, 3) == 2);
     CHECK(xm::unreal::regionAt(land, 11, 3) == 0);
     CHECK(xm::unreal::areaOf(land[1]) == 4);
-    const auto visited = parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=HasVisitedRegion\n", error);
-    CHECK(visited && visited->worldMaps[0].regionVisited == "HasVisitedRegion" &&
-          toText(*visited).contains("map regions R.F table=/Game/T.T text=Name visited=HasVisitedRegion\n"));
-    CHECK(!parseManifest(line + "map regions R.F table=/Game/T.T text=Name HasVisitedRegion\n", error) && error.contains("map regions"));
+    const auto visited = parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=HasSeenZone\n", error);
+    CHECK(visited && visited->worldMaps[0].regionVisited == "HasSeenZone" &&
+          toText(*visited).contains("map regions R.F table=/Game/T.T text=Name visited=HasSeenZone\n"));
+    CHECK(!parseManifest(line + "map regions R.F table=/Game/T.T text=Name HasSeenZone\n", error) && error.contains("map regions"));
     CHECK(!parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=\n", error) && error.contains("map regions"));
     CHECK(!parseManifest(line + "map regions R.F table=/Game/T.T text=Name visited=A B\n", error) && error.contains("map regions"));
     // map pins and its kinds (map pin): the game's pins, their state from a TMap of the system's.
-    const std::string pins = "map pins /Game/C.C place=MappinLocation type=MappinType system=MappinSystemImpl map=0x338 stride=32 library=Lib placeof=GetLocation stateof=GetState done=5 known=4,5\n";
+    const std::string pins = "map pins /Game/C.C place=MarkerPosition type=MarkerKind system=MarkerSystemImpl map=0x338 stride=32 library=Lib placeof=GetLocation stateof=GetState done=5 known=4,5\n";
     const auto pinned = parseManifest(line + pins + "map pin \"Camps and outposts\" types=37,38 icon=flame\nmap pin \"Monster nests\" types=42 icon=spirit\n", error);
     CHECK(pinned && pinned->worldMaps[0].pinsMap == 0x338 && pinned->worldMaps[0].pinsStride == 32 && pinned->worldMaps[0].pinsDone == 5 &&
           (pinned->worldMaps[0].pinsKnown == std::vector<int>{4, 5}) && pinned->worldMaps[0].pinKinds.size() == 2 &&
@@ -2811,24 +2812,24 @@ static void worldMapLine()
     CHECK(!parseManifest(line + pins + "map pin \"Camps\" types=300 icon=flame\n", error) && error.contains("map pin"));
     CHECK(!parseManifest(line + pins + "map pin types=37 icon=flame\n", error) && error.contains("map pin"));
     CHECK(!parseManifest(line + pins + "map pin \"Camps\" types=37 icon=flame colour=red\n", error) && error.contains("map pin")); // no such option
-    CHECK(!parseManifest(line + "map project MapSubsystem.Project\n", error) && error.starts_with("line 2: map project"));
-    CHECK(!parseManifest(line + "map project MapSubsystem maps=A\n", error) && error.starts_with("line 2: map project")); // no .Function
-    CHECK(!parseManifest(line + "map project MapSubsystem.Project maps=A,\n", error) && error.starts_with("line 2: map project"));
-    CHECK(!parseManifest(line + "map project MapSubsystem.Project maps=A,,B\n", error) && error.starts_with("line 2: map project"));
-    CHECK(parseManifest(line + "map project MapSubsystem.Project maps=A,B\n", error));
+    CHECK(!parseManifest(line + "map project AtlasSubsystem.Project\n", error) && error.starts_with("line 2: map project"));
+    CHECK(!parseManifest(line + "map project AtlasSubsystem maps=A\n", error) && error.starts_with("line 2: map project")); // no .Function
+    CHECK(!parseManifest(line + "map project AtlasSubsystem.Project maps=A,\n", error) && error.starts_with("line 2: map project"));
+    CHECK(!parseManifest(line + "map project AtlasSubsystem.Project maps=A,,B\n", error) && error.starts_with("line 2: map project"));
+    CHECK(parseManifest(line + "map project AtlasSubsystem.Project maps=A,B\n", error));
     // Several worldmap lines: a layer each, the lines after one its own, kept in order through toText.
     const std::string second = "worldmap Valley grid=1x1 tile=2048 right=+Y up=+X origin=0,0 scale=1 /Game/V.V 0x10\n";
-    const auto layered = parseManifest(line + "map project MapSubsystem.Project maps=LuJiaCun\n" + second + "map project MapSubsystem.Project maps=XiGu\n", error);
-    CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[0].projectMap == "LuJiaCun" &&
+    const auto layered = parseManifest(line + "map project AtlasSubsystem.Project maps=OldVillage\n" + second + "map project AtlasSubsystem.Project maps=XiGu\n", error);
+    CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[0].projectMap == "OldVillage" &&
           layered->worldMaps[1].label == "Valley" && layered->worldMaps[1].projectMap == "XiGu");
     const auto again = layered ? parseManifest(toText(*layered), error) : std::nullopt;
-    CHECK(again && again->worldMaps.size() == 2 && again->worldMaps[1].projectMap == "XiGu" && again->worldMaps[0].projectMap == "LuJiaCun");
+    CHECK(again && again->worldMaps.size() == 2 && again->worldMaps[1].projectMap == "XiGu" && again->worldMaps[0].projectMap == "OldVillage");
     // map travel: the game's own travel actor and its string field, quoted when it holds spaces; after map places only.
-    const auto travelled = parseManifest(places + "map travel gs_teleport_process_C field=\"Trigger ID\"\n", error);
-    CHECK(travelled && travelled->worldMaps[0].travelClass == "gs_teleport_process_C" && travelled->worldMaps[0].travelField == "Trigger ID");
-    CHECK(travelled && toText(*travelled).contains("map travel gs_teleport_process_C field=\"Trigger ID\"\n"));
-    CHECK(!parseManifest(line + "map travel gs_teleport_process_C field=\"Trigger ID\"\n", error) && error.starts_with("line 2: map travel"));
-    CHECK(!parseManifest(places + "map travel gs_teleport_process_C field=\n", error) && error.starts_with("line 4: map travel"));
+    const auto travelled = parseManifest(places + "map travel gs_transfer_step_C field=\"Trigger ID\"\n", error);
+    CHECK(travelled && travelled->worldMaps[0].travelClass == "gs_transfer_step_C" && travelled->worldMaps[0].travelField == "Trigger ID");
+    CHECK(travelled && toText(*travelled).contains("map travel gs_transfer_step_C field=\"Trigger ID\"\n"));
+    CHECK(!parseManifest(line + "map travel gs_transfer_step_C field=\"Trigger ID\"\n", error) && error.starts_with("line 2: map travel"));
+    CHECK(!parseManifest(places + "map travel gs_transfer_step_C field=\n", error) && error.starts_with("line 4: map travel"));
 }
 
 // The enemies line: where characters other than the player keep their health (for super damage); it round-trips, and a
@@ -3411,8 +3412,8 @@ static void red4Manifest()
     CHECK(!red4Lines("setfov player.SetFOV({degrees})\n") && error.find("fov and setfov together") != std::string::npos);
     CHECK(!red4Lines("fov $c.GetFOV()\nsetfov player.SetFOV({degrees})\n")); // $c never kept
     const auto catalog = red4Lines("give gameTransactionSystem.GiveItemByTDBID(player, {key}, {count})\n"
-                                   "group Wea_AssaultRifle Weapons\ngroup Con_Edible Food and drinks\n");
-    CHECK(catalog && !catalog->give.empty() && catalog->groups.at("Con_Edible") == "Food and drinks");
+                                   "group Wea_AssaultRifle Weapons\ngroup Con_Sample Food and drinks\n");
+    CHECK(catalog && !catalog->give.empty() && catalog->groups.at("Con_Sample") == "Food and drinks");
     CHECK(!red4Lines("group Wea_AssaultRifle\n") && error.find("group <item type> <group>") != std::string::npos);
     CHECK(!red4Lines("remove S.RemoveItem(player, {item}, {count})\n") && error.find("give and group") != std::string::npos);
     CHECK(!red4Lines("give S.Give(player, {key}, {count})\n")); // no group line: no Add items page
@@ -3431,7 +3432,7 @@ static void red4Manifest()
                      "summoner character S.RequestUnitSpawn({key}, {x} {y} {z})\n") &&
           error.find("summoner character needs the position and facing lines") != std::string::npos);
     CHECK(!red4Lines("summonrow Companions Flathead C.Spawn()\n") && !red4Lines("summoncharacter S.Spawn({key})\n")); // the older kinds: gone
-    const auto rows = red4Lines("summon Companions Flathead C.SpawnSubcharacter(Character.spiderbot_new, 3, 0 1 0)\n"
+    const auto rows = red4Lines("summon Companions Flathead C.SpawnSubcharacter(Character.helperbot_new, 3, 0 1 0)\n"
                                 "summon \"Police AV\" \"MaxTac AV\" S.RequestAVSpawn(Vehicle.max_tac_av, 20 40, false)\n");
     CHECK(rows && rows->summonRows.size() == 2 && rows->summonRows[0].group == "Companions" &&
           rows->summonRows[1].label == "MaxTac AV" && rows->summonRows[1].group == "Police AV");
@@ -3567,8 +3568,8 @@ static void detourCallAfter()
 static void memoryArchives()
 {
     namespace archives = xm::memory::archives;
-    CHECK(archives::pathHash("/menu/hi/00_solo.tpfbhd") == 0x3B290BF084279A35ull); // as the game's index holds it
-    CHECK(archives::pathHash("MENU\\HI\\00_solo.tpfbhd") == archives::pathHash("/menu/hi/00_solo.tpfbhd"));
+    CHECK(archives::pathHash("/menu/hi/00_pics.tpfbhd") == 0x4AF24A8FB9B3A4B7ull); // as the game's index holds it
+    CHECK(archives::pathHash("MENU\\HI\\00_pics.tpfbhd") == archives::pathHash("/menu/hi/00_pics.tpfbhd"));
 
     std::vector<std::uint8_t> bytes;
     const auto put = [&](std::size_t at, auto value) {
@@ -3737,30 +3738,30 @@ static void memoryCatalog()
     CHECK(!memoryLines(catalogHead + "items Swords names=11,,310 kind=0 Weapons\n") && error.contains("items"));
     // The Overlay page: the camera, the characters around, a switch per mark line.
     const std::string overlayHead = "base World 48 8B 05 ?? ?? ?? ??\n";
-    const auto marked = memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 +yup\n"
-                                                  "characters World 1F1E8 entry=10 position=190,68,70 health=190,0,138 most=190,0,13C posture=190,40,10\n"
+    const auto marked = memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 +yup\n"
+                                                  "characters World 1B7D8 entry=10 position=120,48,50 health=120,0,A8 most=120,0,AC posture=120,40,10\n"
                                                   "mark Enemies icon=swords +hostile byte@6C=6,7\nmark \"Other characters\" icon=ring byte@68=5\n");
     CHECK(marked && marked->camera && marked->characters && marked->marks.size() == 2);
     if (marked && marked->camera && marked->characters && marked->marks.size() == 2) {
         CHECK(marked->camera->matrix == 0x10 && marked->camera->fov == 0x50 && marked->camera->yUp && marked->camera->widest == 0 &&
-              marked->camera->place.hops == std::vector<std::uint32_t>({0x1ECF0, 0}));
-        CHECK(marked->characters->entry == 0x10 && marked->characters->position.hops == std::vector<std::uint32_t>({0x190, 0x68, 0x70}) &&
-              marked->characters->most.hops == std::vector<std::uint32_t>({0x190, 0, 0x13C}));
-        CHECK(marked->characters->posture.hops == std::vector<std::uint32_t>({0x190, 0x40, 0x10}));
+              marked->camera->place.hops == std::vector<std::uint32_t>({0x1B2A0, 0}));
+        CHECK(marked->characters->entry == 0x10 && marked->characters->position.hops == std::vector<std::uint32_t>({0x120, 0x48, 0x50}) &&
+              marked->characters->most.hops == std::vector<std::uint32_t>({0x120, 0, 0xAC}));
+        CHECK(marked->characters->posture.hops == std::vector<std::uint32_t>({0x120, 0x40, 0x10}));
         CHECK(marked->marks[0].label == "Enemies" && marked->marks[0].icon == "swords" && marked->marks[0].hostile &&
               marked->marks[0].filters.size() == 1 && marked->marks[0].filters[0].at == 0x6C && !marked->marks[1].hostile &&
               marked->marks[1].filters.size() == 1);
     }
     // widest=: the picture's widest aspect; refused without two whole numbers.
-    const auto banded = memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 widest=16:9 +yup\n"
-                                                  "characters World 1F1E8 entry=10 position=190,68,70\nmark Enemies icon=swords +hostile byte@6C=6,7\n");
+    const auto banded = memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 widest=16:9 +yup\n"
+                                                  "characters World 1B7D8 entry=10 position=120,48,50\nmark Enemies icon=swords +hostile byte@6C=6,7\n");
     CHECK(banded && banded->camera && std::abs(banded->camera->widest - 16.0 / 9.0) < 1e-9);
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 widest=16\n") && error.contains("widest"));
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 widest=16:0\n") && error.contains("widest"));
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 widest=16\n") && error.contains("widest"));
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 widest=16:0\n") && error.contains("widest"));
     // Negated filters, +named and +unnamed: bosses and people by the name the game gives them.
     const std::string namesHead = overlayHead + "base Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8 0\nparams World+18\n"
-                                                "camera World 1ECF0 0 matrix=10 fov=50\n"
-                                                "characters World 1F1E8 entry=10 position=190,68,70 name=60:NpcParam@C:18\n";
+                                                "camera World 1B2A0 0 matrix=10 fov=50\n"
+                                                "characters World 1B7D8 entry=10 position=120,48,50 name=60:FoeTable@C:18\n";
     const auto people = memoryLines(namesHead + "mark Bosses icon=sword +hostile +named byte@6C=6,7\nmark People icon=scales +named byte@6C!=6,7,48\n");
     CHECK(people && people->marks.size() == 2);
     if (people && people->marks.size() == 2) {
@@ -3769,74 +3770,74 @@ static void memoryCatalog()
               people->marks[1].filters[0].negated && people->marks[1].filters[0].values == std::vector<std::int64_t>({6, 7, 48}));
     }
     CHECK(!memoryLines(namesHead + "mark M icon=ring +named +unnamed byte@6C=0\n") && error.contains("not both"));
-    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=190,68,70 posture=190,40,10\n") && error.contains("posture=")); // no health
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\ncharacters World 1F1E8 entry=10 position=0\n"
+    CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=120,48,50 posture=120,40,10\n") && error.contains("posture=")); // no health
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50\ncharacters World 1B7D8 entry=10 position=0\n"
                                      "mark M icon=ring +named byte@6C=0\n") && error.contains("need the characters line's name="));
     // Asset marks: objects placed on the maps, with the assets line and the map frames.
-    const std::string assetsHead = namesHead + "position World 1E508 190 68 70\narea tile=256 World 1E508 6D0\nlocated World 1E508 6C0\n"
+    const std::string assetsHead = namesHead + "position World 1A4C0 120 48 50\narea tile=256 World 1A4C0 5B0\nlocated World 1A4C0 5A0\n"
                                                "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48 position=20\n";
-    const auto chests = memoryLines(assetsHead + "mark Enemies icon=swords +hostile byte@6C=6\nmark Chests icon=chest +asset AEG099_630 AEG100_10\n");
+    const auto chests = memoryLines(assetsHead + "mark Enemies icon=swords +hostile byte@6C=6\nmark Chests icon=chest +asset OBJ012_630 OBJ100_10\n");
     CHECK(chests && chests->assets && chests->assets->list == 0x290 && chests->assets->part == 0x48 && chests->assets->position == 0x20 &&
-          chests->marks.size() == 2 && chests->marks[1].assets == std::vector<std::string>({"AEG099_630", "AEG100_10"}));
-    CHECK(!memoryLines(assetsHead + "mark Chests icon=chest +asset +hostile AEG099_630\n") && error.contains("no other flag"));
-    CHECK(!memoryLines(namesHead + "mark Chests icon=chest +asset AEG099_630\n") && error.contains("go together"));
+          chests->marks.size() == 2 && chests->marks[1].assets == std::vector<std::string>({"OBJ012_630", "OBJ100_10"}));
+    CHECK(!memoryLines(assetsHead + "mark Chests icon=chest +asset +hostile OBJ012_630\n") && error.contains("no other flag"));
+    CHECK(!memoryLines(namesHead + "mark Chests icon=chest +asset OBJ012_630\n") && error.contains("go together"));
     CHECK(!memoryLines(namesHead + "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48 position=20\nmark Chests icon=chest +asset A\n") &&
           error.contains("needs position, area with tile="));
     CHECK(!memoryLines(namesHead + "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48\n") && error.contains("assets <base>"));
     CHECK(!memoryLines(assetsHead + "mark Chests icon=chest +asset\n") && error.contains("nothing after the label"));
     // Table marks: a table's rows as places on the maps (the sites of grace), with the map frames (no assets line: the
     // rows come from the params table).
-    const std::string placesHead = namesHead + "position World 1E508 190 68 70\narea tile=256 World 1E508 6D0\nlocated World 1E508 6C0\n";
+    const std::string placesHead = namesHead + "position World 1A4C0 120 48 50\narea tile=256 World 1A4C0 5B0\nlocated World 1A4C0 5A0\n";
     const auto graces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
-                                                 "mark \"Sites of grace\" icon=flame +table map=20 position=24 BonfireWarpParam id%1000000!=0\n");
-    CHECK(graces && graces->marks.size() == 2 && graces->marks[1].table && graces->marks[1].table->name == "BonfireWarpParam" &&
+                                                 "mark \"Sites of grace\" icon=flame +table map=20 position=24 PlaceTable id%1000000!=0\n");
+    CHECK(graces && graces->marks.size() == 2 && graces->marks[1].table && graces->marks[1].table->name == "PlaceTable" &&
           graces->marks[1].table->map == 0x20 && graces->marks[1].table->position == 0x24 && graces->marks[1].filters.size() == 1 &&
           graces->marks[1].objects());
-    CHECK(!memoryLines(assetsHead + "mark G icon=flame +table position=24 BonfireWarpParam\n") && error.contains("+table map="));
+    CHECK(!memoryLines(assetsHead + "mark G icon=flame +table position=24 PlaceTable\n") && error.contains("+table map="));
     const auto namedGraces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
-                                                      "mark G icon=flame +table map=20 position=24 name=30:19 BonfireWarpParam\n");
+                                                      "mark G icon=flame +table map=20 position=24 name=30:19 PlaceTable\n");
     CHECK(namedGraces && namedGraces->marks[1].table->nameAt == 0x30u && namedGraces->marks[1].table->nameCategory == 19 &&
           !namedGraces->marks[1].table->regionAt);
     const auto regionGraces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
-                                                       "mark G icon=flame +table map=20 position=24 name=30:19 region=14:19 BonfireWarpParam\n");
+                                                       "mark G icon=flame +table map=20 position=24 name=30:19 region=14:19 PlaceTable\n");
     CHECK(regionGraces && regionGraces->marks[1].table->regionAt == 0x14u && regionGraces->marks[1].table->regionCategory == 19);
     CHECK(!memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
-                                    "mark G icon=flame +table map=20 position=24 region=14 BonfireWarpParam\n") && error.contains("region=<hex>:<category>"));
+                                    "mark G icon=flame +table map=20 position=24 region=14 PlaceTable\n") && error.contains("region=<hex>:<category>"));
     CHECK(!memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
-                                    "mark G icon=flame +table map=20 position=24 name=30 BonfireWarpParam\n") && error.contains("name=<hex>:<category>"));
-    CHECK(!memoryLines(assetsHead + "mark G icon=flame +table map=20 position=24 BonfireWarpParam\n") && error.contains("assets line go together"));
+                                    "mark G icon=flame +table map=20 position=24 name=30 PlaceTable\n") && error.contains("name=<hex>:<category>"));
+    CHECK(!memoryLines(assetsHead + "mark G icon=flame +table map=20 position=24 PlaceTable\n") && error.contains("assets line go together"));
     CHECK(!memoryLines(assetsHead + "mark G icon=flame map=20 byte@6C=6\n") && error.contains("go with +table"));
     // Treasure marks: the maps' files' treasure events, their lots' taken flags.
     const std::string treasuresHead = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
-                                                   "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ItemLotParam_map@80\n";
+                                                   "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 LotTable_map@80\n";
     // names=: a lot's first item (its id at 0, its kind's byte at 20) named by its kind's text category.
     const auto namedLots = memoryLines(assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
                                                 "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 position=20 "
-                                                "names=0@20:1=10,2=11 ItemLotParam_map@80\nmark Items icon=bag +treasure *\n");
+                                                "names=0@20:1=10,2=11 LotTable_map@80\nmark Items icon=bag +treasure *\n");
     CHECK(namedLots && namedLots->treasures && namedLots->treasures->itemAt == 0u && namedLots->treasures->itemKindAt == 0x20 &&
           namedLots->treasures->position == 0x20 && namedLots->treasures->itemTexts.size() == 2 && namedLots->treasures->itemTexts[1].second == 11);
     CHECK(!memoryLines(assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
-                                    "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0:20 ItemLotParam_map@80\n"));
+                                    "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0:20 LotTable_map@80\n"));
     // names= without a messages line: no texts to name the items with.
     std::string noTexts = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
                                        "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0@20:1=10 "
-                                       "ItemLotParam_map@80\nmark Items icon=bag +treasure *\n";
+                                       "LotTable_map@80\nmark Items icon=bag +treasure *\n";
     noTexts.erase(noTexts.find("messages Texts 8 0\n"), std::string_view("messages Texts 8 0\n").size());
     CHECK(!memoryLines(noTexts) && error.contains("names="));
     // A map page: its tiles in the archives, the pieces of the map obtained by their event flags.
     const std::string mapHead = treasuresHead + "mark Items icon=bag +treasure *\narchives Data0 Data1\n";
     const std::string mapLine = "worldmap \"Far Lands\" area=3C world=8000,7000,0.25 tiles=/menu/t.tpfbhd,/menu/t.tpfbdt "
-                                "masks=/menu/t.mtmskbnd.dcx:0 levels=1,0.75,0.2:0.5:-218.7 pieces=WorldMapPieceParam:0-2,70 flag=4 "
-                                "MENU_MapTile_M00_L{level}_{x}_{y}_{mask}.tpf.dcx\n";
+                                "masks=/menu/t.mtmskbnd.dcx:0 levels=1,0.75,0.2:0.5:-218.7 pieces=PieceTable:0-2,70 flag=4 "
+                                "MENU_AtlasPart_M00_L{level}_{x}_{y}_{mask}.tpf.dcx\n";
     const auto mapped = memoryLines(mapHead + mapLine);
     CHECK(mapped && mapped->worldMaps.size() == 1);
     if (mapped && mapped->worldMaps.size() == 1) {
         const auto& map = mapped->worldMaps[0];
         CHECK(map.label == "Far Lands" && map.area == 0x3C && map.x == 8000 && map.z == 7000 && map.scale == 0.25 &&
               map.index == "/menu/t.tpfbhd" && map.data == "/menu/t.tpfbdt" && map.masks == "/menu/t.mtmskbnd.dcx" &&
-              map.masksFile == 0 && map.levels == std::vector<xm::memory::Manifest::WorldMap::Level>({{1, 0, 0}, {0.75, 0, 0}, {0.2, 0.5, -218.7}}) && map.table == "WorldMapPieceParam" &&
+              map.masksFile == 0 && map.levels == std::vector<xm::memory::Manifest::WorldMap::Level>({{1, 0, 0}, {0.75, 0, 0}, {0.2, 0.5, -218.7}}) && map.table == "PieceTable" &&
               map.pieces == std::vector<std::uint32_t>({0, 1, 2, 70}) && map.flag == 4);
-        CHECK(xm::memory::mapTileName(map.name, 2, 5, 10, 0xC9800) == "MENU_MapTile_M00_L2_05_10_000c9800.tpf.dcx");
+        CHECK(xm::memory::mapTileName(map.name, 2, 5, 10, 0xC9800) == "MENU_AtlasPart_M00_L2_05_10_000c9800.tpf.dcx");
     }
     CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure *\n" + mapLine) && error.contains("worldmap needs")); // no archives
     std::string noMask = mapLine;
@@ -3846,9 +3847,9 @@ static void memoryCatalog()
     badLevel.replace(badLevel.find("levels=1,0.75"), 13, "levels=1,0");
     CHECK(!memoryLines(mapHead + badLevel) && error.contains("worldmap <label>"));
     const auto layered = memoryLines(mapHead + mapLine + "worldmap Under area=3C world=1,2,1 tiles=a,b masks=c:1 levels=1 pieces=T:100-105 flag=4 "
-                                                          "only=0C,0D M01_{level}_{x}_{y}_{mask}\nmap frames WorldMapLegacyConvParam from=4:8 to=14:18\n");
+                                                          "only=0C,0D M01_{level}_{x}_{y}_{mask}\nmap frames FrameTable from=4:8 to=14:18\n");
     CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[1].only == std::vector<std::uint32_t>({0x0C, 0x0D}) &&
-          layered->worldMaps[0].only.empty() && layered->mapFrames && layered->mapFrames->table == "WorldMapLegacyConvParam" &&
+          layered->worldMaps[0].only.empty() && layered->mapFrames && layered->mapFrames->table == "FrameTable" &&
           layered->mapFrames->from == 4 && layered->mapFrames->fromPosition == 8 && layered->mapFrames->to == 0x14 &&
           layered->mapFrames->toPosition == 0x18);
     CHECK(!memoryLines(mapHead + mapLine + "map frames T from=4 to=14:18\n") && error.contains("map frames <Table>"));
@@ -3863,14 +3864,14 @@ static void memoryCatalog()
     std::string halfOffset = mapLine;
     halfOffset.replace(halfOffset.find("0.2:0.5:-218.7"), 14, "0.2:0.5");
     CHECK(!memoryLines(mapHead + halfOffset) && error.contains("worldmap <label>"));
-    const auto treasures = memoryLines(treasuresHead + "mark Chests icon=chest +treasure AEG099_630\nmark Items icon=bag +treasure *\n");
+    const auto treasures = memoryLines(treasuresHead + "mark Chests icon=chest +treasure OBJ012_630\nmark Items icon=bag +treasure *\n");
     CHECK(treasures && treasures->eventFlags && treasures->eventFlags->divisor == 0x1C && treasures->eventFlags->tree == 0x38 &&
           treasures->eventFlags->place.hops.size() == 1 && treasures->treasures && treasures->treasures->magic == "MSB" &&
           treasures->treasures->lists == 0x10 && treasures->treasures->events == 1 && treasures->treasures->parts == 5 &&
           treasures->treasures->kindAt == 0xC && treasures->treasures->kind == 4 && treasures->treasures->data == 0x20 &&
-          treasures->treasures->part == 8 && treasures->treasures->lot == 0x10 && treasures->treasures->table == "ItemLotParam_map" &&
+          treasures->treasures->part == 8 && treasures->treasures->lot == 0x10 && treasures->treasures->table == "LotTable_map" &&
           treasures->treasures->flag == 0x80);
-    CHECK(treasures && treasures->marks[0].treasure && treasures->marks[0].assets == std::vector<std::string>({"AEG099_630"}) &&
+    CHECK(treasures && treasures->marks[0].treasure && treasures->marks[0].assets == std::vector<std::string>({"OBJ012_630"}) &&
           treasures->marks[1].treasure && treasures->marks[1].assets.empty() && treasures->marks[1].objects());
     CHECK(!memoryLines(assetsHead + "mark Items icon=bag +treasure *\n") && error.contains("treasures and the eventflags lines go together"));
     CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure +hostile *\n") && error.contains("+treasure <prefix>"));
@@ -3880,9 +3881,9 @@ static void memoryCatalog()
           equipment->marks[0].filters[0].at == 0x20 && equipment->marks[0].filters[0].values == std::vector<std::int64_t>({2, 3, 4}));
     CHECK(!memoryLines(treasuresHead + "mark Equipment icon=gem +treasure byte@20\n") && error.contains("+treasure <prefix>"));
     CHECK(!memoryLines(assetsHead + "eventflags Flags 0 divisor=1C size=20 blocks=28\n") && error.contains("eventflags <base>"));
-    CHECK(!memoryLines(assetsHead + "treasures magic=MSB lists=10 events=1 parts=5 kind=4 data=20 part=8 lot=10 ItemLotParam_map@80\n") &&
+    CHECK(!memoryLines(assetsHead + "treasures magic=MSB lists=10 events=1 parts=5 kind=4 data=20 part=8 lot=10 LotTable_map@80\n") &&
           error.contains("treasures magic="));
-    CHECK(!memoryLines(assetsHead + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ItemLotParam_map\n") &&
+    CHECK(!memoryLines(assetsHead + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 LotTable_map\n") &&
           error.contains("treasures magic="));
     // holdsAll with a negated filter: kept when the byte is none of the values.
     {
@@ -3892,16 +3893,16 @@ static void memoryCatalog()
         CHECK(xm::memory::holdsAll({notHostile}, 0, byteIs(0), noU16) && !xm::memory::holdsAll({notHostile}, 0, byteIs(6), noU16));
     }
     const auto named = memoryLines(overlayHead + "base Texts 48 8B 3D ?? ?? ?? ??\nmessages Texts 8 0\nparams World+18\n"
-                                                 "camera World 1ECF0 0 matrix=10 fov=50\n"
-                                                 "characters World 1F1E8 entry=10 position=190,68,70 name=60:NpcParam@C:18\n"
+                                                 "camera World 1B2A0 0 matrix=10 fov=50\n"
+                                                 "characters World 1B7D8 entry=10 position=120,48,50 name=60:FoeTable@C:18\n"
                                                  "mark Enemies icon=swords +hostile byte@6C=6,7\n");
     CHECK(named && named->characters && named->characters->name && named->characters->name->at == 0x60 &&
-          named->characters->name->table == "NpcParam" && named->characters->name->rowAt == 0xC && named->characters->name->category == 18);
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\ncharacters World 1F1E8 entry=10 position=0 name=60:NpcParam@C:18\n"
+          named->characters->name->table == "FoeTable" && named->characters->name->rowAt == 0xC && named->characters->name->category == 18);
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50\ncharacters World 1B7D8 entry=10 position=0 name=60:FoeTable@C:18\n"
                                      "mark Enemies icon=swords byte@6C=6\n") && error.contains("needs messages and params"));
-    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=0 name=60:NpcParam:18\n") && error.contains("name=<hex>"));
-    const std::string killHead = overlayHead + "position World 1E508 190 68 70\narea World 1E508 6D0\ncamera World 1ECF0 0 matrix=10 fov=50\n"
-                                               "characters World 1F1E8 entry=10 position=190,68,70 health=190,0,138 most=190,0,13C\n"
+    CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=0 name=60:FoeTable:18\n") && error.contains("name=<hex>"));
+    const std::string killHead = overlayHead + "position World 1A4C0 120 48 50\narea World 1A4C0 5B0\ncamera World 1B2A0 0 matrix=10 fov=50\n"
+                                               "characters World 1B7D8 entry=10 position=120,48,50 health=120,0,A8 most=120,0,AC\n"
                                                "mark \"Foes near\" icon=swords +hostile byte@6C=6,7\nmark People icon=ring byte@6C=0\n";
     const auto killing = memoryLines(killHead + "kill \"Foes near\"\n");
     CHECK(killing && killing->kill == "Foes near");
@@ -3912,14 +3913,14 @@ static void memoryCatalog()
     CHECK(!memoryLines(killHead + "base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD bit:8\n") && error.contains("overlayhide"));
     CHECK(!memoryLines(killHead + "base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD\n") && error.contains("overlayhide"));
     CHECK(!memoryLines("base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD bit:1\n") && error.contains("overlayhide lines need"));
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50\n") && error.contains("go together"));
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10\n") && error.contains("camera <place>"));
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 +zup\n") && error.contains("camera <place>"));
-    CHECK(!memoryLines(overlayHead + "camera World 1ECF0 0 matrix=10 fov=50 near=1\n") && error.contains("camera <place>"));
-    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=190 speed=4\n") && error.contains("characters <place>"));
-    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=4 position=190\n") && error.contains("characters <place>"));
-    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=190 health=190,0,138\n") && error.contains("health with most"));
-    CHECK(!memoryLines(overlayHead + "characters World 1F1E8 entry=10 position=19x\n") && error.contains("characters <place>"));
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50\n") && error.contains("go together"));
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10\n") && error.contains("camera <place>"));
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 +zup\n") && error.contains("camera <place>"));
+    CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 near=1\n") && error.contains("camera <place>"));
+    CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=120 speed=4\n") && error.contains("characters <place>"));
+    CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=4 position=120\n") && error.contains("characters <place>"));
+    CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=120 health=120,0,A8\n") && error.contains("health with most"));
+    CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=19x\n") && error.contains("characters <place>"));
     CHECK(!memoryLines(overlayHead + "mark Enemies +hostile byte@6C=6\n") && error.contains("an icon"));
     CHECK(!memoryLines(overlayHead + "mark Enemies icon=swords id%2=1\n") && error.contains("mark <label>"));
     CHECK(!memoryLines(overlayHead + "mark Enemies icon=swords\n") && error.contains("mark <label>"));
@@ -3948,14 +3949,14 @@ static void memoryCatalog()
     CHECK(!memoryLines(flagsHead + "flags B Flags Flags 5\n") && error.contains("no function"));
     CHECK(!memoryLines(flagsHead + "flags B Missing Flags 5\n") && error.contains("no base line names Missing"));
     // The free camera: the camera driven, the game's movement input, what is held while on; with the camera line.
-    const std::string cameraHead = "base World 48 8B 05 ?? ?? ?? ??\nbase Field 48 8B 0D ?? ?? ?? ??\ncamera World 1ECF0 0 matrix=10 fov=50 +yup\n";
-    const auto freeCam = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 1E508 588 C0\n"
-                                                   "freecamera hold Field 20 C8 int:3\nfreecamera hold World 1E508 190 28 17C8 float:0\n");
+    const std::string cameraHead = "base World 48 8B 05 ?? ?? ?? ??\nbase Field 48 8B 0D ?? ?? ?? ??\ncamera World 1B2A0 0 matrix=10 fov=50 +yup\n";
+    const auto freeCam = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 1A4C0 588 C0\n"
+                                                   "freecamera hold Field 20 C8 int:3\nfreecamera hold World 1A4C0 120 28 15A4 float:0\n");
     CHECK(freeCam && freeCam->freeCamera && freeCam->freeCamera->view.base == "Field" && freeCam->freeCamera->move.hops.size() == 3 &&
           freeCam->freeCamera->holds.size() == 2 && freeCam->freeCamera->holds[0].kind == xm::memory::Kind::Int &&
           freeCam->freeCamera->holds[0].value == 3 && freeCam->freeCamera->holds[1].kind == xm::memory::Kind::Float);
     CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\n") && error.contains("need a freecamera line"));
-    const auto actioned = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 8\nfreecamera actions World 1E508 190 80 10 up:6 down:13 fast:5\n");
+    const auto actioned = memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 8\nfreecamera actions World 1A4C0 120 80 10 up:6 down:13 fast:5\n");
     CHECK(actioned && actioned->freeCamera->actions && actioned->freeCamera->up == 6 && actioned->freeCamera->down == 13 &&
           actioned->freeCamera->fast == 5 && actioned->freeCamera->actions->hops.size() == 4);
     CHECK(!memoryLines(cameraHead + "freecamera Field 20 D0\nfreecamera move World 8\nfreecamera actions World 10 up:64\n") && error.contains("0 to 63"));
@@ -3973,7 +3974,7 @@ static void memoryCatalog()
     CHECK(!memoryLines(flagsHead + "talk A SetFlag\n") && error.contains("talk [world]"));
     CHECK(!memoryLines(flagsHead + "talk A SetFlag 30 x\n") && error.contains("no number"));
     CHECK(!memoryLines(flagsHead + "talk A Flags 30\n") && error.contains("no function"));
-    const auto selling = memoryLines(flagsHead + "talkhandle Flags 1E508 8\ntalk Sell +player SetFlag 46 0 0\n");
+    const auto selling = memoryLines(flagsHead + "talkhandle Flags 1A4C0 8\ntalk Sell +player SetFlag 46 0 0\n");
     CHECK(selling && selling->talkButtons.at(0).player && selling->talkHandle && selling->talkHandle->base == "Flags");
     CHECK(!memoryLines(flagsHead + "talk Sell +player SetFlag 46\n") && error.contains("need a talkhandle line"));
     CHECK(!memoryLines(flagsHead + "talkhandle Missing 8\ntalk Sell +player SetFlag 46\n") && error.contains("no base line names Missing"));
@@ -3983,17 +3984,17 @@ static void memoryCatalog()
     const std::string summonHead = catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nbase Range +code 40 55 56\ntick Spawn\n"
                                                  "items Spirits names=10 kind=40000000 Goods byte@3E=7\n";
     CHECK(!memoryLines(catalogHead + "base World 48 8B 05 ?? ?? ?? ??\nitems Spirits names=10 kind=40000000 Goods byte@3E=7\n"
-                                     "summoner Spirits World 1E538 0 20=int:1\n") &&
+                                     "summoner Spirits World 1A4F0 0 20=int:1\n") &&
           error.contains("need a tick line"));
-    const auto summoned = memoryLines(summonHead + "position World 1E508 190 68 70\narea World 1E508 6D0\n"
-                                                   "summoner Spirits World 1E538 0 A0=position+1.5,0,1.5 3C=int:0 E0=int:{id} 20=int:{row@4}\n"
+    const auto summoned = memoryLines(summonHead + "position World 1A4C0 120 48 50\narea World 1A4C0 5B0\n"
+                                                   "summoner Spirits World 1A4F0 0 A0=position+1.5,0,1.5 3C=int:0 E0=int:{id} 20=int:{row@4}\n"
                                                    "summoner keep Range B5=byte:1 B7=byte:0 if 3C=int:0 E4=int:{id}\n"
-                                                   "summoner remove World 1E538 0 28=byte:1\n");
+                                                   "summoner remove World 1A4F0 0 28=byte:1\n");
     CHECK(summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon);
     if (summoned && summoned->summons.size() == 1 && summoned->summonKeep && summoned->unsummon) {
         using Source = xm::memory::SummonField::Source;
         const xm::memory::Summon& summon = summoned->summons[0];
-        CHECK(summon.group == "Spirits" && summon.place.hops == std::vector<std::uint32_t>({0x1E538, 0}) && summon.fields.size() == 4);
+        CHECK(summon.group == "Spirits" && summon.place.hops == std::vector<std::uint32_t>({0x1A4F0, 0}) && summon.fields.size() == 4);
         CHECK(summon.fields.size() == 4 && summon.fields[0].source == Source::Position && summon.fields[0].at == 0xA0 &&
               summon.fields[0].moved[0] == 1.5f && summon.fields[0].moved[2] == 1.5f && summon.fields[1].source == Source::Number &&
               summon.fields[1].number == 0 && summon.fields[2].source == Source::Id && summon.fields[3].source == Source::RowInt &&
@@ -4003,31 +4004,31 @@ static void memoryCatalog()
               summoned->summonKeep->conditions[1].source == Source::Id);
         CHECK(summoned->unsummon->fields.size() == 1 && summoned->unsummon->fields[0].at == 0x28 && summoned->unsummon->fields[0].number == 1);
     }
-    CHECK(!memoryLines(summonHead + "summoner Other World 1E538 0 20=int:1\n") && error.contains("no items line of that group"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 A0=position\n") && error.contains("needs a position line"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0\n") && error.contains("summoner <Group>"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=float:{id}\n") && error.contains("not a field"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{row@x}\n") && error.contains("not a field"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 A0=position+1,2\n") && error.contains("not a field"));
-    CHECK(!memoryLines(summonHead + "summoner remove World 1E538 0 28=byte:1\n") && error.contains("need a summoner line"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner remove World 1E538 0 A0=position\n") &&
+    CHECK(!memoryLines(summonHead + "summoner Other World 1A4F0 0 20=int:1\n") && error.contains("no items line of that group"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 A0=position\n") && error.contains("needs a position line"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0\n") && error.contains("summoner <Group>"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 20=float:{id}\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 20=int:{row@x}\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 A0=position+1,2\n") && error.contains("not a field"));
+    CHECK(!memoryLines(summonHead + "summoner remove World 1A4F0 0 28=byte:1\n") && error.contains("need a summoner line"));
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 20=int:{id}\nsummoner remove World 1A4F0 0 A0=position\n") &&
           error.contains("summoner remove: position needs a position line"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner keep Range B5=byte:1\n") &&
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 20=int:{id}\nsummoner keep Range B5=byte:1\n") &&
           error.contains("summoner keep <function>"));
     // Foes: the characters of the map files, summoned through a spirit's summon.
     const std::string foesLines = "treasurefiles /map/m{a}_{b}_{c}_{d}.msb.dcx 60 42 36 0\nfoes magic=MSB lists=10 parts=5 kind=C:2 data=68 think=8 npc=C\n";
-    const std::string spiritLine = "summoner Spirits World 1E538 0 20=int:{id}\n";
+    const std::string spiritLine = "summoner Spirits World 1A4F0 0 20=int:{id}\n";
     const auto foes = memoryLines(summonHead + spiritLine + foesLines +
-                                  "foes summon bosses=Bosses enemies=Enemies ash=200000 buddy=BuddyParam:20000000:8:C npc=NpcParam team=133:47 "
+                                  "foes summon bosses=Bosses enemies=Enemies ash=200000 buddy=AllyTable:20000000:8:C npc=FoeTable team=133:47 "
                                   "life=24:1000 names=18:900000000:10000:1000\n");
     CHECK(foes && foes->foes && foes->foeSummon);
-    CHECK(!memoryLines(summonHead + spiritLine + foesLines + "foesummon bosses=B\n") && !memoryLines(summonHead + "unsummon World 1E538 0 28=byte:1\n")); // the older kinds: gone
+    CHECK(!memoryLines(summonHead + spiritLine + foesLines + "foesummon bosses=B\n") && !memoryLines(summonHead + "unsummon World 1A4F0 0 28=byte:1\n")); // the older kinds: gone
     if (foes && foes->foes && foes->foeSummon) {
         CHECK(foes->foes->parts == 5 && foes->foes->kindAt == 0xC && foes->foes->kind == 2 && foes->foes->data == 0x68 && foes->foes->think == 8 &&
               foes->foes->npc == 0xC);
         const xm::memory::FoeSummon& summon = *foes->foeSummon;
-        CHECK(summon.bosses == "Bosses" && summon.ashes == std::vector<std::uint32_t>{200000} && summon.buddy == 20000000 && summon.scaleLife == 0 && summon.buddyTable == "BuddyParam" &&
-              summon.buddyNpc == 8 && summon.buddyThink == 0xC && summon.npcTable == "NpcParam" && summon.teamAt == 0x133 && summon.ally == 47 &&
+        CHECK(summon.bosses == "Bosses" && summon.ashes == std::vector<std::uint32_t>{200000} && summon.buddy == 20000000 && summon.scaleLife == 0 && summon.buddyTable == "AllyTable" &&
+              summon.buddyNpc == 8 && summon.buddyThink == 0xC && summon.npcTable == "FoeTable" && summon.teamAt == 0x133 && summon.ally == 47 &&
               summon.lifeAt == 0x24 && summon.boss == 1000 && summon.nameCategory == 18 && summon.nameBase == 900000000 &&
               summon.modelDivisor == 10000 && summon.modelStep == 1000);
     }
@@ -4056,9 +4057,9 @@ static void memoryCatalog()
     CHECK(!memoryLines(summonHead + spiritLine + foesLines +
                        "foes summon bosses=B enemies=E ash=1 buddy=B:2:8:C npc=N team=133:300 life=24:1000 names=18:9:10000:1000\n") &&
           error.contains("foes summon bosses=")); // a team is a byte
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner keep World B5=byte:1 if 3C=int:0\n") &&
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 20=int:{id}\nsummoner keep World B5=byte:1 if 3C=int:0\n") &&
           error.contains("no function"));
-    CHECK(!memoryLines(summonHead + "summoner Spirits World 1E538 0 20=int:{id}\nsummoner keep Missing B5=byte:1 if 3C=int:0\n") &&
+    CHECK(!memoryLines(summonHead + "summoner Spirits World 1A4F0 0 20=int:{id}\nsummoner keep Missing B5=byte:1 if 3C=int:0\n") &&
           error.contains("no base line names Missing"));
     // The Inventory page: the entries' place and form, and how many are used.
     const auto carried = memoryLines(catalogHead + "items X names=10 kind=0 Goods\n"
@@ -4126,15 +4127,15 @@ static void memoryMapFiles()
     put32(kEvent + 0x40 + 8, 0); // the first part
     put32(kEvent + 0x40 + 0x10, 1042360010);
     put64(kPart, 0x60); // its name, from the part
-    const char16_t name[] = u"AEG099_630_9000";
+    const char16_t name[] = u"OBJ012_630_9000";
     std::memcpy(file.data() + kPart + 0x60, name, sizeof name);
     const float position[] = {1.5f, -2, 3};
     std::memcpy(file.data() + kPart + 0x20, position, sizeof position);
-    xm::memory::Treasures line{"MSB ", 0x10, 1, 5, 0xC, 4, 0x20, 8, 0x10, "ItemLotParam_map", 0x80, 0x20};
+    xm::memory::Treasures line{"MSB ", 0x10, 1, 5, 0xC, 4, 0x20, 8, 0x10, "LotTable_map", 0x80, 0x20};
     const auto found = xm::memory::fileTreasures(file, line);
     CHECK(found.size() == 1);
     if (found.size() == 1)
-        CHECK(found[0].part == "AEG099_630_9000" && found[0].lot == 1042360010 && found[0].position[0] == 1.5f && found[0].position[2] == 3);
+        CHECK(found[0].part == "OBJ012_630_9000" && found[0].lot == 1042360010 && found[0].position[0] == 1.5f && found[0].position[2] == 3);
     line.position = 0; // no position: not read from files
     CHECK(xm::memory::fileTreasures(file, line).empty());
     // The same part a character: its data from the part, there its AI and its character.
@@ -4201,10 +4202,10 @@ static void memoryManifest()
     CHECK(!memoryLines("storagecount\n") && error.contains("storagecount <base>"));
 
     // fov: degrees added to a float of every row of a table.
-    const auto viewed = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\nfov LockCamParam 14\n");
-    CHECK(viewed && viewed->fov && viewed->fov->table == "LockCamParam" && viewed->fov->at == 0x14);
-    CHECK(!memoryLines("fov LockCamParam 14\n") && error.contains("fov needs a params line"));
-    CHECK(!memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\nfov LockCamParam\n") && error.contains("fov <Table> <hex>"));
+    const auto viewed = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\nfov CameraTable 14\n");
+    CHECK(viewed && viewed->fov && viewed->fov->table == "CameraTable" && viewed->fov->at == 0x14);
+    CHECK(!memoryLines("fov CameraTable 14\n") && error.contains("fov needs a params line"));
+    CHECK(!memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\nfov CameraTable\n") && error.contains("fov <Table> <hex>"));
 
     // patch: bytes written into the game's code at a +code base, while on.
     const std::string patchHead = "base Loss +code B0 01 ?? 8B ?? E8 ?? ?? ?? ??\nbase Data 48 8B 05 ?? ?? ?? ??\n";
@@ -4230,9 +4231,9 @@ static void memoryManifest()
     const auto menuSlowed = memoryLines("base Speed 48 8B 05 ?? ?? ?? ??\nhold world Pause +menuopen Speed 2CC float:0.001\n");
     CHECK(menuSlowed && menuSlowed->holds.size() == 1 && menuSlowed->holds[0].menuOpen && menuSlowed->holds[0].world);
     // raise bit:<n>: one bit of a byte.
-    const auto oneBit = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise Parry +lower AtkParam_Npc bit:1@18A=0\n");
-    CHECK(oneBit && oneBit->raises.size() == 1 && oneBit->raises[0].fields[0].mask == 2 && oneBit->raises[0].fields[0].at == 0x18A && oneBit->raises[0].fields[0].value == 0);
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise Parry +lower AtkParam_Npc bit:8@18A=0\n"));
+    const auto oneBit = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise Parry +lower FoeBlows bit:1@15A=0\n");
+    CHECK(oneBit && oneBit->raises.size() == 1 && oneBit->raises[0].fields[0].mask == 2 && oneBit->raises[0].fields[0].at == 0x15A && oneBit->raises[0].fields[0].value == 0);
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise Parry +lower FoeBlows bit:8@15A=0\n"));
     // choice events=: how long animation events last; lines of one label share their factors.
     const std::string windowHead = "base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Window factors=1,2 events=1000:1:64 P 10 8\n";
     const auto window = memoryLines(windowHead + "choice Window factors=1,2 Weapons u16@C6\n");
@@ -4259,23 +4260,23 @@ static void memoryManifest()
         CHECK(xm::memory::timedEvents(std::span(file).first(0x20), kAt, 1, 64).empty());
     }
     // raise +all: the fields at 0 raised too.
-    const auto everyRow = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise \"No stagger\" +all AtkParam_Npc byte@18B=13\n");
+    const auto everyRow = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise \"No stagger\" +all FoeBlows byte@15B=13\n");
     CHECK(everyRow && everyRow->raises.at(0).all && !everyRow->raises[0].lower);
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X +all above=1 AtkParam_Npc byte@18B=13\n") && error.contains("+all"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X +all above=1 FoeBlows byte@15B=13\n") && error.contains("+all"));
     // raise: a table's fields raised, with params; above= keeps unique rows unique.
     const auto raised = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\n"
-                                    "raise \"Unlimited inventory\" above=1 EquipParamGoods u16@3A=999 byte@4=7\n");
+                                    "raise \"Unlimited inventory\" above=1 GoodsTable u16@3A=999 byte@4=7\n");
     CHECK(raised && raised->raises.size() == 1);
     if (raised && raised->raises.size() == 1) {
         const xm::memory::Raise& raise = raised->raises[0];
-        CHECK(raise.label == "Unlimited inventory" && raise.table == "EquipParamGoods" && raise.above == 1 && raise.fields.size() == 2);
+        CHECK(raise.label == "Unlimited inventory" && raise.table == "GoodsTable" && raise.above == 1 && raise.fields.size() == 2);
         using Width = xm::memory::TableField::Width;
         CHECK(raise.fields.size() == 2 && raise.fields[0].width == Width::U16 && raise.fields[0].at == 0x3A && raise.fields[0].value == 999 &&
               raise.fields[1].width == Width::Byte && raise.fields[1].at == 4 && raise.fields[1].value == 7 && !raise.lower);
     }
     // +lower, int and float fields: free prices, weightless items.
     const auto lowered = memoryLines("base Params 48 8B 0D ?? ?? ?? ??\nparams Params 18\n"
-                                     "raise Free +lower ShopLineupParam int@4=0 float@10=0.5 int@8=-1\n");
+                                     "raise Free +lower ShopTable int@4=0 float@10=0.5 int@8=-1\n");
     CHECK(lowered && lowered->raises.size() == 1);
     if (lowered && lowered->raises.size() == 1) {
         using Width = xm::memory::TableField::Width;
@@ -4293,7 +4294,7 @@ static void memoryManifest()
         CHECK(xm::memory::scaled(raise.fields[0], 2000000000, 2.0f) == static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
         CHECK(xm::memory::scaled(byte, 200, 2.0f) == 255 && std::bit_cast<float>(xm::memory::scaled(raise.fields[1], std::bit_cast<std::uint32_t>(1.5f), 2.0f)) == 3.0f);
     }
-    CHECK(!memoryLines("raise X EquipParamGoods u16@3A=999\n") && error.contains("need a params line"));
+    CHECK(!memoryLines("raise X GoodsTable u16@3A=999\n") && error.contains("need a params line"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X above=1 +lower T int@4=0\n") && error.contains("no above="));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X T int@4=x\n") && error.contains("int@<hex>"));
     CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X T long@4=1\n"));
@@ -4308,81 +4309,81 @@ static void memoryManifest()
     CHECK(!memoryLines("base Time 48 8B 05 ?? ?? ?? ??\nwrite Morning Time 0 28=int:{id}\n") && error.contains("numbers only"));
     CHECK(!memoryLines("base Time 48 8B 05 ?? ?? ?? ??\nwrite Morning Time 0\n") && error.contains("write [world]"));
     // A choice of factors over a table's field: the runes each foe gives.
-    const auto runes = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Runes factors=1,2,5 NpcParam int@2C\n");
-    CHECK(runes && runes->multipliers.size() == 1 && runes->multipliers[0].table == "NpcParam" &&
+    const auto runes = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Runes factors=1,2,5 FoeTable int@2C\n");
+    CHECK(runes && runes->multipliers.size() == 1 && runes->multipliers[0].table == "FoeTable" &&
           runes->multipliers[0].fields.size() == 1 && runes->multipliers[0].fields[0].width == xm::memory::TableField::Width::Int &&
           runes->multipliers[0].fields[0].at == 0x2C);
-    const auto damage = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Damage factors=1,2 AtkParam_Pc u16@3E u16@40 u16@186\n");
-    CHECK(damage && damage->multipliers.at(0).fields.size() == 3 && damage->multipliers[0].fields[2].at == 0x186 &&
+    const auto damage = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Damage factors=1,2 HeroBlows u16@3E u16@40 u16@156\n");
+    CHECK(damage && damage->multipliers.at(0).fields.size() == 3 && damage->multipliers[0].fields[2].at == 0x156 &&
           damage->multipliers[0].fields[2].width == xm::memory::TableField::Width::U16);
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Damage factors=1,2 AtkParam_Pc u16@3E P\n") && error.contains("choice"));
-    CHECK(!memoryLines("choice Runes factors=1,2,5 NpcParam int@2C\n") && error.contains("needs a params line"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Damage factors=1,2 HeroBlows u16@3E P\n") && error.contains("choice"));
+    CHECK(!memoryLines("choice Runes factors=1,2,5 FoeTable int@2C\n") && error.contains("needs a params line"));
     // from=: only the rows another table's kept rows name (the effects consumables give).
     const auto lasting = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\n"
-                                     "choice Lasting factors=1,2 from=EquipParamGoods:int@4 SpEffectParam float@8 byte@3E=0 byte@3F=2\n");
-    CHECK(lasting && lasting->multipliers.at(0).from && lasting->multipliers[0].from->table == "EquipParamGoods" &&
+                                     "choice Lasting factors=1,2 from=GoodsTable:int@4 EffectTable float@8 byte@3E=0 byte@3F=2\n");
+    CHECK(lasting && lasting->multipliers.at(0).from && lasting->multipliers[0].from->table == "GoodsTable" &&
           lasting->multipliers[0].from->field.at == 4 && lasting->multipliers[0].from->filters.size() == 2 &&
           lasting->multipliers[0].fields.size() == 1 && lasting->multipliers[0].fields[0].at == 8);
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 SpEffectParam float@8 byte@3E=0\n") && error.contains("from="));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 from=Goods:float@4 SpEffectParam float@8\n") && error.contains("from="));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 from=Goods:int@4 SpEffectParam float@8 x=1\n") && error.contains("not a filter"));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods\n") && error.contains("raise <label>"));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=300\n") && error.contains("0 to 255"));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=1,2\n") && error.contains("u16@"));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods id%2=1\n"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 EffectTable float@8 byte@3E=0\n") && error.contains("from="));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 from=Goods:float@4 EffectTable float@8\n") && error.contains("from="));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice L factors=1,2 from=Goods:int@4 EffectTable float@8 x=1\n") && error.contains("not a filter"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X GoodsTable\n") && error.contains("raise <label>"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X GoodsTable byte@4=300\n") && error.contains("0 to 255"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X GoodsTable u16@3A=1,2\n") && error.contains("u16@"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X GoodsTable id%2=1\n"));
     // A field raised twice (one line or two, bytes overlapping): refused, its own could not be given back.
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods byte@4=7 byte@4=9\n") &&
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X GoodsTable byte@4=7 byte@4=9\n") &&
           error.contains("another raise already changes"));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=9\nraise Y EquipParamGoods byte@3B=7\n") &&
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X GoodsTable u16@3A=9\nraise Y GoodsTable byte@3B=7\n") &&
           error.contains("another raise already changes"));
-    CHECK(memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X EquipParamGoods u16@3A=9\nraise Y OtherParam u16@3A=7 byte@3C=1\n"));
-    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X above=x EquipParamGoods u16@3A=9\n") &&
+    CHECK(memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X GoodsTable u16@3A=9\nraise Y OtherParam u16@3A=7 byte@3C=1\n"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise X above=x GoodsTable u16@3A=9\n") &&
           error.contains("above is a whole number"));
 
-    const auto placed = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 190 68 70\narea World 1E508 6D0\n");
-    CHECK(placed && placed->position && placed->area && placed->position->hops == std::vector<std::uint32_t>({0x1E508, 0x190, 0x68, 0x70}) &&
-          placed->area->hops.back() == 0x6D0);
-    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 70\n") && error.contains("go together"));
-    const auto located = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 190 68 70\narea World 1E508 6D0\n"
-                                     "located World 1E508 6C0\n");
-    CHECK(located && located->located && located->located->hops.back() == 0x6C0 && located->tile == 0);
-    const auto multiplied = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=1,1.5,2 World 1E508 190 28 17C8\n");
+    const auto placed = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1A4C0 120 48 50\narea World 1A4C0 5B0\n");
+    CHECK(placed && placed->position && placed->area && placed->position->hops == std::vector<std::uint32_t>({0x1A4C0, 0x120, 0x48, 0x50}) &&
+          placed->area->hops.back() == 0x5B0);
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1A4C0 70\n") && error.contains("go together"));
+    const auto located = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1A4C0 120 48 50\narea World 1A4C0 5B0\n"
+                                     "located World 1A4C0 5A0\n");
+    CHECK(located && located->located && located->located->hops.back() == 0x5A0 && located->tile == 0);
+    const auto multiplied = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=1,1.5,2 World 1A4C0 120 28 15A4\n");
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nmultiplier Speed 1,1.5,2 World 70\n")); // the older form: gone
     CHECK(multiplied && multiplied->multipliers.size() == 1 && multiplied->multipliers[0].factors == std::vector<float>({1.0f, 1.5f, 2.0f}) &&
-          multiplied->multipliers[0].place.hops.back() == 0x17C8);
+          multiplied->multipliers[0].place.hops.back() == 0x15A4);
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=2,3 World 70\n") && error.contains("choice"));
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=1,2\n") && error.contains("choice"));
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Speed factors=0,1,2 World 70\n") && error.contains("choice"));
     const auto slowed = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice world \"Game speed\" factors=0.25,0.5,1,2,4 World 2CC\n");
     CHECK(slowed && slowed->multipliers.at(0).world && slowed->multipliers[0].label == "Game speed" &&
           slowed->multipliers[0].factors.front() == 0.25f && multiplied && !multiplied->multipliers[0].world);
-    const auto tiled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=256 World 1E508 6D0\n");
-    CHECK(tiled && tiled->tile == 256 && tiled->area->hops.back() == 0x6D0);
-    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=0 World 6D0\n") && error.contains("above 0"));
-    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nlocated World 1E508 6C0\n") && error.contains("needs a position"));
-    const auto titled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 190 68 70\narea World 1E508 6D0\ntitle World A0\n");
+    const auto tiled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=256 World 1A4C0 5B0\n");
+    CHECK(tiled && tiled->tile == 256 && tiled->area->hops.back() == 0x5B0);
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=0 World 5B0\n") && error.contains("above 0"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nlocated World 1A4C0 5A0\n") && error.contains("needs a position"));
+    const auto titled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1A4C0 120 48 50\narea World 1A4C0 5B0\ntitle World A0\n");
     CHECK(titled && titled->title && titled->title->hops.back() == 0xA0 && !titled->located);
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\ntitle World A0\n") && error.contains("needs a position"));
-    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\narea Nowhere 6D0\nposition World 70\n") && error.contains("no base line names Nowhere"));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\narea Nowhere 5B0\nposition World 70\n") && error.contains("no base line names Nowhere"));
     CHECK(!memoryLines("show Runes int Nowhere 8\n") && error.contains("no base line names Nowhere"));
     CHECK(!memoryLines("base Data 48 8B\n") && error.contains("beyond the signature"));
     CHECK(!memoryLines("base Data 48 ZZ 05 ?? ?? ?? ??\n") && error.contains("hexadecimal"));
     CHECK(!memoryLines("base Data next=16 48 8B 05 ?? ?? ?? ??\n") && error.contains("0 to 15"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nbase Data 48 8B 0D ?? ?? ?? ??\n") && error.contains("given twice"));
-    const auto bits = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Fly Data 190 68 1D3 bit:0\nhold Ghost Data 58 F0 bit:3\nhold Both Data 19B bit:0,1\n");
+    const auto bits = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Fly Data 120 48 1B3 bit:0\nhold Ghost Data 58 F0 bit:3\nhold Both Data 19B bit:0,1\n");
     CHECK(bits && bits->holds.at(0).bits == 0x01 && bits->holds[1].bits == 0x08 && bits->holds[2].bits == 0x03 &&
-          bits->holds[0].kind == xm::memory::Kind::Byte && bits->holds[0].value == 1 && bits->holds[0].place.hops.back() == 0x1D3);
+          bits->holds[0].kind == xm::memory::Kind::Byte && bits->holds[0].value == 1 && bits->holds[0].place.hops.back() == 0x1B3);
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:8\n") && error.contains("a bit is 0 to 7"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:1,1\n") && error.contains("each once"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:0,\n") && error.contains("a bit is 0 to 7"));
-    const auto regen = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=0.5,1,2 max=4 Data 1E508 190 0 138\n");
+    const auto regen = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=0.5,1,2 max=4 Data 1A4C0 120 0 A8\n");
     CHECK(regen && regen->regens.size() == 1 && regen->regens[0].max == 4 && regen->regens[0].percents == std::vector<float>({0.5f, 1, 2}) &&
-          regen->regens[0].place.hops.back() == 0x138);
+          regen->regens[0].place.hops.back() == 0xA8);
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=0,1 max=4 Data 138\n") && error.contains("regen"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=1,2 Data 138\n") && error.contains("regen"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nholdmax Resist max=1C count=7 Data 10\n") &&
           !memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nregen Health max=4 1,2 Data 138\n")); // the older kinds: gone
-    const auto gauges = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Resist max=1C count=7 Data 1E508 190 20 10\n");
+    const auto gauges = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Resist max=1C count=7 Data 1A4C0 120 20 10\n");
     CHECK(gauges && gauges->holdMaxes.size() == 1 && gauges->holdMaxes[0].max == 0x1C && gauges->holdMaxes[0].count == 7 &&
           gauges->holdMaxes[0].place.hops.back() == 0x10 && gauges->holdMaxes[0].label == "Resist");
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Resist max=1C count=0 Data 10\n") && error.contains("max="));
@@ -4423,9 +4424,9 @@ static void red3Manifest()
     CHECK(!red3Lines("worldmap Vale world=northland size=8625 levels=4-2 tile=1024 c p\n") && error.contains("worldmap"));
     const auto quoted = red3Lines("worldmap \"White Field\" world=first_village size=2000 levels=1-3 tile=1024 c p\n");
     CHECK(quoted && quoted->worldMaps.size() == 1 && quoted->worldMaps[0].label == "White Field");
-    const auto pinned = red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p pins=b.bundle:game\\pins.w2em travel=RoadSign,Harbor names=map_location_\n");
+    const auto pinned = red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p pins=b.bundle:game\\pins.w2em travel=RoadSign,Harbor names=map_spot_\n");
     CHECK(pinned && pinned->worldMaps[0].pinsBundle == "b.bundle" && pinned->worldMaps[0].pinsFile == "game\\pins.w2em" &&
-          (pinned->worldMaps[0].travel == std::vector<std::string>{"RoadSign", "Harbor"}) && pinned->worldMaps[0].names == "map_location_");
+          (pinned->worldMaps[0].travel == std::vector<std::string>{"RoadSign", "Harbor"}) && pinned->worldMaps[0].names == "map_spot_");
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p pins=b.bundle:f\n") && error.contains("travel"));
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p colour=red\n") && error.contains("options"));
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=2048 c p\n") && error.contains("tile="));
@@ -4605,8 +4606,8 @@ static void red3Manifest()
           held->heldFlags[0].path == "player.isGameplayVisible" && held->heldFlags[0].value == 0 &&
           held->heldFlags[0].size == 1);
     // An int or a float property: its four bytes, the value's bits.
-    const auto numbers = red3Lines("root R\nhold Wear params.DURABILITY_ARMOR_LOSE_CHANCE int:-2\n"
-                                   "hold XP expGlobalMod_kills float:3\n");
+    const auto numbers = red3Lines("root R\nhold Wear params.WEAR_SHIELD_LOSS_ODDS int:-2\n"
+                                   "hold XP expGlobalMod_tests float:3\n");
     const float three = 3.0f;
     CHECK(numbers && numbers->heldFlags.size() == 2 && numbers->heldFlags[0].size == 4 &&
           numbers->heldFlags[0].value == 0xFFFFFFFEu && numbers->heldFlags[1].size == 4 &&
@@ -4669,12 +4670,12 @@ static void red3Manifest()
           error.find("need the root line") != std::string::npos);
     // The health line: the manager, its stats and kind properties, then the stats' layout in hexadecimal.
     const auto healthy = red3Lines("health abilityManager statPoints "
-                                                 "usedHealthType 0c 10 4 8\n");
+                                                 "usedGaugeKind 0c 10 4 8\n");
     CHECK(healthy && healthy->health.manager == "abilityManager" && healthy->health.stats == "statPoints" &&
-          healthy->health.kind == "usedHealthType" && healthy->health.size == 12 && healthy->health.current == 16 &&
+          healthy->health.kind == "usedGaugeKind" && healthy->health.size == 12 && healthy->health.current == 16 &&
           healthy->health.most == 4 &&
           healthy->health.kindAt == 8);
-    CHECK(!red3Lines("health abilityManager statPoints usedHealthType 0c\n") && error.find("health <manager>") != std::string::npos);
+    CHECK(!red3Lines("health abilityManager statPoints usedGaugeKind 0c\n") && error.find("health <manager>") != std::string::npos);
     // The pictures line: the texture cache and the part of its names the icon paths follow, both needed.
     const auto pictured = red3Lines("pictures ../t.cache gui_new\\\n");
     CHECK(pictured && pictured->iconCache == "../t.cache" && pictured->iconPart == "gui_new\\");
@@ -4703,9 +4704,9 @@ static void red3Manifest()
               error.find("summon <group>") != std::string::npos);
     // A creature's picture, an option before its alias.
     const auto summoned = red3Lines("texts t\nsummoner spawn('{alias}')\n"
-                                                  "summon Beasts wolf picture=textures\\bestiary_wolf.png wolf_lvl1\n");
+                                                  "summon Beasts wolf picture=textures\\bestiary_toad.png wolf_lvl1\n");
     CHECK(summoned && summoned->creatures.size() == 1 && summoned->creatures[0].alias == "wolf_lvl1" &&
-          summoned->creatures[0].picture == "textures\\bestiary_wolf.png");
+          summoned->creatures[0].picture == "textures\\bestiary_toad.png");
     CHECK(!red3Lines("texts t\nsummoner spawn('{alias}')\ncreature Beasts wolf wolf_lvl1\n")); // the older kind: gone
     CHECK(manifest->amounts.size() == 1 && manifest->amounts[0].label == "Experience to add" && manifest->amounts[0].amount == "1000" &&
           manifest->amounts[0].command == "addexp({count})");
@@ -4745,11 +4746,11 @@ static void red3Manifest()
           error.find("unknown flag +loud") != std::string::npos);
     // The Add items page's lines, all four together; groups and hidden tags.
     const auto items = red3Lines("itembundle ../a.bundle\nitembundle ../b.bundle\nitemfiles gameplay\\items\n"
-                            "texts ../{language}.w3strings\ntextlanguage ja jp\ngroup alchemy_recipe Recipes and diagrams\nexclude Quest\n"
+                            "texts ../{language}.w3strings\ntextlanguage ja jp\ngroup kitchen_recipe Recipes and diagrams\nexclude Quest\n"
                             "give additem('{key}',{count})\n");
     CHECK(items && items->catalog() && items->itemBundles.size() == 2 &&
           items->itemFiles == std::vector<std::string>{"gameplay\\items"});
-    CHECK(items && items->textLanguages.at("ja") == "jp" && items->groups.at("alchemy_recipe") == "Recipes and diagrams");
+    CHECK(items && items->textLanguages.at("ja") == "jp" && items->groups.at("kitchen_recipe") == "Recipes and diagrams");
     CHECK(items && items->hiddenTags == std::vector<std::string>{"Quest"});
     CHECK(!red3Lines("root R\nhide Quest\n")); // the older kind: gone, "exclude" as in the Unreal kit
     CHECK(!red3Lines("itembundle ../a.bundle\n") &&
@@ -4860,10 +4861,10 @@ static void cryManifest()
     // map pins and map pin: the table naming the types, the kinds shown, after the worldmap lines.
     const std::string cryMap = "worldmap T level=t tiles=a.pak:t_{n}.dds grid=3x3 tile=512 affine=1,2,3,4,5,6\n";
     const std::string cryPins = "map pins types=T.pak:rpg/poi.xml names=ui_\n";
-    const auto typed = cryLines(cryMap + cryPins + "map pin \"Enemy camp\" types=camp_enemy,den icon=flame\n");
+    const auto typed = cryLines(cryMap + cryPins + "map pin \"Enemy camp\" types=camp_stranger,den icon=flame\n");
     CHECK(typed && typed->mapPins && typed->mapPins->typesPak == "T.pak" && typed->mapPins->typesFile == "rpg/poi.xml" &&
           typed->mapPins->names == "ui_" && typed->mapPins->kinds.size() == 1 && typed->mapPins->kinds[0].label == "Enemy camp" &&
-          (typed->mapPins->kinds[0].types == std::vector<std::string>{"camp_enemy", "den"}));
+          (typed->mapPins->kinds[0].types == std::vector<std::string>{"camp_stranger", "den"}));
     const std::string cryStates = "map states G.dll+53322A0 list=B8,28 item=20 place=40,8 state=9C\n";
     const auto known = cryLines(cryMap + cryPins + cryStates);
     CHECK(known && known->mapPins && known->mapPins->states && known->mapPins->states->module == "G.dll" && known->mapPins->states->offset == 0x53322A0 &&
@@ -4916,9 +4917,9 @@ static void cryManifest()
     CHECK(levels && levels->levelMost == 30 && levels->levelPage == "Skills and stats" && levels->levels.size() == 1 &&
           levels->levels[0].label == "Sword");
     CHECK(!cryLines("level Sword sword({level})\n")); // no levels line
-    const auto commands = cryLines("button world \"Unlock fast travel\" +console wh_rpg_discoverPOI fasttravel\n");
+    const auto commands = cryLines("button world \"Unlock fast travel\" +console wh_test_showPlaces fasttravel\n");
     CHECK(commands && commands->commands.size() == 1 && commands->commands[0].label == "Unlock fast travel" &&
-          commands->commands[0].lua == "wh_rpg_discoverPOI fasttravel");
+          commands->commands[0].lua == "wh_test_showPlaces fasttravel");
     CHECK(!cryLines("levels 0 Skills\n"));
     const auto plain = cry::parseLevel("14"), named = cry::parseLevel("14\tÉpée");
     CHECK(plain && plain->first == 14 && plain->second.empty());
@@ -4934,30 +4935,30 @@ static void cryManifest()
     CHECK(!cryLines("summon Beasts Wolf Wolf not-a-guid\n"));
     CHECK(!cryLines("summon Beasts Wolf\n"));
     const auto params = cry::parseManifest(
-        "exe G.exe\nengine cryengine\nparamswitch \"Unlimited carry weight\" BaseInventoryCapacity=9999999 MaxBaseInventoryCapacity=9999999\n", error);
+        "exe G.exe\nengine cryengine\nparamswitch \"Unlimited carry weight\" BaseCarryLimit=9999999 MaxBaseCarryLimit=9999999\n", error);
     CHECK(params && params->paramSwitches.size() == 1 && params->paramSwitches[0].label == "Unlimited carry weight" &&
-          params->paramSwitches[0].values.size() == 2 && params->paramSwitches[0].values[1].first == "MaxBaseInventoryCapacity" &&
+          params->paramSwitches[0].values.size() == 2 && params->paramSwitches[0].values[1].first == "MaxBaseCarryLimit" &&
           params->paramSwitches[0].values[1].second == 9999999.0f);
-    CHECK(!cryLines("paramswitch Carry BaseInventoryCapacity\n"));
+    CHECK(!cryLines("paramswitch Carry BaseCarryLimit\n"));
     CHECK(!cryLines("paramswitch Carry =5\n"));
     // A crosshair line: its label, then its Lua; one without Lua refused.
     CHECK(!cryLines("crosshair Aim return true\n") && error.contains("mark lines"));
-    const auto aimed = cryLines("camera return 0\nmark Chests icon=chest return {}\ncrosshair \"Bow crosshair\" return __pw.rangedDrawn()\n");
+    const auto aimed = cryLines("camera return 0\nmark Chests icon=chest return {}\ncrosshair \"Bow crosshair\" return __pw.bowInHand()\n");
     CHECK(aimed && aimed->crosshairs.size() == 1 && aimed->crosshairs[0].label == "Bow crosshair" &&
-          aimed->crosshairs[0].lua == "return __pw.rangedDrawn()");
+          aimed->crosshairs[0].lua == "return __pw.bowInHand()");
     CHECK(!cryLines("crosshair Aim\n"));
     // A timerhold line: its static pointer, the list's and the effects' offsets, and the Lua giving the owner's id.
-    const auto timers = cryLines("timerhold \"Potions never wear off\" WHGame.dll+0x548E360 list=0x30 item=0x18 owner=0x88,0x30 "
-                                 "kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8 whose return tostring(player.soul.__ThisWUID)\n");
+    const auto timers = cryLines("timerhold \"Potions never wear off\" WHGame.dll+0x5A1B2C0 list=0x30 item=0x18 owner=0x88,0x30 "
+                                 "kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8 whose return tostring(player.soul.__OwnerId)\n");
     CHECK(timers && timers->timerHolds.size() == 1);
     if (timers && timers->timerHolds.size() == 1) {
         const auto& hold = timers->timerHolds[0];
-        CHECK(hold.label == "Potions never wear off" && hold.module == "WHGame.dll" && hold.offset == 0x548E360 && hold.list == 0x30 &&
+        CHECK(hold.label == "Potions never wear off" && hold.module == "WHGame.dll" && hold.offset == 0x5A1B2C0 && hold.list == 0x30 &&
               hold.item == 0x18 && hold.ownerAt == 0x88 && hold.ownerId == 0x30 && hold.kindAt == 0x10 && hold.kindField == 0x20 &&
-              hold.kind == 13 && hold.elapsed == 0xE0 && hold.duration == 0xD8 && hold.whose == "return tostring(player.soul.__ThisWUID)");
+              hold.kind == 13 && hold.elapsed == 0xE0 && hold.duration == 0xD8 && hold.whose == "return tostring(player.soul.__OwnerId)");
     }
-    CHECK(!cryLines("timerhold Potions WHGame.dll+0x548E360 list=0x30 item=0x18 owner=0x88,0x30 elapsed=0xE0 duration=0xD8 whose return 1\n"));
-    CHECK(!cryLines("timerhold Potions WHGame.dll+0x548E360 list=0x30 item=0x18 owner=0x88,0x30 kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8\n"));
+    CHECK(!cryLines("timerhold Potions WHGame.dll+0x5A1B2C0 list=0x30 item=0x18 owner=0x88,0x30 elapsed=0xE0 duration=0xD8 whose return 1\n"));
+    CHECK(!cryLines("timerhold Potions WHGame.dll+0x5A1B2C0 list=0x30 item=0x18 owner=0x88,0x30 kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8\n"));
     // A title line: its Lua, as written.
     const auto titled = cryLines("title return not CryAction.IsGameStarted()\n");
     CHECK(titled && titled->title == "return not CryAction.IsGameStarted()");
@@ -4967,15 +4968,15 @@ static void cryManifest()
     CHECK(!cryLines("holddrawing playing\n") && error.find("holddrawing playing") != std::string::npos);
     CHECK(!cryLines("playing return true\nholddrawing ready\n"));
     // A choice of factors over parameters, a "/" key divided.
-    const auto multiplied = cryLines("choice \"Experience multiplier\" factors=1,2,5 SkillXPKill /AthleticXPAwardDistance\n");
+    const auto multiplied = cryLines("choice \"Experience multiplier\" factors=1,2,5 SkillXPTest /RunningXPAwardDistance\n");
     CHECK(multiplied && multiplied->paramMultipliers.size() == 1 &&
           multiplied->paramMultipliers[0].label == "Experience multiplier" &&
           (multiplied->paramMultipliers[0].factors == std::vector<float>{1, 2, 5}) &&
           multiplied->paramMultipliers[0].keys.size() == 2 && !multiplied->paramMultipliers[0].keys[0].second &&
-          multiplied->paramMultipliers[0].keys[1].first == "AthleticXPAwardDistance" &&
+          multiplied->paramMultipliers[0].keys[1].first == "RunningXPAwardDistance" &&
           multiplied->paramMultipliers[0].keys[1].second);
-    CHECK(!cryLines("parammultiplier X 1,2 SkillXPKill\n")); // the older form: gone
-    const auto toNothing = cryLines("choice \"Gear wear\" factors=1,0.5,0 DamageToArmorStatus\n"); // ×0: never wears
+    CHECK(!cryLines("parammultiplier X 1,2 SkillXPTest\n")); // the older form: gone
+    const auto toNothing = cryLines("choice \"Gear wear\" factors=1,0.5,0 DamageToWearStatus\n"); // ×0: never wears
     CHECK(toNothing && (toNothing->paramMultipliers[0].factors == std::vector<float>{1, 0.5f, 0}));
     for (const char* line : {"choice X factors=2,3 Key\n", "choice X factors=1,2\n", "choice X factors=1,2 /\n",
                              "choice X\n", "choice X factors=1,0 /Distance\n", "choice X factors=1,-1 Key\n"})
@@ -5109,6 +5110,9 @@ static void bugReport()
     // Looked for at the title screen, found once the save is loaded: no error. Found, then lost again: one.
     CHECK(errorKinds("d t [1] m: Invincible not found (A x)\nd t [1] m: Invincible found on A\n") == 0);
     CHECK(errorKinds("d t [1] m: Torch found on A\nd t [1] m: Torch not found (A x)\n") == 1);
+    // Two names' codes are two errors; the same one twice, with other numbers, is one.
+    CHECK(errorKinds("d t [1] m: no #1a2b3c, error\nd t [1] m: no #4d5e6f, error\n") == 2);
+    CHECK(errorKinds("d t [1] m: no #1a2b3c, error 1\nd t [1] m: no #1a2b3c, error 22\n") == 1);
     // One name found later answers only itself, not another missing name of the same shape.
     CHECK(errorKinds("d t [1] m: Item 12 not found\nd t [1] m: Item 15 not found\nd t [1] m: Item 15 found on A\n") == 1);
     // A label holding the word "found".
@@ -5195,8 +5199,28 @@ void fieldOfViewBlend()
     CHECK(std::abs(view - 90) < 0.01 && std::abs(target - 90) < 0.01); // no runaway: 70 + 20
 }
 
+// A player's log: the game's own names coded, its addresses left out, the rest of the sentence as it is.
+static void codedLog()
+{
+    const auto code = [](std::string_view name) { return "<" + std::to_string(name.size()) + ">"; };
+    CHECK(coded("Health found on MainStatSet", code) == "Health found on <11>");
+    CHECK(coded("Parry: 12 rows of Foe_Blows times 2", code) == "Parry: 12 rows of <9> times 2");
+    CHECK(coded("base Foes: at +0x4bd950", code) == "base Foes: at +0x?");
+    CHECK(coded("holds 0x2, 0x80070005, 0xC0000005, 0x7FF61234ABCD", code) == "holds 0x2, 0x80070005, 0xC0000005, 0x?");
+    CHECK(coded("modules/MyGame.pwpack: sealed manifest opened", code) == "modules/MyGame.pwpack: sealed manifest opened");
+    CHECK(coded("no Reader_C.GetText in /Game/UI_Main", code) == "no <8>.<7> in /Game/<7>");
+    CHECK(coded("chunk 1a2b3c4d5e, 12345678 items, a HUD, CryEngine", code) == "chunk <10>, 12345678 items, a HUD, CryEngine");
+    CHECK(coded("\xC3\x89p\xC3\xA9" "e: 100 % ok\n", code) == "\xC3\x89p\xC3\xA9" "e: 100 % ok\n");
+    CHECK(coded("made on build 1A2B3C4D-123456789, running 5E6F7A8B-99", code) == "made on build 1A2B3C4D-123456789, running 5E6F7A8B-99");
+    CHECK(coded("at 1A2B3C4D, 1A2B3C4D-x", code) == "at <8>, <8>-x");
+    CHECK(coded("SomeGame.exe, SomeGame.execute, SomeGame.language", code) == "SomeGame.exe, <8>.execute, <8>.language");
+    CHECK(coded("Foe_River_C_2147435026 enemy, OBJ012_630_9000", code) == "<11>_2147435026 enemy, <15>");
+    CHECK(coded("", code).empty());
+}
+
 int main()
 {
+    codedLog();
     fieldOfViewBlend();
     sdkFieldsAdded();
     manifestSyntax();

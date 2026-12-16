@@ -182,11 +182,11 @@ sequenceDiagram
     participant Q as Call queue
     participant GT as Game thread
     participant PE as ProcessEvent (game)
-    H->>Q: call AddCurrency(0, 1000) on the inventory
+    H->>Q: call AddMoney(0, 1000) on the inventory
     Note over H: waits (3 s at most)
     GT->>PE: the game's own call
     PE->>Q: detour: anything queued?
-    Q->>PE: AddCurrency(0, 1000)
+    Q->>PE: AddMoney(0, 1000)
     PE->>GT: runs it, then the game's call
     Q-->>H: done
 ```

@@ -21,7 +21,7 @@ flowchart TB
     run -->|"a save is loaded:<br/>new character"| resolve
 ```
 
-What the module found, and every line it could not use, goes to `Pausewand.log`, next to `Pausewand.asi`: read it
+What the module found, and every line it could not use (with a sealed pack, the game's names as short codes), goes to `Pausewand.log`, next to `Pausewand.asi`: read it
 after each try.
 
 ## Tutorial: a first manifest
@@ -112,13 +112,13 @@ what to look for again. The rest of this page lists every line.
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
   `{rows:<table path>:<field>}` calls the function once per row of that DataTable, given that field of the row (each
   creature of a codex, say); `{rows:<table path>}` gives the row's name; `@<start>` at the end keeps the rows whose
-  name starts so (`{rows:<table path>:EntryTag@Monster_}`: a glossary's creatures, not its places). Several of them, of one table, give each
+  name starts so (`{rows:<table path>:PageTag@Creature_}`: a glossary's creatures, not its places). Several of them, of one table, give each
   their field of the same row; a field that is an array, where the parameter takes one of its elements, calls the
   function once per element (a bell's map, its layer, then each of its masks; one such field per line).
   `{each:<Function>}` calls it once per element of the array that function of the object returns (the ids of the
   weapons carried). The parameter must be of the
   values' type (the field's, the array's elements'), checked; the other arguments are the same each time. `unless
-  <Function>` at the end skips the values that function of the object says true for (`IsEnemyDiscovered`: a creature
+  <Function>` at the end skips the values that function of the object says true for (`IsFoeKnown`: a creature
   already met is not registered again). Parameters not given are zero.
 - Blueprint names with spaces are written with underscores (`Put_Item_In_Backpack`). A field of a structure made in the
   editor carries a generated suffix (`Quantity_76_AD4B...`): name it by its start.
@@ -131,7 +131,7 @@ what to look for again. The rest of this page lists every line.
 | `exe <file>` | The executable this manifest is for. |
 | `engine unreal5` or `engine unreal4` | The engine. Unreal 4.27 reads like 5. |
 | `processevent <slot>` | `UObject::ProcessEvent`'s index in the object virtual table. It varies with the engine version and build (68 to 79 seen); every line that calls a game function needs it. |
-| `build <id> [version]` | The executable's build the manifest was made on: when the game changed since, the player is told. The version its publisher gives that build (`1.0304629`, from its patch notes), after it, is shown as the game's while that build runs: for a game whose executable and screens give no such version. |
+| `build <id> [version]` | The executable's build the manifest was made on: when the game changed since, the player is told. The version its publisher gives that build (`1.0000001`, from its patch notes), after it, is shown as the game's while that build runs: for a game whose executable and screens give no such version. |
 | `theme <file>` | A [theme](themes.md) file in `modules/`. |
 | `currency <word>` | The money's name, in the game's words (`groschen`, `dust`): the gold line's row becomes *Groschen to add* and its notices *Added 50 groschen*, *Removed 5 groschen*. These texts go in the game's translations file. Without it, *Gold to add*. |
 | `translations <file>` | The game's own texts in the player's languages (its places, its items' kinds, its switches' names): a file in `modules/`, sealed in the pack with the manifest. See below. |
@@ -171,14 +171,14 @@ another form at once, and a quoted `"Super damage"` can group several values.
 
 A **value** (a `hold` line without a flag) is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
 base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), two fields multiplied
-(`BloodPerSegment*BloodSegmentCount`: a max made of segments; `float` or `gas`), or `=` and a number (`=0`, for a
+(`PointsPerStep*GaugeStepCount`: a max made of segments; `float` or `gas`), or `=` and a number (`=0`, for a
 "damage taken" counter). With a max field, `regen=<percent>` makes it a regeneration instead (`float` or
 `gas`): the field is raised toward its max by that percent of it each second, never past it, and left alone at 0 (a
 death stays the game's). Several percents, rising, make the row a choice instead of a switch: Off, then each rate
 ("1% a second"), Off at first:
 
 ```
-hold "Health regeneration" regen=0.5,1,2 PlayerAttributeSet Health gas MaxHealth
+hold "Health regeneration" regen=0.5,1,2 MainStatSet Health gas MaxHealth
 ```
 
 Better, when the game has its own function that heals: `by <function> <arguments>` calls it on the owner once a
@@ -186,7 +186,7 @@ second, `{amount}` among its arguments replaced by the health due, rather than w
 updates what shows it and runs its own events.
 
 ```
-hold "Health regeneration" regen=0.5,1,2 AC_Stats_C Stats[4] float Stats[44] by Add_Stat_Value 4 {amount}
+hold "Health regeneration" regen=0.5,1,2 AC_Gauge_C Stats[4] float Stats[44] by Add_Gauge_Val 4 {amount}
 ```
 
 ```
@@ -207,9 +207,9 @@ least. In place of the range, a list of factors, comma-separated, the first 1 (`
 options; the lines of a label give the same list. A list is never a slider:
 
 ```
-scale "Damage dealt" BasicAttributeSet Amplification_Physical gas 1 20 0.25 -1
-scale "Damage taken" BasicAttributeSet TakenReductionMultiplier_Physical gas 0 5 0.25
-scale "Fast run" MovementAttributeSet SprintSpeed gas 1,1.25,1.5,2,2.5 times
+scale "Damage dealt" CommonStatSet Boost_Blunt gas 1 20 0.25 -1
+scale "Damage taken" CommonStatSet IncomingScale_Blunt gas 0 5 0.25
+scale "Fast run" MovementAttributeSet RunSpeed gas 1,1.25,1.5,2,2.5 times
 ```
 
 An **effect** is a gameplay effect removed from the owner, an `AbilitySystemComponent`, as soon as it is applied,
@@ -243,7 +243,7 @@ at 0 stays up) is given `kill`: the character's own function that makes it die, 
 a hit the game takes as mortal; `{pawn}` names the player.
 
 ```
-enemies NpcStats_C Stats[1] tagged EnemyTags Player kill TakeHit - 100000 {pawn}
+enemies NpcStats_C Stats[1] tagged FoeTags Player kill TakeHit - 100000 {pawn}
 ```
 
 `only`, before `kill`, keeps the line to listing the characters and their health (the Overlay page's bars and enemies,
@@ -305,7 +305,7 @@ as the character walks by.
 
 ```
 each "Travel from anywhere" Quests_C SetFlag text:map_open true unless HasFlag text:map_open
-each "Auto loot" BP_Rubbish_C Pickup near 5 unless bDestroyed
+each "Auto loot" BP_Debris_C Pickup near 5 unless bGone
 ```
 
 A class with `>`, as a button line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
@@ -338,7 +338,7 @@ tag <label> <class> <gameplay tag>[,<gameplay tag>...]
 A switch that gives every object of that class (the character's own class: the player) the game's gameplay tags as
 loose tags while it is on, through the ability system's `AddLooseGameplayTags`, again for the new character after a
 load, and takes them off (`RemoveLooseGameplayTags`) when it goes off: a debug state the game reads, such as
-`tag "Always perfect parry" BP_Hero_C CharacterState.EditorDebug.Deflect.AlwaysPerfect`. A tag the game does not know is
+`tag "Always perfect parry" BP_Hero_C BodyState.Debug.Guard.AlwaysGood`. A tag the game does not know is
 said in the log.
 
 ## Describing a row
@@ -372,7 +372,7 @@ order "Infinite Health" Invincible "Damage ×5"
 ```
 
 ```
-set world "Travel from anywhere" MapWidget FastTravelEnabled true
+set world "Travel from anywhere" AtlasWidget QuickTravelOn true
 ```
 
 A row whose lines say `world` right after their kind shows on the World page instead (`set`, `each`, `choice`,
@@ -436,7 +436,7 @@ one of those names, or holds such a name or gameplay tag; `where key=...` keeps 
 store's money held in its stock, among its items:
 
 ```
-choice "Rich merchants" factors=1,2,5 StoreAsset Sets[].Groups[].Items[].MaxQuantity where Item=ITM_Coin
+choice "Rich merchants" factors=1,2,5 StoreAsset Sets[].Groups[].Items[].MostHeld where Item=ITM_Coin
 set "Fewer shouts" ReactionsConfig Overrides{}.Limit 0 where key=VoiceSet.Danger.Base
 ```
 
@@ -471,8 +471,8 @@ choice "Segments per phase" 8 TimeSettings SegmentsPer12H 8
 choice "Segments per phase" 8 TimeSystem 0x1E8:i64 5400000
 choice "Segments per phase" 12 TimeSettings SegmentsPer12H 12
 choice "Segments per phase" 12 TimeSystem 0x1E8:i64 3600000
-choice "Main quest deadline" "Game's own" QuestSettings DaysToPass 31
-choice "Main quest deadline" 60 QuestSettings DaysToPass 60
+choice "Main quest deadline" "Game's own" TaskSettings HoursToWait 31
+choice "Main quest deadline" 60 TaskSettings HoursToWait 60
 ```
 
 With `factors=`, the line is a choice of factors instead, comma-separated, the first 1 (`1,1.25,1.5,2,3`, shown
@@ -481,7 +481,7 @@ every object of the class (its default object left alone: objects made from it l
 own value times it, rounded for an int; each object gets its own value back at ×1. Every line of the label is of this form, with the same factors: one line per object or field the choice multiplies.
 
 ```
-choice "Fast run" factors=1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile MovementConfig.RootSpeedScale
+choice "Fast run" factors=1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile WalkConfig.BaseSpeedScale
 choice "Easy parry" factors=1,1.5,2,3,5 CombatConfig "Perfect Window Frames"
 ```
 
@@ -513,8 +513,8 @@ at 0 (kept for higher levels) gets its chance, a share of the row's total, the o
 one owner and path work together, on the game's own values as first read:
 
 ```
-weights "Rarer loot" LootRarityPoolsDataAsset Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities tilt 1 3 0.25
-weights "Locked rarities unlocked" LootRarityPoolsDataAsset Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities unlock 4=0.13 5=0.07 6=0.04
+weights "Rarer loot" DropTiersDataAsset Pools{}.ZoneTierPools{}.TierSettings[].TierChances tilt 1 3 0.25
+weights "Locked rarities unlocked" DropTiersDataAsset Pools{}.ZoneTierPools{}.TierSettings[].TierChances unlock 4=0.13 5=0.07 6=0.04
 ```
 
 ## Scaling a field of a table
@@ -528,7 +528,7 @@ DataTable, loaded by its path: each row's own value, read the first time, times 
 at ×1. Lines of one label share one choice, and give the same range; a table's field is named by one line at most:
 
 ```
-tablescale "Experience multiplier" /Game/Combat/DT_CombatRewards.DT_CombatRewards XP 1 10 0.5
+tablescale "Experience multiplier" /Game/Combat/DT_FightPrizes.DT_FightPrizes XP 1 10 0.5
 tablescale "Experience multiplier" /Game/Quests/DT_QuestRewards.DT_QuestRewards Normal 1 10 0.5
 ```
 
@@ -549,7 +549,7 @@ degrees too). A value the game writes there itself (its own zoom, its settings) 
 field's own: the degrees go on top of it.
 
 ```
-fov CameraModeAsset Settings.FOVSettings.CameraFOV
+fov CameraModeAsset Settings.ViewSettings.ViewAngle
 ```
 
 A camera mode may copy its reflected view into a float of its own when it starts, and use only that: the field is then
@@ -578,7 +578,7 @@ is read with certainty; the log names each call changed, and each one where it f
 for every 5 s until it is loaded: a screen's blueprint may load the first time the screen opens.
 
 ```
-literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
+literal "Free crafting" CraftingScreen_C WorkshopSystem.MakeItem bFree true
 ```
 
 The value may be a number instead, for a float constant: a timer's time. A function called from many places (the
@@ -606,7 +606,7 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   not used up; a rarity).
 - `named`: the object such a path leads to, by name (a chest's loot table).
 - `tagged`: an array of names (FName) such a path leads to holds that name: a character's own list of whom it fights
-  (`tagged Stats/EnemyTags Player`).
+  (`tagged Stats/FoeTags Player`).
 - `value`: a number reached the same way (an item's price), for the page's minimum value.
 - `+treasure`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
 - `+map`: the Map tab shows these as places of their own kind (the line's label and icon), each met in the world
@@ -619,7 +619,7 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   `lootitem` path walks the row field by field (an array's first element at each step) to an item's name, looked up
   in the catalog: the first found titles the point (a chest by its first item).
   `lootmoney <path> <name>`: a row holding no item but money at that path (an array not empty) titles it with that
-  name, a game text its `.lang` translates (`lootmoney EntryDatas/LootDusts Dust`).
+  name, a game text its `.lang` translates (`lootmoney RowParts/DropDusts Dust`).
 - `rarity`: a byte whose value colors the point, from junk (0) through common, superior, master, epic, unique, mythic.
   `lowest` gives junk's value when the game's scale starts higher (a "None" before it): `lowest 1` colors 1 as junk.
   `quest` gives the value of quest items, drawn in their own color (yellow) rather than as the top rarity.
@@ -669,7 +669,7 @@ many the recipe needs. An ingredient is missing when one recipe needs more of it
 circled when its `title` path leads to a missing definition. The recipes are asked again every 30 seconds.
 
 ```
-recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients
+recipes WorkshopSystem GetKnownRecipes RecipeTable Ingredients
 ```
 
 ## Summoning creatures
@@ -695,7 +695,7 @@ A summon line without a title shows the asset's name, without a type prefix (one
 the `_C`: `CreatureDef_Wolf_Alpha` shows "Wolf Alpha".
 
 ```
-summoner SpawnAction Spawn {pawn} {definition} {default:AIDefinition} {place} {yaw}
+summoner SpawnAction Spawn {pawn} {definition} {default:FoeDefinition} {place} {yaw}
 summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf"
 ```
 A game that makes its characters in several steps gets them after `then`: each step calls a function of a class's object,
@@ -710,7 +710,7 @@ Each step runs about a tenth of a second after the one before, as the game finis
 step on a field of `{made}` still empty (a character the game loads first) waits for it, 15 s at most.
 
 ```
-summoner GameplayStatics BeginDeferredActorSpawnFromClass {pawn} {class} {transform} 1 - then GameplayStatics FinishSpawningActor {made} {transform} then {made} SpawnCharacter then {made}/SpawnedActor K2_SetActorLocation {place} false - true
+summoner GameplayStatics BeginDeferredActorSpawnFromClass {pawn} {class} {transform} 1 - then GameplayStatics FinishSpawningActor {made} {transform} then {made} MakeCharacter then {made}/SpawnedActor K2_SetActorLocation {place} false - true
 ```
 
 When the last step is called on a character (`{made}`, or a field of it), that character is the creature summoned;
@@ -735,7 +735,7 @@ does not know the id giving nothing. The character a step gives back is the crea
 ```
 summoner NpcManager Spawn {world} {transform} text:{row} then BeastManager Spawn {world} {transform} text:{row}
 summoner table /Game/UI/DT_Icons.DT_Icons Icon TextLibrary.Translate
-summon Beasts /Game/Creatures/Wolf/BP_Wolf.BP_Wolf_C row Wolf
+summon Beasts /Game/Creatures/Wolf/BP_Wolf.BP_Toad_C row Wolf
 ```
 
 Groups are shown through the menu's translations when it has them (Beasts, Monsters, Undead, Humans, Bosses), or the
@@ -809,7 +809,7 @@ How the two differ:
 flowchart TB
     subgraph blockLine["block: a call about the player is dropped"]
         direction LR
-        ai["AI blueprint"] -->|"OnTargetPerceptionUpdated(Actor = player)"| pe["ProcessEvent"]
+        ai["AI blueprint"] -->|"OnSomeoneNoticed(Actor = player)"| pe["ProcessEvent"]
         pe -->|"switch on: dropped"| x["never arrives"]
         pe -->|"switch off, or not about the player"| fn["the game's function"]
     end
@@ -828,7 +828,7 @@ reply. A trace of `ProcessEvent` calls shows which calls carry the player, and w
 Block and answer lines with the same label share one switch:
 
 ```
-block Invisibility OnTargetPerceptionUpdated Actor
+block Invisibility OnSomeoneNoticed Actor
 answer Invisibility IsWatchedByGuards false
 ```
 

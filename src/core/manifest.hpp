@@ -141,7 +141,7 @@ struct ManifestEffect {
 // the game gives no list (a hostiles line): an array of names a path from that object leads to holds the name; and
 // "kill <function> <arguments>", the character's function that makes it die (a hit the game takes as mortal), when
 // its health at 0 is not enough; {pawn} names the player. kill comes last: its arguments run to the line's end.
-//     enemies NpcStats_C Stats[1] tagged EnemyTags Player kill TakeHit - 100000 {pawn}
+//     enemies NpcStats_C Stats[1] tagged FoeTags Player kill TakeHit - 100000 {pawn}
 struct ManifestEnemies {
     std::string setClass;
     std::string health;
@@ -159,7 +159,7 @@ struct ManifestEnemies {
 // Who the player's enemies are, by the game's own reckoning, for "Kill nearby enemies": a function returning (or giving
 // out) an array of objects, and the path from a character to the object of it that array holds (its AI, say).
 //     hostiles AgentComponent/Agent AISubsystem GetEnemiesInRange {AgentComponent/Agent} 4000
-//     hostiles - FactionUtils GetFactionRelation {pawn} {character} = 2
+//     hostiles - SidesHelper GetSideRelation {pawn} {character} = 2
 // With "= <value>" at the end, the function is asked about each character instead ({character} in its arguments, the
 // object the path leads to from it, '-' for the character itself): an enemy is one for whom it returns that value.
 struct ManifestHostiles {
@@ -394,7 +394,7 @@ struct ManifestEach {
 // A switch under which the game's calls of a function about the player never reach it: the calls whose parameter holds
 // the player's character, or the object a path of fields leads to from it, are dropped; the others go on. Lines with
 // one label share one switch, whose text is the label.
-//     block Invisibility OnTargetPerceptionUpdated Actor              no AI learns it has seen or heard the player
+//     block Invisibility OnSomeoneNoticed Actor              no AI learns it has seen or heard the player
 //     block Invisibility BP_MarkEnemy Agent AgentComponent.Agent        nor makes the player's AI stub a hostile
 // An answer line, under the same switch, makes a native function without parameters answer a fixed value (true,
 // false or a number) to the blueprints and game calls asking it, as long as the switch is on:
@@ -415,7 +415,7 @@ struct ManifestBlock {
 // A switch that, while on, makes a blueprint pass another bool constant to a function: in every function of the
 // blueprint class, each call to `callee` ("Class.Function") gets `value` for `parameter` instead of the constant
 // written there.
-//     literal "Free crafting" CraftingScreen_C CraftingSystem.CraftItem bFree true
+//     literal "Free crafting" CraftingScreen_C WorkshopSystem.MakeItem bFree true
 // The value may be a number instead, for a float constant (a timer's time); `with <text>` keeps to the calls that also
 // pass that text constant (the timer's function name), among a function called from many places.
 //     literal "Easy parry" Combat_C KismetSystemLibrary.K2_SetTimer Time 0.3 with ParryOff
@@ -491,7 +491,7 @@ struct ManifestDetect {
 // returning the known recipes as row indices into a DataTable the object holds (its field `table`), and the rows'
 // ingredients field (a map: item definition -> how many). An ingredient is missing when a recipe asks more of it than
 // the player carries.
-//     recipes CraftingSystem GetKnownRecipes RecipeTable Ingredients
+//     recipes WorkshopSystem GetKnownRecipes RecipeTable Ingredients
 struct ManifestRecipes {
     std::string objectClass;
     std::string function;
@@ -505,7 +505,7 @@ struct ManifestRecipes {
 // class reference), {default:Field} (that field of the definition's default object, copied as it is), {place} (a point
 // in front of the player, a vector) and {yaw} (the player's facing, degrees). An object returned that has an Activate
 // function gets it called (an asynchronous action).
-//     summoner SpawnAction Spawn {pawn} {definition} {default:AIDefinition} {place} {yaw}
+//     summoner SpawnAction Spawn {pawn} {definition} {default:FoeDefinition} {place} {yaw}
 //     summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf"
 // A summoner table line names a DataTable of the game whose rows give a creature its picture (a soft reference to a
 // texture) and its name in the game's language (an FText): a summon line takes them from the row it names after "row"
@@ -526,7 +526,7 @@ struct ManifestSummon {
 };
 
 // set <label> <class> <field> <value> [where <field>=<name>[,<name>...]] [watch]. The field may lead through containers:
-// "Name[]" each element of an array, "Name{}" each value of a map ("ItemSets[].Items[].MaxQuantity"); after `where`,
+// "Name[]" each element of an array, "Name{}" each value of a map ("ItemGroups[].Items[].MostHeld"); after `where`,
 // only the elements whose field there (beside the last one) is an object, a name or a gameplay tag of one of those
 // names, or, with `key`, the map values whose key is.
 //     set "No panic shouts" ReactionsConfig Overrides{}.Limit 0 where key=VoiceSet.Danger.Base
@@ -557,7 +557,7 @@ struct ManifestSet {
 // choice <label> <factors> <class> <field> times: a choice of factors ("1,1.25,1.5,2,3", the first 1: the game's own),
 // the field (an int, a float or a double, by name) of every object of the class at its own value times the factor
 // chosen. Lines of one label give the same factors, and are all of this form or none.
-//     choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run MovementConfig.RootSpeedScale times
+//     choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run WalkConfig.BaseSpeedScale times
 struct ManifestChoice {
     std::string option;
     ManifestSet set;
@@ -587,12 +587,12 @@ struct ManifestRefresh {
 };
 
 // Chances kept in maps of ranked keys (a loot table's rarities, Common to Unique), reached from an object by a path of
-// fields: "Pools{}.RegionRarityPools{}.RaritySettings[].RarityProbabilities", where {} is each value of a map and []
+// fields: "Pools{}.ZoneTierPools{}.TierSettings[].TierChances", where {} is each value of a map and []
 // each element of an array, the last a map of byte or int keys to floats. A tilt line is a choice of factors (×1: the game's own)
 // that weighs each chance by the factor to the power of its rank, the lowest key ranked 0; an unlock line is a switch
 // giving its chances to the keys a row leaves at 0 (gated by level). Lines of one object and path work together.
-//     weights "Rarer loot" LootRarityPoolsDataAsset <path> tilt 1 3 0.25
-//     weights "Locked rarities unlocked" LootRarityPoolsDataAsset <path> unlock 4=0.13 5=0.07 6=0.04
+//     weights "Rarer loot" DropTiersDataAsset <path> tilt 1 3 0.25
+//     weights "Locked rarities unlocked" DropTiersDataAsset <path> unlock 4=0.13 5=0.07 6=0.04
 struct ManifestWeights {
     std::string label;
     bool whole = false;
@@ -613,7 +613,7 @@ inline bool offOne(float value, double step)
 // A field of every row of a DataTable (an int or a float: the experience a reward gives) at the game's own value times a
 // factor chosen (×1: the game's own, given back), the table loaded by its path. Lines with the same label share one
 // choice: the experience of the quests' table and of the combats' at once.
-//     tablescale "Experience multiplier" /Game/Combat/DT_CombatRewards.DT_CombatRewards XP 1 10 0.5
+//     tablescale "Experience multiplier" /Game/Combat/DT_FightPrizes.DT_FightPrizes XP 1 10 0.5
 struct ManifestTableScale {
     std::string label;
     std::string table; // the asset's path
@@ -667,7 +667,7 @@ struct Manifest {
     std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
     std::string translations; // the game's own texts in the player's languages: a file next to the manifest, "" for none
     std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
-    // The version the game's publisher gives that build ("1.0304629" in its patch notes), after the build on its line:
+    // The version the game's publisher gives that build ("1.0000001" in its patch notes), after the build on its line:
     // shown while that build runs, for a game whose executable and screens say no such version. "" if none.
     std::string buildVersion;
     std::vector<ManifestCommand> shows; // the Character page's values, then its buttons
@@ -683,7 +683,7 @@ struct Manifest {
     // camera moves from the view of the frame before, which would take the degrees added there in again. Label and
     // value unused. The field may be a float the game keeps out of reflection, by its hex offset ("0x9D4"). The class's
     // default object is left alone: objects made from it would copy the degrees.
-    //     fov CameraModeAsset Settings.FOVSettings.CameraFOV
+    //     fov CameraModeAsset Settings.ViewSettings.ViewAngle
     std::vector<ManifestSet> fovs;
     std::vector<ManifestLiteral> literals;
     std::vector<ManifestStop> stops;

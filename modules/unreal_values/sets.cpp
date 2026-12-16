@@ -99,7 +99,7 @@ struct Line {
     std::unordered_map<std::uintptr_t, std::uint64_t> templates;
     bool told = false;
     std::size_t setInWalk = 0; // the objects the walk under way set
-    // A field through containers ("Sets[].Items[].MaxQuantity"): its steps; the objects walked are kept in originals
+    // A field through containers ("Sets[].Items[].MostHeld"): its steps; the objects walked are kept in originals
     // (their value unused), each instance of the field set in spots, per object, in the order the walk finds them.
     std::vector<std::string> steps;
     struct Spotted {

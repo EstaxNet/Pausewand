@@ -876,7 +876,7 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
                 access_.read(row + static_cast<std::uintptr_t>(grouped->offset), &value, static_cast<std::size_t>(std::clamp(grouped->size, 1, 8)));
                 for (const auto& [number, kind] : kinds)
                     if (number == value)
-                        category = displayName(kind); // "MemoryFlower": "Memory Flower"
+                        category = displayName(kind); // "AmberFlower": "Amber Flower"
             } else if (grouped && (grouped->type == "TextProperty" || keyedKey_ >= 0))
                 if (std::string subhead = cachedText(ue, keyOf(textName, source.categoryField), row + static_cast<std::uintptr_t>(grouped->offset));
                     !subhead.empty())

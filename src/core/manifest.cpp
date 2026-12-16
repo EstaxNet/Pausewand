@@ -970,8 +970,8 @@ std::string mapUsage(std::string_view aspect)
     return found != kUsage.end() ? found->second : "map <places|place|travel|project|label|regions|pins|pin|marker> ...";
 }
 
-// A map line's rest ("regions RegionsSubsystem.GetRegion table=/Game/... text=Name") as the older line it replaces
-// ({"mapregions", "RegionsSubsystem GetRegion /Game/... Name"}); none, with why, when it is not one.
+// A map line's rest ("regions ZonesSubsystem.GetRegion table=/Game/... text=Name") as the older line it replaces
+// ({"mapregions", "ZonesSubsystem GetRegion /Game/... Name"}); none, with why, when it is not one.
 std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view rest, std::string& why)
 {
     std::string error;

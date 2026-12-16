@@ -26,6 +26,10 @@ date; until then, everything is under "Unreleased".
 - Unreal kit, maps: a town's own map inside the world's, shown when the character is there; the regions of a game that outlines them with splines (`map regions outlines:<class> key=... names=...`).
 - Unreal kit: `each <label> <class>>` calls a library's function again and again (a stock kept full), and a choice's field may be in a named entry of a table the game keeps out of reflection (`0xD8[Backpack/32].0xC:i32`).
 
+### Changed
+
+- `Pausewand.log`: with a sealed pack, the game's own names are written as short codes and its addresses left out. What was found, what failed and why stay readable; a plain manifest's log is as before.
+
 ### Fixed
 
 - Unreal kit: pictures, maps and tables are loaded in the background. The game was made to wait for each load, and one asked while it was making an object froze it for good.
@@ -131,7 +135,7 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - Themes: `text.scale` makes running text larger (0.8 to 1.5 times), for a narrow or small font.
-- Unreal: `set` and `choice ... times` reach a field through arrays and maps (`Sets[].Items[].MaxQuantity`, `Overrides{}.Limit`), and `where <field>=<names>` keeps to the elements whose object, name or gameplay tag there (or map key, `where key=`) is one of them: a store's coins among its stock. A path may end on the elements themselves (`Cooldowns{}`, a map of numbers), and `where key=` reads text keys too.
+- Unreal: `set` and `choice ... times` reach a field through arrays and maps (`Sets[].Items[].MostHeld`, `Overrides{}.Limit`), and `where <field>=<names>` keeps to the elements whose object, name or gameplay tag there (or map key, `where key=`) is one of them: a store's coins among its stock. A path may end on the elements themselves (`Cooldowns{}`, a map of numbers), and `where key=` reads text keys too.
 - Unreal: `literal` changes a float constant too (a number in place of true or false: a timer's time), and `with <text>` keeps to the calls that also pass that text (the timer's function name).
 
 ## [0.7.0] - 2026-12-10

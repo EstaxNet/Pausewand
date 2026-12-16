@@ -5,6 +5,7 @@
 // modules of every engine; each passes its own parser. Header only: a module that opens packs includes its keys
 // (pack_keys.inc, XM_PACK_KEYS) before this file, so that they stay in its own code.
 
+#include "core/log_codes.hpp"
 #include "core/manifest.hpp"
 #include "pack/pack.hpp"
 #include "stored.hpp"
@@ -12,8 +13,11 @@
 #include <pausewand.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -23,6 +27,32 @@
 #include <vector>
 
 namespace xm::modules {
+
+// The module's lines in the player's log, coded (core/log_codes.hpp) until a manifest allows them as they are: a plain
+// one, or a pack sealed with a "development" file, which the creators' deploy adds and no archive for players has.
+inline const PwHost* g_logHost = nullptr;                     // the menu's own, set by codedHost
+inline std::atomic<bool> g_logCoded{true};
+inline std::optional<std::array<std::uint8_t, 32>> g_logKey;  // set by openPack, at start, before any other thread
+
+// A name's code: "#" and the first 3 bytes of its hash with the packs' secret (tools/log_names.py, the creators', reads
+// them back). Without the keys, "#?".
+inline std::string logCode(std::string_view name)
+{
+    const auto hash = g_logKey ? xm::pack::versionSecret(*g_logKey, name) : std::nullopt;
+    return hash ? std::format("#{:02x}{:02x}{:02x}", (*hash)[0], (*hash)[1], (*hash)[2]) : "#?";
+}
+
+// The menu's host with that log: what a module keeps and uses from its start.
+inline const PwHost* codedHost(const PwHost* host)
+{
+    static PwHost copy{};
+    g_logHost = host;
+    std::memcpy(&copy, host, std::min<std::size_t>(host->size, sizeof(PwHost)));
+    copy.log = [](const PwHost*, const char* text) {
+        g_logHost->log(g_logHost, g_logCoded && text ? xm::coded(text, logCode).c_str() : text);
+    };
+    return &copy;
+}
 
 // What a sealed pack holds, opened with the keys this module was built with; nullopt if it has none.
 // A debugger is attached to this process: a sealed pack is not opened then (someone reading the module as it runs would
@@ -45,6 +75,7 @@ inline std::optional<xm::pack::Files> openPack(const std::string& content, std::
         for (std::size_t i = 0; i < secret.size(); ++i)
             secret[i] ^= share[i];
     auto key = xm::pack::versionSecret(secret, xm::menuVersion()); // packs are sealed for one menu version
+    g_logKey = xm::pack::versionSecret(secret, "log");             // the same for every version: old logs stay readable
     SecureZeroMemory(secret.data(), secret.size());
     if (!key) {
         error = "no key for this menu's version";
@@ -119,6 +150,8 @@ auto findManifest(const PwHost* host, Parse parse, const std::function<bool(std:
             theme = *sealed;
         if (const std::string* sealed = ours ? xm::pack::find(*files, "translations") : nullptr)
             translations = *sealed;
+        if (ours && xm::pack::find(*files, "development"))
+            g_logCoded = false;
         if (files)
             xm::pack::wipe(*files); // the manifest's text, once parsed
         if (!manifest)
@@ -134,6 +167,7 @@ auto findManifest(const PwHost* host, Parse parse, const std::function<bool(std:
         const std::string text = stored(host, name).value_or("");
         if (!claims(text))
             continue;
+        g_logCoded = false; // a creator's own, readable as it is
         std::string error;
         auto manifest = parse(text, error);
         if (!manifest)

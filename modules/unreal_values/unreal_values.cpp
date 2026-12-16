@@ -393,7 +393,7 @@ struct GivenValues {
 };
 
 // A "{rows:...}" argument's table path, field ("" for the row's name) and the start its rows' names must have ("" for
-// all): "<path>[:<field>][@<name start>]" ("@Monster_": a glossary's creatures only).
+// all): "<path>[:<field>][@<name start>]" ("@Creature_": a glossary's creatures only).
 struct RowsSpec {
     std::string path, field, nameStart;
     bool takes(const std::string& rowName) const { return rowName.starts_with(nameStart); }
@@ -1446,6 +1446,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
 {
     if (host->version >> 16 != PW_SDK_VERSION_MAJOR || host->size < offsetof(PwHost, info) + sizeof(host->info))
         return false;
+    host = xm::modules::codedHost(host);
     g_host = host;
     calls::setWarn(say); // before the detour runs: a game call that does not come back is said in the log
     xm::setLanguageSource(host->language);

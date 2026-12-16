@@ -46,7 +46,7 @@ std::string spawnLikeSpawners(std::uintptr_t entityClass, std::string_view soul,
 // entity cannot go meanwhile (the main thread, or an entity that stays).
 std::uintptr_t entityClassOf(std::uintptr_t entity);
 
-// The value the engine uses for one of its RPG parameters (a key of its rpg_param table: "BaseInventoryCapacity"), where
+// The value the engine uses for one of its RPG parameters (a key of its rpg_param table: "BaseCarryLimit"), where
 // its code reads it: changed there, it takes effect at once, as a table mod's does at start. nullptr when not found
 // (the name unknown to the code, or no structure, or several candidates). The first call for a name searches the code
 // (a moment). Not to be kept: the game may make the structure again (a save loaded), each call gives where it is now.

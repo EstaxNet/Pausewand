@@ -35,12 +35,24 @@ bool isError(const std::string& text)
     return false;
 }
 
-// The same error with other numbers (an address, a time) is the same error.
+// Whether a name's code (core/log_codes.hpp's, as the modules write them: "#1a2b3c") starts at `at`.
+constexpr std::size_t kCodeLength = 7; // "#" and 6 digits
+bool codeAt(const std::string& text, std::size_t at)
+{
+    const std::size_t end = at + kCodeLength;
+    return text[at] == '#' && text.size() >= end && text.find_first_not_of("0123456789abcdef", at + 1) >= end &&
+           (text.size() == end || !std::isalnum(static_cast<unsigned char>(text[end])));
+}
+
+// The same error with other numbers (an address, a time) is the same error; with another name's code, another one.
 std::string shape(const std::string& text)
 {
     std::string out;
     for (std::size_t i = 0; i < text.size(); ++i) {
-        if (std::isdigit(static_cast<unsigned char>(text[i]))) {
+        if (codeAt(text, i)) {
+            out += text.substr(i, kCodeLength);
+            i += kCodeLength - 1;
+        } else if (std::isdigit(static_cast<unsigned char>(text[i]))) {
             while (i + 1 < text.size() && std::isalnum(static_cast<unsigned char>(text[i + 1])))
                 ++i;
             out += '#';

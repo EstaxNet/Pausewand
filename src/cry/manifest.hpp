@@ -206,7 +206,7 @@ struct MapPins {
         std::string module;
         std::uint32_t offset = 0, manager = 0, list = 0, item = 0, shape = 0, place = 0, state = 0;
     };
-    std::string typesPak, typesFile, names; // the table; its label keys' prefix ("ui_maplegend_")
+    std::string typesPak, typesFile, names; // the table; its label keys' prefix ("ui_mapkey_")
     std::vector<syntax::PinKind> kinds;     // their types: label keys without the prefix, in any case
     std::optional<States> states;
 };

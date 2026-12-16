@@ -832,7 +832,7 @@ std::optional<Camera> cameraOf(const std::vector<std::string>& words, std::strin
     return Camera{*place, *matrix, *fov, options.flags.contains("yup"), widest};
 }
 
-// A characters line's name= ("60:NpcParam@C:18"); none when it does not read.
+// A characters line's name= ("60:FoeTable@C:18"); none when it does not read.
 std::optional<CharacterName> characterNameOf(std::string_view text)
 {
     const std::size_t first = text.find(':'), last = text.rfind(':');

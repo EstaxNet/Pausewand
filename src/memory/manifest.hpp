@@ -17,7 +17,7 @@
 //     base <name> +code <signature>     a function's address: the signature's match itself (for give)
 //     write [world] <label> <place> <hex>=<byte|int|float>:<number>...   a button on the Player page, or the World
 //                                       page, writing those values at the place (plus each offset) once, a save in
-//                                       ("WorldAreaTime 0 28=int:6 2C=int:0 30=int:0": the hour the game goes to)
+//                                       ("HourBase 0 28=int:6 2C=int:0 30=int:0": the hour the game goes to)
 //     hold [world] <label> <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   a switch on the Player page (or
 //                                       the World page) keeping that value there
 //                                       while on (one byte, or four; bit: only those bits of the byte set, 0 the
@@ -35,7 +35,7 @@
 //                                       times a second (a load remakes it); 1 gives it back
 //     multiplier [world] <label> <factors> <Table> <byte|u16|int|float>@<hex>...   the same choice multiplying those
 //                                       fields of every row of the table (params line): each row's own times it, rounded
-//                                       and kept within the field's range ("NpcParam int@2C": the runes each foe
+//                                       and kept within the field's range ("FoeTable int@2C": the runes each foe
 //                                       gives); 1 gives the rows' own back
 //     patch <label> <base>[+<hex>] <hex byte>...   a switch on the Player page writing those bytes into the game's
 //                                       code at a +code base's match (plus the offset) while on, its own bytes given
@@ -171,7 +171,7 @@
 //                                       text first and its three floats at position= (in its own map's frame, turned
 //                                       into the character's through the area, located and position lines)
 //     mark <label> icon=<icon> +asset <prefix>...   a switch of the page over the assets line's objects whose name
-//                                       starts with one of the prefixes ("+asset AEG099_630 AEG099_631": chests)
+//                                       starts with one of the prefixes ("+asset OBJ012_630 OBJ012_631": chests)
 //     eventflags <place> divisor=<hex> size=<hex> blocks=<hex> tree=<hex>   the game's event flags: the place gives
 //                                       their manager, holding at those offsets the divisor (flag / divisor: its
 //                                       block's key, the rest its bit, the highest of a byte first), a block's bytes,
