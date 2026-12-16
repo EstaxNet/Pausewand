@@ -169,7 +169,7 @@ target_link_libraries(red4_values PRIVATE xm_core xm_red4 xm_pack)
 
 # Memory kit: manifests of values found from the executable's code by signatures, then followed through pointers
 # (src/memory), for an engine with no names to read.
-add_library(xm_memory STATIC src/memory/manifest.cpp src/memory/texts.cpp src/memory/archives.cpp src/memory/mapfiles.cpp)
+add_library(xm_memory STATIC src/memory/manifest.cpp src/memory/texts.cpp src/memory/timeact.cpp src/memory/archives.cpp src/memory/mapfiles.cpp)
 target_include_directories(xm_memory PUBLIC src)
 target_link_libraries(xm_memory PUBLIC xm_core)
 

@@ -96,10 +96,17 @@ std::deque<GameJob> g_gameJobs;                  // under g_gameJobsLock
 std::atomic<bool> g_gameJobsWaiting{false};      // some are queued: checked first, without the lock
 std::atomic<bool> g_tickHooked{false};           // the tick function detoured: jobs go to the game's thread
 std::atomic<DWORD> g_workerThread{0};            // the worker's id, for the log
+std::atomic<std::chrono::steady_clock::time_point> g_asked{}; // when the game was last asked something (askGame)
+std::atomic<bool> g_paused{false};
 
 bool expired(const GameJob& job, std::chrono::steady_clock::time_point now)
 {
     return now > job.until;
+}
+
+void askGame()
+{
+    g_asked = std::chrono::steady_clock::now();
 }
 
 // Before the tick function, on the game's thread: the jobs queued, never waiting for the lock (taken: the next call).
@@ -113,6 +120,7 @@ void onTick()
         if (!lock.owns_lock())
             return;
         jobs.swap(g_gameJobs);
+        askGame(); // before the flag: the worker sees one or the other
         g_gameJobsWaiting.store(false, std::memory_order_release);
     }
     static std::atomic<bool> said{false};
@@ -139,6 +147,12 @@ void dropStaleGameJobs()
         say(std::format("{} gives dropped: the game did not take them within {} s", dropped, kGameJobLife.count()));
         g_host->notify(xm::tr("Load a save first"));
     }
+}
+
+bool gameAsked()
+{
+    constexpr auto kLetRun = std::chrono::seconds(1);
+    return g_gameJobsWaiting.load(std::memory_order_acquire) || std::chrono::steady_clock::now() - g_asked.load() < kLetRun;
 }
 
 // Runs `job` on the game's own thread when the tick function is detoured, else on the worker.

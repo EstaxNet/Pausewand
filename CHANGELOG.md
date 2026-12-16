@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Memory kit: `patch world ... +menuopen`, written only while the menu is open (a pause); `choice ... events=`, how long animation events last; `raise ... bit:<n>@<hex>=`, one bit of every row; choice lines of one label make one choice.
+- Memory kit: `title <place>`, the game's title screen told to the menu, which shows Pausewand's logo there.
 - Unreal kit: `each ... amounts=0,100,200`, a choice giving a function the amount chosen; names by pattern in `set` and `choice` lines (`AnimMontage:Hero_*_A**`); `scale ... times own=<value>` for a field the game sets to other values for a moment.
 - REDengine 4 kit: `each=<word>,<word>` on a hold or a held choice, its calls for each word: one line for the weapon of each hand.
 - Unreal kit, listed items: for a game that keeps its items in a database, the manifest lists their ids by kind (`catalog +kind`); their names and descriptions come from the game's own function (`catalog ... title=... describe=...`), their pictures from its table, how many are carried from its count (`carried <class> <function> ...`). `text:{id}` and `-{count}` in the calls.

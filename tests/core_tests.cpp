@@ -23,6 +23,7 @@
 #include "red3/manifest.hpp"
 #include "memory/manifest.hpp"
 #include "memory/texts.hpp"
+#include "memory/timeact.hpp"
 #include "memory/archives.hpp"
 #include "memory/mapfiles.hpp"
 #include "core/detour.hpp"
@@ -4219,6 +4220,40 @@ static void memoryManifest()
     const auto logos = memoryLines("base Logos +code 48 85 D2\npatch pausewand \"Skip intro logos\" Logos+18 90 90\npatch Other Logos 90\n");
     CHECK(logos && logos->patches.size() == 2 && logos->patches[0].pausewand && logos->patches[0].label == "Skip intro logos" &&
           !logos->patches[1].pausewand);
+    // patch world +menuopen: on the World page, written while the menu is open.
+    const auto paused = memoryLines("base Pause +code 0F 84\npatch world \"Pause with the menu\" +menuopen Pause 0F 85\n");
+    CHECK(paused && paused->patches.size() == 1 && paused->patches[0].world && paused->patches[0].menuOpen && !paused->patches[0].pausewand);
+    const auto menuSlowed = memoryLines("base Speed 48 8B 05 ?? ?? ?? ??\nhold world Pause +menuopen Speed 2CC float:0.001\n");
+    CHECK(menuSlowed && menuSlowed->holds.size() == 1 && menuSlowed->holds[0].menuOpen && menuSlowed->holds[0].world);
+    // raise bit:<n>: one bit of a byte.
+    const auto oneBit = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise Parry +lower AtkParam_Npc bit:1@18A=0\n");
+    CHECK(oneBit && oneBit->raises.size() == 1 && oneBit->raises[0].fields[0].mask == 2 && oneBit->raises[0].fields[0].at == 0x18A && oneBit->raises[0].fields[0].value == 0);
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise Parry +lower AtkParam_Npc bit:8@18A=0\n"));
+    // choice events=: how long animation events last; lines of one label share their factors.
+    const std::string windowHead = "base P 48 8B 0D ?? ?? ?? ??\nparams P\nchoice Window factors=1,2 events=1000:1:64 P 10 8\n";
+    const auto window = memoryLines(windowHead + "choice Window factors=1,2 Weapons u16@C6\n");
+    CHECK(window && window->multipliers.size() == 2 && window->multipliers[0].events && window->multipliers[0].events->files == 1000 &&
+          window->multipliers[0].events->type == 1 && window->multipliers[0].events->first == 64 && !window->multipliers[1].events);
+    CHECK(!memoryLines(windowHead + "choice Window factors=1,3 Weapons u16@C6\n") && error.contains("different factors"));
+    CHECK(!memoryLines("base P 48 8B 0D ?? ?? ?? ??\nchoice Window factors=1,2 events=1000:1 P 10 8\n") && error.contains("events="));
+    {
+        // An animation events file: one animation, two events, the second of the type and first int looked for.
+        std::vector<std::uint8_t> file(0x100);
+        constexpr std::uint64_t kAt = 0x10000;
+        const auto put = [&](std::size_t at, auto value) { std::memcpy(file.data() + at, &value, sizeof(value)); };
+        put(0, 0x20454154u), put(8, 0x1000Du), put(0x54, 1u), put(0x58, kAt + 0x60);
+        put(0x60, std::uint64_t{40000}), put(0x68, kAt + 0x70);                       // the animation
+        put(0x70, kAt + 0xA0), put(0x90, 2u);                                         // its events, their count
+        put(0xA0, 0.5f), put(0xA8, 0.75f), put(0xB0, kAt + 0xE0);                      // the first
+        put(0xB8, 0.25f), put(0xC0, 0.5f), put(0xC8, kAt + 0xF0);                      // the second
+        put(0xE0, 0u), put(0xE8, kAt + 0xDC), put(0xF0, 1u), put(0xF8, kAt + 0xDC), put(0xDC, 64);
+        const auto events = xm::memory::timedEvents(file, kAt, 1, 64);
+        CHECK(events.size() == 1 && events[0].endAt == kAt + 0xC0 && events[0].from == 0.25f && events[0].to == 0.5f);
+        CHECK(xm::memory::timedEvents(file, kAt, 1, 65).empty());
+        put(0x54, 0xFFFFFFFFu), put(0x90, 0xFFFFFFFFu); // counts past the file: stops at its end
+        CHECK(xm::memory::timedEvents(file, kAt, 1, 64).size() >= 1);
+        CHECK(xm::memory::timedEvents(std::span(file).first(0x20), kAt, 1, 64).empty());
+    }
     // raise +all: the fields at 0 raised too.
     const auto everyRow = memoryLines("base P 48 8B 0D ?? ?? ?? ??\nparams P\nraise \"No stagger\" +all AtkParam_Npc byte@18B=13\n");
     CHECK(everyRow && everyRow->raises.at(0).all && !everyRow->raises[0].lower);
@@ -4321,6 +4356,9 @@ static void memoryManifest()
     CHECK(tiled && tiled->tile == 256 && tiled->area->hops.back() == 0x6D0);
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=0 World 6D0\n") && error.contains("above 0"));
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nlocated World 1E508 6C0\n") && error.contains("needs a position"));
+    const auto titled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1E508 190 68 70\narea World 1E508 6D0\ntitle World A0\n");
+    CHECK(titled && titled->title && titled->title->hops.back() == 0xA0 && !titled->located);
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\ntitle World A0\n") && error.contains("needs a position"));
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\narea Nowhere 6D0\nposition World 70\n") && error.contains("no base line names Nowhere"));
     CHECK(!memoryLines("show Runes int Nowhere 8\n") && error.contains("no base line names Nowhere"));
     CHECK(!memoryLines("base Data 48 8B\n") && error.contains("beyond the signature"));

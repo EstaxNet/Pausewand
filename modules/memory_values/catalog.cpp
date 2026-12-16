@@ -565,7 +565,7 @@ void keepSummon(void* first)
 // holding the foe's character and AI for the summon; hostile as the game made it, or an ally (the World page's switch).
 
 bool g_foesAllied = false; // the switch: written by the menu, read on the game's thread
-constexpr auto kFoeLoads = std::chrono::seconds(10); // the ash's row given back after this: the game made the foe by then
+constexpr auto kFoeLoads = std::chrono::seconds(10); // of the game running: the ash's row given back after it, the foe made by then
 
 // What a foe's summon changed, given back on the game's thread (its own fields' values before).
 struct FoeChange {
@@ -626,7 +626,12 @@ void summonFoe(const Summonable& through)
     summonNow(item, *through.line);
     const std::uint64_t summon = ++g_foeSummons;
     std::thread([summon] {
-        std::this_thread::sleep_for(kFoeLoads);
+        constexpr auto kStep = std::chrono::milliseconds(100);
+        for (auto ran = kStep * 0; ran < kFoeLoads;) { // paused by the open menu, the game makes nothing
+            std::this_thread::sleep_for(kStep);
+            if (!g_paused)
+                ran += kStep;
+        }
         onGameThread([summon] {
             if (summon == g_foeSummons)
                 giveFoeBack();

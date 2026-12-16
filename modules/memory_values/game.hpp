@@ -9,6 +9,7 @@
 #include <pausewand.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -82,6 +83,9 @@ void later(std::function<void()> job);
 void runLater();
 void onGameThread(std::function<void()> job);
 void dropStaleGameJobs();
+void askGame();   // the game is asked something now: left a moment to do it, the menu open or not (+menuopen lines)
+bool gameAsked(); // in that moment, or with jobs the game has not run yet
+extern std::atomic<bool> g_paused; // a +menuopen line is in the game: it stands still (written by the worker)
 void hookTick();
 bool tickHooked(); // gives run on the game's own thread (synchronous with its state)
 void setWorkerThread(); // the worker's id, for the log

@@ -41,6 +41,8 @@
 //                                       code at a +code base's match (plus the offset) while on, its own bytes given
 //                                       back when off; written with the game's other threads held (core/detour).
 //                                       Lines of one label make one switch (a place each)
+//     patch world <label> +menuopen ...   the same on the World page; +menuopen: written only while the menu is open too
+//                                       (hold lines too: one of a patch line's label follows its switch)
 //     show <label> <byte|int|float> <place>   a value shown at the top of the Player page
 //     amount <label> default=<n> <place> [with <place>]   an amount typed on the Player page, added to the int there at
 //                                       each Enter (a negative one takes away; never below 0); with: what was added is
@@ -55,6 +57,8 @@
 //     located <place>                   where the character stands in the area's own frame, three floats, when the
 //                                       position line's are in another (a physics block's): positions are saved from
 //                                       these, and going back moves the position by the difference
+//     title <place>                     an int, 0 while no save is loaded (the time played): with no character there
+//                                       either (position line), the game's title screen: Pausewand's logo shown
 // The Add items page, from the game's own tables and texts in memory (messages, params, items and give together):
 //     messages <place>                  the game's texts: the place holds a pointer to a table of text files (FMG,
 //                                       version 2), one per category, in the language the game runs in
@@ -240,6 +244,7 @@ struct TableField {
     enum class Width { Byte, U16, Int, Float } width = Width::Byte;
     std::uint32_t at = 0;
     std::uint32_t value = 0;
+    std::uint8_t mask = 0;      // a raise line's bit:<n>: that bit of the byte alone, its value 0 or 1; 0 for a whole field
     std::uint32_t size() const; // its bytes
 };
 
@@ -296,6 +301,7 @@ struct Hold {
     Kind kind = Kind::Byte;
     std::uint32_t value = 0;         // its bits (a float's too)
     std::uint8_t bits = 0; // bit:<n>[,<n>...]: only those bits of the byte set (value 1); 0 for a whole value
+    bool menuOpen = false; // +menuopen: held only while the menu is open too
 };
 
 // A holdmax line: ints in a row kept at their most, each one's read `max` bytes further.
@@ -318,6 +324,8 @@ struct CodePatch {
     std::string label;
     Place place;                   // a +code base and an offset, no hops
     std::vector<std::uint8_t> bytes;
+    bool world = false;            // on the World page
+    bool menuOpen = false;         // +menuopen: written only while the menu is open too
     bool pausewand = false;        // `patch pausewand`: its switch on the Pausewand page (the game's start: its logos)
 };
 
@@ -357,6 +365,13 @@ struct Multiplier {
         std::vector<ItemFilter> filters;
     };
     std::optional<Source> from;
+    // events=<n>:<type>:<first>: the place is a list of n animation events files (memory/timeact): how long their events
+    // of that type with that first int last.
+    struct Events {
+        std::uint32_t files = 0, type = 0;
+        std::int32_t first = 0;
+    };
+    std::optional<Events> events;
 };
 
 // A field a summoner, summoner keep or summoner remove line writes, or an if condition reads.
@@ -534,6 +549,7 @@ struct Manifest {
     std::vector<Raise> raises;           // raise lines: with params
     std::optional<Place> position, area; // position and area lines: both or neither
     std::optional<Place> located;        // the located line: with position
+    std::optional<Place> title;          // the title line: with position
     std::uint32_t tile = 0;              // the area line's tile size, 0 without
     std::optional<Place> messages, params; // messages and params lines
     std::vector<ItemGroup> items;          // items lines, in the page's order

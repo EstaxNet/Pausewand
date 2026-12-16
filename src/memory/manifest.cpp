@@ -486,6 +486,16 @@ std::optional<std::vector<TableField>> tableFieldsOf(const std::vector<std::stri
 std::optional<TableField> raisedFieldOf(std::string_view word)
 {
     const std::size_t equal = word.find('=');
+    constexpr std::string_view kBit = "bit:";
+    if (equal != std::string_view::npos && word.starts_with(kBit)) { // bit:<n>@<hex>=<0|1>: one bit of a byte
+        const std::size_t at = word.find('@');
+        const auto bit = at < equal ? wholeNumber<std::uint32_t>(word.substr(kBit.size(), at - kBit.size())) : std::nullopt;
+        const auto offset = bit ? wholeNumber<std::uint32_t>(word.substr(at + 1, equal - at - 1), 16) : std::nullopt;
+        const auto value = wholeNumber<std::uint32_t>(word.substr(equal + 1));
+        if (!offset || *bit > 7 || !value || *value > 1)
+            return std::nullopt;
+        return TableField{TableField::Width::Byte, *offset, *value, static_cast<std::uint8_t>(1u << *bit)};
+    }
     auto field = equal == std::string_view::npos ? std::nullopt : tableFieldOf(word.substr(0, equal));
     if (!field)
         return std::nullopt;
@@ -543,7 +553,7 @@ std::optional<Raise> raiseOf(const std::string& rest, std::string& why)
     for (std::size_t k = 1; k < words.size(); ++k) {
         const auto field = raisedFieldOf(words[k]);
         if (!field) {
-            why = words[k] + ": byte@<hex>=<0 to 255>, u16@<hex>=<0 to 65535>, int@<hex>=<n> or float@<hex>=<x>";
+            why = words[k] + ": bit:<0 to 7>@<hex>=<0|1>, byte@<hex>=<0 to 255>, u16@<hex>=<0 to 65535>, int@<hex>=<n> or float@<hex>=<x>";
             return std::nullopt;
         }
         raise.fields.push_back(*field);
@@ -917,14 +927,14 @@ std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
     // `pausewand` first: the switch on the menu's own page (what the game does before any save: its logos).
     constexpr std::string_view kMenuPage = "pausewand ";
     const bool pausewand = rest.starts_with(kMenuPage);
-    const auto row = syntax::row(pausewand ? rest.substr(kMenuPage.size()) : rest, syntax::Pages::Player, why);
+    const auto row = syntax::row(pausewand ? rest.substr(kMenuPage.size()) : rest, pausewand ? syntax::Pages::Player : syntax::Pages::PlayerOrWorld, why);
     const std::vector<std::string> words = row ? wordsOf(row->payload) : std::vector<std::string>{};
-    if (!row || !syntax::onlyKnown(*row, {}, {}, why) || words.size() < 2 || words.size() - 1 > kMostBytes)
+    if (!row || !syntax::onlyKnown(*row, {}, {"menuopen"}, why) || words.size() < 2 || words.size() - 1 > kMostBytes)
         return std::nullopt;
     const auto place = placeOf({words.front()});
     if (!place)
         return std::nullopt;
-    CodePatch patch{row->label, *place, {}, pausewand};
+    CodePatch patch{row->label, *place, {}, row->page == syntax::Page::World, row->flags.contains("menuopen"), pausewand};
     for (std::size_t k = 1; k < words.size(); ++k) {
         const auto byte = words[k].size() == 2 ? wholeNumber<std::uint32_t>(words[k], 16) : std::nullopt;
         if (!byte) {
@@ -1388,6 +1398,10 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "fov needs a params line: the table it changes";
     if (!manifest.raises.empty() && !manifest.params)
         return "raise lines need a params line: the tables they change";
+    for (const Multiplier& a : manifest.multipliers) // lines of one label make one choice
+        for (const Multiplier& b : manifest.multipliers)
+            if (a.label == b.label && (a.factors != b.factors || a.world != b.world))
+                return std::format("choice {}: its lines give different factors or pages", a.label);
     if (std::ranges::any_of(manifest.multipliers, [](const Multiplier& line) { return !line.table.empty(); }) && !manifest.params)
         return "a multiplier of a table's field needs a params line";
     if (std::string overlap = raiseOverlap(manifest.raises); !overlap.empty())
@@ -1420,6 +1434,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "freecamerahold and freecameramove need a freecamera line, and all of them a camera line (the view they turn as)";
     if (manifest.located && !manifest.position)
         return "located needs a position line: the coordinates it moves";
+    if (manifest.title && !manifest.position)
+        return "title needs a position line: no character there at the title screen";
     if (manifest.position.has_value() != manifest.area.has_value())
         return "position and area go together: the coordinates and the map they belong to";
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "memory")
@@ -1546,7 +1562,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
         } else if (key == "hold") {
             const std::string usage = std::format("hold [world] <label> {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
-            auto row = placeRow({}, syntax::Pages::PlayerOrWorld);
+            auto row = placeRow({}, syntax::Pages::PlayerOrWorld, {"menuopen"});
             // bit:<n>[,<n>...]: some bits of a byte, each 0 to 7; held as the byte kind, its value 1.
             std::uint8_t bits = 0;
             if (row && row->second.size() >= 2 && row->second.back().starts_with(kBitValue)) {
@@ -1562,7 +1578,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const auto place = value ? placed(row->second) : std::nullopt;
             if (!place)
                 return bad(usage);
-            manifest.holds.push_back({row->first.page == syntax::Page::World, row->first.label, *place, value->first, value->second, bits});
+            manifest.holds.push_back({row->first.page == syntax::Page::World, row->first.label, *place, value->first, value->second, bits,
+                                      row->first.flags.contains("menuopen")});
         } else if (key == "patch") {
             auto patch = patchOf(rest, why);
             if (!patch)
@@ -1581,7 +1598,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.shows.push_back({row->first.label, *kind, *place});
         } else if (key == "choice") {
             const std::string usage = std::format("choice [world] <label> factors=<1,1.5,2...> {}", kPlaceUsage);
-            auto row = placeRow({"from", "factors"}, syntax::Pages::PlayerOrWorld);
+            auto row = placeRow({"from", "factors", "events"}, syntax::Pages::PlayerOrWorld);
             auto factors = row ? syntax::numbers(row->first.option("factors")) : std::nullopt;
             if (factors && (std::ranges::find(*factors, 1.0f) == factors->end() ||
                             std::ranges::any_of(*factors, [](float factor) { return factor <= 0; })))
@@ -1600,6 +1617,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 row->second.erase(filtersAt, row->second.end());
             auto fields = factors ? tableFieldsOf(row->second) : std::nullopt;
             const std::string from = row ? row->first.option("from") : std::string{};
+            std::optional<Multiplier::Events> events;
+            if (const std::string wanted = row ? row->first.option("events") : std::string{}; !wanted.empty()) {
+                constexpr std::uint32_t kMostFiles = 10000;
+                const std::size_t one = wanted.find(':'), two = one == std::string::npos ? one : wanted.find(':', one + 1);
+                const auto files = wholeNumber<std::uint32_t>(std::string_view(wanted).substr(0, one));
+                const auto type = two == std::string::npos ? std::nullopt : wholeNumber<std::uint32_t>(std::string_view(wanted).substr(one + 1, two - one - 1));
+                const auto first = type ? wholeNumber<std::int32_t>(std::string_view(wanted).substr(two + 1)) : std::nullopt;
+                if (!files || !*files || *files > kMostFiles || !first || fields || !from.empty())
+                    return bad(std::format("choice <label> factors=<factors> events=<files>:<type>:<first int> {}", kPlaceUsage));
+                events = Multiplier::Events{*files, *type, *first};
+            }
             if (!from.empty() || !filters.empty()) {
                 const std::size_t colon = from.find(':');
                 const auto field = colon == std::string::npos ? std::nullopt : tableFieldOf(std::string_view(from).substr(colon + 1));
@@ -1613,7 +1641,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 const auto place = factors ? placed(row->second) : std::nullopt;
                 if (!place)
                     return bad(usage + " or <Table> <byte|u16|int|float>@<hex>...");
-                manifest.multipliers.push_back({world, row->first.label, *factors, *place, {}, {}});
+                manifest.multipliers.push_back({world, row->first.label, *factors, *place, {}, {}, {}, events});
             }
         } else if (key == "amount") {
             const std::string usage = std::format("amount <label> default=<n> {} [with {}]", kPlaceUsage, kPlaceUsage);
@@ -1626,7 +1654,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!place || (hasWith && !with))
                 return bad(usage);
             manifest.amounts.push_back({row->first.label, row->first.option("default"), *place, with});
-        } else if (key == "position" || key == "area" || key == "located") {
+        } else if (std::optional<Place>* const own = key == "position" ? &manifest.position
+                                                     : key == "area"   ? &manifest.area
+                                                     : key == "located" ? &manifest.located
+                                                     : key == "title"   ? &manifest.title
+                                                                        : nullptr) {
             std::vector<std::string> words = wordsOf(rest);
             constexpr std::string_view kTile = "tile=";
             if (key == "area" && !words.empty() && words.front().starts_with(kTile)) {
@@ -1639,7 +1671,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const auto place = placed(words);
             if (!place)
                 return bad(std::format("{} {}", key, kPlaceUsage));
-            (key == "position" ? manifest.position : key == "area" ? manifest.area : manifest.located) = *place;
+            *own = *place;
         } else if (key == "messages" || key == "params") {
             const auto place = placed(wordsOf(rest));
             if (!place)
