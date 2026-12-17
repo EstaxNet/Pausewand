@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-17
+
 ### Added
 
 - CryEngine kit: `switch ... +object <class> <hex>=<n>`, a number of one of the engine's own objects held while on (a table emptied).

@@ -102,6 +102,13 @@ What changes from version to version is in the [changelog](CHANGELOG.md).
 The runtime and the engine kits are under the [Mozilla Public License 2.0](LICENSE): changes to these files are
 published under the same license, while modules, in files of their own, may use any license, closed ones included. The
 SDK (`sdk/`) and the examples (`examples/`) are under the [MIT License](sdk/LICENSE), so they can go into a module of
-any license. Code from other projects keeps its notice in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+any license.
+
+The support of a game, shipped as a sealed pack (`.pwpack`), is a separate work and not covered by these licenses: it
+belongs to its author, all rights reserved unless they say otherwise. Please do not extract, modify or redistribute one
+without their permission. You are free to write your own: the [manifest format](docs/manifest.md) is documented. The
+licenses do not cover the Pausewand name and logo either: a modified version needs its own.
+
+Code from other projects keeps its notice in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Game names in this repository describe compatibility only. Pausewand is not affiliated with any game publisher.
