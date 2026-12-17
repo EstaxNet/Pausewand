@@ -13,6 +13,8 @@
 #include <pausewand.h>
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -56,10 +58,23 @@ inline const PwHost* codedHost(const PwHost* host)
 
 // What a sealed pack holds, opened with the keys this module was built with; nullopt if it has none.
 // A debugger is attached to this process: a sealed pack is not opened then (someone reading the module as it runs would
-// see the key and the manifest). Not a lock: it is turned off in minutes; it keeps a casual look out.
+// see the key and the manifest on the stack, right after the shares are XORed back). Not a lock: a determined reverser
+// who owns the game single-steps anyway; it raises the bar past the easy attach-and-read. Each check must fail open
+// (an API that fails means "no debugger"), never block a legitimate player.
 inline bool beingDebugged()
 {
-    return IsDebuggerPresent() != FALSE;
+    if (IsDebuggerPresent())
+        return true;
+#if defined(_M_X64)
+    // PEB.BeingDebugged read straight from the TEB: a hooked IsDebuggerPresent cannot hide this one.
+    constexpr DWORD kPebPointerFromGs = 0x60;   // gs holds the PEB pointer at this offset on x64
+    constexpr std::size_t kBeingDebuggedInPeb = 0x02; // byte offset of BeingDebugged inside the PEB
+    if (reinterpret_cast<const std::uint8_t*>(__readgsqword(kPebPointerFromGs))[kBeingDebuggedInPeb])
+        return true;
+#endif
+    // A kernel or remote debugger, or one that cleared the PEB flag.
+    BOOL remote = FALSE;
+    return CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote) && remote;
 }
 
 inline std::optional<xm::pack::Files> openPack(const std::string& content, std::string& error)
