@@ -9,6 +9,12 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-18
+
+### Security
+
+- Player modules: more thorough checks before a sealed support is opened, so it is harder to read one out of a running module.
+
 ## [0.9.3] - 2026-12-17
 
 ### Added
