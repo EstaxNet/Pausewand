@@ -8,8 +8,8 @@ namespace icons {
 
 // A marker's icon, `r` its radius, on a dark disc that keeps it readable over any ground: a chest, a gem (a treasure),
 // a sword, crossed swords (an enemy), a leaf, a bag, scales (a merchant), a pin (the map's marker), a flame (a place to
-// rest: a bonfire, a site of grace), a bottle, a drop (a tear), a stone, a rune, a key, a spirit, a scroll; a ring for any
-// other name. A new name also goes in xm::knownIcon's list (src/core/manifest.cpp), which refuses any other.
+// rest: a bonfire, a site of grace), a bottle, a drop (a tear), a stone, a rune, a key, a spirit, a scroll, a coin (money);
+// a ring for any other name. A new name also goes in xm::knownIcon's list (src/core/manifest.cpp), which refuses any other.
 void draw(const PwHost& host, PwCanvas* canvas, const std::string& name, float x, float y, float r, std::uint32_t color,
           std::uint32_t shade, float scale)
 {
@@ -111,6 +111,11 @@ void draw(const PwHost& host, PwCanvas* canvas, const std::string& name, float x
         line(-0.6f, 0.55f, 0.6f, 0.55f);
         line(-0.25f, -0.2f, 0.25f, -0.2f); // writing
         line(-0.25f, 0.1f, 0.25f, 0.1f);
+    } else if (name == "coin") {
+        host.drawCircle(canvas, x, y, 0.6f * r, color, t); // the coin's rim
+        line(0.0f, -0.32f, 0.0f, 0.32f);                   // a value mark across its face
+        line(-0.18f, -0.12f, 0.18f, -0.12f);
+        line(-0.18f, 0.12f, 0.18f, 0.12f);
     } else {
         host.drawCircle(canvas, x, y, r * 0.8f, color, t);
     }

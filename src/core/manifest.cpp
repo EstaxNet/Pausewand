@@ -884,8 +884,8 @@ std::string_view menuVersion()
 
 bool knownIcon(std::string_view name)
 {
-    constexpr std::array<std::string_view, 16> kIcons = {"chest", "gem",  "sword", "swords", "leaf", "bag",    "scales", "flame",
-                                                         "pin",   "bottle", "drop", "stone", "rune", "key", "spirit", "scroll"};
+    constexpr std::array<std::string_view, 17> kIcons = {"chest", "gem",  "sword", "swords", "leaf", "bag",    "scales", "flame",
+                                                         "pin",   "bottle", "drop", "stone", "rune", "key", "spirit", "scroll", "coin"};
     return std::ranges::contains(kIcons, name);
 }
 

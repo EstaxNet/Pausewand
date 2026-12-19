@@ -603,7 +603,8 @@ screen's edge for the closest one out of view. The class may be a component's: i
 classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of merchant under one switch).
 
 - `state`: a byte reached by a path of fields from the object, and the values it must have (an interaction available,
-  not used up; a rarity).
+  not used up; a rarity). When the path ends on an array, its number of elements is tested instead: a container is
+  marked only while it still holds something (`state Inventory/Items 1-255`), so a looted one drops off the map.
 - `named`: the object such a path leads to, by name (a chest's loot table).
 - `tagged`: an array of names (FName) such a path leads to holds that name: a character's own list of whom it fights
   (`tagged Stats/FoeTags Player`).
@@ -635,7 +636,7 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   at the top of the screen.
 - `icon=`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
   `leaf`, `bag`, `scales` (a merchant), `flame` (a place to rest), `pin`, `bottle`, `drop`, `stone`, `rune`, `key`,
-  `spirit`, `scroll` (another name is refused); a ring without. The map's marker is a pin.
+  `spirit`, `scroll`, `coin` (money) (another name is refused); a ring without. The map's marker is a pin.
 
 Paths go through objects with `/` and into structures with `.` (`Config.Item`); the last step may be an entry of a map
 whose keys are a byte or an int, read as a float (`Stats/Stats[1]`, a character's health in its stats map), or a float the game keeps out of

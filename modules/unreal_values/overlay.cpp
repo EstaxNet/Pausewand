@@ -684,6 +684,8 @@ std::optional<objects::FieldAt> lineField(const xm::unreal::Reader& ue, std::uin
     return base ? objects::fieldAt(ue, *g_host, base, path.substr(1)) : std::nullopt;
 }
 
+constexpr std::uintptr_t kArrayCountAt = 8; // a TArray: the elements' pointer (8 bytes), then their count (int32)
+
 bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line, bool states)
 {
     for (const xm::ManifestDetect::Condition& condition : line.conditions) {
@@ -695,6 +697,11 @@ bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
             return false;
         if (!condition.tag.empty()) {
             if (!objects::namesHold(ue, *g_host, at, condition.tag))
+                return false;
+        } else if (condition.name.empty() && field->field.type == "ArrayProperty") {
+            // An array state tests how many elements it holds: a looted container is empty (its items array at 0).
+            std::int32_t count = 0;
+            if (!readGame(at + kArrayCountAt, &count, sizeof(count)) || count < condition.min || count > condition.max)
                 return false;
         } else if (condition.name.empty()) {
             std::uint8_t state = 0;
