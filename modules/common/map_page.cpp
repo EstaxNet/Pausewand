@@ -71,13 +71,29 @@ struct Press {
 };
 std::optional<Press> g_press;
 
-// Canvas coordinates of a layer's first-level pixels.
+// Canvas coordinates of a layer's first-level pixels. `cx`, `cy` are where the view's centre lands on the canvas (the
+// Map tab: the canvas middle; the minimap: its frame's middle), `clip*` the rectangle tiles are cut to (the Map tab:
+// the whole canvas; the minimap: its frame).
 struct Screen {
     float width, height;
     const View& view;
-    float x(double u) const { return width / 2 + static_cast<float>((u - view.centre.u) * view.zoom); }
-    float y(double v) const { return height / 2 - static_cast<float>((v - view.centre.v) * view.zoom); } // v up
+    float cx, cy;
+    float clipL, clipT, clipR, clipB;
+    float x(double u) const { return cx + static_cast<float>((u - view.centre.u) * view.zoom); }
+    float y(double v) const { return cy - static_cast<float>((v - view.centre.v) * view.zoom); } // v up
 };
+
+// drawImage with its destination cut to [l,t,r,b] and its texture coordinates cut to match. True when nothing is
+// missing (fully outside counts as nothing to draw, not a miss). The overlay has no clip, so tiles are cut by hand.
+bool drawImageClamped(PwCanvas* canvas, void* picture, float x0, float y0, float x1, float y1, float l, float t, float r, float b)
+{
+    const float cx0 = std::max(x0, l), cy0 = std::max(y0, t), cx1 = std::min(x1, r), cy1 = std::min(y1, b);
+    if (cx1 <= cx0 || cy1 <= cy0 || x1 <= x0 || y1 <= y0)
+        return true; // outside the frame, or a zero-size tile: nothing to draw
+    const float u0 = (cx0 - x0) / (x1 - x0), u1 = (cx1 - x0) / (x1 - x0);
+    const float v0 = (cy0 - y0) / (y1 - y0), v1 = (cy1 - y0) / (y1 - y0);
+    return g_host->drawImage(canvas, picture, cx0, cy0, cx1, cy1, u0, v0, u1, v1, 0xFFFFFFFF);
+}
 
 // The finest level the zoom needs: the coarsest one still at least one tile pixel per screen pixel.
 std::size_t levelFor(const Layer& layer, double zoom)
@@ -109,11 +125,23 @@ bool drawLevel(PwCanvas* canvas, std::size_t index, const Screen& screen, std::s
             void* picture = g_source.tile(index, level, x, y, pending);
             const float x0 = screen.x(firstU(x * w)), x1 = screen.x(firstU((x + 1) * w));
             const float y0 = screen.y(firstV((y + 1) * h)), y1 = screen.y(firstV(y * h));
-            if (pending || (picture && !g_host->drawImage(canvas, picture, x0, y0, x1, y1, 0, 0, 1, 1, 0xFFFFFFFF)))
+            if (pending || (picture && !drawImageClamped(canvas, picture, x0, y0, x1, y1, screen.clipL, screen.clipT, screen.clipR, screen.clipB)))
                 whole = false;
         }
     return whole;
 }
+
+// --- Minimap (SDK overlay) ---------------------------------------------------------------------------------------
+// The game's own map in a screen corner, centred on the character, drawn each frame the menu is closed. It reuses the
+// Map tab's tiles and snapshot through g_source. The overlay has no clip, so each tile is cut to the minimap's frame
+// by hand (drawImageClamped). The render thread only; g_source is read-only once g_sourceSet.
+constexpr float kMiniSide = 220;                   // the minimap's side, menu pixels at 1080 lines
+constexpr float kMiniMargin = 28;                  // from the screen's top-right corner
+constexpr std::uint32_t kMiniBack = 0xC0101010;    // under the tiles, before they are read
+constexpr std::uint32_t kMiniBorder = 0xE0000000;  // the frame's edge
+constexpr float kMiniBorderWidth = 2;
+constexpr float kMiniPlaceScale = 0.6f;            // place dots on the minimap: smaller than the Map tab's
+constexpr long long kMiniPlacesRefreshMs = 250;    // places barely move: copy them for the minimap a few times a second, not each frame
 
 // While the map is read: the menu's own loading view over it.
 void drawLoading(PwCanvas* canvas)
@@ -1124,7 +1152,7 @@ void draw(PwCanvas* canvas, void*)
         view.centred = player.has_value();
     }
     const Layer& layer = g_source.layers[index];
-    const Screen screen{width, height, view};
+    const Screen screen{width, height, view, width / 2, height / 2, 0, 0, width, height}; // centred, tiles cut to the canvas
     const std::size_t level = levelFor(layer, view.zoom), coarsest = layer.levels.size() - 1;
     if (level != coarsest) // under the finer tiles while they are read
         drawLevel(canvas, index, screen, coarsest);
@@ -1306,6 +1334,71 @@ void reached(const Goal& goal)
 void sayGone(const std::string& name, bool gone)
 {
     g_host->notify((gone ? xm::trf("Teleported: {}", name) : xm::trf("Could not go to {}", name)).c_str());
+}
+
+void drawMinimap(PwCanvas* canvas, double zoom, int corner)
+{
+    if (!g_sourceSet.load() || g_source.layers.empty())
+        return;
+    // The frame's place and size (device pixels), and its box, drawn first: the minimap stays anchored even on the few
+    // frames where the player's position is not known yet (a load, a teleport) instead of blinking out.
+    float width = 0, height = 0, scale = 1;
+    g_host->canvasInfo(canvas, &width, &height, &scale);
+    const float side = kMiniSide * scale, margin = kMiniMargin * scale;
+    const bool left = corner == 1 || corner == 3, bottom = corner == 2 || corner == 3; // 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left
+    const float l = left ? margin : width - margin - side, r = l + side;
+    const float t = bottom ? height - margin - side : margin, b = t + side;
+    const float cx = (l + r) / 2, cy = (t + b) / 2;
+    g_host->drawRect(canvas, l, t, r, b, kMiniBack, 0, 0); // square frame box: tiles are clamped to it (no round clip)
+    // The player's layer and place: cheaply when the kit offers it (no places copied each frame), else from snapshot.
+    // Both start the kit's map thread the first time (it then reads the tiles).
+    std::size_t index = 0;
+    Point centre;
+    if (g_source.playerNow) {
+        const auto now = g_source.playerNow();
+        if (!now)
+            return;
+        index = now->first;
+        centre = now->second;
+    } else {
+        const Snapshot snap = g_source.snapshot();
+        if (!snap.playerLayer || *snap.playerLayer >= snap.player.size() || !snap.player[*snap.playerLayer])
+            return;
+        index = *snap.playerLayer;
+        centre = *snap.player[index];
+    }
+    if (index >= g_source.layers.size() || g_source.layers[index].levels.empty() || !g_source.ready(index))
+        return;
+    const double devZoom = zoom * scale;                          // screen (device) pixels per map pixel: a DPI-independent field of view
+    const View view{centre, devZoom};                            // the minimap's own view, centred on the character
+    const Screen screen{side, side, view, cx, cy, l, t, r, b};  // its frame's centre and clip, so drawLevel cuts to it
+    const Layer& layer = g_source.layers[index];
+    const std::size_t level = levelFor(layer, devZoom), coarsest = layer.levels.size() - 1;
+    if (level != coarsest) // under the finer tiles while they are read
+        drawLevel(canvas, index, screen, coarsest);
+    drawLevel(canvas, index, screen, level);
+    // Places (the Map tab's), in map coordinates: a throttled copy and its filtered list (the Map tab's own hidden-kind
+    // and spoiler filters apply), the dots smaller, those outside the frame left out. Only the projection runs each frame.
+    // shortcut: snapshot() copies every place; done a few times a second (places barely move), not each frame -- lean to a
+    // positions-only accessor if a profile ever shows this hurting.
+    static Snapshot miniPlaces;
+    static std::vector<const Place*> miniShown; // pointers into miniPlaces, refreshed with it
+    static long long miniPlacesAt = 0;
+    const long long nowMs = steadyMs();
+    if (g_source.snapshot && nowMs - miniPlacesAt > kMiniPlacesRefreshMs) {
+        miniPlaces = g_source.snapshot();
+        miniShown = index < miniPlaces.places.size() ? shownPlaces(miniPlaces.places[index]) : std::vector<const Place*>{};
+        miniPlacesAt = nowMs;
+    }
+    for (const Place* p : miniShown) {
+        const float x = screen.x(p->at.u), y = screen.y(p->at.v);
+        if (x >= l && x <= r && y >= t && y <= b)
+            drawPlace(canvas, x, y, p->kind, kindColour(p->kind), scale * kMiniPlaceScale);
+    }
+    // the character at the centre: a dot ringed dark, readable over any ground
+    g_host->drawCircle(canvas, cx, cy, (kPlayerRadius + kOutlineWidth) * scale, kOutline, 0);
+    g_host->drawCircle(canvas, cx, cy, kPlayerRadius * scale, kPlayerColour, 0);
+    g_host->drawRect(canvas, l, t, r, b, kMiniBorder, 0, kMiniBorderWidth * scale);
 }
 
 } // namespace mappage

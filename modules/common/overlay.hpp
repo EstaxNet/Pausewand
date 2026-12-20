@@ -59,6 +59,7 @@ struct Source {
     std::function<std::optional<mappage::Goal>()> goal;
     std::function<void(const mappage::Goal&)> reached;
     std::function<double()> widest; // the game's picture's widest aspect now, 0 any (screen::Frame::widest); may be empty
+    bool minimap = false; // the game has a Map tab (mappage::add): offer the Minimap switch, drawn by mappage::drawMinimap
 };
 
 // Adds the page and starts its threads. Nothing without marks, or with a menu older than SDK 1.2.

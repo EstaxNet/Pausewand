@@ -21,17 +21,22 @@ namespace screen {
 
 // The page's choices and switches, written by the menu's thread, read by the others through the functions below.
 struct Switches {
-    bool on = false, arrows = true, detector = false, radar = false, summary = false, threat = false;
-    int range = 1;   // 50 m
-    int minimum = 0; // Any
+    bool on = false, arrows = true, detector = false, radar = false, summary = false, threat = false, minimap = false;
+    int range = 1;       // 50 m
+    int minimum = 0;     // Any
+    int minimapZoom = 1;   // the Minimap's zoom choice (×1 by default)
+    int minimapCorner = 0; // the Minimap's corner choice (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
     std::unique_ptr<bool[]> shown; // one per mark line
 
     bool isOn();
+    bool minimapOn(); // the Minimap switch, read thread-safely (worker and render threads)
     bool lineShown(std::size_t line);
     bool detectorOn(); // with the overlay on
     bool threatOn();   // with the overlay on
     double rangeMetres();
     int minimumValue();
+    double minimapZoomScale(); // screen pixels per first-level map pixel, from the Minimap zoom choice
+    int minimapCornerNow();    // the Minimap corner choice (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
 };
 
 // The page's rows: the mark lines' switches (each with its description), then the module's own switches after them
@@ -51,6 +56,7 @@ struct Page {
     int minimumAtFirst = 0;
     bool threat = true;   // the Threat alert switch
     bool detector = true; // the Treasure detector switch
+    bool minimap = false; // the Minimap switch (a game with a map tab)
 };
 void addPage(const PwHost* host, Switches& switches, const Page& page);
 

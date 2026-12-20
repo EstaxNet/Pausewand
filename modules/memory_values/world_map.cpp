@@ -725,6 +725,13 @@ void add(const PwHost* host, PwPage* parent, Character character)
     source.ready = [](std::size_t index) { return index == dungeonLayer() || g_maps[index]->masksRead.load(); };
     source.middle = [](std::size_t index) { return index == dungeonLayer() ? Point{} : middleOf(*g_maps[index]); };
     source.snapshot = snapshot;
+    source.playerNow = []() -> std::optional<std::pair<std::size_t, mappage::Point>> { // the minimap's: no places copied
+        const std::lock_guard lock(g_lock);
+        startOnce();
+        if (!g_playerLayer || *g_playerLayer >= g_player.size() || !g_player[*g_playerLayer])
+            return std::nullopt;
+        return std::pair<std::size_t, mappage::Point>{*g_playerLayer, *g_player[*g_playerLayer]};
+    };
     source.go = go;
     source.guide = [](std::size_t layer, const mappage::Place& place) -> std::optional<std::array<double, 3>> {
         const auto map = mapOf(layer);

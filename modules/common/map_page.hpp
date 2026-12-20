@@ -12,10 +12,12 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct PwHost;
 struct PwPage;
+struct PwCanvas;
 
 namespace mappage {
 
@@ -88,6 +90,9 @@ struct Source {
     std::function<bool(std::size_t layer)> ready; // its tiles can be asked (false: the loading view)
     std::function<Point(std::size_t layer)> middle; // where to look until the character is known
     std::function<Snapshot()> snapshot;           // each frame; the first call may start the kit's work
+    // The player's layer and where it is on it, cheaply (no places copied), for the minimap each frame; none when not
+    // known yet. May be empty: the minimap then falls back to snapshot(). Starts the kit's work like snapshot() does.
+    std::function<std::optional<std::pair<std::size_t, Point>>()> playerNow;
     // The character sent to `place` (clicked twice, on its layer's own map like the character): the kit moves it on
     // its own thread and says how it went.
     std::function<void(std::size_t layer, const Place& place)> go;
@@ -124,5 +129,10 @@ void sayGone(const std::string& name, bool gone);
 
 // The page under `parent` (the menu's root: a tab), named `title`, when the host has drawing pages.
 void add(const PwHost* host, PwPage* parent, const std::string& title, Source source);
+
+// Draws the minimap for this frame in a screen corner (the overlay's draw, menu closed): the same game map as the
+// Map tab, centred on the character, at `zoom` screen pixels per first-level map pixel, in `corner` (0 top-right,
+// 1 top-left, 2 bottom-right, 3 bottom-left). Does nothing until add() has set the source. The render thread.
+void drawMinimap(PwCanvas* canvas, double zoom, int corner);
 
 } // namespace mappage

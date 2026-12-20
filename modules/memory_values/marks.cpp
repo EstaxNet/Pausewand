@@ -788,6 +788,7 @@ void start(const PwHost* host, std::function<bool()> ready)
     source.goal = mappage::goal;
     source.widest = [] { return g_manifest->camera && !g_fullWidth ? g_manifest->camera->widest : 0; };
     source.reached = mappage::reached;
+    source.minimap = !g_manifest->worldMaps.empty(); // offer the Minimap switch where the game has a Map tab
     if (!g_manifest->overlayHides.empty())
         source.hides = [] { // the game's map, its menus: nothing over them
             return std::ranges::any_of(g_manifest->overlayHides, [](const xm::memory::Manifest::OverlayHide& line) {

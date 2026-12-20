@@ -9,6 +9,10 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Overlay: a **Minimap** — the game's own map (the Map tab's tiles) in a screen corner, centred on the character and following it, with the places the Map tab shows (its filters apply). Choices for its zoom (×0.5/×1/×2) and its corner. Shown for a game that has a world map; off by default, no cost until turned on.
+
 ## [0.9.4] - 2026-12-18
 
 ### Security

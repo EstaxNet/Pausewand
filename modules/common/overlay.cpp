@@ -143,7 +143,7 @@ void readPoints()
         // loading screen) leaves the menu invisible for the session in one CryEngine game (CHANGELOG, known issues).
         const bool crosshair = g_source.crosshairOn && g_source.crosshairOn();
         followGoal();
-        if (const bool wanted = (g_switches.isOn() || crosshair || g_guiding) && g_source.ready(); wanted != drawing) {
+        if (const bool wanted = (g_switches.isOn() || g_switches.minimapOn() || crosshair || g_guiding) && g_source.ready(); wanted != drawing) {
             drawing = wanted;
             g_host->overlay(drawing ? [](PwCanvas* canvas, void*) { draw(canvas); } : nullptr, nullptr);
         }
@@ -264,6 +264,8 @@ void draw(PwCanvas* canvas)
         return;
     if (g_source.crosshair && g_source.crosshair())
         drawCrosshair(canvas);
+    if (g_switches.minimapOn() && g_source.ready())
+        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.minimapCornerNow());
     const bool on = g_switches.isOn();
     if (!(on || g_guiding) || nowMs() - g_viewAt > kViewFreshMs)
         return;
@@ -316,6 +318,7 @@ void start(const PwHost* host, Source source)
     page.minimum = std::ranges::any_of(g_source.marks, &Mark::minimum);
     page.minimumAtFirst = kMinimumAtFirst;
     page.threat = page.detector = sounds;
+    page.minimap = g_source.minimap && PW_HAS(host, canvasPage); // the map tab (and so the minimap) needs drawing pages
     screen::addPage(host, g_switches, page);
     if (sounds)
         // Quiet too while the game hides the overlay (its photo mode, its pauses).
