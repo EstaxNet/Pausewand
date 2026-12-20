@@ -1490,6 +1490,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     access.loadClass = [](const xm::unreal::Reader& ue, const std::string& path) { return objects::loadAsset(ue, *g_host, path, true); };
     g_holder = new xm::unreal::Holder(std::move(access));
     const PwHost* gathering = rows::recorder(host); // the Player page's rows, shown in order below
+    rows::picks(manifest->picks);
     PwPage* page = addPlayerPage(gathering, *manifest);
     if (manifest->enemies)
         enemies::start(gathering, *g_holder, *manifest->enemies, manifest->hostiles,

@@ -150,6 +150,7 @@ struct Line {
     std::vector<float> options; // a choice's: its factors (the first 1) or, with `amounts`, its amounts (the first 0)
     bool amounts = false;
     bool place = false; // a button with +place: its last call gives where the character goes
+    std::string pick;   // a button's pick= (syntax::knownPick): one option of that choice row rather than a row
     bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
 };
 

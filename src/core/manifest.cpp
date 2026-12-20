@@ -1184,7 +1184,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
             if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen"}, {"effect", "grant"}, error)
                          : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map"}, error)
-                                         : syntax::onlyKnown(*row, {}, {}, error)))
+                                         : syntax::onlyKnown(*row, {"pick"}, {}, error)))
                 row.reset();
             if (row && row->flags.contains("effect") && row->flags.contains("grant"))
                 error = "+effect or +grant, not both", row.reset();
@@ -1193,6 +1193,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!row) {
                 error = syntax::at(line.number, error);
                 return std::nullopt;
+            }
+            if (const std::string pick = row->option("pick"); !pick.empty()) {
+                if (!syntax::knownPick(pick)) {
+                    error = syntax::at(line.number, syntax::kPickUsage);
+                    return std::nullopt;
+                }
+                manifest.picks[row->label] = pick;
             }
             rest = (row->quoted ? "\"" + row->label + "\"" : row->label) + " " + row->payload;
         }

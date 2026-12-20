@@ -4,11 +4,16 @@
 
 #include "rows.hpp"
 
+#include "../common/action_choice.hpp"
+
 #include <pausewand.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -32,6 +37,16 @@ PwHost g_recorder{};
 std::vector<Row> g_rows;
 std::vector<Row> g_world; // the ones the manifest's world lines send to the World page, in the same order
 std::unordered_set<std::string> g_switchChoices; // the choices that go with the switches (asSwitch)
+std::map<std::string, std::string> g_picks;       // a button label -> its pick (picks())
+// A pick's options as the buttons came, and the labels of those buttons (where the row goes: the World page if they do).
+struct Picked {
+    std::vector<xm::modules::ChoiceAction> actions;
+    std::vector<std::string> labels;
+};
+std::map<std::string, std::shared_ptr<Picked>> g_picked; // by pick
+// The rows there were when a pick's option was last recorded: a describe line while still so is the option's, not the
+// last row's (any row recorded since makes it that row's).
+std::size_t g_rowsAtPick = SIZE_MAX;
 
 // A row, with its line, on `page` of the real host.
 void add(const Row& row, PwPage* page)
@@ -53,6 +68,22 @@ const PwHost* recorder(const PwHost* real)
         g_rows.push_back({kValue, label, [label = std::string(label), value, user](const PwHost& h, PwPage* p) { h.info(p, label.c_str(), value, user); }});
     };
     g_recorder.action = [](PwPage*, const char* label, void (*run)(void*), void* user) {
+        if (const auto picked = g_picks.find(label); picked != g_picks.end()) {
+            auto& group = g_picked[picked->second];
+            const xm::syntax::Pick* pick = xm::syntax::pickNamed(picked->second);
+            if (!group && pick) { // its row, where its first button is
+                group = std::make_shared<Picked>();
+                g_rows.push_back({kOnce, pick->label, [group, pick = *pick](const PwHost& h, PwPage* p) {
+                                      xm::modules::addActionChoice(&h, p, pick.label, pick.description, group->actions);
+                                  }});
+            }
+            if (group) {
+                group->actions.push_back({label, [run, user] { run(user); }});
+                group->labels.push_back(label);
+            }
+            g_rowsAtPick = g_rows.size();
+            return;
+        }
         g_rows.push_back({kOnce, label, [label = std::string(label), run, user](const PwHost& h, PwPage* p) { h.action(p, label.c_str(), run, user); }});
     };
     g_recorder.text = [](PwPage*, const char* label, char* buffer, std::size_t size, void (*changed)(void*), void* user) {
@@ -74,10 +105,15 @@ const PwHost* recorder(const PwHost* real)
                           }});
     };
     g_recorder.describe = [](PwPage*, const char* text) {
-        if (!g_rows.empty())
+        if (!g_rows.empty() && g_rows.size() != g_rowsAtPick)
             g_rows.back().description = text;
     };
     return &g_recorder;
+}
+
+void picks(const std::map<std::string, std::string>& byLabel)
+{
+    g_picks = byLabel;
 }
 
 void asSwitch(const std::string& label)
@@ -93,8 +129,15 @@ void show(PwPage* page, const std::vector<std::string>& order, const std::vector
         return std::pair(row.kind, named - order.begin()); // not named: order.size(), after the named ones
     };
     std::ranges::stable_sort(g_rows, {}, rank);
+    // A pick's row goes where its buttons go.
+    const auto onWorld = [&](const Row& row) {
+        for (const auto& [pick, group] : g_picked)
+            if (const xm::syntax::Pick* shown = xm::syntax::pickNamed(pick); shown && row.label == shown->label)
+                return std::ranges::any_of(group->labels, [&](const std::string& label) { return std::ranges::find(world, label) != world.end(); });
+        return std::ranges::find(world, row.label) != world.end();
+    };
     for (Row& row : g_rows)
-        if (std::ranges::find(world, row.label) != world.end())
+        if (onWorld(row))
             g_world.push_back(std::move(row));
         else
             add(row, page);

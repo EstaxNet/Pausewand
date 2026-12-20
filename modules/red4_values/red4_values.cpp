@@ -11,6 +11,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/action_choice.hpp"
 #include "../common/clock.hpp"
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
@@ -1655,7 +1656,13 @@ void goToPlace(const xm::red4::Line& line)
 
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& calls)
 {
-    for (const xm::red4::Line& call : calls) {
+    const auto run = [](const xm::red4::Line& line) {
+        if (line.place)
+            goToPlace(line);
+        else
+            runCalls(line.call, line.label, xm::tr(line.label.c_str()));
+    };
+    xm::modules::addWithPicks(host, page, calls, [](const xm::red4::Line& line) { return line.pick; }, [host, page](const xm::red4::Line& call) {
         host->action(page, call.label.c_str(), [](void* user) {
             const auto* line = static_cast<const xm::red4::Line*>(user);
             if (line->place)
@@ -1664,7 +1671,7 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line
                 runCalls(line->call, line->label, xm::tr(line->label.c_str()));
         }, const_cast<xm::red4::Line*>(&call));
         host->describe(page, describedOr(call.label, kThroughGame));
-    }
+    }, run);
 }
 
 // A page's holds, switches and choices, in the manifest's order: the creator groups them (survival, combat, moving),

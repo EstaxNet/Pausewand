@@ -115,6 +115,31 @@ inline constexpr std::string_view kSectionUsage = "section <title> <row text> [r
 // written); false when either is missing or the line empty.
 bool describeLine(std::string_view rest, std::string& row, std::string& line);
 
+// A button's pick= value: the action choice row it is one option of, rather than a row of its own
+// (modules/common/action_choice.hpp makes the row): its row's label and description (the menu's own texts).
+struct Pick {
+    std::string_view name;
+    const char* label;
+    const char* description;
+};
+inline constexpr Pick kPicks[] = {
+    {"time", "Time of day", "The clock goes to the time chosen, once the choice stays on it a moment or the menu closes."},
+    {"weather", "Weather", "The weather changes to the one chosen, once the choice stays on it a moment or the menu closes."},
+    {"season", "Season", "The season changes to the one chosen, once the choice stays on it a moment or the menu closes."},
+};
+inline const Pick* pickNamed(std::string_view name)
+{
+    for (const Pick& pick : kPicks)
+        if (pick.name == name)
+            return &pick;
+    return nullptr;
+}
+inline bool knownPick(const std::string& name)
+{
+    return pickNamed(name) != nullptr;
+}
+inline constexpr const char* kPickUsage = "pick=time, weather or season";
+
 // The most options a choice of factors has: more is no row to go through one press at a time.
 inline constexpr std::size_t kMostFactors = 100;
 

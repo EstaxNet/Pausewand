@@ -127,6 +127,7 @@ struct Line {
     std::string label;
     std::string command;
     std::string amount; // an amount line's default
+    std::string pick;   // a button's pick= (syntax::knownPick): one option of that choice row rather than a row
 };
 
 // A creature the Summon page offers: its group there, the key of its name in the game's texts, its resource alias.

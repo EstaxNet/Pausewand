@@ -35,6 +35,7 @@
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
 #include "../modules/common/overlay_rules.hpp"
+#include "../modules/common/action_choice.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/outline.hpp"
 #include "unreal/containers.hpp"
@@ -4843,6 +4844,37 @@ static void cryManifest()
     CHECK(manifest->holds[1].label == "Never hungry" && manifest->holds[1].whole && manifest->holds[1].lua == "player.hunger = 100");
     CHECK(manifest->descriptions.at("Never hungry") == "Keeps the character fed.");
     CHECK(manifest->inventory());
+    // A free camera: its two parts, and the camera line it starts from.
+    const auto freeCamera = cryLines("camera return view()\nfreecamera place({x}, {y}, {z}, {dx}, {dy}, {dz}) / back()\n");
+    CHECK((freeCamera && freeCamera->freeCamera == "place({x}, {y}, {z}, {dx}, {dy}, {dz}) / back()"));
+    CHECK(!cryLines("freecamera place() / back()\n"));          // no camera line to start from
+    CHECK(!cryLines("camera return view()\nfreecamera place()\n")); // no way back
+    CHECK(!cryLines("camera local v = view()\nfreecamera place() / back()\n\treturn v\n")); // its return taken by the next line
+    const auto withKeys = cryLines("camera return view()\nfreecamera keys=Data/G.pak:Libs/k.xml saved=g/attributes.xml place() / back()\n");
+    CHECK((withKeys && withKeys->freeCameraKeys == "Data/G.pak:Libs/k.xml" && withKeys->freeCameraSaved == "g/attributes.xml" &&
+           withKeys->freeCamera == "place() / back()"));
+    CHECK(!cryLines("camera return view()\nfreecamera keys=Data/G.pak:k.xml place() / back()\n")); // keys without saved
+    // A button picked into an action choice; another pick refused.
+    const auto picked = cryLines("button world Night pick=time set_hour(23)\n");
+    CHECK((picked && picked->worldCalls.size() == 1 && picked->worldCalls[0].pick == "time" && picked->worldCalls[0].lua == "set_hour(23)"));
+    CHECK(!cryLines("button world Night pick=mood set_hour(23)\n"));
+    // Fly: its two parts, and the lines it moves the character through.
+    const auto flying = cryLines("camera return view()\nposition return where()\nteleport go({x}, {y}, {z})\nfly up() / down()\n");
+    CHECK((flying && flying->fly == "up() / down()"));
+    CHECK(!cryLines("camera return view()\nfly up() / down()\n")); // no position or teleport line
+    // The bindings: the defaults' keyboard controls, the player's replacing a whole superaction; names to key places.
+    const auto bound = cry::keybinds("<superaction name=\"up\"><action name=\"moveforward\" /><control input=\"w\" controller=\"keyboard\" />"
+                                     "<control input=\"pad_up\" controller=\"pad\" /></superaction>"
+                                     "<superaction name=\"sprint\"><control input=\"lshift\" controller=\"keyboard\" /></superaction>",
+                                     "<keybinds><superaction name=\"up\" controller=\"keyboard\"><control input=\"e\" slot=\"0\"/>"
+                                     "<control input=\"up\" slot=\"1\"/></superaction></keybinds>");
+    CHECK((bound.at("up") == std::vector<std::string>{"e", "up"} && bound.at("sprint") == std::vector<std::string>{"lshift"}));
+    CHECK(cry::profileKeybinds("<attr name=\"keybinds_settings\" value=\"&lt;keybinds&gt;&#10;&lt;control input=&quot;e&quot;/&gt;\" />") ==
+          "<keybinds>\n<control input=\"e\"/>");
+    CHECK(cry::profileKeybinds("<attr name=\"fov\" value=\"60\" />").empty()); // no bindings changed
+    CHECK(cry::keyScanCode("w") == 0x11 && cry::keyScanCode("a") == 0x1E && cry::keyScanCode("z") == 0x2C); // QWERTY places
+    CHECK(cry::keyScanCode("space") == 0x39 && cry::keyScanCode("lshift") == 0x2A && cry::keyScanCode("0") == 0x0B);
+    CHECK(cry::keyScanCode("up") == 0 && cry::keyScanCode("mouse1") == 0); // the arrows turn; no mouse buttons
     CHECK(cry::fill(manifest->give, {{"key", "abc"}, {"count", "5"}}) == "add('abc', 5)");
 
     // Half an inventory, an unknown key, a continuation with nothing before it, another engine: refused, said why.
@@ -5284,6 +5316,35 @@ void overlayRules()
     CHECK((session.done()[0] == 3)); // what the game's objects tell counts
 }
 
+// An action choice (modules/common/action_choice.hpp): only the option it stays on is done, never one gone past, never a
+// value restored with the menu closed.
+void actionChoices()
+{
+    using xm::modules::ChoiceSettle;
+    constexpr long long kSettle = ChoiceSettle::kSettleMs;
+    ChoiceSettle settle(0);
+    CHECK(!settle.look(2, false, 100)); // restored from the settings, the menu closed: not done
+    CHECK(!settle.look(2, true, 200));  // the menu opened on it: nothing chosen
+    CHECK(!settle.look(3, true, 1000)); // gone past
+    CHECK(!settle.look(4, true, 1300)); // still moving
+    CHECK(!settle.look(4, true, 1300 + kSettle - 1));
+    CHECK(settle.look(4, true, 1300 + kSettle) == 4); // stayed on it: done once
+    CHECK(!settle.look(4, true, 9000));
+    CHECK(!settle.look(5, true, 9100));
+    CHECK(settle.look(5, false, 9200) == 5); // the menu closed at once: done
+    CHECK(!settle.look(6, true, 9300));
+    CHECK(!settle.look(5, true, 9400)); // back on the one done before it settled
+    CHECK(settle.look(5, true, 9400 + kSettle) == 5); // and left there a moment: chosen again (the same hour once more)
+    CHECK(!settle.look(5, true, 9400 + 2 * kSettle));
+    CHECK(!settle.look(6, true, 9450 + 2 * kSettle));
+    CHECK(!settle.look(5, true, 9460 + 2 * kSettle));
+    CHECK(!settle.look(5, false, 9470 + 2 * kSettle)); // back on it and the menu closed at once: left as it was
+    CHECK(!settle.look(5, true, 9480 + 2 * kSettle));     // the menu open again
+    CHECK(settle.look(6, false, 9500 + 2 * kSettle) == 6); // changed and the menu closed between two looks: still chosen
+    CHECK(!settle.look(1, false, 9600 + 2 * kSettle));     // changed with the menu closed at both looks: restored
+    CHECK((xm::syntax::knownPick("weather") && !xm::syntax::knownPick("rain")));
+}
+
 int main()
 {
     codedLog();
@@ -5378,6 +5439,7 @@ int main()
     cryPakAndPictures();
     bugReport();
     overlayRules();
+    actionChoices();
 
     std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
     return failures != 0;

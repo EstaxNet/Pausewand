@@ -321,12 +321,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const bool periodRead = !row || periodOf(row->option("every"), every);
             // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
             auto [calls, off] = row && key == "hold" ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
-            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : "", key == "hold" ? kEach : ""}, {key == "button" ? kPlace : ""}, why) ||
+            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : "pick", key == "hold" ? kEach : ""}, {key == "button" ? kPlace : ""}, why) ||
                 !periodRead || !repeated(row->option(std::string(kEach)), calls, off) || !onOffRead(calls, off, key == "hold", why))
-                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>]" : "button [world] <label> [+place] <calls>");
+                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>]" : "button [world] <label> [+place] [pick=time|weather|season] <calls>");
+            if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
+                return bad(syntax::kPickUsage);
             auto& lines = key == "button" ? onPage(*row, manifest.calls, manifest.worldCalls) : onPage(*row, manifest.holds, manifest.worldHolds);
             lines.push_back({.label = row->label, .call = calls, .off = off, .every = every, .order = order,
-                             .place = row->flags.contains(std::string(kPlace))});
+                             .place = row->flags.contains(std::string(kPlace)), .pick = row->option("pick")});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();

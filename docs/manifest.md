@@ -276,7 +276,7 @@ unavailable "<label>" "<reason>" <class> <function or field>
 button, on the World page with `world`; `then <function>` after its arguments calls a function of the object the first
 one returned. Button lines with the same label make one button, which calls them in order (the first that fails stops the others);
 `button <label> wait <milliseconds>` among them (1 to 10000) runs the next ones that much later, for a game function
-that finishes its work after it returns (a save gathered, then written to a slot). `unavailable`
+that finishes its work after it returns (a save gathered, then written to a slot). With `pick=time`, `pick=weather` or `pick=season` after its label, the button is one option of a choice row instead ("Time of day", "Weather", "Season", the options in the order of their lines): the option is done once the choice has stayed on it a moment or the menu closes, so going past options does none of them, and a choice the menu restores from the player's settings is never done. `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
 

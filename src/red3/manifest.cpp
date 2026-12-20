@@ -173,8 +173,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             *single = rest;
         } else if (key == "button" || key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
-                return said(key + " [world] <label> <command>");
+            if (!row || !syntax::onlyKnown(*row, {key == "button" ? "pick" : ""}, {}, why))
+                return said(key + " [world] <label> " + (key == "button" ? "[pick=time|weather|season] " : "") + "<command>");
+            if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
+                return bad(syntax::kPickUsage);
             // An on / off line with one part left out: the trimmed line keeps only its " /" or "/ " (never a command).
             const std::string& command = row->payload;
             if (key == "switch" && (command.ends_with(" /") || command.starts_with("/ ") || command == "/"))
@@ -182,7 +184,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const bool world = row->page == syntax::Page::World;
             auto& lines = key == "button" ? (world ? manifest.worldCalls : manifest.calls)
                                           : (world ? manifest.worldToggles : manifest.toggles);
-            lines.push_back({row->label, command, {}});
+            lines.push_back({row->label, command, {}, row->option("pick")});
         } else if (key == "show") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             if (!row || !syntax::onlyKnown(*row, {}, {}, why))

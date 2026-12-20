@@ -10,6 +10,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/action_choice.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
 #include "../common/positions.hpp"
@@ -705,15 +706,18 @@ void writeNow(const xm::memory::Write& line)
 
 void addWrites(const PwHost* host, PwPage* page, bool world)
 {
-    for (const xm::memory::Write& line : g_manifest->writes) {
-        if (line.world != world)
-            continue;
+    static std::vector<xm::memory::Write> lines[2]; // this page's, apart: the page's own (never changed once built)
+    auto& here = lines[world ? 1 : 0];
+    for (const xm::memory::Write& line : g_manifest->writes)
+        if (line.world == world)
+            here.push_back(line);
+    xm::modules::addWithPicks(host, page, here, [](const xm::memory::Write& line) { return line.pick; }, [host, page](const xm::memory::Write& line) {
         host->action(page, line.label.c_str(), [](void* user) {
             const auto* line = static_cast<const xm::memory::Write*>(user);
             later([line] { writeNow(*line); });
         }, const_cast<xm::memory::Write*>(&line));
         host->describe(page, describedOr(line.label, "Done once, now."));
-    }
+    }, [](const xm::memory::Write& line) { later([&line] { writeNow(line); }); });
 }
 
 // ---- Flag buttons (flags lines): the game's function setting each event flag listed, on its thread.

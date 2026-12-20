@@ -22,7 +22,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"catalog", &Manifest::catalog}, {"give", &Manifest::give},       {"remove", &Manifest::remove},
     {"speed", &Manifest::speed},     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},   {"camera", &Manifest::camera},
-    {"overlayhide", &Manifest::overlayHide},
+    {"overlayhide", &Manifest::overlayHide}, {"freecamera", &Manifest::freeCamera}, {"fly", &Manifest::fly},
 };
 
 // The rows whose payload is Lua, each added to its list; all on the Player page (button and switch: below, with a page).
@@ -159,13 +159,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "button") {
             // +console: one of the game's console commands rather than Lua, on the World page.
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {"console"}, why))
-                return said("button [world] [+console] <label> <Lua or console command>");
+            if (!row || !syntax::onlyKnown(*row, {"pick"}, {"console"}, why))
+                return said("button [world] [+console] [pick=time|weather|season] <label> <Lua or console command>");
+            if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
+                return bad(syntax::kPickUsage);
             const bool world = row->page == syntax::Page::World, console = row->flags.contains("console");
             if (console && !world)
                 return bad("button +console: on the World page only (button world <label> +console ...)");
             auto& list = console ? manifest.commands : world ? manifest.worldCalls : manifest.calls;
             list.push_back({row->label, row->quoted, row->payload, false});
+            list.back().pick = row->option("pick");
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             if (!row || !syntax::onlyKnown(*row, {}, {"console", "object"}, why))
@@ -404,6 +407,32 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         error = "crosshair lines need mark lines: the Overlay page draws them";
         return std::nullopt;
     }
+    // A camera line answers the view: one with no return (its last part read as another line's) gives none.
+    if (!manifest.camera.empty() && manifest.camera.find("return") == std::string::npos) {
+        error = "the camera line returns no view (a line put between it and its next lines?)";
+        return std::nullopt;
+    }
+    // A freecamera line's options first: where the game keeps its key bindings.
+    for (const auto& [option, field] : {std::pair{std::string_view("keys="), &Manifest::freeCameraKeys}, {"saved=", &Manifest::freeCameraSaved}})
+        if (manifest.freeCamera.starts_with(option)) {
+            const std::size_t end = manifest.freeCamera.find(' ');
+            manifest.*field = manifest.freeCamera.substr(option.size(), end - option.size());
+            manifest.freeCamera = end == std::string::npos ? "" : manifest.freeCamera.substr(end + 1);
+        }
+    if (manifest.freeCameraKeys.empty() != manifest.freeCameraSaved.empty() ||
+        (!manifest.freeCameraKeys.empty() && manifest.freeCameraKeys.find(".pak:") == std::string::npos)) {
+        error = "a freecamera line's keys=<pak>:<file> and saved=<file> come together";
+        return std::nullopt;
+    }
+    if (!manifest.freeCamera.empty() && (manifest.camera.empty() || manifest.freeCamera.find(" / ") == std::string::npos)) {
+        error = "a freecamera line needs a camera line, and its two Lua parts split by \" / \"";
+        return std::nullopt;
+    }
+    if (!manifest.fly.empty() && (manifest.position.empty() || manifest.teleport.empty() || manifest.camera.empty() ||
+                                  manifest.fly.find(" / ") == std::string::npos)) {
+        error = "a fly line needs the position, teleport and camera lines, and its two Lua parts split by \" / \"";
+        return std::nullopt;
+    }
     if (manifest.fov.empty() != manifest.setFov.empty()) {
         error = "fov and setfov lines come together";
         return std::nullopt;
@@ -456,6 +485,94 @@ std::optional<View> parseView(std::string_view text)
     if (words >> rest || view.fov <= 0)
         return std::nullopt;
     return view;
+}
+
+namespace {
+
+// Each <control input="..."> of a keyboard superaction in `xml`, by its name; `ownOnly`: only those whose superaction says
+// controller="keyboard" itself (the player's file), else the controls saying it (the defaults file).
+std::map<std::string, std::vector<std::string>> keyboardControls(std::string_view xml, bool ownOnly)
+{
+    std::map<std::string, std::vector<std::string>> found;
+    const auto attribute = [](std::string_view tag, std::string_view name) -> std::string {
+        const std::string key = std::string(" ") + std::string(name) + "=\"";
+        const std::size_t at = tag.find(key);
+        if (at == std::string_view::npos)
+            return {};
+        const std::size_t from = at + key.size(), to = tag.find('"', from);
+        return to == std::string_view::npos ? std::string{} : std::string(tag.substr(from, to - from));
+    };
+    for (std::size_t at = xml.find("<superaction "); at != std::string_view::npos; at = xml.find("<superaction ", at + 1)) {
+        const std::size_t open = xml.find('>', at), close = xml.find("</superaction>", at);
+        if (open == std::string_view::npos || close == std::string_view::npos)
+            break;
+        const std::string_view head = xml.substr(at, open - at), body = xml.substr(open, close - open);
+        if (ownOnly && attribute(head, "controller") != "keyboard")
+            continue;
+        std::vector<std::string>& keys = found[attribute(head, "name")];
+        for (std::size_t c = body.find("<control "); c != std::string_view::npos; c = body.find("<control ", c + 1)) {
+            const std::string_view control = body.substr(c, body.find('>', c) - c);
+            if (const std::string input = attribute(control, "input"); !input.empty() && (ownOnly || attribute(control, "controller") == "keyboard"))
+                keys.push_back(input);
+        }
+    }
+    return found;
+}
+
+} // namespace
+
+std::map<std::string, std::vector<std::string>> keybinds(std::string_view defaults, std::string_view own)
+{
+    auto bound = keyboardControls(defaults, false);
+    for (auto& [name, keys] : keyboardControls(own, true))
+        bound[name] = std::move(keys);
+    return bound;
+}
+
+std::string profileKeybinds(std::string_view profile)
+{
+    constexpr std::string_view kAttribute = "name=\"keybinds_settings\" value=\"";
+    const std::size_t at = profile.find(kAttribute);
+    if (at == std::string_view::npos)
+        return {};
+    const std::size_t from = at + kAttribute.size(), to = profile.find('"', from);
+    const std::string_view value = profile.substr(from, to == std::string_view::npos ? std::string_view::npos : to - from);
+    constexpr std::pair<std::string_view, char> kEntities[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''},
+                                                               {"&#10;", '\n'}, {"&#9;", '\t'}, {"&amp;", '&'}};
+    std::string plain;
+    for (std::size_t i = 0; i < value.size();) {
+        const auto entity = std::ranges::find_if(kEntities, [&](const auto& e) { return value.substr(i).starts_with(e.first); });
+        plain += entity == std::end(kEntities) ? value[i] : entity->second;
+        i += entity == std::end(kEntities) ? 1 : entity->first.size();
+    }
+    return plain;
+}
+
+unsigned keyScanCode(std::string_view name)
+{
+    // The keys' scan codes by their QWERTY place (DirectInput's DIK_ order, which CryEngine's names follow).
+    constexpr std::string_view kLetters = "qwertyuiop", kMiddle = "asdfghjkl", kBottom = "zxcvbnm";
+    constexpr unsigned kFirstTop = 0x10, kFirstMiddle = 0x1E, kFirstBottom = 0x2C, kFirstDigit = 0x02;
+    if (name.size() == 1) {
+        const char c = name[0];
+        if (const auto at = kLetters.find(c); at != std::string_view::npos)
+            return kFirstTop + static_cast<unsigned>(at);
+        if (const auto at = kMiddle.find(c); at != std::string_view::npos)
+            return kFirstMiddle + static_cast<unsigned>(at);
+        if (const auto at = kBottom.find(c); at != std::string_view::npos)
+            return kFirstBottom + static_cast<unsigned>(at);
+        if (c >= '1' && c <= '9')
+            return kFirstDigit + static_cast<unsigned>(c - '1');
+        if (c == '0')
+            return kFirstDigit + 9;
+    }
+    constexpr std::pair<std::string_view, unsigned> kNamed[] = {
+        {"space", 0x39}, {"lshift", 0x2A}, {"rshift", 0x36}, {"lctrl", 0x1D}, {"lalt", 0x38}, {"tab", 0x0F}, {"capslock", 0x3A},
+    };
+    for (const auto& [named, scan] : kNamed)
+        if (name == named)
+            return scan;
+    return 0;
 }
 
 std::string fill(std::string lua, const std::map<std::string, std::string>& values)

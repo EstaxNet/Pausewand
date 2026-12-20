@@ -1,22 +1,26 @@
 // "Game values" module for CryEngine games: infinite health, stamina..., money and the inventory, from a manifest whose
 // lines are Lua the game's own script system runs (cry/script, cry/manifest). The counterpart of unreal_values.
 
+#include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
 #include "cry/manifest.hpp"
 #include "overlay.hpp"
 #include "world_map.hpp"
 #include "cry/pak.hpp"
+#include "../common/executable_path.hpp"
 #include "cry/script.hpp"
 #include "pack/pack.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/action_choice.hpp"
 #include "../common/clock.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
 #include "../common/fov.hpp"
+#include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
@@ -25,6 +29,7 @@
 
 #include <pausewand.h>
 #include <windows.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <array>
@@ -36,6 +41,7 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <mutex>
@@ -389,13 +395,14 @@ void addSwitch(const PwHost* host, PwPage* page, std::size_t i)
 // A call line's button: its Lua run when pressed.
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>& calls)
 {
-    for (const xm::cry::Line& call : calls) {
+    const auto run = [](const xm::cry::Line& line) { runAction(line.lua, line.label, xm::tr(line.label.c_str())); };
+    xm::modules::addWithPicks(host, page, calls, [](const xm::cry::Line& line) { return line.pick; }, [host, page](const xm::cry::Line& call) {
         host->action(page, call.label.c_str(), [](void* user) {
             const auto* line = static_cast<const xm::cry::Line*>(user);
             runAction(line->lua, line->label, xm::tr(line->label.c_str()));
         }, const_cast<xm::cry::Line*>(&call));
         host->describe(page, describedOr(call.label, "Through the game's own function: its interface and saves follow."));
-    }
+    }, run);
 }
 
 // ---- The levels page (the manifest's levels and level lines): a slider per level, the game's as last read. One the
@@ -641,20 +648,290 @@ std::optional<xm::modules::positions::Place> characterPlace()
     return xm::modules::positions::Place{place->map, place->x, place->y, place->z};
 }
 
+// Where Fly holds the character (driveFly's, and a teleport's: else Fly's next move takes it back), under g_flyLock.
+std::mutex g_flyLock;
+std::array<float, 3> g_flyPlace{};
+
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
-    return lua(xm::cry::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why);
+    if (!lua(xm::cry::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why))
+        return false;
+    const std::lock_guard lock(g_flyLock);
+    g_flyPlace = {static_cast<float>(place.x), static_cast<float>(place.y), static_cast<float>(place.z)};
+    return true;
 }
 
 // A command line's button: its console command run with the engine's dev mode on.
 void addCommands(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>& commands)
 {
-    for (const xm::cry::Line& command : commands) {
+    const auto run = [](const xm::cry::Line& line) { runAction(consoleChunk(line.lua), line.label, xm::tr(line.label.c_str()), true); };
+    xm::modules::addWithPicks(host, page, commands, [](const xm::cry::Line& line) { return line.pick; }, [host, page](const xm::cry::Line& command) {
         host->action(page, command.label.c_str(), [](void* user) {
             const auto* line = static_cast<const xm::cry::Line*>(user);
             runAction(consoleChunk(line->lua), line->label, xm::tr(line->label.c_str()), true);
         }, const_cast<xm::cry::Line*>(&command));
         host->describe(page, describedOr(command.label, "Through the game's own console command."));
+    }, run);
+}
+
+// ---- Free camera (the freecamera line): the view put where the module drives it, from its own thread about 60 times a
+// second while the game is in front and the menu closed. It starts where the camera line says the view is; the mouse or
+// the arrows turn it, the player's own movement keys move it (jump up, crouch down, sprint faster). The game gets neither
+// keyboard nor mouse meanwhile. A load takes the view back: the switch goes off.
+
+namespace freecam = xm::modules::freecam; // the controls, shared with the other kits' free cameras
+
+bool g_freeCamera = false; // the menu's switch (read through atomic_ref)
+bool g_fly = false;        // the Fly switch (read through atomic_ref): the two exclude each other
+
+// Where the free camera is and looks, in degrees as freecam counts them.
+struct CameraView {
+    float x = 0, y = 0, z = 0, yaw = 0, pitch = 0;
+};
+
+// A file's whole text, "" when it cannot be read.
+std::string fileText(const std::filesystem::path& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// The keyboard keys of each superaction as the game binds them: its defaults (the freecamera line's keys=, a file in a
+// pak), then the player's own (saved=, a profile under Saved Games); none without them, or when the defaults cannot be
+// read (said in the log).
+std::optional<std::map<std::string, std::vector<std::string>>> gameBindings()
+{
+    const xm::cry::Manifest& manifest = *g_manifest;
+    if (manifest.freeCameraKeys.empty())
+        return std::nullopt;
+    const std::size_t split = manifest.freeCameraKeys.find(".pak:") + 4; // the parser checked it is there
+    xm::cry::Pak pak;
+    std::string error;
+    const auto defaults = pak.open(xm::modules::besideExecutable(manifest.freeCameraKeys.substr(0, split)), error)
+                              ? pak.read(manifest.freeCameraKeys.substr(split + 1))
+                              : std::nullopt;
+    PWSTR saved = nullptr;
+    std::string own;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_SavedGames, 0, nullptr, &saved)))
+        own = xm::cry::profileKeybinds(fileText(std::filesystem::path(saved) / std::filesystem::path(manifest.freeCameraSaved)));
+    CoTaskMemFree(saved);
+    if (!defaults) {
+        say("free camera: the game's bindings not read (" + error + "), keys by position");
+        return std::nullopt;
+    }
+    return xm::cry::keybinds(*defaults, own);
+}
+
+// The player's movement keys (gameBindings) placed on the game window's layout: CryEngine names a key by its place, the
+// same key on QWERTY and AZERTY. Keys by position without the bindings. Said in the log.
+freecam::Keys movementKeys(HWND window)
+{
+    const auto bindings = gameBindings();
+    if (!bindings)
+        return {};
+    const auto& bound = *bindings;
+    const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window, nullptr));
+    const auto keysOf = [&](const char* superaction) {
+        std::vector<int> keys;
+        const auto found = bound.find(superaction);
+        for (const std::string& name : found == bound.end() ? std::vector<std::string>{} : found->second)
+            if (const unsigned scan = xm::cry::keyScanCode(name))
+                keys.push_back(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout)));
+        return keys;
+    };
+    freecam::Keys keys{keysOf("up"), keysOf("down"), keysOf("left"), keysOf("right"), keysOf("jump"), keysOf("toggle_crouch"), keysOf("sprint")};
+    say(std::format("free camera: the player's keys ({} forward, {} up, {} down, {} faster{})", keys.forward.size(), keys.up.size(),
+                    keys.down.size(), keys.fast.size(), keys.directions() ? "" : "; some direction unbound: keys by position"));
+    return keys;
+}
+
+// The view where the camera line says the game's camera is; none when it gives none.
+std::optional<CameraView> cameraNow()
+{
+    std::string out;
+    const auto view = lua(g_manifest->camera, out) ? xm::cry::parseView(out) : std::nullopt;
+    if (!view)
+        return std::nullopt;
+    const double* ahead = view->ahead; // freecam's view looks along +y at yaw 0, turning left as it grows, z up
+    return CameraView{static_cast<float>(view->place[0]), static_cast<float>(view->place[1]), static_cast<float>(view->place[2]),
+                      static_cast<float>(std::atan2(-ahead[0], ahead[1]) / freecam::kRadiansPerDegree),
+                      static_cast<float>(std::asin(std::clamp(ahead[2], -1.0, 1.0)) / freecam::kRadiansPerDegree)};
+}
+
+// A line's part before " / " (`second` false) or after it: the freecamera line's (puts the view somewhere / gives it
+// back) or the fly line's (takes off / lands).
+std::string partOf(const std::string& line, bool second)
+{
+    const std::size_t split = line.find(" / "); // the parser checked it is there
+    return second ? line.substr(split + 3) : line.substr(0, split);
+}
+
+// The view put at `view`; its error said once in the log.
+void placeCamera(const CameraView& view, std::string& lastError)
+{
+    const freecam::Axes axes = freecam::axesOf(view.yaw, view.pitch);
+    const auto number = [](float value) { return std::format("{}", value); };
+    std::string out;
+    const bool placed = lua(xm::cry::fill(partOf(g_manifest->freeCamera, false), {{"x", number(view.x)}, {"y", number(view.y)}, {"z", number(view.z)},
+                                                                    {"dx", number(axes.ahead[0])}, {"dy", number(axes.ahead[1])},
+                                                                    {"dz", number(axes.ahead[2])}}),
+                            out);
+    sayChanged(lastError, placed ? "" : "freecamera line: " + out);
+}
+
+constexpr float kLongestCameraStep = 0.1f; // seconds: a frame longer than this moves the camera this much at most
+
+// The seconds since `last`, which becomes now, `most` at most (a long wait: no leap): a driver's frame.
+float frameSeconds(std::chrono::steady_clock::time_point& last, float most)
+{
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - last).count();
+    last = now;
+    return std::min(seconds, most);
+}
+
+// The switch off by the module itself, the player told why.
+void dropFreeCamera(const std::string& why, const char* said)
+{
+    std::atomic_ref(g_freeCamera).store(false);
+    say("Free camera off: " + why);
+    g_host->notify(xm::tr(said));
+}
+
+// The Fly switch off by the module itself, `why` in the log.
+void dropFly(const std::string& why)
+{
+    std::atomic_ref(g_fly).store(false);
+    say("Fly off: " + why);
+}
+
+void driveFreeCamera()
+{
+    bool driven = false; // the view the module's, the keyboard and mouse held
+    CameraView view;
+    freecam::Keys keys;
+    std::string lastError;
+    const auto giveBack = [&] {
+        std::string out;
+        if (!lua(partOf(g_manifest->freeCamera, true), out))
+            say("freecamera line: " + out);
+        g_host->holdInput(false);
+        timeEndPeriod(1);
+        driven = false;
+    };
+    auto last = std::chrono::steady_clock::now();
+    for (;;) {
+        std::this_thread::sleep_for(freecam::kFrame);
+        const float seconds = frameSeconds(last, kLongestCameraStep);
+        long dx = 0, dy = 0;
+        g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
+        const auto window = static_cast<HWND>(g_host->window());
+        const bool wanted = std::atomic_ref(g_freeCamera).load();
+        if (driven && !g_playing.load()) { // a load: the game's own view comes back
+            giveBack();
+            dropFreeCamera("a load", "Free camera turned off: the game took its view back");
+            continue;
+        }
+        if (wanted && !driven && g_playing.load()) {
+            const auto start = cameraNow();
+            if (!start) {
+                dropFreeCamera("the camera line gave no view", "Free camera not available in this game");
+                continue;
+            }
+            if (std::atomic_ref(g_fly).exchange(false)) // the flight lands at its driver's next frame
+                g_host->notify(xm::tr("Fly turned off: the free camera is on"));
+            view = *start;
+            keys = movementKeys(window);
+            timeBeginPeriod(1); // the 16 ms sleeps, not Windows' 15.6 ms ticks rounded up
+            g_host->holdInput(true);
+            driven = true;
+            placeCamera(view, lastError);
+            continue;
+        }
+        if (!wanted && driven)
+            giveBack();
+        if (!driven || g_host->menuOpen() || !xm::gameInFront(window))
+            continue;
+        const freecam::Motion motion = freecam::heldMotion(window, keys);
+        if (!motion.any(dx, dy))
+            continue;
+        freecam::moveView(view, motion, dx, dy, seconds);
+        placeCamera(view, lastError);
+    }
+}
+
+
+// ---- Fly (the fly line, with the position, teleport and camera lines): the character held in the air and moved from its
+// own thread about 60 times a second where the player's keys take it, along the view across the ground, jump up, crouch
+// down, sprint faster. The mouse stays the game's. A load lands it; the free camera and flying exclude each other.
+
+constexpr float kLongestFlyStep = 0.1f;     // seconds: a frame longer than this moves the character this much at most
+
+void driveFly()
+{
+    bool flying = false;
+    freecam::Keys keys;
+    std::string lastError;
+    const auto run = [&](const std::string& chunk) {
+        std::string out;
+        const bool done = lua(chunk, out);
+        sayChanged(lastError, done ? "" : "fly line: " + out);
+        return done;
+    };
+    const auto land = [&] {
+        run(partOf(g_manifest->fly, true));
+        flying = false;
+    };
+    auto last = std::chrono::steady_clock::now();
+    for (;;) {
+        std::this_thread::sleep_for(freecam::kFrame);
+        const float seconds = frameSeconds(last, kLongestFlyStep);
+        const auto window = static_cast<HWND>(g_host->window());
+        const bool wanted = std::atomic_ref(g_fly).load();
+        if (flying && !g_playing.load()) { // a load: on the ground again
+            land();
+            dropFly("a load");
+            continue;
+        }
+        if (wanted && !flying && g_playing.load()) {
+            if (std::atomic_ref(g_freeCamera).exchange(false)) // its driver gives the view back at its next frame
+                g_host->notify(xm::tr("Free camera turned off: flying is on"));
+            std::string out;
+            const auto at = lua(g_manifest->position, out) ? xm::cry::parsePlace(out) : std::nullopt;
+            if (!at || !run(partOf(g_manifest->fly, false))) {
+                dropFly("its place could not be read, or it could not take off");
+                continue;
+            }
+            {
+                const std::lock_guard lock(g_flyLock);
+                g_flyPlace = {static_cast<float>(at->x), static_cast<float>(at->y), static_cast<float>(at->z)};
+            }
+            keys = movementKeys(window);
+            flying = true;
+            continue;
+        }
+        if (!wanted && flying)
+            land();
+        if (!flying || g_host->menuOpen() || !xm::gameInFront(window))
+            continue;
+        const freecam::Motion motion = freecam::heldMotion(window, keys);
+        if (!motion.forward && !motion.side && !motion.up)
+            continue; // held where it is: the game lets it float
+        const auto view = cameraNow();
+        if (!view)
+            continue;
+        const freecam::Axes ground = freecam::axesOf(view->yaw, 0); // along the view across the ground, and its right
+        const float step = (motion.fast ? freecam::kFastSpeed : freecam::kSpeed) * seconds;
+        std::array<float, 3> place;
+        {
+            const std::lock_guard lock(g_flyLock);
+            g_flyPlace[0] += (motion.forward * ground.ahead[0] + motion.side * ground.right[0]) * step;
+            g_flyPlace[1] += (motion.forward * ground.ahead[1] + motion.side * ground.right[1]) * step;
+            g_flyPlace[2] += motion.up * step;
+            place = g_flyPlace;
+        }
+        run(xm::cry::fill(g_manifest->teleport, {{"x", std::format("{}", place[0])}, {"y", std::format("{}", place[1])},
+                                                  {"z", std::format("{}", place[2])}}));
     }
 }
 
@@ -662,7 +939,7 @@ void addWorldPage(const PwHost* host)
 {
     const xm::cry::Manifest& manifest = *g_manifest;
     if (manifest.speed.empty() && manifest.position.empty() && manifest.worldCalls.empty() && manifest.commands.empty() &&
-        std::ranges::all_of(manifest.switches, &xm::cry::Line::onPlayerPage))
+        manifest.freeCamera.empty() && manifest.fly.empty() && std::ranges::all_of(manifest.switches, &xm::cry::Line::onPlayerPage))
         return;
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
@@ -674,6 +951,14 @@ void addWorldPage(const PwHost* host)
     if (!manifest.position.empty()) {
         xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
                                     {characterPlace, moveCharacter, onWorker});
+    }
+    if (!manifest.freeCamera.empty()) {
+        host->toggle(world, "Free camera", &g_freeCamera);
+        host->describe(world, describedOr("Free camera", "The view leaves the character: the mouse turns it as the game's camera, the game's movement keys move it along the view (jump up, crouch down, sprint faster)."));
+    }
+    if (!manifest.fly.empty()) {
+        host->toggle(world, "Fly", &g_fly);
+        host->describe(world, describedOr("Fly", "The character flies with the game's own keys: moving along the view, jump (or E) up, crouch (or Q) down, sprint faster."));
     }
     // What is done once, then the switches.
     addCalls(host, world, manifest.worldCalls);
@@ -1482,5 +1767,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (!g_manifest->summons.empty())
         addSummons(host);
     std::thread(work).detach();
+    if (!g_manifest->freeCamera.empty())
+        std::thread(driveFreeCamera).detach();
+    if (!g_manifest->fly.empty())
+        std::thread(driveFly).detach();
     return true;
 }

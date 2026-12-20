@@ -709,6 +709,8 @@ struct Manifest {
     std::vector<std::string> order;
     // world lines: rows of the Player page shown on the World page instead (after its buttons, before its switches).
     std::vector<std::string> world;
+    // A button label's pick= (syntax::knownPick): one option of that action choice row rather than a row of its own.
+    std::map<std::string, std::string> picks;
     // section lines: rows grouped under a title, on the page they are on.
     std::vector<syntax::Section> sections;
     std::vector<ManifestBlock> blocks;

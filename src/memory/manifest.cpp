@@ -1869,8 +1869,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             placeBases.emplace_back(line.number, keep.function);
             manifest.summonKeep = std::move(keep);
         } else if (key == "write") {
-            const std::string usage = std::format("write [world] <label> {} <hex>=<byte|int|float>:<number>...", kPlaceUsage);
-            const auto row = placeRow({}, syntax::Pages::PlayerOrWorld);
+            const std::string usage = std::format("write [world] <label> [pick=time|weather|season] {} <hex>=<byte|int|float>:<number>...", kPlaceUsage);
+            const auto row = placeRow({"pick"}, syntax::Pages::PlayerOrWorld);
             Write write;
             if (!row || !placeThenFields(row->second, write.place, write.fields) || write.fields.empty())
                 return bad(usage);
@@ -1878,6 +1878,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage + ": numbers only");
             write.world = row->first.page == syntax::Page::World;
             write.label = row->first.label;
+            write.pick = row->first.option("pick");
+            if (!write.pick.empty() && !syntax::knownPick(write.pick))
+                return bad(syntax::kPickUsage);
             manifest.writes.push_back(std::move(write));
         } else if (key == "unsummon") {
             Unsummon unsummon;

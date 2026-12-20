@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- World page: the time of day, the weather and the season are each one choice instead of a button per option (a button's `pick=` in every engine's manifest); the option is applied once the choice stays on it a moment or the menu closes, never one gone past on the way.
+- CryEngine kit: a Free camera and Fly on the World page (`freecamera` and `fly` lines), moved with the player's own movement keys as the game binds them, on any keyboard layout.
 - Overlay: a **Minimap** — the game's own map (the Map tab's tiles and places, its filters) in a screen corner, centred on the character and following it, with a zoom (×1 shows about 200 m across, the same ground in every game; ×0.5 and ×2) and the enemies as red dots. Shown for every game that has a Map tab, hidden where the character is on none of its maps.
 - SDK: `drawImage` takes a game texture in an overlay's draw too (the menu closed), not only in a drawing page's.
 

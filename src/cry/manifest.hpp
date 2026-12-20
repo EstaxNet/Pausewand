@@ -20,7 +20,9 @@
 //
 //     hold <label> <Lua>                a switch "Infinite <label>" (a quoted label: its whole text); the Lua runs four
 //                                       times a second while it is on
-//     button [world] <label> <Lua>     a button, on the Player page or the World page (the time of day...)
+//     button [world] <label> [pick=time|weather|season] <Lua>   a button, on the Player page or the World page; with
+//                                       pick=, one option of that choice row instead (the time of day, the weather):
+//                                       done once the choice stays on it a moment (modules/common/action_choice)
 //     show <label> <Lua>                a value shown (and pinnable), read once a second
 //     paramswitch <label> <key>=<value>...   a switch giving the engine's RPG parameters (its rpg_param table's keys)
 //                                       these values while on, their own back when off
@@ -65,6 +67,17 @@
 //     camera <Lua>                      the view: "x y z  fx fy fz  ux uy uz  fov", its place, the direction it looks,
 //                                       its up, and its vertical field of view in radians
 //     overlayhide <Lua>                 true while nothing may be drawn over the game (its photo mode, its pauses)
+//     freecamera [keys=<pak>:<file> saved=<file>] <Lua> / <Lua>   the World page's Free camera (needs the camera
+//                                       line, its start): the first Lua puts the view at {x} {y} {z} looking along
+//                                       {dx} {dy} {dz}, about 60 times a second while it is on; the second gives the game
+//                                       its own camera back. keys: the game's default bindings (its superactions file in
+//                                       a pak, relative to the executable); saved: the player's own, a profile file under
+//                                       Saved Games holding them in its keybinds_settings attribute. Without them, keys
+//                                       by position
+//     fly <Lua> / <Lua>                 the World page's Fly (needs the position, teleport and camera lines): the first
+//                                       Lua when it takes off (collisions off), the second when it lands; meanwhile the
+//                                       character is put by the teleport line where the movement keys take it, along
+//                                       the view (the freecamera line's keys, jump up, crouch down, sprint faster)
 //     mark <label> icon=<icon> <Lua>    one switch: the points around the player within {range} metres (and worth
 //                                       {minimum} or more, when named: the page's Minimum value), one per line,
 //                                       "x y z", then by tabs its title, its flags (s: theft, l: locked, h: an enemy,
@@ -112,6 +125,7 @@ struct Line {
     bool whole = false; // the label was quoted: the row's whole text
     std::string lua;
     bool onPlayerPage = false; // a switch line without world: on the Player page
+    std::string pick; // a button's pick= (time, weather, season): one option of that action choice rather than a row
     bool console = false;      // a switch +console: `lua` and `off` are console commands, run with the dev mode on
     std::string off;           // a switch +console's command when switched off
     // A switch +object: a number of the one object of that class the engine's library keeps, held at `value` while on.
@@ -231,6 +245,9 @@ struct Manifest {
     std::string speed, position, teleport;
     std::string fov, setFov;
     std::string camera, overlayHide;
+    std::string freeCamera; // `freecamera <place> / <back>`: the Lua that puts the view somewhere, then the one giving it back
+    std::string freeCameraKeys, freeCameraSaved; // its keys= ("<pak>:<file>") and saved= options, "" without
+    std::string fly; // `fly <take off> / <land>`
     std::vector<Mark> marks;
     std::vector<Summon> summons;
     std::vector<ParamSwitch> paramSwitches;
@@ -266,6 +283,18 @@ struct View {
     double place[3], ahead[3], up[3], fov;
 };
 std::optional<View> parseView(std::string_view text);
+
+// The keyboard keys bound to each superaction (CryEngine's names: "e", "space", "lshift"), from the game's defaults (its
+// superactions file) and the player's own (a keybinds_settings value, XML entities already decoded: what it names
+// replaces the defaults of that superaction).
+std::map<std::string, std::vector<std::string>> keybinds(std::string_view defaults, std::string_view own);
+
+// The player's own bindings in a profile file's text: its keybinds_settings attribute, its XML entities decoded (what
+// keybinds takes as `own`); "" without one.
+std::string profileKeybinds(std::string_view profile);
+
+// A CryEngine key name's place on the keyboard: its scan code (the same key on QWERTY and AZERTY), 0 for one not known.
+unsigned keyScanCode(std::string_view name);
 
 // `lua` with each {name} replaced by its value (a key, a count).
 std::string fill(std::string lua, const std::map<std::string, std::string>& values);

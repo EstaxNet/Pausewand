@@ -409,6 +409,7 @@ struct Write {
     std::string label;
     Place place;
     std::vector<SummonField> fields; // numbers only
+    std::string pick; // pick= (syntax::knownPick): one option of that choice row rather than a row
 };
 
 struct Camera {
