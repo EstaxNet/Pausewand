@@ -90,6 +90,7 @@ std::unordered_map<std::string, std::vector<std::uint8_t>> g_ready; // read, not
 std::vector<std::uint32_t> g_obtained;                              // by map: the pieces' bits
 std::vector<std::optional<Point>> g_player;                         // by layer: where the character is, when on it
 std::optional<std::size_t> g_playerLayer;                           // the layer it is on
+std::optional<std::pair<double, double>> g_playerHere;              // the character's raw world x, z (open world only): places nearby world points (enemies)
 bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
 std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
 bool g_started = false;
@@ -505,6 +506,9 @@ void readCharacter(const std::vector<Conversion>& conversions)
     const std::lock_guard lock(g_lock);
     g_player = std::move(player);
     g_playerLayer = layer;
+    // The raw world x, z, to place nearby world points (enemies) relative to the character; open world only (a dungeon's
+    // entities are in its own frame, and framed() is additive within one frame, so the raw delta * scale is exact there).
+    g_playerHere = (!dungeon && where) ? std::optional{std::pair{where->x, where->z}} : std::nullopt;
     g_playerDirect = !dungeon && there && there->direct;
     g_dungeonArea = dungeon;
 }
@@ -725,12 +729,18 @@ void add(const PwHost* host, PwPage* parent, Character character)
     source.ready = [](std::size_t index) { return index == dungeonLayer() || g_maps[index]->masksRead.load(); };
     source.middle = [](std::size_t index) { return index == dungeonLayer() ? Point{} : middleOf(*g_maps[index]); };
     source.snapshot = snapshot;
-    source.playerNow = []() -> std::optional<std::pair<std::size_t, mappage::Point>> { // the minimap's: no places copied
+    source.playerNow = []() -> std::optional<mappage::Here> { // the minimap's: no places copied, one lock for a consistent frame
         const std::lock_guard lock(g_lock);
         startOnce();
         if (!g_playerLayer || *g_playerLayer >= g_player.size() || !g_player[*g_playerLayer])
             return std::nullopt;
-        return std::pair<std::size_t, mappage::Point>{*g_playerLayer, *g_player[*g_playerLayer]};
+        mappage::Here here{*g_playerLayer, *g_player[*g_playerLayer], 0, 0, 0};
+        if (*g_playerLayer < g_maps.size() && g_playerHere) { // open world: nearby world points (enemies) can be placed
+            here.worldX = g_playerHere->first;
+            here.worldZ = g_playerHere->second;
+            here.scale = g_maps[*g_playerLayer]->line->scale;
+        }
+        return here;
     };
     source.go = go;
     source.guide = [](std::size_t layer, const mappage::Place& place) -> std::optional<std::array<double, 3>> {

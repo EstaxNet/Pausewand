@@ -264,8 +264,16 @@ void draw(PwCanvas* canvas)
         return;
     if (g_source.crosshair && g_source.crosshair())
         drawCrosshair(canvas);
-    if (g_switches.minimapOn() && g_source.ready())
-        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.minimapCornerNow());
+    if (g_switches.minimapOn() && g_source.ready()) {
+        std::vector<std::pair<double, double>> enemies; // world x, z of the overlay's hostile points: reused for blips (none unless it reads them)
+        if (g_switches.isOn()) {
+            const std::lock_guard lock(g_lock);
+            for (const Point& point : g_points)
+                if (point.hostile)
+                    enemies.emplace_back(point.x, point.z);
+        }
+        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.minimapCornerNow(), enemies);
+    }
     const bool on = g_switches.isOn();
     if (!(on || g_guiding) || nowMs() - g_viewAt > kViewFreshMs)
         return;

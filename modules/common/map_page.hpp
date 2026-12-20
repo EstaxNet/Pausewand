@@ -78,6 +78,15 @@ struct Snapshot {
     std::vector<bool> reached; // by layer: a move goes there from the character's layer too (the same world); none: its own only
 };
 
+// The player's place for the minimap each frame: its layer, where it is on that layer's map (centre), and its raw world
+// x, z with the map's scale, so a nearby world point (an enemy, same local frame) is placed as centre + (world - raw) *
+// scale. scale 0 (a dungeon, or the snapshot fallback): world points cannot be placed, so no enemy blips.
+struct Here {
+    std::size_t layer = 0;
+    Point centre;
+    double worldX = 0, worldZ = 0, scale = 0;
+};
+
 // All on the render thread, quick (what they give read earlier on the kit's own thread).
 struct Source {
     std::vector<Layer> layers;
@@ -90,9 +99,9 @@ struct Source {
     std::function<bool(std::size_t layer)> ready; // its tiles can be asked (false: the loading view)
     std::function<Point(std::size_t layer)> middle; // where to look until the character is known
     std::function<Snapshot()> snapshot;           // each frame; the first call may start the kit's work
-    // The player's layer and where it is on it, cheaply (no places copied), for the minimap each frame; none when not
-    // known yet. May be empty: the minimap then falls back to snapshot(). Starts the kit's work like snapshot() does.
-    std::function<std::optional<std::pair<std::size_t, Point>>()> playerNow;
+    // The player's place for the minimap each frame (no places copied), none when not known yet. May be empty: the
+    // minimap then falls back to snapshot() (no enemy blips then). Starts the kit's work like snapshot() does.
+    std::function<std::optional<Here>()> playerNow;
     // The character sent to `place` (clicked twice, on its layer's own map like the character): the kit moves it on
     // its own thread and says how it went.
     std::function<void(std::size_t layer, const Place& place)> go;
@@ -132,7 +141,9 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
 
 // Draws the minimap for this frame in a screen corner (the overlay's draw, menu closed): the same game map as the
 // Map tab, centred on the character, at `zoom` screen pixels per first-level map pixel, in `corner` (0 top-right,
-// 1 top-left, 2 bottom-right, 3 bottom-left). Does nothing until add() has set the source. The render thread.
-void drawMinimap(PwCanvas* canvas, double zoom, int corner);
+// 1 top-left, 2 bottom-right, 3 bottom-left). `enemies` (world x, z): hostile points to blip, from the overlay's reads
+// (empty when the overlay is off; drawn only where the kit offers worldToMap). Does nothing until add() has set the
+// source. The render thread.
+void drawMinimap(PwCanvas* canvas, double zoom, int corner, const std::vector<std::pair<double, double>>& enemies);
 
 } // namespace mappage
