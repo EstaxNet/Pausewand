@@ -200,7 +200,6 @@ bool stillWanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::
 // Whether the object is within `metres` of the character (0: no limit); where either is not known, not yet.
 bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t pawn, double metres)
 {
-    constexpr double kCmPerMetre = 100;
     if (metres <= 0)
         return true;
     const auto here = objects::placeOf(ue, *g_host, pawn);
@@ -208,7 +207,7 @@ bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintpt
     if (!here || !there)
         return false;
     const double dx = (*there)[0] - (*here)[0], dy = (*there)[1] - (*here)[1], dz = (*there)[2] - (*here)[2];
-    return dx * dx + dy * dy + dz * dz <= metres * metres * kCmPerMetre * kCmPerMetre;
+    return dx * dx + dy * dy + dz * dz <= metres * metres * objects::kCmPerMetre * objects::kCmPerMetre;
 }
 
 // An object to leave alone now: one whose outer is an AI controller without its character (being torn down, in a

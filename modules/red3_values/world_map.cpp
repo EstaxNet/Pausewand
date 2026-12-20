@@ -6,6 +6,7 @@
 
 #include "world_map.hpp"
 
+#include "../common/kept_map.hpp"
 #include "red3/files.hpp"
 #include "core/i18n.hpp"
 #include "red3/manifest.hpp"
@@ -33,6 +34,7 @@ using xm::modules::besideExecutable;
 
 using Line = xm::red3::WorldMap;
 
+// Asked through the worker, whose whole turn follows each job: the minimap slides in between.
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr auto kStatesEvery = std::chrono::seconds(5);        // the pins' states read again
 
@@ -42,10 +44,6 @@ const std::vector<Line>* g_lines = nullptr; // the manifest's, alive as long as 
 const xm::red3::MapPins* g_pins = nullptr; // the map pins line, null without one
 std::optional<maptiles::Loader> g_loader;
 
-std::mutex g_lock;                                              // guards the character's point and the places
-std::optional<std::pair<std::size_t, mappage::Point>> g_player; // its layer and point
-std::vector<std::vector<mappage::Place>> g_places;              // by layer
-bool g_started = false; // the map's thread, at the page's first frame or a kept route's first guidance; under g_lock
 std::atomic<bool> g_askedWhere = false;                         // a character read waiting on the worker
 
 // The first level's side in pixels: the most detailed level's tiles.
@@ -59,6 +57,15 @@ mappage::Point pointOf(const Line& line, double x, double y)
     const double side = sideOf(line);
     return {(x / line.size + 0.5) * side, (y / line.size + 0.5) * side};
 }
+
+// Where (x, y) of a layer's world is on its map.
+mappage::Point pointOn(std::size_t layer, double x, double y)
+{
+    return pointOf((*g_lines)[layer], x, y);
+}
+
+void run();
+mappage::KeptMap g_map{run, pointOn}; // the places and the character
 
 // A tile's pixels for the loader (its thread): the layer's textures indexed the first time.
 std::vector<std::uint8_t> readTile(std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y)
@@ -120,10 +127,10 @@ void readStates(const std::vector<std::vector<std::string>>& entities)
         g_character.say("map pins: " + (said = why));
     if (!known || !done)
         return;
-    const std::lock_guard lock(g_lock);
+    const std::lock_guard lock(g_map.lock);
     for (std::size_t layer = 0; layer < entities.size(); ++layer)
         for (std::size_t i = 0; i < entities[layer].size(); ++i) {
-            mappage::Place& place = g_places[layer][i];
+            mappage::Place& place = g_map.places[layer][i];
             place.uncovered = known->contains(entities[layer][i]);
             place.taken = place.kind && g_pins->kinds[place.kind - 1].ends && done->contains(entities[layer][i]);
         }
@@ -138,8 +145,8 @@ void run()
     for (std::size_t i = 0; i < g_lines->size(); ++i)
         places.push_back(readPlaces((*g_lines)[i], texts, entities[i]));
     {
-        const std::lock_guard lock(g_lock);
-        g_places = std::move(places);
+        const std::lock_guard lock(g_map.lock);
+        g_map.places = std::move(places);
     }
     std::chrono::steady_clock::time_point statesAt;
     for (;; std::this_thread::sleep_for(kCharacterEvery)) {
@@ -152,60 +159,16 @@ void run()
             continue;
         g_character.onWorker([] {
             const auto where = g_character.here();
-            std::optional<std::pair<std::size_t, mappage::Point>> player;
-            for (std::size_t i = 0; where && i < g_lines->size(); ++i)
-                if ((*g_lines)[i].world == where->world)
-                    player = std::pair(i, pointOf((*g_lines)[i], where->x, where->y));
-            const std::lock_guard lock(g_lock);
-            g_player = player;
+            const auto layer = where ? std::ranges::find(*g_lines, where->world, &Line::world) : g_lines->end();
+            g_map.standing(static_cast<std::size_t>(layer - g_lines->begin()), where ? where->x : 0, where ? where->y : 0);
             g_askedWhere = false;
         });
     }
 }
 
-// Starts the map's thread the first time. Under g_lock.
-void startOnce()
-{
-    if (g_started)
-        return;
-    g_started = true;
-    std::thread(run).detach();
-}
-
-mappage::Snapshot snapshot()
-{
-    const std::lock_guard lock(g_lock);
-    startOnce();
-    mappage::Snapshot now;
-    now.player.assign(g_lines->size(), std::nullopt);
-    now.places = g_places;
-    now.places.resize(g_lines->size());
-    if (g_player) {
-        now.player[g_player->first] = g_player->second;
-        now.playerLayer = g_player->first;
-        now.playerDirect = true;
-    }
-    return now;
-}
-
-// Where the overlay sees a stop of the route: its own place, while the character is in its world.
-std::optional<std::array<double, 3>> guide(std::size_t layer, const mappage::Place& place)
-{
-    const std::lock_guard lock(g_lock);
-    startOnce(); // a route kept from before guides without the map opened
-    if (!g_player || g_player->first != layer)
-        return std::nullopt;
-    return std::array{place.x, place.y, place.z};
-}
-
 void go(std::size_t layer, const mappage::Place& place)
 {
-    const Where target{(*g_lines)[layer].world, place.x, place.y, place.z};
-    const std::string name = place.name;
-    g_character.onWorker([target, name] {
-        std::string why;
-        mappage::sayGone(name, g_character.go(target, why));
-    });
+    mappage::sendTo(g_character, Where{(*g_lines)[layer].world, place.x, place.y, place.z}, place.name);
 }
 
 } // namespace
@@ -234,14 +197,12 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
         const std::uint32_t count = 1u << (line.highest - static_cast<int>(level));
         return x < count && y < count ? g_loader->tile(layer, level, x, y, 0, pending) : nullptr;
     };
-    source.ready = [](std::size_t) { return true; };
+    g_map.giveTo(source);
     source.middle = [](std::size_t layer) {
         const double half = sideOf((*g_lines)[layer]) / 2;
         return mappage::Point{half, half};
     };
-    source.snapshot = snapshot;
     source.go = go;
-    source.guide = guide;
     source.kinds = {mappage::travelKind()}; // its places, one kind: a legend line hiding them, drawn as such
     if (pins) {
         source.uncovers = true;

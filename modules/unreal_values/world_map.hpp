@@ -28,7 +28,4 @@ namespace worldmap {
 void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const std::vector<xm::ManifestWorldMap>& lines,
            const std::vector<xm::ManifestDetect>& marks, std::function<void*(std::uintptr_t definition)> picture);
 
-// The overlay's hostile points (centimetres), at each of its looks: shown on the minimap. Any thread.
-void followFoes(std::vector<std::array<double, 3>> places);
-
 } // namespace worldmap

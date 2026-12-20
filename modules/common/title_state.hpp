@@ -5,13 +5,19 @@
 
 #include <pausewand.h>
 
+#include <atomic>
+
 namespace xm::modules {
+
+// The state last told, for the module's other threads (the overlay draws nothing at the title); false until told.
+inline std::atomic<bool> g_titleShown{false};
 
 class TitleState {
 public:
     // The state now; the menu is told only when it differs from the last one told (and never by an older menu).
     void tell(const PwHost* host, bool atTitle)
     {
+        g_titleShown = atTitle;
         const int now = atTitle ? 1 : 0;
         if (now == told_ || !PW_HAS(host, atTitle))
             return;

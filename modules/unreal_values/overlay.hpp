@@ -1,7 +1,7 @@
 #pragma once
 
-// The Overlay page: markers over what the manifest's detect lines name around the player, arrows at the screen's edge
-// for what is out of view, and a detector's beep. Drawn by the menu's overlay (SDK 1.2) while the menu is closed.
+// What the Overlay page (common/overlay) shows in an Unreal game: the objects the manifest's detect lines name around the
+// player, the camera, the game's own cursor and the map's marker, read here; shown, hidden and heard there.
 
 #include "core/manifest.hpp"
 #include "unreal/holder.hpp"
@@ -17,7 +17,7 @@
 
 struct PwHost;
 
-namespace overlay {
+namespace unrealoverlay {
 
 using Marker = std::function<std::optional<std::array<double, 3>>(const xm::unreal::Reader&, std::uintptr_t pawn)>;
 // None when it could not be asked yet (what the player carries not read, the recipes' object not there).
@@ -36,6 +36,8 @@ struct Sources {
     Marker marker;
     // The item definitions the player's recipes lack: the "Herbalist" switch. Game calls: every 30 s at most.
     Missing missing;
+    // Whether a game is played: a world that stays, not the title's. Any thread.
+    std::function<bool()> playing;
     // The marks hidden while the game shows its mouse cursor (its map, its menus): a manifest's "overlayhide cursor".
     bool hideWithCursor = false;
     // The game has a world map (worldmap lines): the "Radar / minimap" choice can offer the minimap.
@@ -59,8 +61,7 @@ struct Thing {
 std::vector<Thing> things(unsigned long long& when, unsigned& walks);
 
 // Adds the page and starts looking, through `holder` (which outlives the module). Nothing without detect lines, or
-// with a menu older than SDK 1.2.
+// with a menu older than SDK 1.2. The things are passed over while the overlay is off too, when a line is +map.
 void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestDetect>& lines, Sources sources);
-// (The page's thread also passes over the things while the overlay is off, when a line is +map: the Map tab's.)
 
-} // namespace overlay
+} // namespace unrealoverlay

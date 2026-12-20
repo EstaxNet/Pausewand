@@ -5,6 +5,7 @@
 
 #include "world_map.hpp"
 
+#include "../common/kept_map.hpp"
 #include "cry/manifest.hpp"
 #include "cry/pak.hpp"
 #include "core/i18n.hpp"
@@ -42,7 +43,6 @@ using xm::modules::besideExecutable;
 
 using Line = xm::cry::WorldMap;
 
-constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr int kMostSplit = 9;                         // a split DDS's parts .dds.1 to .dds.9
 constexpr auto kThingsEvery = std::chrono::seconds(10);       // the map states and things lines asked again
 constexpr double kAboveGround = 0.5;                  // a teleport lands this high over the point (metres)
@@ -53,17 +53,20 @@ const std::vector<Line>* g_lines = nullptr; // the manifest's, alive as long as 
 const xm::cry::MapPins* g_pins = nullptr;   // its map pins line, null without one
 const std::vector<xm::cry::MapThings>* g_things = nullptr; // its map things lines
 
-// Shared between the render thread and the map's thread, under g_lock.
-std::mutex g_lock;
-std::vector<std::vector<mappage::Place>> g_places;                   // by layer
-std::optional<std::pair<std::size_t, mappage::Point>> g_player;      // its layer and point
-bool g_started = false; // the map's thread, at the page's first frame or a kept route's first guidance; under g_lock
-
 mappage::Point pointOf(const Line& line, double x, double y)
 {
     const auto& a = line.affine;
     return {a[0] * x + a[1] * y + a[2], a[3] * x + a[4] * y + a[5]};
 }
+
+// Where (x, y) of a layer's world is on its map.
+mappage::Point pointOn(std::size_t layer, double x, double y)
+{
+    return pointOf((*g_lines)[layer], x, y);
+}
+
+void run();
+mappage::KeptMap g_map{run, pointOn}; // the places and the character
 
 // ---- The map's thread.
 
@@ -342,31 +345,25 @@ void run()
     for (const Line& line : *g_lines)
         places.push_back(readPlaces(line));
     {
-        const std::lock_guard lock(g_lock);
-        g_places = places;
+        const std::lock_guard lock(g_map.lock);
+        g_map.places = places;
     }
     const std::size_t firstThings = 1 + (g_pins ? g_pins->kinds.size() : 0); // their kinds, after the travel points' and the pins'
     std::chrono::steady_clock::time_point thingsAt;
-    for (;; std::this_thread::sleep_for(kCharacterEvery)) {
+    for (;; std::this_thread::sleep_for(mappage::followEvery())) {
         const auto where = g_character.here();
-        std::optional<std::pair<std::size_t, mappage::Point>> player;
-        for (std::size_t i = 0; where && i < g_lines->size(); ++i)
-            if ((*g_lines)[i].level == where->level)
-                player = std::pair(i, pointOf((*g_lines)[i], where->x, where->y));
-        {
-            const std::lock_guard lock(g_lock);
-            g_player = player;
-        }
+        const std::size_t layer = where ? static_cast<std::size_t>(std::ranges::find(*g_lines, where->level, &Line::level) - g_lines->begin()) : g_lines->size();
+        g_map.standing(layer, where ? where->x : 0, where ? where->y : 0);
         const auto now = std::chrono::steady_clock::now();
-        if (!player || (g_things->empty() && !(g_pins && g_pins->states)) || now - thingsAt < kThingsEvery || !mappage::shownNow())
+        if (layer == g_lines->size() || (g_things->empty() && !(g_pins && g_pins->states)) || now - thingsAt < kThingsEvery || !mappage::shownNow())
             continue;
         thingsAt = now;
         if (g_pins && g_pins->states)
-            readStates(places[player->first]);
-        std::vector<mappage::Place> all = places[player->first]; // the level's own, then its things now
-        std::ranges::move(readThings(player->first, firstThings), std::back_inserter(all));
-        const std::lock_guard lock(g_lock);
-        g_places[player->first] = std::move(all);
+            readStates(places[layer]);
+        std::vector<mappage::Place> all = places[layer]; // the level's own, then its things now
+        std::ranges::move(readThings(layer, firstThings), std::back_inserter(all));
+        const std::lock_guard lock(g_map.lock);
+        g_map.places[layer] = std::move(all);
     }
 }
 
@@ -398,49 +395,9 @@ void* tile(std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t 
     return g_loader->tile(layer, level, x, y, 0, pending);
 }
 
-// Starts the map's thread the first time. Under g_lock.
-void startOnce()
-{
-    if (g_started)
-        return;
-    g_started = true;
-    std::thread(run).detach();
-}
-
-mappage::Snapshot snapshot()
-{
-    const std::lock_guard lock(g_lock);
-    startOnce();
-    mappage::Snapshot now;
-    now.player.assign(g_lines->size(), std::nullopt);
-    if (g_player) {
-        now.player[g_player->first] = g_player->second;
-        now.playerLayer = g_player->first;
-        now.playerDirect = true;
-    }
-    now.places = g_places;
-    now.places.resize(g_lines->size());
-    return now;
-}
-
-// Where the overlay sees a stop of the route: its own place, while the character is in its world.
-std::optional<std::array<double, 3>> guide(std::size_t layer, const mappage::Place& place)
-{
-    const std::lock_guard lock(g_lock);
-    startOnce(); // a route kept from before guides without the map opened
-    if (!g_player || g_player->first != layer)
-        return std::nullopt;
-    return std::array{place.x, place.y, place.z};
-}
-
 void go(std::size_t layer, const mappage::Place& place)
 {
-    const Where target{(*g_lines)[layer].level, place.x, place.y, place.z};
-    const std::string name = place.name;
-    g_character.onWorker([target, name] {
-        std::string why;
-        mappage::sayGone(name, g_character.go(target, why));
-    });
+    mappage::sendTo(g_character, Where{(*g_lines)[layer].level, place.x, place.y, place.z}, place.name);
 }
 
 } // namespace
@@ -462,14 +419,12 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
     for (const Line& line : lines)
         source.layers.push_back({line.label, {{1, 0, 0}}, line.tile, line.tile});
     source.tile = tile;
-    source.ready = [](std::size_t) { return true; };
+    g_map.giveTo(source);
     source.middle = [](std::size_t layer) {
         const Line& line = (*g_lines)[layer];
         return mappage::Point{line.columns * line.tile / 2.0, line.rows * line.tile / 2.0};
     };
-    source.snapshot = snapshot;
     source.go = go;
-    source.guide = guide;
     source.kinds = {mappage::travelKind()}; // its places, one kind: a legend line hiding them, drawn as such
     source.uncovers = pins && pins->states;
     if (pins)

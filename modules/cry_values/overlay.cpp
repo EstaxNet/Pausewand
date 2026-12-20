@@ -90,10 +90,9 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
             return answered && hide == "true";
         };
     source.say = shared->say;
-    source.goal = mappage::goal;
-    source.reached = mappage::reached;
     source.crosshair = shared->crosshair;
     source.crosshairOn = shared->crosshairOn;
+    source.minimap = !manifest.worldMaps.empty();
     overlay::start(host, std::move(source));
 }
 

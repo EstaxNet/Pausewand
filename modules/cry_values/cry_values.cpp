@@ -12,6 +12,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/clock.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
@@ -752,10 +753,7 @@ std::vector<Item> g_carriedShown, g_catalogShown; // what each grid's tiles were
 bool g_catalogRead = false, g_carriedRead = false;
 std::atomic<long long> g_carriedWanted = 0; // when the Inventory grid last asked (ms): read while it is open
 
-long long nowMs()
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
+using xm::modules::nowMs;
 
 // The lines the manifest's carried and catalog Lua return: key, title, group, quantity, description, icon, weight,
 // price, split by tabs; "\n" in a description is a line break.

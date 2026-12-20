@@ -1,7 +1,9 @@
 #include "map_page.hpp"
 
+#include "clock.hpp"
 #include "core/i18n.hpp"
 #include "overlay_icons.hpp"
+#include "overlay_rules.hpp"
 
 #include <pausewand.h>
 
@@ -51,10 +53,7 @@ Source g_source;
 std::atomic<bool> g_sourceSet{false};
 std::vector<View> g_views;  // by layer
 std::size_t g_layer = 0;     // the layer shown
-long long steadyMs()
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
+using xm::modules::nowMs;
 
 std::atomic<long long> g_drawnAt{0}; // the page's last draw, in steady milliseconds (shownNow: any thread)
 float g_shownWidth = 0;      // the canvas's width at its last draw: an arrow moves by a share of it
@@ -1106,7 +1105,7 @@ void followCharacterOnOpening(const Snapshot& now)
 
 void draw(PwCanvas* canvas, void*)
 {
-    g_drawnAt = steadyMs();
+    g_drawnAt = nowMs();
     g_last = g_source.snapshot();
     followCharacterOnOpening(g_last);
     readTyped(canvas);
@@ -1293,7 +1292,7 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
 bool shownNow()
 {
     constexpr long long kShownMs = 500;
-    return steadyMs() - g_drawnAt < kShownMs;
+    return nowMs() - g_drawnAt < kShownMs;
 }
 
 std::optional<Goal> goal()
@@ -1339,79 +1338,149 @@ void sayGone(const std::string& name, bool gone)
     g_host->notify((gone ? xm::trf("Teleported: {}", name) : xm::trf("Could not go to {}", name)).c_str());
 }
 
-void drawMinimap(PwCanvas* canvas, double zoom, int corner, const std::vector<std::pair<double, double>>& enemies)
+namespace {
+
+std::mutex g_followLock; // guards what follows
+overlay::Slide g_slide;                       // the character
+std::vector<std::array<double, 3>> g_foes;    // the overlay's, as it gave them
+std::uint64_t g_foesEdit = 0, g_foesPlaced = 0; // which they are, which are on the map
+std::size_t g_foesLayer = 0;                  // where they were placed
+std::vector<Point> g_foePoints;
+std::atomic<long long> g_miniDrawnAt = 0;     // when the minimap was last asked for (nowMs)
+
+// A dot ringed dark, readable over any ground.
+void drawRingedDot(PwCanvas* canvas, float x, float y, float radius, std::uint32_t colour, float scale)
+{
+    g_host->drawCircle(canvas, x, y, (radius + kOutlineWidth) * scale, kOutline, 0);
+    g_host->drawCircle(canvas, x, y, radius * scale, colour, 0);
+}
+
+// The kit's places, copied a few times a second: they barely move. The render thread.
+struct MiniPlaces {
+    Snapshot all;
+    long long readAt = 0;
+    std::vector<const Place*> shown; // pointers into `all`, those of `layer` its filters show
+    std::size_t layer = 0;
+
+    void read(long long now)
+    {
+        if (now - readAt <= kMiniPlacesRefreshMs)
+            return;
+        all = g_source.snapshot(), readAt = now;
+        list(layer);
+    }
+    const std::vector<const Place*>& of(std::size_t index)
+    {
+        if (layer != index)
+            list(index);
+        return shown;
+    }
+
+private:
+    void list(std::size_t index)
+    {
+        layer = index;
+        shown = index < all.places.size() ? shownPlaces(all.places[index]) : std::vector<const Place*>{};
+    }
+};
+
+} // namespace
+
+void follow(const Standing& standing, const Placing& placing)
+{
+    std::vector<std::array<double, 3>> places;
+    std::uint64_t edit = 0;
+    bool changed = false;
+    {
+        const std::lock_guard lock(g_followLock);
+        g_slide.to(standing.layer, standing.at.u, standing.at.v, standing.x, standing.y, nowMs());
+        changed = g_foesPlaced != g_foesEdit || g_foesLayer != standing.layer;
+        if (changed)
+            places = g_foes, edit = g_foesEdit;
+    }
+    if (!changed)
+        return;
+    std::vector<Point> points; // placed out of the lock: a kit may ask its game
+    if (!places.empty())
+        for (const auto& point : placing(standing.layer, places))
+            if (point)
+                points.push_back(*point);
+    const std::lock_guard lock(g_followLock);
+    g_foePoints = std::move(points);
+    g_foesPlaced = edit, g_foesLayer = standing.layer;
+}
+
+bool minimapShown()
+{
+    constexpr long long kDrawnMs = 500;
+    return nowMs() - g_miniDrawnAt <= kDrawnMs;
+}
+
+std::chrono::milliseconds followEvery()
+{
+    constexpr std::chrono::milliseconds kDrawn{50}, kNot{250};
+    return minimapShown() ? kDrawn : kNot;
+}
+
+void foes(std::vector<std::array<double, 3>> places)
+{
+    const std::lock_guard lock(g_followLock);
+    g_foes = std::move(places);
+    ++g_foesEdit;
+}
+
+void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes)
 {
     if (!g_sourceSet.load() || g_source.layers.empty())
         return;
-    // The frame's place and size (device pixels), and its box, drawn first: the minimap stays anchored even on the few
-    // frames where the player's position is not known yet (a load, a teleport) instead of blinking out.
+    const long long now = nowMs();
+    g_miniDrawnAt = now;
+    static MiniPlaces places;
+    places.read(now); // the character known or not: the kit starts its map's work at the first one
+    std::size_t index = 0;
+    Point centre;
+    std::vector<Point> foePoints;
+    {
+        const std::lock_guard lock(g_followLock);
+        if (!g_slide.known(now))
+            return; // nowhere: the game's menu, a load, a place off its maps
+        index = g_slide.layer();
+        std::tie(centre.u, centre.v) = g_slide.place(now);
+        if (withFoes && g_foesLayer == index)
+            foePoints = g_foePoints;
+    }
+    if (index >= g_source.layers.size() || g_source.layers[index].levels.empty())
+        return;
     float width = 0, height = 0, scale = 1;
     g_host->canvasInfo(canvas, &width, &height, &scale);
     const float side = kMiniSide * scale, margin = kMiniMargin * scale;
-    const bool left = corner == 1 || corner == 3, bottom = corner == 2 || corner == 3; // 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left
+    const auto [left, bottom] = overlay::cornerOf(corner);
     const float l = left ? margin : width - margin - side, r = l + side;
     const float t = bottom ? height - margin - side : margin, b = t + side;
     const float cx = (l + r) / 2, cy = (t + b) / 2;
     g_host->drawRect(canvas, l, t, r, b, kMiniBack, 0, 0); // square frame box: tiles are clamped to it (no round clip)
-    // The player's layer and place: cheaply when the kit offers it (no places copied each frame), else from snapshot.
-    // Both start the kit's map thread the first time (it then reads the tiles).
-    Here here;
-    if (g_source.playerNow) {
-        const auto now = g_source.playerNow();
-        if (!now)
-            return;
-        here = *now;
-    } else {
-        const Snapshot snap = g_source.snapshot();
-        if (!snap.playerLayer || *snap.playerLayer >= snap.player.size() || !snap.player[*snap.playerLayer])
-            return;
-        here.layer = *snap.playerLayer;
-        here.centre = *snap.player[here.layer];
+    const double devZoom = zoom * scale; // screen (device) pixels per map pixel: a DPI-independent field of view
+    const Screen screen{side, side, View{centre, devZoom}, cx, cy, l, t, r, b}; // the frame's centre and clip, so drawLevel cuts to it
+    if (g_source.ready(index)) {
+        const Layer& layer = g_source.layers[index];
+        const std::size_t level = levelFor(layer, devZoom), coarsest = layer.levels.size() - 1;
+        if (level != coarsest) // under the finer tiles while they are read
+            drawLevel(canvas, index, screen, coarsest);
+        drawLevel(canvas, index, screen, level);
     }
-    const std::size_t index = here.layer;
-    if (index >= g_source.layers.size() || g_source.layers[index].levels.empty() || !g_source.ready(index))
-        return;
-    const double devZoom = zoom * scale;                          // screen (device) pixels per map pixel: a DPI-independent field of view
-    const View view{here.centre, devZoom};                            // the minimap's own view, centred on the character
-    const Screen screen{side, side, view, cx, cy, l, t, r, b};  // its frame's centre and clip, so drawLevel cuts to it
-    const Layer& layer = g_source.layers[index];
-    const std::size_t level = levelFor(layer, devZoom), coarsest = layer.levels.size() - 1;
-    if (level != coarsest) // under the finer tiles while they are read
-        drawLevel(canvas, index, screen, coarsest);
-    drawLevel(canvas, index, screen, level);
-    const auto inFrame = [&](float x, float y) { return x >= l && x <= r && y >= t && y <= b; }; // a blip's centre is inside the minimap box
-    // Places (the Map tab's), in map coordinates: a throttled copy and its filtered list (the Map tab's own hidden-kind
-    // and spoiler filters apply), the dots smaller, those outside the frame left out. Only the projection runs each frame.
-    // shortcut: snapshot() copies every place; done a few times a second (places barely move), not each frame -- lean to a
-    // positions-only accessor if a profile ever shows this hurting.
-    static Snapshot miniPlaces;
-    static std::vector<const Place*> miniShown; // pointers into miniPlaces, refreshed with it
-    static long long miniPlacesAt = 0;
-    const long long nowMs = steadyMs();
-    if (g_source.snapshot && nowMs - miniPlacesAt > kMiniPlacesRefreshMs) {
-        miniPlaces = g_source.snapshot();
-        miniShown = index < miniPlaces.places.size() ? shownPlaces(miniPlaces.places[index]) : std::vector<const Place*>{};
-        miniPlacesAt = nowMs;
-    }
-    for (const Place* p : miniShown) {
+    const auto inFrame = [&](float x, float y) { return x >= l && x <= r && y >= t && y <= b; };
+    for (const Place* p : places.of(index)) {
         const float x = screen.x(p->at.u), y = screen.y(p->at.v);
         if (inFrame(x, y))
             drawPlace(canvas, x, y, p->kind, kindColour(p->kind), scale * kMiniPlaceScale);
     }
     // Enemies the overlay found, as red dots: the radar, on the real map.
-    if (here.places())
-        for (const auto& [ex, ey] : enemies)
-            here.foes.push_back(here.of(ex, ey));
-    for (const Point& at : here.foes) {
+    for (const Point& at : foePoints) {
         const float x = screen.x(at.u), y = screen.y(at.v);
-        if (inFrame(x, y)) {
-            g_host->drawCircle(canvas, x, y, (kMiniEnemyRadius + kOutlineWidth) * scale, kOutline, 0);
-            g_host->drawCircle(canvas, x, y, kMiniEnemyRadius * scale, kMiniEnemy, 0);
-        }
+        if (inFrame(x, y))
+            drawRingedDot(canvas, x, y, kMiniEnemyRadius, kMiniEnemy, scale);
     }
-    // the character at the centre: a dot ringed dark, readable over any ground; smaller than the Map tab's
-    g_host->drawCircle(canvas, cx, cy, (kPlayerRadius * kMiniPlayerScale + kOutlineWidth) * scale, kOutline, 0);
-    g_host->drawCircle(canvas, cx, cy, kPlayerRadius * kMiniPlayerScale * scale, kPlayerColour, 0);
+    drawRingedDot(canvas, cx, cy, kPlayerRadius * kMiniPlayerScale, kPlayerColour, scale); // the character, at the centre
     g_host->drawRect(canvas, l, t, r, b, kMiniBorder, 0, kMiniBorderWidth * scale);
 }
 

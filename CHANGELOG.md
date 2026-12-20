@@ -11,11 +11,12 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
-- Overlay: a **Minimap** — the game's own map (the Map tab's tiles and places, its filters) in a screen corner, centred on the character and following it, with a zoom (×0.5/×1/×2) and the enemies as red dots. Shown for a game that has a world map.
+- Overlay: a **Minimap** — the game's own map (the Map tab's tiles and places, its filters) in a screen corner, centred on the character and following it, with a zoom (×0.5/×1/×2) and the enemies as red dots. Shown for every game that has a Map tab, hidden where the character is on none of its maps.
 - SDK: `drawImage` takes a game texture in an overlay's draw too (the menu closed), not only in a drawing page's.
 
 ### Changed
 
+- Overlay: one set of rules for every game. Nothing of it shows or sounds before a save is loaded, at the title screen, over the game's menus or under a mouse cursor; Unreal games had their own rules (the minimap could show before the game's main menu). Their enemies' marks are red there too.
 - Overlay: the radar and the minimap are one **"Radar / minimap"** choice now (none, radar, or minimap — they show the same surroundings, so one at a time), in the screen corner you pick, both from the same lines and range, and both work with the full overlay off. Off by default, no cost until turned on.
 
 ## [0.9.4] - 2026-12-18

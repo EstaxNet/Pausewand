@@ -788,8 +788,7 @@ void addOverlay(const PwHost* host)
             return std::ranges::any_of(g_manifest->overlayHides, [](const std::string& line) { return flagOf(line) == true; });
         };
     source.say = say;
-    source.goal = mappage::goal;
-    source.reached = mappage::reached;
+    source.minimap = !g_manifest->worldMaps.empty();
     overlay::start(host, std::move(source));
 }
 

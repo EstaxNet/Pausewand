@@ -34,6 +34,7 @@
 #include "red4/resources.hpp"
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
+#include "../modules/common/overlay_rules.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/outline.hpp"
 #include "unreal/containers.hpp"
@@ -5218,6 +5219,61 @@ static void codedLog()
     CHECK(coded("", code).empty());
 }
 
+// The overlay's common rules (modules/common/overlay_rules.hpp): every game's kit goes through them.
+void overlayRules()
+{
+    // Nothing before a save is played, at the title, over the game's menus or a cursor.
+    const overlay::Moment played{.playing = true};
+    CHECK((overlay::mayShow(played))); // shown while playing
+    CHECK((!overlay::mayShow({}))); // nothing before a save is loaded
+    CHECK((!overlay::mayShow({.atTitle = true, .playing = true}))); // nothing at the title
+    CHECK((!overlay::mayShow({.playing = true, .hidden = true}))); // nothing over the game's menus
+    CHECK((!overlay::mayShow({.playing = true, .cursor = true}))); // nothing under a cursor
+
+    const auto corner = [](int choice, bool left, bool bottom) {
+        const overlay::Corner at = overlay::cornerOf(choice);
+        return at.left == left && at.bottom == bottom;
+    };
+    CHECK((corner(0, false, false) && corner(1, true, false) && corner(2, false, true) && corner(3, true, true))); // corners
+
+    overlay::Slide slide;
+    CHECK((!slide.known(5000))); // nowhere before it is told
+    slide.to(0, 10, 20, 0, 0, 1000);
+    CHECK((slide.known(1000) && slide.place(1000) == std::pair{10.0, 20.0})); // first place at once
+    slide.to(0, 20, 20, 1, 0, 1100);
+    CHECK((slide.place(1100).first == 10 && slide.place(1150).first == 15 && slide.place(1300).first == 20)); // from one to the next
+    slide.to(0, 30, 20, 2, 0, 1150); // told again on the way
+    CHECK((slide.place(1150).first == 15 && slide.place(1200).first == 30)); // goes on from where it is
+    slide.to(0, 900, 20, 60, 0, 1250);
+    CHECK((slide.place(1250).first == 900)); // a travel at once
+    slide.to(1, 5, 5, 60, 0, 1300);
+    CHECK((slide.layer() == 1 && slide.place(1300).first == 5)); // another map at once
+    CHECK((slide.known(4300) && !slide.known(4301))); // lost after a while
+
+    overlay::Session session;
+    const std::vector<bool> read{true};
+    const auto point = [](std::string id, double x) { return overlay::Point{.x = x, .id = std::move(id)}; };
+    const std::optional<std::vector<std::size_t>> fromIds;
+    const auto next = [&](const std::vector<overlay::Point>& points, double x, long long now, double range = 50) {
+        session.next({points, read, {x, 0, 0}, range, 0, now, fromIds});
+    };
+    next({point("chest", 5), point("far", 45)}, 0, 1000);
+    CHECK((session.done()[0] == 0 && session.walked() == 0)); // nothing at the first read
+    next({}, 3, 1500);
+    CHECK((session.done()[0] == 1 && session.walked() == 3)); // gone while near is done, at the edge is not
+    next({point("a", 5)}, 3, 2000);
+    next({}, 3, 2500, 30);
+    CHECK((session.done()[0] == 1)); // another range tells nothing
+    next({point("b", 5)}, 3, 3000, 30);
+    next({}, 3, 3000 + overlay::Session::kFollowedMs + 1, 30);
+    CHECK((session.done()[0] == 1)); // not from a read long ago
+    next({}, 103, 6500, 30);
+    CHECK((session.walked() == 3)); // a teleport is not walked
+    const std::optional<std::vector<std::size_t>> told{{0, 0}};
+    session.next({{}, read, {103, 0, 0}, 30, 0, 7000, told});
+    CHECK((session.done()[0] == 3)); // what the game's objects tell counts
+}
+
 int main()
 {
     codedLog();
@@ -5311,6 +5367,7 @@ int main()
     cryManifest();
     cryPakAndPictures();
     bugReport();
+    overlayRules();
 
     std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
     return failures != 0;

@@ -3,6 +3,7 @@
 
 #include "world_map.hpp"
 
+#include "../common/kept_map.hpp"
 #include "core/i18n.hpp"
 #include "red4/city_map.hpp"
 #include "red4/engine.hpp"
@@ -24,6 +25,7 @@
 namespace worldmap {
 namespace {
 
+// Asked through the worker, whose whole turn follows each job: the minimap slides in between.
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr auto kStatesEvery = std::chrono::seconds(10);       // the points' states and the travel points read again
 constexpr double kAboveGround = 0.5; // a teleport lands this high over the point (metres)
@@ -32,10 +34,6 @@ const xm::red4::Manifest* g_manifest = nullptr; // alive as long as the game
 Character g_character;
 std::optional<maptiles::Loader> g_loader;
 
-std::mutex g_lock; // guards what follows
-std::vector<mappage::Place> g_places;   // the travel points, then the points of interest
-std::optional<mappage::Point> g_player;
-bool g_started = false;                 // the map's thread, at the page's first frame or a kept route's first guidance
 std::atomic<bool> g_askedWhere = false, g_askedStates = false; // a read waiting on the worker
 
 mappage::Point pointOf(double x, double y)
@@ -43,6 +41,10 @@ mappage::Point pointOf(double x, double y)
     const xm::red4::WorldMap& line = *g_manifest->worldMap;
     return {(x - line.x) * line.detail, (y - line.y) * line.detail};
 }
+
+void run();
+// The places (the travel points, then the points of interest) and the character.
+mappage::KeptMap g_map{run, [](std::size_t, double x, double y) { return pointOf(x, y); }};
 
 // A tile's pixels (the loader's thread): the model read the first time.
 std::vector<std::uint8_t> drawTile(std::size_t level, std::uint32_t x, std::uint32_t y)
@@ -109,8 +111,8 @@ void readStates(std::vector<mappage::Place> points, const std::vector<std::uint3
         points[i].taken = states[i] == xm::red4::EntryState::Done && g_manifest->mapPins->kinds[points[i].kind - 1].ends;
         places.push_back(std::move(points[i]));
     }
-    const std::lock_guard lock(g_lock);
-    g_places = std::move(places);
+    const std::lock_guard lock(g_map.lock);
+    g_map.places.front() = std::move(places);
 }
 
 void run()
@@ -118,8 +120,8 @@ void run()
     static std::vector<std::uint32_t> entries; // kept: the worker's jobs read it
     const std::vector<mappage::Place> points = readPlaces(entries);
     {
-        const std::lock_guard lock(g_lock);
-        g_places = points;
+        const std::lock_guard lock(g_map.lock);
+        g_map.places.front() = points;
     }
     std::chrono::steady_clock::time_point statesAt;
     for (;; std::this_thread::sleep_for(kCharacterEvery)) {
@@ -135,50 +137,15 @@ void run()
             continue;
         g_character.onWorker([] {
             const auto where = g_character.here();
-            const std::lock_guard lock(g_lock);
-            g_player = where ? std::optional(pointOf(where->x, where->y)) : std::nullopt;
+            g_map.standing(where ? 0 : 1, where ? where->x : 0, where ? where->y : 0); // 1: on no map
             g_askedWhere = false;
         });
     }
 }
 
-// Starts the map's thread the first time. Under g_lock.
-void startOnce()
-{
-    if (g_started)
-        return;
-    g_started = true;
-    std::thread(run).detach();
-}
-
-mappage::Snapshot snapshot()
-{
-    const std::lock_guard lock(g_lock);
-    startOnce();
-    mappage::Snapshot now;
-    now.player = {g_player};
-    if (g_player)
-        now.playerLayer = 0, now.playerDirect = true;
-    now.places = {g_places};
-    return now;
-}
-
-// Where the overlay sees a stop of the route: its own place, while a character is in the world.
-std::optional<std::array<double, 3>> guide(std::size_t, const mappage::Place& place)
-{
-    const std::lock_guard lock(g_lock);
-    startOnce(); // a route kept from before guides without the map opened
-    if (!g_player)
-        return std::nullopt;
-    return std::array{place.x, place.y, place.z};
-}
-
 void go(std::size_t, const mappage::Place& place)
 {
-    g_character.onWorker([target = Where{place.x, place.y, place.z}, name = place.name] {
-        std::string why;
-        mappage::sayGone(name, g_character.go(target, why));
-    });
+    mappage::sendTo(g_character, Where{place.x, place.y, place.z}, place.name);
 }
 
 } // namespace
@@ -202,14 +169,12 @@ void add(const PwHost* host, PwPage* root, Character character, const xm::red4::
         const auto count = static_cast<std::uint32_t>(std::ldexp(map.size * map.detail / map.tile, -static_cast<int>(level)));
         return x < count && y < count ? g_loader->tile(layer, level, x, y, 0, pending) : nullptr;
     };
-    source.ready = [](std::size_t) { return true; };
+    g_map.giveTo(source);
     source.middle = [](std::size_t) {
         const xm::red4::WorldMap& map = *g_manifest->worldMap;
         return pointOf(map.x + map.size / 2, map.y + map.size / 2);
     };
-    source.snapshot = snapshot;
     source.go = go;
-    source.guide = guide;
     source.kinds = {mappage::travelKind()}; // those the player knows
     source.uncovers = manifest.mapPins.has_value();
     if (manifest.mapPins)

@@ -17,6 +17,7 @@
 #include "unreal/inventory.hpp"
 #include "unreal/outline.hpp"
 #include "unreal/holder.hpp"
+#include "../common/clock.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
 #include "../common/overlay_screen.hpp"
@@ -137,20 +138,8 @@ struct Layer {
 std::mutex g_lock;                                           // guards the layers' tiles, points, places, and the queue
 std::vector<Layer> g_layers;                                 // sized once at start
 std::vector<std::pair<std::size_t, std::size_t>> g_waiting;  // tiles asked (layer, index), not shown yet
-// What the minimap follows (followCharacter), under g_lock.
-struct Followed {
-    std::uintptr_t pawn = 0;       // the character, at the last pass, and its place in the object table
-    std::int32_t pawnIndex = -1;
-    std::size_t layer = 0;
-    std::array<double, 3> at{};    // where it was when last asked
-    mappage::Point from, to;       // slid from one to the other, so that it moves at every frame
-    long long askedAt = 0, tookMs = 0; // when `to` was asked (nowMs; 0: never), and how long the slide lasts
-    std::vector<std::array<double, 3>> foes; // the overlay's, as followFoes gave them
-    long long foesAt = 0;
-    std::vector<mappage::Point> foePoints;
-};
-Followed g_followed;
-std::atomic<long long> g_minimapAt = 0; // when the minimap was last drawn (nowMs): followed only then
+std::uintptr_t g_followedPawn = 0;   // the character at the last pass, followed by the minimap (followCharacter); under g_lock
+std::int32_t g_followedIndex = -1;   // and its place in the object table
 std::atomic<unsigned> g_holds = 0;                           // teleports held in the air so far (moveHeld)
 std::uintptr_t g_lastHeld = 0;                               // the movement component the last one held (the holder's thread)
 
@@ -375,10 +364,7 @@ void tilesPass(const xm::unreal::Reader& ue)
 std::atomic<long long> g_tilesShownAt{0}; // when the page last asked a tile (nowMs)
 constexpr long long kPageShownMs = 2000, kTilesCheckMs = 2000;
 
-long long nowMs()
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
+using xm::modules::nowMs;
 
 // The shown tiles followed (the tiles' thread).
 void checkTiles(const xm::unreal::Reader& ue)
@@ -930,30 +916,32 @@ void go(std::size_t index, const mappage::Place& place)
     });
 }
 
-// ---- The page's source: the render thread's.
-
-// Where the minimap shows the character at `now`, on its way to where it was last asked (under g_lock).
-mappage::Point slid(const Followed& followed, long long now)
+// The layer a place is on, the first as the page's, and where on it. The layers of the game's own projections other than
+// `last` only now and then: each is a question to the game. The follow's thread.
+std::optional<std::pair<std::size_t, mappage::Point>> layerAt(const xm::unreal::Reader& ue, const std::array<double, 3>& place, std::size_t last)
 {
-    const double share = followed.tookMs > 0 ? std::clamp(static_cast<double>(now - followed.askedAt) / static_cast<double>(followed.tookMs), 0.0, 1.0) : 1.0;
-    return {std::lerp(followed.from.u, followed.to.u, share), std::lerp(followed.from.v, followed.to.v, share)};
-}
-
-std::optional<mappage::Here> playerNow()
-{
-    constexpr long long kLostMs = 3000, kFoesMs = 10000; // not placed for so long (a load), the overlay's look stopped
-    const long long now = nowMs();
-    g_minimapAt = now;
-    const std::lock_guard lock(g_lock);
-    if (!g_followed.askedAt || now - g_followed.askedAt > kLostMs)
+    constexpr long long kEveryLayerMs = 1000;
+    static long long askedAt = 0;
+    for (std::size_t layer = 0; layer < g_layers.size(); ++layer) {
+        const xm::ManifestWorldMap& line = g_layers[layer].line; // never changed once started
+        if (!line.projectClass.empty() && layer != last)
+            continue;
+        if (const auto point = mapPointsWhole(ue, line, {place}).front(); point && shows(line, *point))
+            return std::pair(layer, *point);
+    }
+    if (nowMs() - askedAt < kEveryLayerMs)
         return std::nullopt;
-    return mappage::Here{.layer = g_followed.layer, .centre = slid(g_followed, now),
-                         .foes = now - g_followed.foesAt <= kFoesMs ? g_followed.foePoints : std::vector<mappage::Point>{}};
+    askedAt = nowMs();
+    for (std::size_t layer = 0; layer < g_layers.size(); ++layer)
+        if (!g_layers[layer].line.projectClass.empty())
+            if (const auto point = mapPoints(ue, g_layers[layer].line, {place}).front())
+                return std::pair(layer, *point);
+    return std::nullopt;
 }
 
 // While the minimap is drawn, where the character is on the map, asked several times a second apart from the pass of every
-// second (the holder's thread may be busy much longer), and the overlay's enemies. Asked of the game each time: between two
-// places of a painted map nothing tells how it is stretched.
+// second (the holder's thread may be busy much longer). Asked of the game each time, the enemies too: between two places
+// of a painted map nothing tells how it is stretched.
 void followCharacter(xm::unreal::Holder& holder)
 {
     static std::optional<xm::unreal::Reader> reader;
@@ -963,62 +951,36 @@ void followCharacter(xm::unreal::Holder& holder)
         ready = true;
     });
     std::thread([] {
-        constexpr DWORD kEveryMs = 50;
-        constexpr long long kDrawnMs = 500, kEveryLayerMs = 1000, kLongestSlideMs = 400;
-        constexpr double kTravelCm = 5000; // further between two asks: a travel, shown at once
-        long long layersAt = 0, foesAt = 0;
-        std::size_t foesLayer = 0;
-        for (;; Sleep(kEveryMs)) {
-            if (!ready || nowMs() - g_minimapAt > kDrawnMs || !calls::worldSettled(*reader))
+        std::size_t lastLayer = 0;
+        for (;; std::this_thread::sleep_for(mappage::followEvery())) {
+            if (!ready || !mappage::minimapShown() || !calls::worldSettled(*reader))
                 continue;
             const xm::unreal::Reader& ue = *reader;
-            Followed last;
+            std::uintptr_t pawn = 0;
+            std::int32_t index = -1;
             {
                 const std::lock_guard lock(g_lock);
-                last = g_followed;
+                pawn = g_followedPawn, index = g_followedIndex;
             }
-            const auto place = last.pawn && objects::alive(ue, *g_host, last.pawn, last.pawnIndex) ? objects::placeOf(ue, *g_host, last.pawn) : std::nullopt;
+            const auto place = pawn && objects::alive(ue, *g_host, pawn, index) ? objects::placeOf(ue, *g_host, pawn) : std::nullopt;
             if (!place || ((*place)[0] == 0 && (*place)[1] == 0 && (*place)[2] == 0))
                 continue;
-            // The first layer it is on, as the page's; another map of the game's own projections only now and then.
-            const bool every = nowMs() - layersAt >= kEveryLayerMs;
-            std::optional<mappage::Point> point;
-            std::size_t layer = 0;
-            for (; layer < g_layers.size(); ++layer) {
-                const xm::ManifestWorldMap& line = g_layers[layer].line; // never changed once started
-                if (!line.projectClass.empty() && layer != last.layer)
-                    continue;
-                if (point = mapPointsWhole(ue, line, {*place}).front(); point && shows(line, *point))
-                    break;
-            }
-            if (layer == g_layers.size() && every) {
-                layersAt = nowMs();
-                for (layer = 0; layer < g_layers.size(); ++layer)
-                    if (!g_layers[layer].line.projectClass.empty() && (point = mapPoints(ue, g_layers[layer].line, {*place}).front()))
-                        break;
-            }
-            if (layer == g_layers.size())
+            const auto on = layerAt(ue, *place, lastLayer);
+            if (!on)
                 continue;
-            if (last.foesAt != foesAt || layer != foesLayer) {
-                std::vector<mappage::Point> points;
-                if (!last.foes.empty())
-                    for (const auto& foe : mapPointsWhole(ue, g_layers[layer].line, last.foes))
-                        if (foe)
-                            points.push_back(*foe);
-                foesAt = last.foesAt, foesLayer = layer;
-                const std::lock_guard lock(g_lock);
-                g_followed.foePoints = std::move(points);
-            }
-            const long long now = nowMs();
-            const std::lock_guard lock(g_lock);
-            const bool follows = g_followed.askedAt && layer == g_followed.layer && now - g_followed.askedAt < kEveryLayerMs &&
-                                 std::hypot((*place)[0] - g_followed.at[0], (*place)[1] - g_followed.at[1]) < kTravelCm;
-            g_followed.from = follows ? slid(g_followed, now) : *point;
-            g_followed.tookMs = follows ? std::min(now - g_followed.askedAt, kLongestSlideMs) : 0; // the next comes as late as this one
-            g_followed.to = *point, g_followed.at = *place, g_followed.layer = layer, g_followed.askedAt = now;
+            lastLayer = on->first;
+            mappage::follow({on->first, on->second, objects::metres((*place)[0]), objects::metres((*place)[1])},
+                            [&ue](std::size_t layer, std::vector<std::array<double, 3>> foes) {
+                                for (auto& foe : foes)
+                                    for (double& axis : foe)
+                                        axis *= objects::kCmPerMetre;
+                                return mapPointsWhole(ue, g_layers[layer].line, foes);
+                            });
         }
     }).detach();
 }
+
+// ---- The page's source: the render thread's.
 
 void* tile(std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, bool& pending)
 {
@@ -1708,19 +1670,19 @@ void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::
     static unsigned long long used = 0; // the pass taken last
     unsigned long long when = 0;
     unsigned walks = 0;
-    const std::vector<overlay::Thing> seen = overlay::things(when, walks);
+    const std::vector<unrealoverlay::Thing> seen = unrealoverlay::things(when, walks);
     if (when == 0 || when == used)
         return;
     used = when;
     Layer& layer = g_layers[index];
     std::vector<std::array<double, 3>> spots;
-    for (const overlay::Thing& thing : seen)
+    for (const unrealoverlay::Thing& thing : seen)
         spots.push_back(thing.at);
     const std::vector<std::optional<mappage::Point>> points = spots.empty() ? std::vector<std::optional<mappage::Point>>{} : mapPoints(ue, layer.line, spots);
     const std::lock_guard lock(g_lock);
     std::set<std::string> now;
     for (std::size_t i = 0; i < seen.size() && i < points.size(); ++i) {
-        const overlay::Thing& thing = seen[i];
+        const unrealoverlay::Thing& thing = seen[i];
         if (!points[i] || !shows(layer.line, *points[i]) || thing.line >= g_thingKinds.size() || !g_thingKinds[thing.line] || spawned(thing.id))
             continue; // not on this layer's picture, or made while playing
         now.insert(thing.id);
@@ -1874,8 +1836,8 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
         const bool set = place && ((*place)[0] != 0 || (*place)[1] != 0 || (*place)[2] != 0); // all 0: the character not placed yet
         {
             const std::lock_guard lock(g_lock); // before the rest, which may take seconds once a save is in
-            g_followed.pawn = set ? pawn : 0;
-            g_followed.pawnIndex = set ? objects::indexOf(*g_host, pawn) : -1;
+            g_followedPawn = set ? pawn : 0;
+            g_followedIndex = set ? objects::indexOf(*g_host, pawn) : -1;
         }
         for (Layer& layer : g_layers) {
             if (!layer.placesRead && !layer.line.placesTable.empty() && calls::worldSettled(ue))
@@ -1927,16 +1889,14 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
         return mappage::Point{line.columns * line.tile / 2.0, line.rows * line.tile / 2.0};
     };
     source.snapshot = snapshot;
-    source.playerNow = playerNow;
     source.go = go;
     // The route's guidance: a place of the world the character is in, in the overlay's metres (the world's own frame).
     source.guide = [](std::size_t index, const mappage::Place& place) -> std::optional<std::array<double, 3>> {
-        constexpr double kCmPerMetre = 100;
         const std::lock_guard lock(g_lock);
         const auto here = std::ranges::find_if(g_layers, [](const Layer& layer) { return layer.player.has_value(); });
         if (here == g_layers.end() || index >= g_layers.size() || !sameWorld(*here, g_layers[index]))
             return std::nullopt; // another map than the character's
-        return std::array{place.x / kCmPerMetre, place.y / kCmPerMetre, place.z / kCmPerMetre};
+        return objects::metres(std::array{place.x, place.y, place.z});
     };
     source.kinds = std::move(kinds); // the travel points, then the things met
     source.uncovers = std::ranges::any_of(g_layers, [](const Layer& layer) {
@@ -1949,13 +1909,6 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             return definition ? g_picture(definition) : nullptr;
         };
     mappage::add(host, root, lines.size() == 1 ? lines.front().label : "Map", std::move(source)); // several: the tab is the map
-}
-
-void followFoes(std::vector<std::array<double, 3>> places)
-{
-    const std::lock_guard lock(g_lock);
-    g_followed.foes = std::move(places);
-    g_followed.foesAt = nowMs();
 }
 
 } // namespace worldmap

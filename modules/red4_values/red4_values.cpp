@@ -11,6 +11,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+#include "../common/clock.hpp"
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
 #include "../common/fov.hpp"
@@ -757,8 +758,7 @@ void startOverlay(const PwHost* host)
     source.ready = overlayReady;
     source.hides = [] { return xm::red4::gamePaused(kCallWaitMs) || gameMenuShown(); }; // its menus: nothing over them
     source.say = say;
-    source.goal = mappage::goal;
-    source.reached = mappage::reached;
+    source.minimap = g_manifest->worldMap.has_value();
     overlay::start(host, std::move(source));
 }
 
@@ -771,10 +771,7 @@ std::string itemKey(const xm::red4::Bytes& id)
     return text;
 }
 
-long long nowMs()
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
+using xm::modules::nowMs;
 
 // The seconds since `last`, which becomes now: a driver's frame.
 float nextFrame(std::chrono::steady_clock::time_point& last)

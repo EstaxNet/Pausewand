@@ -22,6 +22,17 @@ struct PwPage;
 
 namespace objects {
 
+// Unreal's unit is the centimetre; the menu's, as what the kits share, the metre.
+inline constexpr double kCmPerMetre = 100;
+constexpr double metres(double cm)
+{
+    return cm / kCmPerMetre;
+}
+constexpr std::array<double, 3> metres(const std::array<double, 3>& cm)
+{
+    return {metres(cm[0]), metres(cm[1]), metres(cm[2])};
+}
+
 // UObjectBase::InternalIndex, after the vtable and the object flags: an object freed and another made at its address
 // has another. -1 if unreadable.
 std::int32_t indexOf(const PwHost& host, std::uintptr_t object);

@@ -55,7 +55,6 @@ std::uint32_t kindColour(std::size_t n)
     return 0xFF000000u | byte(b) << 16 | byte(g) << 8 | byte(r);
 }
 constexpr auto kPiecesEvery = std::chrono::seconds(2);   // the pieces obtained and the places read again
-constexpr auto kCharacterEvery = std::chrono::milliseconds(100);
 constexpr auto kIdle = std::chrono::milliseconds(50);    // the thread's wait when no tile is wanted
 constexpr std::size_t kMostWanted = 96;                  // tiles waiting: the oldest let go (scrolled past)
 
@@ -90,7 +89,6 @@ std::unordered_map<std::string, std::vector<std::uint8_t>> g_ready; // read, not
 std::vector<std::uint32_t> g_obtained;                              // by map: the pieces' bits
 std::vector<std::optional<Point>> g_player;                         // by layer: where the character is, when on it
 std::optional<std::size_t> g_playerLayer;                           // the layer it is on
-std::optional<std::array<double, 3>> g_playerStanding;              // where the overlay sees it (Character::standing), read with g_player
 bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
 std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
 bool g_started = false;
@@ -504,10 +502,20 @@ void readCharacter(const std::vector<Conversion>& conversions)
         player[dungeonLayer()] = Point{plan.x * kDungeonScale, plan.z * kDungeonScale};
         layer = dungeonLayer();
     }
+    if (layer && standing) {
+        // Near the character, the maps' frames and the overlay's differ by a move alone: one scale places its points.
+        const double scale = *layer < g_maps.size() ? g_maps[*layer]->line->scale : kDungeonScale;
+        const mappage::Standing now{*layer, *player[*layer], (*standing)[0], (*standing)[1]};
+        mappage::follow(now, [&now, scale](std::size_t, const std::vector<std::array<double, 3>>& foes) {
+            std::vector<std::optional<Point>> points;
+            for (const auto& foe : foes)
+                points.push_back(Point{now.at.u + (foe[0] - now.x) * scale, now.at.v + (foe[1] - now.y) * scale});
+            return points;
+        });
+    }
     const std::lock_guard lock(g_lock);
     g_player = std::move(player);
     g_playerLayer = layer;
-    g_playerStanding = standing;
     g_playerDirect = !dungeon && there && there->direct;
     g_dungeonArea = dungeon;
 }
@@ -548,7 +556,7 @@ void run()
                 conversions = readConversions();
             readPieces(conversions);
         }
-        if (!g_maps.empty() && now - characterRead >= kCharacterEvery) {
+        if (!g_maps.empty() && now - characterRead >= mappage::followEvery()) {
             characterRead = now;
             readCharacter(conversions);
         }
@@ -672,12 +680,7 @@ void go(std::size_t layer, const mappage::Place& place)
     const auto map = mapOf(layer);
     if (!map)
         return;
-    const Where target{*map << kMapShift, place.x, place.y, place.z};
-    const std::string name = place.name;
-    g_character.onWorker([target, name] {
-        std::string why;
-        mappage::sayGone(name, g_character.go(target, why));
-    });
+    mappage::sendTo(g_character, Where{*map << kMapShift, place.x, place.y, place.z}, place.name);
 }
 
 } // namespace
@@ -728,20 +731,6 @@ void add(const PwHost* host, PwPage* parent, Character character)
     source.ready = [](std::size_t index) { return index == dungeonLayer() || g_maps[index]->masksRead.load(); };
     source.middle = [](std::size_t index) { return index == dungeonLayer() ? Point{} : middleOf(*g_maps[index]); };
     source.snapshot = snapshot;
-    source.playerNow = []() -> std::optional<mappage::Here> { // the minimap's: no places copied, one lock for a consistent frame
-        const std::lock_guard lock(g_lock);
-        startOnce();
-        if (!g_playerLayer || *g_playerLayer >= g_player.size() || !g_player[*g_playerLayer])
-            return std::nullopt;
-        mappage::Here here{.layer = *g_playerLayer, .centre = *g_player[*g_playerLayer]};
-        // Near the character, the maps' frames and the overlay's differ by a move alone: one scale places its points.
-        if (g_playerStanding) {
-            const double scale = *g_playerLayer < g_maps.size() ? g_maps[*g_playerLayer]->line->scale : kDungeonScale;
-            here.x = (*g_playerStanding)[0], here.y = (*g_playerStanding)[1];
-            here.perX = {scale, 0}, here.perY = {0, scale};
-        }
-        return here;
-    };
     source.go = go;
     source.guide = [](std::size_t layer, const mappage::Place& place) -> std::optional<std::array<double, 3>> {
         const auto map = mapOf(layer);

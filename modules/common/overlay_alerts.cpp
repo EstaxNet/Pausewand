@@ -1,5 +1,6 @@
 #include "overlay_alerts.hpp"
 
+#include "overlay_rules.hpp"
 #include "core/i18n.hpp"
 
 #include <pausewand.h>
@@ -27,7 +28,7 @@ void drawRadar(const PwHost& host, PwCanvas* canvas, const std::vector<RadarDot>
                float height, float scale, int corner)
 {
     const float radius = kRadarPx * scale, margin = kLeftPx * scale, marginTop = height * kLeftTop;
-    const bool left = corner == 1 || corner == 3, bottom = corner == 2 || corner == 3; // 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left
+    const auto [left, bottom] = overlay::cornerOf(corner);
     const float cx = left ? margin + radius : width - margin - radius;
     // Top keeps its usual inset (clear of the game's top HUD); the bottom hugs the edge by the same margin as the sides.
     const float cy = bottom ? height - margin - radius : marginTop + radius;

@@ -986,7 +986,9 @@ overlayhide cursor
 ```
 
 The Overlay page's marks are not drawn while the game shows its mouse cursor: its map, its inventory, its menus,
-where they would cover the game's own. For a game whose cursor shows while playing (a tactics game), leave it out.
+where they would cover the game's own. This reads the game's own setting, for a cursor the game draws itself: while
+Windows' cursor shows, nothing of the page is drawn or heard, with or without the line. A game played with Windows'
+cursor shown (a tactics game) therefore has no use for `mark` lines, except `+map` ones for its Map tab.
 
 ## Versions
 

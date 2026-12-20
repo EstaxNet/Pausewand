@@ -3,18 +3,20 @@
 
 #include "overlay.hpp"
 
+#include "clock.hpp"
+#include "map_page.hpp"
 #include "overlay_alerts.hpp"
-#include "overlay_screen.hpp"
+#include "title_state.hpp"
 #include "core/i18n.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <format>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -32,38 +34,29 @@ const PwHost* g_host = nullptr;
 Source g_source;
 screen::Switches g_switches;
 
-constexpr int kMinimumAtFirst = 1; // 25: a game's own manifest first marked from there
-
-constexpr auto kPointsEvery = 500ms;  // the points read again
 constexpr auto kIdle = 200ms;         // the overlay off, or no save: looked at again
 constexpr long long kViewFreshMs = 1000; // a view older than this is not where the camera is (as draw judges it)
-constexpr long long kStaleMs = 2000;  // points read longer ago say nothing to the sounds (a loading screen)
-// The session's summary: two reads further apart than this (the overlay off, a loading screen), or a stride longer than
-// this between them (a teleport, a fast travel), and what changed meanwhile is not the session's.
-constexpr long long kFollowedMs = 2000;
-constexpr double kStrideMetres = 25;
-constexpr double kGoneMarginMetres = 10; // a point nearer the range's edge may only have been walked away from
-// The route's goal reached: the camera this near across and up or down (it follows a few metres behind the character).
-// shortcut: the camera, not the character (no character in the Source); a goal under a floor counts, if ever wrong add one.
-constexpr double kReachedMetres = 6, kReachedHeight = 5;
+// The route's goal reached: the character this near across, and up or down; or the camera, which follows a few metres
+// behind it, when the kit does not say where the character is.
+// shortcut: a goal under a floor counts, if ever wrong a kit gives the character's place.
+constexpr double kReachedMetres = 4, kReachedByCameraMetres = 6, kReachedHeight = 5;
 
-std::mutex g_lock;
+std::mutex g_lock; // guards what follows, to g_session
 std::vector<Point> g_points;            // as last read
-std::optional<View> g_view;             // as last read
+std::optional<View> g_view;             // as last read (Source::viewAtDraw: unused)
+std::optional<Place> g_here; // the character, as last read; none: the camera's place is taken
+std::optional<mappage::Goal> g_goal;    // the route's first stop, as last read
+Session g_session;
 std::atomic<long long> g_viewAt{0};     // when (ms): an old view (a loading screen) draws nothing
-// Metres from the camera to the closest treasure and enemy at the last read, -1 for none; when they were read (ms).
+// Metres to the closest treasure and enemy at the last read, -1 for none; when they were read (ms).
 std::atomic<float> g_treasureMetres{-1}, g_enemyMetres{-1};
 std::atomic<long long> g_pointsAt{0};
-std::atomic<bool> g_gameHides{false}; // the source's hides said so at the last read: nothing drawn
-std::vector<int> g_done;  // per mark line: points gone while near (emptied, picked up, defeated), under g_lock
-std::optional<mappage::Goal> g_goal; // the route's first stop, as last read, under g_lock
-std::atomic<bool> g_guiding{false};  // a goal read: the overlay drawn for it, the overlay off too
-double g_walked = 0;      // metres, under g_lock
+std::atomic<bool> g_playing{false};    // Source::ready said so at the last turn
+std::atomic<bool> g_gameHides{false};  // Source::hides said so at the last turn
+std::atomic<bool> g_guiding{false};    // a goal read: the overlay drawn for it, the overlay off too
+std::atomic<bool> g_looking{false};    // a look asked, not answered yet
 
-long long nowMs()
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
+using xm::modules::nowMs;
 
 // A line's error said when it changes, not at each read; an empty text (the line worked) lets the next one be said.
 void sayChanged(std::string& last, const std::string& text)
@@ -73,150 +66,16 @@ void sayChanged(std::string& last, const std::string& text)
     last = text;
 }
 
+// Whether the last read of the points is recent enough to say where things are.
+bool pointsFresh()
+{
+    return nowMs() - g_pointsAt <= g_source.fresh.count();
+}
+
 // A distance of the last read, or none (-1) when that read is old: the overlay off, a loading screen.
 float fresh(const std::atomic<float>& metres)
 {
-    return nowMs() - g_pointsAt > kStaleMs ? -1.0f : metres.load();
-}
-
-// The session's summary, from two reads that follow each other: a point of a line read both times, near enough the first
-// time, that is gone the second (a chest emptied, an item picked up, an enemy defeated) is done; and the way walked.
-// Under g_lock.
-void followSession(const std::vector<Point>& points, const std::vector<bool>& read, const View& view,
-                   const std::string& asked)
-{
-    static std::vector<Point> before;
-    static std::vector<bool> readBefore;
-    static double here[3] = {};
-    static long long at = 0;
-    static std::string askedBefore; // the range and the minimum value: other ones leave out points that are still there
-    const long long now = nowMs();
-    const double stride = std::hypot(view.place[0] - here[0], view.place[1] - here[1]);
-    if (at && now - at <= kFollowedMs && stride <= kStrideMetres && asked == askedBefore) {
-        g_walked += stride;
-        g_done.resize(g_source.marks.size());
-        const double nearEnough = g_switches.rangeMetres() - kGoneMarginMetres;
-        for (const Point& point : before) {
-            // Near enough both before and now: one only walked or ridden away from leaves the range, it is not done.
-            const auto from = [&point](const double* place) {
-                return std::hypot(point.x - place[0], point.y - place[1], point.z - place[2]);
-            };
-            if (point.id.empty() || !read[point.line] || !readBefore[point.line] || from(here) > nearEnough ||
-                from(view.place) > nearEnough)
-                continue;
-            const bool still = std::ranges::any_of(points, [&](const Point& p) { return p.line == point.line && p.id == point.id; });
-            if (!still)
-                ++g_done[point.line];
-        }
-    }
-    before = points;
-    askedBefore = asked;
-    readBefore = read;
-    std::copy(std::begin(view.place), std::end(view.place), here);
-    at = now;
-}
-
-// The route's goal read again; reached by the camera of now, taken off the route.
-void followGoal()
-{
-    auto goal = g_source.goal && g_source.ready() ? g_source.goal() : std::nullopt;
-    std::optional<View> view;
-    {
-        std::lock_guard lock(g_lock);
-        g_goal = goal;
-        if (g_view && nowMs() - g_viewAt <= kViewFreshMs)
-            view = g_view;
-    }
-    g_guiding = goal.has_value();
-    if (goal && view && std::hypot(goal->x - view->place[0], goal->y - view->place[1]) <= kReachedMetres &&
-        std::abs(goal->z - view->place[2]) <= kReachedHeight)
-        g_source.reached(*goal);
-}
-
-// The points of the lines switched on, twice a second; the menu's overlay set while the page is on (or a goal guided to).
-void readPoints()
-{
-    bool drawing = false;
-    std::vector<std::string> lastError(g_source.marks.size());
-    for (;;) {
-        // Registered only once the save's loading is over: a first drawing before that (the game's main menu, its
-        // loading screen) leaves the menu invisible for the session in one CryEngine game (CHANGELOG, known issues).
-        const bool crosshair = g_source.crosshairOn && g_source.crosshairOn();
-        followGoal();
-        if (const bool wanted = (g_switches.marksWanted() || crosshair || g_guiding) && g_source.ready(); wanted != drawing) {
-            drawing = wanted;
-            g_host->overlay(drawing ? [](PwCanvas* canvas, void*) { draw(canvas); } : nullptr, nullptr);
-        }
-        if (drawing)
-            g_gameHides = g_source.hides && g_source.hides(); // the game's photo mode, its pauses: nothing over them
-        if (!drawing || !g_switches.marksWanted()) { // the overlay, radar and minimap all read the same lines; none on: nothing to read
-            std::this_thread::sleep_for(kIdle);
-            continue;
-        }
-        std::vector<Point> points;
-        std::vector<bool> read(g_source.marks.size()); // the lines that answered this time
-        const double range = g_switches.rangeMetres();
-        const int minimum = g_switches.minimumValue();
-        for (std::size_t i = 0; i < g_source.marks.size(); ++i) {
-            if (!g_switches.lineShown(i))
-                continue;
-            std::string error;
-            if (g_source.points(i, range, minimum, points, error)) {
-                sayChanged(lastError[i], "");
-                read[i] = true;
-            } else {
-                sayChanged(lastError[i], "mark " + g_source.marks[i].label + ": " + error);
-            }
-        }
-        float treasure = -1, enemy = -1; // for the sounds and the threat alert
-        {
-            std::lock_guard lock(g_lock);
-            // Only from a view of now: an old one (its line failing through a load, a fast travel) would put the
-            // points of the new place around the old one, every old point gone.
-            if (g_view && nowMs() - g_viewAt <= kViewFreshMs) {
-                followSession(points, read, *g_view, std::format("{} {}", range, minimum));
-                for (const Point& point : points) {
-                    const float metres = static_cast<float>(std::hypot(point.x - g_view->place[0], point.y - g_view->place[1], point.z - g_view->place[2]));
-                    if (point.treasure && (treasure < 0 || metres < treasure))
-                        treasure = metres;
-                    if (point.hostile && (enemy < 0 || metres < enemy))
-                        enemy = metres;
-                }
-            }
-            g_points = std::move(points);
-        }
-        g_treasureMetres = treasure;
-        g_enemyMetres = enemy;
-        g_pointsAt = nowMs();
-        std::this_thread::sleep_for(kPointsEvery);
-    }
-}
-
-// The view, read again as soon as it comes back, so that the markers follow the camera: the source paces it (a Lua call
-// waits for the game's update; a read in memory waits a few milliseconds of its own).
-void readView()
-{
-    std::string lastError; // an empty overlay explained in the log
-    const auto failed = [&](const std::string& error) {
-        sayChanged(lastError, error);
-        std::this_thread::sleep_for(kIdle);
-    };
-    for (;;) {
-        if (!(g_switches.isOn() || g_switches.radarOn() || g_guiding) || !g_source.ready()) { // the radar needs the camera too
-            std::this_thread::sleep_for(kIdle);
-            continue;
-        }
-        std::string error;
-        const auto view = g_source.view(error);
-        if (!view) {
-            failed(error);
-            continue;
-        }
-        sayChanged(lastError, "");
-        std::lock_guard lock(g_lock);
-        g_view = view;
-        g_viewAt = nowMs();
-    }
+    return pointsFresh() ? metres.load() : -1.0f;
 }
 
 // The game shows its mouse cursor (its inventory, its map; or the player is in another window): no marks over it.
@@ -227,16 +86,188 @@ bool cursorShown()
     return GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) && cursor.hCursor;
 }
 
-// A point as the screen marks it: an enemy red, theft its color, else its line's; named by its title, else its line.
+// Whether the overlay may be drawn and heard now (mayShow): the one test of everything it shows. Any thread, quick.
+bool mayShowNow()
+{
+    return mayShow({.atTitle = xm::modules::g_titleShown, .playing = g_playing,
+                    .hidden = g_gameHides || (g_source.hidesNow && g_source.hidesNow()), .cursor = cursorShown()});
+}
+
+// The camera now, none when it cannot be told (a loading screen).
+std::optional<View> viewNow()
+{
+    if (g_source.viewAtDraw) {
+        if (!pointsFresh()) // no look answered lately (no character): the camera it found may be freed
+            return std::nullopt;
+        std::string ignored; // at each frame: the log would fill
+        return g_source.view(ignored);
+    }
+    const std::lock_guard lock(g_lock);
+    return nowMs() - g_viewAt <= kViewFreshMs ? g_view : std::nullopt;
+}
+
+// Where the camera is now, standing for the character when the kit does not say where it is. Only from a view of now: an
+// old one (a load, a fast travel) would put the new place's points around it.
+std::optional<Place> cameraPlace()
+{
+    const auto view = viewNow();
+    return view ? std::optional(std::to_array(view->place)) : std::nullopt;
+}
+
+// The route's goal read again; reached, taken off the route.
+void followGoal()
+{
+    const auto goal = g_playing ? mappage::goal() : std::nullopt;
+    std::optional<Place> here;
+    {
+        const std::lock_guard lock(g_lock);
+        g_goal = goal;
+        if (pointsFresh())
+            here = g_here;
+    }
+    g_guiding = goal.has_value();
+    if (!goal)
+        return;
+    const double within = here ? kReachedMetres : kReachedByCameraMetres;
+    if (!here)
+        here = cameraPlace();
+    if (here && std::hypot(goal->x - (*here)[0], goal->y - (*here)[1]) <= within && std::abs(goal->z - (*here)[2]) <= kReachedHeight)
+        mappage::reached(*goal);
+}
+
+// What a look found, kept for the drawing and the sounds, its enemies given to the minimap. The thread it was read on.
+void take(const Asked& asked, Look look)
+{
+    const auto centre = look.here ? look.here : cameraPlace();
+    const auto nearest = [&](bool Point::*kind) { // metres to the closest of a kind, -1 none
+        float best = -1;
+        for (const Point& point : look.points)
+            if (const float metres = centre ? static_cast<float>(metresFrom(*centre, point)) : -1; point.*kind && (best < 0 || metres < best))
+                best = metres;
+        return best;
+    };
+    const float treasure = nearest(&Point::treasure), enemy = nearest(&Point::hostile);
+    std::vector<Place> foes;
+    for (const Point& point : look.points)
+        if (point.hostile)
+            foes.push_back({point.x, point.y, point.z});
+    mappage::foes(std::move(foes));
+    const std::lock_guard lock(g_lock);
+    if (asked.points && centre)
+        g_session.next({look.points, look.read, *centre, asked.range, asked.minimum, nowMs(), look.done});
+    g_points = std::move(look.points);
+    g_here = look.here;
+    g_treasureMetres = treasure;
+    g_enemyMetres = enemy;
+    g_pointsAt = nowMs(); // last: a fresh time never shows the last world's
+}
+
+// Every line asked, one after the other (Source::points).
+Look lookByLine(const Asked& asked, std::vector<std::string>& lastError)
+{
+    Look look;
+    look.read.resize(g_source.marks.size());
+    for (std::size_t i = 0; i < g_source.marks.size(); ++i) {
+        if (!asked.lines[i])
+            continue;
+        std::string error;
+        look.read[i] = g_source.points(i, asked.range, asked.minimum, look.points, error);
+        sayChanged(lastError[i], look.read[i] ? "" : "mark " + g_source.marks[i].label + ": " + error);
+    }
+    return look;
+}
+
+// What the page's switches ask of a look now.
+Asked askedNow()
+{
+    Asked asked{.points = g_switches.marksWanted(), .range = g_switches.rangeMetres(), .minimum = g_switches.minimumValue()};
+    for (std::size_t i = 0; i < g_source.marks.size(); ++i)
+        asked.lines.push_back(asked.points && g_switches.lineShown(i));
+    return asked;
+}
+
+// The points of the lines switched on, read again and again; the menu's overlay set while something of it is wanted.
+void readPoints()
+{
+    bool drawing = false;
+    std::vector<std::string> lastError(g_source.marks.size());
+    for (;;) {
+        g_playing = !xm::modules::g_titleShown && g_source.ready();
+        const bool crosshair = g_source.crosshairOn && g_source.crosshairOn();
+        followGoal();
+        // Registered only once the save's loading is over: a first drawing before that (the game's main menu, its
+        // loading screen) leaves the menu invisible for the session in one CryEngine game (CHANGELOG, known issues).
+        if (const bool wanted = (g_switches.marksWanted() || crosshair || g_guiding) && g_playing; wanted != drawing) {
+            drawing = wanted;
+            g_host->overlay(drawing ? [](PwCanvas* canvas, void*) { draw(canvas); } : nullptr, nullptr);
+        }
+        if (drawing)
+            g_gameHides = g_source.hides && g_source.hides(); // the game's photo mode, its pauses: nothing over them
+        // The overlay, radar and minimap all read the same lines; none on, a route needs the character alone, which only
+        // a kit's own look gives.
+        const Asked asked = askedNow();
+        if (!drawing || !(asked.points || (g_source.look && g_guiding))) {
+            std::this_thread::sleep_for(kIdle);
+            continue;
+        }
+        if (!g_source.look)
+            take(asked, lookByLine(asked, lastError));
+        else if (!g_looking.exchange(true))
+            g_source.look(asked, [asked](std::optional<Look> look) {
+                if (look)
+                    take(asked, std::move(*look));
+                g_looking = false;
+            });
+        std::this_thread::sleep_for(g_source.every);
+    }
+}
+
+// The view, read again as soon as it comes back, so that the markers follow the camera: the source paces it (a Lua call
+// waits for the game's update; a read in memory waits a few milliseconds of its own).
+void readView()
+{
+    std::string lastError; // an empty overlay explained in the log
+    for (;;) {
+        if (!(g_switches.isOn() || g_switches.radarOn() || g_guiding) || !g_playing) { // the radar needs the camera too
+            std::this_thread::sleep_for(kIdle);
+            continue;
+        }
+        std::string error;
+        const auto view = g_source.view(error);
+        sayChanged(lastError, view ? "" : error);
+        if (!view) {
+            std::this_thread::sleep_for(kIdle);
+            continue;
+        }
+        std::lock_guard lock(g_lock);
+        g_view = view;
+        g_viewAt = nowMs();
+    }
+}
+
+// A point's color: its own, an enemy's, theft's, else its line's.
+std::uint32_t colorOf(const Point& point)
+{
+    if (point.color)
+        return point.color;
+    if (point.hostile)
+        return screen::kHostileColor;
+    return point.stolen ? screen::kTheftColor : screen::lineColor(point.line);
+}
+
+// A point as the screen marks it, named by its title, else its line.
 screen::Mark markOf(const Point& point)
 {
     screen::Mark mark;
     mark.x = point.x, mark.y = point.y, mark.z = point.z;
     mark.line = point.line;
-    mark.color = point.hostile ? screen::kHostileColor : point.stolen ? screen::kTheftColor : screen::lineColor(point.line);
-    const Mark& line = g_source.marks[point.line];
-    mark.icon = line.icon;
-    mark.name = !point.title.empty() ? point.title : std::string(xm::tr(line.label.c_str()));
+    mark.color = colorOf(point);
+    const bool ofLine = point.line < g_source.marks.size(); // else the map's marker, titled
+    mark.icon = ofLine ? g_source.marks[point.line].icon : "pin";
+    mark.name = !point.title.empty() || !ofLine ? point.title : std::string(xm::tr(g_source.marks[point.line].label.c_str()));
+    mark.value = point.value;
+    mark.missing = point.missing;
+    mark.pinned = point.pinned;
     mark.stolen = point.stolen;
     mark.locked = point.locked;
     mark.bar = point.bar;
@@ -244,9 +275,6 @@ screen::Mark markOf(const Point& point)
     return mark;
 }
 
-} // namespace
-
-// At each frame the menu is closed: each point where the camera sees it, or the closest of its line as an arrow.
 // A crosshair at the screen's centre: a dot in a dark ring, readable on light and dark ground.
 void drawCrosshair(PwCanvas* canvas)
 {
@@ -258,59 +286,61 @@ void drawCrosshair(PwCanvas* canvas)
     g_host->drawCircle(canvas, width / 2, height / 2, kDot * scale, kLight, 0);
 }
 
+// The camera as the screen needs it: its focal length in pixels.
+screen::Camera cameraOf(const View& view, float width, float height)
+{
+    return {{view.place[0], view.place[1], view.place[2]},
+            {view.ahead[0], view.ahead[1], view.ahead[2]},
+            {view.up[0], view.up[1], view.up[2]},
+            ((view.wide ? width : height) / 2.0) / std::tan(view.fov / 2.0),
+            view.leftHanded};
+}
+
+// What the screen draws at this frame: the camera, the marks (the route's goal alone without `withPoints`), the session.
+screen::Frame frameOf(const View& view, float width, float height, bool withPoints)
+{
+    screen::Frame frame;
+    frame.camera = cameraOf(view, width, height);
+    std::ranges::copy(view.place, frame.centre);
+    frame.enemyMetres = fresh(g_enemyMetres);
+    frame.widest = g_source.widest ? g_source.widest() : 0;
+    const std::lock_guard lock(g_lock);
+    if (pointsFresh()) {
+        if (g_here)
+            std::ranges::copy(*g_here, frame.centre);
+        if (withPoints)
+            for (const Point& point : g_points)
+                frame.marks.push_back(markOf(point));
+    }
+    if (g_goal) // a line of its own, past the map marker's
+        frame.marks.push_back(screen::goalMark(g_goal->x, g_goal->y, g_goal->z, g_goal->name, g_goal->count, g_source.marks.size() + 1));
+    for (std::size_t l = 0; l < g_session.done().size(); ++l)
+        frame.summary.push_back({g_source.marks[l].label, g_session.done()[l], screen::lineColor(l)});
+    frame.walkedMetres = g_session.walked();
+    return frame;
+}
+
+} // namespace
+
+// At each frame the menu is closed: each point where the camera sees it, or the closest of its line as an arrow.
 void draw(PwCanvas* canvas)
 {
-    if (cursorShown() || g_gameHides.load())
+    if (!mayShowNow())
         return;
     if (g_source.crosshair && g_source.crosshair())
         drawCrosshair(canvas);
-    if (g_switches.minimapOn() && g_source.ready()) {
-        std::vector<std::pair<double, double>> enemies; // the lines' hostile points across the ground (z is their height)
-        {
-            const std::lock_guard lock(g_lock);
-            if (nowMs() - g_pointsAt <= kViewFreshMs) // the worker reads the lines whenever any display (overlay/radar/minimap) is on
-                for (const Point& point : g_points)
-                    if (point.hostile)
-                        enemies.emplace_back(point.x, point.y);
-        }
-        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.sideCornerNow(), enemies);
-    }
-    const bool on = g_switches.isOn(), radar = g_switches.radarOn(), frameWanted = on || radar; // the overlay-screen frame (markers or radar) is wanted
-    if (!(frameWanted || g_guiding) || nowMs() - g_viewAt > kViewFreshMs)
+    if (g_switches.minimapOn())
+        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.sideCornerNow(), pointsFresh());
+    const bool on = g_switches.isOn(), frameWanted = on || g_switches.radarOn(); // the markers or the radar
+    const auto view = frameWanted || g_guiding ? viewNow() : std::nullopt;
+    if (!view)
         return;
-    std::vector<Point> points;
-    std::optional<mappage::Goal> goal;
-    View view{};
-    screen::Frame frame;
-    {
-        std::lock_guard lock(g_lock);
-        if (!g_view)
-            return;
-        if (frameWanted)
-            points = g_points;
-        goal = g_goal;
-        view = *g_view;
-        for (std::size_t l = 0; l < g_done.size(); ++l)
-            frame.summary.push_back({g_source.marks[l].label, g_done[l], screen::lineColor(l)});
-        frame.walkedMetres = g_walked;
-    }
     float width = 0, height = 0, scale = 1;
     g_host->canvasInfo(canvas, &width, &height, &scale);
-    frame.camera = {{view.place[0], view.place[1], view.place[2]},
-                    {view.ahead[0], view.ahead[1], view.ahead[2]},
-                    {view.up[0], view.up[1], view.up[2]},
-                    (height / 2.0) / std::tan(view.fov / 2.0)}; // the field of view is vertical
-    std::copy(std::begin(view.place), std::end(view.place), frame.centre);
-    frame.enemyMetres = fresh(g_enemyMetres);
-    frame.widest = g_source.widest ? g_source.widest() : 0;
-    frame.marks.reserve(points.size());
-    for (const Point& point : points)
-        frame.marks.push_back(markOf(point));
-    if (goal)
-        frame.marks.push_back(screen::goalMark(goal->x, goal->y, goal->z, goal->name, goal->count, g_source.marks.size()));
+    screen::Frame frame = frameOf(*view, width, height, frameWanted);
     if (frameWanted)
         screen::draw(*g_host, canvas, g_switches, std::move(frame), on); // radar on its own; the markers only when the overlay is on
-    else if (g_guiding)
+    else
         screen::drawMarksOnly(*g_host, canvas, frame); // the route's goal with every display off but a route guided
 }
 
@@ -323,19 +353,20 @@ void start(const PwHost* host, Source source)
     const bool sounds = PW_HAS(host, tone);
     screen::Page page;
     for (const Mark& mark : g_source.marks)
-        page.lines.push_back({mark.label, "Marked when it is near."});
+        page.lines.push_back({mark.label, mark.description});
+    page.extras = g_source.extras;
     page.minimum = std::ranges::any_of(g_source.marks, &Mark::minimum);
-    page.minimumAtFirst = kMinimumAtFirst;
-    page.threat = page.detector = sounds;
+    page.minimumAtFirst = g_source.minimumAtFirst;
+    page.threat = sounds && g_source.threat;
+    page.detector = sounds;
     page.minimap = g_source.minimap && PW_HAS(host, canvasPage); // the map tab (and so the minimap) needs drawing pages
     screen::addPage(host, g_switches, page);
     if (sounds)
-        // Quiet too while the game hides the overlay (its photo mode, its pauses).
-        alerts::startSounds(host, {[] { return g_switches.detectorOn() && !g_gameHides.load(); },
-                                   [] { return g_switches.threatOn() && !g_gameHides.load(); },
+        alerts::startSounds(host, {[] { return g_switches.detectorOn() && mayShowNow(); }, [] { return g_switches.threatOn() && mayShowNow(); },
                                    [] { return fresh(g_treasureMetres); }, [] { return fresh(g_enemyMetres); }});
     std::thread(readPoints).detach();
-    std::thread(readView).detach();
+    if (!g_source.viewAtDraw)
+        std::thread(readView).detach();
 }
 
 } // namespace overlay

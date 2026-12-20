@@ -7,6 +7,7 @@
 // the move; the page does the rest.
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -78,24 +79,6 @@ struct Snapshot {
     std::vector<bool> reached; // by layer: a move goes there from the character's layer too (the same world); none: its own only
 };
 
-// The player's place for the minimap each frame: its layer, where it is on that layer's map (centre), and what places a
-// point of the overlay near it: the player in the overlay's frame (metres, z up: x and y are across the ground), and the
-// map pixels a metre along x then y moves by. All 0: the overlay's points cannot be placed.
-struct Here {
-    std::size_t layer = 0;
-    Point centre;
-    double x = 0, y = 0;
-    Point perX, perY;
-    std::vector<Point> foes; // hostile points the kit places itself, where no such rule holds (a painted map)
-
-    Point of(double atX, double atY) const
-    {
-        const double dx = atX - x, dy = atY - y;
-        return {centre.u + dx * perX.u + dy * perY.u, centre.v + dx * perX.v + dy * perY.v};
-    }
-    bool places() const { return perX.u != 0 || perX.v != 0; }
-};
-
 // All on the render thread, quick (what they give read earlier on the kit's own thread).
 struct Source {
     std::vector<Layer> layers;
@@ -108,9 +91,6 @@ struct Source {
     std::function<bool(std::size_t layer)> ready; // its tiles can be asked (false: the loading view)
     std::function<Point(std::size_t layer)> middle; // where to look until the character is known
     std::function<Snapshot()> snapshot;           // each frame; the first call may start the kit's work
-    // The player's place for the minimap each frame (no places copied), none when not known yet. May be empty: the
-    // minimap then falls back to snapshot() (no enemy blips then). Starts the kit's work like snapshot() does.
-    std::function<std::optional<Here>()> playerNow;
     // The character sent to `place` (clicked twice, on its layer's own map like the character): the kit moves it on
     // its own thread and says how it went.
     std::function<void(std::size_t layer, const Place& place)> go;
@@ -145,13 +125,48 @@ void reached(const Goal& goal);
 // What the player is told once a kit's go has moved the character to `name`, or failed to (`gone`). Any thread.
 void sayGone(const std::string& name, bool gone);
 
+// Source::go of a kit that moves the character on its worker: `character` is the kit's (its onWorker and go), `target`
+// the place in its terms.
+template <typename Character, typename Where>
+void sendTo(const Character& character, Where target, const std::string& name)
+{
+    character.onWorker([&character, target = std::move(target), name] {
+        std::string why;
+        sayGone(name, character.go(target, why));
+    });
+}
+
 // The page under `parent` (the menu's root: a tab), named `title`, when the host has drawing pages.
 void add(const PwHost* host, PwPage* parent, const std::string& title, Source source);
 
+// ---- The minimap, drawn here for every game. A kit only tells where the character is (follow); the rest is common: the
+// slide from one place to the next, the enemies, the places, the corner, the zoom, and nothing while it is not known.
+
+// Where the character is: its layer, the point of that layer's map, and where the overlay sees it (metres across the ground).
+struct Standing {
+    std::size_t layer = 0;
+    Point at;
+    double x = 0, y = 0;
+};
+// Where places the overlay sees (metres, z up) are on `layer`'s map, none for those it does not show.
+using Placing = std::function<std::vector<std::optional<Point>>(std::size_t layer, const std::vector<std::array<double, 3>>& places)>;
+
+// The character is there now: told by the kit on its own thread, every followEvery(). `placing` is called at once, on that
+// thread, when the enemies changed. Nothing told while it is nowhere (a load): the minimap hides by itself.
+void follow(const Standing& standing, const Placing& placing);
+
+// Whether the minimap is drawn (the last half second). Any thread.
+bool minimapShown();
+
+// How long a kit waits between two follow: less while the minimap is drawn. Any thread.
+std::chrono::milliseconds followEvery();
+
+// The enemies the overlay found at its last look (metres, z up). The thread it was read on.
+void foes(std::vector<std::array<double, 3>> places);
+
 // Draws the minimap for this frame in a screen corner (the overlay's draw, menu closed): the same game map as the
-// Map tab, centred on the character, at `zoom` screen pixels per first-level map pixel, in `corner` (0 top-right,
-// 1 top-left, 2 bottom-right, 3 bottom-left). `enemies` (x, y in the overlay's frame, Here's): the hostile points its lines found,
-// drawn as red dots where Here::places. Does nothing until add() has set the source. The render thread.
-void drawMinimap(PwCanvas* canvas, double zoom, int corner, const std::vector<std::pair<double, double>>& enemies);
+// Map tab, centred on the character, at `zoom` screen pixels per first-level map pixel, in `corner` (overlay::cornerOf),
+// the enemies as red dots when `withFoes`. Nothing while the character is nowhere on a map. The render thread.
+void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes);
 
 } // namespace mappage

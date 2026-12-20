@@ -890,6 +890,8 @@ void followSwitches()
     }).detach();
 }
 
+std::atomic<bool> g_worldPlayed{false}; // the world shown stays and is not the title's (watchWorld): the overlay waits for it
+
 // The world the engine's game viewport shows, read from memory once a second on a thread of its own (no game function
 // called, the holder left alone: Reader::viewportWorld): told to calls::worldSettled, so that a load is seen when it
 // happens and not at the next blocking load's ask; and, with a title world ("MainMenu"), the title screen told to the
@@ -906,9 +908,11 @@ void watchWorld(std::string titleWorld)
                 Sleep(kNoTableYetMs);
                 continue;
             }
-            calls::worldSettled(*ue);
-            if (const std::uintptr_t world = ue->viewportWorld(); world && !titleWorld.empty()) // none yet: nothing said
+            const bool settled = calls::worldSettled(*ue);
+            const std::uintptr_t world = ue->viewportWorld();
+            if (world && !titleWorld.empty()) // none yet: nothing said
                 title.tell(g_host, ue->nameOf(world) == titleWorld);
+            g_worldPlayed = settled && !xm::modules::g_titleShown;
         }
     }).detach();
 }
@@ -1511,13 +1515,14 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         sets::start(*g_holder); // the manifest's set lines and the picture's
         if (manifest->pinSpeed)
             g_holder->pinSpeed();
-        overlay::start(host, *g_holder, manifest->detects, // its page after the World page
+        unrealoverlay::start(host, *g_holder, manifest->detects, // its page after the World page
                        {.catalog = [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; },
                         // The game's list, read by the enemies module (an enemies line); without that line the test
                         // marks no one, rather than every character passing the line's conditions.
-                        .hostile = manifest->hostiles ? overlay::Hostile(enemies::hostileTest) : overlay::Hostile{},
-                        .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
-                        .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{},
+                        .hostile = manifest->hostiles ? unrealoverlay::Hostile(enemies::hostileTest) : unrealoverlay::Hostile{},
+                        .marker = manifest->marker ? unrealoverlay::Marker(positions::markerPlace) : unrealoverlay::Marker{},
+                        .missing = manifest->recipes && manifest->inventory ? unrealoverlay::Missing(missingIngredients) : unrealoverlay::Missing{},
+                        .playing = [] { return g_worldPlayed.load(); },
                         .hideWithCursor = manifest->overlayHidesWithCursor,
                         .minimap = !manifest->worldMaps.empty()});
         worldmap::start(host, host->root, *g_holder, manifest->worldMaps, manifest->detects, // a tab of its own, below the Overlay's
