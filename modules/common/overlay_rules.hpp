@@ -94,6 +94,26 @@ private:
     long long at_ = 0, took_ = 0; // when last told (0 never), how long its slide lasts
 };
 
+// How many map pixels a metre covers on one map, from what the kit measures near the character: their mean, so that a map
+// painted to no single scale (stretched more in places) keeps one zoom instead of pulsing as the character walks.
+class MapScale {
+public:
+    static constexpr int kMostWeighed = 200; // past this many, older measures weigh less: a long walk still adapts
+
+    void add(double pixelsPerMetre)
+    {
+        if (!(pixelsPerMetre > 0))
+            return;
+        count_ = std::min(count_ + 1, kMostWeighed);
+        mean_ += (pixelsPerMetre - mean_) / count_;
+    }
+    double pixelsPerMetre() const { return mean_; } // 0 until measured
+
+private:
+    double mean_ = 0;
+    int count_ = 0;
+};
+
 // The session's summary, from reads that follow each other: a point of a line read both times, near enough both times,
 // that is gone the second (a chest emptied, an item picked up, an enemy defeated) is done; and the way walked.
 class Session {

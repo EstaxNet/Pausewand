@@ -5250,6 +5250,16 @@ void overlayRules()
     CHECK((slide.layer() == 1 && slide.place(1300).first == 5)); // another map at once
     CHECK((slide.known(4300) && !slide.known(4301))); // lost after a while
 
+    overlay::MapScale mapScale;
+    CHECK(mapScale.pixelsPerMetre() == 0); // nothing measured yet
+    mapScale.add(0);
+    mapScale.add(2);
+    mapScale.add(4);
+    CHECK(mapScale.pixelsPerMetre() == 3); // the mean of what was measured, none counted as nothing
+    for (int i = 0; i < 10 * overlay::MapScale::kMostWeighed; ++i)
+        mapScale.add(10);
+    CHECK(mapScale.pixelsPerMetre() > 9.99); // a long walk elsewhere still adapts
+
     overlay::Session session;
     const std::vector<bool> read{true};
     const auto point = [](std::string id, double x) { return overlay::Point{.x = x, .id = std::move(id)}; };

@@ -939,6 +939,24 @@ std::optional<std::pair<std::size_t, mappage::Point>> layerAt(const xm::unreal::
     return std::nullopt;
 }
 
+// How many map pixels a metre covers at `place` (centimetres) on `layer`, where it is `point`: a second place asked once a
+// second at most (a question to the game), 0 the other times. The other side asked when the first is off the map (its
+// edge). The follow's thread.
+double pixelsPerMetre(const xm::unreal::Reader& ue, std::size_t layer, const std::array<double, 3>& place, const mappage::Point& point)
+{
+    constexpr long long kEveryMs = 1000;
+    constexpr double kAsideMetres = 10; // far enough that a painted map's pixels tell, near enough to stay on its patch
+    static long long askedAt = 0;
+    static std::size_t askedLayer = 0;
+    if (nowMs() - askedAt < kEveryMs && layer == askedLayer) // another layer: measured at once, its minimap waits for it
+        return 0;
+    askedAt = nowMs(), askedLayer = layer;
+    const double aside = kAsideMetres * objects::kCmPerMetre;
+    const auto points = mapPointsWhole(ue, g_layers[layer].line, {{place[0] + aside, place[1], place[2]}, {place[0] - aside, place[1], place[2]}});
+    const auto& near = points[0] ? points[0] : points[1];
+    return near ? std::hypot(near->u - point.u, near->v - point.v) / kAsideMetres : 0;
+}
+
 // While the minimap is drawn, where the character is on the map, asked several times a second apart from the pass of every
 // second (the holder's thread may be busy much longer). Asked of the game each time, the enemies too: between two places
 // of a painted map nothing tells how it is stretched.
@@ -969,7 +987,7 @@ void followCharacter(xm::unreal::Holder& holder)
             if (!on)
                 continue;
             lastLayer = on->first;
-            mappage::follow({on->first, on->second, objects::metres((*place)[0]), objects::metres((*place)[1])},
+            mappage::follow({on->first, on->second, objects::metres((*place)[0]), objects::metres((*place)[1]), pixelsPerMetre(ue, on->first, *place, on->second)},
                             [&ue](std::size_t layer, std::vector<std::array<double, 3>> foes) {
                                 for (auto& foe : foes)
                                     for (double& axis : foe)

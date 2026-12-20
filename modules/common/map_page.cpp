@@ -15,6 +15,7 @@
 #include <cmath>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -139,6 +140,8 @@ constexpr float kMiniMargin = 28;                  // from the screen's top-righ
 constexpr std::uint32_t kMiniBack = 0xC0101010;    // under the tiles, before they are read
 constexpr std::uint32_t kMiniBorder = 0xE0000000;  // the frame's edge
 constexpr float kMiniBorderWidth = 2;
+constexpr double kMiniMetres = 200;               // the ground across the minimap at its usual zoom (×1)
+constexpr float kMiniInset = 8;                    // a dot this near the edge is left out: the largest icon stays inside the frame
 constexpr float kMiniPlaceScale = 0.6f;            // place dots on the minimap: smaller than the Map tab's
 constexpr long long kMiniPlacesRefreshMs = 250;    // places barely move: copy them for the minimap a few times a second, not each frame
 constexpr std::uint32_t kMiniEnemy = 0xFF2A2AE0;   // ABGR red: hostile blips on the minimap
@@ -1346,6 +1349,7 @@ std::vector<std::array<double, 3>> g_foes;    // the overlay's, as it gave them
 std::uint64_t g_foesEdit = 0, g_foesPlaced = 0; // which they are, which are on the map
 std::size_t g_foesLayer = 0;                  // where they were placed
 std::vector<Point> g_foePoints;
+std::vector<overlay::MapScale> g_scales;      // by layer
 std::atomic<long long> g_miniDrawnAt = 0;     // when the minimap was last asked for (nowMs)
 
 // A dot ringed dark, readable over any ground.
@@ -1394,6 +1398,8 @@ void follow(const Standing& standing, const Placing& placing)
     {
         const std::lock_guard lock(g_followLock);
         g_slide.to(standing.layer, standing.at.u, standing.at.v, standing.x, standing.y, nowMs());
+        g_scales.resize(std::max(g_scales.size(), standing.layer + 1));
+        g_scales[standing.layer].add(standing.pixelsPerMetre);
         changed = g_foesPlaced != g_foesEdit || g_foesLayer != standing.layer;
         if (changed)
             places = g_foes, edit = g_foesEdit;
@@ -1401,7 +1407,12 @@ void follow(const Standing& standing, const Placing& placing)
     if (!changed)
         return;
     std::vector<Point> points; // placed out of the lock: a kit may ask its game
-    if (!places.empty())
+    const auto near = [&standing](const std::array<double, 3>& place) {
+        return Point{standing.at.u + (place[0] - standing.x) * standing.pixelsPerMetre, standing.at.v + (place[1] - standing.y) * standing.pixelsPerMetre};
+    };
+    if (!placing)
+        std::ranges::transform(places, std::back_inserter(points), near);
+    else if (!places.empty())
         for (const auto& point : placing(standing.layer, places))
             if (point)
                 points.push_back(*point);
@@ -1439,6 +1450,7 @@ void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes)
     places.read(now); // the character known or not: the kit starts its map's work at the first one
     std::size_t index = 0;
     Point centre;
+    double pixelsPerMetre = 0;
     std::vector<Point> foePoints;
     {
         const std::lock_guard lock(g_followLock);
@@ -1446,10 +1458,11 @@ void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes)
             return; // nowhere: the game's menu, a load, a place off its maps
         index = g_slide.layer();
         std::tie(centre.u, centre.v) = g_slide.place(now);
+        pixelsPerMetre = index < g_scales.size() ? g_scales[index].pixelsPerMetre() : 0;
         if (withFoes && g_foesLayer == index)
             foePoints = g_foePoints;
     }
-    if (index >= g_source.layers.size() || g_source.layers[index].levels.empty())
+    if (index >= g_source.layers.size() || g_source.layers[index].levels.empty() || pixelsPerMetre <= 0)
         return;
     float width = 0, height = 0, scale = 1;
     g_host->canvasInfo(canvas, &width, &height, &scale);
@@ -1459,7 +1472,8 @@ void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes)
     const float t = bottom ? height - margin - side : margin, b = t + side;
     const float cx = (l + r) / 2, cy = (t + b) / 2;
     g_host->drawRect(canvas, l, t, r, b, kMiniBack, 0, 0); // square frame box: tiles are clamped to it (no round clip)
-    const double devZoom = zoom * scale; // screen (device) pixels per map pixel: a DPI-independent field of view
+    // Screen (device) pixels per map pixel: the same ground across the frame in every game, whatever its map's detail.
+    const double devZoom = side / (kMiniMetres / zoom * pixelsPerMetre);
     const Screen screen{side, side, View{centre, devZoom}, cx, cy, l, t, r, b}; // the frame's centre and clip, so drawLevel cuts to it
     if (g_source.ready(index)) {
         const Layer& layer = g_source.layers[index];
@@ -1468,7 +1482,8 @@ void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes)
             drawLevel(canvas, index, screen, coarsest);
         drawLevel(canvas, index, screen, level);
     }
-    const auto inFrame = [&](float x, float y) { return x >= l && x <= r && y >= t && y <= b; };
+    const float inset = kMiniInset * scale;
+    const auto inFrame = [&](float x, float y) { return x >= l + inset && x <= r - inset && y >= t + inset && y <= b - inset; };
     for (const Place* p : places.of(index)) {
         const float x = screen.x(p->at.u), y = screen.y(p->at.v);
         if (inFrame(x, y))

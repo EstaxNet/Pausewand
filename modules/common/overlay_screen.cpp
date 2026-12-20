@@ -22,7 +22,7 @@ constexpr std::array<const char*, 4> kRanges{"30 m", "50 m", "80 m", "120 m"};
 constexpr std::array<double, 4> kRangeMetres{30, 50, 80, 120};
 constexpr std::array<const char*, 3> kSideViews{"None", "Radar", "Minimap"};               // the corner map choice (SideView order)
 constexpr std::array<const char*, 3> kMinimapZoomNames{"\u00d70.5", "\u00d71", "\u00d72"};  // shown as is (not translated)
-constexpr std::array<double, 3> kMinimapZooms{0.3, 0.6, 1.2};                               // screen pixels per first-level map pixel
+constexpr std::array<double, 3> kMinimapZooms{0.5, 1, 2};                                  // times the minimap's usual reach
 constexpr std::array<const char*, 4> kSideCorners{"Top right", "Top left", "Bottom right", "Bottom left"};
 // One color per line, in the page's order (0xAABBGGRR).
 constexpr std::array<std::uint32_t, 6> kLineColors{0xFF3FC8FF, 0xFF6BD96B, 0xFFFFB45A, 0xFFE070E0, 0xFF5A8CFF, 0xFFE0E0E0};

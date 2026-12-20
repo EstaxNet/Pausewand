@@ -813,6 +813,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     source.fresh = std::chrono::seconds(10); // the holder's thread is shared: a look may wait a few seconds
     source.ready = g_sources.playing;
     source.hidesNow = gameCursorShown;
+    source.windowsCursorHides = !g_sources.hideWithCursor; // with overlayhide cursor, the game's own cursor tells
     source.say = [](const std::string& text) { g_host->log(g_host, text.c_str()); };
     source.minimap = g_sources.minimap;
     source.threat = std::ranges::any_of(lines, &xm::ManifestDetect::hostile);

@@ -68,6 +68,9 @@ struct Source {
     std::function<bool()> ready;                 // a save is in and its loading over: nothing drawn before
     std::function<bool()> hides;                 // true while nothing may be drawn over the game, asked with the points; may be empty
     std::function<bool()> hidesNow;              // the same asked at each frame: a plain memory read; may be empty
+    // Nothing drawn while Windows shows its mouse cursor (the game's menus, another window). Off where the game's own
+    // cursor tells instead (hidesNow): a game may keep Windows' cursor shown while it is played.
+    bool windowsCursorHides = true;
     std::function<void(const std::string&)> say; // to the log
     // True while a crosshair is wanted at the screen's centre (a bow drawn), asked at each frame: cheap; may be empty.
     std::function<bool()> crosshair;

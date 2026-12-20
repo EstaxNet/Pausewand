@@ -142,18 +142,21 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
 // ---- The minimap, drawn here for every game. A kit only tells where the character is (follow); the rest is common: the
 // slide from one place to the next, the enemies, the places, the corner, the zoom, and nothing while it is not known.
 
-// Where the character is: its layer, the point of that layer's map, and where the overlay sees it (metres across the ground).
+// Where the character is: its layer, the point of that layer's map, where the overlay sees it (metres across the ground),
+// and how many map pixels a metre covers there (0: not measured this time).
 struct Standing {
     std::size_t layer = 0;
     Point at;
     double x = 0, y = 0;
+    double pixelsPerMetre = 0;
 };
 // Where places the overlay sees (metres, z up) are on `layer`'s map, none for those it does not show.
 using Placing = std::function<std::vector<std::optional<Point>>(std::size_t layer, const std::vector<std::array<double, 3>>& places)>;
 
 // The character is there now: told by the kit on its own thread, every followEvery(). `placing` is called at once, on that
-// thread, when the enemies changed. Nothing told while it is nowhere (a load): the minimap hides by itself.
-void follow(const Standing& standing, const Placing& placing);
+// thread, when the enemies changed; none: the map keeps one scale near the character (Standing::pixelsPerMetre, along
+// the world's x and y). Nothing told while it is nowhere (a load): the minimap hides by itself.
+void follow(const Standing& standing, const Placing& placing = {});
 
 // Whether the minimap is drawn (the last half second). Any thread.
 bool minimapShown();
@@ -165,7 +168,7 @@ std::chrono::milliseconds followEvery();
 void foes(std::vector<std::array<double, 3>> places);
 
 // Draws the minimap for this frame in a screen corner (the overlay's draw, menu closed): the same game map as the
-// Map tab, centred on the character, at `zoom` screen pixels per first-level map pixel, in `corner` (overlay::cornerOf),
+// Map tab, centred on the character, `zoom` times its usual reach (overlay_screen's choice), in `corner` (overlay::cornerOf),
 // the enemies as red dots when `withFoes`. Nothing while the character is nowhere on a map. The render thread.
 void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes);
 

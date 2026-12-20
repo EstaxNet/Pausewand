@@ -89,8 +89,10 @@ bool cursorShown()
 // Whether the overlay may be drawn and heard now (mayShow): the one test of everything it shows. Any thread, quick.
 bool mayShowNow()
 {
-    return mayShow({.atTitle = xm::modules::g_titleShown, .playing = g_playing,
-                    .hidden = g_gameHides || (g_source.hidesNow && g_source.hidesNow()), .cursor = cursorShown()});
+    return mayShow({.atTitle = xm::modules::g_titleShown,
+                    .playing = g_playing,
+                    .hidden = g_gameHides || (g_source.hidesNow && g_source.hidesNow()),
+                    .cursor = g_source.windowsCursorHides && cursorShown()});
 }
 
 // The camera now, none when it cannot be told (a loading screen).

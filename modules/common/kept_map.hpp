@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <mutex>
 #include <optional>
@@ -33,7 +34,8 @@ public:
             player_.reset();
             return;
         }
-        const Standing now{layer, pointOf_(layer, x, y), x, y};
+        const Point here = pointOf_(layer, x, y), aMetreOn = pointOf_(layer, x + 1, y);
+        const Standing now{layer, here, x, y, std::hypot(aMetreOn.u - here.u, aMetreOn.v - here.v)};
         {
             const std::lock_guard guard(lock);
             player_ = now;

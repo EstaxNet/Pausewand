@@ -41,7 +41,7 @@ struct Switches {
     bool threatOn();   // with the overlay on
     double rangeMetres();
     int minimumValue();
-    double minimapZoomScale(); // screen pixels per first-level map pixel, from the minimap zoom choice
+    double minimapZoomScale(); // the minimap zoom choice: 0.5, 1 or 2 times its usual reach
     int sideCornerNow();       // the radar/minimap corner choice (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
 };
 

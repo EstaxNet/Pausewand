@@ -505,13 +505,8 @@ void readCharacter(const std::vector<Conversion>& conversions)
     if (layer && standing) {
         // Near the character, the maps' frames and the overlay's differ by a move alone: one scale places its points.
         const double scale = *layer < g_maps.size() ? g_maps[*layer]->line->scale : kDungeonScale;
-        const mappage::Standing now{*layer, *player[*layer], (*standing)[0], (*standing)[1]};
-        mappage::follow(now, [&now, scale](std::size_t, const std::vector<std::array<double, 3>>& foes) {
-            std::vector<std::optional<Point>> points;
-            for (const auto& foe : foes)
-                points.push_back(Point{now.at.u + (foe[0] - now.x) * scale, now.at.v + (foe[1] - now.y) * scale});
-            return points;
-        });
+        const mappage::Standing now{*layer, *player[*layer], (*standing)[0], (*standing)[1], scale};
+        mappage::follow(now);
     }
     const std::lock_guard lock(g_lock);
     g_player = std::move(player);
