@@ -27,6 +27,9 @@ struct Where {
 // job on the module's worker.
 struct Character {
     std::function<std::optional<Where>()> here;
+    // Where the overlay sees the character itself (its frame, which is not `here`'s: the position line's); none without
+    // a camera line.
+    std::function<std::optional<std::array<double, 3>>()> standing;
     std::function<bool(const Where&, std::string& why)> go;
     // Where the overlay sees `where` (its frame: mappage::Source::guide), none on another map than the character's.
     std::function<std::optional<std::array<double, 3>>(const Where&)> seen;

@@ -260,7 +260,7 @@ typedef struct PwHost {
                           void (*nav)(int key, void* user), void* user);
     /* A picture over the box x0,y0-x1,y1 of a drawing page's canvas, its part u0,v0-u1,v1 (0 to 1), tinted (0xFFFFFFFF:
      * as it is): a game texture, as image() takes it, or what picture() gave. False when it cannot be drawn this frame
-     * (not made yet): draw something else there. Only in a drawing page's draw. */
+     * (not made yet): draw something else there. Only in a drawing page's or an overlay's draw. */
     bool (*drawImage)(PwCanvas* canvas, void* texture, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
                       float v1, uint32_t tint);
     /* A picture from pixels the module made (as pixels() takes them, kept per `key`, 1024 at most each way), for

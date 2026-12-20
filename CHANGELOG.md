@@ -12,6 +12,7 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - Overlay: a **Minimap** — the game's own map (the Map tab's tiles and places, its filters) in a screen corner, centred on the character and following it, with a zoom (×0.5/×1/×2) and the enemies as red dots. Shown for a game that has a world map.
+- SDK: `drawImage` takes a game texture in an overlay's draw too (the menu closed), not only in a drawing page's.
 
 ### Changed
 

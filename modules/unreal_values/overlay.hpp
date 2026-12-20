@@ -38,6 +38,8 @@ struct Sources {
     Missing missing;
     // The marks hidden while the game shows its mouse cursor (its map, its menus): a manifest's "overlayhide cursor".
     bool hideWithCursor = false;
+    // The game has a world map (worldmap lines): the "Radar / minimap" choice can offer the minimap.
+    bool minimap = false;
 };
 
 // A thing of a +map line met around the player: its actor's name (the same from one session to the next), its line,

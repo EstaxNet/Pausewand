@@ -7,6 +7,7 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+#include "world_map.hpp"
 #include "../common/map_page.hpp"
 #include "../common/overlay_alerts.hpp"
 #include "../common/overlay_screen.hpp"
@@ -493,6 +494,11 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     g_nearest = nearest;
     g_enemyNear = enemy;
     const std::size_t found = points.size();
+    std::vector<std::array<double, 3>> foes;
+    for (const Point& point : points)
+        if (g_lines[point.line].hostile)
+            foes.push_back({point.x, point.y, point.z});
+    worldmap::followFoes(std::move(foes));
     {
         const std::lock_guard lock(g_lock);
         g_shared.points = std::move(points);
@@ -874,8 +880,13 @@ void lookForGoal(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 // the overlay off, the route's goal alone.
 void draw(PwCanvas* canvas, void*)
 {
+    if (cursorShown())
+        return;
+    // The minimap follows the character on its own, and places the last look's enemies (worldmap::followFoes).
+    if (g_switches.minimapOn())
+        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.sideCornerNow(), {});
     const bool on = g_switches.isOn(), radar = g_switches.radarOn();
-    if (stale() || cursorShown())
+    if (stale())
         return;
     Shared shared;
     {
@@ -929,6 +940,7 @@ void addPage(const PwHost* host, const std::vector<xm::ManifestDetect>& lines)
     if (g_sources.missing)
         page.extras.push_back({"Herbalist", "The plants and items your known recipes lack are circled in gold.", &g_herbalist});
     page.threat = std::ranges::any_of(lines, &xm::ManifestDetect::hostile);
+    page.minimap = g_sources.minimap && PW_HAS(host, canvasPage); // a world map and a host that draws pages
     screen::addPage(host, g_switches, page);
 }
 
@@ -961,18 +973,18 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                 const std::lock_guard lock(g_lock);
                 guiding = g_shared.goal.has_value();
             }
-            const bool on = g_switches.isOn(), radar = g_switches.radarOn(), wanted = on || radar || guiding;
+            const bool marks = g_switches.marksWanted(), wanted = marks || guiding;
             if (wanted != drawing)
                 g_host->overlay(wanted ? draw : nullptr, nullptr);
             drawing = wanted;
             const bool mapped = std::ranges::any_of(g_lines, &xm::ManifestDetect::onMap);
             if ((!wanted && !mapped) || g_looking.exchange(true))
                 continue; // nothing to look for, or the last look not done yet
-            holder.run([on, radar, wanted, mapped](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            holder.run([marks, wanted, mapped](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 walk(ue, g_candidates);
                 if (wanted)
                     findCamera(ue);
-                if (on || radar)
+                if (marks)
                     look(ue, pawn);
                 else if (wanted)
                     lookForGoal(ue, pawn);

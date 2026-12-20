@@ -265,13 +265,13 @@ void draw(PwCanvas* canvas)
     if (g_source.crosshair && g_source.crosshair())
         drawCrosshair(canvas);
     if (g_switches.minimapOn() && g_source.ready()) {
-        std::vector<std::pair<double, double>> enemies; // world x, z of the lines' hostile points, reused as red blips
+        std::vector<std::pair<double, double>> enemies; // the lines' hostile points across the ground (z is their height)
         {
             const std::lock_guard lock(g_lock);
             if (nowMs() - g_pointsAt <= kViewFreshMs) // the worker reads the lines whenever any display (overlay/radar/minimap) is on
                 for (const Point& point : g_points)
                     if (point.hostile)
-                        enemies.emplace_back(point.x, point.z);
+                        enemies.emplace_back(point.x, point.y);
         }
         mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.sideCornerNow(), enemies);
     }

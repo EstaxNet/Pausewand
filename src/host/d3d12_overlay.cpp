@@ -870,6 +870,15 @@ Canvas& canvasOf(PwCanvas* canvas)
     return *reinterpret_cast<Canvas*>(canvas);
 }
 
+unsigned long long picture11(void* texture); // below, with the D3D11 path
+unsigned long long picture12(void* texture);
+
+// What turns a game's texture into what ImGui draws, for the API the game draws with.
+std::function<unsigned long long(void*)> gamePictures()
+{
+    return g.device11 ? picture11 : picture12;
+}
+
 // The modules' overlays, menu closed, under the pinned options and banners.
 void drawOverlays(float width, float height, float scale)
 {
@@ -879,8 +888,11 @@ void drawOverlays(float width, float height, float scale)
         overlays = g_overlays;
     }
     Canvas canvas{ImGui::GetBackgroundDrawList(), width, height, scale};
+    const std::function<unsigned long long(void*)> pictures = gamePictures(); // a minimap's tiles may be game textures
+    usePictures(&pictures);
     for (const Overlay& overlay : overlays)
         overlay.draw(reinterpret_cast<PwCanvas*>(&canvas), overlay.user);
+    usePictures(nullptr);
 }
 
 // Whether Pausewand's logo is wanted now: the game at its title screen and the player's switch on (the menu closed:
@@ -959,8 +971,6 @@ std::optional<FrameUi> prepareFrame(HWND window)
     return frame;
 }
 
-unsigned long long picture11(void* texture); // below, with the D3D11 path
-unsigned long long picture12(void* texture);
 void recordCopies(ID3D12GraphicsCommandList* list);
 
 // The game executable's product version, when it reads as one ("1.2.0", "1.0.4.2"): digits and dots, 24 characters
@@ -1077,7 +1087,7 @@ void buildUi(const FrameUi& frame, UINT width, UINT height)
         drawOverlays(static_cast<float>(width), static_cast<float>(height), area.scale);
     if (frame.menu->isOpen())
         drawMenu(*ImGui::GetForegroundDrawList(), g.fonts, *frame.menu, area,
-                 {g.game, g.modules, frame.activity, frame.notice, std::function<unsigned long long(void*)>(g.device11 ? picture11 : picture12), &g.theme,
+                 {g.game, g.modules, frame.activity, frame.notice, gamePictures(), &g.theme,
                   g.artwork.load(), g.themeArtwork, g.themeLogo, g.pointerX, g.pointerY, PAUSEWAND_VERSION, gameVersion(), supportVersion(), g.themeBackdrop, g.themeOrnament, g.themeBrand, g.menuKeyName},
                  &g.spots);
     else if (frame.menu->showPinned())

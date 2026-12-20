@@ -1518,7 +1518,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         .hostile = manifest->hostiles ? overlay::Hostile(enemies::hostileTest) : overlay::Hostile{},
                         .marker = manifest->marker ? overlay::Marker(positions::markerPlace) : overlay::Marker{},
                         .missing = manifest->recipes && manifest->inventory ? overlay::Missing(missingIngredients) : overlay::Missing{},
-                        .hideWithCursor = manifest->overlayHidesWithCursor});
+                        .hideWithCursor = manifest->overlayHidesWithCursor,
+                        .minimap = !manifest->worldMaps.empty()});
         worldmap::start(host, host->root, *g_holder, manifest->worldMaps, manifest->detects, // a tab of its own, below the Overlay's
                         [](std::uintptr_t definition) -> void* {
                             const std::uintptr_t icon = g_inventory ? g_inventory->icon(definition) : 0;

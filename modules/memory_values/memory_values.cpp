@@ -1073,6 +1073,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
                        return xyz && area ? std::optional(worldmap::Where{*area, (*xyz)[0], (*xyz)[1], (*xyz)[2]}) : std::nullopt;
                    },
+                   []() -> std::optional<std::array<double, 3>> {
+                       const auto xyz = g_manifest->camera ? coordinatesAt(*g_manifest->position) : std::nullopt;
+                       return xyz ? std::optional(marks::onPage(*xyz)) : std::nullopt;
+                   },
                    [](const worldmap::Where& where, std::string& why) {
                        return moveCharacter({std::format("{:02X}", where.area >> kMapShift), where.x, where.y, where.z}, why);
                    },

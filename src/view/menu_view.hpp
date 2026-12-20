@@ -83,7 +83,7 @@ void forgetModulePicture(const std::string& key);
 ImTextureData* modulePictureTexture(const void* image);
 bool isModulePicture(const void* image);
 // A picture (a module's own or a game texture) over a box, its part u0,v0-u1,v1, tinted; false when it cannot be
-// drawn now. Only while drawMenu draws: from a drawing page's draw.
+// drawn now. A game texture only while drawMenu draws (a drawing page's draw) or usePictures gave what turns it into one.
 bool drawPicture(ImDrawList& draw, const void* image, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
                  float v1, unsigned int tint);
 // The menu's loading view in a box: its spinner and `text` under it, in the theme (an item page while it reads, a
@@ -101,6 +101,9 @@ void drawPointer(ImDrawList& draw, const Fonts& fonts, const Menu& menu, std::sp
 const Hotspot* hotspotAt(std::span<const Hotspot> spots, float x, float y);
 // The options pinned by the player, in the frame's top left corner, over the game while the menu is closed.
 void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Frame& frame);
+// What drawPicture turns a game's texture into a picture with, menu closed (the modules' overlays); null: none, once they
+// are drawn. drawMenu takes the one in its chrome. `pictures` must outlive its use.
+void usePictures(const std::function<unsigned long long(void* texture)>* pictures);
 // The theme drawPinned and drawNotice draw with, menu closed (drawMenu takes the one in its chrome).
 void useTheme(const Theme* theme);
 // A banner in the screen's bottom right corner with the menu closed (open, the menu shows it in its footer).

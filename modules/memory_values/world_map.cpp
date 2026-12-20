@@ -90,7 +90,7 @@ std::unordered_map<std::string, std::vector<std::uint8_t>> g_ready; // read, not
 std::vector<std::uint32_t> g_obtained;                              // by map: the pieces' bits
 std::vector<std::optional<Point>> g_player;                         // by layer: where the character is, when on it
 std::optional<std::size_t> g_playerLayer;                           // the layer it is on
-std::optional<std::pair<double, double>> g_playerHere;              // the character's raw world x, z (open world only): places nearby world points (enemies)
+std::optional<std::array<double, 3>> g_playerStanding;              // where the overlay sees it (Character::standing), read with g_player
 bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
 std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
 bool g_started = false;
@@ -491,6 +491,7 @@ void readPieces(const std::vector<Conversion>& conversions)
 void readCharacter(const std::vector<Conversion>& conversions)
 {
     const auto where = g_character.here();
+    const auto standing = g_character.standing();
     const auto there = where ? framed(*where, conversions) : std::nullopt;
     auto layer = there ? layerOf(where->area >> kMapShift, there->frame) : std::nullopt;
     std::vector<std::optional<Point>> player(g_maps.size() + 1);
@@ -506,9 +507,7 @@ void readCharacter(const std::vector<Conversion>& conversions)
     const std::lock_guard lock(g_lock);
     g_player = std::move(player);
     g_playerLayer = layer;
-    // The raw world x, z, to place nearby world points (enemies) relative to the character; open world only (a dungeon's
-    // entities are in its own frame, and framed() is additive within one frame, so the raw delta * scale is exact there).
-    g_playerHere = (!dungeon && where) ? std::optional{std::pair{where->x, where->z}} : std::nullopt;
+    g_playerStanding = standing;
     g_playerDirect = !dungeon && there && there->direct;
     g_dungeonArea = dungeon;
 }
@@ -734,11 +733,12 @@ void add(const PwHost* host, PwPage* parent, Character character)
         startOnce();
         if (!g_playerLayer || *g_playerLayer >= g_player.size() || !g_player[*g_playerLayer])
             return std::nullopt;
-        mappage::Here here{*g_playerLayer, *g_player[*g_playerLayer], 0, 0, 0};
-        if (*g_playerLayer < g_maps.size() && g_playerHere) { // open world: nearby world points (enemies) can be placed
-            here.worldX = g_playerHere->first;
-            here.worldZ = g_playerHere->second;
-            here.scale = g_maps[*g_playerLayer]->line->scale;
+        mappage::Here here{.layer = *g_playerLayer, .centre = *g_player[*g_playerLayer]};
+        // Near the character, the maps' frames and the overlay's differ by a move alone: one scale places its points.
+        if (g_playerStanding) {
+            const double scale = *g_playerLayer < g_maps.size() ? g_maps[*g_playerLayer]->line->scale : kDungeonScale;
+            here.x = (*g_playerStanding)[0], here.y = (*g_playerStanding)[1];
+            here.perX = {scale, 0}, here.perY = {0, scale};
         }
         return here;
     };

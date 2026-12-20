@@ -2130,6 +2130,11 @@ void drawLoading(ImDrawList& draw, const Fonts& fonts, float x0, float y0, float
     Pen{draw, fonts.regular, 17.0f * s}.center(x0, x1, cy + 44.0f * s, 30.0f * s, th().muted, xm::shown(text).c_str());
 }
 
+void usePictures(const std::function<unsigned long long(void*)>* pictures)
+{
+    g_picture = pictures;
+}
+
 bool drawPicture(ImDrawList& draw, const void* image, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
                  float v1, unsigned int tint)
 {

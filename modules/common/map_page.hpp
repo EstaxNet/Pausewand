@@ -78,13 +78,22 @@ struct Snapshot {
     std::vector<bool> reached; // by layer: a move goes there from the character's layer too (the same world); none: its own only
 };
 
-// The player's place for the minimap each frame: its layer, where it is on that layer's map (centre), and its raw world
-// x, z with the map's scale, so a nearby world point (an enemy, same local frame) is placed as centre + (world - raw) *
-// scale. scale 0 (a dungeon, or the snapshot fallback): world points cannot be placed, so no enemy blips.
+// The player's place for the minimap each frame: its layer, where it is on that layer's map (centre), and what places a
+// point of the overlay near it: the player in the overlay's frame (metres, z up: x and y are across the ground), and the
+// map pixels a metre along x then y moves by. All 0: the overlay's points cannot be placed.
 struct Here {
     std::size_t layer = 0;
     Point centre;
-    double worldX = 0, worldZ = 0, scale = 0;
+    double x = 0, y = 0;
+    Point perX, perY;
+    std::vector<Point> foes; // hostile points the kit places itself, where no such rule holds (a painted map)
+
+    Point of(double atX, double atY) const
+    {
+        const double dx = atX - x, dy = atY - y;
+        return {centre.u + dx * perX.u + dy * perY.u, centre.v + dx * perX.v + dy * perY.v};
+    }
+    bool places() const { return perX.u != 0 || perX.v != 0; }
 };
 
 // All on the render thread, quick (what they give read earlier on the kit's own thread).
@@ -141,9 +150,8 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
 
 // Draws the minimap for this frame in a screen corner (the overlay's draw, menu closed): the same game map as the
 // Map tab, centred on the character, at `zoom` screen pixels per first-level map pixel, in `corner` (0 top-right,
-// 1 top-left, 2 bottom-right, 3 bottom-left). `enemies` (world x, z): hostile points to blip, from the overlay's reads
-// (empty when the overlay is off; drawn only where the kit offers worldToMap). Does nothing until add() has set the
-// source. The render thread.
+// 1 top-left, 2 bottom-right, 3 bottom-left). `enemies` (x, y in the overlay's frame, Here's): the hostile points its lines found,
+// drawn as red dots where Here::places. Does nothing until add() has set the source. The render thread.
 void drawMinimap(PwCanvas* canvas, double zoom, int corner, const std::vector<std::pair<double, double>>& enemies);
 
 } // namespace mappage

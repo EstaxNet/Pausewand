@@ -1355,27 +1355,24 @@ void drawMinimap(PwCanvas* canvas, double zoom, int corner, const std::vector<st
     g_host->drawRect(canvas, l, t, r, b, kMiniBack, 0, 0); // square frame box: tiles are clamped to it (no round clip)
     // The player's layer and place: cheaply when the kit offers it (no places copied each frame), else from snapshot.
     // Both start the kit's map thread the first time (it then reads the tiles).
-    std::size_t index = 0;
-    Point centre;
-    double playerWorldX = 0, playerWorldZ = 0, worldScale = 0; // worldScale 0: cannot place world points (dungeon/fallback) -> no enemy blips
+    Here here;
     if (g_source.playerNow) {
         const auto now = g_source.playerNow();
         if (!now)
             return;
-        index = now->layer;
-        centre = now->centre;
-        playerWorldX = now->worldX, playerWorldZ = now->worldZ, worldScale = now->scale;
+        here = *now;
     } else {
         const Snapshot snap = g_source.snapshot();
         if (!snap.playerLayer || *snap.playerLayer >= snap.player.size() || !snap.player[*snap.playerLayer])
             return;
-        index = *snap.playerLayer;
-        centre = *snap.player[index];
+        here.layer = *snap.playerLayer;
+        here.centre = *snap.player[here.layer];
     }
+    const std::size_t index = here.layer;
     if (index >= g_source.layers.size() || g_source.layers[index].levels.empty() || !g_source.ready(index))
         return;
     const double devZoom = zoom * scale;                          // screen (device) pixels per map pixel: a DPI-independent field of view
-    const View view{centre, devZoom};                            // the minimap's own view, centred on the character
+    const View view{here.centre, devZoom};                            // the minimap's own view, centred on the character
     const Screen screen{side, side, view, cx, cy, l, t, r, b};  // its frame's centre and clip, so drawLevel cuts to it
     const Layer& layer = g_source.layers[index];
     const std::size_t level = levelFor(layer, devZoom), coarsest = layer.levels.size() - 1;
@@ -1401,18 +1398,17 @@ void drawMinimap(PwCanvas* canvas, double zoom, int corner, const std::vector<st
         if (inFrame(x, y))
             drawPlace(canvas, x, y, p->kind, kindColour(p->kind), scale * kMiniPlaceScale);
     }
-    // Enemies the overlay found, as red dots: the radar, on the real map. Their world x, z share the player's local frame,
-    // and framed() is additive within a frame, so their map pixel is centre + (world - player's raw world) * the map's scale
-    // (worldScale 0: a dungeon or the snapshot fallback -> skipped).
-    if (worldScale != 0)
-        for (const auto& [ex, ez] : enemies) {
-            const float x = screen.x(centre.u + (ex - playerWorldX) * worldScale);
-            const float y = screen.y(centre.v + (ez - playerWorldZ) * worldScale);
-            if (inFrame(x, y)) {
-                g_host->drawCircle(canvas, x, y, (kMiniEnemyRadius + kOutlineWidth) * scale, kOutline, 0);
-                g_host->drawCircle(canvas, x, y, kMiniEnemyRadius * scale, kMiniEnemy, 0);
-            }
+    // Enemies the overlay found, as red dots: the radar, on the real map.
+    if (here.places())
+        for (const auto& [ex, ey] : enemies)
+            here.foes.push_back(here.of(ex, ey));
+    for (const Point& at : here.foes) {
+        const float x = screen.x(at.u), y = screen.y(at.v);
+        if (inFrame(x, y)) {
+            g_host->drawCircle(canvas, x, y, (kMiniEnemyRadius + kOutlineWidth) * scale, kOutline, 0);
+            g_host->drawCircle(canvas, x, y, kMiniEnemyRadius * scale, kMiniEnemy, 0);
         }
+    }
     // the character at the centre: a dot ringed dark, readable over any ground; smaller than the Map tab's
     g_host->drawCircle(canvas, cx, cy, (kPlayerRadius * kMiniPlayerScale + kOutlineWidth) * scale, kOutline, 0);
     g_host->drawCircle(canvas, cx, cy, kPlayerRadius * kMiniPlayerScale * scale, kPlayerColour, 0);
