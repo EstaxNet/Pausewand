@@ -20,23 +20,29 @@ typedef struct PwCanvas PwCanvas;
 namespace screen {
 
 // The page's choices and switches, written by the menu's thread, read by the others through the functions below.
+// The corner map choice: nothing, a radar, or a minimap (they show the same surroundings, so at most one at a time).
+enum SideView { kSideNone = 0, kSideRadar = 1, kSideMinimap = 2 };
+
 struct Switches {
-    bool on = false, arrows = true, detector = false, radar = false, summary = false, threat = false, minimap = false;
-    int range = 1;       // 50 m
-    int minimum = 0;     // Any
-    int minimapZoom = 1;   // the Minimap's zoom choice (×1 by default)
-    int minimapCorner = 0; // the Minimap's corner choice (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
+    bool on = false, arrows = true, detector = false, summary = false, threat = false;
+    int sideView = kSideNone; // the corner map: none, radar or minimap (one at a time)
+    int range = 1;            // 50 m
+    int minimum = 0;          // Any
+    int minimapZoom = 1;      // the minimap's zoom choice (×1 by default)
+    int sideCorner = 0;       // the corner the radar or minimap sits in (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
     std::unique_ptr<bool[]> shown; // one per mark line
 
     bool isOn();
-    bool minimapOn(); // the Minimap switch, read thread-safely (worker and render threads)
+    bool minimapOn();    // the corner map set to the minimap, read thread-safely (worker and render threads)
+    bool radarOn();      // the corner map set to the radar, read thread-safely
+    bool marksWanted();  // the overlay, radar or minimap wants the lines' points
     bool lineShown(std::size_t line);
     bool detectorOn(); // with the overlay on
     bool threatOn();   // with the overlay on
     double rangeMetres();
     int minimumValue();
-    double minimapZoomScale(); // screen pixels per first-level map pixel, from the Minimap zoom choice
-    int minimapCornerNow();    // the Minimap corner choice (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
+    double minimapZoomScale(); // screen pixels per first-level map pixel, from the minimap zoom choice
+    int sideCornerNow();       // the radar/minimap corner choice (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
 };
 
 // The page's rows: the mark lines' switches (each with its description), then the module's own switches after them
@@ -104,7 +110,8 @@ struct Frame {
     double widest = 0;
 };
 
-void draw(const PwHost& host, PwCanvas* canvas, Switches& switches, Frame frame);
+// The radar (when its switch is on), then, only when `overlayOn`, the overlay's markers, arrows, summary and threat.
+void draw(const PwHost& host, PwCanvas* canvas, Switches& switches, Frame frame, bool overlayOn);
 
 // The route's goal (the Map tab's first stop) as a mark of its own line `line` (past the page's): its pin, always its
 // arrow, its name with the stops left after it.

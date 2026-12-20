@@ -874,7 +874,7 @@ void lookForGoal(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 // the overlay off, the route's goal alone.
 void draw(PwCanvas* canvas, void*)
 {
-    const bool on = g_switches.isOn();
+    const bool on = g_switches.isOn(), radar = g_switches.radarOn();
     if (stale() || cursorShown())
         return;
     Shared shared;
@@ -883,7 +883,7 @@ void draw(PwCanvas* canvas, void*)
         shared = g_shared;
     }
     auto& [points, camera, here, markerAt, done, walkedCm, goal] = shared;
-    if (!on && !goal)
+    if (!on && !radar && !goal)
         return;
     if (!camera.pov) // no camera found yet: nothing drawn, the radar and the summary included
         return;
@@ -911,8 +911,8 @@ void draw(PwCanvas* canvas, void*)
     frame.walkedMetres = metres(walkedCm);
     const float enemy = g_enemyNear.load();
     frame.enemyMetres = enemy < 0 ? -1.0f : static_cast<float>(metres(enemy));
-    if (on)
-        screen::draw(*g_host, canvas, g_switches, std::move(frame));
+    if (on || radar)
+        screen::draw(*g_host, canvas, g_switches, std::move(frame), on); // radar on its own; the markers only when the overlay is on
     else
         screen::drawMarksOnly(*g_host, canvas, frame);
 }
@@ -961,18 +961,18 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                 const std::lock_guard lock(g_lock);
                 guiding = g_shared.goal.has_value();
             }
-            const bool on = g_switches.isOn(), wanted = on || guiding;
+            const bool on = g_switches.isOn(), radar = g_switches.radarOn(), wanted = on || radar || guiding;
             if (wanted != drawing)
                 g_host->overlay(wanted ? draw : nullptr, nullptr);
             drawing = wanted;
             const bool mapped = std::ranges::any_of(g_lines, &xm::ManifestDetect::onMap);
             if ((!wanted && !mapped) || g_looking.exchange(true))
                 continue; // nothing to look for, or the last look not done yet
-            holder.run([on, wanted, mapped](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            holder.run([on, radar, wanted, mapped](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 walk(ue, g_candidates);
                 if (wanted)
                     findCamera(ue);
-                if (on)
+                if (on || radar)
                     look(ue, pawn);
                 else if (wanted)
                     lookForGoal(ue, pawn);

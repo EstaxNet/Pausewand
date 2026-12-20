@@ -20,9 +20,10 @@ namespace {
 
 constexpr std::array<const char*, 4> kRanges{"30 m", "50 m", "80 m", "120 m"};
 constexpr std::array<double, 4> kRangeMetres{30, 50, 80, 120};
-constexpr std::array<const char*, 3> kMinimapZoomNames{"\u00d70.5", "\u00d71", "\u00d72"}; // shown as is (not translated)
-constexpr std::array<double, 3> kMinimapZooms{0.3, 0.6, 1.2}; // screen pixels per first-level map pixel
-constexpr std::array<const char*, 4> kMinimapCorners{"Top right", "Top left", "Bottom right", "Bottom left"};
+constexpr std::array<const char*, 3> kSideViews{"None", "Radar", "Minimap"};               // the corner map choice (SideView order)
+constexpr std::array<const char*, 3> kMinimapZoomNames{"\u00d70.5", "\u00d71", "\u00d72"};  // shown as is (not translated)
+constexpr std::array<double, 3> kMinimapZooms{0.3, 0.6, 1.2};                               // screen pixels per first-level map pixel
+constexpr std::array<const char*, 4> kSideCorners{"Top right", "Top left", "Bottom right", "Bottom left"};
 // One color per line, in the page's order (0xAABBGGRR).
 constexpr std::array<std::uint32_t, 6> kLineColors{0xFF3FC8FF, 0xFF6BD96B, 0xFFFFB45A, 0xFFE070E0, 0xFF5A8CFF, 0xFFE0E0E0};
 constexpr std::uint32_t kShade = 0x90101010;       // under a marker's ring: readable over any ground
@@ -189,7 +190,7 @@ void rightOf(const Camera& camera, double (&right)[3])
 
 // The radar counts in Unreal's axes (its y to the right of x): other ones' given mirrored, y and the heading both
 // turned over, so that its right is the screen's right again.
-void drawRadarOf(const PwHost& host, PwCanvas* canvas, const Frame& frame, double range, const Screen& screen)
+void drawRadarOf(const PwHost& host, PwCanvas* canvas, const Frame& frame, double range, const Screen& screen, int corner)
 {
     const double sign = frame.camera.leftHanded ? -1.0 : 1.0;
     std::vector<alerts::RadarDot> dots;
@@ -197,7 +198,7 @@ void drawRadarOf(const PwHost& host, PwCanvas* canvas, const Frame& frame, doubl
     for (const Mark& mark : frame.marks)
         dots.push_back({mark.x - frame.centre[0], -sign * (mark.y - frame.centre[1]), mark.color, mark.pinned});
     const double heading = -sign * std::atan2(frame.camera.ahead[1], frame.camera.ahead[0]);
-    alerts::drawRadar(host, canvas, dots, heading, range, screen.height, screen.scale);
+    alerts::drawRadar(host, canvas, dots, heading, range, screen.width, screen.height, screen.scale, corner);
 }
 
 // Each mark where the camera sees it; per line, the closest out of view as an arrow (with `arrows`, the map's always).
@@ -246,7 +247,17 @@ bool Switches::isOn()
 
 bool Switches::minimapOn()
 {
-    return load(minimap);
+    return load(sideView) == kSideMinimap;
+}
+
+bool Switches::radarOn()
+{
+    return load(sideView) == kSideRadar;
+}
+
+bool Switches::marksWanted() // the overlay, radar or minimap: any one wants the lines' points
+{
+    return load(on) || load(sideView) != kSideNone;
 }
 
 bool Switches::lineShown(std::size_t line)
@@ -280,9 +291,9 @@ double Switches::minimapZoomScale()
     return kMinimapZooms[static_cast<std::size_t>(chosen(minimapZoom, kMinimapZooms.size()))];
 }
 
-int Switches::minimapCornerNow()
+int Switches::sideCornerNow()
 {
-    return chosen(minimapCorner, kMinimapCorners.size());
+    return chosen(sideCorner, kSideCorners.size());
 }
 
 std::uint32_t lineColor(std::size_t line)
@@ -296,8 +307,18 @@ void addPage(const PwHost* host, Switches& switches, const Page& page)
     host->decorate(rows, "radar", "Marks around you, menu closed"); // translated when drawn: follows a change of language
     host->toggle(rows, "Show the overlay", &switches.on);
     host->describe(rows, "Markers over what is switched on below, while the menu is closed.");
+    // The corner map: a radar or a minimap, one at a time (both show your surroundings). Without a game map, only the radar.
+    const int views = page.minimap ? static_cast<int>(kSideViews.size()) : kSideRadar + 1;
+    host->choice(rows, "Radar / minimap", &switches.sideView, kSideViews.data(), views);
+    host->describe(rows, "A small map of your surroundings in a screen corner: a radar (the view's direction up), or the game's own map (minimap, centred on you).");
     host->choice(rows, "Range", &switches.range, kRanges.data(), static_cast<int>(kRanges.size()));
     host->describe(rows, "How far around you things are marked.");
+    if (page.minimap) {
+        host->choice(rows, "Minimap zoom", &switches.minimapZoom, kMinimapZoomNames.data(), static_cast<int>(kMinimapZoomNames.size()));
+        host->describe(rows, "How close the minimap zooms in (minimap only).");
+    }
+    host->choice(rows, "Corner", &switches.sideCorner, kSideCorners.data(), static_cast<int>(kSideCorners.size()));
+    host->describe(rows, "Which corner of the screen the radar or minimap sits in.");
     if (page.minimum) {
         switches.minimum = page.minimumAtFirst;
         const int count = static_cast<int>(alerts::kMinimums.size());
@@ -318,16 +339,6 @@ void addPage(const PwHost* host, Switches& switches, const Page& page)
         host->toggle(rows, "Threat alert", &switches.threat);
         host->describe(rows, "An enemy within 20 m: two low beeps and a red warning at the top of the screen.");
     }
-    host->toggle(rows, "Radar", &switches.radar);
-    host->describe(rows, "A small map at the screen's left: what is around you, the view's direction up.");
-    if (page.minimap) {
-        host->toggle(rows, "Minimap", &switches.minimap);
-        host->describe(rows, "The game's own map in a corner of the screen, centred on you.");
-        host->choice(rows, "Minimap zoom", &switches.minimapZoom, kMinimapZoomNames.data(), static_cast<int>(kMinimapZoomNames.size()));
-        host->describe(rows, "How close the minimap zooms in.");
-        host->choice(rows, "Minimap corner", &switches.minimapCorner, kMinimapCorners.data(), static_cast<int>(kMinimapCorners.size()));
-        host->describe(rows, "Which corner of the screen the minimap sits in.");
-    }
     host->toggle(rows, "Session summary", &switches.summary);
     host->describe(rows, "What you emptied, gathered and defeated while the overlay was on, and how far you walked.");
     host->toggle(rows, "Arrows at the screen's edge", &switches.arrows);
@@ -338,15 +349,18 @@ void addPage(const PwHost* host, Switches& switches, const Page& page)
     }
 }
 
-void draw(const PwHost& host, PwCanvas* canvas, Switches& switches, Frame frame)
+void draw(const PwHost& host, PwCanvas* canvas, Switches& switches, Frame frame, bool overlayOn)
 {
     const Screen screen = screenOf(host, canvas, frame);
-    const bool radar = load(switches.radar);
+    const bool radar = switches.radarOn();
+    const int corner = switches.sideCornerNow();
     if (radar)
-        drawRadarOf(host, canvas, frame, switches.rangeMetres(), screen);
-    if (load(switches.summary))
-        alerts::drawSummary(host, canvas, frame.summary, frame.walkedMetres, alerts::underRadar(radar, screen.height, screen.scale),
-                            screen.scale);
+        drawRadarOf(host, canvas, frame, switches.rangeMetres(), screen, corner);
+    if (!overlayOn) // the radar stands on its own; the overlay's markers, summary and threat need the overlay on
+        return;
+    if (load(switches.summary)) // the summary sits top-left: pushed below the radar only when the radar is there (corner 1)
+        alerts::drawSummary(host, canvas, frame.summary, frame.walkedMetres,
+                            alerts::underRadar(radar && corner == 1, screen.height, screen.scale), screen.scale);
     if (load(switches.threat))
         alerts::drawThreat(host, canvas, frame.enemyMetres, screen.width, screen.height, screen.scale);
     drawMarks(host, canvas, frame, load(switches.arrows), screen);

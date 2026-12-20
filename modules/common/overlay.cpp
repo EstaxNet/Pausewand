@@ -143,13 +143,13 @@ void readPoints()
         // loading screen) leaves the menu invisible for the session in one CryEngine game (CHANGELOG, known issues).
         const bool crosshair = g_source.crosshairOn && g_source.crosshairOn();
         followGoal();
-        if (const bool wanted = (g_switches.isOn() || g_switches.minimapOn() || crosshair || g_guiding) && g_source.ready(); wanted != drawing) {
+        if (const bool wanted = (g_switches.marksWanted() || crosshair || g_guiding) && g_source.ready(); wanted != drawing) {
             drawing = wanted;
             g_host->overlay(drawing ? [](PwCanvas* canvas, void*) { draw(canvas); } : nullptr, nullptr);
         }
         if (drawing)
             g_gameHides = g_source.hides && g_source.hides(); // the game's photo mode, its pauses: nothing over them
-        if (!drawing || !g_switches.isOn()) { // no marks to read (the crosshair alone needs none)
+        if (!drawing || !g_switches.marksWanted()) { // the overlay, radar and minimap all read the same lines; none on: nothing to read
             std::this_thread::sleep_for(kIdle);
             continue;
         }
@@ -202,7 +202,7 @@ void readView()
         std::this_thread::sleep_for(kIdle);
     };
     for (;;) {
-        if (!(g_switches.isOn() || g_guiding) || !g_source.ready()) {
+        if (!(g_switches.isOn() || g_switches.radarOn() || g_guiding) || !g_source.ready()) { // the radar needs the camera too
             std::this_thread::sleep_for(kIdle);
             continue;
         }
@@ -265,17 +265,18 @@ void draw(PwCanvas* canvas)
     if (g_source.crosshair && g_source.crosshair())
         drawCrosshair(canvas);
     if (g_switches.minimapOn() && g_source.ready()) {
-        std::vector<std::pair<double, double>> enemies; // world x, z of the overlay's hostile points: reused for blips (none unless it reads them)
-        if (g_switches.isOn()) {
+        std::vector<std::pair<double, double>> enemies; // world x, z of the lines' hostile points, reused as red blips
+        {
             const std::lock_guard lock(g_lock);
-            for (const Point& point : g_points)
-                if (point.hostile)
-                    enemies.emplace_back(point.x, point.z);
+            if (nowMs() - g_pointsAt <= kViewFreshMs) // the worker reads the lines whenever any display (overlay/radar/minimap) is on
+                for (const Point& point : g_points)
+                    if (point.hostile)
+                        enemies.emplace_back(point.x, point.z);
         }
-        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.minimapCornerNow(), enemies);
+        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.sideCornerNow(), enemies);
     }
-    const bool on = g_switches.isOn();
-    if (!(on || g_guiding) || nowMs() - g_viewAt > kViewFreshMs)
+    const bool on = g_switches.isOn(), radar = g_switches.radarOn(), frameWanted = on || radar; // the overlay-screen frame (markers or radar) is wanted
+    if (!(frameWanted || g_guiding) || nowMs() - g_viewAt > kViewFreshMs)
         return;
     std::vector<Point> points;
     std::optional<mappage::Goal> goal;
@@ -285,7 +286,7 @@ void draw(PwCanvas* canvas)
         std::lock_guard lock(g_lock);
         if (!g_view)
             return;
-        if (on)
+        if (frameWanted)
             points = g_points;
         goal = g_goal;
         view = *g_view;
@@ -307,10 +308,10 @@ void draw(PwCanvas* canvas)
         frame.marks.push_back(markOf(point));
     if (goal)
         frame.marks.push_back(screen::goalMark(goal->x, goal->y, goal->z, goal->name, goal->count, g_source.marks.size()));
-    if (on)
-        screen::draw(*g_host, canvas, g_switches, std::move(frame));
-    else
-        screen::drawMarksOnly(*g_host, canvas, frame);
+    if (frameWanted)
+        screen::draw(*g_host, canvas, g_switches, std::move(frame), on); // radar on its own; the markers only when the overlay is on
+    else if (g_guiding)
+        screen::drawMarksOnly(*g_host, canvas, frame); // the route's goal with every display off but a route guided
 }
 
 void start(const PwHost* host, Source source)

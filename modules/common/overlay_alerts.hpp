@@ -31,11 +31,12 @@ struct RadarDot {
 };
 
 // The radar: the points around the player seen from above, the view's direction up (`yaw`, radians from the world's x
-// axis toward its y), `range` at its edge, the player an arrow at its middle.
-void drawRadar(const PwHost& host, PwCanvas* canvas, const std::vector<RadarDot>& dots, double yaw, double range, float height,
-               float scale);
-// Where what goes under the radar starts, with the radar shown or not.
-float underRadar(bool radar, float height, float scale);
+// axis toward its y), `range` at its edge, the player an arrow at its middle, in screen `corner` (0 top-right, 1 top-left,
+// 2 bottom-right, 3 bottom-left).
+void drawRadar(const PwHost& host, PwCanvas* canvas, const std::vector<RadarDot>& dots, double yaw, double range, float width,
+               float height, float scale, int corner);
+// Where what goes under the radar (the summary, at the top left) starts: below the radar only when it is in the top-left corner.
+float underRadar(bool radarTopLeft, float height, float scale);
 
 // The session's summary, from `top` down at the screen's left: each line done something with (a count over 0), in its
 // color, then the way walked.

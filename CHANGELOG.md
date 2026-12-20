@@ -11,7 +11,11 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
-- Overlay: a **Minimap** — the game's own map (the Map tab's tiles) in a screen corner, centred on the character and following it, with the places the Map tab shows (its filters apply) and, while the overlay is on, the enemies it finds as red dots. Choices for its zoom (×0.5/×1/×2) and its corner. Shown for a game that has a world map; off by default, no cost until turned on.
+- Overlay: a **Minimap** — the game's own map (the Map tab's tiles and places, its filters) in a screen corner, centred on the character and following it, with a zoom (×0.5/×1/×2) and the enemies as red dots. Shown for a game that has a world map.
+
+### Changed
+
+- Overlay: the radar and the minimap are one **"Radar / minimap"** choice now (none, radar, or minimap — they show the same surroundings, so one at a time), in the screen corner you pick, both from the same lines and range, and both work with the full overlay off. Off by default, no cost until turned on.
 
 ## [0.9.4] - 2026-12-18
 
