@@ -1,8 +1,8 @@
 #include "core/theme.hpp"
 
+#include "core/read_number.hpp"
+
 #include <algorithm>
-#include <array>
-#include <charconv>
 #include <format>
 #include <sstream>
 #include <tuple>
@@ -68,8 +68,7 @@ std::optional<std::uint32_t> parseColor(std::string_view text)
     if (!text.starts_with('#') || (text.size() != 7 && text.size() != 9))
         return std::nullopt;
     std::uint32_t value = 0;
-    const auto [end, failure] = std::from_chars(text.data() + 1, text.data() + text.size(), value, 16);
-    if (failure != std::errc{} || end != text.data() + text.size())
+    if (!readNumber(text.substr(1), value, 16))
         return std::nullopt;
     if (text.size() == 7)
         value = value << 8 | 0xFF;
@@ -97,13 +96,13 @@ std::optional<T> named(const std::pair<const char*, T> (&table)[N], std::string_
 constexpr float kLeastOrnament = 8.0f; // a corner ornament smaller than this, in pixels at 1080 lines, is lost
 constexpr float kLongestPulse = 10.0f; // seconds: a slower beat reads as no beat
 constexpr float kShortestPulse = 0.4f; // seconds: a faster beat flickers (under 3 flashes a second, as WCAG asks)
-constexpr float kMostOrnament = 100.0f; // pixels at 1080 lines: parseNumber's own bound
+constexpr float kMostNumber = 100.0f;   // what any number of a theme may be
+constexpr float kMostOrnament = 100.0f; // pixels at 1080 lines
 
 std::optional<float> parseNumber(std::string_view text)
 {
     float value = 0;
-    const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (failure != std::errc{} || end != text.data() + text.size() || !(value >= 0 && value <= 100)) // NaN fails both
+    if (!readNumber(text, value) || !(value >= 0 && value <= kMostNumber)) // NaN fails both
         return std::nullopt;
     return value;
 }

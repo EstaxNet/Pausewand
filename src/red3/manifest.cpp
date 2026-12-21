@@ -2,10 +2,10 @@
 
 #include "core/manifest.hpp" // versionNumbers
 #include "core/manifest_syntax.hpp"
+#include "core/read_number.hpp"
 
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -45,9 +45,7 @@ template <typename Number>
 std::optional<Number> finiteNumber(std::string_view text)
 {
     Number number{};
-    const char* end = text.data() + text.size();
-    const auto [at, error] = std::from_chars(text.data(), end, number);
-    if (error != std::errc{} || at != end || !std::isfinite(static_cast<double>(number))) // from_chars takes inf, nan
+    if (!readNumber(text, number) || !std::isfinite(static_cast<double>(number))) // from_chars takes inf, nan
         return std::nullopt;
     return number;
 }
@@ -91,8 +89,7 @@ constexpr PairKey kPairKeys[] = {
 // A whole hexadecimal number ("54a0").
 bool hexNumber(const std::string& text, unsigned& number)
 {
-    const auto [end, problem] = std::from_chars(text.data(), text.data() + text.size(), number, 16);
-    return problem == std::errc{} && end == text.data() + text.size();
+    return readNumber(text, number, 16);
 }
 
 // The next words, one whole hexadecimal number each, into `numbers`, and nothing after them.
@@ -140,6 +137,43 @@ bool positiveNumber(const std::string& text, float& number)
 
 } // namespace
 
+// What lines say together that they cannot: "" when nothing.
+std::string crossLineError(const Manifest& manifest)
+{
+    if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine3")
+        return "a REDengine 3 manifest needs game, exe and engine redengine3";
+    const int placeLines = !manifest.position.empty() + !manifest.world.empty() + !manifest.teleport.empty();
+    if (placeLines != 0 && (placeLines != 3 || manifest.root.empty()))
+        return "saved positions need position, world and teleport together, and the root line";
+    // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
+    if ((!manifest.heldFlags.empty() || !manifest.multipliers.empty() || !manifest.heldEaches.empty()) && manifest.root.empty())
+        return "hold, holdeach and multiplier lines need the root line: the game's object their paths start from";
+    if (!manifest.remove.empty() && manifest.inventory.empty())
+        return "the remove line needs the inventory line: it acts on the Inventory page";
+    if (!manifest.inventory.empty() && (manifest.root.empty() || manifest.items.size == 0 || !manifest.catalog()))
+        return "the inventory line needs the root and items lines, and the Add items lines (its names)";
+    if (manifest.items.size == 0 &&
+        std::ranges::any_of(manifest.shows, [](const Line& show) { return show.command.find('#') != std::string::npos; }))
+        return "a show line counting an item (#) needs the items line";
+    if (manifest.summon.empty() != manifest.creatures.empty() || (!manifest.summon.empty() && manifest.texts.empty()))
+        return "the Summon page needs summoner, summon and texts lines together";
+    if (!manifest.freeCamera.empty() && (manifest.root.empty() || manifest.freeCameraGetter.empty()))
+        return "freecamera <method> <place getter> <state getter>, with the root line: the game's object holding the camera";
+    if (!manifest.marks.empty() && (manifest.root.empty() || manifest.camera.world.empty()))
+        return "mark lines need the root and camera lines";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.classes.empty(); }) && manifest.storage.size == 0)
+        return "mark lines of classes need the storage line";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.condition.ends_with("#*"); }) && manifest.items.size == 0)
+        return "mark lines of an inventory's condition (#*) need the items line";
+    if (!manifest.shows.empty() && manifest.root.empty())
+        return "show lines need the root line: the game's object their paths start from";
+    // The texts alone serve the Summon page too.
+    const bool anyCatalog = !manifest.itemBundles.empty() || !manifest.itemFiles.empty() || !manifest.give.empty();
+    if (anyCatalog && !manifest.catalog())
+        return "the Add items page needs itembundle, itemfiles, texts and give together";
+    return {};
+}
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     const auto read = syntax::lines(text, error);
@@ -147,20 +181,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     Manifest manifest;
     for (const syntax::Line& line : *read) {
+        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
+            if (!error.empty())
+                return std::nullopt;
+            continue;
+        }
         const std::string& key = line.kind;
         const std::string& rest = line.rest;
         const auto bad = [&](std::string_view usage) {
             error = syntax::at(line.number, usage);
             return std::nullopt;
         };
-        std::string* single = nullptr;
-        for (const auto& [name, field] : kSingleKeys)
-            if (key == name)
-                single = &(manifest.*field);
-        std::vector<std::string>* list = nullptr;
-        for (const auto& [name, field] : kListKeys)
-            if (key == name)
-                list = &(manifest.*field);
+        std::string* const single = syntax::fieldNamed(manifest, kSingleKeys, key);
+        std::vector<std::string>* const list = syntax::fieldNamed(manifest, kListKeys, key);
         const PairKey* pair = nullptr;
         for (const PairKey& candidate : kPairKeys)
             if (key == candidate.key)
@@ -172,8 +205,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(key + " needs a value");
             *single = rest;
         } else if (key == "button" || key == "switch") {
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {key == "button" ? "pick" : ""}, {}, why))
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {key == "button" ? "pick" : ""}, {}, why);
+            if (!row)
                 return said(key + " [world] <label> " + (key == "button" ? "[pick=time|weather|season] " : "") + "<command>");
             if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
                 return bad(syntax::kPickUsage);
@@ -186,13 +219,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                                           : (world ? manifest.worldToggles : manifest.toggles);
             lines.push_back({row->label, command, {}, row->option("pick")});
         } else if (key == "show") {
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+            const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+            if (!row)
                 return said("show <label> <path>");
             manifest.shows.push_back({row->label, row->payload, {}});
         } else if (key == "amount") {
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"default"}, {}, why) || row->option("default").empty())
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"default"}, {}, why);
+            if (!row || row->option("default").empty())
                 return said("amount <label> default=<amount> <command>");
             manifest.amounts.push_back({row->label, row->payload, row->option("default")});
         } else if (key == "hold") {
@@ -218,8 +251,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             } while (!pairs.empty());
         } else if (key == "holdeach") {
             constexpr const char* usage = "holdeach <label> <array> [if <bool property>] <float property>=<float property>";
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+            const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+            if (!row)
                 return said(usage);
             std::istringstream words(row->payload);
             std::vector<std::string> parts;
@@ -238,8 +271,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             // command with {value}, the base times the factor chosen.
             constexpr const char* usage = "choice <label> factors=<1,2,...> <path>..., or "
                                           "choice [world] <label> factors=<1,0.5,...> base=<number above 0> [+divide] <command with {value}>";
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {"base", "factors"}, {"divide"}, why))
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"base", "factors"}, {"divide"}, why);
+            if (!row)
                 return said(usage);
             const auto factors = syntax::factors(row->option("factors"));
             if (row->options.contains("base")) {
@@ -271,8 +304,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
         } else if (key == "mark") {
             constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <array, or classes [if|unless <condition>]>";
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, why) || row->option("icon").empty())
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "treasure"}, why);
+            if (!row || row->option("icon").empty())
                 return said(usage);
             MarkLine mark{.label = row->label, .icon = row->option("icon"), .hostile = row->flags.contains("hostile"),
                           .treasure = row->flags.contains("treasure")};
@@ -285,8 +318,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string after;
             if (!syntax::firstWord(rest, creature.group, after))
                 return bad(usage);
-            const auto row = syntax::row(after, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"picture"}, {}, why) || row->payload.find_first_of(" '\"") != std::string::npos)
+            const auto row = syntax::row(after, syntax::Pages::Player, {"picture"}, {}, why);
+            if (!row || row->payload.find_first_of(" '\"") != std::string::npos)
                 return said(usage);
             creature.nameKey = row->label;
             creature.alias = row->payload;
@@ -327,10 +360,6 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 out = word.substr(key.size());
                 return !out.empty();
             };
-            const auto number = [](const std::string& text, auto& out) {
-                const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), out);
-                return failure == std::errc{} && end == text.data() + text.size();
-            };
             std::string w1, w2, w3, w4;
             const std::size_t dash = (words >> w1 >> w2 >> w3 >> w4 >> map.cache >> map.prefix) ? w3.find('-') : std::string::npos;
             while (words >> extra) { // the options, after the tiles
@@ -353,9 +382,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!map.pinsFile.empty() && (map.travel.empty() || map.pinsBundle.empty() || map.pinsFile.empty()))
                 return bad("worldmap pins=<bundle>:<file> needs travel=<kind>,...");
             if (map.label.empty() || !extra.empty() || !value(w1, "world=", map.world) || !value(w2, "size=", size) || !value(w3, "levels=", levels) ||
-                !value(w4, "tile=", tile) || dash == std::string::npos || !number(size, map.size) || map.size <= 0 ||
-                !number(levels.substr(0, levels.find('-')), map.lowest) || !number(levels.substr(levels.find('-') + 1), map.highest) ||
-                map.lowest < 0 || map.highest < map.lowest || map.highest > 8 || !number(tile, map.tile) || map.tile <= 0)
+                !value(w4, "tile=", tile) || dash == std::string::npos || !readNumber(size, map.size) || map.size <= 0 ||
+                !readNumber(levels.substr(0, levels.find('-')), map.lowest) || !readNumber(levels.substr(levels.find('-') + 1), map.highest) ||
+                map.lowest < 0 || map.highest < map.lowest || map.highest > 8 || !readNumber(tile, map.tile) || map.tile <= 0)
                 return bad("worldmap <label> world=<name> size=<metres> levels=<lowest>-<highest> tile=<pixels> <cache> <prefix>");
             constexpr int kMostTile = 1024; // the menu's pictures from pixels (SDK picture): 1024 at most each way
             if (map.tile > kMostTile || (!manifest.worldMaps.empty() && map.tile != manifest.worldMaps.front().tile))
@@ -437,83 +466,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!hexWords(words, {&layout.array, &layout.size, &layout.name, &layout.quantity}) || layout.size == 0)
                 return bad("items <array offset> <item size> <name offset> <quantity offset>, in hexadecimal");
             manifest.items = layout;
-        } else if (key == "describe") {
-            std::string row, explanation;
-            if (!syntax::describeLine(rest, row, explanation))
-                return bad("describe <row text> <its line>");
-            manifest.descriptions[row] = explanation;
-        } else if (key == "section") {
-            auto section = syntax::section(rest, why);
-            if (!section)
-                return said(std::string(syntax::kSectionUsage));
-            manifest.sections.push_back(std::move(*section));
-        } else if (key == "requires") {
-            manifest.requiredMenu = rest;
-            if (!versionNumbers(rest))
-                return bad("requires <menu version>");
-            if (error = newerMenuNeeded(rest); !error.empty())
-                return std::nullopt;
         } else {
             return bad("unknown line " + key);
         }
     }
-    if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine3") {
-        error = "a REDengine 3 manifest needs game, exe and engine redengine3";
+    if (error = crossLineError(manifest); !error.empty())
         return std::nullopt;
-    }
-    const int placeLines = !manifest.position.empty() + !manifest.world.empty() + !manifest.teleport.empty();
-    if (placeLines != 0 && (placeLines != 3 || manifest.root.empty())) {
-        error = "saved positions need position, world and teleport together, and the root line";
-        return std::nullopt;
-    }
-    // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
-    if ((!manifest.heldFlags.empty() || !manifest.multipliers.empty() || !manifest.heldEaches.empty()) && manifest.root.empty()) {
-        error = "hold, holdeach and multiplier lines need the root line: the game's object their paths start from";
-        return std::nullopt;
-    }
-    if (!manifest.remove.empty() && manifest.inventory.empty()) {
-        error = "the remove line needs the inventory line: it acts on the Inventory page";
-        return std::nullopt;
-    }
-    if (!manifest.inventory.empty() && (manifest.root.empty() || manifest.items.size == 0 || !manifest.catalog())) {
-        error = "the inventory line needs the root and items lines, and the Add items lines (its names)";
-        return std::nullopt;
-    }
-    if (manifest.items.size == 0 &&
-        std::ranges::any_of(manifest.shows, [](const Line& show) { return show.command.find('#') != std::string::npos; })) {
-        error = "a show line counting an item (#) needs the items line";
-        return std::nullopt;
-    }
-    if (manifest.summon.empty() != manifest.creatures.empty() || (!manifest.summon.empty() && manifest.texts.empty())) {
-        error = "the Summon page needs summoner, summon and texts lines together";
-        return std::nullopt;
-    }
-    if (!manifest.freeCamera.empty() && (manifest.root.empty() || manifest.freeCameraGetter.empty())) {
-        error = "freecamera <method> <place getter> <state getter>, with the root line: the game's object holding the camera";
-        return std::nullopt;
-    }
-    if (!manifest.marks.empty() && (manifest.root.empty() || manifest.camera.world.empty())) {
-        error = "mark lines need the root and camera lines";
-        return std::nullopt;
-    }
-    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.classes.empty(); }) && manifest.storage.size == 0) {
-        error = "mark lines of classes need the storage line";
-        return std::nullopt;
-    }
-    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.condition.ends_with("#*"); }) && manifest.items.size == 0) {
-        error = "mark lines of an inventory's condition (#*) need the items line";
-        return std::nullopt;
-    }
-    if (!manifest.shows.empty() && manifest.root.empty()) {
-        error = "show lines need the root line: the game's object their paths start from";
-        return std::nullopt;
-    }
-    // The texts alone serve the Summon page too.
-    const bool anyCatalog = !manifest.itemBundles.empty() || !manifest.itemFiles.empty() || !manifest.give.empty();
-    if (anyCatalog && !manifest.catalog()) {
-        error = "the Add items page needs itembundle, itemfiles, texts and give together";
-        return std::nullopt;
-    }
     return manifest;
 }
 

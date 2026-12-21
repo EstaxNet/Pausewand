@@ -1,6 +1,7 @@
 #include "core/manifest.hpp"
 
 #include "core/manifest_syntax.hpp"
+#include "core/read_number.hpp"
 
 #include <algorithm>
 #include <array>
@@ -66,8 +67,7 @@ std::optional<std::vector<int>> versionNumbers(std::string_view text)
     for (std::size_t start = 0; start <= text.size();) {
         const std::size_t dot = std::min(text.find('.', start), text.size());
         int number = -1;
-        const auto [end, failure] = std::from_chars(text.data() + start, text.data() + dot, number);
-        if (failure != std::errc{} || end != text.data() + dot || number < 0 || numbers.size() == 3)
+        if (!readNumber(text.substr(start, dot - start), number) || number < 0 || numbers.size() == 3)
             return std::nullopt;
         numbers.push_back(number);
         start = dot + 1;
@@ -77,10 +77,15 @@ std::optional<std::vector<int>> versionNumbers(std::string_view text)
 
 namespace {
 
+void skipBlanks(std::string_view& remaining)
+{
+    remaining.remove_prefix(std::min(remaining.find_first_not_of(kBlank), remaining.size()));
+}
+
+// A quoted text taken off the front of `remaining`; false when there is none, or its quotes hold nothing.
 bool takeQuoted(std::string_view& remaining, std::string& out)
 {
-    while (!remaining.empty() && kBlank.contains(remaining.front()))
-        remaining.remove_prefix(1);
+    skipBlanks(remaining);
     if (!remaining.starts_with('"'))
         return false;
     const auto close = remaining.find('"', 1);
@@ -91,14 +96,23 @@ bool takeQuoted(std::string_view& remaining, std::string& out)
     return !out.empty();
 }
 
+// The label a line starts with, one word or quoted; what follows it, as words. No label: the words do not read either.
+std::istringstream afterLabel(std::string_view rest, std::string& label)
+{
+    const bool quoted = takeQuoted(rest, label);
+    std::istringstream words{std::string(rest)};
+    if (!quoted)
+        words >> label;
+    return words;
+}
+
 // A quoted text, or the next word (up to a space or a tab), taken off the front of `remaining`; false when there is
 // none, or the quotes hold nothing.
 bool takeWord(std::string_view& remaining, std::string& out)
 {
-    while (!remaining.empty() && kBlank.contains(remaining.front()))
-        remaining.remove_prefix(1);
+    skipBlanks(remaining);
     if (remaining.starts_with('"'))
-        return takeQuoted(remaining, out) && !out.empty();
+        return takeQuoted(remaining, out);
     const std::size_t end = std::min(remaining.find_first_of(kBlank), remaining.size());
     out = std::string(remaining.substr(0, end));
     remaining.remove_prefix(end);
@@ -145,8 +159,7 @@ bool literalValue(const std::string& value, ManifestLiteral& literal)
 {
     literal.value = value == "true";
     float given = 0;
-    const auto [end, failed] = std::from_chars(value.data(), value.data() + value.size(), given);
-    if (failed == std::errc{} && end == value.data() + value.size() && std::isfinite(given)) {
+    if (readNumber(value, given) && std::isfinite(given)) {
         literal.number = given;
         return true;
     }
@@ -183,13 +196,12 @@ bool summonOptions(std::string_view remaining, ManifestSummon& summon)
 // Hex offsets written "0x110", from words[first] on: false if one is not, or is out of reach.
 bool parseOffsets(const std::vector<std::string>& words, std::size_t first, std::vector<std::int32_t>& offsets)
 {
+    constexpr std::int32_t kLargestOffset = 0x10000; // past any class's size
     offsets.clear();
     for (std::size_t i = first; i < words.size(); ++i) {
         std::int32_t offset = -1;
         const std::string& word = words[i];
-        const bool prefixed = word.starts_with("0x");
-        const auto [end, failure] = std::from_chars(word.data() + (prefixed ? 2 : 0), word.data() + word.size(), offset, 16);
-        if (!prefixed || failure != std::errc{} || end != word.data() + word.size() || offset < 0 || offset > 0x10000)
+        if (!word.starts_with("0x") || !readNumber(std::string_view(word).substr(2), offset, 16) || offset < 0 || offset > kLargestOffset)
             return false;
         offsets.push_back(offset);
     }
@@ -203,8 +215,7 @@ std::optional<std::vector<int>> byteList(std::string_view text)
     while (true) {
         const std::size_t comma = std::min(text.find(','), text.size());
         int value = -1;
-        const auto [end, failure] = std::from_chars(text.data(), text.data() + comma, value);
-        if (failure != std::errc{} || end != text.data() + comma || value < 0 || value > 255)
+        if (!readNumber(text.substr(0, comma), value) || value < 0 || value > std::numeric_limits<std::uint8_t>::max())
             return std::nullopt;
         values.push_back(value);
         if (comma == text.size())
@@ -260,9 +271,8 @@ bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
     const auto known = byteList(std::string_view(w[8]).substr(6));
     int stride = 0;
     const std::string strideText = w[3].substr(slash + 1);
-    const auto [end, failure] = std::from_chars(strideText.data(), strideText.data() + strideText.size(), stride);
-    if (!parseOffsets({w[3].substr(at + 1, slash - at - 1)}, 0, offsets) || failure != std::errc{} ||
-        end != strideText.data() + strideText.size() || stride < 8 || stride > 1024 || !done || done->size() != 1 || !known)
+    if (!parseOffsets({w[3].substr(at + 1, slash - at - 1)}, 0, offsets) || !readNumber(strideText, stride) ||
+        stride < 8 || stride > 1024 || !done || done->size() != 1 || !known)
         return false;
     map.pinsTable = w[0], map.pinsPlace = w[1], map.pinsType = w[2], map.pinsClass = w[3].substr(0, at);
     map.pinsMap = offsets.front(), map.pinsStride = stride;
@@ -311,8 +321,7 @@ std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
         for (const auto part : std::views::split(std::string_view(*given).substr(kFloors.size()), ',')) {
             const std::string_view text(part);
             double height = 0;
-            const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), height);
-            if (failure != std::errc{} || end != text.data() + text.size() || (!floors.empty() && height <= floors.back()))
+            if (!readNumber(text, height) || (!floors.empty() && height <= floors.back()))
                 return std::nullopt;
             floors.push_back(height);
         }
@@ -335,18 +344,14 @@ std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
         name = text[1];
         return true;
     };
-    const auto number = [](std::string_view text, auto& value) {
-        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value);
-        return failure == std::errc{} && end == text.data() + text.size();
-    };
     const auto grid = option(1, "grid="), tile = option(2, "tile="), right = option(3, "right="), up = option(4, "up=");
     const auto origin = option(5, "origin="), scale = option(6, "scale=");
     const std::size_t x = grid ? grid->find('x') : std::string::npos, comma = origin ? origin->find(',') : std::string::npos;
     if (x == std::string::npos || comma == std::string::npos || !tile || !right || !up || !scale ||
-        !number(std::string_view(*grid).substr(0, x), map.columns) || !number(std::string_view(*grid).substr(x + 1), map.rows) ||
-        !number(*tile, map.tile) || !axis(*right, map.rightAxis, map.rightSign) || !axis(*up, map.upAxis, map.upSign) ||
-        map.rightAxis == map.upAxis || !number(std::string_view(*origin).substr(0, comma), map.left) ||
-        !number(std::string_view(*origin).substr(comma + 1), map.bottom) || !number(*scale, map.scale) || map.columns <= 0 ||
+        !readNumber(std::string_view(*grid).substr(0, x), map.columns) || !readNumber(std::string_view(*grid).substr(x + 1), map.rows) ||
+        !readNumber(*tile, map.tile) || !axis(*right, map.rightAxis, map.rightSign) || !axis(*up, map.upAxis, map.upSign) ||
+        map.rightAxis == map.upAxis || !readNumber(std::string_view(*origin).substr(0, comma), map.left) ||
+        !readNumber(std::string_view(*origin).substr(comma + 1), map.bottom) || !readNumber(*scale, map.scale) || map.columns <= 0 ||
         map.rows <= 0 || map.tile <= 0 || map.scale <= 0 || (!ofChunk && !parseOffsets(words, kLeastWords - 1, map.offsets)))
         return std::nullopt;
     map.path = words[kLeastWords - 2];
@@ -488,8 +493,7 @@ bool parseInventoryLine(const std::string& key, const std::string& rest, int num
         int* numbers[] = {&inventory.itemSize, &inventory.itemDefinitionOffset, &inventory.itemCountOffset};
         inventory.itemsFunction = w[0];
         for (int i = 0; i < 3; ++i) {
-            const auto [end, failure] = std::from_chars(w[i + 1].data(), w[i + 1].data() + w[i + 1].size(), *numbers[i]);
-            if (failure != std::errc{} || end != w[i + 1].data() + w[i + 1].size() || *numbers[i] < 0) {
+            if (!readNumber(w[i + 1], *numbers[i]) || *numbers[i] < 0) {
                 error = std::format("line {}: items <function> <entry size> <definition offset> <quantity offset>", number);
                 return false;
             }
@@ -666,8 +670,7 @@ std::optional<ManifestValue> parseValue(const std::string& rest, std::string reg
     parts >> hold;
     if (hold.starts_with('=')) {
         double held = 0;
-        const auto [end, failure] = std::from_chars(hold.data() + 1, hold.data() + hold.size(), held);
-        if (failure != std::errc{} || end != hold.data() + hold.size()) {
+        if (!readNumber(std::string_view(hold).substr(1), held)) {
             error = std::format("line {}: {} is not a number", number, hold);
             return std::nullopt;
         }
@@ -700,8 +703,7 @@ std::optional<ManifestValue> parseValue(const std::string& rest, std::string reg
             return badRegen();
         for (const std::string_view word : *rates) {
             double percent = 0;
-            const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), percent);
-            if (failure != std::errc{} || end != word.data() + word.size() || !std::isfinite(percent) || percent <= 0 ||
+            if (!readNumber(word, percent) || !std::isfinite(percent) || percent <= 0 ||
                 percent > kMostRegen || (!value.regen.empty() && percent <= value.regen.back()) ||
                 value.regen.size() == kMostRates)
                 return badRegen();
@@ -761,11 +763,7 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
         scale.factors = *factors;
         listRange(scale);
     }
-    bool rangeRead = false;
-    if (head && !listed) {
-        const auto [end, failure] = std::from_chars(first.data(), first.data() + first.size(), scale.lowest);
-        rangeRead = failure == std::errc{} && end == first.data() + first.size() && parts >> scale.highest >> scale.step;
-    }
+    const bool rangeRead = head && !listed && readNumber(first, scale.lowest) && parts >> scale.highest >> scale.step;
     if (!head || (!listed && !rangeRead)) {
         error = std::format("line {}: scale <label> <owner class> <field> <kind> <lowest> <highest> <step> | <factors 1,1.5,2> [offset | times | less] [slider], 1 within", number);
         return std::nullopt;
@@ -786,8 +784,7 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
     if (words.size() == 2 && words[0] == "times" && words[1].starts_with(kOwn) && kind == "float") {
         const std::string text = words[1].substr(kOwn.size());
         float own = 0;
-        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), own);
-        if (failure != std::errc{} || end != text.data() + text.size() || !std::isfinite(own) || own == 0) {
+        if (!readNumber(text, own) || !std::isfinite(own) || own == 0) {
             error = std::format("line {}: a scale's own= is the field's normal value, a number other than 0, not {}", number, text);
             return std::nullopt;
         }
@@ -808,8 +805,7 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
         }
     } else if (!words.empty()) {
         const std::string& word = words[0];
-        const auto [end, failure] = std::from_chars(word.data(), word.data() + word.size(), scale.offset);
-        if (failure != std::errc{} || end != word.data() + word.size()) {
+        if (!readNumber(word, scale.offset)) {
             error = std::format("line {}: a scale's offset is one number, not {}", number, word);
             return std::nullopt;
         }
@@ -926,9 +922,8 @@ std::optional<RawField> rawField(std::string_view field)
             !parseOffsets({std::string(field.substr(close + 2, colon - close - 2))}, 0, offset) || table[0] < kObjectHeader || table[0] % 8)
             return std::nullopt;
         const std::string_view stride = field.substr(slash + 1, close - slash - 1);
-        const auto [end, failed] = std::from_chars(stride.data(), stride.data() + stride.size(), found.stride);
         found.size = rawSize(field.substr(colon + 1));
-        if (failed != std::errc{} || end != stride.data() + stride.size() || found.stride <= kSmallestEntry || found.stride > kLargestEntry || !found.size ||
+        if (!readNumber(stride, found.stride) || found.stride <= kSmallestEntry || found.stride > kLargestEntry || !found.size ||
             offset[0] < kSmallestEntry || offset[0] % static_cast<std::int32_t>(found.size) || offset[0] + static_cast<std::int32_t>(found.size) > found.stride)
             return std::nullopt;
         found.table = table[0], found.offset = offset[0], found.entry = field.substr(open + 1, slash - open - 1);
@@ -1077,22 +1072,15 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
 const std::set<std::string, std::less<>> kPageableKinds = {"set",    "each", "choice",  "scale", "show",    "block",
                                                            "answer", "tag",  "literal", "stop",  "weights", "tablescale"};
 
-// A map line refused by the older line's code: the error said in the map line's own words, with the line it follows.
-struct MapLineError {
-    std::string& error;
-    const std::string& aspect;
-    int number;
-    ~MapLineError()
-    {
-        if (aspect.empty() || error.empty())
-            return;
-        const std::string after = aspect == "place" || aspect == "travel" ? ", after the map places line"
-                                  : aspect == "pin"                       ? ", after the map pins line"
-                                  : aspect == "marker"                    ? ""
-                                                                          : ", after the worldmap line";
-        error = std::format("line {}: {}{}", number, mapUsage(aspect), after);
-    }
-};
+// A map line that the inner line's code refused: its usage, with the line it follows.
+std::string mapRefusal(std::string_view aspect)
+{
+    const std::string_view after = aspect == "place" || aspect == "travel" ? ", after the map places line"
+                                   : aspect == "pin"                       ? ", after the map pins line"
+                                   : aspect == "marker"                    ? ""
+                                                                           : ", after the worldmap line";
+    return std::format("{}{}", mapUsage(aspect), after);
+}
 
 namespace {
 
@@ -1127,6 +1115,188 @@ bool nameMatches(std::string_view patterns, std::string_view name)
     return false;
 }
 
+// A map line's inner form (olderMapLine's) read into the manifest: its marker, else what the last worldmap line's map
+// shows; false when it does not read.
+bool readMapLine(const std::string& key, const std::string& rest, Manifest& manifest)
+{
+    if (key == "marker") {
+        std::istringstream parts(rest);
+        std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
+        std::vector<std::int32_t> offset;
+        if (fields.size() < 2 || fields.size() == 3 || !parseOffsets({fields[0], fields[1]}, 1, offset) || offset.size() != 1 || offset[0] < 0)
+            return false;
+        ManifestMarker marker{fields[0], offset[0]};
+        if (fields.size() > 3) {
+            marker.isSetClass = fields[2];
+            marker.isSetFunction = fields[3];
+            marker.isSetArgs.assign(fields.begin() + 4, fields.end());
+        }
+        manifest.marker = std::move(marker);
+        return true;
+    }
+    if (manifest.worldMaps.empty())
+        return false;
+    ManifestWorldMap& map = manifest.worldMaps.back();
+    if (key == "mapplaces") {
+        std::istringstream parts(rest);
+        std::string table, field, names, extra;
+        if (!(parts >> table >> field) || (parts >> names && parts >> extra))
+            return false;
+        map.placesTable = table;
+        map.placesField = field;
+        map.placesNames = names;
+    } else if (key == "mapplace") {
+        const std::size_t space = rest.find(' ');
+        const std::string label = space == std::string::npos ? std::string() : rest.substr(space + 1);
+        if (map.placesTable.empty() || label.empty())
+            return false;
+        map.places.emplace_back(rest.substr(0, space), label);
+    } else if (key == "mapproject") {
+        std::istringstream parts(rest);
+        std::string objectClass, function, mapIds, extra;
+        if (!(parts >> objectClass >> function >> mapIds) || parts >> extra || mapIds.front() == ',' ||
+            mapIds.back() == ',' || mapIds.contains(",,")) { // no empty map id
+            return false;
+        }
+        map.projectClass = objectClass;
+        map.projectFunction = function;
+        map.projectMap = mapIds;
+    } else if (key == "mappins") {
+        if (rest == "same") { // another map of the same world: its pins written once
+            const std::size_t maps = manifest.worldMaps.size();
+            if (maps < 2 || manifest.worldMaps[maps - 2].pinKinds.empty() || !map.pinsTable.empty())
+                return false;
+            const ManifestWorldMap& before = manifest.worldMaps[maps - 2];
+            map.pinsSaveImage = before.pinsSaveImage, map.pinsSaveTable = before.pinsSaveTable;
+            map.pinsSlotsClass = before.pinsSlotsClass, map.pinsSlotsFunctions = before.pinsSlotsFunctions;
+            map.pinsTable = before.pinsTable, map.pinsPlace = before.pinsPlace, map.pinsType = before.pinsType;
+            map.pinsClass = before.pinsClass, map.pinsLibrary = before.pinsLibrary;
+            map.pinsPlaceFunction = before.pinsPlaceFunction, map.pinsStateFunction = before.pinsStateFunction;
+            map.pinsMap = before.pinsMap, map.pinsStride = before.pinsStride;
+            map.pinsDone = before.pinsDone, map.pinsKnown = before.pinsKnown;
+            map.pinKinds = before.pinKinds, map.pinsSame = true;
+        } else if (!parseMapPins(rest, map))
+            return false;
+    } else if (key == "mappin") {
+        std::istringstream parts(rest);
+        std::string types, icon, label;
+        parts >> types >> icon;
+        std::getline(parts >> std::ws, label);
+        ManifestWorldMap::PinKind kind;
+        const std::tuple<std::string_view, std::string*, std::string*> calls[] = {{"names=", &kind.namesClass, &kind.namesFunction},
+                                                                                  {"travel=", &kind.travelClass, &kind.travelFunction}};
+        for (const auto& [option, ofClass, function] : calls)
+            if (label.starts_with(option)) {
+                const std::size_t space = std::min(label.find(' '), label.size());
+                const std::string call = label.substr(option.size(), space - option.size());
+                const std::size_t dot = call.rfind('.'); // there is one: olderMapLine's check
+                *ofClass = call.substr(0, dot), *function = call.substr(dot + 1);
+                label = label.substr(std::min(space + 1, label.size()));
+            }
+        constexpr std::string_view kStateless = "state=none ";
+        if ((kind.stateless = label.starts_with(kStateless)))
+            label = label.substr(kStateless.size());
+        const bool database = map.pinsDatabase();
+        auto numbers = database ? std::optional(std::vector<int>{}) : byteList(types);
+        if (database)
+            kind.tables = pinTables(types);
+        if (map.pinsTable.empty() || map.pinsSame || !numbers || icon.empty() || label.empty() ||
+            (database ? kind.tables.empty() : !kind.namesClass.empty() || !kind.travelClass.empty() || kind.stateless))
+            return false;
+        kind.types = std::move(*numbers), kind.icon = icon, kind.label = label;
+        map.pinKinds.push_back(std::move(kind));
+    } else if (key == "mapregions") {
+        std::istringstream parts(rest);
+        std::string objectClass, function, table, field, visited, extra;
+        parts >> objectClass >> function >> table >> field;
+        if (objectClass.starts_with(ManifestWorldMap::kOutlines)) { // olderMapLine checked its words
+            map.regionClass = objectClass.substr(ManifestWorldMap::kOutlines.size()), map.regionField = function;
+            map.regionNamesClass = table, map.regionNamesFunction = field;
+            return true;
+        }
+        if (parts >> visited && !visited.starts_with("visited="))
+            visited.clear(), extra = "?";
+        if (field.empty() || parts >> extra || !extra.empty() || !table.starts_with('/') || visited == "visited=")
+            return false;
+        map.regionClass = objectClass, map.regionFunction = function, map.regionTable = table, map.regionField = field;
+        map.regionVisited = visited.empty() ? "" : visited.substr(std::string_view("visited=").size());
+    } else if (key == "maplabel") {
+        std::istringstream parts(rest);
+        std::string table, labelRow, field, extra;
+        if (!(parts >> table >> labelRow >> field) || parts >> extra)
+            return false;
+        map.labelTable = table;
+        map.labelRow = labelRow;
+        map.labelField = field;
+    } else if (key == "maptravel") {
+        const std::size_t space = rest.find(' ');
+        const std::string field = space == std::string::npos ? std::string() : rest.substr(space + 1);
+        if (map.placesTable.empty() || field.empty())
+            return false;
+        map.travelClass = rest.substr(0, space);
+        map.travelField = field;
+    }
+    return true;
+}
+
+// What lines say together that they cannot: "" when nothing.
+std::string crossLineError(const Manifest& manifest)
+{
+    // Weights lines of one owner and path work on the same chances: one choice of factors (tilt) and one switch (unlock) at most.
+    for (std::size_t i = 0; i < manifest.weights.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j)
+            if (const ManifestWeights &a = manifest.weights[i], &b = manifest.weights[j]; a.owner == b.owner && a.path == b.path && a.tilt == b.tilt)
+                return std::format("weights {}: a second {} line for {} {}", a.label, a.tilt ? "tilt" : "unlock", a.owner, a.path);
+    // Tablescale lines of one label share one choice: one range. Two on one table's field would each read the other's
+    // writes as the game's own, rewriting them at each pass.
+    for (std::size_t i = 0; i < manifest.tableScales.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j) {
+            const ManifestTableScale &a = manifest.tableScales[i], &b = manifest.tableScales[j];
+            if (a.label == b.label && (a.lowest != b.lowest || a.highest != b.highest || a.step != b.step))
+                return std::format("tablescale {}: its lines give different ranges", a.label);
+            if (a.table == b.table && a.field == b.field)
+                return std::format("tablescale {}: a second line for {} {}", a.label, a.table, a.field);
+        }
+    // Choice lines of one label make one row: all of the times form with the same factors, or none of it.
+    for (const ManifestChoice& a : manifest.choices)
+        for (const ManifestChoice& b : manifest.choices)
+            if (a.set.label == b.set.label && a.factors != b.factors)
+                return std::format("choice {}: its lines give different factors, or some are factors= lines and others not", a.set.label);
+    // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
+    // be kept under one name).
+    for (const ManifestValue& scaled : manifest.values) {
+        if (!scaled.scale)
+            continue;
+        for (const ManifestValue& other : manifest.values)
+            if (other.scale ? other.label == scaled.label && (other.scale->lowest != scaled.scale->lowest || other.scale->highest != scaled.scale->highest ||
+                                                                other.scale->step != scaled.scale->step || other.scale->slider != scaled.scale->slider ||
+                                                                other.scale->factors != scaled.scale->factors)
+                            : other.switchText() == scaled.label)
+                return std::format("scale {}: {}", scaled.label, other.scale ? "its lines give different ranges, or not all end in slider" : "a switch has the same text");
+        for (const ManifestEffect& effect : manifest.effects)
+            if (effect.switchText() == scaled.label)
+                return std::format("scale {}: a switch has the same text", scaled.label);
+    }
+    // Regen lines of one label share one row: one list of rates (a choice, or one rate).
+    for (const ManifestValue& a : manifest.values)
+        for (const ManifestValue& b : manifest.values)
+            if (!a.regen.empty() && a.label == b.label && b.regen != a.regen)
+                return std::format("hold {}: its regen lines give different rates, or not all are regen", a.label);
+    if (!manifest.summons.empty() && !manifest.summoner)
+        return "summon lines need a summoner line";
+    if (!manifest.summonTable && std::ranges::any_of(manifest.summons, [](const ManifestSummon& s) { return !s.row.empty(); }))
+        return "summon lines with a row need a summontable line";
+    if (manifest.inventory) // a section lacking its own lines, said as such
+        for (std::size_t s = 0; s < manifest.inventory->sections.size(); ++s)
+            if (const ManifestInventory& section = manifest.inventory->sections[s]; section.catalogClass.empty() || section.give.function.empty())
+                return std::format("section {} needs its own catalog and give lines", s + 1);
+    if (manifest.inventory && !complete(*manifest.inventory))
+        return "inventory needs inventory, catalog, give and remove lines, then either inventory's array field, itemdefinition, "
+                "itemcount and create (items as objects), items and handle (items as handles), rows and slots (items as rows), "
+                "or carried (items by their row's name)";
+    return {};
+}
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     if (text.starts_with("\xEF\xBB\xBF")) // a UTF-8 byte order mark (Notepad, PowerShell 5): not the first key
@@ -1139,15 +1309,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     Manifest manifest;
     for (const syntax::Line& line : *read) {
         const int number = line.number;
+        const auto bad = [&](std::string_view why) {
+            error = syntax::at(number, why);
+            return std::nullopt;
+        };
         std::string key = line.kind;
         std::string rest = line.rest; // trimmed: "exe Game.exe " is not part of the name
         // The older map keys are only this reader's inner names now: a manifest says "map <aspect>".
         static const std::set<std::string, std::less<>> kInnerMapKeys = {"mapplaces", "mapplace", "maptravel", "mapproject", "maplabel",
                                                                          "mapregions", "mappins", "mappin", "marker"};
-        if (kInnerMapKeys.contains(key)) {
-            error = std::format("line {}: unknown line kind \"{}\" (the map's lines are \"map <aspect> ...\")", number, key);
-            return std::nullopt;
-        }
+        if (kInnerMapKeys.contains(key))
+            return bad(std::format("unknown line kind \"{}\" (the map's lines are \"map <aspect> ...\")", key));
         // A row on the World page: "world" right after its kind (a button reads it itself: syntax::row). Taken off here,
         // and the row's label (its first word) kept in the World page's list once the line is read.
         std::string worldLabel;
@@ -1158,23 +1330,18 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         }
         // The summoner's aspects: "summoner table|remove ...", read by the code of their inner kinds (summontable,
         // unsummon), which a manifest may not write itself.
-        if (key == "summontable" || key == "unsummon") {
-            error = std::format("line {}: unknown line kind \"{}\" (now \"summoner table|remove ...\")", number, key);
-            return std::nullopt;
-        }
+        if (key == "summontable" || key == "unsummon")
+            return bad(std::format("unknown line kind \"{}\" (now \"summoner table|remove ...\")", key));
         if (std::string aspect, after; key == "summoner" && syntax::firstWord(rest, aspect, after) && (aspect == "table" || aspect == "remove"))
             key = aspect == "table" ? "summontable" : "unsummon", rest = after;
-        std::string mapAspect; // a map line's ("map regions ..."): read as the older line, its errors in its own words
-        const MapLineError mapError{error, mapAspect, number};
-        if (key == "map") {
+        if (key == "map") { // read as the older line, its errors in the map line's words
             std::string why;
             const auto older = olderMapLine(rest, why);
-            if (!older) {
-                error = std::format("line {}: {}", number, why);
-                return std::nullopt;
-            }
-            mapAspect = rest.substr(0, rest.find(' ')); // its first word: olderMapLine read it
-            std::tie(key, rest) = *older;
+            if (!older)
+                return bad(why);
+            if (!readMapLine(older->first, older->second, manifest))
+                return bad(mapRefusal(rest.substr(0, rest.find(' ')))); // its first word: olderMapLine read it
+            continue;
         }
         // The rows of the grammar every engine shares (core/manifest_syntax): their page, label, options and flags read
         // here. A mark or an effect is read from the row; a button and a held value by parseCommand and parseValue, given
@@ -1190,15 +1357,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 error = "+effect or +grant, not both", row.reset();
             if (row && row->options.contains("regen") && (row->flags.contains("effect") || row->flags.contains("grant")))
                 error = "regen= is a held value's, not an effect's", row.reset();
-            if (!row) {
-                error = syntax::at(line.number, error);
-                return std::nullopt;
-            }
+            if (!row)
+                return bad(error);
             if (const std::string pick = row->option("pick"); !pick.empty()) {
-                if (!syntax::knownPick(pick)) {
-                    error = syntax::at(line.number, syntax::kPickUsage);
-                    return std::nullopt;
-                }
+                if (!syntax::knownPick(pick))
+                    return bad(syntax::kPickUsage);
                 manifest.picks[row->label] = pick;
             }
             rest = (row->quoted ? "\"" + row->label + "\"" : row->label) + " " + row->payload;
@@ -1214,46 +1377,35 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "translations") {
             manifest.translations = rest;
         } else if (key == "currency") {
-            if (!syntax::currencyWord(rest)) {
-                error = std::format("line {}: currency <one word of letters>", number);
-                return std::nullopt;
-            }
+            if (!syntax::currencyWord(rest))
+                return bad("currency <one word of letters>");
             manifest.currency = rest;
         } else if (key == "build") { // build <id> [the version its publisher gives it]
             const std::size_t space = rest.find_first_of(" 	");
             manifest.build = rest.substr(0, space);
             manifest.buildVersion = space == std::string::npos ? std::string{} : rest.substr(rest.find_first_not_of(" 	", space));
         } else if (key == "movekeys") {
-            if (rest != "inputsettings" && rest != "inputsettings +byplace") {
-                error = std::format("line {}: movekeys inputsettings [+byplace]", number);
-                return std::nullopt;
-            }
+            if (rest != "inputsettings" && rest != "inputsettings +byplace")
+                return bad("movekeys inputsettings [+byplace]");
             manifest.moveKeysFromInputSettings = true;
             manifest.moveKeysByPlace = rest.ends_with("+byplace");
         } else if (key == "processevent") {
-            const auto [end, failure] = std::from_chars(rest.data(), rest.data() + rest.size(), manifest.processEventSlot);
-            if (failure != std::errc{} || end != rest.data() + rest.size() || manifest.processEventSlot < 0) {
-                error = std::format("line {}: processevent <slot number>", number);
-                return std::nullopt;
-            }
+            if (!readNumber(rest, manifest.processEventSlot) || manifest.processEventSlot < 0)
+                return bad("processevent <slot number>");
         } else if (key == "unavailable") {
             auto condition = parseCondition(rest, number, error);
             if (!condition)
                 return std::nullopt;
             manifest.conditions.push_back(std::move(*condition));
         } else if (key == "speed") {
-            if (rest != "pin") {
-                error = std::format("line {}: speed pin", number);
-                return std::nullopt;
-            }
+            if (rest != "pin")
+                return bad("speed pin");
             manifest.pinSpeed = true;
         } else if (key == "block") {
-            std::string_view remaining = rest;
             ManifestBlock block;
-            const bool quoted = takeQuoted(remaining, block.label);
-            std::istringstream parts{std::string(remaining)};
+            std::istringstream parts = afterLabel(rest, block.label);
             std::string path, extra;
-            bool valid = (quoted || parts >> block.label) && parts >> block.function >> block.parameter;
+            bool valid = static_cast<bool>(parts >> block.function >> block.parameter);
             if (valid && parts >> path) {
                 for (std::size_t at = 0; at <= path.size();) {
                     const std::size_t end = std::min(path.find('.', at), path.size());
@@ -1263,10 +1415,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 }
                 valid &= !(parts >> extra);
             }
-            if (!valid) {
-                error = std::format("line {}: block <label> <function> <parameter holding the player> [<field>.<field> from the player]", number);
-                return std::nullopt;
-            }
+            if (!valid)
+                return bad("block <label> <function> <parameter holding the player> [<field>.<field> from the player]");
             manifest.blocks.push_back(std::move(block));
         } else if (key == "describe") {
             std::string_view remaining = rest;
@@ -1282,30 +1432,22 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     remaining.remove_prefix(1);
                 said = std::string(remaining);
             }
-            if (label.empty() || said.empty()) {
-                error = std::format("line {}: describe <switch or button text> <its line>", number);
-                return std::nullopt;
-            }
+            if (label.empty() || said.empty())
+                return bad("describe <switch or button text> <its line>");
             manifest.descriptions[label] = said;
         } else if (key == "order") {
             std::string why;
-            if (!syntax::labels(rest, manifest.order, why)) {
-                error = syntax::at(number, "order <row text> [row text...]: " + why);
-                return std::nullopt;
-            }
+            if (!syntax::labels(rest, manifest.order, why))
+                return bad("order <row text> [row text...]: " + why);
         } else if (key == "section" && !rest.empty()) { // alone, the line opens an inventory's catalog section
             std::string why;
             auto section = syntax::section(rest, why);
-            if (!section) {
-                error = syntax::at(number, std::string(syntax::kSectionUsage) + ": " + why);
-                return std::nullopt;
-            }
+            if (!section)
+                return bad(std::string(syntax::kSectionUsage) + ": " + why);
             manifest.sections.push_back(std::move(*section));
         } else if (key == "overlayhide") {
-            if (rest != "cursor") {
-                error = std::format("line {}: overlayhide cursor", number);
-                return std::nullopt;
-            }
+            if (rest != "cursor")
+                return bad("overlayhide cursor");
             manifest.overlayHidesWithCursor = true;
         } else if (key == "mark") {
             ManifestDetect detect;
@@ -1327,12 +1469,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 } else if (word == "state" && parts >> condition.path >> range) {
                     const std::size_t dash = range.find('-');
                     // Each bound a whole number, nothing after it: "2-4x" is refused.
-                    const auto whole = [](const char* first, const char* last, int& out) {
-                        const auto [ptr, ec] = std::from_chars(first, last, out);
-                        return ec == std::errc{} && ptr == last;
-                    };
-                    good = dash != std::string::npos && whole(range.data(), range.data() + dash, condition.min) &&
-                           whole(range.data() + dash + 1, range.data() + range.size(), condition.max) && byte(condition.min) &&
+                    const std::string_view bounds = range;
+                    good = dash != std::string::npos && readNumber(bounds.substr(0, dash), condition.min) &&
+                           readNumber(bounds.substr(dash + 1), condition.max) && byte(condition.min) &&
                            byte(condition.max) && condition.min <= condition.max;
                     detect.conditions.push_back(std::move(condition));
                 } else if (word == "loot") {
@@ -1363,89 +1502,65 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 good = false;
             if (detect.lootPath.empty() != detect.lootItems.empty() || (!detect.lootMoneyPath.empty() && detect.lootPath.empty()))
                 good = false; // loot and its items go together; lootmoney with them
-            if (!good) {
-                error = std::format("line {}: mark <label> [icon=<name>] [+hostile] [+treasure] [+map] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
-                                    "[tagged <path> <name>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]", number);
-                return std::nullopt;
-            }
+            if (!good)
+                return bad("mark <label> [icon=<name>] [+hostile] [+treasure] [+map] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
+                                    "[tagged <path> <name>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]");
             manifest.detects.push_back(std::move(detect));
         } else if (key == "recipes") {
             std::istringstream parts(rest);
             ManifestRecipes recipes;
             std::string extra;
-            if (!(parts >> recipes.objectClass >> recipes.function >> recipes.table >> recipes.ingredients) || parts >> extra) {
-                error = std::format("line {}: recipes <class> <function> <table field> <ingredients field>", number);
-                return std::nullopt;
-            }
+            if (!(parts >> recipes.objectClass >> recipes.function >> recipes.table >> recipes.ingredients) || parts >> extra)
+                return bad("recipes <class> <function> <table field> <ingredients field>");
             manifest.recipes = std::move(recipes);
         } else if (key == "summoner") {
             auto summoner = callLine(rest);
-            if (!summoner) {
-                error = std::format("line {}: summoner <class> <function> <arguments>", number);
-                return std::nullopt;
-            }
+            if (!summoner)
+                return bad("summoner <class> <function> <arguments>");
             // Each "then" starts a step: the object it calls and its function, then its words.
             for (std::size_t i = 0; i < summoner->args.size(); ++i)
-                if (summoner->args[i] == "then" && i + 2 >= summoner->args.size()) {
-                    error = std::format("line {}: summoner ... then <class or {{made}}> <function> <arguments>", number);
-                    return std::nullopt;
-                }
+                if (summoner->args[i] == "then" && i + 2 >= summoner->args.size())
+                    return bad("summoner ... then <class or {made}> <function> <arguments>");
             manifest.summoner = std::move(*summoner);
         } else if (key == "unsummon") {
             manifest.unsummon = callLine(rest);
-            if (!manifest.unsummon) {
-                error = std::format("line {}: summoner remove <path from the creature> <function> <arguments>", number);
-                return std::nullopt;
-            }
+            if (!manifest.unsummon)
+                return bad("summoner remove <path from the creature> <function> <arguments>");
         } else if (key == "summontable") {
             std::istringstream parts(rest);
             Manifest::SummonTable table;
             std::string extra;
-            if (!(parts >> table.path >> table.picture >> table.name) || !table.path.starts_with('/') || parts >> extra) {
-                error = std::format("line {}: summoner table </table/path.Table> <picture field> <name field>", number);
-                return std::nullopt;
-            }
+            if (!(parts >> table.path >> table.picture >> table.name) || !table.path.starts_with('/') || parts >> extra)
+                return bad("summoner table </table/path.Table> <picture field> <name field>");
             manifest.summonTable = std::move(table);
         } else if (key == "summon") {
-            std::string_view remaining = rest;
             ManifestSummon summon;
-            const bool quoted = takeQuoted(remaining, summon.group);
-            std::istringstream parts{std::string(remaining)};
+            std::istringstream parts = afterLabel(rest, summon.group);
             std::string after;
-            const bool good = (quoted || parts >> summon.group) && parts >> summon.path && summon.path.starts_with('/');
+            const bool good = parts >> summon.path && summon.path.starts_with('/');
             std::getline(parts, after);
-            if (!good || !summonOptions(after, summon)) {
-                error = std::format("line {}: summon <group> </class/path.Class_C> [\"title\"] [row <name>]", number);
-                return std::nullopt;
-            }
+            if (!good || !summonOptions(after, summon))
+                return bad("summon <group> </class/path.Class_C> [\"title\"] [row <name>]");
             manifest.summons.push_back(std::move(summon));
         } else if (key == "stop") {
-            std::string_view remaining = rest;
             ManifestStop stop;
-            const bool quoted = takeQuoted(remaining, stop.label);
-            std::istringstream parts{std::string(remaining)};
+            std::istringstream parts = afterLabel(rest, stop.label);
             std::string offset, extra;
             std::vector<std::int32_t> parsed;
-            if (!((quoted || parts >> stop.label) && parts >> stop.objectClass >> offset) || parts >> extra ||
-                !parseOffsets({"", offset}, 1, parsed) || parsed.size() != 1 || parsed[0] < 0 || parsed[0] % 8) {
-                error = std::format("line {}: stop <label> <class> <hex offset in its virtual functions, 0x...>", number);
-                return std::nullopt;
-            }
+            if (!(parts >> stop.objectClass >> offset) || parts >> extra ||
+                !parseOffsets({"", offset}, 1, parsed) || parsed.size() != 1 || parsed[0] < 0 || parsed[0] % 8)
+                return bad("stop <label> <class> <hex offset in its virtual functions, 0x...>");
             stop.offset = parsed[0];
             manifest.stops.push_back(std::move(stop));
         } else if (key == "literal") {
-            std::string_view remaining = rest;
             ManifestLiteral literal;
-            const bool quoted = takeQuoted(remaining, literal.label);
-            std::istringstream parts{std::string(remaining)};
+            std::istringstream parts = afterLabel(rest, literal.label);
             std::string value, word, extra;
-            bool parsed = (quoted || parts >> literal.label) && parts >> literal.blueprintClass >> literal.callee >> literal.parameter >> value;
+            bool parsed = static_cast<bool>(parts >> literal.blueprintClass >> literal.callee >> literal.parameter >> value);
             if (parts >> word) // with <text>
                 parsed = parsed && word == "with" && parts >> literal.with;
-            if (!parsed || !literalValue(value, literal) || !literal.callee.contains('.') || parts >> extra) {
-                error = std::format("line {}: literal <label> <blueprint class> <Class.Function> <parameter> <true, false or a number> [with <text>]", number);
-                return std::nullopt;
-            }
+            if (!parsed || !literalValue(value, literal) || !literal.callee.contains('.') || parts >> extra)
+                return bad("literal <label> <blueprint class> <Class.Function> <parameter> <true, false or a number> [with <text>]");
             manifest.literals.push_back(std::move(literal));
         } else if (key == "weights") {
             auto weights = parseWeights(rest, number, error);
@@ -1454,17 +1569,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.weights.push_back(std::move(*weights));
         } else if (key == "tablescale") {
             // tablescale <label> <table path> <field> <lowest> <highest> <step>
-            std::string_view remaining = rest;
             ManifestTableScale scale;
-            const bool quoted = takeQuoted(remaining, scale.label);
-            std::istringstream parts{std::string(remaining)};
+            std::istringstream parts = afterLabel(rest, scale.label);
             std::string extra;
-            if (!(quoted || parts >> scale.label) || !(parts >> scale.table >> scale.field >> scale.lowest >> scale.highest >> scale.step) ||
+            if (!(parts >> scale.table >> scale.field >> scale.lowest >> scale.highest >> scale.step) ||
                 !oneInSteps(scale.lowest, scale.highest, scale.step) || !fewFactors(scale.lowest, scale.highest, scale.step) ||
-                parts >> extra) {
-                error = std::format("line {}: tablescale <label> <table path> <field> <lowest> <highest> <step>, 1 within its range, at most {} factors", number, syntax::kMostFactors);
-                return std::nullopt;
-            }
+                parts >> extra)
+                return bad(std::format("tablescale <label> <table path> <field> <lowest> <highest> <step>, 1 within its range, at most {} factors", syntax::kMostFactors));
             manifest.tableScales.push_back(std::move(scale));
         } else if (key == "set") {
             // set <label> <class> <field> <value> [where <field>=<names>] [watch]: label and field quoted when they have
@@ -1477,11 +1588,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string option, extra;
             if (parsed && takeWord(remaining, option))
                 set.watch = option == "watch";
-            if (!parsed || (!option.empty() && !set.watch) || takeWord(remaining, extra)) {
-                error = std::format("line {}: set <label> <class> <field> <true, false or a number> [where <field>=<names>] [watch]"
-                                    " (where: for a field through [] or {{}})", number);
-                return std::nullopt;
-            }
+            if (!parsed || (!option.empty() && !set.watch) || takeWord(remaining, extra))
+                return bad("set <label> <class> <field> <true, false or a number> [where <field>=<names>] [watch]"
+                                    " (where: for a field through [] or {})");
             manifest.sets.push_back(std::move(set));
         } else if (key == "refresh") {
             // refresh <label> <class> <function>: label and function quoted when they have spaces
@@ -1489,10 +1598,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             ManifestRefresh refresh;
             std::string extra;
             if (!takeWord(remaining, refresh.label) || !takeWord(remaining, refresh.objectClass) ||
-                !takeWord(remaining, refresh.function) || takeWord(remaining, extra)) {
-                error = std::format("line {}: refresh <label> <class> <function>", number);
-                return std::nullopt;
-            }
+                !takeWord(remaining, refresh.function) || takeWord(remaining, extra))
+                return bad("refresh <label> <class> <function>");
             manifest.refreshes.push_back(std::move(refresh));
         } else if (key == "choice") {
             // choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or
@@ -1513,23 +1620,18 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             // A field by offset: well formed, and given a whole number (the bytes written).
             const std::string& value = choice.set.value;
             std::int64_t given = 0;
-            const auto [end, failed] = std::from_chars(value.data(), value.data() + value.size(), given);
-            const bool numeric = failed == std::errc{} && end == value.data() + value.size();
+            const bool numeric = readNumber(value, given);
             // The times form: its option the factors, its field by name.
             const bool times = parsed && value == kTimesChoice;
             if (times) {
                 const auto factors = syntax::factors(choice.option);
-                if (!factors || choice.set.field.starts_with("0x")) {
-                    error = std::format("line {}: choice <label> factors=<1,1.5,2> <class> <field by name>", number);
-                    return std::nullopt;
-                }
+                if (!factors || choice.set.field.starts_with("0x"))
+                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>");
                 choice.factors = *factors;
             }
-            if (!parsed || (!times && choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric))) {
-                error = std::format("line {}: choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
-                                    "choice <label> factors=<factors> <class> <field> [where <field>=<names>]", number);
-                return std::nullopt;
-            }
+            if (!parsed || (!times && choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric)))
+                return bad("choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
+                                    "choice <label> factors=<factors> <class> <field> [where <field>=<names>]");
             manifest.choices.push_back(std::move(choice));
         } else if (key == "fov") {
             std::istringstream parts(rest);
@@ -1540,21 +1642,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::vector<std::int32_t> offset;
             if (!(parts >> fov.objectClass >> fov.field) || parts >> extra ||
                 (fov.field.starts_with("0x") &&
-                 (!parseOffsets({fov.field}, 0, offset) || offset[0] < kObjectHeader || offset[0] % kFloatAlignment))) {
-                error = std::format("line {}: fov <class> <float field, or its hex offset 0x...>", number);
-                return std::nullopt;
-            }
+                 (!parseOffsets({fov.field}, 0, offset) || offset[0] < kObjectHeader || offset[0] % kFloatAlignment)))
+                return bad("fov <class> <float field, or its hex offset 0x...>");
             manifest.fovs.push_back(std::move(fov));
         } else if (key == "answer") {
-            std::string_view remaining = rest;
             ManifestBlock answer;
-            const bool quoted = takeQuoted(remaining, answer.label);
-            std::istringstream parts{std::string(remaining)};
+            std::istringstream parts = afterLabel(rest, answer.label);
             std::string extra;
-            if (!((quoted || parts >> answer.label) && parts >> answer.function >> answer.answer) || parts >> extra) {
-                error = std::format("line {}: answer <label> <function> <true, false or a number>", number);
-                return std::nullopt;
-            }
+            if (!(parts >> answer.function >> answer.answer) || parts >> extra)
+                return bad("answer <label> <function> <true, false or a number>");
             manifest.blocks.push_back(std::move(answer));
         } else if (key == "each") {
             auto command = parseCommand(key, rest, number, error);
@@ -1566,31 +1662,24 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             constexpr double kMostNear = 1000; // metres: farther, the world around is not loaded anyway
             const auto isCondition = [](const std::string& word) { return word == "if" || word == "unless"; };
             // "when" was this line's condition word: read as an argument now, it would call the game with it.
-            if (std::ranges::contains(command->args, std::string("when"))) {
-                error = std::format("line {}: each ... if|unless <function of the object>: \"when\" is no longer read", number);
-                return std::nullopt;
-            }
+            if (std::ranges::contains(command->args, std::string("when")))
+                return bad("each ... if|unless <function of the object>: \"when\" is no longer read");
             const auto whenWord = std::ranges::find_if(command->args, isCondition);
             if (const auto nearWord = std::find(command->args.begin(), whenWord, std::string("near")); nearWord != whenWord) {
                 double metres = 0;
                 const auto metresWord = nearWord + 1 != whenWord ? *(nearWord + 1) : std::string();
-                const auto [end, failure] = std::from_chars(metresWord.data(), metresWord.data() + metresWord.size(), metres);
-                if (failure != std::errc{} || end != metresWord.data() + metresWord.size() || !std::isfinite(metres) ||
-                    metres <= 0 || metres > kMostNear || nearWord + 2 != whenWord) {
-                    error = std::format("line {}: each ... near <metres, above 0, {} at most> [if|unless ...], after the "
-                                        "arguments", number, kMostNear);
-                    return std::nullopt;
-                }
+                if (!readNumber(metresWord, metres) || !std::isfinite(metres) ||
+                    metres <= 0 || metres > kMostNear || nearWord + 2 != whenWord)
+                    return bad(std::format("each ... near <metres, above 0, {} at most> [if|unless ...], after the "
+                                        "arguments", kMostNear));
                 each.nearMetres = metres;
                 command->args.erase(nearWord, whenWord);
             }
             if (const auto when = std::ranges::find_if(command->args, isCondition); when != command->args.end()) {
                 each.conditionNot = *when == "unless";
                 const auto word = when + 1;
-                if (word == command->args.end() || std::find(word, command->args.end(), "/") != command->args.end()) {
-                    error = std::format("line {}: each ... if|unless <function of the object> [arguments]", number);
-                    return std::nullopt;
-                }
+                if (word == command->args.end() || std::find(word, command->args.end(), "/") != command->args.end())
+                    return bad("each ... if|unless <function of the object> [arguments]");
                 each.condition = *word;
                 each.conditionArgs.assign(word + 1, command->args.end());
                 command->args.erase(when, command->args.end());
@@ -1600,10 +1689,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 word != command->args.end()) {
                 const auto numbers = syntax::numbers(std::string_view(*word).substr(kAmounts.size()));
                 command->args.erase(word);
-                if (!numbers || numbers->size() < 2 || !std::ranges::contains(command->args, kAmount) || std::ranges::contains(command->args, std::string("/"))) {
-                    error = std::format("line {}: each <label> <class> <function> <arguments, {{amount}} among them> amounts=<the game's own>,<another>...", number);
-                    return std::nullopt;
-                }
+                if (!numbers || numbers->size() < 2 || !std::ranges::contains(command->args, kAmount) || std::ranges::contains(command->args, std::string("/")))
+                    return bad("each <label> <class> <function> <arguments, {amount} among them> amounts=<the game's own>,<another>...");
                 for (const float amount : *numbers)
                     each.amounts.push_back(std::format("{}", amount));
                 each.restores = true;
@@ -1622,10 +1709,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             const std::string& tags = command->function;
             const bool emptyTag = tags.starts_with(',') || tags.ends_with(',') || tags.contains(",,");
-            if (!command->args.empty() || emptyTag || tags.find_first_of("{}") != std::string::npos) {
-                error = std::format("line {}: tag <label> <class> <gameplay tag>[,<gameplay tag>...]", number);
-                return std::nullopt;
-            }
+            if (!command->args.empty() || emptyTag || tags.find_first_of("{}") != std::string::npos)
+                return bad("tag <label> <class> <gameplay tag>[,<gameplay tag>...]");
             ManifestEach each{command->label, command->objectClass, {}, {}, {}, true, {}};
             each.tags = command->function;
             manifest.eaches.push_back(std::move(each));
@@ -1635,12 +1720,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return std::nullopt;
             if (command->waits()) {
                 int ms = 0;
-                const auto [end, failed] = std::from_chars(command->function.data(), command->function.data() + command->function.size(), ms);
-                if (key == "show" || failed != std::errc{} || end != command->function.data() + command->function.size() || ms <= 0 ||
-                    ms > ManifestCommand::kMostWaitMs || !command->args.empty()) {
-                    error = std::format("line {}: button <label> wait <milliseconds, 1 to {}>", number, ManifestCommand::kMostWaitMs);
-                    return std::nullopt;
-                }
+                if (key == "show" || !readNumber(command->function, ms) || ms <= 0 ||
+                    ms > ManifestCommand::kMostWaitMs || !command->args.empty())
+                    return bad(std::format("button <label> wait <milliseconds, 1 to {}>", ManifestCommand::kMostWaitMs));
             }
             if (row && row->page == syntax::Page::World && !std::ranges::contains(manifest.world, command->label))
                 manifest.world.push_back(command->label); // a button of several lines: one name
@@ -1651,204 +1733,49 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             effect.whole = row->quoted; // a quoted label is the switch's whole text
             effect.grant = row->flags.contains("grant");
             std::istringstream parts{row->payload};
-            if (!(parts >> effect.owner >> effect.effectClass)) {
-                error = std::format("line {}: hold <label> +{} <owner> <gameplay effect class>", number, effect.grant ? "grant" : "effect");
-                return std::nullopt;
-            }
+            if (!(parts >> effect.owner >> effect.effectClass))
+                return bad(std::format("hold <label> +{} <owner> <gameplay effect class>", effect.grant ? "grant" : "effect"));
             manifest.effects.push_back(std::move(effect));
         } else if (key == "detail") {
-            std::string_view remaining = rest;
             ManifestDetail detail;
-            const bool quoted = takeQuoted(remaining, detail.label);
-            std::istringstream parts{std::string(remaining)};
-            if (!quoted)
-                parts >> detail.label;
+            std::istringstream parts = afterLabel(rest, detail.label);
             for (std::string field; parts >> field;)
                 detail.fields.push_back(field);
-            if (detail.label.empty() || detail.fields.empty() || detail.fields.size() > 2) {
-                error = std::format("line {}: detail <label> <field> [<field>]", number);
-                return std::nullopt;
-            }
+            if (detail.label.empty() || detail.fields.empty() || detail.fields.size() > 2)
+                return bad("detail <label> <field> [<field>]");
             (manifest.inventory ? *manifest.inventory : manifest.inventory.emplace()).details.push_back(std::move(detail));
-        } else if (key == "marker") {
-            std::istringstream parts(rest);
-            std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
-            std::vector<std::int32_t> offset;
-            if (fields.size() < 2 || fields.size() == 3 || !parseOffsets({fields[0], fields[1]}, 1, offset) || offset.size() != 1 || offset[0] < 0) {
-                error = std::format("line {}: marker <class> <hex offset 0x...> [<class> <function> [arguments]]", number);
-                return std::nullopt;
-            }
-            ManifestMarker marker{fields[0], offset[0]};
-            if (fields.size() > 3) {
-                marker.isSetClass = fields[2];
-                marker.isSetFunction = fields[3];
-                marker.isSetArgs.assign(fields.begin() + 4, fields.end());
-            }
-            manifest.marker = std::move(marker);
         } else if (key == "title") {
             std::istringstream parts(rest);
             std::string extra;
-            if (!(parts >> manifest.titleWorld) || parts >> extra) {
-                error = std::format("line {}: title <the title screen's world name>", number);
-                return std::nullopt;
-            }
+            if (!(parts >> manifest.titleWorld) || parts >> extra)
+                return bad("title <the title screen's world name>");
         } else if (key == "gameversion") {
             std::istringstream parts(rest);
             std::string objectClass, field, extra;
-            if (!(parts >> objectClass >> field) || parts >> extra) {
-                error = std::format("line {}: gameversion <class>[:<object name>] <text or string field>", number);
-                return std::nullopt;
-            }
+            if (!(parts >> objectClass >> field) || parts >> extra)
+                return bad("gameversion <class>[:<object name>] <text or string field>");
             manifest.gameVersion = std::pair{objectClass, field};
         } else if (key == "version" || key == "requires") {
             std::istringstream parts(rest);
             std::string word, extra;
-            if (!(parts >> word) || parts >> extra || !versionNumbers(word)) {
-                error = std::format("line {}: {} <major.minor.patch>", number, key);
-                return std::nullopt;
-            }
+            if (!(parts >> word) || parts >> extra || !versionNumbers(word))
+                return bad(std::format("{} <major.minor.patch>", key));
             (key == "version" ? manifest.supportVersion : manifest.requiredMenu) = word;
         } else if (key == "artwork") {
             std::istringstream parts(rest);
             std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
             ManifestArtwork artwork;
-            if (fields.size() < 2 || !parseOffsets(fields, 1, artwork.offsets)) {
-                error = std::format("line {}: artwork <texture path> <hex offsets 0x...>", number);
-                return std::nullopt;
-            }
+            if (fields.size() < 2 || !parseOffsets(fields, 1, artwork.offsets))
+                return bad("artwork <texture path> <hex offsets 0x...>");
             artwork.path = fields[0];
             manifest.artwork = std::move(artwork);
         } else if (key == "worldmap") {
             auto map = worldMapOf(rest);
-            if (!map) {
-                error = std::format("line {}: worldmap <label> grid=<columns>x<rows> tile=<pixels> right=<+|-><X|Y> up=<+|-><X|Y> "
-                                    "origin=<left>,<bottom> scale=<pixels per unit> <texture path with {{x}} {{y}}> <hex offsets 0x...>, or chunk:<24 hex digits> "
-                                    "alone at the end (tile= then a multiple of 128)",
-                                    number);
-                return std::nullopt;
-            }
+            if (!map)
+                return bad("worldmap <label> grid=<columns>x<rows> tile=<pixels> right=<+|-><X|Y> up=<+|-><X|Y> "
+                                    "origin=<left>,<bottom> scale=<pixels per unit> <texture path with {x} {y}> <hex offsets 0x...>, or chunk:<24 hex digits> "
+                                    "alone at the end (tile= then a multiple of 128)");
             manifest.worldMaps.push_back(std::move(*map));
-        } else if (key == "mapplaces") {
-            std::istringstream parts(rest);
-            std::string table, field, names, extra;
-            if (manifest.worldMaps.empty() || !(parts >> table >> field) || (parts >> names && parts >> extra)) {
-                error = std::format("line {}: mapplaces <DataTable path> <field of a row with its place> [<its name's text field>], after "
-                                    "the worldmap line", number);
-                return std::nullopt;
-            }
-            manifest.worldMaps.back().placesTable = table;
-            manifest.worldMaps.back().placesField = field;
-            manifest.worldMaps.back().placesNames = names;
-        } else if (key == "mapplace") {
-            const std::size_t space = rest.find(' ');
-            const std::string label = space == std::string::npos ? std::string() : rest.substr(space + 1);
-            if (manifest.worldMaps.empty() || manifest.worldMaps.back().placesTable.empty() || label.empty()) {
-                error = std::format("line {}: mapplace <row name> <label>, after the mapplaces line", number);
-                return std::nullopt;
-            }
-            manifest.worldMaps.back().places.emplace_back(rest.substr(0, space), label);
-        } else if (key == "mapproject") {
-            std::istringstream parts(rest);
-            std::string objectClass, function, map, extra;
-            if (manifest.worldMaps.empty() || !(parts >> objectClass >> function >> map) || parts >> extra || map.front() == ',' ||
-                map.back() == ',' || map.contains(",,")) { // no empty map id
-                error = std::format("line {}: mapproject <object class> <function> <map id>, after the worldmap line", number);
-                return std::nullopt;
-            }
-            manifest.worldMaps.back().projectClass = objectClass;
-            manifest.worldMaps.back().projectFunction = function;
-            manifest.worldMaps.back().projectMap = map;
-        } else if (key == "mappins") {
-            if (rest == "same") { // another map of the same world: its pins written once
-                const std::size_t maps = manifest.worldMaps.size();
-                if (maps < 2 || manifest.worldMaps[maps - 2].pinKinds.empty() || !manifest.worldMaps.back().pinsTable.empty()) {
-                    error = std::format("line {}: map pins same: after a second worldmap line, the one before having its map pins and map pin lines", number);
-                    return std::nullopt;
-                }
-                const ManifestWorldMap& before = manifest.worldMaps[maps - 2];
-                ManifestWorldMap& map = manifest.worldMaps.back();
-                map.pinsSaveImage = before.pinsSaveImage, map.pinsSaveTable = before.pinsSaveTable;
-                map.pinsSlotsClass = before.pinsSlotsClass, map.pinsSlotsFunctions = before.pinsSlotsFunctions;
-                map.pinsTable = before.pinsTable, map.pinsPlace = before.pinsPlace, map.pinsType = before.pinsType;
-                map.pinsClass = before.pinsClass, map.pinsLibrary = before.pinsLibrary;
-                map.pinsPlaceFunction = before.pinsPlaceFunction, map.pinsStateFunction = before.pinsStateFunction;
-                map.pinsMap = before.pinsMap, map.pinsStride = before.pinsStride;
-                map.pinsDone = before.pinsDone, map.pinsKnown = before.pinsKnown;
-                map.pinKinds = before.pinKinds, map.pinsSame = true;
-            } else if (manifest.worldMaps.empty() || !parseMapPins(rest, manifest.worldMaps.back())) {
-                error = std::format("line {}: mappins <DataTable path> <place field> <type field> <object class>@<map offset>/<element size> "
-                                    "<library class> <place function> <state function> done=<state> known=<state>[,<state>...], after the worldmap line",
-                                    number);
-                return std::nullopt;
-            }
-        } else if (key == "mappin") {
-            std::istringstream parts(rest);
-            std::string types, icon, label;
-            parts >> types >> icon;
-            std::getline(parts >> std::ws, label);
-            ManifestWorldMap::PinKind kind;
-            const std::tuple<std::string_view, std::string*, std::string*> calls[] = {{"names=", &kind.namesClass, &kind.namesFunction},
-                                                                                      {"travel=", &kind.travelClass, &kind.travelFunction}};
-            for (const auto& [option, ofClass, function] : calls)
-                if (label.starts_with(option)) {
-                    const std::size_t space = std::min(label.find(' '), label.size());
-                    const std::string call = label.substr(option.size(), space - option.size());
-                    const std::size_t dot = call.rfind('.'); // there is one: olderMapLine's check
-                    *ofClass = call.substr(0, dot), *function = call.substr(dot + 1);
-                    label = label.substr(std::min(space + 1, label.size()));
-                }
-            constexpr std::string_view kStateless = "state=none ";
-            if ((kind.stateless = label.starts_with(kStateless)))
-                label = label.substr(kStateless.size());
-            const bool database = !manifest.worldMaps.empty() && manifest.worldMaps.back().pinsDatabase();
-            auto numbers = database ? std::optional(std::vector<int>{}) : byteList(types);
-            if (database)
-                kind.tables = pinTables(types);
-            if (manifest.worldMaps.empty() || manifest.worldMaps.back().pinsTable.empty() || manifest.worldMaps.back().pinsSame || !numbers || icon.empty() || label.empty() ||
-                (database ? kind.tables.empty() : !kind.namesClass.empty() || !kind.travelClass.empty() || kind.stateless)) {
-                error = std::format("line {}: mappin <type>[,<type>...] <icon> <label>, after the mappins line", number);
-                return std::nullopt;
-            }
-            kind.types = std::move(*numbers), kind.icon = icon, kind.label = label;
-            manifest.worldMaps.back().pinKinds.push_back(std::move(kind));
-        } else if (key == "mapregions") {
-            std::istringstream parts(rest);
-            std::string objectClass, function, table, field, visited, extra;
-            parts >> objectClass >> function >> table >> field;
-            if (objectClass.starts_with(ManifestWorldMap::kOutlines) && !manifest.worldMaps.empty()) { // olderMapLine checked its words
-                ManifestWorldMap& map = manifest.worldMaps.back();
-                map.regionClass = objectClass.substr(ManifestWorldMap::kOutlines.size()), map.regionField = function;
-                map.regionNamesClass = table, map.regionNamesFunction = field;
-                continue;
-            }
-            if (parts >> visited && !visited.starts_with("visited="))
-                visited.clear(), extra = "?";
-            if (manifest.worldMaps.empty() || field.empty() || parts >> extra || !extra.empty() || !table.starts_with('/') || visited == "visited=") {
-                error = std::format("line {}: mapregions <object class> <function> <DataTable path> <its text field> [visited=<function>], after the worldmap line", number);
-                return std::nullopt;
-            }
-            ManifestWorldMap& map = manifest.worldMaps.back();
-            map.regionClass = objectClass, map.regionFunction = function, map.regionTable = table, map.regionField = field;
-            map.regionVisited = visited.empty() ? "" : visited.substr(std::string_view("visited=").size());
-        } else if (key == "maplabel") {
-            std::istringstream parts(rest);
-            std::string table, labelRow, field, extra;
-            if (manifest.worldMaps.empty() || !(parts >> table >> labelRow >> field) || parts >> extra) {
-                error = std::format("line {}: maplabel <DataTable path> <row> <its text field>, after the worldmap line", number);
-                return std::nullopt;
-            }
-            manifest.worldMaps.back().labelTable = table;
-            manifest.worldMaps.back().labelRow = labelRow;
-            manifest.worldMaps.back().labelField = field;
-        } else if (key == "maptravel") {
-            const std::size_t space = rest.find(' ');
-            const std::string field = space == std::string::npos ? std::string() : rest.substr(space + 1);
-            if (manifest.worldMaps.empty() || manifest.worldMaps.back().placesTable.empty() || field.empty()) {
-                error = std::format("line {}: maptravel <actor class> <its string field taking the row's name>, after the mapplaces line", number);
-                return std::nullopt;
-            }
-            manifest.worldMaps.back().travelClass = rest.substr(0, space);
-            manifest.worldMaps.back().travelField = field;
         } else if (key == "enemies") {
             std::istringstream parts(rest);
             ManifestEnemies enemies;
@@ -1869,18 +1796,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             // once says how kill is called, for summons removed; it needs only, whose line has no Super damage (that hits
             // a dying enemy again each 300 ms, which would start the game's death over).
             good = good && !(enemies.killOnce && (enemies.killFunction.empty() || !enemies.listOnly));
-            if (!good) {
-                error = std::format("line {}: enemies <class> <health path> [tagged <path> <name>] [only] [once] [kill <function> <arguments>]", number);
-                return std::nullopt;
-            }
+            if (!good)
+                return bad("enemies <class> <health path> [tagged <path> <name>] [only] [once] [kill <function> <arguments>]");
             manifest.enemies = std::move(enemies);
         } else if (key == "hostiles") {
             std::istringstream parts(rest);
             ManifestHostiles hostiles;
-            if (!(parts >> hostiles.fromCharacter >> hostiles.objectClass >> hostiles.function)) {
-                error = std::format("line {}: hostiles <path from a character> <class> <function> [arguments]", number);
-                return std::nullopt;
-            }
+            if (!(parts >> hostiles.fromCharacter >> hostiles.objectClass >> hostiles.function))
+                return bad("hostiles <path from a character> <class> <function> [arguments]");
             for (std::string arg; parts >> arg;)
                 hostiles.args.push_back(arg);
             if (hostiles.args.size() >= 2 && hostiles.args[hostiles.args.size() - 2] == "=") {
@@ -1898,86 +1821,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!parseInventoryLine(key, rest, number, manifest.inventory ? *manifest.inventory : manifest.inventory.emplace(), error))
                 return std::nullopt;
         } else {
-            error = std::format("line {}: unknown key {}", number, key);
-            return std::nullopt;
+            return bad(std::format("unknown key {}", key));
         }
         if (!worldLabel.empty() && !std::ranges::contains(manifest.world, worldLabel))
             manifest.world.push_back(worldLabel); // a row of several lines: one name
     }
-    // Weights lines of one owner and path work on the same chances: one choice of factors (tilt) and one switch (unlock) at most.
-    for (std::size_t i = 0; i < manifest.weights.size(); ++i)
-        for (std::size_t j = 0; j < i; ++j)
-            if (const ManifestWeights &a = manifest.weights[i], &b = manifest.weights[j]; a.owner == b.owner && a.path == b.path && a.tilt == b.tilt) {
-                error = std::format("weights {}: a second {} line for {} {}", a.label, a.tilt ? "tilt" : "unlock", a.owner, a.path);
-                return std::nullopt;
-            }
-    // Tablescale lines of one label share one choice: one range. Two on one table's field would each read the other's
-    // writes as the game's own, rewriting them at each pass.
-    for (std::size_t i = 0; i < manifest.tableScales.size(); ++i)
-        for (std::size_t j = 0; j < i; ++j) {
-            const ManifestTableScale &a = manifest.tableScales[i], &b = manifest.tableScales[j];
-            if (a.label == b.label && (a.lowest != b.lowest || a.highest != b.highest || a.step != b.step)) {
-                error = std::format("tablescale {}: its lines give different ranges", a.label);
-                return std::nullopt;
-            }
-            if (a.table == b.table && a.field == b.field) {
-                error = std::format("tablescale {}: a second line for {} {}", a.label, a.table, a.field);
-                return std::nullopt;
-            }
-        }
-    // Choice lines of one label make one row: all of the times form with the same factors, or none of it.
-    for (const ManifestChoice& a : manifest.choices)
-        for (const ManifestChoice& b : manifest.choices)
-            if (a.set.label == b.set.label && a.factors != b.factors) {
-                error = std::format("choice {}: its lines give different factors, or some are factors= lines and others not", a.set.label);
-                return std::nullopt;
-            }
-    // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
-    // be kept under one name).
-    for (const ManifestValue& scaled : manifest.values) {
-        if (!scaled.scale)
-            continue;
-        for (const ManifestValue& other : manifest.values)
-            if (other.scale ? other.label == scaled.label && (other.scale->lowest != scaled.scale->lowest || other.scale->highest != scaled.scale->highest ||
-                                                                other.scale->step != scaled.scale->step || other.scale->slider != scaled.scale->slider ||
-                                                                other.scale->factors != scaled.scale->factors)
-                            : other.switchText() == scaled.label) {
-                error = std::format("scale {}: {}", scaled.label, other.scale ? "its lines give different ranges, or not all end in slider" : "a switch has the same text");
-                return std::nullopt;
-            }
-        for (const ManifestEffect& effect : manifest.effects)
-            if (effect.switchText() == scaled.label) {
-                error = std::format("scale {}: a switch has the same text", scaled.label);
-                return std::nullopt;
-            }
-    }
-    // Regen lines of one label share one row: one list of rates (a choice, or one rate).
-    for (const ManifestValue& a : manifest.values)
-        for (const ManifestValue& b : manifest.values)
-            if (!a.regen.empty() && a.label == b.label && b.regen != a.regen) {
-                error = std::format("hold {}: its regen lines give different rates, or not all are regen", a.label);
-                return std::nullopt;
-            }
-    if (!manifest.summons.empty() && !manifest.summoner) {
-        error = "summon lines need a summoner line";
+    if (error = crossLineError(manifest); !error.empty())
         return std::nullopt;
-    }
-    if (!manifest.summonTable && std::ranges::any_of(manifest.summons, [](const ManifestSummon& s) { return !s.row.empty(); })) {
-        error = "summon lines with a row need a summontable line";
-        return std::nullopt;
-    }
-    if (manifest.inventory) // a section lacking its own lines, said as such
-        for (std::size_t s = 0; s < manifest.inventory->sections.size(); ++s)
-            if (const ManifestInventory& section = manifest.inventory->sections[s]; section.catalogClass.empty() || section.give.function.empty()) {
-                error = std::format("section {} needs its own catalog and give lines", s + 1);
-                return std::nullopt;
-            }
-    if (manifest.inventory && !complete(*manifest.inventory)) {
-        error = "inventory needs inventory, catalog, give and remove lines, then either inventory's array field, itemdefinition, "
-                "itemcount and create (items as objects), items and handle (items as handles), rows and slots (items as rows), "
-                "or carried (items by their row's name)";
-        return std::nullopt;
-    }
     return manifest;
 }
 

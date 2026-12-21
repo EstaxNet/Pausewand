@@ -1,6 +1,7 @@
 #include "core/menu.hpp"
 
 #include "core/i18n.hpp"
+#include "core/read_number.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1085,8 +1086,7 @@ int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordere
         },
         [&](Slider& slider) {
             float number = 0;
-            const auto [end, failure] = std::from_chars(value.data(), value.data() + value.size(), number);
-            if (failure == std::errc{} && end == value.data() + value.size()) {
+            if (readNumber(value, number)) {
                 *slider.value = std::clamp(number, slider.min, slider.max);
                 ++applied;
             }

@@ -1,5 +1,6 @@
 #include "core/report.hpp"
 
+#include "core/lower_case.hpp"
 #include <algorithm>
 #include <cctype>
 #include <format>
@@ -12,12 +13,6 @@ namespace {
 
 // The line dllmain writes as Pausewand starts, a session's first: "... [process] Pausewand loaded in Game.exe".
 constexpr const char* kSessionStart = "] Pausewand loaded in ";
-
-std::string lowered(std::string text)
-{
-    std::ranges::transform(text, text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return text;
-}
 
 // A log line without its "date time [process] " start: what it says.
 std::string said(const std::string& line)

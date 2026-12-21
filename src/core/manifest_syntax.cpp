@@ -2,14 +2,15 @@
 
 #include "core/manifest_syntax.hpp"
 
+#include "core/read_number.hpp"
+
 #include "core/i18n.hpp"
-#include "core/manifest.hpp" // knownIcon
+#include "core/manifest.hpp" // knownIcon, versionNumbers, newerMenuNeeded
 #include "core/menu.hpp" // kTitleSeparator
 
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <format>
 #include <ranges>
@@ -152,6 +153,30 @@ std::optional<Section> section(std::string_view rest, std::string& error)
     return parsed;
 }
 
+bool commonLine(const Line& line, const Common& into, std::string& error)
+{
+    error.clear();
+    if (line.kind == "describe") {
+        std::string row, explanation;
+        if (describeLine(line.rest, row, explanation))
+            into.descriptions[row] = explanation;
+        else
+            error = at(line.number, "describe <row text> <its line>");
+    } else if (line.kind == "section") {
+        std::string why;
+        if (auto read = section(line.rest, why))
+            into.sections.push_back(std::move(*read));
+        else
+            error = at(line.number, std::format("{}: {}", kSectionUsage, why));
+    } else if (line.kind == "requires") {
+        into.requiredMenu = line.rest;
+        error = versionNumbers(line.rest) ? newerMenuNeeded(line.rest) : at(line.number, "requires <menu version>");
+    } else {
+        return false;
+    }
+    return true;
+}
+
 std::optional<Row> row(std::string_view rest, Pages pages, std::string& error)
 {
     Row parsed;
@@ -213,6 +238,15 @@ bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, 
             return false;
         }
     return true;
+}
+
+std::optional<Row> row(std::string_view rest, Pages pages, std::initializer_list<std::string_view> options,
+                       std::initializer_list<std::string_view> flags, std::string& why)
+{
+    auto read = row(rest, pages, why);
+    if (read && !onlyKnown(*read, options, flags, why))
+        read.reset();
+    return read;
 }
 
 std::optional<Setting> setting(std::string_view rest, std::string& error)
@@ -282,8 +316,7 @@ std::optional<std::vector<float>> numbers(std::string_view text)
     std::vector<float> found;
     for (const std::string_view part : *parts) {
         float number = 0;
-        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), number);
-        if (error != std::errc{} || end != part.data() + part.size() || !std::isfinite(number) ||
+        if (!readNumber(part, number) || !std::isfinite(number) ||
             std::ranges::find(found, number) != found.end())
             return std::nullopt;
         found.push_back(number);

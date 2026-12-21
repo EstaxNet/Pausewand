@@ -1,5 +1,7 @@
 #include "cry/pak.hpp"
 
+#include "core/lower_case.hpp"
+
 #define STBI_ONLY_PNG // only its zlib reader is used: a zip entry is raw deflate
 #define STBI_NO_STDIO
 #define STB_IMAGE_IMPLEMENTATION
@@ -8,7 +10,6 @@
 #include <bcdec.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -19,6 +20,15 @@ namespace {
 // A damaged or edited archive may give any size: none read beyond what a game file can be.
 constexpr std::uint32_t kLargest = 256u << 20;
 
+// The zip's records, each starting with its signature: their sizes, without the names and comments after them.
+constexpr std::uint32_t kEndSignature = 0x06054b50, kEntrySignature = 0x02014b50, kFileSignature = 0x04034b50;
+constexpr std::size_t kEndSize = 22, kEntrySize = 46, kFileSize = 30;
+constexpr std::size_t kLongestComment = 0xFFFF; // after the end record
+constexpr std::uint16_t kStored = 0, kDeflated = 8; // the methods read
+
+// A DDS file's headers, before its pixels: "DDS " and its header, then the "DX10" one for the newer formats.
+constexpr std::size_t kDdsHeader = 128, kDx10Header = 20;
+
 template <class T>
 T at(std::string_view bytes, std::size_t offset)
 {
@@ -26,14 +36,6 @@ T at(std::string_view bytes, std::size_t offset)
     if (offset + sizeof(T) <= bytes.size())
         std::memcpy(&value, bytes.data() + offset, sizeof(T));
     return value;
-}
-
-std::string lower(std::string_view text)
-{
-    std::string out(text);
-    for (char& c : out)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
 }
 
 std::string readAt(const std::filesystem::path& file, std::uint64_t offset, std::size_t size)
@@ -56,11 +58,11 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
         return false;
     }
     // The end of central directory record, within the last 64 KB (its comment).
-    const std::size_t tailSize = static_cast<std::size_t>(std::min<std::uint64_t>(length, 65557));
+    const std::size_t tailSize = static_cast<std::size_t>(std::min<std::uint64_t>(length, kEndSize + kLongestComment));
     const std::string tail = readAt(file, length - tailSize, tailSize);
     std::size_t end = std::string::npos;
-    for (std::size_t i = tail.size() >= 22 ? tail.size() - 21 : 0; i-- > 0;)
-        if (at<std::uint32_t>(tail, i) == 0x06054b50) {
+    for (std::size_t i = tail.size() >= kEndSize ? tail.size() - kEndSize + 1 : 0; i-- > 0;)
+        if (at<std::uint32_t>(tail, i) == kEndSignature) {
             end = i;
             break;
         }
@@ -81,17 +83,17 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
     }
     const std::string directory = readAt(file, directoryOffset, directorySize);
     std::size_t p = 0;
-    for (std::uint16_t i = 0; i < count && p + 46 <= directory.size(); ++i) {
-        if (at<std::uint32_t>(directory, p) != 0x02014b50)
+    for (std::uint16_t i = 0; i < count && p + kEntrySize <= directory.size(); ++i) {
+        if (at<std::uint32_t>(directory, p) != kEntrySignature)
             break;
         const auto flags = at<std::uint16_t>(directory, p + 8), method = at<std::uint16_t>(directory, p + 10);
         const auto nameSize = at<std::uint16_t>(directory, p + 28), extraSize = at<std::uint16_t>(directory, p + 30),
                    commentSize = at<std::uint16_t>(directory, p + 32);
-        if (!(flags & 1) && (method == 0 || method == 8)) // encrypted entries left out
-            entries_[lower(std::string_view(directory).substr(p + 46, nameSize))] = {at<std::uint32_t>(directory, p + 42),
+        if (!(flags & 1) && (method == kStored || method == kDeflated)) // encrypted entries left out
+            entries_[lowered(std::string_view(directory).substr(p + kEntrySize, nameSize))] = {at<std::uint32_t>(directory, p + 42),
                                                                                      at<std::uint32_t>(directory, p + 20),
                                                                                      at<std::uint32_t>(directory, p + 24), method};
-        p += 46 + nameSize + extraSize + commentSize;
+        p += kEntrySize + nameSize + extraSize + commentSize;
     }
     file_ = file;
     if (entries_.empty()) {
@@ -103,7 +105,7 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
 
 std::vector<std::string> Pak::names(std::string_view prefix) const
 {
-    const std::string start = lower(prefix);
+    const std::string start = lowered(prefix);
     std::vector<std::string> found;
     for (const auto& [name, entry] : entries_)
         if (name.starts_with(start))
@@ -114,20 +116,20 @@ std::vector<std::string> Pak::names(std::string_view prefix) const
 
 std::optional<std::string> Pak::read(std::string_view name) const
 {
-    const auto found = entries_.find(lower(name));
+    const auto found = entries_.find(lowered(name));
     if (found == entries_.end())
         return std::nullopt;
     const Entry& entry = found->second;
     if (entry.size > kLargest || entry.packed > kLargest)
         return std::nullopt;
-    const std::string header = readAt(file_, entry.offset, 30);
-    if (at<std::uint32_t>(header, 0) != 0x04034b50)
+    const std::string header = readAt(file_, entry.offset, kFileSize);
+    if (at<std::uint32_t>(header, 0) != kFileSignature)
         return std::nullopt;
-    const std::uint64_t data = std::uint64_t{entry.offset} + 30 + at<std::uint16_t>(header, 26) + at<std::uint16_t>(header, 28);
+    const std::uint64_t data = std::uint64_t{entry.offset} + kFileSize + at<std::uint16_t>(header, 26) + at<std::uint16_t>(header, 28);
     const std::string packed = readAt(file_, data, entry.packed);
     if (packed.size() != entry.packed)
         return std::nullopt;
-    if (entry.method == 0)
+    if (entry.method == kStored)
         return packed;
     std::string out(entry.size, '\0');
     const int made = stbi_zlib_decode_noheader_buffer(out.data(), static_cast<int>(out.size()), packed.data(), static_cast<int>(packed.size()));
@@ -150,7 +152,7 @@ std::optional<std::vector<std::uint8_t>> unzlib(std::span<const std::uint8_t> pa
 
 std::vector<std::uint8_t> decodeDds(std::string_view dds, int& width, int& height, std::string& error)
 {
-    if (dds.size() < 128 || dds.substr(0, 4) != "DDS ") {
+    if (dds.size() < kDdsHeader || dds.substr(0, 4) != "DDS ") {
         error = "not a DDS file";
         return {};
     }
@@ -159,11 +161,11 @@ std::vector<std::uint8_t> decodeDds(std::string_view dds, int& width, int& heigh
     const auto fourCc = at<std::uint32_t>(dds, 84);
     const auto bits = at<std::uint32_t>(dds, 88), redMask = at<std::uint32_t>(dds, 92);
     const auto code = [](const char* text) { return static_cast<std::uint32_t>(text[0] | text[1] << 8 | text[2] << 16 | text[3] << 24); };
-    std::size_t start = 128;
+    std::size_t start = kDdsHeader;
     std::optional<PixelKind> kind;
     if (fourCc == code("DX10")) {
-        start = 148;
-        switch (at<std::uint32_t>(dds, 128)) {
+        start = kDdsHeader + kDx10Header;
+        switch (at<std::uint32_t>(dds, kDdsHeader)) {
         case 28: case 29: kind = PixelKind::Rgba; break; // R8G8B8A8_UNORM(_SRGB)
         case 87: case 91: kind = PixelKind::Bgra; break; // B8G8R8A8_UNORM(_SRGB)
         case 71: case 72: kind = PixelKind::Bc1; break;

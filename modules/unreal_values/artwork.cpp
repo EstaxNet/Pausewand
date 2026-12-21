@@ -27,11 +27,9 @@ std::uintptr_t findLoaded(const xm::unreal::Reader& ue)
     const std::size_t dot = g_line.path.rfind('.');
     const std::string package = g_line.path.substr(0, dot);
     const std::string name = dot == std::string::npos ? g_line.path.substr(g_line.path.rfind('/') + 1) : g_line.path.substr(dot + 1);
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.nameOf(object) == name && ue.nameOf(ue.outerOf(object)) == package &&
-                                                        ue.isA(object, "Texture"))
-            return object;
-    return 0;
+    return ue.firstObject([&](std::uintptr_t object) {
+        return ue.nameOf(object) == name && ue.nameOf(ue.outerOf(object)) == package && ue.isA(object, "Texture");
+    });
 }
 
 struct State {

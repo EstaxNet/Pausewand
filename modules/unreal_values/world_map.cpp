@@ -49,7 +49,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -493,9 +492,8 @@ std::uintptr_t liveObject(const xm::unreal::Reader& ue, const std::string& class
         return 0;
     looked = now;
     const std::uintptr_t wanted = ue.findClass(className);
-    for (std::size_t i = 0, count = wanted ? ue.objectCount() : 0; i < count && !object; ++i)
-        if (const std::uintptr_t candidate = ue.object(i); candidate && ue.classOf(candidate) == wanted && !objects::isDefault(ue, candidate))
-            object = candidate;
+    if (wanted)
+        object = ue.firstObject([&](std::uintptr_t candidate) { return ue.classOf(candidate) == wanted && !objects::isDefault(ue, candidate); });
     if (object)
         index = objects::indexOf(*g_host, object);
     return object;

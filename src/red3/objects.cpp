@@ -5,6 +5,7 @@
 // text (0x18 further for a name made while the game runs, in the executable for the engine's first ones).
 #include "red3/objects.hpp"
 
+#include "core/read_number.hpp"
 #include "red3/console.hpp"
 #include "red3/image.hpp"
 
@@ -213,13 +214,11 @@ std::uintptr_t walk(const std::vector<std::string_view>& names, std::size_t walk
     return object;
 }
 
-// Where the last property of a path from the game's object is kept ("player.isGameplayVisible"); 0 if not found.
 // A hexadecimal number's value; none for anything else.
 std::optional<std::uint32_t> hexOf(std::string_view text)
 {
     std::uint32_t value = 0;
-    const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value, 16);
-    return failure == std::errc{} && end == text.data() + text.size() && !text.empty() ? std::optional(value) : std::nullopt;
+    return readNumber(text, value, 16) ? std::optional(value) : std::nullopt;
 }
 
 // Where an object's property lies; with "name:<hex>", that offset in the (non-empty) array it holds (its items' size
@@ -264,6 +263,7 @@ std::uintptr_t valueAt(std::uintptr_t object, std::string_view name)
     return 0;
 }
 
+// Where the last property of a path from the game's object is kept ("player.isGameplayVisible"); 0 if not found.
 std::uintptr_t propertyAtPath(std::string_view path)
 {
     const std::vector<std::string_view> names = split(path, ".");
@@ -276,6 +276,13 @@ std::uintptr_t objectAt(std::string_view path)
 {
     const std::vector<std::string_view> names = split(path, ".");
     return walk(names, names.size());
+}
+
+// An array of handles' object, by its place in it (measured: two enemies at +0 and +8); 0 for an empty handle.
+std::uintptr_t listedObject(const Array& list, std::uint32_t index)
+{
+    constexpr std::uintptr_t kHandle = 8;
+    return objectOf(pointerAt(list.items + kHandle * index));
 }
 
 // Each item of the inventory component `object`, its name's index and its quantity; false if its array cannot be read.
@@ -294,7 +301,6 @@ bool eachItem(std::uintptr_t object, const ItemLayout& items, Each each)
     }
     return true;
 }
-
 
 // The quantity of an item in the inventory component `object`, its stacks added.
 std::optional<long long> itemCount(std::uintptr_t object, std::string_view item, const ItemLayout& items)
@@ -541,7 +547,7 @@ std::optional<std::pair<int, int>> copyEach(std::string_view array, std::string_
         int count = 0;
         bool differs = false;
         for (std::uint32_t i = 0; i < list->count; ++i) {
-            const std::uintptr_t thing = objectOf(pointerAt(list->items + 8 * std::uintptr_t{i}));
+            const std::uintptr_t thing = listedObject(*list, i);
             std::uint8_t yes = 1;
             if (!thing || (!whenName.empty() && (!readAt(propertyAt(thing, whenName), yes) || !yes)))
                 continue;
@@ -752,8 +758,8 @@ std::optional<std::vector<Spot>> spots(std::string_view array)
         return std::nullopt;
     std::vector<Spot> found;
     for (std::uint32_t i = 0; i < list->count; ++i) {
-        // Each a handle, 8 bytes (measured: two enemies at +0 and +8); its object's place (its transform's x, y, z).
-        const std::uintptr_t thing = objectOf(pointerAt(list->items + 8 * std::uintptr_t{i}));
+        // Its object's place: its transform's x, y, z.
+        const std::uintptr_t thing = listedObject(*list, i);
         const std::uintptr_t transform = thing ? pointerAt(propertyAt(thing, kTransform)) : 0;
         float xyz[3];
         if (xyzAt(transform, xyz))

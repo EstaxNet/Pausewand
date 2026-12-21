@@ -112,9 +112,13 @@ private:
     void post(std::function<void(Reader&)> task);
     bool lockedTag(const std::string& tag) const;                            // an "exclude" tag prefix
     bool excluded(const std::string& tag, const std::string& title, const std::string& category) const; // kept out of the catalog
+    static void sortCatalog(std::vector<CatalogItem>& items);
+    void publish(std::vector<CatalogItem> items, std::vector<std::pair<std::uintptr_t, std::string>> titles,
+                 std::deque<std::pair<std::uintptr_t, std::uintptr_t>> descriptions);
     void buildCatalog(Reader& ue);
     void readCarried(Reader& ue);
     std::unordered_map<std::uintptr_t, std::string> titlesCopy() const;
+    void publishCarried(std::vector<CarriedItem> list); // sorted by title, then shown
     std::uintptr_t owner(Reader& ue); // the inventory of the character controlled, or 0
     std::uintptr_t instance(Reader& ue, const std::string& className); // firstInstance, remembered
     void prepare(Reader& ue);                                           // finds ahead what the first action needs
@@ -175,8 +179,13 @@ private:
     // A carried id's catalog row (its address, its title), or null, by catalog (0 the main one, else a section's number).
     using RowOf = std::function<const std::pair<std::uintptr_t, std::string>*(std::size_t section, std::string id)>;
     void askSections(Reader& ue, std::uintptr_t inventory, const RowOf& rowOf); // readNames: the sections' items
-    std::uintptr_t findRowTables(Reader& ue, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& tables,
-                                 std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults, const std::string& rowStructure);
+    // The DataTables of a row structure; no structure when no table has it.
+    struct RowTables {
+        std::uintptr_t structure = 0;
+        std::vector<std::pair<std::uintptr_t, std::uintptr_t>> tables; // each one, its RowMap
+        std::unordered_map<std::uintptr_t, std::uintptr_t> defaults;   // every class -> its default object
+    };
+    RowTables findRowTables(Reader& ue, const std::string& rowStructure);
     std::string rowTag(Reader& ue, std::uintptr_t row, const Field& id);
     std::string rowTitle(Reader& ue, std::uintptr_t row, const std::optional<Field>& titleInRow, std::uintptr_t itemClass,
                          const std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults,

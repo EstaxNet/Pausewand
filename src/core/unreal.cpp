@@ -21,6 +21,10 @@ constexpr ArrayLayout kLayouts[] = {
     {0x0C, 0x08, -8, -4, 8, 4},     // a studio's engine: the chunk counts first; flags, then the object
 };
 constexpr std::size_t kChunkSize = 65536;
+constexpr std::uint32_t kMostNameBlocks = 8192; // the engine's own bound (FNameMaxBlocks)
+constexpr int kMostTriedFields = 512;  // a chain looked at to find the fields' layout: enough of it to trust
+constexpr int kMostFields = 4096;      // a structure's fields: more is a chain that loops
+constexpr std::string_view kDefaultPrefix = "Default__"; // a class's default object: its name's start
 constexpr std::int32_t kMaxChunks = 4096; // a plausible table's bound: 268 million objects
 // FNamePool::Blocks
 constexpr std::size_t kBlocks = 0x10;
@@ -163,7 +167,7 @@ void Reader::forEachName(const std::function<bool(std::uint32_t, const std::stri
     const auto current = get<std::uint32_t>(names_ + kBlocks - 8);
     const auto cursor = get<std::uint32_t>(names_ + kBlocks - 4);
     std::vector<std::uint8_t> bytes(kBlockBytes);
-    for (std::uint32_t b = 0; b <= current && b < 8192; ++b) {
+    for (std::uint32_t b = 0; b <= current && b < kMostNameBlocks; ++b) {
         const auto block = get<std::uint64_t>(names_ + kBlocks + b * 8);
         std::size_t used = b == current ? std::min<std::size_t>(cursor, kBlockBytes) : kBlockBytes;
         // In 64 KB pieces: what can be read of the block (its end may not be committed yet).
@@ -263,7 +267,7 @@ void Reader::findFieldLayout(std::uintptr_t structure) const
                     // for one field by chance, and the layout is kept for the session.
                     bool holds = isField(first, nameOffset, typeName);
                     int count = 0;
-                    for (std::uintptr_t field = first; holds && field && count < 512; ++count) {
+                    for (std::uintptr_t field = first; holds && field && count < kMostTriedFields; ++count) {
                         field = get<std::uint64_t>(field + next);
                         holds = !field || isField(field, nameOffset, typeName);
                     }
@@ -334,14 +338,20 @@ bool Reader::isClass(std::uintptr_t object) const
     return nameOf(classOf(object)).ends_with("Class");
 }
 
+bool Reader::isDefault(std::uintptr_t object) const
+{
+    return nameOf(object).starts_with(kDefaultPrefix);
+}
+
+std::uintptr_t Reader::defaultObject(std::string_view className) const
+{
+    const std::string wanted = std::string(kDefaultPrefix).append(className);
+    return firstObject([&](std::uintptr_t candidate) { return nameOf(candidate) == wanted; });
+}
+
 std::uintptr_t Reader::findClass(std::string_view className) const
 {
-    for (std::size_t i = 0, count = objectCount(); i < count; ++i) {
-        const std::uintptr_t candidate = object(i);
-        if (candidate && nameOf(candidate) == className && isClass(candidate))
-            return candidate;
-    }
-    return 0;
+    return firstObject([&](std::uintptr_t candidate) { return nameOf(candidate) == className && isClass(candidate); });
 }
 
 std::vector<Field> Reader::fields(std::uintptr_t structure) const
@@ -353,7 +363,7 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
     // FField: ClassPrivate at 8, Next at fieldNext_ (before NamePrivate, or before the owner); FProperty::Offset_Internal
     // 0x24 after the name.
     auto field = get<std::uint64_t>(structure + childProperties_);
-    for (int guard = 0; field && guard < 4096; ++guard) {
+    for (int guard = 0; field && guard < kMostFields; ++guard) {
         // After the name (8): FlagsPrivate (4, padded to 8), then FProperty: ArrayDim (+0x10), ElementSize (+0x14),
         // PropertyFlags (+0x18), RepIndex and replication condition, Offset_Internal (+0x24).
         out.push_back({get<std::int32_t>(field + fieldName_ + 0x24), name(get<std::uint32_t>(get<std::uint64_t>(field + 8) + fieldTypeName_)),
@@ -427,12 +437,7 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
 
 std::uintptr_t Reader::findStruct(std::string_view structName) const
 {
-    for (std::size_t i = 0, count = objectCount(); i < count; ++i) {
-        const std::uintptr_t candidate = object(i);
-        if (candidate && nameOf(candidate) == structName && nameOf(classOf(candidate)) == "ScriptStruct")
-            return candidate;
-    }
-    return 0;
+    return firstObject([&](std::uintptr_t candidate) { return nameOf(candidate) == structName && nameOf(classOf(candidate)) == "ScriptStruct"; });
 }
 
 std::int32_t Reader::structSize(std::uintptr_t structure) const
@@ -585,12 +590,7 @@ std::uintptr_t Reader::pawnOf(std::uintptr_t controller) const
 
 std::uintptr_t Reader::playerController() const
 {
-    for (std::size_t i = 0, count = objectCount(); i < count; ++i) {
-        const std::uintptr_t candidate = object(i);
-        if (candidate && isA(candidate, "PlayerController") && !nameOf(candidate).starts_with("Default__") && pawnOf(candidate))
-            return candidate;
-    }
-    return 0;
+    return firstObject([&](std::uintptr_t candidate) { return isA(candidate, "PlayerController") && !isDefault(candidate) && pawnOf(candidate); });
 }
 
 std::uintptr_t Reader::playerPawn() const
@@ -600,12 +600,7 @@ std::uintptr_t Reader::playerPawn() const
 
 std::uintptr_t Reader::ownedBy(std::uintptr_t outer, std::string_view className) const
 {
-    for (std::size_t i = 0, count = objectCount(); i < count && outer; ++i) {
-        const std::uintptr_t candidate = object(i);
-        if (candidate && outerOf(candidate) == outer && isA(candidate, className))
-            return candidate;
-    }
-    return 0;
+    return outer ? firstObject([&](std::uintptr_t candidate) { return outerOf(candidate) == outer && isA(candidate, className); }) : 0;
 }
 
 std::uintptr_t Reader::follow(std::uintptr_t start, std::string_view path, std::uintptr_t* parent) const
@@ -635,13 +630,8 @@ std::uintptr_t Reader::pointedBy(std::uintptr_t object, std::string_view field) 
 
 std::uintptr_t Reader::viewportWorld() const
 {
-    if (!engine_ || !itemOf(engine_)) {
-        engine_ = 0;
-        for (std::size_t i = 0, count = objectCount(); i < count && !engine_; ++i)
-            if (const std::uintptr_t object = this->object(i);
-                object && isA(object, "GameEngine") && !nameOf(object).starts_with("Default__"))
-                engine_ = object;
-    }
+    if (!engine_ || !itemOf(engine_))
+        engine_ = firstObject([&](std::uintptr_t candidate) { return isA(candidate, "GameEngine") && !isDefault(candidate); });
     return pointedBy(pointedBy(engine_, "GameViewport"), "World");
 }
 

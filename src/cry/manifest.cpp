@@ -2,9 +2,9 @@
 
 #include "core/manifest.hpp" // versionNumbers
 #include "core/manifest_syntax.hpp"
+#include "core/read_number.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <sstream>
 #include <iterator>
 #include <tuple>
@@ -66,10 +66,6 @@ std::optional<WorldMap> worldMapOf(const std::string& rest)
         pak = text.substr(0, colon), file = text.substr(colon + 1);
         return true;
     };
-    const auto number = [](std::string_view text, auto& value) {
-        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value);
-        return !text.empty() && failure == std::errc{} && end == text.data() + text.size();
-    };
     map.level = take("level");
     const std::string tiles = take("tiles"), grid = take("grid"), tile = take("tile"), affine = take("affine"), first = take("first");
     const bool pairs = pair(take("places"), map.placesPak, map.placesFile) && pair(take("labels"), map.labelsPak, map.labelsFile) &&
@@ -78,14 +74,15 @@ std::optional<WorldMap> worldMapOf(const std::string& rest)
     std::size_t parts = 0;
     for (std::size_t start = 0; start <= affine.size() && parts < map.affine.size(); ++parts) {
         const std::size_t end = std::min(affine.find(',', start), affine.size());
-        if (!number(std::string_view(affine).substr(start, end - start), map.affine[parts]))
+        if (!readNumber(std::string_view(affine).substr(start, end - start), map.affine[parts]))
             return std::nullopt;
         start = end + 1;
     }
     if (!options.empty() || !pairs || map.level.empty() || !pair(tiles, map.pak, map.tiles) || map.tiles.empty() ||
         map.tiles.find("{n}") == std::string::npos || x == std::string::npos ||
-        !number(std::string_view(grid).substr(0, x), map.columns) || !number(std::string_view(grid).substr(x + 1), map.rows) ||
-        !number(tile, map.tile) || (!first.empty() && !number(first, map.first)) || map.first < 0 || map.columns <= 0 || map.rows <= 0 || map.tile <= 0 || parts != map.affine.size() ||
+        !readNumber(std::string_view(grid).substr(0, x), map.columns) || !readNumber(std::string_view(grid).substr(x + 1), map.rows) ||
+        !readNumber(tile, map.tile) || (!first.empty() && !readNumber(first, map.first)) || map.first < 0 ||
+        map.columns <= 0 || map.rows <= 0 || map.tile <= 0 || parts != map.affine.size() ||
         std::count(affine.begin(), affine.end(), ',') != static_cast<std::ptrdiff_t>(map.affine.size() - 1))
         return std::nullopt;
     return map;
@@ -96,8 +93,7 @@ bool hex(std::string_view text, std::uint32_t& out)
 {
     if (text.starts_with("0x"))
         text.remove_prefix(2);
-    const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), out, 16);
-    return failure == std::errc() && end == text.data() + text.size();
+    return readNumber(text, out, 16);
 }
 
 // A switch +object's payload, "<class> <hex>=<n>"; none when it does not read.
@@ -110,10 +106,43 @@ std::optional<Line::Object> objectOf(const std::string& payload)
     const std::size_t equal = place.find('=');
     if (equal == std::string::npos || words >> more || !hex(std::string_view(place).substr(0, equal), object.offset))
         return std::nullopt;
-    const char* const begin = place.data() + equal + 1;
-    const char* const last = place.data() + place.size();
-    const auto [end, failure] = std::from_chars(begin, last, object.value);
-    return failure == std::errc() && end == last ? std::optional(std::move(object)) : std::nullopt;
+    return readNumber(std::string_view(place).substr(equal + 1), object.value) ? std::optional(std::move(object)) : std::nullopt;
+}
+
+// What lines say together that they cannot: "" when nothing.
+std::string crossLineError(const Manifest& manifest)
+{
+    if (manifest.engine != "cryengine")
+        return "not a CryEngine manifest (engine " + manifest.engine + ")";
+    if (!manifest.holdDrawing.empty() && (manifest.holdDrawing != "playing" || manifest.playing.empty()))
+        return "holddrawing playing: the only value, and it needs the playing line";
+    if (manifest.exe.empty())
+        return "no exe line";
+    if (!manifest.marks.empty() && manifest.camera.empty())
+        return "mark lines need a camera line";
+    if (!manifest.crosshairs.empty() && manifest.marks.empty())
+        return "crosshair lines need mark lines: the Overlay page draws them";
+    // A camera line answers the view: one with no return (its last part read as another line's) gives none.
+    if (!manifest.camera.empty() && manifest.camera.find("return") == std::string::npos)
+        return "the camera line returns no view (a line put between it and its next lines?)";
+    if (manifest.freeCameraKeys.empty() != manifest.freeCameraSaved.empty() ||
+        (!manifest.freeCameraKeys.empty() && manifest.freeCameraKeys.find(".pak:") == std::string::npos))
+        return "a freecamera line's keys=<pak>:<file> and saved=<file> come together";
+    if (!manifest.freeCamera.empty() && (manifest.camera.empty() || manifest.freeCamera.find(" / ") == std::string::npos))
+        return "a freecamera line needs a camera line, and its two Lua parts split by \" / \"";
+    if (!manifest.fly.empty() && (manifest.position.empty() || manifest.teleport.empty() || manifest.camera.empty() ||
+                                  manifest.fly.find(" / ") == std::string::npos))
+        return "a fly line needs the position, teleport and camera lines, and its two Lua parts split by \" / \"";
+    if (manifest.fov.empty() != manifest.setFov.empty())
+        return "fov and setfov lines come together";
+    if (!manifest.levels.empty() && manifest.levelPage.empty())
+        return "level lines need a levels line";
+    if (manifest.position.empty() != manifest.teleport.empty())
+        return "position and teleport lines come together";
+    const int inventory = !manifest.carried.empty() + !manifest.catalog.empty() + !manifest.give.empty() + !manifest.remove.empty();
+    if (inventory != 0 && inventory != 4)
+        return "the inventory needs carried, catalog, give and remove lines";
+    return {};
 }
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
@@ -123,6 +152,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         return std::nullopt;
     Manifest manifest;
     for (const syntax::Line& line : *read) {
+        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
+            if (!error.empty())
+                return std::nullopt;
+            continue;
+        }
         const std::string& key = line.kind;
         const std::string& rest = line.rest;
         const auto bad = [&](std::string_view usage) {
@@ -131,35 +165,23 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         };
         std::string why;
         const auto said = [&](std::string usage) { return bad(why.empty() ? usage : usage + ": " + why); };
-        std::string* single = nullptr;
-        for (const auto& [name, field] : kSingleKeys)
-            if (key == name)
-                single = &(manifest.*field);
-        std::vector<Line>* rows = nullptr;
-        for (const auto& [name, field] : kRowKeys)
-            if (key == name)
-                rows = &(manifest.*field);
+        std::string* const single = syntax::fieldNamed(manifest, kSingleKeys, key);
+        std::vector<Line>* const rows = syntax::fieldNamed(manifest, kRowKeys, key);
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
             if (key == "currency" && !syntax::currencyWord(rest))
                 return bad("currency <one word of letters>");
             *single = rest;
-        } else if (key == "requires") {
-            manifest.requiredMenu = rest;
-            if (!versionNumbers(rest))
-                return bad("requires <menu version>");
-            if (error = newerMenuNeeded(rest); !error.empty())
-                return std::nullopt;
         } else if (rows) {
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+            const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+            if (!row)
                 return said(key + " <label> <Lua>");
             rows->push_back({row->label, row->quoted, row->payload, false});
         } else if (key == "button") {
             // +console: one of the game's console commands rather than Lua, on the World page.
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {"pick"}, {"console"}, why))
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"pick"}, {"console"}, why);
+            if (!row)
                 return said("button [world] [+console] [pick=time|weather|season] <label> <Lua or console command>");
             if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
                 return bad(syntax::kPickUsage);
@@ -170,8 +192,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             list.push_back({row->label, row->quoted, row->payload, false});
             list.back().pick = row->option("pick");
         } else if (key == "switch") {
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {"console", "object"}, why))
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {}, {"console", "object"}, why);
+            if (!row)
                 return said("switch [world] <label> [+console | +object] <Lua, <class> <hex>=<n>, or on and off console commands split by \" / \">");
             Line toggle{row->label, row->quoted, row->payload, row->page == syntax::Page::Player};
             if (row->flags.contains("console")) { // two of the game's console commands, on and off, rather than Lua
@@ -188,20 +210,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.switches.push_back(std::move(toggle));
         } else if (key == "mark") {
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"icon"}, {}, why) || row->option("icon").empty())
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {}, why);
+            if (!row || row->option("icon").empty())
                 return said("mark <label> icon=<icon> <Lua>");
             manifest.marks.push_back({row->label, row->quoted, row->option("icon"), row->payload});
-        } else if (key == "describe") {
-            std::string row, explanation;
-            if (!syntax::describeLine(rest, row, explanation))
-                return bad("describe <row text> <its line>");
-            manifest.descriptions[row] = explanation;
-        } else if (key == "section") {
-            auto section = syntax::section(rest, why);
-            if (!section)
-                return said(std::string(syntax::kSectionUsage));
-            manifest.sections.push_back(std::move(*section));
         } else if (key == "paramswitch") {
             // paramswitch <label> <key>=<value>...: its words are all name=value, so not read as a row's options.
             ParamSwitch param;
@@ -213,9 +225,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             for (std::string word; words >> word;) {
                 const std::size_t equal = word.find('=');
                 float value = 0;
-                const char* digits = equal == std::string::npos ? nullptr : word.c_str() + equal + 1;
-                const auto [end, failure] = digits ? std::from_chars(digits, word.c_str() + word.size(), value) : std::from_chars_result{};
-                if (!digits || equal == 0 || failure != std::errc() || end != word.c_str() + word.size())
+                if (equal == std::string::npos || equal == 0 || !readNumber(std::string_view(word).substr(equal + 1), value))
                     return bad("paramswitch <label> <key>=<value>...: " + word);
                 param.values.emplace_back(word.substr(0, equal), value);
             }
@@ -265,9 +275,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 else if (name == "kind") { // kind=<o>,<o>=<n>: the offsets, then the value after its own '='
                     const std::size_t is = value.find('=');
                     const std::string_view number = is == std::string_view::npos ? std::string_view() : value.substr(is + 1);
-                    const auto [end, failure] = std::from_chars(number.data(), number.data() + number.size(), hold.kind);
-                    fine = !number.empty() && offsets(value.substr(0, is), hold.kindAt, hold.kindField) && failure == std::errc() &&
-                           end == number.data() + number.size();
+                    fine = readNumber(number, hold.kind) && offsets(value.substr(0, is), hold.kindAt, hold.kindField);
                 }
                 if (!fine)
                     return bad(std::string(usage) + ": " + word);
@@ -309,8 +317,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string after, more;
             if (!syntax::firstWord(rest, summon.group, after))
                 return bad(usage);
-            const auto row = syntax::row(after, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"picture"}, {}, why))
+            const auto row = syntax::row(after, syntax::Pages::Player, {"picture"}, {}, why);
+            if (!row)
                 return said(usage);
             summon.title = row->label;
             summon.picture = row->option("picture");
@@ -332,8 +340,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)");
             manifest.worldMaps.push_back(std::move(*map));
         } else if (std::string first, after; key == "map" && syntax::firstWord(rest, first, after) && first == "things") {
-            const auto row = syntax::row(after, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"icon"}, {"done"}, why) || !xm::knownIcon(row->option("icon")) || manifest.worldMaps.empty())
+            const auto row = syntax::row(after, syntax::Pages::Player, {"icon"}, {"done"}, why);
+            if (!row || !xm::knownIcon(row->option("icon")) || manifest.worldMaps.empty())
                 return said("map things <label> icon=<icon> [+done] <Lua>, after the worldmap lines");
             manifest.mapThings.push_back({row->label, row->option("icon"), row->payload, row->flags.contains("done")});
         } else if (key == "map") {
@@ -387,31 +395,6 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             return bad("unknown key " + key);
         }
     }
-    if (manifest.engine != "cryengine") {
-        error = "not a CryEngine manifest (engine " + manifest.engine + ")";
-        return std::nullopt;
-    }
-    if (!manifest.holdDrawing.empty() && (manifest.holdDrawing != "playing" || manifest.playing.empty())) {
-        error = "holddrawing playing: the only value, and it needs the playing line";
-        return std::nullopt;
-    }
-    if (manifest.exe.empty()) {
-        error = "no exe line";
-        return std::nullopt;
-    }
-    if (!manifest.marks.empty() && manifest.camera.empty()) {
-        error = "mark lines need a camera line";
-        return std::nullopt;
-    }
-    if (!manifest.crosshairs.empty() && manifest.marks.empty()) {
-        error = "crosshair lines need mark lines: the Overlay page draws them";
-        return std::nullopt;
-    }
-    // A camera line answers the view: one with no return (its last part read as another line's) gives none.
-    if (!manifest.camera.empty() && manifest.camera.find("return") == std::string::npos) {
-        error = "the camera line returns no view (a line put between it and its next lines?)";
-        return std::nullopt;
-    }
     // A freecamera line's options first: where the game keeps its key bindings.
     for (const auto& [option, field] : {std::pair{std::string_view("keys="), &Manifest::freeCameraKeys}, {"saved=", &Manifest::freeCameraSaved}})
         if (manifest.freeCamera.starts_with(option)) {
@@ -419,37 +402,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.*field = manifest.freeCamera.substr(option.size(), end - option.size());
             manifest.freeCamera = end == std::string::npos ? "" : manifest.freeCamera.substr(end + 1);
         }
-    if (manifest.freeCameraKeys.empty() != manifest.freeCameraSaved.empty() ||
-        (!manifest.freeCameraKeys.empty() && manifest.freeCameraKeys.find(".pak:") == std::string::npos)) {
-        error = "a freecamera line's keys=<pak>:<file> and saved=<file> come together";
+    if (error = crossLineError(manifest); !error.empty())
         return std::nullopt;
-    }
-    if (!manifest.freeCamera.empty() && (manifest.camera.empty() || manifest.freeCamera.find(" / ") == std::string::npos)) {
-        error = "a freecamera line needs a camera line, and its two Lua parts split by \" / \"";
-        return std::nullopt;
-    }
-    if (!manifest.fly.empty() && (manifest.position.empty() || manifest.teleport.empty() || manifest.camera.empty() ||
-                                  manifest.fly.find(" / ") == std::string::npos)) {
-        error = "a fly line needs the position, teleport and camera lines, and its two Lua parts split by \" / \"";
-        return std::nullopt;
-    }
-    if (manifest.fov.empty() != manifest.setFov.empty()) {
-        error = "fov and setfov lines come together";
-        return std::nullopt;
-    }
-    if (!manifest.levels.empty() && manifest.levelPage.empty()) {
-        error = "level lines need a levels line";
-        return std::nullopt;
-    }
-    if (manifest.position.empty() != manifest.teleport.empty()) {
-        error = "position and teleport lines come together";
-        return std::nullopt;
-    }
-    const int inventory = !manifest.carried.empty() + !manifest.catalog.empty() + !manifest.give.empty() + !manifest.remove.empty();
-    if (inventory != 0 && inventory != 4) {
-        error = "the inventory needs carried, catalog, give and remove lines";
-        return std::nullopt;
-    }
     return manifest;
 }
 
@@ -457,8 +411,7 @@ std::optional<std::pair<int, std::string>> parseLevel(std::string_view text)
 {
     const std::string_view number = text.substr(0, text.find('\t'));
     int level = 0;
-    const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), level);
-    if (error != std::errc() || end != number.data() + number.size())
+    if (!readNumber(number, level))
         return std::nullopt;
     return std::pair{level, number.size() < text.size() ? std::string(text.substr(number.size() + 1)) : std::string()};
 }

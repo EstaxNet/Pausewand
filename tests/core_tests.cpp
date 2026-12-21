@@ -36,7 +36,7 @@
 #include "../modules/common/fov.hpp"
 #include "../modules/common/overlay_rules.hpp"
 #include "../modules/common/action_choice.hpp"
-#include "../modules/common/lower_case.hpp"
+#include "core/lower_case.hpp"
 #include "../modules/common/page_rows.hpp"
 #include "../modules/common/positions.hpp"
 #include "../modules/common/work_queue.hpp"

@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <tuple>
@@ -98,14 +97,19 @@ std::optional<Field> fieldNamed(const Reader& ue, std::uintptr_t structure, cons
     return std::nullopt;
 }
 
-// A class's default object (a function library's, to call its static functions on), found by its name; 0 if none.
-std::uintptr_t defaultObject(const Reader& ue, const std::string& className)
+// A definition's title, or its object's name when it has none.
+std::string titleOrName(const Reader& ue, const std::unordered_map<std::uintptr_t, std::string>& titles, std::uintptr_t definition)
 {
-    const std::string name = "Default__" + className;
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.nameOf(object) == name)
-            return object;
-    return 0;
+    const auto title = titles.find(definition);
+    return title != titles.end() && !title->second.empty() ? title->second : ue.nameOf(definition);
+}
+
+// A table's name as a category's: "DT_Weapons" is "Weapons".
+std::string tableName(const Reader& ue, std::uintptr_t table)
+{
+    constexpr std::string_view kPrefix = "DT_";
+    const std::string name = ue.nameOf(table);
+    return name.starts_with(kPrefix) ? name.substr(kPrefix.size()) : name;
 }
 
 // First live instance of a class, or its default object when there is none (a function library), or 0. A template
@@ -117,7 +121,7 @@ std::uintptr_t firstInstance(const Reader& ue, const std::string& className)
     std::uintptr_t fallback = 0;
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
         if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, className)) {
-            const bool isDefault = ue.nameOf(object).starts_with("Default__");
+            const bool isDefault = ue.isDefault(object);
             if (!isDefault && !ue.isClass(ue.outerOf(object)))
                 return object;
             if (isDefault && !fallback)
@@ -166,6 +170,13 @@ std::vector<CatalogItem> Inventory::catalog() const
 {
     const std::lock_guard guard(lock_);
     return catalog_;
+}
+
+void Inventory::publishCarried(std::vector<CarriedItem> list)
+{
+    std::ranges::stable_sort(list, {}, &CarriedItem::title);
+    const std::lock_guard guard(lock_);
+    carried_ = std::move(list);
 }
 
 std::vector<CarriedItem> Inventory::carried() const
@@ -312,9 +323,28 @@ static std::uintptr_t objectIn(const std::vector<std::uint8_t>& bytes)
 
 // Every definition of the catalog class, its title read through the engine: a translated FText holds its string
 // behind the engine's text tables, so KismetTextLibrary.Conv_TextToString reads it, one call per item.
+// The catalog in the order the pages show it.
+void Inventory::sortCatalog(std::vector<CatalogItem>& items)
+{
+    std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
+}
+
+// A catalog read, given to the pages; its descriptions left to read, a few at each pass.
+void Inventory::publish(std::vector<CatalogItem> items, std::vector<std::pair<std::uintptr_t, std::string>> titles,
+                        std::deque<std::pair<std::uintptr_t, std::uintptr_t>> descriptions)
+{
+    descriptionQueue_ = std::move(descriptions);
+    descriptionsPending_ = !descriptionQueue_.empty();
+    const std::lock_guard guard(lock_);
+    catalog_ = std::move(items);
+    titles_ = std::move(titles);
+    descriptions_.clear();
+    status_.clear();
+}
+
 void Inventory::buildCatalog(Reader& ue)
 {
-    const std::uintptr_t textLibrary = defaultObject(ue, "KismetTextLibrary");
+    const std::uintptr_t textLibrary = ue.defaultObject("KismetTextLibrary");
     const std::uintptr_t toString = textLibrary ? ue.findFunction(ue.classOf(textLibrary), "Conv_TextToString") : 0;
     textLibrary_ = textLibrary;
     toString_ = toString;
@@ -353,7 +383,7 @@ void Inventory::buildCatalog(Reader& ue)
 
     std::vector<std::uintptr_t> definitions;
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, manifest_.catalogClass) && !ue.nameOf(object).starts_with("Default__"))
+        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, manifest_.catalogClass) && !ue.isDefault(object))
             definitions.push_back(object);
 
     std::vector<CatalogItem> items;
@@ -379,15 +409,9 @@ void Inventory::buildCatalog(Reader& ue)
     }
     for (CatalogItem& item : items)
         item.category = displayName(item.category); // after the manifest's exclusions, which use the game's names
-    std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
+    sortCatalog(items);
     access_.log(std::format("inventory: catalog of {} items ({} definitions)", items.size(), definitions.size()));
-    descriptionQueue_ = std::move(descriptions);
-    descriptionsPending_ = !descriptionQueue_.empty();
-    const std::lock_guard guard(lock_);
-    catalog_ = std::move(items);
-    titles_ = std::move(titles);
-    descriptions_.clear();
-    status_.clear();
+    publish(std::move(items), std::move(titles), std::move(descriptions));
 }
 
 // The manifest's detail lines, read from a definition: a number field of its class (float, double, or a whole number)
@@ -546,18 +570,17 @@ std::string Inventory::description(std::uintptr_t definition) const
 // the row's definition class. An id seen in an earlier table (a loot table reusing the structure) is skipped.
 // One pass over the object table: the DataTables whose rows are the catalog's structure (with their RowMap), and the
 // default object of each class. Returns that structure, or 0 if no table has it.
-std::uintptr_t Inventory::findRowTables(Reader& ue, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& tables,
-                                        std::unordered_map<std::uintptr_t, std::uintptr_t>& defaults, const std::string& rowStructure)
+Inventory::RowTables Inventory::findRowTables(Reader& ue, const std::string& rowStructure)
 {
-    std::uintptr_t rowStruct = 0;
+    RowTables found;
     const std::uintptr_t tableClass = ue.findClass("DataTable");
     const std::int32_t rowStructOffset = tableClass ? ue.offsetOf(tableClass, "RowStruct") : -1;
     for (std::size_t i = 0, count = ue.objectCount(); i < count && rowStructOffset >= 0; ++i) {
         const std::uintptr_t object = ue.object(i);
         if (!object)
             continue;
-        if (ue.nameOf(object).starts_with("Default__")) {
-            defaults.emplace(ue.classOf(object), object);
+        if (ue.isDefault(object)) {
+            found.defaults.emplace(ue.classOf(object), object);
             continue;
         }
         if (!ue.isA(object, "DataTable"))
@@ -565,12 +588,12 @@ std::uintptr_t Inventory::findRowTables(Reader& ue, std::vector<std::pair<std::u
         std::uintptr_t structure = 0;
         access_.read(object + static_cast<std::uintptr_t>(rowStructOffset), &structure, 8);
         if (structure && ue.nameOf(structure) == rowStructure) {
-            rowStruct = structure;
+            found.structure = structure;
             // RowMap is not reflected: a TMap<FName, uint8*> right after RowStruct.
-            tables.emplace_back(object, object + static_cast<std::uintptr_t>(rowStructOffset) + 8);
+            found.tables.emplace_back(object, object + static_cast<std::uintptr_t>(rowStructOffset) + 8);
         }
     }
-    return rowStruct;
+    return found;
 }
 
 // shortcut: a RowMap with removed rows (holes in its sparse array) would show stale rows; cooked tables have none.
@@ -619,9 +642,7 @@ std::string Inventory::rowTitle(Reader& ue, std::uintptr_t row, const std::optio
 
 void Inventory::buildRows(Reader& ue)
 {
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> tables; // table, its RowMap
-    std::unordered_map<std::uintptr_t, std::uintptr_t> defaults;    // class -> its default object
-    const std::uintptr_t rowStruct = findRowTables(ue, tables, defaults, manifest_.catalogClass);
+    auto [rowStruct, tables, defaults] = findRowTables(ue, manifest_.catalogClass);
     const auto id = rowStruct ? fieldNamed(ue, rowStruct, manifest_.tagField) : std::nullopt;
     const auto definition = rowStruct ? fieldNamed(ue, rowStruct, manifest_.rowDefinition) : std::nullopt;
     const auto quantity = rowStruct ? fieldNamed(ue, rowStruct, manifest_.rowCount) : std::nullopt;
@@ -653,9 +674,7 @@ void Inventory::buildRows(Reader& ue)
     std::unordered_set<std::string> seen;
     std::string read;
     for (const auto& [table, rowMap] : tables) {
-        std::string category = ue.nameOf(table);
-        if (category.starts_with("DT_"))
-            category = category.substr(3);
+        std::string category = tableName(ue, table);
         const auto rows = rowsOf(rowMap);
         const int count = static_cast<int>(rows.size());
         int kept = 0;
@@ -707,16 +726,10 @@ void Inventory::buildRows(Reader& ue)
     }
     for (CatalogItem& item : items)
         item.category = displayName(item.category); // after the manifest's exclusions, which use the game's names
-    std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
+    sortCatalog(items);
     access_.log(std::format("inventory: catalog of {} items from rows of {}: {}{}", items.size(), manifest_.catalogClass, read,
                             manifest_.descriptionField.empty() ? "" : std::format(", {} descriptions", descriptions.size())));
-    descriptionQueue_ = std::move(descriptions);
-    descriptionsPending_ = !descriptionQueue_.empty();
-    const std::lock_guard guard(lock_);
-    catalog_ = std::move(items);
-    titles_ = std::move(titles);
-    descriptions_.clear();
-    status_.clear();
+    publish(std::move(items), std::move(titles), std::move(descriptions));
 }
 
 // The rows model's carried items: the owner's slot arrays hold rows of the structure; an empty slot has no definition
@@ -741,14 +754,10 @@ void Inventory::readRows(Reader& ue, std::uintptr_t inventory)
             access_.read(entry + static_cast<std::uintptr_t>(rowCountOffset_), &quantity, 4);
             if (!itemClass || quantity <= 0)
                 continue;
-            const auto title = titles.find(itemClass);
-            list.push_back({entry, itemClass, title != titles.end() && !title->second.empty() ? title->second : ue.nameOf(itemClass), quantity,
-                            excludedDefinitions_.contains(itemClass)});
+            list.push_back({entry, itemClass, titleOrName(ue, titles, itemClass), quantity, excludedDefinitions_.contains(itemClass)});
         }
     }
-    std::ranges::stable_sort(list, {}, &CarriedItem::title);
-    const std::lock_guard guard(lock_);
-    carried_ = std::move(list);
+    publishCarried(std::move(list));
 }
 
 // The names model's catalog: every row of the DataTables whose row structure is the manifest's, an item's id being its
@@ -777,14 +786,8 @@ void Inventory::buildNames(Reader& ue)
     for (std::size_t s = 0; s < manifest_.sections.size(); ++s)
         if (auto more = namesOf(ue, manifest_.sections[s], s + 1, titles, descriptions))
             std::ranges::move(*more, std::back_inserter(items));
-    std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
-    descriptionQueue_ = std::move(descriptions);
-    descriptionsPending_ = !descriptionQueue_.empty();
-    const std::lock_guard guard(lock_);
-    catalog_ = std::move(items);
-    titles_ = std::move(titles);
-    descriptions_.clear();
-    status_.clear();
+    sortCatalog(items);
+    publish(std::move(items), std::move(titles), std::move(descriptions));
 }
 
 // The catalog's unique lines: each one's enum field of the row, and the values (read from the enum, by name) that make
@@ -810,9 +813,7 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
                                             std::vector<std::pair<std::uintptr_t, std::string>>& titles,
                                             std::deque<std::pair<std::uintptr_t, std::uintptr_t>>& descriptions)
 {
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> tables; // table, its RowMap
-    std::unordered_map<std::uintptr_t, std::uintptr_t> defaults;
-    const std::uintptr_t rowStruct = findRowTables(ue, tables, defaults, source.catalogClass);
+    const auto [rowStruct, tables, defaults] = findRowTables(ue, source.catalogClass);
     const auto title = rowStruct ? fieldNamed(ue, rowStruct, source.titleField) : std::nullopt;
     // The row's field holding its id, for a game that does not add by its rows' names ("-").
     const bool ownId = source.tagField != "-";
@@ -852,9 +853,7 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
         return (section ? source.catalogClass + ":" + name : name) + "|" + field;
     };
     for (const auto& [table, rowMap] : tables) {
-        std::string tableName = ue.nameOf(table);
-        if (tableName.starts_with("DT_"))
-            tableName = tableName.substr(3);
+        const std::string ofTable = tableName(ue, table);
         for (auto [name, row] : rowsOf(rowMap)) {
             const std::string rowName = name[0] ? ue.name(name[0], name[1]) : "";
             if (!row || rowName.empty())
@@ -870,7 +869,7 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
             if (text.empty())
                 continue; // a row the game never shows (no name): it must not hide a named one of the same id
             seen.insert(tag);
-            std::string category = tableName;
+            std::string category = ofTable;
             if (grouped && grouped->enumeration) { // an enum: its value's name ("Book", "Letter")
                 std::int64_t value = 0;
                 access_.read(row + static_cast<std::uintptr_t>(grouped->offset), &value, static_cast<std::size_t>(std::clamp(grouped->size, 1, 8)));
@@ -970,9 +969,7 @@ void Inventory::readNames(Reader& ue, std::uintptr_t inventory)
     }
     askSections(ue, inventory, rowOf);
     std::ranges::copy(sectionCarried_, std::back_inserter(list));
-    std::ranges::stable_sort(list, {}, &CarriedItem::title);
-    const std::lock_guard guard(lock_);
-    carried_ = std::move(list);
+    publishCarried(std::move(list));
 }
 
 // The sections' items, asked of the game every 10 s, at once after an add or a removal: the ids each section's carried
@@ -1107,9 +1104,7 @@ void Inventory::readCarried(Reader& ue)
     std::vector<CarriedItem> list;
     for (const std::uintptr_t item : order)
         list.push_back(items[item]);
-    std::ranges::stable_sort(list, {}, &CarriedItem::title);
-    const std::lock_guard guard(lock_);
-    carried_ = std::move(list);
+    publishCarried(std::move(list));
 }
 
 // The handle model: the owner's items function returns entries (definition pointer, int32 quantity). Whether the
@@ -1138,8 +1133,7 @@ void Inventory::readEntries(Reader& ue, std::uintptr_t inventory)
             access_.read(entry + static_cast<std::uintptr_t>(manifest_.itemCountOffset), &quantity, 4);
             if (!definition)
                 continue;
-            const auto title = titles.find(definition);
-            CarriedItem item{definition, definition, title != titles.end() && !title->second.empty() ? title->second : ue.nameOf(definition), quantity, false};
+            CarriedItem item{definition, definition, titleOrName(ue, titles, definition), quantity, false};
             if (!manifest_.locked.function.empty()) {
                 auto known = lockedDefinitions_.find(definition);
                 if (known == lockedDefinitions_.end()) {
@@ -1159,9 +1153,7 @@ void Inventory::readEntries(Reader& ue, std::uintptr_t inventory)
             list.push_back(item);
         }
     }
-    std::ranges::stable_sort(list, {}, &CarriedItem::title);
-    const std::lock_guard guard(lock_);
-    carried_ = std::move(list);
+    publishCarried(std::move(list));
 }
 
 void Inventory::add(const CatalogItem& item, int count)
@@ -1420,7 +1412,7 @@ void Inventory::loadIcons(Reader& ue)
         iconsQueued_ = true;
         const auto items = catalog();
         if (iconSoft_ && !systemLibrary_)
-            systemLibrary_ = defaultObject(ue, "KismetSystemLibrary");
+            systemLibrary_ = ue.defaultObject("KismetSystemLibrary");
         std::size_t softSize = 0; // a soft reference's: the load function's parameter
         if (const std::uintptr_t load = iconSoft_ && systemLibrary_ ? ue.findFunction(ue.classOf(systemLibrary_), "LoadAsset") : 0)
             for (const Field& p : ue.fields(load))

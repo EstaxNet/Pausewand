@@ -43,8 +43,6 @@
 #include <charconv>
 #include <condition_variable>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -827,8 +825,8 @@ std::string supportVersion();
 std::string windowTitle(HWND window)
 {
     wchar_t title[256] = {};
-    InternalGetWindowText(window, title, 256); // no message sent: the window's thread may be waiting for g_drawLock
-    char text[768] = {};
+    InternalGetWindowText(window, title, static_cast<int>(std::size(title))); // no message sent: the window's thread may be waiting for g_drawLock
+    char text[3 * std::size(title)] = {}; // a UTF-16 unit is 3 bytes of UTF-8 at most
     WideCharToMultiByte(CP_UTF8, 0, title, -1, text, sizeof(text), nullptr, nullptr);
     return text[0] ? text : "game";
 }
@@ -1335,16 +1333,26 @@ void fillCapture(CaptureRequest& request, const std::uint8_t* pixels, UINT width
                 kPaperWhiteNits, request.width, step, request.bgra.data() + static_cast<std::size_t>(y) * request.width * 4);
 }
 
+// The capture waited for, none when there is none: done from now on, even on failure (the requester sees an empty image).
+// Under captureLock.
+CaptureRequest* takeCapture()
+{
+    if (!g.capture || g.capture->done)
+        return nullptr;
+    g.capture->done = true;
+    g.captureDone.notify_all();
+    return &*g.capture;
+}
+
 // Copies the buffer about to be shown into the pending capture request, if any. Render thread only.
 // The game waits for the copy: a hitch of a few dozen ms, only when a capture is asked.
 void captureIfAsked(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, DXGI_COLOR_SPACE_TYPE colorSpace)
 {
     const std::unique_lock lock(g.captureLock, std::try_to_lock);
-    if (!lock || !g.capture || g.capture->done)
+    CaptureRequest* const asked = lock ? takeCapture() : nullptr;
+    if (!asked)
         return;
-    CaptureRequest& request = *g.capture;
-    request.done = true; // even on failure: the requester sees an empty image
-    g.captureDone.notify_all();
+    CaptureRequest& request = *asked;
 
     if (!g.device && !init(swapChain)) {
         g.failed = true; // half made: never drawn with (as when drawFrame's own init fails)
@@ -1744,11 +1752,10 @@ bool drawFrame11(IDXGISwapChain3* swapChain, HWND window, DXGI_COLOR_SPACE_TYPE 
 void captureIfAsked11(IDXGISwapChain3* swapChain, DXGI_COLOR_SPACE_TYPE colorSpace)
 {
     const std::unique_lock lock(g.captureLock, std::try_to_lock);
-    if (!lock || !g.capture || g.capture->done)
+    CaptureRequest* const asked = lock ? takeCapture() : nullptr;
+    if (!asked)
         return;
-    CaptureRequest& request = *g.capture;
-    request.done = true; // even on failure: the requester sees an empty image
-    g.captureDone.notify_all();
+    CaptureRequest& request = *asked;
     if (!g.device11 && !init11(swapChain)) {
         g.failed = true; // half made: never drawn with (as when drawFrame11's own init fails)
         return;
@@ -2048,7 +2055,8 @@ void wrap(IUnknown* device, HWND window, const void* caller, void** out)
     const bool d3d12 = SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&queue)));
     const bool d3d11 = !d3d12 && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device11)));
     // Small swapchains are probes, and only one window gets the menu.
-    if (!inner || desc.Width < 100 || desc.Height < 100 || (g_window && window != g_window) || (!d3d12 && !d3d11)) {
+    constexpr UINT kSmallestGame = 100;
+    if (!inner || desc.Width < kSmallestGame || desc.Height < kSmallestGame || (g_window && window != g_window) || (!d3d12 && !d3d11)) {
         log("swapchain skipped: {}x{}, created by {}{}", desc.Width, desc.Height, from, d3d12 || d3d11 ? "" : " (neither D3D12 nor D3D11)");
         return;
     }

@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <thread>
 #include <memory>
-#include <charconv>
 #include <tuple>
 #include <cstring>
 #include <format>
@@ -265,11 +264,8 @@ std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::
     if (found.object && alive(ue, host, found.object, found.index) && ue.classOf(found.object) == structure)
         return found.object;
     found = {};
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == structure && isDefault(ue, object)) {
-            found = {object, indexOf(host, object)};
-            break;
-        }
+    if (const std::uintptr_t object = ue.firstObject([&](std::uintptr_t each) { return ue.classOf(each) == structure && isDefault(ue, each); }))
+        found = {object, indexOf(host, object)};
     return found.object;
 }
 
@@ -582,15 +578,7 @@ std::string callBare(const xm::unreal::Reader& ue, const PwHost& host, std::uint
 std::string callForEach(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
                         const std::vector<std::vector<std::string>>& argLists, std::vector<std::vector<std::uint8_t>>& blocks)
 {
-    const xm::unreal::Read read = readerOf(host);
-    blocks.assign(argLists.size(), {}); // not resized once filled: their texts are in them
-    std::vector<void*> params;
-    for (std::size_t i = 0; i < argLists.size(); ++i) {
-        if (std::string failed = calls::fillParams(ue, read, function, argLists[i], blocks[i]); !failed.empty())
-            return failed;
-        params.push_back(blocks[i].data());
-    }
-    return calls::callEach(object, function, params);
+    return calls::callForEach(ue, readerOf(host), object, function, argLists, blocks);
 }
 
 std::uintptr_t rowStructOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table)

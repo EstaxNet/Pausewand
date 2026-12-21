@@ -6,7 +6,7 @@
 #include "summons.hpp"
 
 #include "core/i18n.hpp"
-#include "../common/lower_case.hpp"
+#include "core/lower_case.hpp"
 #include "../common/page_rows.hpp"
 #include "objects.hpp"
 #include "unreal/calls.hpp"
@@ -544,7 +544,7 @@ std::unordered_map<std::string, std::uintptr_t> rowsOf(const xm::unreal::Reader&
 {
     std::unordered_map<std::string, std::uintptr_t> rows;
     for (const auto& r : objects::tableRows(ue, *g_host, table))
-        rows.emplace(xm::modules::lowered(r.name), r.row);
+        rows.emplace(xm::lowered(r.name), r.row);
     return rows;
 }
 
@@ -600,7 +600,7 @@ bool readTable(const xm::unreal::Reader& ue)
         const xm::ManifestSummon& summon = g_lines[line];
         if (nameByFunction && summon.title.empty() && !summon.row.empty())
             names[line] = objects::textBy(ue, *g_host, table.name, summon.row);
-        const auto row = rows.find(xm::modules::lowered(summon.picture.empty() ? summon.row : summon.picture));
+        const auto row = rows.find(xm::lowered(summon.picture.empty() ? summon.row : summon.picture));
         if (summon.row.empty() || row == rows.end())
             continue;
         if (picture && !g_pictures.iconPath.empty()) {
@@ -613,7 +613,7 @@ bool readTable(const xm::unreal::Reader& ue)
         }
     }
     g_host->log(g_host, std::format("summon: {} rows in {}, {} lines found in them", rows.size(), table.path,
-                                    std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(xm::modules::lowered(line.row)); })).c_str());
+                                    std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(xm::lowered(line.row)); })).c_str());
     const std::lock_guard guard(g_tileLock);
     g_names = std::move(names);
     g_pictureLeft.resize(g_looks.size());

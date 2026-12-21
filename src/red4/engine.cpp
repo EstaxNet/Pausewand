@@ -1,5 +1,6 @@
 #include "red4/engine.hpp"
 
+#include "core/read_number.hpp"
 #include "red4/manifest.hpp"
 
 #include <windows.h>
@@ -677,8 +678,7 @@ std::vector<float> floatsOf(const std::string& text)
     std::istringstream words(text);
     for (std::string word; words >> word;) {
         float number = 0;
-        const auto [end, problem] = std::from_chars(word.data(), word.data() + word.size(), number);
-        if (problem != std::errc{} || end != word.data() + word.size())
+        if (!readNumber(word, number))
             return {};
         numbers.push_back(number);
     }
@@ -1568,15 +1568,21 @@ bool installed(std::string& error)
     return g_tick != nullptr;
 }
 
+// `read` run at the game's next tick, given its registry (0 when there is none); false when the kit is not in the game, no
+// tick took it, or it read nothing, `error` saying why.
+static bool readAtTick(std::string& error, const std::function<bool(std::uintptr_t rtti)>& read)
+{
+    if (!installed(error))
+        return false;
+    bool done = false;
+    return onGameThread([&] { done = read(registry()); }, kReadWait, error) && done;
+}
+
 bool readTravelPoints(std::vector<TravelPoint>& points, std::string& error)
 {
     constexpr std::int64_t kMapPins = 2; // gamemappinsMappinTargetType's Map
     points.clear();
-    if (!installed(error))
-        return false;
-    bool done = false;
-    const bool ran = onGameThread([&] {
-        const std::uintptr_t rtti = registry();
+    return readAtTick(error, [&](std::uintptr_t rtti) {
         std::uintptr_t klass = 0;
         const std::uintptr_t system = rtti ? systemNamed(rtti, "gamemappinsMappinSystem", klass) : 0;
         const std::uintptr_t list = system ? classFunction(klass, nameHash("GetMappins")) : 0; // no system (the main menu): never called without its object
@@ -1585,15 +1591,15 @@ bool readTravelPoints(std::vector<TravelPoint>& points, std::string& error)
             localize = globalFunction(rtti, nameHash("GetLocalizedTextByKey"));
         if (!list || half(list + kFuncParamCount) != 2) {
             error = "no gamemappinsMappinSystem.GetMappins";
-            return;
+            return false;
         }
         std::vector<Value> values(2); // the list given to be filled: an empty DynArray, destroyed by its type once read
         std::memcpy(values[0].data(), &kMapPins, sizeof(kMapPins));
         const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[1].data());
         const std::uintptr_t listType = word(pointers(word(list + kFuncParams), 2)[1]);
         Bytes unused{};
-        done = invoke(rtti, list, system, values, unused, error) && error.empty();
-        const std::uintptr_t entries = done ? word(array) : 0;
+        const bool listed = invoke(rtti, list, system, values, unused, error) && error.empty();
+        const std::uintptr_t entries = listed ? word(array) : 0;
         for (std::uint32_t i = 0; entries && i < std::min(half(array + kArrayCount), kMostRecords); ++i) {
             const std::uintptr_t pin = word(entries + i * kHandleSize); // a handle: its object first
             Bytes data{}, name{}, place{};
@@ -1613,8 +1619,8 @@ bool readTravelPoints(std::vector<TravelPoint>& points, std::string& error)
             points.push_back(std::move(point));
         }
         callVirtual(listType, kTypeDestruct, array); // freed either way
-    }, kReadWait, error);
-    return ran && done;
+        return listed;
+    });
 }
 
 bool readEntryStates(const std::vector<std::uint32_t>& entries, std::vector<EntryState>& states, std::string& error)
@@ -1622,21 +1628,18 @@ bool readEntryStates(const std::vector<std::uint32_t>& entries, std::vector<Entr
     constexpr std::size_t kAtATick = 100;
     constexpr std::uint32_t kActive = 2, kSucceeded = 3, kFailed = 4; // gameJournalEntryState
     states.assign(entries.size(), EntryState::Unknown);
-    if (!installed(error))
+    if (!installed(error)) // said even when there is nothing to read
         return false;
     for (std::size_t from = 0; from < entries.size(); from += kAtATick) {
-        bool done = false;
-        const bool ran = onGameThread([&] {
-            const std::uintptr_t rtti = registry();
+        const bool read = readAtTick(error, [&](std::uintptr_t rtti) {
             std::uintptr_t klass = 0;
             const std::uintptr_t journal = rtti ? systemNamed(rtti, "gameJournalManager", klass) : 0;
             const std::uintptr_t get = journal ? classFunction(klass, nameHash("GetEntry")) : 0; // no journal (the main menu): never called without its object
             const std::uintptr_t stateOf = journal ? classFunction(klass, nameHash("GetEntryState")) : 0;
             if (!get || !stateOf || half(get + kFuncParamCount) != 1 || half(stateOf + kFuncParamCount) != 1) {
                 error = "no gameJournalManager.GetEntryState";
-                return;
+                return false;
             }
-            done = true;
             for (std::size_t i = from; i < std::min(from + kAtATick, entries.size()); ++i) {
                 std::vector<Value> argument(1);
                 std::memcpy(argument[0].data(), &entries[i], sizeof(entries[i]));
@@ -1654,8 +1657,9 @@ bool readEntryStates(const std::vector<std::uint32_t>& entries, std::vector<Entr
                 const std::uint32_t value = state[0]; // the enum's few values: its first byte
                 states[i] = value == kSucceeded || value == kFailed ? EntryState::Done : value == kActive ? EntryState::Active : EntryState::Unknown;
             }
-        }, kReadWait, error);
-        if (!ran || !done)
+            return true;
+        });
+        if (!read)
             return false;
     }
     return true;
@@ -1663,11 +1667,7 @@ bool readEntryStates(const std::vector<std::uint32_t>& entries, std::vector<Entr
 
 bool readCarried(std::vector<Carried>& carried, std::string& error)
 {
-    if (!installed(error))
-        return false;
-    bool done = false;
-    const bool ran = onGameThread([&] {
-        const std::uintptr_t rtti = registry();
+    return readAtTick(error, [&](std::uintptr_t rtti) {
         std::uintptr_t klass = 0;
         const std::uintptr_t system = rtti ? systemNamed(rtti, "gameTransactionSystem", klass) : 0;
         const std::uintptr_t list = klass ? classFunction(klass, nameHash("GetItemList")) : 0;
@@ -1675,7 +1675,7 @@ bool readCarried(std::vector<Carried>& carried, std::string& error)
         if (!list || !player || half(list + kFuncParamCount) != 2) {
             if (error.empty())
                 error = "no gameTransactionSystem.GetItemList";
-            return;
+            return false;
         }
         // The list given to be filled (an out parameter): an empty DynArray, destroyed by its type once read.
         std::vector<Value> values(2);
@@ -1696,9 +1696,8 @@ bool readCarried(std::vector<Carried>& carried, std::string& error)
             if (std::optional<Carried> item = carriedOf(rtti, word(entries + i * kHandleSize), stats))
                 carried.push_back(*item);
         callVirtual(listType, kTypeDestruct, array); // filled even when the call then failed: freed either way
-        done = listed;
-    }, kReadWait, error);
-    return ran && done;
+        return listed;
+    });
 }
 
 // A search query of the targeting system (a TSQ_ function's gameTargetSearchQuery) over the whole world around the
@@ -1799,11 +1798,7 @@ static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent,
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error)
 {
     const auto& [query, range, classes, unless, health] = search;
-    if (!installed(error))
-        return false;
-    bool done = false;
-    const bool ran = onGameThread([&] {
-        const std::uintptr_t rtti = registry();
+    return readAtTick(error, [&](std::uintptr_t rtti) {
         std::uintptr_t klass = 0;
         const std::uintptr_t system = rtti ? systemNamed(rtti, "gametargetingTargetingSystem", klass) : 0;
         const std::uintptr_t parts = system ? classFunction(klass, nameHash("GetTargetParts")) : 0;
@@ -1813,13 +1808,13 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         if (!parts || !component || !player || half(parts + kFuncParamCount) != 3 || half(component + kFuncParamCount) != 1) {
             if (error.empty())
                 error = "no gametargetingTargetingSystem.GetTargetParts or gametargetingTargetPartInfo.GetComponent";
-            return;
+            return false;
         }
         const std::optional<std::vector<std::uintptr_t>> wanted = wantedClasses(rtti, classes, error);
         std::vector<Value> values(3);
         std::uintptr_t queryType = 0;
         if (!wanted || !targetQuery(rtti, query, range, values[1], queryType, error))
-            return;
+            return false;
         const auto dropQuery = [&] { callVirtual(queryType, kTypeDestruct, reinterpret_cast<std::uint64_t>(values[1].data())); };
         std::memcpy(values[0].data(), player->data(), player->size());
         const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[2].data());
@@ -1829,7 +1824,7 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         if (partSize == 0 || partSize > kValueSize) {
             dropQuery();
             error = "gametargetingTargetPartInfo is larger than an argument's room";
-            return;
+            return false;
         }
         Bytes unused{};
         const bool listed = invoke(rtti, parts, system, values, unused, error) && error.empty();
@@ -1869,22 +1864,17 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         }
         callVirtual(arrayType, kTypeDestruct, array); // freed either way
         dropQuery();
-        done = listed;
-        if (done && unlessAsked && !unlessAnswered) { // a mistaken getter name: said, not every entity kept silently
+        if (listed && unlessAsked && !unlessAnswered) { // a mistaken getter name: said, not every entity kept silently
             error = std::format("no {}() without arguments on what {} finds", unless, query);
-            done = false;
+            return false;
         }
-    }, kReadWait, error);
-    return ran && done;
+        return listed;
+    });
 }
 
 bool readCamera(Camera& camera, std::string& error)
 {
-    if (!installed(error))
-        return false;
-    bool done = false;
-    const bool ran = onGameThread([&] {
-        const std::uintptr_t rtti = registry();
+    return readAtTick(error, [&](std::uintptr_t rtti) {
         std::uintptr_t klass = 0;
         const std::uintptr_t system = rtti ? systemNamed(rtti, "gameCameraSystem", klass) : 0;
         const auto function = [&](const char* name, std::uint32_t params) {
@@ -1895,7 +1885,7 @@ bool readCamera(Camera& camera, std::string& error)
                              up = function("GetActiveCameraUp", 0), fov = function("GetActiveCameraFOV", 0);
         if (!transform || !forward || !up || !fov) {
             error = "no gameCameraSystem.GetActiveCameraWorldTransform, Forward, Up or FOV";
-            return;
+            return false;
         }
         std::vector<Value> place(1), none;
         Bytes ahead{}, top{}, degrees{}, unused{};
@@ -1907,15 +1897,14 @@ bool readCamera(Camera& camera, std::string& error)
             !invoke(rtti, fov, system, none, degrees, error) || !error.empty()) {
             if (error.empty())
                 error = "no active camera";
-            return;
+            return false;
         }
         std::memcpy(camera.place, place[0].data(), sizeof(camera.place));
         std::memcpy(camera.ahead, ahead.data(), sizeof(camera.ahead));
         std::memcpy(camera.up, top.data(), sizeof(camera.up));
         std::memcpy(&camera.fov, degrees.data(), sizeof(camera.fov));
-        done = true;
-    }, kReadWait, error);
-    return ran && done;
+        return true;
+    });
 }
 
 // TweakDB's records of a class (and its subclasses), each given to `read` at the game's ticks, a few hundred at a time,

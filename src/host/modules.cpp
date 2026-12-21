@@ -150,12 +150,18 @@ void decoratePage(PwPage* handle, const char* icon, const char* subtitle)
     page(handle).decorate(text(icon), text(subtitle));
 }
 
+// What a module does with the tiles chosen, as the menu calls it.
+auto tilesRun(void (*run)(void*, const size_t*, size_t, int), void* user)
+{
+    return [run, user](const std::vector<std::size_t>& tiles, int quantity) { run(user, tiles.data(), tiles.size(), quantity); };
+}
+
 PwPage* addGrid(PwPage* parent, const char* title, const char* verb, void (*fill)(PwPage*, void*),
                 void (*run)(void*, const size_t*, size_t, int), void* user)
 {
     return reinterpret_cast<PwPage*>(&page(parent).grid(text(title), text(verb),
         [fill, user](Page& built) { fill(reinterpret_cast<PwPage*>(&built), user); },
-        [run, user](const std::vector<std::size_t>& tiles, int quantity) { run(user, tiles.data(), tiles.size(), quantity); }));
+        tilesRun(run, user)));
 }
 
 // The menu's keys as the SDK names them for a drawing page; -1 for those it does not get.
@@ -196,9 +202,7 @@ void* makePicture(const char* key, const void* rgba, int width, int height)
 
 void addAlternate(PwPage* handle, const char* verb, void (*run)(void*, const size_t*, size_t, int), void* user)
 {
-    page(handle).alternate(text(verb), [run, user](const std::vector<std::size_t>& tiles, int quantity) {
-        run(user, tiles.data(), tiles.size(), quantity);
-    });
+    page(handle).alternate(text(verb), tilesRun(run, user));
 }
 
 bool applyTheme(const char* textValue, const char* folder)

@@ -13,7 +13,6 @@
 #include <utility>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <deque>
 #include <charconv>
 #include <cstring>
@@ -493,6 +492,19 @@ std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<v
     return pending.exception ? std::format("error: exception 0x{:08X} in the call", pending.exception) : "";
 }
 
+std::string callForEach(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t object, std::uintptr_t function,
+                        const std::vector<std::vector<std::string>>& argLists, std::vector<std::vector<std::uint8_t>>& blocks)
+{
+    blocks.assign(argLists.size(), {}); // not resized once filled: their texts are in them
+    std::vector<void*> params;
+    for (std::size_t i = 0; i < argLists.size(); ++i) {
+        if (std::string failed = fillParams(ue, read, function, argLists[i], blocks[i]); !failed.empty())
+            return failed;
+        params.push_back(blocks[i].data());
+    }
+    return callEach(object, function, params);
+}
+
 const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Location at, const bool* active,
                                         const std::atomic<std::uintptr_t>* value)
 {
@@ -895,28 +907,27 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
     for (const auto& [offset, names] : tagLists)
         needed += names.size() * 8 + 8; // 8: room to align them
     buffer.resize(end + needed + 2);
+    // A TArray's header at `offset` (an FString is one too): its elements at `from`, as many as it has room for.
+    const auto putHeader = [&buffer](auto offset, std::size_t from, std::size_t size) {
+        const auto count = static_cast<std::int32_t>(size);
+        const struct {
+            std::uint64_t data;
+            std::int32_t count, capacity;
+        } header{reinterpret_cast<std::uintptr_t>(buffer.data() + from), count, count};
+        static_assert(sizeof(header) == 16);
+        std::memcpy(buffer.data() + offset, &header, sizeof(header));
+    };
     std::size_t at = (end + 1) & ~std::size_t{1};
     for (const auto& [offset, text] : texts) {
         std::memcpy(buffer.data() + at, text.data(), text.size() * sizeof(char16_t));
-        const std::int32_t count = static_cast<std::int32_t>(text.size());
-        const struct {
-            std::uint64_t data;
-            std::int32_t count, capacity;
-        } header{reinterpret_cast<std::uintptr_t>(buffer.data() + at), count, count};
-        static_assert(sizeof(header) == 16);
-        std::memcpy(buffer.data() + offset, &header, sizeof(header));
+        putHeader(offset, at, text.size());
         at += text.size() * sizeof(char16_t);
     }
-    // The tag containers' arrays the same way, a TArray being {data, count, capacity} too.
+    // The tag containers' arrays the same way.
     at = (at + 7) & ~std::size_t{7};
     for (const auto& [offset, names] : tagLists) {
         std::memcpy(buffer.data() + at, names.data(), names.size() * 8);
-        const std::int32_t count = static_cast<std::int32_t>(names.size());
-        const struct {
-            std::uint64_t data;
-            std::int32_t count, capacity;
-        } header{reinterpret_cast<std::uintptr_t>(buffer.data() + at), count, count};
-        std::memcpy(buffer.data() + offset, &header, sizeof(header));
+        putHeader(offset, at, names.size());
         at += names.size() * 8;
     }
     return {};
@@ -1001,14 +1012,11 @@ std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const xm::u
             returnAt = p.offset;
     if (returnAt < 0)
         return objects;
-    std::vector<std::vector<std::uint8_t>> blocks(softs.size());
-    std::vector<void*> params;
-    for (std::size_t i = 0; i < softs.size(); ++i) {
-        if (!fillParams(ue, read, resolve, {std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(softs[i]))}, blocks[i]).empty())
-            return objects;
-        params.push_back(blocks[i].data());
-    }
-    if (callEach(library, resolve, params).empty())
+    std::vector<std::vector<std::string>> asked;
+    for (const void* soft : softs)
+        asked.push_back({std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(soft))});
+    std::vector<std::vector<std::uint8_t>> blocks;
+    if (callForEach(ue, read, library, resolve, asked, blocks).empty())
         for (std::size_t i = 0; i < softs.size(); ++i)
             std::memcpy(&objects[i], blocks[i].data() + returnAt, 8);
     return objects;

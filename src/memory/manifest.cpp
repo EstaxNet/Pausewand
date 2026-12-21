@@ -2,11 +2,11 @@
 
 #include "core/manifest.hpp" // versionNumbers, newerMenuNeeded
 #include "core/pattern.hpp"
+#include "core/read_number.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <ranges>
-#include <charconv>
 #include <cmath>
 #include <format>
 #include <array>
@@ -41,13 +41,7 @@ template <typename Number>
 std::optional<Number> wholeNumber(std::string_view text, int base = 10)
 {
     Number number{};
-    const char* end = text.data() + text.size();
-    std::from_chars_result read;
-    if constexpr (std::is_floating_point_v<Number>)
-        read = std::from_chars(text.data(), end, number);
-    else
-        read = std::from_chars(text.data(), end, number, base);
-    if (text.empty() || read.ec != std::errc{} || read.ptr != end)
+    if (!readNumber(text, number, base))
         return std::nullopt;
     if constexpr (std::is_floating_point_v<Number>)
         if (!std::isfinite(number)) // from_chars takes inf, nan
@@ -115,6 +109,17 @@ std::optional<std::uint8_t> bitsOf(std::string_view word)
         mask = static_cast<std::uint8_t>(mask | 1u << *bit);
     }
     return mask;
+}
+
+// What `read` makes of the last of `words`, taken off them; none, the words left as they are, when it is not that or is
+// the only one.
+template <typename Read>
+auto takeLast(std::vector<std::string>& words, Read read) -> decltype(read(words.back()))
+{
+    auto taken = words.size() >= 2 ? read(words.back()) : std::nullopt;
+    if (taken)
+        words.pop_back();
+    return taken;
 }
 
 // A place's words, "Flags+C" or "Data 8 6C"; nothing when a word is not a name or hexadecimal.
@@ -361,8 +366,8 @@ constexpr std::string_view kBaseUsage = "base <name> [disp=<n>] [next=<n>] [+cod
 // A base line's base; none with `why` when it does not read, or names one of `bases` again.
 std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bases, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"disp", "next"}, {"code"}, why))
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"disp", "next"}, {"code"}, why);
+    if (!row)
         return std::nullopt;
     Base base{row->label, row->payload};
     base.code = row->flags.contains("code");
@@ -526,8 +531,8 @@ std::optional<TableField> raisedFieldOf(std::string_view word)
 // A raise line's switch; none with `why` when it does not read.
 std::optional<Raise> raiseOf(const std::string& rest, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"above"}, {"lower", "all"}, why))
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"above"}, {"lower", "all"}, why);
+    if (!row)
         return std::nullopt;
     const auto above = numberOr0(row->option("above"));
     if (!above) {
@@ -1138,11 +1143,21 @@ std::optional<TreasureFiles> treasureFilesOf(const std::vector<std::string>& wor
 
 constexpr std::string_view kEveryTreasure = "*"; // a +treasure mark's word for every treasure no earlier mark takes
 
+// A mark's filter, on one of a row's fields (byte@ or u16@); none for another word.
+std::optional<ItemFilter> rowFilter(const std::string& word)
+{
+    auto filter = filterOf(word);
+    if (filter && filter->field != ItemFilter::Field::Byte && filter->field != ItemFilter::Field::U16)
+        filter.reset();
+    return filter;
+}
+
 // A mark line's switch; none with `why` when it does not read.
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"icon", "map", "position", "name", "region"}, {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why))
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "map", "position", "name", "region"},
+                                 {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why);
+    if (!row)
         return std::nullopt;
     MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
     const bool placed = !row->option("map").empty() || !row->option("position").empty();
@@ -1199,8 +1214,8 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
                 mark.assets.push_back(word);
                 continue;
             }
-            const auto filter = filterOf(word); // on the lot's row
-            if (!filter || (filter->field != ItemFilter::Field::Byte && filter->field != ItemFilter::Field::U16)) {
+            const auto filter = rowFilter(word); // the lot's row
+            if (!filter) {
                 why = word + ": " + usage;
                 return std::nullopt;
             }
@@ -1226,8 +1241,8 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
         return std::nullopt;
     }
     for (const std::string& word : wordsOf(row->payload)) {
-        const auto filter = filterOf(word);
-        if (!filter || (filter->field != ItemFilter::Field::Byte && filter->field != ItemFilter::Field::U16)) {
+        const auto filter = rowFilter(word);
+        if (!filter) {
             why = word + ": byte@<hex>=<n>,... or u16@<hex>=<n>,...";
             return std::nullopt;
         }
@@ -1277,8 +1292,8 @@ std::optional<std::pair<std::string, std::string>> splitAt(const std::string& te
 
 std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, why);
-    if (!row || !syntax::onlyKnown(*row, {"area", "world", "tiles", "masks", "levels", "pieces", "flag", "only"}, {}, why))
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"area", "world", "tiles", "masks", "levels", "pieces", "flag", "only"}, {}, why);
+    if (!row)
         return std::nullopt;
     Manifest::WorldMap map{.label = row->label, .name = row->payload};
     const auto area = wholeNumber<std::uint32_t>(row->option("area"), 16);
@@ -1499,6 +1514,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     Manifest manifest;
     std::vector<std::pair<int, std::string>> placeBases; // each place's line and base, checked once every base is in
     for (const syntax::Line& line : *read) {
+        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
+            if (!error.empty())
+                return std::nullopt;
+            continue;
+        }
         std::string key = line.kind;
         std::string rest = line.rest;
         std::string why;
@@ -1512,8 +1532,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         // A row whose payload holds a place: the row, and its payload's words; none when the row does not read.
         const auto placeRow = [&](std::initializer_list<std::string_view> options, syntax::Pages pages = syntax::Pages::Player,
                                   std::initializer_list<std::string_view> flags = {}) -> std::optional<std::pair<syntax::Row, std::vector<std::string>>> {
-            auto row = syntax::row(rest, pages, why);
-            if (!row || !syntax::onlyKnown(*row, options, flags, why))
+            auto row = syntax::row(rest, pages, options, flags, why);
+            if (!row)
                 return std::nullopt;
             std::vector<std::string> words = wordsOf(row->payload);
             return std::pair{std::move(*row), std::move(words)};
@@ -1533,10 +1553,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 place = *read;
             return read && summonFieldsOf(words, static_cast<std::size_t>(fieldsAt), fields, why);
         };
-        std::string* single = nullptr;
-        for (const auto& [name, field] : kSingleKeys)
-            if (key == name)
-                single = &(manifest.*field);
+        std::string* const single = syntax::fieldNamed(manifest, kSingleKeys, key);
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
@@ -1721,9 +1738,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "freecamera" || key == "freecameramove" || key == "freecamerahold") {
             std::vector<std::string> words = wordsOf(rest);
             const bool hold = key == "freecamerahold";
-            const auto value = hold && words.size() >= 2 ? heldValue(words.back()) : std::nullopt;
-            if (value)
-                words.pop_back();
+            const auto value = hold ? takeLast(words, heldValue) : std::nullopt;
             const auto place = !hold || value ? placed(words) : std::nullopt;
             if (!place)
                 return bad(std::format("{} {}{}", key == "freecamera" ? "freecamera" : "freecamera " + key.substr(std::string_view("freecamera").size()),
@@ -1837,9 +1852,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             placeBases.emplace_back(line.number, place->base);
         } else if (key == "overlayhide") {
             std::vector<std::string> words = wordsOf(rest);
-            const auto bit = words.size() >= 2 ? bitOf(words.back()) : std::nullopt;
-            if (bit)
-                words.pop_back();
+            const auto bit = takeLast(words, bitOf);
             const auto place = bit ? placed(words) : std::nullopt;
             if (!place)
                 return bad(std::format("overlayhide {} bit:<0 to 7>", kPlaceUsage));
@@ -1849,8 +1862,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!syntax::firstWord(rest, manifest.kill, after) || !after.empty())
                 return bad("kill <mark label>");
         } else if (key == "summon") {
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why))
+            const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+            if (!row)
                 return bad(std::string(kSummonUsage));
             Summon summon{row->label, {}, {}};
             if (!placeThenFields(wordsOf(row->payload), summon.place, summon.fields))
@@ -1893,8 +1906,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::string(kRaiseUsage));
             manifest.raises.push_back(std::move(*raise));
         } else if (key == "items") {
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"names", "captions", "kind", "icon", "mapicon", "weight", "value"}, {"nolevels"}, why))
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"names", "captions", "kind", "icon", "mapicon", "weight", "value"}, {"nolevels"}, why);
+            if (!row)
                 return bad(std::string(kItemsUsage));
             auto group = itemGroupOf(*row, why);
             if (!group)
@@ -1937,22 +1950,6 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!place)
                 return bad(std::format("{} {}", key, kPlaceUsage));
             (key == "inventorycount" ? manifest.inventoryCount : key == "storage" ? manifest.storage : manifest.storageCount) = *place;
-        } else if (key == "describe") {
-            std::string row, explanation;
-            if (!syntax::describeLine(rest, row, explanation))
-                return bad("describe <row text> <its line>");
-            manifest.descriptions[row] = explanation;
-        } else if (key == "section") {
-            auto section = syntax::section(rest, why);
-            if (!section)
-                return bad(std::string(syntax::kSectionUsage));
-            manifest.sections.push_back(std::move(*section));
-        } else if (key == "requires") {
-            manifest.requiredMenu = rest;
-            if (!versionNumbers(rest))
-                return bad("requires <menu version>");
-            if (error = newerMenuNeeded(rest); !error.empty())
-                return std::nullopt;
         } else {
             return bad("unknown line " + key);
         }

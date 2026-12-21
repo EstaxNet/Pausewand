@@ -10,7 +10,7 @@
 #include "cry/pak.hpp"
 #include "core/i18n.hpp"
 #include "../common/executable_path.hpp"
-#include "../common/lower_case.hpp"
+#include "core/lower_case.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
 
@@ -18,19 +18,13 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <array>
-#include <atomic>
 #include <cmath>
 #include <charconv>
 #include <chrono>
-#include <condition_variable>
 #include <cstring>
-#include <deque>
-#include <format>
 #include <iterator>
 #include <mutex>
 #include <ranges>
-#include <set>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -181,7 +175,7 @@ std::unordered_map<std::string, std::string> readTexts(const Line& line)
             }
             constexpr std::size_t kKey = 0, kEnglish = 1, kTranslated = 2;
             if (cells.size() > kTranslated)
-                textOf.emplace(xm::modules::lowered(cells[kKey]), cells[kTranslated].empty() ? cells[kEnglish] : cells[kTranslated]);
+                textOf.emplace(xm::lowered(cells[kKey]), cells[kTranslated].empty() ? cells[kEnglish] : cells[kTranslated]);
         }
     }
     return textOf;
@@ -214,7 +208,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
                               : std::unordered_map<std::string, std::string>{};
     const auto texts = readTexts(line);
     const auto textOf = [&](const std::string& key) {
-        const auto found = texts.find(xm::modules::lowered(key.starts_with('@') ? key.substr(1) : key));
+        const auto found = texts.find(xm::lowered(key.starts_with('@') ? key.substr(1) : key));
         return key.empty() || found == texts.end() ? std::string() : found->second;
     };
     const auto labelIn = [](const std::unordered_map<std::string, std::string>& table, const std::string& id) {
@@ -229,7 +223,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
         std::string unnamed = xm::tr("Fast travel point");
         if (attribute(object, "IsFastTravel") != "1") {
             const auto shows = [&](const xm::syntax::PinKind& k) {
-                return std::ranges::any_of(k.types, [&](const std::string& key) { return xm::modules::lowered(type) == xm::modules::lowered(g_pins->names + key); });
+                return std::ranges::any_of(k.types, [&](const std::string& key) { return xm::lowered(type) == xm::lowered(g_pins->names + key); });
             };
             const auto shown = g_pins && !type.empty() ? std::ranges::find_if(g_pins->kinds, shows) : std::vector<xm::syntax::PinKind>::const_iterator{};
             if (!g_pins || type.empty() || shown == g_pins->kinds.end())

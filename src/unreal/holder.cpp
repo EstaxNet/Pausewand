@@ -324,10 +324,8 @@ void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
 {
     if (!dilate_) {
         dilate_ = ue.findFunction(ue.findClass("GameplayStatics"), "SetGlobalTimeDilation");
-        for (std::size_t i = 0, count = ue.objectCount(); i < count && dilate_ && !statics_; ++i)
-            if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, "GameplayStatics") &&
-                                                             ue.nameOf(object).starts_with("Default__"))
-                statics_ = object;
+        if (dilate_ && !statics_)
+            statics_ = ue.firstObject([&](std::uintptr_t object) { return ue.isA(object, "GameplayStatics") && ue.isDefault(object); });
     }
     std::vector<std::uint8_t> params(16, 0);
     for (const auto& p : dilate_ ? ue.fields(dilate_) : decltype(ue.fields(dilate_)){}) {

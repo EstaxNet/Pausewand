@@ -611,24 +611,39 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
     keyPen.right(right - h - 14.0f * s, mid - h / 2.0f, h, th().muted, closeHint);
 }
 
+// A section shown in the list or the rail: its place among the home page's rows, whether it is the one open, and whether
+// the arrows are on it (at home only).
+struct ShownSection {
+    std::size_t index;
+    const Row& row;
+    bool open, focused;
+};
+
+// The sections that `height` holds, each `size` high and `gap` apart: more of them than that (a larger text size), and they
+// scroll, the selected one kept in view (the one open, inside a page).
+std::vector<ShownSection> shownSections(const Menu& menu, float height, float size, float gap)
+{
+    const Page& root = *menu.path().front();
+    const bool atHome = menu.path().size() == 1;
+    const Page* const open = atHome ? nullptr : menu.path()[1];
+    const auto rows = root.rows();
+    const auto capacity = static_cast<std::size_t>(std::max(1.0f, (height + gap) / (size + gap)));
+    std::vector<ShownSection> shown;
+    for (std::size_t i = firstVisible(root.selected(), rows.size(), capacity); i < rows.size() && shown.size() < capacity; ++i) {
+        const Link* link = std::get_if<Link>(&rows[i].kind);
+        shown.push_back({i, rows[i], link && link->page.get() == open, atHome && i == root.selected()});
+    }
+    return shown;
+}
+
 // The sections: the rows of the home page. The one open is filled; at home, the selected one has the focus ring.
 void sections(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, float s)
 {
     card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
     const Pen label{draw, fonts.regular, 17.0f * s};
-    const Page& root = *menu.path().front();
-    const bool atHome = menu.path().size() == 1;
-    const Page* open = atHome ? nullptr : menu.path()[1];
     const float rowHeight = 46.0f * s, gap = 4.0f * s, pad = 10.0f * s;
     float y = box.y0 + pad;
-    const auto rows = root.rows();
-    const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (box.height() - pad * 2.0f + gap) / (rowHeight + gap)));
-    const std::size_t first = firstVisible(root.selected(), rows.size(), capacity);
-    for (std::size_t i = first; i < std::min(rows.size(), first + capacity); ++i) {
-        const Row& row = rows[i];
-        const Link* link = std::get_if<Link>(&row.kind);
-        const bool isOpen = link && link->page.get() == open;
-        const bool focused = atHome && i == root.selected();
+    for (const auto& [i, row, isOpen, focused] : shownSections(menu, box.height() - pad * 2.0f, rowHeight, gap)) {
         const Box line{box.x0 + pad, y, box.x1 - pad, y + rowHeight};
         spot(line, Spot::Section, i);
         if (focused)
@@ -1242,21 +1257,9 @@ float keptShare(float width, const Frame& frame)
 void rail(ImDrawList& draw, const Box& box, const Menu& menu, float s)
 {
     card(draw, box, th().radiusCard * s, th().card, th().border, 1.0f);
-    const Page& root = *menu.path().front();
-    const bool atHome = menu.path().size() == 1;
-    const Page* open = atHome ? nullptr : menu.path()[1];
     const float side = 54.0f * s, gap = 10.0f * s;
-    // More sections than the rail holds (a larger text size): it scrolls as the sections' list does, keeping the
-    // selected one in view (the one open, inside a page).
-    const auto rows = root.rows();
-    const std::size_t capacity = static_cast<std::size_t>(std::max(1.0f, (box.height() - 24.0f * s + gap) / (side + gap)));
-    const std::size_t first = firstVisible(root.selected(), rows.size(), capacity);
     float y = box.y0 + 12.0f * s;
-    for (std::size_t index = first; index < std::min(rows.size(), first + capacity); ++index) {
-        const Row& row = rows[index];
-        const Link* link = std::get_if<Link>(&row.kind);
-        const bool isOpen = link && link->page.get() == open;
-        const bool focused = atHome && index == root.selected(); // at home, the section the arrows are on
+    for (const auto& [index, row, isOpen, focused] : shownSections(menu, box.height() - 24.0f * s, side, gap)) {
         const float x = (box.x0 + box.x1 - side) / 2.0f;
         spot({x, y, x + side, y + side}, Spot::Section, index);
         if (isOpen || focused)
@@ -1539,7 +1542,6 @@ void tiles(ImDrawList& draw, const Fonts& fonts, const Box& box, const Page& pag
     }
 }
 
-// The focused tile, the quantity, the command, the checked tiles, the keys.
 // The commands, on the checked tiles or the focused one: Enter's in white, Delete's outlined in red beside it, then what
 // this game version lacks of them. Drawn from `y`; returns where what follows starts.
 float tileCommands(ImDrawList& draw, const Pen& button, const Pen& small, const Pen& body, const Menu& menu, float x, float y,
@@ -1611,16 +1613,21 @@ void gridControls(ImDrawList& draw, const Fonts& fonts, const Box& controls, con
     const float half = controls.x0 + controls.width() / 2.0f;
     const float third = controls.x0 + controls.width() * 0.68f;
     const float second = page.alternateVerb().empty() ? half : controls.x0 + controls.width() * 0.36f;
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 38.0f * s, 30.0f * s, "Enter", page.verb());
+    // One of the four lines' hints, from `x`.
+    const auto hint = [&](float x, int line, const char* name, const auto& what) {
+        keyHint(draw, key, x, controls.y0 + (38.0f + 32.0f * static_cast<float>(line)) * s, 30.0f * s, name, what);
+    };
+    const float left = controls.x0 + pad;
+    hint(left, 0, "Enter", page.verb());
     if (!page.alternateVerb().empty())
-        keyHint(draw, key, second, controls.y0 + 38.0f * s, 30.0f * s, "Del", page.alternateVerb());
-    keyHint(draw, key, page.alternateVerb().empty() ? half : third, controls.y0 + 38.0f * s, 30.0f * s, "Space", "Check");
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 70.0f * s, 30.0f * s, "Arrows", "Move");
-    keyHint(draw, key, half, controls.y0 + 70.0f * s, 30.0f * s, "Tab", "Group");
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 102.0f * s, 30.0f * s, "Backspace", "Erase");
-    keyHint(draw, key, half, controls.y0 + 102.0f * s, 30.0f * s, "Esc", page.search().empty() ? "Back" : "Clear search");
-    keyHint(draw, key, controls.x0 + pad, controls.y0 + 134.0f * s, 30.0f * s, "Ctrl+F", "Favorite");
-    keyHint(draw, key, half, controls.y0 + 134.0f * s, 30.0f * s, "Ctrl+S", "Sort");
+        hint(second, 0, "Del", page.alternateVerb());
+    hint(page.alternateVerb().empty() ? half : third, 0, "Space", "Check");
+    hint(left, 1, "Arrows", "Move");
+    hint(half, 1, "Tab", "Group");
+    hint(left, 2, "Backspace", "Erase");
+    hint(half, 2, "Esc", page.search().empty() ? "Back" : "Clear search");
+    hint(left, 3, "Ctrl+F", "Favorite");
+    hint(half, 3, "Ctrl+S", "Sort");
 }
 
 // Quantity: the steps, the current one lit. Drawn from `y`; returns where what follows starts.
@@ -1670,6 +1677,7 @@ void checkedList(ImDrawList& draw, const Pen& heading, const Pen& small, const P
     }
 }
 
+// The focused tile, the quantity, the command, the checked tiles, the keys.
 void tileSide(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& menu, float s)
 {
     const Page& page = menu.current();

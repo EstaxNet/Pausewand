@@ -169,7 +169,7 @@ std::string callForEach(const xm::unreal::Reader& ue, const PwHost& host, std::u
 // Whether an object is what others are made from (a class's default object), not one of the world.
 inline bool isDefault(const xm::unreal::Reader& ue, std::uintptr_t object)
 {
-    return ue.nameOf(object).starts_with("Default__");
+    return ue.isDefault(object);
 }
 
 // Whether two places are within `cm` of each other.

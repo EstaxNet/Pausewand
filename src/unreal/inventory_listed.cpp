@@ -3,13 +3,13 @@
 // each are carried.
 
 #include "core/unreal.hpp"
+#include "core/lower_case.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/inventory.hpp"
 
 #include <windows.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <format>
 #include <optional>
@@ -49,10 +49,9 @@ std::string callInPasses(std::uintptr_t object, std::uintptr_t function, std::ve
 }
 
 // A name as the engine compares it: without its case (it spells a name as it first met it).
-std::string folded(std::string name)
+std::string folded(std::string_view name)
 {
-    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return name;
+    return lowered(name);
 }
 
 } // namespace
@@ -95,9 +94,7 @@ std::optional<std::vector<std::string>> Inventory::translated(Reader& ue, const 
 // The pictures: where each row of every table of the catalog's structure keeps its own, by the row's name (folded).
 std::unordered_map<std::string, std::uintptr_t> Inventory::listedPictures(Reader& ue)
 {
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> tables; // table, its RowMap
-    std::unordered_map<std::uintptr_t, std::uintptr_t> defaults;
-    const std::uintptr_t rowStruct = findRowTables(ue, tables, defaults, manifest_.catalogClass);
+    const auto [rowStruct, tables, defaults] = findRowTables(ue, manifest_.catalogClass);
     const auto fields = rowStruct ? ue.fields(rowStruct) : std::vector<Field>{};
     const auto picture = std::ranges::find(fields, manifest_.iconField, &Field::name);
     iconSoft_ = picture != fields.end() && picture->type == "SoftObjectProperty";
@@ -187,7 +184,7 @@ void Inventory::buildListed(Reader& ue)
         if (!texts[i].empty())
             described.emplace(definition, texts[i]);
     }
-    std::ranges::sort(items, {}, [](const CatalogItem& item) { return std::tie(item.category, item.title); });
+    sortCatalog(items);
     access_.log(std::format("inventory: catalog of {} listed items, {} without a name, {} rows of pictures", items.size(), unnamed, pictures.size()));
     const std::lock_guard guard(lock_);
     catalog_ = std::move(items);
@@ -241,10 +238,8 @@ void Inventory::readListed(Reader& ue, std::uintptr_t inventory)
         if (count > 0)
             list.push_back({.object = items[i].definition, .definition = items[i].definition, .title = items[i].title, .count = count});
     }
-    std::ranges::stable_sort(list, {}, &CarriedItem::title);
     listedRead_ = std::chrono::steady_clock::now();
-    const std::lock_guard guard(lock_);
-    carried_ = std::move(list);
+    publishCarried(std::move(list));
 }
 
 } // namespace xm::unreal

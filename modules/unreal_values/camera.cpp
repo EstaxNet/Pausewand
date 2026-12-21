@@ -5,7 +5,7 @@
 #include "core/unreal.hpp"
 #include "unreal/calls.hpp"
 #include "../common/free_camera.hpp"
-#include "../common/lower_case.hpp"
+#include "core/lower_case.hpp"
 
 #include <windows.h>
 #include <timeapi.h>
@@ -181,7 +181,7 @@ int virtualKey(const std::string& name)
 // combat stance: a locomotion system's crouch), faster (sprint).
 std::vector<Key>* actionKeys(Bindings& out, const std::string& original, bool stance = false)
 {
-    const std::string name = xm::modules::lowered(original);
+    const std::string name = xm::lowered(original);
     if (name.contains("jump"))
         return &out.up;
     if (name.contains("crouch") || (stance && name.contains("stance") && !name.contains("combat") && !name.contains("distance")))
@@ -203,10 +203,7 @@ Bindings readLegacyBindings(const Reader& ue, bool lettersByPlace)
     static std::uintptr_t settingsClass = 0, settings = 0;
     if (!settings || !ue.itemOf(settings) || ue.classOf(settings) != settingsClass) {
         settingsClass = ue.findClass("InputSettings");
-        settings = 0;
-        for (std::size_t i = 0, count = settingsClass ? ue.objectCount() : 0; i < count && !settings; ++i)
-            if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == settingsClass)
-                settings = object;
+        settings = settingsClass ? ue.firstObject([&](std::uintptr_t object) { return ue.classOf(object) == settingsClass; }) : 0;
     }
     const auto list = [&](const char* field, const char* structName, auto&& each) {
         const std::int32_t at = settings ? ue.offsetOf(settingsClass, field) : -1;
@@ -247,7 +244,7 @@ Bindings readLegacyBindings(const Reader& ue, bool lettersByPlace)
         }
     };
     list("AxisMappings", "InputAxisKeyMapping", [&](const std::string& axis, float scale, const Key& key) {
-        const std::string name = xm::modules::lowered(axis);
+        const std::string name = xm::lowered(axis);
         if (!name.starts_with("move") || scale == 0)
             return;
         if (name.contains("forward") || name.ends_with("_y"))
@@ -301,7 +298,7 @@ Bindings readBindings(const Reader& ue, std::uintptr_t controller)
         const Key key = keyOf(ue.name(keyName), true);
         if (!action || (!key.vk && !key.scan))
             continue;
-        const std::string name = xm::modules::lowered(ue.nameOf(action));
+        const std::string name = xm::lowered(ue.nameOf(action));
         if (std::vector<Key>* keys = actionKeys(out, name)) {
             keys->push_back(key);
         } else if (name.ends_with("_move") || name == "move") {
@@ -437,16 +434,6 @@ private:
         return hooked_;
     }
 
-    // The class default object static functions are called on ("Default__GameplayStatics").
-    std::uintptr_t defaults(const std::string& className)
-    {
-        const std::string wanted = "Default__" + className;
-        for (std::size_t i = 0, count = ue_->objectCount(); i < count; ++i)
-            if (const std::uintptr_t object = ue_->object(i); object && ue_->nameOf(object) == wanted)
-                return object;
-        return 0;
-    }
-
     bool call(std::uintptr_t object, Call& what, const char* name)
     {
         if (const std::string failed = calls::call(object, what.function, what.bytes.data()); !failed.empty()) {
@@ -459,7 +446,7 @@ private:
     void open()
     {
         if (!statics_)
-            statics_ = defaults("GameplayStatics");
+            statics_ = ue_->defaultObject("GameplayStatics");
         const std::int32_t managerOffset = ue_->offsetOf(ue_->classOf(controller_), "PlayerCameraManager");
         std::uintptr_t manager = 0;
         if (managerOffset > 0)
@@ -730,7 +717,7 @@ private:
             return;
         lastHide_ = now;
         if (!widgets_)
-            widgets_ = defaults("WidgetBlueprintLibrary");
+            widgets_ = ue_->defaultObject("WidgetBlueprintLibrary");
         auto all = prepare(*ue_, widgets_, "GetAllWidgetsOfClass");
         const std::uintptr_t userWidget = ue_->findClass("UserWidget");
         if (!all || !userWidget)

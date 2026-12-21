@@ -161,10 +161,11 @@ ZydisDecoder x64Decoder()
 // last call.
 std::vector<std::uintptr_t> callsOf(const Image& image, std::uintptr_t function)
 {
+    constexpr int kMostInstructions = 200; // no ret by then: not one of the short functions looked at
     const ZydisDecoder decoder = x64Decoder();
     std::vector<std::uintptr_t> calls;
     std::uintptr_t at = function;
-    for (int i = 0; i < 200 && image.inCode(at); ++i) {
+    for (int i = 0; i < kMostInstructions && image.inCode(at); ++i) {
         const auto* code = reinterpret_cast<const std::uint8_t*>(at);
         ZydisDecodedInstruction instruction{};
         if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, code, 16, &instruction)))
@@ -645,22 +646,30 @@ std::string wrap(std::string_view chunk)
     return std::format("local r = (function() {}\nend)() if r == nil then return '' end return tostring(r)", chunk);
 }
 
+// `job` queued for the game's main thread and waited for; false when no script update took it in time (a loading screen,
+// the game closing): dropped. One under way is waited out: it ends soon.
+static bool ranInTime(const std::shared_ptr<Job>& job, int timeoutMs)
+{
+    std::unique_lock lock(g_mutex);
+    g_queue.push_back(job);
+    const auto done = [&] { return job->done; };
+    if (g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), done))
+        return true;
+    if (!job->started) {
+        std::erase(g_queue, job);
+        return false;
+    }
+    g_doneSignal.wait(lock, done);
+    return true;
+}
+
 bool runNative(std::function<void()> work, int timeoutMs)
 {
     if (!g_original || GetCurrentThreadId() == g_mainThread)
         return false;
     auto job = std::make_shared<Job>();
     job->native = std::move(work);
-    std::unique_lock lock(g_mutex);
-    g_queue.push_back(job);
-    if (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return job->done; })) {
-        if (!job->started) {
-            std::erase(g_queue, job);
-            return false;
-        }
-        g_doneSignal.wait(lock, [&] { return job->done; });
-    }
-    return job->ok;
+    return ranInTime(job, timeoutMs) && job->ok;
 }
 
 float* rpgParam(std::string_view name)
@@ -786,15 +795,9 @@ bool run(std::string_view chunk, std::string& out, int timeoutMs, bool devMode)
     auto job = std::make_shared<Job>();
     job->text = wrap(chunk);
     job->devMode = devMode;
-    std::unique_lock lock(g_mutex);
-    g_queue.push_back(job);
-    if (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return job->done; })) {
-        if (!job->started) { // not started (no update since: a loading screen, the game closing): dropped
-            std::erase(g_queue, job);
-            out = std::format("no script update within {} ms (a loading screen?)", timeoutMs);
-            return false;
-        }
-        g_doneSignal.wait(lock, [&] { return job->done; }); // under way: it ends soon
+    if (!ranInTime(job, timeoutMs)) {
+        out = std::format("no script update within {} ms (a loading screen?)", timeoutMs);
+        return false;
     }
     out = job->out;
     return job->ok;

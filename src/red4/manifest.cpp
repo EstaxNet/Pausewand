@@ -2,11 +2,11 @@
 
 #include "core/manifest.hpp" // versionNumbers, newerMenuNeeded
 #include "core/manifest_syntax.hpp"
+#include "core/read_number.hpp"
 
 #include <algorithm>
 #include <array>
 #include <set>
-#include <charconv>
 #include <cmath>
 #include <format>
 #include <sstream>
@@ -65,8 +65,7 @@ std::vector<Line>& onPage(const syntax::Row& row, std::vector<Line>& player, std
 bool periodOf(const std::string& text, int& every)
 {
     every = 0;
-    return text.empty() ||
-           (std::from_chars(text.data(), text.data() + text.size(), every).ptr == text.data() + text.size() && every >= kMinEvery);
+    return text.empty() || (readNumber(text, every) && every >= kMinEvery);
 }
 
 // A switch's or a hold's calls before " / " and after it ("" when there is no " / ").
@@ -90,7 +89,6 @@ bool identifier(std::string_view text)
     return !std::isdigit(static_cast<unsigned char>(text.front()));
 }
 
-// Every call of a row read, so that a manifest's mistake is said when it is read rather than when the row is used.
 // Every call of a row read; each $name it uses kept before by one of its calls (or by the row's on calls, in `known`,
 // for its off calls): a mistyped name is said here rather than making a call do nothing in the game.
 bool callsRead(const std::string& text, std::string& error, std::set<std::string>& known)
@@ -133,8 +131,7 @@ bool numbersOf(const syntax::Setting& line, const std::string& name, std::size_t
     numbers.clear();
     for (const std::string& text : texts) {
         double value = 0;
-        const auto [end, failure] = std::from_chars(text.data(), text.data() + text.size(), value);
-        if (failure != std::errc{} || end != text.data() + text.size() || !std::isfinite(value)) // from_chars takes inf, nan
+        if (!readNumber(text, value) || !std::isfinite(value)) // from_chars takes inf, nan
             return false;
         numbers.push_back(value);
     }
@@ -281,6 +278,25 @@ std::string choiceName(const Line& choice, float value)
     return choice.amounts ? std::format("{}{}", kAmounts, value) : syntax::factorName(value);
 }
 
+// What lines say together that they cannot: "" when nothing.
+std::string crossLineError(const Manifest& manifest)
+{
+    for (const auto& [line, key] : kFromTheCharacter)
+        if (!(manifest.*line).empty() && (manifest.position.empty() || manifest.facing.empty()))
+            return std::string(key) + " needs the position and facing lines (where the character stands and faces)";
+    for (const auto* buttons : {&manifest.calls, &manifest.worldCalls})
+        if (manifest.teleport.empty() && std::ranges::any_of(*buttons, &Line::place))
+            return "a button with +place needs the position and teleport lines";
+    for (const auto& [first, second, why] : kPairs)
+        if ((manifest.*first).empty() != (manifest.*second).empty())
+            return std::string(why);
+    if (manifest.give.empty() != manifest.groups.empty() || (manifest.give.empty() && !manifest.remove.empty()))
+        return "the Add items page needs give and group lines together, and the Inventory's remove needs them too";
+    if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine4" || manifest.addresses.empty())
+        return "a REDengine 4 manifest needs game, exe, engine redengine4 and addresses";
+    return {};
+}
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     const auto read = syntax::lines(text, error);
@@ -289,6 +305,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     Manifest manifest;
     int order = 0;
     for (const syntax::Line& line : *read) {
+        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
+            if (!error.empty())
+                return std::nullopt;
+            continue;
+        }
         ++order;
         std::string key = line.kind;
         std::string rest = line.rest;
@@ -303,10 +324,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         };
         std::string why; // what the grammar refused in a row, said after the line's usage
         const auto said = [&](std::string usage) { return bad(why.empty() ? usage : usage + ": " + why); };
-        std::string* single = nullptr;
-        for (const auto& [name, field] : kSingleKeys)
-            if (key == name)
-                single = &(manifest.*field);
+        std::string* const single = syntax::fieldNamed(manifest, kSingleKeys, key);
         if (single) {
             if (rest.empty())
                 return bad(key + " needs a value");
@@ -354,13 +372,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                             "<on calls with {factor}, {bonus}, {inverse} | {amount}> / <off calls>");
             onPage(*row, manifest.choices, manifest.worldChoices).push_back(std::move(choice));
         } else if (key == "show") {
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {}, {}, why) || !callsRead(row->payload, why))
+            const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+            if (!row || !callsRead(row->payload, why))
                 return said("show <label> <calls>");
             manifest.shows.push_back({row->label, row->payload, {}});
         } else if (key == "amount") {
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
-            if (!row || !syntax::onlyKnown(*row, {"default"}, {}, why) || row->option("default").empty() ||
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"default"}, {}, why);
+            if (!row || row->option("default").empty() ||
                 !callsRead(row->payload, why))
                 return said("amount [world] <label> default=<amount> <calls>");
             onPage(*row, manifest.amounts, manifest.worldAmounts).push_back({row->label, row->payload, row->option("default")});
@@ -374,8 +392,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "mark") {
             constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [unless <Getter>]";
-            const auto row = syntax::row(rest, syntax::Pages::Player, why);
-            if (!row || !syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure"}, why) || row->option("icon").empty())
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "treasure"}, why);
+            if (!row || row->option("icon").empty())
                 return said(usage);
             MarkLine mark{.label = row->label, .icon = row->option("icon"), .hostile = row->flags.contains("hostile"),
                           .treasure = row->flags.contains("treasure")};
@@ -451,49 +469,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!syntax::firstWord(rest, type, group) || group.empty() || !identifier(type))
                 return bad("group <item type> <group>");
             manifest.groups[type] = group;
-        } else if (key == "describe") {
-            std::string row, explanation;
-            if (!syntax::describeLine(rest, row, explanation))
-                return bad("describe <row text> <its line>");
-            manifest.descriptions[row] = explanation;
-        } else if (key == "section") {
-            auto section = syntax::section(rest, why);
-            if (!section)
-                return said(std::string(syntax::kSectionUsage));
-            manifest.sections.push_back(std::move(*section));
-        } else if (key == "requires") {
-            manifest.requiredMenu = rest;
-            if (!versionNumbers(rest))
-                return bad("requires <menu version>");
-            if (error = newerMenuNeeded(rest); !error.empty())
-                return std::nullopt;
         } else {
             return bad("unknown line " + key);
         }
     }
-    for (const auto& [line, key] : kFromTheCharacter)
-        if (!(manifest.*line).empty() && (manifest.position.empty() || manifest.facing.empty())) {
-            error = std::string(key) + " needs the position and facing lines (where the character stands and faces)";
-            return std::nullopt;
-        }
-    for (const auto* buttons : {&manifest.calls, &manifest.worldCalls})
-        if (manifest.teleport.empty() && std::ranges::any_of(*buttons, &Line::place)) {
-            error = "a button with +place needs the position and teleport lines";
-            return std::nullopt;
-        }
-    for (const auto& [first, second, why] : kPairs)
-        if ((manifest.*first).empty() != (manifest.*second).empty()) {
-            error = why;
-            return std::nullopt;
-        }
-    if (manifest.give.empty() != manifest.groups.empty() || (manifest.give.empty() && !manifest.remove.empty())) {
-        error = "the Add items page needs give and group lines together, and the Inventory's remove needs them too";
+    if (error = crossLineError(manifest); !error.empty())
         return std::nullopt;
-    }
-    if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine4" || manifest.addresses.empty()) {
-        error = "a REDengine 4 manifest needs game, exe, engine redengine4 and addresses";
-        return std::nullopt;
-    }
     return manifest;
 }
 

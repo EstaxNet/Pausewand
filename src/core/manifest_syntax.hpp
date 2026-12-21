@@ -88,6 +88,9 @@ std::optional<PinKind> pinKind(const Setting& line);
 // The parts of a row line's rest, on the pages a kind of row may go on. None, with `error`, when there is no
 // label, a quote is not closed, the page is Pausewand's, or nothing follows the label and the options.
 std::optional<Row> row(std::string_view rest, Pages pages, std::string& error);
+// The same, with none but those options and flags: refused too, `why` naming the one it does not know.
+std::optional<Row> row(std::string_view rest, Pages pages, std::initializer_list<std::string_view> options,
+                       std::initializer_list<std::string_view> flags, std::string& why);
 
 // Whether the row has only options and flags among these (each kind of line has its own); false with the first
 // other one said in `unknown` ("unknown option size", "unknown flag +loud").
@@ -114,6 +117,25 @@ inline constexpr std::string_view kSectionUsage = "section <title> <row text> [r
 // A describe line's rest: the row's text, then its line (quoted whole, "Health comes back...": its quotes off; else as
 // written); false when either is missing or the line empty.
 bool describeLine(std::string_view rest, std::string& row, std::string& line);
+
+// The lines that say the same in every kit reading them here: describe, section and requires.
+struct Common {
+    std::map<std::string, std::string>& descriptions;
+    std::vector<Section>& sections;
+    std::string& requiredMenu;
+};
+// Whether `line` is one of them: read into `into`, `error` then saying why it is refused, "" when it is not.
+bool commonLine(const Line& line, const Common& into, std::string& error);
+
+// The manifest's field that `keys` names `key` (a line whose rest is one value); null when none does.
+template <typename Manifest, typename Field, std::size_t kCount>
+Field* fieldNamed(Manifest& manifest, const std::pair<std::string_view, Field Manifest::*> (&keys)[kCount], std::string_view key)
+{
+    for (const auto& [name, field] : keys)
+        if (key == name)
+            return &(manifest.*field);
+    return nullptr;
+}
 
 // A button's pick= value: the action choice row it is one option of, rather than a row of its own
 // (modules/common/action_choice.hpp makes the row): its row's label and description (the menu's own texts).

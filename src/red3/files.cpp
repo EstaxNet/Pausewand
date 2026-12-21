@@ -18,6 +18,7 @@
 // version 162, from 164 UTF-8 bytes masked by the key's low byte.
 #include "red3/files.hpp"
 
+#include "core/lower_case.hpp"
 #include "cry/pak.hpp" // its decoder of pixels
 
 #define STBI_ONLY_PNG // only its zlib reader is used
@@ -131,14 +132,6 @@ std::uint16_t u16(const std::string& bytes, std::size_t at)
     return value;
 }
 
-std::string lowercase(std::string_view text)
-{
-    std::string out(text);
-    for (char& c : out)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
-
 // A count as the texts file packs it: 6 bits first, then 7 per byte; from the third byte, one under 128 ends it.
 std::uint32_t packedCount(const std::string& data, std::size_t& at)
 {
@@ -237,13 +230,13 @@ std::unordered_map<std::string, Texture> textureIndex(const std::filesystem::pat
     const auto entries = fileBytes(cache, entriesAt, entriesSize);
     if (!names || !entries)
         return textures;
-    const std::string wanted = lowercase(part);
+    const std::string wanted = lowered(part);
     for (std::size_t at = 0; at < entries->size(); at += kCacheEntry) {
         const std::uint32_t nameAt = u32(*entries, at + kEntryName);
         if (nameAt >= names->size())
             continue;
         const char* text = names->data() + nameAt;
-        const std::string name = lowercase(std::string_view(text, strnlen(text, names->size() - nameAt)));
+        const std::string name = lowered(std::string_view(text, strnlen(text, names->size() - nameAt)));
         const std::size_t found = name.find(wanted);
         if (found == std::string::npos)
             continue;

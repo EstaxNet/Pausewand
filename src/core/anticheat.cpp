@@ -1,7 +1,6 @@
 #include "core/anticheat.hpp"
 
-#include <algorithm>
-#include <cctype>
+#include "core/lower_case.hpp"
 #include <utility>
 
 namespace xm {
@@ -20,8 +19,7 @@ constexpr std::pair<std::string_view, std::string_view> kClients[] = {
 
 std::optional<std::string> antiCheatOf(std::string_view moduleName)
 {
-    std::string lower(moduleName);
-    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string lower = lowered(moduleName);
     for (const auto& [prefix, name] : kClients)
         if (lower.starts_with(prefix))
             return std::string(name);
