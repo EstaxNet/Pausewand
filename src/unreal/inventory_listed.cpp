@@ -309,7 +309,7 @@ void Inventory::readListed(Reader& ue, std::uintptr_t inventory)
     const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), manifest_.counted.function) : 0;
     const std::int32_t at = returnOffset(ue, function);
     std::string failed = at < 0 ? "no function " + manifest_.counted.function : "";
-    if (countParams_.size() != items.size() && failed.empty()) {
+    if ((countParams_.size() != items.size() || countPawn_ != owner_.pawn) && failed.empty()) {
         std::vector<std::vector<std::uint8_t>> blocks(items.size());
         for (std::size_t i = 0; i < items.size() && failed.empty(); ++i) {
             std::vector<std::string> args = manifest_.counted.args;
@@ -319,7 +319,7 @@ void Inventory::readListed(Reader& ue, std::uintptr_t inventory)
             failed = calls::fillParams(ue, access_.read, function, args, blocks[i]);
         }
         if (failed.empty())
-            countParams_ = std::move(blocks);
+            countParams_ = std::move(blocks), countPawn_ = owner_.pawn;
     }
     if (failed.empty())
         failed = callInPasses(object, function, countParams_);

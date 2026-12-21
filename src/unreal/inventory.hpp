@@ -217,6 +217,7 @@ private:
     // the parameters of the call counting it, made once.
     std::vector<std::array<std::uint32_t, 2>> listedNames_;
     std::vector<std::vector<std::uint8_t>> countParams_;
+    std::uintptr_t countPawn_ = 0; // the character countParams_ were made for ({pawn}): made again for another
     std::vector<std::vector<std::uint8_t>> listedPictures_; // pictures by path: each soft reference's parameter block, kept
     std::chrono::steady_clock::time_point listedRead_{}; // when they were last counted, none since an add: long to count
     std::unordered_map<std::uintptr_t, std::string> rowTags_; // names model: row -> its id, the texts' cache key (worker)
