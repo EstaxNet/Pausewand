@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-21
+
 ### Added
 
 - World page: the time of day, the weather and the season are each one choice instead of a button per option (a button's `pick=` in every engine's manifest); the option is applied once the choice stays on it a moment or the menu closes, never one gone past on the way.
