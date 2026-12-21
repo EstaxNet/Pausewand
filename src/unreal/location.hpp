@@ -41,6 +41,19 @@ inline std::optional<Location> parseLocation(std::string_view text)
     return second ? std::optional(Location{*first, *second}) : std::nullopt;
 }
 
+// The pointer at `offset` in an object of `size` bytes, null when it cannot be read; none past the object's end (another
+// object's memory: a character of a class without that place). `read(address, out, bytes)`.
+template <class Read>
+std::optional<std::uintptr_t> pointerAt(const Read& read, std::uintptr_t object, std::int32_t size, std::int32_t offset)
+{
+    std::uintptr_t pointed = 0;
+    if (offset < 0 || offset + static_cast<std::int32_t>(sizeof(pointed)) > size)
+        return std::nullopt;
+    if (!read(object + static_cast<std::uintptr_t>(offset), &pointed, sizeof(pointed)))
+        pointed = 0;
+    return pointed;
+}
+
 inline std::string locationText(const Location& at)
 {
     return at.inner < 0 ? std::format("+0x{:X}", at.offset) : std::format("+0x{:X}>+0x{:X}", at.offset, at.inner);

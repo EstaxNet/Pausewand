@@ -236,12 +236,12 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
             return 0;
         if (name.contains('>')) {
             const auto at = parseLocation(name);
-            std::uintptr_t pointed = 0;
             // Past the owner's end, another object's memory: the character ("-") may be of a class without that place.
-            if (!at || at->offset + static_cast<std::int32_t>(sizeof(pointed)) > ue.structSize(structure))
+            const auto pointer = at ? pointerAt(access_.read, item.owner, ue.structSize(structure), at->offset) : std::nullopt;
+            if (!pointer)
                 return 0;
             const std::uintptr_t field = item.owner + static_cast<std::uintptr_t>(at->offset);
-            access_.read(field, &pointed, sizeof(pointed));
+            const std::uintptr_t pointed = *pointer;
             // Watched from now on, even null: the game may free what it points to and make another.
             item.mapField = field;
             item.mapData = pointed;

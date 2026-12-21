@@ -110,6 +110,30 @@ std::uintptr_t fieldAddress(const xm::unreal::Reader& ue, const PwHost& host, st
     return at ? at->address : 0;
 }
 
+namespace {
+
+// A path's last step that the engine does not describe, a float by its offset: "+0x1A4" on the object, or behind a native
+// pointer of the object's, "+0x650>+0x148" (a model the engine does not describe).
+std::optional<FieldAt> nativeFloat(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t structure,
+                                   std::string_view name)
+{
+    const auto out = xm::unreal::parseLocation(name);
+    if (!out)
+        return std::nullopt;
+    std::uintptr_t address = object + static_cast<std::uintptr_t>(out->offset);
+    if (out->inner >= 0) {
+        const auto pointed = xm::unreal::pointerAt(readerOf(host), object, ue.structSize(structure), out->offset);
+        if (!pointed || !*pointed)
+            return std::nullopt;
+        address = *pointed + static_cast<std::uintptr_t>(out->inner);
+    }
+    xm::unreal::Field number;
+    number.offset = out->inner >= 0 ? out->inner : out->offset, number.size = 4, number.type = "FloatProperty";
+    return FieldAt{address, number};
+}
+
+} // namespace
+
 std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path)
 {
     std::uintptr_t structure = object ? ue.classOf(object) : 0; // where the next name is looked for
@@ -118,23 +142,8 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
         std::string_view name = path.substr(start, end - start);
         // The last step may be a float kept out of reflection, by its offset: "+0x1A4", or behind a native pointer of the
         // object's: "+0x650>+0x148" (a model the engine does not describe).
-        if (name.starts_with("+0x")) {
-            const auto out = xm::unreal::parseLocation(name);
-            if (!out || end != path.size())
-                return std::nullopt;
-            std::uintptr_t address = object + static_cast<std::uintptr_t>(out->offset);
-            if (out->inner >= 0) {
-                // Past the object's end, another object's memory: refused, as the holder does.
-                std::uintptr_t pointed = 0;
-                if (out->offset + static_cast<std::int32_t>(sizeof(pointed)) > ue.structSize(structure) ||
-                    !readerOf(host)(object + static_cast<std::uintptr_t>(out->offset), &pointed, sizeof(pointed)) || !pointed)
-                    return std::nullopt;
-                address = pointed + static_cast<std::uintptr_t>(out->inner);
-            }
-            xm::unreal::Field number;
-            number.offset = out->inner >= 0 ? out->inner : out->offset, number.size = 4, number.type = "FloatProperty";
-            return FieldAt{address, number};
-        }
+        if (name.starts_with("+0x"))
+            return end == path.size() ? nativeFloat(ue, host, object, structure, name) : std::nullopt;
         // The last step may name an entry of a map whose keys are a byte or an int: "Stats[1]".
         int key = -1;
         if (name.find('[') != std::string_view::npos) {
