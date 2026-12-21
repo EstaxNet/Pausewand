@@ -15,8 +15,6 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <vector>
@@ -240,6 +238,12 @@ bool onlineModLoader()
     return true;
 }
 
+// A number of Pausewand.ini's [debug] section, 0 without it.
+UINT debugSetting(const std::filesystem::path& dir, const wchar_t* name)
+{
+    return GetPrivateProfileIntW(L"debug", name, 0, (dir / L"Pausewand.ini").c_str());
+}
+
 DWORD WINAPI start(LPVOID module)
 {
     wchar_t path[MAX_PATH];
@@ -253,11 +257,11 @@ DWORD WINAPI start(LPVOID module)
     xm::log("Pausewand loaded in {}", xm::utf8(std::filesystem::path(exe).filename()));
 
     // Before the game makes its Direct3D 12 device: the debug layer applies to devices made after it is on.
-    if (const UINT debugLayer = GetPrivateProfileIntW(L"debug", L"d3d12", 0, (dir / L"Pausewand.ini").wstring().c_str()))
+    if (const UINT debugLayer = debugSetting(dir, L"d3d12"))
         xm::enableD3D12DebugLayer(debugLayer >= 2); // 2: GPU-based validation too
-    if (GetPrivateProfileIntW(L"debug", L"composite", 0, (dir / L"Pausewand.ini").wstring().c_str()))
+    if (debugSetting(dir, L"composite"))
         xm::enableCompositeTest();
-    if (GetPrivateProfileIntW(L"debug", L"clear", 0, (dir / L"Pausewand.ini").wstring().c_str()))
+    if (debugSetting(dir, L"clear"))
         xm::enableClearTest();
     readMenuKey(dir);
     if (onlineModLoader() || antiCheatLoaded() || !xm::installD3D12Overlay())
@@ -281,8 +285,7 @@ DWORD WINAPI start(LPVOID module)
     xm::keepCacheFor(exe);
     xm::startSavingFiles();
     // What the player set last time, per game. The language first, before the modules make their pages.
-    const std::u8string stem = std::filesystem::path(exe).stem().u8string();
-    const std::string settings = "settings/" + std::string(stem.begin(), stem.end()) + ".txt";
+    const std::string settings = "settings/" + xm::utf8(std::filesystem::path(exe).stem()) + ".txt";
     const std::string saved = xm::files().read(settings).value_or("");
     g_languageChoice = savedLanguageChoice(saved);
     applyLanguageChoice(g_languageChoice);

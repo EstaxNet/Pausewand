@@ -1,6 +1,8 @@
 #include "core/report.hpp"
 
 #include "core/lower_case.hpp"
+#include "core/utf8_text.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <format>
@@ -131,11 +133,7 @@ std::string withoutName(std::string text, const std::string& name)
 
 std::string cut(const std::string& text, std::size_t bytes)
 {
-    if (text.size() <= bytes)
-        return text;
-    while (bytes > 0 && (static_cast<unsigned char>(text[bytes]) & 0xC0) == 0x80) // inside a character: back to its start
-        --bytes;
-    return text.substr(0, bytes);
+    return text.substr(0, wholeCharacters(text, bytes));
 }
 
 std::string scrubbed(std::string text, const std::string& profile)

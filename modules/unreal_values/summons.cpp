@@ -210,7 +210,6 @@ std::vector<std::uintptr_t> lookAtCharacters(const xm::unreal::Reader& ue)
     return fresh;
 }
 
-// The new characters near a place asked for become the summoned ones; the dead and gone are let go; the counts follow.
 void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t pawn);
 
 // A line's name as its tile shows it: the game's own, else the line's title.
@@ -230,8 +229,6 @@ void adopt(const xm::unreal::Reader& ue, std::size_t line, std::uintptr_t creatu
     g_known.insert_or_assign(creature, index); // not new to the next look: one still awaited beside it would take it too
 }
 
-// shortcut: another character appearing there in those seconds (an enemy arriving) is taken too; a summoner
-// giving back the made character would be exact, when a game's has one.
 // Another character (a save loaded): the places asked were the last world's, its characters are not the ones asked; the
 // steps waiting and the creatures being killed belong to it. Its InternalIndex too: a save loaded may make the new
 // character at the old one's address.
@@ -248,6 +245,9 @@ void forgetOnLoad(std::uintptr_t pawn)
     }
 }
 
+// The new characters near a place asked for become the summoned ones; the dead and gone are let go; the counts follow.
+// shortcut: another character appearing there in those seconds (an enemy arriving) is taken too; a summoner
+// giving back the made character would be exact, when a game's has one.
 void claim(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     forgetOnLoad(pawn);
@@ -772,9 +772,6 @@ void sayFailed(std::size_t line, const std::string& why)
     g_host->notify(xm::trf("{} cannot be summoned", g_lines[line].shownTitle()).c_str());
 }
 
-// The next tile waiting, once the creatures of the last one have appeared: one tile at a time, so that what appears
-// near the place asked is that tile's, and no definition is loaded while the game still loads the last ones (which
-// waits for every load under way: three bosses asked for 3 s apart crashed the game once).
 // The creatures Remove killed, watched until gone or dead (logged), hit again meanwhile at their pace (each second, or
 // every kDyingRetryMs for a game's own death), given up after kKillingMs or kDyingMs.
 void watchDying(const xm::unreal::Reader& ue, unsigned long long now)
@@ -800,6 +797,9 @@ void watchDying(const xm::unreal::Reader& ue, unsigned long long now)
     });
 }
 
+// The next tile waiting, once the creatures of the last one have appeared: one tile at a time, so that what appears
+// near the place asked is that tile's, and no definition is loaded while the game still loads the last ones (which
+// waits for every load under way: three bosses asked for 3 s apart crashed the game once).
 void next(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     forgetOnLoad(pawn); // first: a load meanwhile drops the steps waiting, made in the world gone
@@ -842,9 +842,6 @@ void run(void*, const size_t* tiles, size_t count, int quantity)
     });
 }
 
-// Takes `quantity` creatures of each tile away, the last summoned first: killed through the game's own death, which
-// leaves the game's AI nothing pointing at them. Destroyed (K2_DestroyActor) only without a way to kill: a character
-// destroyed in a fight crashed a game a few seconds later, its AI still targeting it.
 // One creature Remove takes: already gone (unsummoned), killed through the game (counted until dead, then dropped:
 // kept), or else destroyed. True when it is no longer to be counted as is; false keeps it counted (dying, or neither
 // killed nor destroyed: Remove may try again).
@@ -875,6 +872,9 @@ bool removeOne(const xm::unreal::Reader& ue, std::size_t line, Kept& kept, std::
     return destroyed;
 }
 
+// Takes `quantity` creatures of each tile away, the last summoned first: killed through the game's own death, which
+// leaves the game's AI nothing pointing at them. Destroyed (K2_DestroyActor) only without a way to kill: a character
+// destroyed in a fight crashed a game a few seconds later, its AI still targeting it.
 void remove(void*, const size_t* tiles, size_t count, int quantity)
 {
     std::vector<std::size_t> lines(tiles, tiles + count);

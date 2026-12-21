@@ -162,8 +162,6 @@ void forgetModulePicture(const std::string& key)
     g_forgotten.push_back(std::move(picture));
 }
 
-// The texture of a module's picture, made from its pixels when first drawn; null if `image` is not one, or while its
-// texture is being let go.
 void setTextureRoom(bool (*room)())
 {
     g_textureRoom = room;
@@ -174,6 +172,8 @@ bool isModulePicture(const void* image)
     return g_modulePictureSet.contains(image);
 }
 
+// The texture of a module's picture, made from its pixels when first drawn; null if `image` is not one, or while its
+// texture is being let go.
 ImTextureData* modulePictureTexture(const void* image)
 {
     if (!g_modulePictureSet.contains(image))

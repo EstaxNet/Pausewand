@@ -549,7 +549,7 @@ void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal
 {
     constexpr DWORD kPassEveryMs = 1000;
     std::thread([&holder, pass = std::move(pass)] {
-        const auto request = std::make_shared<OneRequest>(); // shared with the pass, which may run after this loop asked again
+        const auto request = std::make_shared<OneRequest>(); // shared with the pass, run on the holder's thread
         for (;; Sleep(kPassEveryMs)) {
             if (!request->ask())
                 continue;

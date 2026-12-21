@@ -1,5 +1,6 @@
 #include "red4/engine.hpp"
 
+#include "core/path_text.hpp"
 #include "core/read_number.hpp"
 #include "red4/manifest.hpp"
 
@@ -138,8 +139,12 @@ std::uintptr_t entryAddress(const std::string& text, const std::string& key)
     const std::size_t offsetAt = at == std::string::npos ? at : text.find("\"offset\": \"", at);
     if (offsetAt == std::string::npos || offsetAt > end)
         return 0;
-    const unsigned section = std::stoul(text.substr(offsetAt + 11, 4), nullptr, 16);
-    const std::uintptr_t offset = std::stoull(text.substr(offsetAt + 16, 8), nullptr, 16);
+    // "0001:00A3F1C0": its section, then its offset in it. Written otherwise (a game's update), no address.
+    unsigned section = 0;
+    std::uintptr_t offset = 0;
+    const std::string_view place = std::string_view(text).substr(offsetAt + 11);
+    if (place.size() < 13 || !readNumber(place.substr(0, 4), section, 16) || !readNumber(place.substr(5, 8), offset, 16))
+        return 0;
     const auto base = imageBase();
     const auto* nt = imageHeaders();
     return section >= 1 && section <= nt->FileHeader.NumberOfSections ? base + IMAGE_FIRST_SECTION(nt)[section - 1].VirtualAddress + offset : 0;
@@ -2074,7 +2079,7 @@ std::string install(const std::filesystem::path& addresses)
         return "";
     std::ifstream file(addresses, std::ios::binary);
     if (!file)
-        return "no address file " + addresses.string();
+        return "no address file " + utf8(addresses);
     std::ostringstream all;
     all << file.rdbuf();
     const std::string text = std::move(all).str(); // 150 MB, read once and let go

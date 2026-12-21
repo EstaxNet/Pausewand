@@ -7,6 +7,7 @@
 
 #include "core/i18n.hpp"
 #include "core/pattern.hpp"
+#include "core/utf8_text.hpp"
 #include "view/menu_view.hpp"
 
 #include <pausewand.h>
@@ -75,11 +76,9 @@ void addText(PwPage* handle, const char* label, char* buffer, size_t size, void 
 {
     if (!buffer || size == 0)
         return;
-    page(handle).text(label, [buffer] { return std::string(buffer); },
+    page(handle).text(text(label), [buffer] { return std::string(buffer); },
                       [buffer, size, changed, user](std::string value) {
-                          std::size_t length = std::min(value.size(), size - 1);
-                          while (length > 0 && length < value.size() && (static_cast<unsigned char>(value[length]) & 0xC0) == 0x80)
-                              --length; // never half a character
+                          const std::size_t length = wholeCharacters(value, size - 1);
                           std::memcpy(buffer, value.data(), length);
                           buffer[length] = '\0';
                           if (changed)
@@ -118,7 +117,7 @@ void fileList(const char* prefix, void (*each)(const char* name, void* user), vo
 void addInfo(PwPage* handle, const char* label, void (*value)(void*, char*, size_t), void* user)
 {
     if (value)
-        page(handle).info(label, [value, user] {
+        page(handle).info(text(label), [value, user] {
             char buffer[256] = {};
             value(user, buffer, sizeof(buffer));
             buffer[sizeof(buffer) - 1] = '\0';
@@ -153,14 +152,20 @@ void decoratePage(PwPage* handle, const char* icon, const char* subtitle)
 // What a module does with the tiles chosen, as the menu calls it.
 auto tilesRun(void (*run)(void*, const size_t*, size_t, int), void* user)
 {
-    return [run, user](const std::vector<std::size_t>& tiles, int quantity) { run(user, tiles.data(), tiles.size(), quantity); };
+    return [run, user](const std::vector<std::size_t>& tiles, int quantity) {
+        if (run)
+            run(user, tiles.data(), tiles.size(), quantity);
+    };
 }
 
 PwPage* addGrid(PwPage* parent, const char* title, const char* verb, void (*fill)(PwPage*, void*),
                 void (*run)(void*, const size_t*, size_t, int), void* user)
 {
     return reinterpret_cast<PwPage*>(&page(parent).grid(text(title), text(verb),
-        [fill, user](Page& built) { fill(reinterpret_cast<PwPage*>(&built), user); },
+        [fill, user](Page& built) {
+            if (fill)
+                fill(reinterpret_cast<PwPage*>(&built), user);
+        },
         tilesRun(run, user)));
 }
 
@@ -224,7 +229,6 @@ void keepImage(void* texture)
     if (texture)
         keepTexture(texture);
 }
-
 
 void setImage(PwPage* handle, void* texture)
 {

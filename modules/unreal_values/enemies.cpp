@@ -411,8 +411,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
         host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
         host->describe(page, descriptions::of("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
     }
-    // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now. One
-    // waiting more than 2 s (dropped during a load) no longer blocks the next.
+    // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now.
     std::thread([&holder] {
         static OneRequest request;
         for (bool wasOn = false;; Sleep(100)) {

@@ -216,6 +216,7 @@ private:
     void countGroups();
     void sortVisible(bool recent);
     std::ptrdiff_t recentRank(const Tile& tile) const;
+    bool isRecent(const Tile& tile) const;
     void handleGrid(Nav nav, std::size_t columns = kGridColumns);
     void rebuild(bool keepState);
     void command(const GridRun& run); // on the checked tiles, or the focused one

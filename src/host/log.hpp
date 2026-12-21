@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/path_text.hpp" // utf8, for the paths logged
+
 #include <filesystem>
 #include <format>
 #include <string>
@@ -15,8 +17,6 @@ void logLine(std::string_view text);
 // module, address and call stack, so that a player's log names where a crash happened. Some are caught after (the
 // game's or the menu's guarded reads): a line is no crash by itself, the last ones before the log ends are.
 void logExceptions();
-// Path as UTF-8, for the log.
-std::string utf8(const std::filesystem::path& path);
 
 template <class... Args>
 void log(std::format_string<Args...> format, Args&&... args)

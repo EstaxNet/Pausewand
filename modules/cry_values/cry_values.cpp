@@ -4,6 +4,7 @@
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
+#include "core/read_number.hpp"
 #include "cry/manifest.hpp"
 #include "overlay.hpp"
 #include "world_map.hpp"
@@ -917,9 +918,8 @@ int g_fovChoice = xm::modules::fov::kNone; // the menu keeps the player's choice
 std::optional<double> viewDegrees(const std::string& text)
 {
     double degrees = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), degrees);
     namespace fov = xm::modules::fov;
-    if (error != std::errc() || end != text.data() + text.size() || !std::isfinite(degrees) || degrees <= fov::kLeast ||
+    if (!xm::readNumber(text, degrees) || !std::isfinite(degrees) || degrees <= fov::kLeast ||
         degrees >= fov::kMost)
         return std::nullopt;
     return degrees;

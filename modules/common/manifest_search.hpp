@@ -57,7 +57,6 @@ inline const PwHost* codedHost(const PwHost* host)
     return &copy;
 }
 
-// What a sealed pack holds, opened with the keys this module was built with; nullopt if it has none.
 // A debugger is attached to this process: a sealed pack is not opened then (someone reading the module as it runs would
 // see the key and the manifest on the stack, right after the shares are XORed back). Not a lock: a determined reverser
 // who owns the game single-steps anyway; it raises the bar past the easy attach-and-read. Each check must fail open
@@ -78,6 +77,7 @@ inline bool beingDebugged()
     return CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote) && remote;
 }
 
+// What a sealed pack holds, opened with the keys this module was built with; nullopt if it has none.
 inline std::optional<xm::pack::Files> openPack(const std::string& content, std::string& error)
 {
 #ifdef XM_PACK_KEYS

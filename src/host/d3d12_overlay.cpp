@@ -732,6 +732,16 @@ void saveSettings(const Menu& menu, Clock::time_point now)
     }
 }
 
+// A window's class, which tells its program apart; "?" when Windows does not say. Never its title: the log goes in the
+// player's public reports, and a title may hold a mail's subject or a page's name. Asked of the window: no other process is
+// opened.
+std::string windowClass(HWND window)
+{
+    constexpr int kLongestClass = 256; // Windows' limit
+    wchar_t name[kLongestClass + 1] = {};
+    return GetClassNameW(window, name, kLongestClass + 1) ? utf8(std::filesystem::path(name)) : "?";
+}
+
 // The player's keys, buttons, typing and pointer, applied to the menu.
 void applyInput(Menu& menu, HWND window, Clock::time_point now)
 {
@@ -742,9 +752,8 @@ void applyInput(Menu& menu, HWND window, Clock::time_point now)
     static bool keyOutOfFrontSaid = false;
     if (!inFront && !keyOutOfFrontSaid && (GetAsyncKeyState(g.input.menuKey() & 0xFF) & 0x8000)) {
         keyOutOfFrontSaid = true;
-        char title[128] = {};
-        GetWindowTextA(GetForegroundWindow(), title, sizeof(title));
-        log("{} pressed while another window is in front: \"{}\"", g.menuKeyName.empty() ? "Insert" : g.menuKeyName, title);
+        log("{} pressed while another program is in front: window class {}", g.menuKeyName.empty() ? "Insert" : g.menuKeyName,
+            windowClass(GetForegroundWindow()));
     }
     if (g.drawingHeld) { // a module holds the drawing (holdDrawing): its keys and shortcuts not taken (shut by prepareFrame)
         // The menu's key is kept, though: the menu opens as soon as it can be drawn; pressed again, it no longer will. Not
@@ -817,11 +826,11 @@ void playQueuedLetters(Menu& menu)
             log("unknown menu letter: {}", unknown);
 }
 
-// The game window's title in UTF-8, shown in the menu's header; "game" when it has none.
 std::string executableVersion(); // below
 std::string gameVersion();
 std::string supportVersion();
 
+// The game window's title in UTF-8, shown in the menu's header; "game" when it has none.
 std::string windowTitle(HWND window)
 {
     wchar_t title[256] = {};
@@ -1032,7 +1041,6 @@ ImTextureData* titleLogo()
     return logo;
 }
 
-// The menu and banner as ImGui draw data, after the backend's NewFrame.
 // A theme handed by a module, put in place between two frames: its fonts join ImGui's atlas, its picture becomes a
 // texture.
 void applyPendingTheme()
@@ -1072,6 +1080,7 @@ void applyPendingTheme()
     log("theme {} in place", g.theme.name.empty() ? "(unnamed)" : g.theme.name);
 }
 
+// The menu and banner as ImGui draw data, after the backend's NewFrame.
 void buildUi(const FrameUi& frame, UINT width, UINT height)
 {
     applyPendingTheme();
@@ -1405,7 +1414,6 @@ bool skipped(IDXGISwapChain3* swapChain)
     setInputBlocked(!g.failed && g.inputHeld);
     return true;
 }
-
 
 // ---- D3D11: the same menu, drawn the same way (offscreen SDR texture, then composited in the game's color space).
 

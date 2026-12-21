@@ -1,6 +1,7 @@
 #include "cry/pak.hpp"
 
 #include "core/lower_case.hpp"
+#include "core/path_text.hpp"
 
 #define STBI_ONLY_PNG // only its zlib reader is used: a zip entry is raw deflate
 #define STBI_NO_STDIO
@@ -54,7 +55,7 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
     std::error_code failed;
     const std::uint64_t length = std::filesystem::file_size(file, failed);
     if (failed) {
-        error = file.string() + " not found";
+        error = utf8(file) + " not found";
         return false;
     }
     // The end of central directory record, within the last 64 KB (its comment).
@@ -67,18 +68,18 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
             break;
         }
     if (end == std::string::npos) {
-        error = file.filename().string() + ": not a zip archive";
+        error = utf8(file.filename()) + ": not a zip archive";
         return false;
     }
     const auto count = at<std::uint16_t>(tail, end + 10);
     const auto directorySize = at<std::uint32_t>(tail, end + 12), directoryOffset = at<std::uint32_t>(tail, end + 16);
     // shortcut: no zip64 (archives over 4 GB or 65535 files), add it when a game's pictures are in one.
     if (count == 0xFFFF || directoryOffset == 0xFFFFFFFF) {
-        error = file.filename().string() + ": a zip64 archive, not read";
+        error = utf8(file.filename()) + ": a zip64 archive, not read";
         return false;
     }
     if (std::uint64_t{directoryOffset} + directorySize > length) {
-        error = file.filename().string() + ": its table of contents lies past its end";
+        error = utf8(file.filename()) + ": its table of contents lies past its end";
         return false;
     }
     const std::string directory = readAt(file, directoryOffset, directorySize);
@@ -97,7 +98,7 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
     }
     file_ = file;
     if (entries_.empty()) {
-        error = file.filename().string() + ": no file read in its table of contents";
+        error = utf8(file.filename()) + ": no file read in its table of contents";
         return false;
     }
     return true;

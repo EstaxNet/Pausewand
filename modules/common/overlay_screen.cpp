@@ -63,7 +63,6 @@ std::string labelOf(const Mark& mark, double distance, bool closest)
     return text;
 }
 
-// The canvas: its size in pixels and the menu's scale.
 // The canvas, and the game's picture across it (left to right: all of it, or less between black bands).
 struct Screen {
     float width, height, scale;
@@ -80,8 +79,6 @@ Screen screenOf(const PwHost& host, PwCanvas* canvas, const Frame& frame)
     return screen;
 }
 
-// A point out of view, at (x right, y up, z ahead) in the camera's axes: an arrow on an ellipse inside the screen,
-// pointing where to turn. Behind the camera, it points down (turn around) and keeps its side.
 // Where the arrow of a point out of view goes: on an ellipse inside the picture, `inset` from its edge; its direction.
 struct ArrowAt {
     float x, y, ca, sa;
@@ -95,6 +92,8 @@ ArrowAt arrowAt(double x, double y, double z, float inset, const Screen& screen)
     return {screen.width / 2.0f + ca * rx, screen.height / 2.0f + sa * ry, ca, sa};
 }
 
+// A point out of view, at (x right, y up, z ahead) in the camera's axes: an arrow on an ellipse inside the screen,
+// pointing where to turn. Behind the camera, it points down (turn around) and keeps its side.
 void drawArrow(const PwHost& host, PwCanvas* canvas, double x, double y, double z, std::uint32_t color, const Screen& screen)
 {
     const float scale = screen.scale;

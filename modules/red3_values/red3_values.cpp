@@ -4,6 +4,7 @@
 #include "world_map.hpp"
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
+#include "core/path_text.hpp"
 #include "pack/pack.hpp"
 #include "red3/bindings.hpp"
 #include "red3/console.hpp"
@@ -599,7 +600,7 @@ void readBindings()
     if (own.found()) // the controls' keys; down always by position (the game has no crouch)
         g_cameraKeys = {own.forward, own.back, own.left, own.right, own.up, {}, own.fast};
     say(own.found() ? std::format("free camera: the player's keys ({} forward, {} up)", own.forward.size(), own.up.size())
-                    : "free camera: no movement keys in " + file.string() + ", keys by position instead");
+                    : "free camera: no movement keys in " + xm::utf8(file) + ", keys by position instead");
 }
 
 // The keyboard and mouse given back to the game, the camera no longer driven; the timer's precision given back too.

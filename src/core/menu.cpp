@@ -1,7 +1,9 @@
 #include "core/menu.hpp"
 
 #include "core/i18n.hpp"
+#include "core/lower_case.hpp"
 #include "core/read_number.hpp"
+#include "core/utf8_text.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -161,6 +163,11 @@ std::ptrdiff_t Page::recentRank(const Tile& tile) const
     return std::ranges::find(recent_, tile.title) - recent_.begin();
 }
 
+bool Page::isRecent(const Tile& tile) const
+{
+    return recentRank(tile) < static_cast<std::ptrdiff_t>(recent_.size());
+}
+
 // The groups and their counts: All, then Favorites and Recent when they have tiles, then the module's. The group shown
 // is kept by name: Favorites or Recent appearing moves the others.
 void Page::countGroups()
@@ -168,12 +175,11 @@ void Page::countGroups()
     const std::string before = group_ > 0 && group_ < groups_.size() ? groups_[group_].first : "";
     groups_.assign(1, {"All", tiles_.size()});
     builtIn_ = 1;
-    const auto isRecent = [&](const Tile& tile) { return recentRank(tile) < static_cast<std::ptrdiff_t>(recent_.size()); };
     if (const auto count = std::ranges::count_if(tiles_, [&](const Tile& tile) { return favorite(tile); })) {
         groups_.push_back({kFavorites, static_cast<std::size_t>(count)});
         ++builtIn_;
     }
-    if (const auto count = std::ranges::count_if(tiles_, isRecent)) {
+    if (const auto count = std::ranges::count_if(tiles_, [&](const Tile& tile) { return isRecent(tile); })) {
         groups_.push_back({kRecent, static_cast<std::size_t>(count)});
         ++builtIn_;
     }
@@ -217,7 +223,6 @@ void Page::sortVisible(bool recent)
 void Page::filter()
 {
     countGroups();
-    const auto isRecent = [&](const Tile& tile) { return recentRank(tile) < static_cast<std::ptrdiff_t>(recent_.size()); };
     const std::string needle = folded(search_);
     visible_.clear();
     const std::string& shown = groups_[group_].first;
@@ -460,15 +465,6 @@ bool Page::headingFocused() const
 
 Menu::Menu(std::string title) : root_(std::move(title)), path_{&root_} {}
 
-// The last character of UTF-8 text removed whole: its continuation bytes, then its first byte.
-static void eraseLastCharacter(std::string& text)
-{
-    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80)
-        text.pop_back();
-    if (!text.empty())
-        text.pop_back();
-}
-
 char Menu::play(std::string_view script)
 {
     for (std::size_t i = 0; i < script.size(); ++i) {
@@ -595,7 +591,7 @@ void Menu::click(Spot spot, std::size_t index, bool alternate)
         }
         break;
     case Spot::Shortcut:
-        // Its cap: a click waits for its key, a right click takes it away (switches and actions only).
+        // Its cap: a click waits for its key, a right click takes it away (rows that may have one only).
         if (!page.isGrid() && index < page.rows_.size()) {
             page.focusRow(index);
             if (alternate)
@@ -821,7 +817,7 @@ void Menu::togglePin()
         row.pinned = !row.pinned;
 }
 
-// K: waiting for the key that will switch or run the selected row (switches and actions only, available ones).
+// K: waiting for the key that will switch or run the selected row, or keep its text again (available rows only).
 bool Menu::bindable(const Row& row) const
 {
     return !insideFill() && !unavailable(row.label) &&
@@ -1062,7 +1058,7 @@ int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordere
 {
     int applied = 0;
     if (const auto shortcut = wanted.find(key + "#shortcut"); shortcut != wanted.end() &&
-        (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind))) {
+        (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind) || std::holds_alternative<Text>(row.kind))) {
         if (const Shortcut code = shortcutNamed(shortcut->second)) {
             row.shortcut = code;
             ++applied;
@@ -1086,7 +1082,7 @@ int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordere
         },
         [&](Slider& slider) {
             float number = 0;
-            if (readNumber(value, number)) {
+            if (readNumber(value, number) && !std::isnan(number)) { // nan would pass through the clamp
                 *slider.value = std::clamp(number, slider.min, slider.max);
                 ++applied;
             }
@@ -1266,10 +1262,6 @@ std::string initialOf(std::string_view title)
     return "#";
 }
 
-} // namespace xm
-
-namespace xm {
-
 namespace {
 
 Shortcut g_reserved = 0; // reserveShortcut's
@@ -1282,10 +1274,7 @@ std::string canonical(std::string_view name)
             text.remove_prefix(1);
         while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
             text.remove_suffix(1);
-        std::string lower(text);
-        for (char& c : lower)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return lower;
+        return lowered(text);
     };
     bool ctrl = false, shift = false, alt = false;
     // Modifiers lead, each before a '+'; what follows the last is the key ("Num +" keeps its own).

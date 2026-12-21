@@ -1,5 +1,7 @@
 #include "store/store.hpp"
 
+#include "core/path_text.hpp"
+
 #include <windows.h>
 #include <compressapi.h>
 
@@ -222,14 +224,14 @@ bool Store::save(std::string& error)
     {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         if (!file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())) || !file.flush()) {
-            error = "cannot write " + temporary.string();
+            error = "cannot write " + utf8(temporary);
             const std::lock_guard guard(lock_);
             dirty_ = true;
             return false;
         }
     }
     if (!MoveFileExW(temporary.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        error = "cannot replace " + path_.string() + " (error " + std::to_string(GetLastError()) + ")";
+        error = "cannot replace " + utf8(path_) + " (error " + std::to_string(GetLastError()) + ")";
         const std::lock_guard guard(lock_);
         dirty_ = true;
         return false;

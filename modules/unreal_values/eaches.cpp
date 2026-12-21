@@ -400,8 +400,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             group.recheck = kRecheckNear;
     }
     // Ten times a second at most, one request per switch waiting at most: while on, until every object is done, then
-    // every 2 s for new ones; once off, until what was done is undone. A request waiting more than 2 s (dropped during a
-    // load) no longer blocks the next.
+    // every 2 s for new ones; once off, until what was done is undone.
     std::thread([&holder] {
         for (;; Sleep(100))
             for (Group& group : g_groups) {

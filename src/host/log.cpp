@@ -162,12 +162,6 @@ void openLog(const std::filesystem::path& path)
                          nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
-std::string utf8(const std::filesystem::path& path)
-{
-    const std::u8string text = path.u8string();
-    return {text.begin(), text.end()};
-}
-
 void logLine(std::string_view text)
 {
     if (g_file == INVALID_HANDLE_VALUE)

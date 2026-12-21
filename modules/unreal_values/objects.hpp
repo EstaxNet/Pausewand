@@ -146,8 +146,8 @@ std::uintptr_t rowStructOf(const xm::unreal::Reader& ue, const PwHost& host, std
 // Whether the array of names (TArray<FName>) at `at` holds `name` ("Wolf_1": an FName's number as its suffix).
 bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t at, const std::string& name);
 
-// Runs `pass` on `holder`'s thread every second for the module's life, one pass at most waiting; one not done within 2 s
-// (the holder drops requests during loads) is asked again, so that a lost one does not stop it for the session.
+// Runs `pass` on `holder`'s thread every second for the module's life, one pass at most waiting (the holder keeps it
+// through a load).
 void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal::Reader& ue, std::uintptr_t pawn)> pass);
 
 // An actor's place: its RootComponent's RelativeLocation, doubles (UE5) or floats (UE4).

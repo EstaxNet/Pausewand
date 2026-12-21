@@ -652,6 +652,12 @@ void Holder::loop()
             const std::lock_guard waiting(jobsLock_);
             jobs.swap(jobs_);
         }
+        // Kept for a later pass, before those asked since: a request lost would never be asked again (who asks one waits
+        // for its answer before the next).
+        const auto keepJobs = [&] {
+            const std::lock_guard waiting(jobsLock_);
+            jobs_.insert(jobs_.begin(), std::make_move_iterator(jobs.begin()), std::make_move_iterator(jobs.end()));
+        };
         // Idle when nothing is on, once every item was found: one reported missing (a title screen's character has none)
         // is looked for again at each new character, so that it is given back. A speed other than 1 keeps watching loads.
         // Not idle after a replace either: its items are looked for first.
@@ -678,11 +684,7 @@ void Holder::loop()
             controller = ue->playerController();
             pawn = ue->pawnOf(controller);
             if (!pawn) {
-                // Kept for the next character: a request lost here would never be asked again (one waiting at most).
-                {
-                    const std::lock_guard waiting(jobsLock_);
-                    jobs_.insert(jobs_.begin(), std::make_move_iterator(jobs.begin()), std::make_move_iterator(jobs.end()));
-                }
+                keepJobs(); // for the next character
                 Sleep(kNoCharacterMs);
                 changed_ = true;
                 continue;
@@ -699,6 +701,8 @@ void Holder::loop()
             if (processEventSlot_ >= 0 && hook(*ue))
                 for (const Job& job : jobs)
                     job(*ue, pawn);
+            else if (processEventSlot_ >= 0 && !hookFailed_)
+                keepJobs(); // the detour is tried again in a moment
             else
                 access_.log("a request needs game functions, which cannot be called here");
         }

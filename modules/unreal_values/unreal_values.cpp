@@ -899,7 +899,7 @@ void watchConditions()
         return;
     std::thread([] {
         std::vector<int> greyed(g_manifest->conditions.size(), -1); // unknown, then 0 or 1
-        // One check waiting at most: the holder drops requests during loads, and stops if the game is not Unreal.
+        // One check waiting at most: the holder keeps requests during loads, and stops if the game is not Unreal.
         std::atomic<bool> queued = false;
         for (;; Sleep(1000))
             if (!queued.exchange(true))

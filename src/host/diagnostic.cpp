@@ -153,10 +153,6 @@ bool copyToClipboard(const std::string& header, const std::string& log)
     return put;
 }
 
-} // namespace
-
-namespace {
-
 // The ticket's address, within kAddressMax whatever it takes: as much of the log's end as fits; without it, the
 // player's words shortened; then the errors and the modules left to the whole report; last, the game and the title only.
 std::string fittedUrl(report::Ticket ticket, const std::string& sessions, const std::function<std::string(const std::string&)>& titled)

@@ -491,6 +491,10 @@ static void textRows()
     CHECK(gold.press(0x70).empty() && gold.current().rows()[0].shortcut == 0x70);
     gold.toggleOpen();
     CHECK(gold.press(0x70) == "Gold to add: 1000" && added == 1 && amount == "1000");
+    // Kept from one launch to the next, as a switch's or an action's.
+    const std::string kept = gold.settings();
+    CHECK(kept.contains("Player/Gold to add#shortcut\tF1\n"));
+    CHECK(gold.clearShortcuts() == 1 && gold.applySettings(kept) == 1 && gold.press(0x70) == "Gold to add: 1000" && added == 2);
 }
 
 // Sorting a grid (Ctrl+S): game order, name, quantity largest first; kept in the settings.
@@ -553,6 +557,16 @@ static void store()
     xm::Store damaged;
     CHECK(!damaged.open(path, error) && error.starts_with("damaged"));
     std::filesystem::remove(path, ignored);
+
+    // A save that fails under a folder no ANSI code page names (a Windows user's): said, not an exception that would end
+    // the game.
+    const std::filesystem::path foreign = std::filesystem::temp_directory_path() / L"pausewand \u65E5\u672C \u0416";
+    std::filesystem::create_directories(foreign / L"player.pak.tmp"); // in the way of the file written first
+    Store blocked;
+    CHECK(blocked.open(foreign / L"player.pak", error));
+    blocked.write("a.txt", "a");
+    CHECK(!blocked.save(error) && error.contains("\xE6\x97\xA5") && blocked.dirty());
+    std::filesystem::remove_all(foreign);
 }
 
 // Paks found faulty by code review (2026-11-28), their checksum right: nothing of them is loaded, nothing throws.

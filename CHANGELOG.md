@@ -9,6 +9,19 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Changed
+
+- Log: the menu's key pressed while another program is in front names that window's class, no longer its title (a report carries the log's end, and a title may be private).
+
+### Fixed
+
+- A shortcut given to an amount row (gold to add) is kept from one launch to the next, as a switch's or an action's.
+- A failed save of the settings no longer ends the game when the Windows user's folder is named in another script than the system's own.
+- An item page's buttons are in capitals whole in every Latin language (HINZUFÜGEN, AÑADIR), accented letters too.
+- Unreal kit: the overlay, the Summon page and the shown values no longer stay silent for the session when the game was busy at the moment its functions are first hooked; what was asked meanwhile is done once they are.
+- REDengine 4 kit: an address file written another way than expected is said in the log instead of ending the game at its start.
+- SDK: a null label given to `text` or `info`, or a null function given to a grid, is taken as empty, as the other rows' are.
+
 ## [0.9.5] - 2026-12-21
 
 ### Added
