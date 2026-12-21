@@ -33,6 +33,20 @@ bool readMemory(std::uintptr_t address, void* out, std::size_t size)
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, size, nullptr) != 0;
 }
 
+// The pointer at `offset` of `object`; 0 when the offset is not known or it cannot be read.
+std::uintptr_t pointerAt(std::uintptr_t object, std::int32_t offset)
+{
+    std::uintptr_t pointer = 0;
+    if (offset > 0)
+        readMemory(object + static_cast<std::uintptr_t>(offset), &pointer, sizeof(pointer));
+    return pointer;
+}
+
+bool keyHeld(int code)
+{
+    return (GetAsyncKeyState(code) & 0x8000) != 0;
+}
+
 // A game function's parameter block, filled and read by parameter name.
 struct Call {
     std::uintptr_t function = 0;
@@ -262,14 +276,36 @@ Bindings readLegacyBindings(const Reader& ue, bool lettersByPlace)
 bool g_lettersByPlace = false;    // and a letter there is a place on the keyboard (its `+byplace`)
 bool g_inputSettingsKeys = false; // the manifest asks for the input settings' mappings (set once, before the thread)
 
+// What a mapping's modifiers (an array of objects) do to its key: an axis swizzle (forward or back, not sideways), a negate
+// (the other way).
+struct Modifiers {
+    bool swizzle = false, negate = false;
+};
+Modifiers modifiersOf(const Reader& ue, std::uintptr_t array)
+{
+    constexpr std::int32_t kMost = 16;
+    std::uintptr_t data = 0;
+    std::int32_t count = 0;
+    readMemory(array, &data, 8);
+    readMemory(array + 8, &count, 4);
+    Modifiers found;
+    for (std::int32_t i = 0; i < std::min(count, kMost); ++i) {
+        std::uintptr_t modifier = 0;
+        readMemory(data + 8 * static_cast<std::uintptr_t>(i), &modifier, 8);
+        const std::string kind = ue.nameOf(ue.classOf(modifier));
+        found.swizzle |= kind.contains("Swizzle");
+        found.negate |= kind.contains("Negate");
+    }
+    return found;
+}
+
 // Enhanced Input's mappings, else the input settings' when the manifest asks for them, else none (keys by position).
 Bindings readBindings(const Reader& ue, std::uintptr_t controller)
 {
     const auto fallback = [&ue] { return g_inputSettingsKeys ? readLegacyBindings(ue, g_lettersByPlace) : Bindings{}; };
     Bindings out;
-    const std::int32_t inputAt = ue.offsetOf(ue.classOf(controller), "PlayerInput");
-    std::uintptr_t input = 0;
-    if (inputAt < 0 || !readMemory(controller + static_cast<std::uintptr_t>(inputAt), &input, 8) || !input)
+    const std::uintptr_t input = pointerAt(controller, ue.offsetOf(ue.classOf(controller), "PlayerInput"));
+    if (!input)
         return fallback();
     const std::int32_t listAt = ue.offsetOf(ue.classOf(input), "EnhancedActionMappings");
     const std::uintptr_t mapping = ue.findStruct("EnhancedActionKeyMapping");
@@ -302,18 +338,7 @@ Bindings readBindings(const Reader& ue, std::uintptr_t controller)
         if (std::vector<Key>* keys = actionKeys(out, name)) {
             keys->push_back(key);
         } else if (name.ends_with("_move") || name == "move") {
-            bool swizzle = false, negate = false;
-            std::uintptr_t modifiers = 0;
-            std::int32_t modifierCount = 0;
-            readMemory(entry + static_cast<std::uintptr_t>(modifiersAt), &modifiers, 8);
-            readMemory(entry + static_cast<std::uintptr_t>(modifiersAt) + 8, &modifierCount, 4);
-            for (std::int32_t m = 0; m < modifierCount && m < 16; ++m) {
-                std::uintptr_t modifier = 0;
-                readMemory(modifiers + 8 * static_cast<std::uintptr_t>(m), &modifier, 8);
-                const std::string kind = ue.nameOf(ue.classOf(modifier));
-                swizzle |= kind.contains("Swizzle");
-                negate |= kind.contains("Negate");
-            }
+            const auto [swizzle, negate] = modifiersOf(ue, entry + static_cast<std::uintptr_t>(modifiersAt));
             (swizzle ? (negate ? out.back : out.forward) : (negate ? out.left : out.right)).push_back(key);
         }
     }
@@ -335,67 +360,31 @@ public:
             const auto now = std::chrono::steady_clock::now();
             const double seconds = std::min(0.1, std::chrono::duration<double>(now - last).count());
             last = now;
-            bool wantCamera = std::atomic_ref(const_cast<bool&>(*switches_.freeCamera)).load(std::memory_order_relaxed);
-            const bool wantHidden = std::atomic_ref(const_cast<bool&>(*switches_.hideInterface)).load(std::memory_order_relaxed);
-            bool wantFly = switches_.fly && std::atomic_ref(const_cast<bool&>(*switches_.fly)).load(std::memory_order_relaxed);
-            // The free camera and flying exclude each other: the one just turned on turns the other off (both keep the
-            // movement keys), and a banner says so.
-            if (wantCamera && wantFly) {
-                const bool cameraWins = !hadCamera_;
-                std::atomic_ref(*const_cast<bool*>(cameraWins ? switches_.fly : switches_.freeCamera)).store(false, std::memory_order_relaxed);
-                (cameraWins ? wantFly : wantCamera) = false;
-                notify_(xm::tr(cameraWins ? "Fly turned off: the free camera is on" : "Free camera turned off: flying is on"));
-            }
-            hadCamera_ = wantCamera;
+            bool wantCamera = isOn(switches_.freeCamera);
+            const bool wantHidden = isOn(switches_.hideInterface);
+            bool wantFly = isOn(switches_.fly);
+            keepOne(wantCamera, wantFly);
             if (!wantCamera && !camera_ && !wantHidden && hidden_.empty() && !wantFly && !flying_) {
                 controller_ = 0; // a load meanwhile would leave it freed: found again at the next use
                 continue;
             }
             if (!ready())
                 continue;
-            // Another character: a load replaces the world, the camera with it; a living controller that took another
-            // character (a party member) is given its view and the interface back first, then all starts over.
-            if (controller_ && ue_->pawnOf(controller_) != pawn_) {
-                if (ue_->itemOf(controller_)) {
-                    if (camera_)
-                        close();
-                    if (!hidden_.empty())
-                        showInterface();
-                }
-                if (camera_) {
-                    host_.holdInput(false);
-                    timeEndPeriod(1);
-                }
-                camera_ = 0;
-                hidden_.clear();
-                controller_ = 0;
-                flying_ = false; // the new character starts on its feet; flown again below if the switch is on
-            }
-            if (!controller_) {
-                controller_ = ue_->playerController();
-                bindings_ = readBindings(*ue_, controller_);
-                static bool told = false; // said once: without a character it is asked again twice a second
-                if (bindings_.found() && !std::exchange(told, true))
-                    log_(std::format("camera: the game's movement keys used ({} forward, {} up)", bindings_.forward.size(), bindings_.up.size()));
-                pawn_ = ue_->pawnOf(controller_);
-                if (!pawn_) {
-                    controller_ = 0;
-                    Sleep(500);
-                    continue;
-                }
+            if (controller_ && ue_->pawnOf(controller_) != pawn_)
+                leaveCharacter();
+            if (!controller_ && !findCharacter()) {
+                Sleep(500);
+                continue;
             }
             if (wantCamera && !camera_) {
                 open();
-                if (camera_) {
-                    timeBeginPeriod(1);
-                    host_.holdInput(true);
-                } else { // said once: not tried again at every pass
-                    std::atomic_ref(*const_cast<bool*>(switches_.freeCamera)).store(false, std::memory_order_relaxed);
-                }
+                if (camera_)
+                    takeInput();
+                else
+                    turnOff(switches_.freeCamera); // said once: not tried again at every pass
             } else if (!wantCamera && camera_) {
                 close();
-                host_.holdInput(false);
-                timeEndPeriod(1);
+                giveInputBack();
             }
             if (camera_)
                 move(seconds);
@@ -413,6 +402,74 @@ public:
     }
 
 private:
+    // The menu's switches, written by its thread; one the manifest leaves out (null) is off.
+    static bool isOn(const bool* option)
+    {
+        return option && std::atomic_ref(*const_cast<bool*>(option)).load(std::memory_order_relaxed);
+    }
+    static void turnOff(const bool* option)
+    {
+        std::atomic_ref(*const_cast<bool*>(option)).store(false, std::memory_order_relaxed);
+    }
+
+    // The free camera and flying exclude each other: the one just turned on turns the other off (both keep the movement
+    // keys), and a banner says so.
+    void keepOne(bool& wantCamera, bool& wantFly)
+    {
+        if (wantCamera && wantFly) {
+            const bool cameraWins = !hadCamera_;
+            turnOff(cameraWins ? switches_.fly : switches_.freeCamera);
+            (cameraWins ? wantFly : wantCamera) = false;
+            notify_(xm::tr(cameraWins ? "Fly turned off: the free camera is on" : "Free camera turned off: flying is on"));
+        }
+        hadCamera_ = wantCamera;
+    }
+
+    // While the camera is free: the keyboard and mouse kept from the game, a 1 ms timer (see run). Always given back together.
+    void takeInput()
+    {
+        timeBeginPeriod(1);
+        host_.holdInput(true);
+    }
+    void giveInputBack()
+    {
+        host_.holdInput(false);
+        timeEndPeriod(1);
+    }
+
+    // Another character: a load replaces the world, the camera with it; a living controller that took another character (a
+    // party member) is given its view and the interface back first, then all starts over.
+    void leaveCharacter()
+    {
+        const bool living = ue_->itemOf(controller_) != 0;
+        if (camera_) {
+            giveInputBack(); // whatever becomes of the controller, and before close's calls, which wait for a busy game
+            if (living)
+                close();
+        }
+        if (living && !hidden_.empty())
+            showInterface();
+        camera_ = 0;
+        hidden_.clear();
+        if (flying_)
+            stopFlying(); // the one left lands; the new character is flown again if the switch is on
+        controller_ = 0;
+    }
+
+    // The player's controller, its character and its keys; false while there is no character.
+    bool findCharacter()
+    {
+        controller_ = ue_->playerController();
+        bindings_ = readBindings(*ue_, controller_);
+        static bool told = false; // said once: without a character it is asked again twice a second
+        if (bindings_.found() && !std::exchange(told, true))
+            log_(std::format("camera: the game's movement keys used ({} forward, {} up)", bindings_.forward.size(), bindings_.up.size()));
+        pawn_ = ue_->pawnOf(controller_);
+        if (!pawn_)
+            controller_ = 0;
+        return pawn_ != 0;
+    }
+
     bool ready()
     {
         if (ue_)
@@ -443,14 +500,30 @@ private:
         return true;
     }
 
+    // An FTransform of `size` bytes at that place, not turned, its scale 1: rotation (quaternion), translation, scale, each
+    // padded to four components, doubles on Unreal 5, floats on Unreal 4. Empty when the size is neither's.
+    static std::vector<std::uint8_t> transformAt(const Vec& place, std::size_t size)
+    {
+        constexpr std::size_t kDoubles = 96, kFloats = 48;
+        if (size < kFloats)
+            return {};
+        std::vector<std::uint8_t> transform(size, 0);
+        const double values[] = {0, 0, 0, 1, place.x, place.y, place.z, 0, 1, 1, 1};
+        for (std::size_t i = 0; i < std::size(values); ++i) {
+            const float narrow = static_cast<float>(values[i]);
+            if (size >= kDoubles)
+                std::memcpy(transform.data() + i * sizeof(double), &values[i], sizeof(double));
+            else
+                std::memcpy(transform.data() + i * sizeof(float), &narrow, sizeof(float));
+        }
+        return transform;
+    }
+
     void open()
     {
         if (!statics_)
             statics_ = ue_->defaultObject("GameplayStatics");
-        const std::int32_t managerOffset = ue_->offsetOf(ue_->classOf(controller_), "PlayerCameraManager");
-        std::uintptr_t manager = 0;
-        if (managerOffset > 0)
-            readMemory(controller_ + static_cast<std::uintptr_t>(managerOffset), &manager, 8);
+        const std::uintptr_t manager = pointerAt(controller_, ue_->offsetOf(ue_->classOf(controller_), "PlayerCameraManager"));
         auto where = prepare(*ue_, manager, "GetCameraLocation");
         auto look = prepare(*ue_, manager, "GetCameraRotation");
         auto fov = prepare(*ue_, manager, "GetFOVAngle");
@@ -467,22 +540,9 @@ private:
         rotation_ = readVec(*look, "ReturnValue"); // pitch, yaw, roll
         fov_ = fov && call(manager, *fov, "GetFOVAngle") ? fov->get<float>("ReturnValue") : 90.0f;
 
-        // FTransform: rotation (quaternion), translation, scale, each padded to four components.
-        std::vector<std::uint8_t> transform(spawn->size("SpawnTransform"), 0);
-        const bool wide = transform.size() >= 96;
-        const auto put = [&](std::size_t index, double value) {
-            if (wide)
-                std::memcpy(transform.data() + index * 8, &value, 8);
-            else {
-                const float narrow = static_cast<float>(value);
-                std::memcpy(transform.data() + index * 4, &narrow, 4);
-            }
-        };
-        if (transform.size() < 48)
+        const std::vector<std::uint8_t> transform = transformAt(location_, spawn->size("SpawnTransform"));
+        if (transform.empty())
             return;
-        put(3, 1.0); // identity rotation
-        put(4, location_.x), put(5, location_.y), put(6, location_.z);
-        put(8, 1.0), put(9, 1.0), put(10, 1.0);
         spawn->set("WorldContextObject", controller_);
         spawn->set("ActorClass", cameraClass);
         spawn->set("SpawnTransform", transform.data(), transform.size());
@@ -501,15 +561,11 @@ private:
         }
         camera_ = actor;
         moveCall_ = prepare(*ue_, camera_, "K2_SetActorLocationAndRotation");
-        const std::int32_t componentOffset = ue_->offsetOf(ue_->classOf(camera_), "CameraComponent");
-        std::uintptr_t component = 0;
-        if (componentOffset > 0)
-            readMemory(camera_ + static_cast<std::uintptr_t>(componentOffset), &component, 8);
-        fovCall_ = prepare(*ue_, component, "SetFieldOfView");
-        component_ = component;
+        component_ = pointerAt(camera_, ue_->offsetOf(ue_->classOf(camera_), "CameraComponent"));
+        fovCall_ = prepare(*ue_, component_, "SetFieldOfView");
         // The engine's camera actors keep 16:9, with black bars on a wider screen: this one fills it, as the game's does.
-        if (auto fill = prepare(*ue_, component, "SetConstraintAspectRatio")) // its one parameter left at zero: false
-            call(component, *fill, "SetConstraintAspectRatio");
+        if (auto fill = prepare(*ue_, component_, "SetConstraintAspectRatio")) // its one parameter left at zero: false
+            call(component_, *fill, "SetConstraintAspectRatio");
 
         // What the game was looking through, given back when the camera is closed: the character in most games, a camera
         // of its own in others (a turn-based RPG's top-down BP_TacticalCamera).
@@ -519,19 +575,38 @@ private:
             view->set("NewViewTarget", camera_);
             call(controller_, *view, "SetViewTargetWithBlend");
         }
-        for (const char* name : {"SetIgnoreMoveInput", "SetIgnoreLookInput"})
+        for (const auto& [name, parameter] : {std::pair{"SetIgnoreMoveInput", "bNewMoveInput"}, std::pair{"SetIgnoreLookInput", "bNewLookInput"}})
             if (auto ignore = prepare(*ue_, controller_, name)) {
-                ignore->set<std::uint8_t>(name[9] == 'M' ? "bNewMoveInput" : "bNewLookInput", 1);
+                ignore->set<std::uint8_t>(parameter, 1);
                 call(controller_, *ignore, name);
             }
         changed_ = true;
         log_("camera: free camera on");
     }
 
+    // An actor still there: a load or a death may have freed it, and another object taken its address.
+    bool livingActor(std::uintptr_t object) const
+    {
+        return ue_->itemOf(object) && calls::findFunction(*ue_, ue_->classOf(object), "K2_DestroyActor");
+    }
+
+    // What the controller looks through once the free camera is closed: what it did before, unless that was a character it
+    // no longer has or is gone; then the one it has now. 0: none, the engine's own choice.
+    std::uintptr_t viewToGiveBack() const
+    {
+        const std::uintptr_t now = ue_->pawnOf(controller_);
+        if (now != pawn_ && now && (previousView_ == pawn_ || !livingActor(previousView_)))
+            return now;
+        for (const std::uintptr_t view : {previousView_, pawn_})
+            if (livingActor(view))
+                return view;
+        return 0;
+    }
+
     void close()
     {
         if (auto view = prepare(*ue_, controller_, "SetViewTargetWithBlend")) {
-            view->set("NewViewTarget", previousView_ ? previousView_ : pawn_);
+            view->set("NewViewTarget", viewToGiveBack());
             call(controller_, *view, "SetViewTargetWithBlend");
         }
         previousView_ = 0;
@@ -553,21 +628,19 @@ private:
     Axes axes() const
     {
         const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
-        const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
+        const auto at = [&](UINT scan) { return keyHeld(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))); };
         const auto held = [&](const std::vector<Key>& keys) {
-            return std::ranges::any_of(keys, [&](const Key& k) { return k.scan ? at(k.scan) : (GetAsyncKeyState(k.vk) & 0x8000) != 0; });
+            return std::ranges::any_of(keys, [&](const Key& k) { return k.scan ? at(k.scan) : keyHeld(k.vk); });
         };
+        const auto pull = [](bool one, bool other) { return (one ? 1.0 : 0.0) - (other ? 1.0 : 0.0); };
+        if (!bindings_.found())
+            return {pull(at(freecam::kForwardScan), at(freecam::kBackScan)), pull(at(freecam::kRightScan), at(freecam::kLeftScan)),
+                    pull(at(freecam::kUpScan), at(freecam::kDownScan)), keyHeld(VK_SHIFT)};
         // A game without jump or crouch (an action game's Space dodges): E up and Q down, by position, as without bindings.
         const bool up = bindings_.up.empty() ? at(freecam::kUpScan) : held(bindings_.up);
         const bool down = bindings_.down.empty() ? at(freecam::kDownScan) : held(bindings_.down);
-        if (bindings_.found())
-            return {(held(bindings_.forward) ? 1.0 : 0.0) - (held(bindings_.back) ? 1.0 : 0.0),
-                    (held(bindings_.right) ? 1.0 : 0.0) - (held(bindings_.left) ? 1.0 : 0.0),
-                    (up ? 1.0 : 0.0) - (down ? 1.0 : 0.0),
-                    bindings_.fast.empty() ? (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 : held(bindings_.fast)};
-        return {(at(freecam::kForwardScan) ? 1.0 : 0.0) - (at(freecam::kBackScan) ? 1.0 : 0.0),
-                (at(freecam::kRightScan) ? 1.0 : 0.0) - (at(freecam::kLeftScan) ? 1.0 : 0.0),
-                (at(freecam::kUpScan) ? 1.0 : 0.0) - (at(freecam::kDownScan) ? 1.0 : 0.0), (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0};
+        return {pull(held(bindings_.forward), held(bindings_.back)), pull(held(bindings_.right), held(bindings_.left)), pull(up, down),
+                bindings_.fast.empty() ? keyHeld(VK_SHIFT) : held(bindings_.fast)};
     }
 
     // `place` moved `distance` as the keys ask: along `look` (its pitch and yaw, in degrees), to the side, straight up.
@@ -591,10 +664,7 @@ private:
         if (now - lastFlyTry_ < std::chrono::seconds(3))
             return;
         lastFlyTry_ = now;
-        const std::int32_t at = ue_->offsetOf(ue_->classOf(pawn_), "CharacterMovement");
-        movement_ = 0;
-        if (at > 0)
-            readMemory(pawn_ + static_cast<std::uintptr_t>(at), &movement_, 8);
+        movement_ = pointerAt(pawn_, ue_->offsetOf(ue_->classOf(pawn_), "CharacterMovement"));
         modeCall_ = prepare(*ue_, movement_, "SetMovementMode");
         placeCall_ = prepare(*ue_, pawn_, "K2_SetActorLocation");
         whereCall_ = prepare(*ue_, pawn_, "K2_GetActorLocation");
@@ -613,7 +683,8 @@ private:
 
     void stopFlying()
     {
-        if (ue_->itemOf(movement_))
+        // Its class asked again: a load may have made another object at its address.
+        if (ue_->itemOf(movement_) && calls::findFunction(*ue_, ue_->classOf(movement_), "SetMovementMode") == modeCall_->function)
             setMode(kFalling); // gravity takes it back to the ground
         flying_ = false;
         timeEndPeriod(1);
@@ -627,6 +698,23 @@ private:
         Call set = *modeCall_;
         set.set<std::uint8_t>("NewMovementMode", mode);
         call(movement_, set, "SetMovementMode");
+    }
+
+    // The view's direction: the controller's ControlRotation (pitch, yaw), doubles on Unreal 5, floats on Unreal 4.
+    Vec controlRotation() const
+    {
+        const std::int32_t at = ue_->offsetOf(ue_->classOf(controller_), "ControlRotation");
+        if (at <= 0)
+            return {};
+        const std::uintptr_t rotation = controller_ + static_cast<std::uintptr_t>(at);
+        if (placeCall_->size("NewLocation") >= 24) {
+            Vec look;
+            readMemory(rotation, &look, 24);
+            return look;
+        }
+        float raw[3] = {};
+        readMemory(rotation, raw, 12);
+        return {raw[0], raw[1], raw[2]};
     }
 
     // The movement keys (the game's own, else by position: WASD on QWERTY, ZQSD on AZERTY) along the view, while the
@@ -650,18 +738,7 @@ private:
         }
         if (still)
             return;
-        // The view's direction: the controller's ControlRotation (pitch, yaw), doubles on Unreal 5, floats on Unreal 4.
-        Vec look;
-        const std::int32_t rotationAt = ue_->offsetOf(ue_->classOf(controller_), "ControlRotation");
-        if (rotationAt > 0) {
-            if (placeCall_->size("NewLocation") >= 24) {
-                readMemory(controller_ + static_cast<std::uintptr_t>(rotationAt), &look, 24);
-            } else {
-                float raw[3] = {};
-                readMemory(controller_ + static_cast<std::uintptr_t>(rotationAt), raw, 12);
-                look = {raw[0], raw[1], raw[2]};
-            }
-        }
+        const Vec look = controlRotation();
         constexpr double kFlySpeed = 1000, kFastFlySpeed = 3000; // centimetres a second
         moveAlong(flyAt_, look, axes, (axes.fast ? kFastFlySpeed : kFlySpeed) * seconds);
         Call place = *placeCall_;
@@ -680,12 +757,11 @@ private:
         host_.motion(dx, dy); // taken even when unused: no jump when the menu closes
         if (host_.menuOpen() || !xm::gameInFront(window_))
             return;
-        const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
         const Axes axes = this->axes();
         const double turn = 90.0 * seconds; // degrees
-        const double yaw = (key(VK_RIGHT) ? 1 : 0) - (key(VK_LEFT) ? 1 : 0);
-        const double pitch = (key(VK_UP) ? 1 : 0) - (key(VK_DOWN) ? 1 : 0);
-        const double zoom = (key(VK_NEXT) ? 1 : 0) - (key(VK_PRIOR) ? 1 : 0);
+        const double yaw = int(keyHeld(VK_RIGHT)) - int(keyHeld(VK_LEFT));
+        const double pitch = int(keyHeld(VK_UP)) - int(keyHeld(VK_DOWN));
+        const double zoom = int(keyHeld(VK_NEXT)) - int(keyHeld(VK_PRIOR));
         if (axes.forward || axes.side || axes.up || yaw || pitch || dx || dy)
             changed_ = true;
         constexpr double kMouse = 0.07; // degrees per Raw Input count

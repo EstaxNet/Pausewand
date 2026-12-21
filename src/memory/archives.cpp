@@ -191,8 +191,7 @@ std::optional<Compressed> compressed(std::span<const std::uint8_t> file)
 {
     const auto unpacked = bigEndian(file, kUnpackedAt);
     const auto packed = bigEndian(file, kPackedAt);
-    if (!startsWith(file, kCompressedMagic) || !unpacked || !packed || kFormatAt + kFormatSize > file.size() ||
-        *packed > file.size() - std::min<std::uint64_t>(file.size(), kBodyAt))
+    if (!startsWith(file, kCompressedMagic) || !unpacked || !packed || file.size() < kBodyAt || *packed > file.size() - kBodyAt)
         return std::nullopt;
     Compressed result{.format = std::string(reinterpret_cast<const char*>(file.data() + kFormatAt), kFormatSize), .size = *unpacked};
     result.body = file.subspan(kBodyAt, *packed);

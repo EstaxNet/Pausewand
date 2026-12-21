@@ -1494,6 +1494,10 @@ void pass()
             loadCharacters();
         applyFreeCamera();
         applyFly();
+    } else if (!playing && g_cameraActive) { // back at the title screen: its menus need the keyboard and mouse
+        releaseFreeCamera(false);
+        std::atomic_ref(g_freeCamera).store(false);
+        say("Free camera off: the title screen");
     }
     applyToggles(ready);
 }

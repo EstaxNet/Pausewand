@@ -20,6 +20,10 @@ date; until then, everything is under "Unreleased".
 - An item page's buttons are in capitals whole in every Latin language (HINZUFÜGEN, AÑADIR), accented letters too.
 - Unreal kit: the overlay, the Summon page and the shown values no longer stay silent for the session when the game was busy at the moment its functions are first hooked; what was asked meanwhile is done once they are.
 - REDengine 4 kit: an address file written another way than expected is said in the log instead of ending the game at its start.
+- Unreal kit: a character lost while the free camera is on (a death, another party member taken) gives the keyboard and mouse back to the game at once; they stayed held once the camera was turned off. The view goes back to the character of now, never to one that is gone, and a character left while flying lands.
+- REDengine 4 kit: back at the title screen with the free camera on, the keyboard and mouse are given back.
+- Memory kit: the Map tab's pictures are kept within a fixed amount of graphics memory, as in the other kits, and the names of its places are read from the game once instead of at each look.
+- Map tab: the kinds' names follow the menu's language when it is changed during a session, in every kit; a damaged map file leaves its tile empty instead of ending the game.
 - SDK: a null label given to `text` or `info`, or a null function given to a grid, is taken as empty, as the other rows' are.
 
 ## [0.9.5] - 2026-12-21

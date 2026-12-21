@@ -606,9 +606,8 @@ std::optional<xm::modules::positions::Place> characterPlace()
     if (!g_manifest->tile)
         return xm::modules::positions::Place{std::format("{:08X}", *area), (*xyz)[0], (*xyz)[1], (*xyz)[2]};
     const double size = g_manifest->tile;
-    const unsigned column = (*area >> kColumnShift) & kByteMask, row = (*area >> kRowShift) & kByteMask;
-    return xm::modules::positions::Place{std::format("{:02X}", *area >> kMapShift), (*xyz)[0] + column * size, (*xyz)[1],
-                                         (*xyz)[2] + row * size};
+    return xm::modules::positions::Place{mapName(*area), (*xyz)[0] + columnOf(*area) * size, (*xyz)[1],
+                                         (*xyz)[2] + rowOf(*area) * size};
 }
 
 // The position line's coordinates of `place`: as they are, or with a located line or tiles, those of now moved by the
@@ -937,24 +936,32 @@ bool hasWorldPage(const xm::memory::Manifest& manifest)
            std::ranges::any_of(manifest.holds, &xm::memory::Hold::world) || std::ranges::any_of(manifest.writes, &xm::memory::Write::world);
 }
 
-void addPages(const PwHost* host)
+// The rows of one kind of line, on the Player page or (`world`) the World page; their states made before.
+void addHolds(const PwHost* host, PwPage* page, bool world)
+{
+    for (std::size_t i = 0; i < g_manifest->holds.size(); ++i) {
+        const std::string& label = g_manifest->holds[i].label;
+        if (g_manifest->holds[i].world != world || std::ranges::contains(g_manifest->patches, label, &xm::memory::CodePatch::label))
+            continue; // a patch line's switch (addPages)
+        host->toggle(page, label.c_str(), &g_held[i].on);
+        host->describe(page, describedOr(label, xm::modules::kHeldLine));
+    }
+}
+
+void addMultipliers(const PwHost* host, PwPage* page, bool world)
+{
+    for (std::size_t i = 0; i < g_manifest->multipliers.size(); ++i) {
+        const xm::memory::Multiplier& line = g_manifest->multipliers[i];
+        if (line.world != world || switchOf(g_manifest->multipliers, i) != i)
+            continue;
+        g_multipliers[i].row.add(host, page, line.label, &g_multipliers[i].chosen, line.factors);
+        host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
+    }
+}
+
+void addRegens(const PwHost* host, PwPage* player)
 {
     const xm::memory::Manifest& manifest = *g_manifest;
-    PwPage* player = xm::modules::playerPage(host, manifest.game, manifest.sections);
-    g_shown.add(host, player, manifest.shows);
-    for (const xm::memory::Amount& amount : manifest.amounts)
-        addAmount(host, player, amount);
-    g_held = std::make_unique<HeldState[]>(manifest.holds.size());
-    const auto addHolds = [&](PwPage* page, bool world) {
-        for (std::size_t i = 0; i < manifest.holds.size(); ++i) {
-            const std::string& label = manifest.holds[i].label;
-            if (manifest.holds[i].world != world || std::ranges::contains(manifest.patches, label, &xm::memory::CodePatch::label))
-                continue; // a patch line's switch, below
-            host->toggle(page, label.c_str(), &g_held[i].on);
-            host->describe(page, describedOr(label, xm::modules::kHeldLine));
-        }
-    };
-    addHolds(player, false);
     g_regens = std::make_unique<RegenState[]>(manifest.regens.size());
     for (std::size_t i = 0; i < manifest.regens.size(); ++i) {
         RegenState& state = g_regens[i];
@@ -964,12 +971,30 @@ void addPages(const PwHost* host)
         host->choice(player, manifest.regens[i].label.c_str(), &state.chosen, state.options.data(), static_cast<int>(state.options.size()));
         host->describe(player, describedOr(manifest.regens[i].label, ""));
     }
+}
+
+void addHoldMaxes(const PwHost* host, PwPage* player)
+{
+    const xm::memory::Manifest& manifest = *g_manifest;
     g_heldMax = std::make_unique<HoldMaxState[]>(manifest.holdMaxes.size());
     for (std::size_t i = 0; i < manifest.holdMaxes.size(); ++i) {
         const std::string& label = manifest.holdMaxes[i].label;
         host->toggle(player, label.c_str(), &g_heldMax[i].on);
         host->describe(player, describedOr(label, "Kept at its most while on, after each load too."));
     }
+}
+
+void addPages(const PwHost* host)
+{
+    const xm::memory::Manifest& manifest = *g_manifest;
+    PwPage* player = xm::modules::playerPage(host, manifest.game, manifest.sections);
+    g_shown.add(host, player, manifest.shows);
+    for (const xm::memory::Amount& amount : manifest.amounts)
+        addAmount(host, player, amount);
+    g_held = std::make_unique<HeldState[]>(manifest.holds.size());
+    addHolds(host, player, false);
+    addRegens(host, player);
+    addHoldMaxes(host, player);
     addWrites(host, player, false);
     g_patches = std::make_unique<PatchState[]>(manifest.patches.size());
     const auto patchPage = [&](const xm::memory::CodePatch& patch) {
@@ -984,21 +1009,12 @@ void addPages(const PwHost* host)
     if (!manifest.kill.empty())
         marks::addKill(host, player);
     g_multipliers = std::make_unique<MultiplierState[]>(manifest.multipliers.size());
-    const auto addMultipliers = [&](PwPage* page, bool world) {
-        for (std::size_t i = 0; i < manifest.multipliers.size(); ++i) {
-            const xm::memory::Multiplier& line = manifest.multipliers[i];
-            if (line.world != world || switchOf(manifest.multipliers, i) != i)
-                continue;
-            g_multipliers[i].row.add(host, page, line.label, &g_multipliers[i].chosen, line.factors);
-            host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
-        }
-    };
-    addMultipliers(player, false);
+    addMultipliers(host, player, false);
     if (!hasWorldPage(manifest))
         return;
     PwPage* world = xm::modules::worldPage(host, manifest.sections);
-    addMultipliers(world, true);
-    addHolds(world, true);
+    addMultipliers(host, world, true);
+    addHolds(host, world, true);
     addWrites(host, world, true);
     if (manifest.position)
         xm::modules::positions::add(*host, world, xm::modules::gameFile("teleport", manifest.exe),
@@ -1033,10 +1049,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        return xyz ? std::optional(marks::onPage(*xyz)) : std::nullopt;
                    },
                    [](const worldmap::Where& where, std::string& why) {
-                       return moveCharacter({std::format("{:02X}", where.area >> kMapShift), where.x, where.y, where.z}, why);
+                       return moveCharacter({mapName(where.area), where.x, where.y, where.z}, why);
                    },
                    [](const worldmap::Where& where) -> std::optional<std::array<double, 3>> {
-                       const std::string map = std::format("{:02X}", where.area >> kMapShift);
+                       const std::string map = mapName(where.area);
                        const auto here = characterPlace();
                        const auto xyz = here && here->map == map ? positionOf({map, where.x, where.y, where.z}) : std::nullopt;
                        return xyz && g_manifest->camera ? std::optional(marks::onPage(*xyz)) : std::nullopt; // another map: no way to it

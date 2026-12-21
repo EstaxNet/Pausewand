@@ -220,7 +220,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
             return;
         const std::string type = labelIn(types, attribute(object, "POITypeId"));
         std::size_t kind = 0; // the travel points', then each map pin line's
-        std::string unnamed = xm::tr("Fast travel point");
+        std::string unnamed = "Fast travel point"; // translated when shown
         if (attribute(object, "IsFastTravel") != "1") {
             const auto shows = [&](const xm::syntax::PinKind& k) {
                 return std::ranges::any_of(k.types, [&](const std::string& key) { return xm::lowered(type) == xm::lowered(g_pins->names + key); });
@@ -229,7 +229,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
             if (!g_pins || type.empty() || shown == g_pins->kinds.end())
                 return;
             kind = 1 + static_cast<std::size_t>(shown - g_pins->kinds.begin());
-            unnamed = xm::tr(shown->label.c_str());
+            unnamed = shown->label;
         }
         double xyz[3] = {};
         const std::string pos = attribute(object, "Pos"); // "x,y,z"
@@ -316,7 +316,7 @@ std::vector<mappage::Place> readThings(std::size_t layer, std::size_t kind)
             if (!(numbers >> x >> y >> z))
                 continue;
             const std::string name = title < row.size() ? row.substr(title + 1, state - title - 1) : std::string();
-            mappage::Place place{pointOf((*g_lines)[layer], x, y), x, y, z + kAboveGround, true, name.empty() ? std::string(xm::tr(line.label.c_str())) : name};
+            mappage::Place place{pointOf((*g_lines)[layer], x, y), x, y, z + kAboveGround, true, name.empty() ? line.label : name};
             place.kind = kind;
             place.taken = line.ends && state < row.size() && row.substr(state + 1) == "done";
             places.push_back(std::move(place));

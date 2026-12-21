@@ -3663,6 +3663,8 @@ static void memoryArchives()
     CHECK(packed && packed->format == "KRAK" && packed->size == 8 && packed->body.size() == 4);
     bytes[0x23] = 9; // more compressed bytes than the file holds
     CHECK(!archives::compressed(bytes));
+    bytes[0x23] = 0; // cut short after its compression's name, no body left to point at
+    CHECK(!archives::compressed(std::span(bytes).first(0x2C)));
 
     // A mod's compressed body: a zlib stream (one stored block of "abc"), its size checked.
     const std::vector<std::uint8_t> zlib{0x78, 0x01, 0x01, 0x03, 0x00, 0xFC, 0xFF, 'a', 'b', 'c', 0x02, 0x4D, 0x01, 0x27};

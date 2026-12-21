@@ -576,6 +576,46 @@ void setSpots(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintp
     kept = std::move(spots);
 }
 
+// The objects the group's lines already set, looked at again without a walk.
+void holdKnown(Group& group, const xm::unreal::Reader& ue)
+{
+    for (Line& line : group.lines) {
+        // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
+        // put its own back.
+        std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, entry.first, entry.second); });
+        if (line.nested()) {
+            std::erase_if(line.spots, [&](const auto& entry) { return !line.originals.contains(entry.first); });
+            for (const auto& [object, original] : line.originals)
+                setSpots(group, line, ue, object, ue.classOf(object));
+            continue;
+        }
+        for (auto& [object, original] : line.originals)
+            hold(group, line, ue, object, original);
+    }
+}
+
+// What a walk of `ms` milliseconds did, in the log: a line's objects set in it, and once, a line that sets nothing.
+void sayWalk(Group& group, long long ms)
+{
+    // A line through containers whose class has only its template (settings read from their default object): said
+    // once, it sets nothing.
+    for (Line& line : group.lines)
+        if (std::exchange(line.templateOnly, false) && line.originals.empty() && !std::exchange(line.toldTemplate, true))
+            g_host->log(g_host, std::format("{}: only the default object of {} holds {}, and a line through containers leaves it alone",
+                                            line.set.label, line.objectClass, line.set.field).c_str());
+    // Degrees given and nothing to give them to (a class an update renamed): said once, the choice would do nothing.
+    if (group.degrees && std::ranges::all_of(group.lines, [](const Line& line) { return line.originals.empty(); }) &&
+        !std::exchange(group.toldEmpty, true))
+        g_host->log(g_host, std::format("{}: no object found for its lines ({} ms): the degrees go nowhere", group.label, ms).c_str());
+    for (Line& line : group.lines)
+        if (const std::size_t set = std::exchange(line.setInWalk, 0))
+            g_host->log(g_host, std::format("{}: {} {} {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
+                                            line.adds    ? std::format("given {:+} degrees", degreesOf(group))
+                                            : line.times ? std::format("given their own times {}", line.times)
+                                                         : "set to " + line.set.value,
+                                            line.originals.size(), ms).c_str());
+}
+
 // One walk of the object table for all the lines; the objects already set looked at first.
 void work(Group& group, const xm::unreal::Reader& ue)
 {
@@ -591,19 +631,7 @@ void work(Group& group, const xm::unreal::Reader& ue)
         std::uint64_t value;
     };
     std::vector<SetTemplate> setTemplates; // the templates this walk sets: known to the next walks
-    for (Line& line : group.lines) {
-        // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
-        // put its own back.
-        std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, entry.first, entry.second); });
-        if (line.nested()) {
-            std::erase_if(line.spots, [&](const auto& entry) { return !line.originals.contains(entry.first); });
-            for (const auto& [object, original] : line.originals)
-                setSpots(group, line, ue, object, ue.classOf(object));
-            continue;
-        }
-        for (auto& [object, original] : line.originals)
-            hold(group, line, ue, object, original);
-    }
+    holdKnown(group, ue);
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
         const std::uintptr_t object = ue.object(i);
         const std::uintptr_t structure = object ? ue.classOf(object) : 0;
@@ -655,24 +683,7 @@ void work(Group& group, const xm::unreal::Reader& ue)
     }
     for (const SetTemplate& set : setTemplates)
         set.line->templates.try_emplace(set.structure, set.value);
-    // A line through containers whose class has only its template (settings read from their default object): said
-    // once, it sets nothing.
-    for (Line& line : group.lines)
-        if (std::exchange(line.templateOnly, false) && line.originals.empty() && !std::exchange(line.toldTemplate, true))
-            g_host->log(g_host, std::format("{}: only the default object of {} holds {}, and a line through containers leaves it alone",
-                                            line.set.label, line.objectClass, line.set.field).c_str());
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-    // Degrees given and nothing to give them to (a class an update renamed): said once, the choice would do nothing.
-    if (group.degrees && std::ranges::all_of(group.lines, [](const Line& line) { return line.originals.empty(); }) &&
-        !std::exchange(group.toldEmpty, true))
-        g_host->log(g_host, std::format("{}: no object found for its lines ({} ms): the degrees go nowhere", group.label, ms).c_str());
-    for (Line& line : group.lines)
-        if (const std::size_t set = std::exchange(line.setInWalk, 0))
-            g_host->log(g_host, std::format("{}: {} {} {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
-                                            line.adds    ? std::format("given {:+} degrees", degreesOf(group))
-                                            : line.times ? std::format("given their own times {}", line.times)
-                                                         : "set to " + line.set.value,
-                                            line.originals.size(), ms).c_str());
+    sayWalk(group, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
 }
 
 // The group's line for a manifest line, its class split from an object's name ("Class:ObjectName").

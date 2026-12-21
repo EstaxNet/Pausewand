@@ -262,6 +262,16 @@ struct MapFile {
 std::unordered_map<std::uint32_t, MapFile> g_mapFiles;  // under g_assetsLock: by map
 std::unordered_map<std::uint64_t, std::uintptr_t> g_lots; // under g_assetsLock: the lots' rows, once the game has them
 
+// The lots' rows read, once the game has them (under g_assetsLock); false until then: asked again.
+bool lotsRead()
+{
+    if (g_lots.empty())
+        if (const auto rows = tableRows(g_manifest->treasures->table))
+            for (const auto& [id, data] : *rows)
+                g_lots[id] = data;
+    return !g_lots.empty();
+}
+
 // A file list's entries (its pointers made by the game); none when unread.
 std::optional<std::vector<std::uintptr_t>> listEntries(std::uintptr_t list)
 {
@@ -394,15 +404,8 @@ std::optional<bool> eventFlag(std::uint32_t flag)
 std::unordered_map<std::uintptr_t, std::uintptr_t> treasuresLeft(std::uint32_t map, std::uintptr_t anyPart)
 {
     std::unordered_map<std::uintptr_t, std::uintptr_t> left;
-    if (!g_manifest->treasures)
+    if (!g_manifest->treasures || !lotsRead())
         return left;
-    if (g_lots.empty()) {
-        const auto rows = tableRows(g_manifest->treasures->table);
-        if (!rows || rows->empty())
-            return left; // the lots not loaded yet: asked again
-        for (const auto& [id, data] : *rows)
-            g_lots[id] = data;
-    }
     MapFile& file = g_mapFiles[map];
     // The same map's file while its first part stays (a map loaded again has new parts) and its magic is still there.
     const bool still = file.from == anyPart && (!file.at || magicAt(file.at));
@@ -477,7 +480,7 @@ void readTablePlaces(std::size_t line, std::vector<Asset>& out)
         if (!rowKept || !readBytes(data + mark.table->map, map, sizeof(map)) ||
             !readBytes(data + mark.table->position, asset.local.data(), sizeof(asset.local)))
             continue;
-        asset.map = std::uint32_t{map[0]} << kMapShift | std::uint32_t{map[1]} << kColumnShift | std::uint32_t{map[2]} << kRowShift;
+        asset.map = areaOf(map);
         asset.id = static_cast<std::uintptr_t>(id);
         asset.data = data;
         out.push_back(asset);
@@ -521,8 +524,8 @@ std::vector<std::vector<Asset>> readAssets()
 Point3 fromCorner(std::uint32_t map, const Point3& local)
 {
     const float size = static_cast<float>(g_manifest->tile);
-    return Point3{local[0] + static_cast<float>((map >> kColumnShift) & kByteMask) * size, local[1],
-                  local[2] + static_cast<float>((map >> kRowShift) & kByteMask) * size};
+    return Point3{local[0] + static_cast<float>(columnOf(map)) * size, local[1],
+                  local[2] + static_cast<float>(rowOf(map)) * size};
 }
 
 // A map's frame turned into the area's (the tile's corner added); none when it is another map, or a part of a tile
@@ -534,6 +537,20 @@ std::optional<Point3> inArea(std::uint32_t map, const Point3& local, std::uint32
     if (map != characterMap && !(sameMap && bothTiles))
         return std::nullopt;
     return fromCorner(map, local);
+}
+
+// The overlay's point for a thing of mark line `line` at `place` (the game's axes); none past `range` metres of `eye`.
+std::optional<overlay::Point> pointWithin(const Point3& place, const double* eye, double range, std::size_t line, std::uintptr_t id)
+{
+    double page[kAxes];
+    toPage(place.data(), page);
+    if (metresBetween(page, eye) > range)
+        return std::nullopt;
+    overlay::Point point;
+    point.x = page[0], point.y = page[1], point.z = page[2];
+    point.id = std::format("{:x}", id);
+    point.line = line;
+    return point;
 }
 
 // The asset mark's objects within range, placed in the character's frame: its position plus how far each lies from
@@ -564,16 +581,10 @@ bool assetPoints(std::size_t line, double range, const double* eye, std::vector<
         Point3 place{};
         for (std::size_t i = 0; i < kAxes; ++i)
             place[i] = moved[i] + ((*at)[i] - own[i]);
-        double page[kAxes];
-        toPage(place.data(), page);
-        if (metresBetween(page, eye) > range)
-            continue;
-        overlay::Point point;
-        point.x = page[0], point.y = page[1], point.z = page[2];
-        point.id = std::format("{:x}", asset.id);
-        point.line = line;
-        point.bar = -1.0f;
-        found.push_back(std::move(point));
+        if (auto point = pointWithin(place, eye, range, line, asset.id)) {
+            point->bar = -1.0f;
+            found.push_back(std::move(*point));
+        }
     }
     return true;
 }
@@ -600,26 +611,21 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
         const auto place = character && *character && kept(*character, mark) ? placeOf(entry) : std::nullopt;
         if (!place)
             return;
-        double page[kAxes];
-        toPage(place->data(), page);
-        if (metresBetween(page, eye) > range)
+        auto point = pointWithin(*place, eye, range, line, *character);
+        if (!point)
             return;
-        overlay::Point point;
-        point.x = page[0], point.y = page[1], point.z = page[2];
-        point.id = std::format("{:x}", *character);
-        point.title = nameOf(*character);
+        point->title = nameOf(*character);
         using Named = xm::memory::MarkLine::Named;
-        if ((mark.named == Named::Named && point.title.empty()) || (mark.named == Named::Unnamed && !point.title.empty()))
+        if ((mark.named == Named::Named && point->title.empty()) || (mark.named == Named::Unnamed && !point->title.empty()))
             return; // +named / +unnamed: by the name the game gives it
-        point.line = line;
-        point.hostile = mark.hostile;
+        point->hostile = mark.hostile;
         if (const auto bar = mark.hostile ? healthOf(entry) : std::nullopt) {
             if (*bar <= 0)
                 return; // dead
-            point.bar = *bar;
-            point.posture = postureOf(entry).value_or(-1.0f);
+            point->bar = *bar;
+            point->posture = postureOf(entry).value_or(-1.0f);
         }
-        found.push_back(std::move(point));
+        found.push_back(std::move(*point));
     });
     return true;
 }
@@ -701,10 +707,7 @@ std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t 
     std::uintptr_t row = 0;
     {
         std::lock_guard lock(g_assetsLock);
-        if (g_lots.empty())
-            if (const auto rows = tableRows(g_manifest->treasures->table))
-                for (const auto& [id, data] : *rows)
-                    g_lots[id] = data;
+        lotsRead();
         const auto found = g_lots.find(lot);
         if (found == g_lots.end())
             return std::nullopt;
@@ -724,7 +727,7 @@ std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t 
 
 std::string firstText(int category, std::int32_t from, std::int32_t to)
 {
-    const Texts& texts = categoryTexts(category);
+    const Texts& texts = keptTexts(category);
     for (auto found = texts.lower_bound(from); found != texts.end() && found->first < to; ++found)
         if (!xm::memory::unnamed(found->second))
             return utf8(found->second);
@@ -751,7 +754,7 @@ std::vector<TablePlace> tablePlaces()
         const auto textOf = [](const Asset& row, const std::optional<std::uint32_t>& at, int category) {
             if (!at)
                 return std::string();
-            const Texts& texts = categoryTexts(category);
+            const Texts& texts = keptTexts(category);
             const auto id = readAs<std::int32_t>(row.data + *at);
             const auto found = id ? texts.find(*id) : texts.end();
             return found != texts.end() && !xm::memory::unnamed(found->second) ? utf8(found->second) : std::string();

@@ -437,6 +437,30 @@ std::string hexOf(std::initializer_list<double> values, bool doubles)
     return hex;
 }
 
+constexpr std::int32_t kVectorDoubles = 24, kVectorFloats = 12; // an FVector's size: UE5's, UE4's
+
+// An FVector of `size` bytes (one of the two) at `bytes`, in this process.
+std::array<double, 3> vectorIn(const std::uint8_t* bytes, std::int32_t size)
+{
+    std::array<double, 3> vector{};
+    if (size == kVectorDoubles) {
+        std::memcpy(vector.data(), bytes, kVectorDoubles);
+        return vector;
+    }
+    float narrow[3];
+    std::memcpy(narrow, bytes, kVectorFloats);
+    return {narrow[0], narrow[1], narrow[2]};
+}
+
+// The size of the world place a function takes, its first structure; 0 when that is no FVector.
+std::int32_t vectorParameter(const xm::unreal::Reader& ue, std::uintptr_t function)
+{
+    for (const xm::unreal::Field& f : function ? ue.fields(function) : std::vector<xm::unreal::Field>{})
+        if (!(f.flags & xm::unreal::kReturnParm) && f.type == "StructProperty" && f.size)
+            return f.size == kVectorDoubles || f.size == kVectorFloats ? f.size : 0;
+    return 0;
+}
+
 // A world place on the picture, in pixels from its bottom left.
 mappage::Point pointOf(const xm::ManifestWorldMap& line, const std::array<double, 3>& place)
 {
@@ -520,16 +544,14 @@ std::vector<std::optional<mappage::Point>> projected(const xm::unreal::Reader& u
     if (!object)
         return fail("no live " + line.projectClass);
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(object), line.projectFunction);
-    std::int32_t vectorSize = 0, returnAt = -1, returnSize = 0;
-    for (const xm::unreal::Field& f : function ? ue.fields(function) : std::vector<xm::unreal::Field>{}) {
+    const std::int32_t vectorSize = vectorParameter(ue, function);
+    std::int32_t returnAt = -1, returnSize = 0;
+    for (const xm::unreal::Field& f : function ? ue.fields(function) : std::vector<xm::unreal::Field>{})
         if (f.flags & xm::unreal::kReturnParm)
             returnAt = f.offset, returnSize = f.size;
-        else if (f.type == "StructProperty" && !vectorSize)
-            vectorSize = f.size;
-    }
-    if (!function || (vectorSize != 24 && vectorSize != 12) || (returnSize != 16 && returnSize != 8))
+    if (!vectorSize || (returnSize != 16 && returnSize != 8))
         return fail(line.projectFunction + " not found, or not a location to a 2D vector");
-    const auto locationOf = [&](const std::array<double, 3>& place) { return hexOf({place[0], place[1], place[2]}, vectorSize == 24); };
+    const auto locationOf = [&](const std::array<double, 3>& place) { return hexOf({place[0], place[1], place[2]}, vectorSize == kVectorDoubles); };
     const auto read = objects::gameRead(g_host);
     // Each map id of the line in turn (maps sharing one picture): a place on the first that has it. An id the game
     // cannot take (no such name yet) is passed over; none taken is a failure.
@@ -1021,8 +1043,6 @@ void* tile(std::size_t layer, std::size_t, std::uint32_t x, std::uint32_t y, boo
 
 // ---- Calls by batches: the game asked about many things in one pass on its thread.
 
-constexpr std::int32_t kVectorDoubles = 24, kVectorFloats = 12; // an FVector's size: UE5's, UE4's
-
 // A function's return value field; none without one.
 std::optional<xm::unreal::Field> returnField(const xm::unreal::Reader& ue, std::uintptr_t function)
 {
@@ -1130,15 +1150,7 @@ bool readOutlines(const xm::unreal::Reader& ue, Layer& layer)
         xm::unreal::Outline outline;
         for (std::int32_t p = 0; p < made; ++p) {
             const std::uint8_t* at = bytes.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(points->elementSize) + value->offset;
-            std::array<double, 3> local{};
-            if (value->size == kVectorDoubles) {
-                std::memcpy(local.data(), at, sizeof local);
-            } else {
-                float narrow[3];
-                std::memcpy(narrow, at, sizeof narrow);
-                local = {narrow[0], narrow[1], narrow[2]};
-            }
-            const auto world = xm::unreal::outOf(*attachment, local);
+            const auto world = xm::unreal::outOf(*attachment, vectorIn(at, value->size));
             outline.points.push_back({world[0], world[1]});
         }
         outlines.push_back(std::move(outline)), keys.push_back(called);
@@ -1184,11 +1196,8 @@ std::vector<std::optional<int>> regionsOf(const xm::unreal::Reader& ue, const xm
     const std::uintptr_t object = places.empty() ? 0 : liveObject(ue, line.regionClass);
     const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), line.regionFunction) : 0;
     const auto returned = returnField(ue, function);
-    std::int32_t vectorSize = 0;
-    for (const xm::unreal::Field& f : function ? ue.fields(function) : std::vector<xm::unreal::Field>{})
-        if (!(f.flags & xm::unreal::kReturnParm) && f.type == "StructProperty" && !vectorSize)
-            vectorSize = f.size;
-    if (!returned || returned->type != "IntProperty" || (vectorSize != kVectorDoubles && vectorSize != kVectorFloats))
+    const std::int32_t vectorSize = vectorParameter(ue, function);
+    if (!returned || returned->type != "IntProperty" || !vectorSize)
         return numbers;
     std::vector<std::vector<std::string>> arguments;
     for (const auto& [x, y, z] : places)
@@ -1558,16 +1567,8 @@ void askPinStates(const xm::unreal::Reader& ue, Layer& layer)
         if (!placeOf.contains(id))
             unplaced.push_back(id);
     const auto places = ask(placeFunction, *placeField, unplaced);
-    for (std::size_t i = 0; i < places.size(); ++i) {
-        std::array<double, 3>& place = placeOf[unplaced[i]];
-        if (placeSize == kVectorDoubles) {
-            std::memcpy(place.data(), places[i].data(), kVectorDoubles);
-        } else {
-            float floats[3] = {};
-            std::memcpy(floats, places[i].data(), kVectorFloats);
-            place = {floats[0], floats[1], floats[2]};
-        }
-    }
+    for (std::size_t i = 0; i < places.size(); ++i)
+        placeOf[unplaced[i]] = vectorIn(places[i].data(), placeSize);
     const auto states = ask(stateFunction, *stateField, ids); // its first byte: an enum's value
     if (states.size() != ids.size())
         return;
@@ -1650,15 +1651,36 @@ std::string oneLine(std::string title)
     return title;
 }
 
-// The overlay's last pass on the layer the character is on: each thing remembered (its place on the picture), used up
-// as the game says; one seen this session, near the character and gone from the game while the overlay walked the whole
-// object table again, picked up (an item the game destroys). The holder's thread.
-void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::array<double, 3>& here)
+// The layer's things seen this session, near the character and not in `now` (the last pass's) for long enough: picked up.
+// `unplaced`: the pass could place none, and says nothing of them. Under g_lock.
+void markGone(Layer& layer, const std::set<std::string>& now, const std::array<double, 3>& here, unsigned walks, bool unplaced)
 {
     constexpr double kGoneCm = 2000;   // nearer than this, a thing gone is not one only left behind
     // Walks begun after the first miss: one whole walk since weighed every live object again (a load or a save reloaded
     // makes new objects, met only as the walk reaches them).
     constexpr unsigned kGoneWalks = 2;
+    for (auto& [id, known] : layer.things) {
+        const bool near = std::hypot(known.at[0] - here[0], known.at[1] - here[1], known.at[2] - here[2]) < kGoneCm;
+        if (now.contains(id) || !known.seenNow || known.usedUp || !near) {
+            known.missedSince.reset();
+            continue;
+        }
+        if (unplaced)
+            continue;
+        if (!known.missedSince) {
+            known.missedSince = walks;
+        } else if (walks - *known.missedSince >= kGoneWalks) {
+            known.usedUp = true;
+            g_thingsChanged = true;
+        }
+    }
+}
+
+// The overlay's last pass on the layer the character is on: each thing remembered (its place on the picture), used up
+// as the game says; one seen this session, near the character and gone from the game while the overlay walked the whole
+// object table again, picked up (an item the game destroys). The holder's thread.
+void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::array<double, 3>& here)
+{
     constexpr double kMovedCm = 100; // first met this session farther than this from its saved place: saved again
     static unsigned long long used = 0; // the pass taken last
     unsigned long long when = 0;
@@ -1688,21 +1710,7 @@ void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::
     }
     // The projection failing (a load under way) places none: nothing says a thing is gone then.
     const bool unplaced = !points.empty() && std::ranges::none_of(points, [](const auto& point) { return point.has_value(); });
-    for (auto& [id, known] : layer.things) {
-        const bool near = std::hypot(known.at[0] - here[0], known.at[1] - here[1], known.at[2] - here[2]) < kGoneCm;
-        if (now.contains(id) || !known.seenNow || known.usedUp || !near) {
-            known.missedSince.reset();
-            continue;
-        }
-        if (unplaced)
-            continue;
-        if (!known.missedSince) {
-            known.missedSince = walks;
-        } else if (walks - *known.missedSince >= kGoneWalks) {
-            known.usedUp = true;
-            g_thingsChanged = true;
-        }
-    }
+    markGone(layer, now, here, walks, unplaced);
     static unsigned long long savedAt = 0;
     constexpr unsigned long long kSaveEveryMs = 10000;
     if (when - savedAt >= kSaveEveryMs) {
@@ -1716,6 +1724,27 @@ void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::
 bool sameWorld(const Layer& a, const Layer& b)
 {
     return &a == &b || (a.line.projectClass.empty() && b.line.projectClass.empty());
+}
+
+// A thing met and a pin of the game's as the page shows them, their region aside. Under g_lock.
+mappage::Place placeOf(const Layer::Thing& thing)
+{
+    mappage::Place place{thing.point, thing.at[0], thing.at[1], thing.at[2], true,
+                         thing.title.empty() ? g_marks[thing.line].label : thing.title, *g_thingKinds[thing.line]};
+    place.taken = thing.usedUp;
+    if (thing.definition)
+        place.picture = std::format("{:x}", thing.definition);
+    return place;
+}
+
+// Taken once done, uncovered once the game shows it (its region's visit aside).
+mappage::Place placeOf(const Layer::Pin& pin, const xm::ManifestWorldMap& line, const xm::ManifestWorldMap::PinKind& kind)
+{
+    mappage::Place place{pin.point, pin.at[0], pin.at[1], pin.at[2], true, pin.name.empty() ? kind.label : pin.name, pin.kind};
+    const bool hasState = line.pinsHaveState() && !kind.stateless;
+    place.taken = hasState && pin.state == line.pinsDone;
+    place.uncovered = !hasState || std::ranges::contains(line.pinsKnown, pin.state);
+    return place;
 }
 
 mappage::Snapshot snapshot()
@@ -1746,24 +1775,13 @@ mappage::Snapshot snapshot()
             now.places.back()[p].uncovered = uncovered(number);
         }
         for (const auto& [id, thing] : layer.things) {
-            mappage::Place place{thing.point, thing.at[0], thing.at[1], thing.at[2], true,
-                                 thing.title.empty() ? g_marks[thing.line].label : thing.title, *g_thingKinds[thing.line]};
-            place.taken = thing.usedUp;
-            if (thing.definition)
-                place.picture = std::format("{:x}", thing.definition);
+            mappage::Place place = placeOf(thing);
             place.region = regionName(thing.region);
             place.uncovered = uncovered(thing.region);
             now.places.back().push_back(std::move(place));
         }
-        // The game's pins: taken once done, uncovered once the game shows them (their region's visit aside).
         for (const Layer::Pin& pin : layer.pins) {
-            const xm::ManifestWorldMap::PinKind& kind = layer.line.pinKinds[pin.kind - g_pinKindsFrom[i]];
-            mappage::Place place{pin.point, pin.at[0], pin.at[1], pin.at[2], true, kind.label, pin.kind};
-            if (!pin.name.empty())
-                place.name = pin.name;
-            const bool hasState = layer.line.pinsHaveState() && !kind.stateless;
-            place.taken = hasState && pin.state == layer.line.pinsDone;
-            place.uncovered = !hasState || std::ranges::contains(layer.line.pinsKnown, pin.state);
+            mappage::Place place = placeOf(pin, layer.line, layer.line.pinKinds[pin.kind - g_pinKindsFrom[i]]);
             place.region = regionName(pin.region);
             now.places.back().push_back(std::move(place));
         }

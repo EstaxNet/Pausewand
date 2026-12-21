@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <map>
 #include <optional>
@@ -30,6 +31,15 @@ void say(const std::string& text);
 // An area line's int with tiles (and a +table place's): its bytes, high to low, the map, the tile's column and row (a
 // dungeon's block), a part.
 constexpr unsigned kMapShift = 24, kColumnShift = 16, kRowShift = 8, kByteMask = 0xFF;
+constexpr std::uint32_t columnOf(std::uint32_t area) { return (area >> kColumnShift) & kByteMask; }
+constexpr std::uint32_t rowOf(std::uint32_t area) { return (area >> kRowShift) & kByteMask; }
+// A table's three bytes (the map, the tile's column and row) as an area int, its part 0.
+constexpr std::uint32_t areaOf(const std::uint8_t (&bytes)[3])
+{
+    return std::uint32_t{bytes[0]} << kMapShift | std::uint32_t{bytes[1]} << kColumnShift | std::uint32_t{bytes[2]} << kRowShift;
+}
+// The map's byte as the saved positions name it.
+inline std::string mapName(std::uint32_t area) { return std::format("{:02X}", area >> kMapShift); }
 
 // An item's ids to look up, in order: its own, then without its level (hundreds), then without its affinity too (a
 // weapon's ten thousands): an upgraded or infused item is named and pictured as its plain row.

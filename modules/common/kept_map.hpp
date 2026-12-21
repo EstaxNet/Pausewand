@@ -4,6 +4,7 @@
 // where the character is, read on a thread of the kit's started the first time they are asked for; and from them what
 // the page, the route and the minimap ask. Header only.
 
+#include "core/i18n.hpp"
 #include "map_page.hpp"
 
 #include <algorithm>
@@ -64,6 +65,9 @@ private:
         Snapshot now;
         now.player.assign(places.size(), std::nullopt);
         now.places = places;
+        for (std::vector<Place>& layer : now.places)
+            for (Place& place : layer)
+                place.name = xm::tr(place.name.c_str()); // a kind's label: the language chosen now, the player may change it
         if (player_) {
             now.player[player_->layer] = player_->at;
             now.playerLayer = player_->layer;

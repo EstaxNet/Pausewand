@@ -10,6 +10,7 @@
 #include "memory/mapfiles.hpp"
 #include "../common/executable_path.hpp"
 #include "../common/map_page.hpp"
+#include "../common/map_tiles.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -20,14 +21,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <format>
 #include <iterator>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include <thread>
 #include <map>
@@ -55,18 +53,9 @@ std::uint32_t kindColour(std::size_t n)
     return 0xFF000000u | byte(b) << 16 | byte(g) << 8 | byte(r);
 }
 constexpr auto kPiecesEvery = std::chrono::seconds(2);   // the pieces obtained and the places read again
-constexpr auto kIdle = std::chrono::milliseconds(50);    // the thread's wait when no tile is wanted
-constexpr std::size_t kMostWanted = 96;                  // tiles waiting: the oldest let go (scrolled past)
+constexpr auto kIdle = std::chrono::milliseconds(50);    // the thread's wait between two looks
 
 using mappage::Point;
-
-
-// A tile wanted: its picture's key, and what names it.
-struct Wanted {
-    std::string key;
-    std::size_t level = 0;
-    std::uint32_t x = 0, y = 0, mask = 0;
-};
 
 struct Map {
     const Line* line = nullptr;
@@ -76,16 +65,11 @@ struct Map {
     std::atomic<bool> masksRead = false;
 };
 
-const PwHost* g_pageHost = nullptr;
 Character g_character;
 std::vector<std::unique_ptr<Map>> g_maps; // the layers, made before the page, never resized after
 
 // Shared between the render thread and the map's thread, under g_lock.
 std::mutex g_lock;
-std::condition_variable g_wake;
-std::deque<std::pair<std::size_t, Wanted>> g_wanted;               // by map index, the newest at the back
-std::set<std::string> g_asked;                                      // wanted or being read: asked once
-std::unordered_map<std::string, std::vector<std::uint8_t>> g_ready; // read, not a picture yet (the render thread makes it)
 std::vector<std::uint32_t> g_obtained;                              // by map: the pieces' bits
 std::vector<std::optional<Point>> g_player;                         // by layer: where the character is, when on it
 std::optional<std::size_t> g_playerLayer;                           // the layer it is on
@@ -111,14 +95,17 @@ struct Reader {
     std::vector<std::unordered_map<std::string, xm::memory::archives::ContainedFile>> tiles; // by map: by name
 };
 
-void readMasks(Reader& reader, Map& map)
+Reader g_reader; // the map's thread fills it; each map's part read by the tiles' loader only once its `masksRead` is set
+std::optional<maptiles::Loader> g_loader;
+
+void readMasks(const Reader& reader, Map& map)
 {
     const Line& line = *map.line;
     const auto bundleFile = reader.archives.read(line.masks);
     const auto bundle = bundleFile ? xm::memory::packed::unpack(reader.folder, *bundleFile) : std::nullopt;
     const auto files = bundle ? xm::memory::archives::containedFiles(*bundle) : std::nullopt;
     const auto* file = files && line.masksFile < files->size() ? &(*files)[line.masksFile] : nullptr;
-    if (!file || file->offset + file->size > bundle->size()) {
+    if (!file || file->offset > bundle->size() || file->size > bundle->size() - file->offset) {
         say("map " + line.label + ": " + line.masks + " not read");
         return;
     }
@@ -127,7 +114,7 @@ void readMasks(Reader& reader, Map& map)
     say(std::format("map {}: {} tiles' masks", line.label, map.masks.size()));
 }
 
-std::unordered_map<std::string, xm::memory::archives::ContainedFile> tilesOf(Reader& reader, const Line& line)
+std::unordered_map<std::string, xm::memory::archives::ContainedFile> tilesOf(const Reader& reader, const Line& line)
 {
     std::unordered_map<std::string, xm::memory::archives::ContainedFile> byName;
     const auto index = reader.archives.read(line.index);
@@ -141,11 +128,15 @@ std::unordered_map<std::string, xm::memory::archives::ContainedFile> tilesOf(Rea
     return byName;
 }
 
-// A tile's pixels (256 by 256, RGBA); empty when it cannot be read (a tile the map does not have: nothing there).
-std::vector<std::uint8_t> readTile(const Reader& reader, std::size_t index, const Wanted& tile)
+// A tile's pixels (256 by 256, RGBA), `mask` the pieces it shows; empty when it cannot be read (a tile the map does not
+// have: nothing there). The loader's thread.
+std::vector<std::uint8_t> readTile(std::size_t index, std::size_t level, std::uint32_t x, std::uint32_t y, std::uint32_t mask)
 {
+    static const bool lowered = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // the game's frames first
+    static_cast<void>(lowered);
+    const Reader& reader = g_reader;
     const Line& line = *g_maps[index]->line;
-    const auto found = reader.tiles[index].find(xm::memory::mapTileName(line.name, tile.level, tile.x, tile.y, tile.mask));
+    const auto found = reader.tiles[index].find(xm::memory::mapTileName(line.name, level, x, y, mask));
     if (found == reader.tiles[index].end())
         return {};
     int width = 0, height = 0;
@@ -175,9 +166,6 @@ std::vector<Conversion> readConversions()
         if (!readBytes(data + line->from, from, sizeof(from)) || !readBytes(data + line->to, to, sizeof(to)) ||
             !readBytes(data + line->fromPosition, row.fromAt, sizeof(row.fromAt)) || !readBytes(data + line->toPosition, row.toAt, sizeof(row.toAt)))
             continue;
-        const auto areaOf = [](const std::uint8_t* bytes) {
-            return std::uint32_t{bytes[0]} << kMapShift | std::uint32_t{bytes[1]} << kColumnShift | std::uint32_t{bytes[2]} << kRowShift;
-        };
         row.from = areaOf(from), row.to = areaOf(to);
         conversions.push_back(row);
     }
@@ -203,8 +191,8 @@ std::optional<Framed> framed(const Where& place, const std::vector<Conversion>& 
         // its own size, its place around its middle: shifted by half its extra width from a first-level tile's.
         const double size = g_manifest->tile * static_cast<double>(1u << std::min(place.area & kByteMask, 4u));
         const double shift = (size - g_manifest->tile) / 2;
-        return Framed{map, place.x + ((place.area >> kColumnShift) & kByteMask) * size + shift, place.y,
-                      place.z + ((place.area >> kRowShift) & kByteMask) * size + shift, hops == 0};
+        return Framed{map, place.x + columnOf(place.area) * size + shift, place.y,
+                      place.z + rowOf(place.area) * size + shift, hops == 0};
     }
     if (hops >= kMostHops)
         return std::nullopt;
@@ -257,8 +245,8 @@ std::uint32_t dungeonOf(std::uint32_t area)
 Framed inDungeon(const Where& place)
 {
     const double size = g_manifest->tile;
-    return Framed{place.area >> kMapShift, place.x + ((place.area >> kColumnShift) & kByteMask) * size, place.y,
-                  place.z + ((place.area >> kRowShift) & kByteMask) * size, true};
+    return Framed{place.area >> kMapShift, place.x + columnOf(place.area) * size, place.y,
+                  place.z + rowOf(place.area) * size, true};
 }
 
 // `made` (its name, kind... set) added to the layers it shows on: its worldmap layer (framed), and the dungeon's plan
@@ -407,7 +395,6 @@ bool layerMap(std::uint32_t map)
 // on its layer, in a dungeon (a map no layer owns) one of that same dungeon (map and block), in the open world one of it.
 void placeRegions(std::vector<std::vector<mappage::Place>>& places, const std::vector<std::vector<std::uint32_t>>& areas)
 {
-    constexpr unsigned kDungeonShift = kRowShift; // the map and its block: one dungeon
     for (std::size_t i = 0; i < places.size(); ++i) {
         std::vector<std::size_t> regions; // the places saying their region
         for (std::size_t k = 0; k < places[i].size(); ++k)
@@ -420,7 +407,7 @@ void placeRegions(std::vector<std::vector<mappage::Place>>& places, const std::v
             const bool dungeon = !layerMap(areas[i][k] >> kMapShift);
             double best = std::numeric_limits<double>::max();
             for (const std::size_t n : regions) {
-                const bool sameWorld = dungeon ? (areas[i][n] >> kDungeonShift) == (areas[i][k] >> kDungeonShift) : layerMap(areas[i][n] >> kMapShift);
+                const bool sameWorld = dungeon ? dungeonOf(areas[i][n]) == dungeonOf(areas[i][k]) : layerMap(areas[i][n] >> kMapShift);
                 const double distance = std::hypot(places[i][n].at.u - place.at.u, places[i][n].at.v - place.at.v);
                 if (sameWorld && distance < best)
                     best = distance, place.region = places[i][n].region;
@@ -510,19 +497,12 @@ void readCharacter(const std::vector<Conversion>& conversions)
     g_dungeonArea = dungeon;
 }
 
-void run()
+// Every layer's tiles listed, its masks and its extent: what the render thread and the tiles' loader need of it.
+void readMaps(Reader& reader)
 {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // the game's frames first
-    Reader reader;
-    reader.folder = xm::modules::executablePath().parent_path();
-    if (const std::string failed = reader.archives.open(reader.folder, g_manifest->archives); !failed.empty()) {
-        say("map: " + failed);
-        const std::lock_guard lock(g_lock);
-        g_foesNamed = true; // none will come: the Summon page stops waiting for them
-        return;
-    }
-    for (const auto& map : g_maps) {
-        reader.tiles.push_back(tilesOf(reader, *map->line));
+    for (std::size_t i = 0; i < g_maps.size(); ++i) {
+        const auto& map = g_maps[i];
+        reader.tiles[i] = tilesOf(reader, *map->line);
         readMasks(reader, *map);
         std::uint32_t columns = 0, rows = 0; // the finest level's highest column and row listed, plus one
         for (const auto& [id, mask] : map->masks)
@@ -531,7 +511,22 @@ void run()
         map->width = static_cast<double>(columns) * kTileSide, map->height = static_cast<double>(rows) * kTileSide;
         map->masksRead = true;
     }
-    // The treasures' map files read one at a time when no tile is wanted: the map and the character first.
+}
+
+void run()
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // the game's frames first
+    Reader& reader = g_reader;
+    reader.tiles.resize(g_maps.size()); // never moved after: the loader reads the first maps' while the next are read
+    reader.folder = xm::modules::executablePath().parent_path();
+    if (const std::string failed = reader.archives.open(reader.folder, g_manifest->archives); !failed.empty()) {
+        say("map: " + failed);
+        const std::lock_guard lock(g_lock);
+        g_foesNamed = true; // none will come: the Summon page stops waiting for them
+        return;
+    }
+    readMaps(reader);
+    // The treasures' map files read one at a time: the pieces and the character first.
     const auto treasureNames = treasureFiles();
     std::size_t treasureFile = 0, treasureFilesRead = 0;
     bool foesNamed = false;
@@ -550,40 +545,24 @@ void run()
             characterRead = now;
             readCharacter(conversions);
         }
-        std::pair<std::size_t, Wanted> next;
-        bool idle = false;
-        {
-            std::unique_lock lock(g_lock);
-            if (g_wanted.empty() && treasureFile == treasureNames.size())
-                g_wake.wait_for(lock, kIdle);
-            idle = g_wanted.empty();
-            if (!idle) {
-                next = std::move(g_wanted.back()); // the newest: what is on screen now
-                g_wanted.pop_back();
-            }
-        }
-        if (idle) {
-            if (treasureFile < treasureNames.size()) {
-                const auto& [path, area] = treasureNames[treasureFile];
-                treasureFilesRead += readTreasures(reader, path, area);
-                if (++treasureFile == treasureNames.size())
-                    say(std::format("map: {} treasures, {} characters in {} map files", g_treasures.size(), g_foeRows.size(), treasureFilesRead));
-            } else if (g_manifest->foeSummon && !foesNamed && now - foesTried >= kPiecesEvery) {
-                foesTried = now;
-                foesNamed = nameFoes();
-            }
+        if (treasureFile < treasureNames.size()) {
+            const auto& [path, area] = treasureNames[treasureFile];
+            treasureFilesRead += readTreasures(reader, path, area);
+            if (++treasureFile == treasureNames.size())
+                say(std::format("map: {} treasures, {} characters in {} map files", g_treasures.size(), g_foeRows.size(), treasureFilesRead));
             continue;
         }
-        std::vector<std::uint8_t> rgba = readTile(reader, next.first, next.second);
-        const std::lock_guard lock(g_lock);
-        g_ready[next.second.key] = std::move(rgba); // empty: no such tile, asked no more
+        if (g_manifest->foeSummon && !foesNamed && now - foesTried >= kPiecesEvery) {
+            foesTried = now;
+            foesNamed = nameFoes();
+        }
+        std::this_thread::sleep_for(kIdle);
     }
 }
 
 // ---- The page's source: the render thread's.
 
-// The tile's picture: made from what the thread read, or asked for; null while it is not there, `pending` set then
-// unless the map has no such tile.
+// The tile's picture, with the pieces the player has; null while it is read (`pending` set then) and where there is none.
 void* tilePicture(std::size_t index, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending)
 {
     if (index == dungeonLayer())
@@ -601,26 +580,7 @@ void* tilePicture(std::size_t index, std::size_t level, std::uint32_t x, std::ui
     }
     const auto mask = map.masks.find(xm::memory::archives::tileId({static_cast<std::uint32_t>(level), x, y}));
     const std::uint32_t bits = mask != map.masks.end() ? obtained & mask->second : 0;
-    const std::string key = std::format("map{}:{}:{}:{}:{:x}", index, level, x, y, bits);
-    if (void* made = g_pageHost->picture(key.c_str(), nullptr, 0, 0))
-        return made;
-    const std::lock_guard lock(g_lock);
-    if (const auto ready = g_ready.find(key); ready != g_ready.end()) {
-        void* made = ready->second.empty() ? nullptr : g_pageHost->picture(key.c_str(), ready->second.data(), kTileSide, kTileSide);
-        if (made)
-            g_ready.erase(ready); // its pixels are the host's now; an empty one stays: no such tile
-        return made;
-    }
-    pending = true;
-    if (g_asked.insert(key).second) {
-        g_wanted.emplace_back(index, Wanted{key, level, x, y, bits});
-        if (g_wanted.size() > kMostWanted) {
-            g_asked.erase(g_wanted.front().second.key);
-            g_wanted.pop_front();
-        }
-        g_wake.notify_one();
-    }
-    return nullptr;
+    return g_loader->tile(index, level, x, y, bits, pending);
 }
 
 // The middle of the coarsest level's tiles listed in the masks, in first-level pixels.
@@ -687,8 +647,8 @@ void add(const PwHost* host, PwPage* parent, Character character)
 {
     if (g_manifest->worldMaps.empty())
         return;
-    g_pageHost = host;
     g_character = std::move(character);
+    g_loader.emplace(host, "memorymap", kTileSide, kTileSide, readTile);
     mappage::Source source;
     for (const Line& line : g_manifest->worldMaps) {
         auto map = std::make_unique<Map>();

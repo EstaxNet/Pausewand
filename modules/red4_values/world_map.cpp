@@ -79,7 +79,7 @@ std::vector<mappage::Place> readPlaces(std::vector<std::uint32_t>& entries)
         const auto kind = std::ranges::find_if(pins->kinds, [&](const auto& k) { return std::ranges::contains(k.types, point.type); });
         if (kind == pins->kinds.end())
             continue;
-        mappage::Place place{pointOf(point.x, point.y), point.x, point.y, point.z + kAboveGround, true, xm::tr(kind->label.c_str())};
+        mappage::Place place{pointOf(point.x, point.y), point.x, point.y, point.z + kAboveGround, true, kind->label};
         place.kind = 1 + static_cast<std::size_t>(kind - pins->kinds.begin()); // after the travel points'
         place.uncovered = false; // until the journal tells
         places.push_back(std::move(place));

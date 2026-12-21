@@ -70,7 +70,12 @@ struct Loader::State {
                 next = std::move(wanted.back()); // the newest: what is on screen now
                 wanted.pop_back();
             }
-            std::vector<std::uint8_t> rgba = read(next.layer, next.level, next.x, next.y, next.variant);
+            std::vector<std::uint8_t> rgba;
+            try {
+                rgba = read(next.layer, next.level, next.x, next.y, next.variant);
+            } catch (const std::exception& error) { // a damaged file: no such tile, rather than the game ended by this thread
+                host->log(host, std::format("map: a tile not read: {}", error.what()).c_str());
+            }
             if (rgba.size() != static_cast<std::size_t>(width) * height * 4)
                 rgba.clear(); // not of the loader's size: none
             const std::lock_guard guard(lock);

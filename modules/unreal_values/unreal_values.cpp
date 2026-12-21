@@ -1152,32 +1152,30 @@ void addPictureRows(const PwHost* host, const std::vector<xm::ManifestSet>& fovs
 
 // The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
 // manifest names (show and call lines). Switches the character lacks are greyed out, and given back once found.
-PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
+// The values that can be held: one with a maximum or a number. A scale's or a chosen rate's points to its factor, one per
+// label: 1 (the game's own) or Off at first.
+std::vector<xm::ManifestValue> heldValues(const xm::Manifest& manifest)
 {
-    // Only what can be held: a value with a maximum or a number, an effect to remove.
-    std::vector<xm::ManifestValue> values;
-    static std::deque<float> factors; // one per scale label, at 1 (the game's own) at first: the values point to them
+    static std::deque<float> factors; // the values point to them
     std::unordered_map<std::string, float*> factorOf;
-    for (const xm::ManifestValue& value : manifest.values)
-        if (!value.maxField.empty() || value.constant) {
-            values.push_back(value);
-            if (value.scale) {
-                auto [at, made] = factorOf.emplace(value.label, nullptr);
-                if (made)
-                    at->second = &factors.emplace_back(1.0f);
-                values.back().source = at->second;
-            } else if (value.regen.size() > 1) { // its rate chosen, Off at first; lines of one label share it
-                auto [at, made] = factorOf.emplace(value.label, nullptr);
-                if (made)
-                    at->second = &factors.emplace_back(0.0f);
-                values.back().source = at->second;
-            }
-        }
-    const auto effects = manifest.processEventSlot >= 0 ? manifest.effects : std::vector<xm::ManifestEffect>{};
-    const auto switches = g_holder->replace(values, effects, manifest.processEventSlot);
+    std::vector<xm::ManifestValue> values;
+    for (const xm::ManifestValue& value : manifest.values) {
+        if (value.maxField.empty() && !value.constant)
+            continue;
+        values.push_back(value);
+        if (!value.scale && value.regen.size() <= 1)
+            continue;
+        const auto [at, made] = factorOf.emplace(value.label, nullptr);
+        if (made)
+            at->second = &factors.emplace_back(value.scale ? 1.0f : 0.0f);
+        values.back().source = at->second;
+    }
+    return values;
+}
 
-    PwPage* page = xm::modules::playerPage(host, manifest.game, manifest.sections);
-    // From the top: what the character has (show lines), what can be done once (call lines, gold), then the switches.
+// The manifest's show and call lines, on the player's page.
+void addCharacterLines(const PwHost* host, PwPage* page, const xm::Manifest& manifest)
+{
     // The character's values and the game functions the manifest names: on this page too.
     if (manifest.processEventSlot >= 0 && (!manifest.shows.empty() || !manifest.calls.empty() || !manifest.conditions.empty())) {
         g_manifest = &manifest;
@@ -1191,6 +1189,10 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
             host->describe(page, descriptions::of(call.label, "Through the game's own function: its interface and saves follow."));
         }
     }
+}
+
+void addGoldRow(const PwHost* host, PwPage* page, const xm::Manifest& manifest)
+{
     // Gold, through the inventory made in addInventory (before the menu can be opened): an amount, 1,000 at first, added
     // at each Enter; one typed instead is kept, in the player's files, for the next times. A negative one takes gold
     // away, when the game's function allows it.
@@ -1199,6 +1201,33 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
         xm::modules::addAmountRow(host, page, g_goldLabel.c_str(), xm::modules::gameFile("gold", manifest.exe), xm::modules::kFirstAmount,
                                   xm::syntax::goldHelp(manifest.currency), [](int count) { g_inventory->addGold(count); });
     }
+}
+
+// The switches the character lacks, greyed out; one found again after a load is given back.
+void greyOutMissing(const std::vector<std::string>& labels)
+{
+    static std::vector<std::string> greyed;
+    for (const std::string& switchLabel : greyed)
+        g_host->unavailable(switchLabel.c_str(), nullptr);
+    greyed.clear();
+    for (const std::string& label : labels) {
+        const auto text = g_switchTextOf.find(label); // as the switches are named
+        greyed.push_back(text != g_switchTextOf.end() ? text->second : "Infinite " + label);
+        say("not available in this game version: " + greyed.back());
+        g_host->unavailable(greyed.back().c_str(), kMissing);
+    }
+}
+
+PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
+{
+    const std::vector<xm::ManifestValue> values = heldValues(manifest);
+    const auto effects = manifest.processEventSlot >= 0 ? manifest.effects : std::vector<xm::ManifestEffect>{};
+    const auto switches = g_holder->replace(values, effects, manifest.processEventSlot);
+
+    PwPage* page = xm::modules::playerPage(host, manifest.game, manifest.sections);
+    // From the top: what the character has (show lines), what can be done once (call lines, gold), then the switches.
+    addCharacterLines(host, page, manifest);
+    addGoldRow(host, page, manifest);
     std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
     std::unordered_set<const float*> factorShown;
     for (std::size_t i = 0; i < switches.size(); ++i) {
@@ -1248,19 +1277,7 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
                                      .c_str());
     }
     followSwitches();
-    // The switches the character lacks, greyed out; one found again after a load is given back.
-    g_holder->onMissing([](const std::vector<std::string>& labels) {
-        static std::vector<std::string> greyed;
-        for (const std::string& switchLabel : greyed)
-            g_host->unavailable(switchLabel.c_str(), nullptr);
-        greyed.clear();
-        for (const std::string& label : labels) {
-            const auto text = g_switchTextOf.find(label); // as the switches are named
-            greyed.push_back(text != g_switchTextOf.end() ? text->second : "Infinite " + label);
-            say("not available in this game version: " + greyed.back());
-            g_host->unavailable(greyed.back().c_str(), kMissing);
-        }
-    });
+    g_holder->onMissing(greyOutMissing);
     return page;
 }
 
