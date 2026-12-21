@@ -12,6 +12,8 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - Unreal kit: a held value may be behind a native pointer (`+0x650>+0x148`), and on the character itself (owner `-`).
+- Unreal kit: listed items named by localization keys (`title=<namespace>:<key>`), their pictures given by path
+  (`pictures=`), and a listed catalog that only adds (no `remove` line).
 - Unreal kit: a held number with `+clear` does not give back what the field held before (bleeding, radiation), and a choice of amounts whose first is 1 reads ×1.5, not +1.5.
 
 ### Changed

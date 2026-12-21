@@ -279,6 +279,7 @@ std::string Inventory::call(Reader& ue, std::uintptr_t object, const ManifestCal
                        : arg == "{item}"       ? hex(slots.item)
                        : arg == "{definition}" ? hex(slots.definition)
                        : arg == "{owner}"      ? hex(slots.owner)
+                       : arg == "{pawn}"       ? hex(owner_.pawn)
                        : arg == "{count}"      ? std::to_string(slots.count)
                        : arg == "{tag}"        ? "copy:" + hex(slots.tagAddress)
                        : arg == "{handle}"     ? "hex:" + slots.handle

@@ -344,12 +344,18 @@ struct ManifestInventory {
     // (an item's id; the id and describeSuffix: its description); `counted`, the function giving how many are carried.
     std::vector<ManifestKind> kinds;
     ManifestCall titled, counted;
-    std::string describeSuffix; // "" without descriptions
+    std::string describeSuffix; // "" without descriptions; with `{}`, a key the item's id is put in, as titleKey's
+    // Listed model by localization keys (title=<namespace>:<key>): the engine's text of that key in that namespace (a
+    // string table's), `{}` standing for the item's id (title=ST_Game:txt_goods_{}_title). titled is then empty.
+    std::string titleSpace, titleKey;
+    // Listed model: the pictures are assets by path, this followed by the path each item gives after its "=" (the
+    // texture's object name added when that path has none: Food/T_bread is Food/T_bread.T_bread).
+    std::string picturesPath;
 
     bool handles() const { return !itemsFunction.empty(); }
     bool rows() const { return !slots.empty(); }
     bool names() const { return !carriedClass.empty(); }
-    bool listed() const { return !titled.function.empty(); }
+    bool listed() const { return !titled.function.empty() || !titleKey.empty(); }
 };
 
 // A game function the menu shows the result of ("show": a level) or calls from a button ("button": gain a level), on the

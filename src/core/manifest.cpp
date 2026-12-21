@@ -424,19 +424,40 @@ bool parseKind(std::string_view remaining, int number, ManifestInventory& invent
     return true;
 }
 
-// A listed model's catalog line: <row structure of the pictures> - title=<class>.<function> [describe=<suffix>].
+// A listed model's catalog line: <row structure of the pictures, or -> - title=<class>.<function> or
+// title=<namespace>:<key with {}> [describe=<suffix, or a key with {}>] [pictures=<path>]. Without a row structure, the
+// pictures are given by path.
 bool parseListed(const std::vector<std::string>& words, int number, ManifestInventory& inventory, std::string& error)
 {
-    const std::string title = words[2].substr(std::string_view("title=").size());
-    const std::size_t dot = title.find('.');
-    const bool described = words.size() == 4 && words[3].starts_with("describe=");
-    if (words[1] != "-" || dot == std::string::npos || dot == 0 || dot + 1 == title.size() || words.size() > 4 || (words.size() == 4 && !described)) {
-        error = std::format("line {}: catalog <row structure> - title=<class>.<function> [describe=<suffix>]", number);
+    std::string title, described, pictures;
+    bool good = words[1] == "-";
+    for (std::size_t i = 2; good && i < words.size(); ++i) {
+        // Each option once, with a value.
+        const auto take = [&](std::string_view name, std::string& into) {
+            if (!words[i].starts_with(name) || !into.empty())
+                return false;
+            into = words[i].substr(name.size());
+            return !into.empty();
+        };
+        good = take("title=", title) || take("describe=", described) || take("pictures=", pictures);
+    }
+    const std::size_t colon = title.find(':'), dot = title.find('.');
+    const bool keyed = colon != std::string::npos;
+    good = good && (keyed ? colon > 0 && title.find("{}", colon) != std::string::npos
+                          : dot != std::string::npos && dot > 0 && dot + 1 < title.size()) &&
+           (!keyed || described.empty() || described.contains("{}")) && (words[0] != "-" || !pictures.empty());
+    if (!good) {
+        error = std::format("line {}: catalog <row structure, or -> - title=<class>.<function> or title=<namespace>:<key with {{}}> "
+                            "[describe=<suffix or key>] [pictures=<path>] (pictures= without a row structure)", number);
         return false;
     }
     inventory.catalogClass = words[0], inventory.tagField = words[1];
-    inventory.titled = {title.substr(0, dot), title.substr(dot + 1), {}};
-    inventory.describeSuffix = described ? words[3].substr(std::string_view("describe=").size()) : "";
+    if (keyed)
+        inventory.titleSpace = title.substr(0, colon), inventory.titleKey = title.substr(colon + 1);
+    else
+        inventory.titled = {title.substr(0, dot), title.substr(dot + 1), {}};
+    inventory.describeSuffix = described;
+    inventory.picturesPath = pictures;
     return true;
 }
 
@@ -839,7 +860,8 @@ std::optional<ManifestValue> parseScale(const std::string& rest, int number, std
 // Whether an inventory has the lines every model needs, and those of its model: objects, handles or rows.
 bool complete(const ManifestInventory& i)
 {
-    const bool common = !i.owner.empty() && !i.catalogClass.empty() && !i.give.function.empty() && !i.remove.function.empty();
+    // A listed catalog may have no remove line: its items are then added only (a game that cannot take one back).
+    const bool common = !i.owner.empty() && !i.catalogClass.empty() && !i.give.function.empty() && (i.listed() || !i.remove.function.empty());
     const bool model = i.listed()    ? !i.kinds.empty() && !i.counted.function.empty()
                        : i.names()   ? true
                        : i.rows()    ? !i.rowDefinition.empty()
@@ -1902,8 +1924,10 @@ std::string inventoryLines(const ManifestInventory& i)
     // The lines a catalog of the names model and its sections share.
     const auto catalogLine = [](const ManifestInventory& c) {
         if (c.listed()) {
-            std::string lines = std::format("catalog {} - title={}.{}{}\n", c.catalogClass, c.titled.objectClass, c.titled.function,
-                                            c.describeSuffix.empty() ? "" : " describe=" + c.describeSuffix);
+            const std::string title = c.titleKey.empty() ? c.titled.objectClass + "." + c.titled.function : c.titleSpace + ":" + c.titleKey;
+            std::string lines = std::format("catalog {} - title={}{}{}\n", c.catalogClass, title,
+                                            c.describeSuffix.empty() ? "" : " describe=" + c.describeSuffix,
+                                            c.picturesPath.empty() ? "" : " pictures=" + c.picturesPath);
             for (const ManifestKind& kind : c.kinds) {
                 lines += "catalog +kind " + labelWord(kind.category);
                 for (char before = ' '; const auto& [id, row] : kind.items)

@@ -163,6 +163,8 @@ private:
     Answers askTexts(Reader& ue, const ManifestCall& what, const std::vector<std::string>& texts);
     // By the listed model's function: "" for a key without a text; none when the game could not be asked.
     std::optional<std::vector<std::string>> translated(Reader& ue, const std::vector<std::string>& keys);
+    std::optional<std::vector<std::string>> keyedTexts(Reader& ue, const std::vector<std::string>& keys); // title=<namespace>:<key>
+    std::vector<std::uintptr_t> picturesByPath(Reader& ue, const std::vector<std::string>& paths);       // pictures=
     std::vector<std::string> translatedOr(Reader& ue, const std::vector<std::string>& keys, const std::vector<std::string>& others,
                                           const std::string& suffix, bool& whole);
     std::unordered_map<std::string, std::uintptr_t> listedPictures(Reader& ue);
@@ -215,6 +217,7 @@ private:
     // the parameters of the call counting it, made once.
     std::vector<std::array<std::uint32_t, 2>> listedNames_;
     std::vector<std::vector<std::uint8_t>> countParams_;
+    std::vector<std::vector<std::uint8_t>> listedPictures_; // pictures by path: each soft reference's parameter block, kept
     std::chrono::steady_clock::time_point listedRead_{}; // when they were last counted, none since an add: long to count
     std::unordered_map<std::uintptr_t, std::string> rowTags_; // names model: row -> its id, the texts' cache key (worker)
     std::vector<CarriedItem> sectionCarried_; // the sections' items, as last asked of the game

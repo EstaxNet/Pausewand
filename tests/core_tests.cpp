@@ -1802,6 +1802,25 @@ static void manifestParsing()
     CHECK(!parseManifest("inventory Bag\ncatalog +kind Potions Potion_1\n", error));                       // before its catalog line
     CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=Translate\n", error));                     // no class
     CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=UIManager.Translate\ncatalog +kind Potions =Row\n", error)); // no id
+    // Listed items named by localization keys ({} the id), their pictures by path, added only (no remove line).
+    const std::string keyedLines = "inventory Console\ncatalog - - title=ST_Game:txt_goods_{}_title describe=txt_goods_{}_desc "
+                                   "pictures=/Game/Icons/\ncatalog +kind Food Bread=Food/T_bread,Vodka\n"
+                                   "carried Mediator Count {pawn} text:{id}\nicon - 0x110 0x10\ngive Create text:{id} 0 {count} 1\n";
+    const auto keyed = parseManifest(keyedLines, error);
+    CHECK(keyed && keyed->inventory && keyed->inventory->listed() && keyed->inventory->titled.function.empty());
+    CHECK(keyed && keyed->inventory->titleSpace == "ST_Game" && keyed->inventory->titleKey == "txt_goods_{}_title" &&
+          keyed->inventory->describeSuffix == "txt_goods_{}_desc" && keyed->inventory->picturesPath == "/Game/Icons/");
+    const std::vector<std::pair<std::string, std::string>> keyedItems{{"Bread", "Food/T_bread"}, {"Vodka", "Vodka"}};
+    CHECK(keyed && keyed->inventory->kinds[0].items == keyedItems && keyed->inventory->remove.function.empty());
+    const auto keyedAgain = keyed ? parseManifest(toText(*keyed), error) : std::nullopt;
+    CHECK(keyedAgain && toText(*keyedAgain) == toText(*keyed) && keyedAgain->inventory->picturesPath == "/Game/Icons/");
+    const auto keyedCatalog = [&error](const std::string& line) { return parseManifest("inventory Console\n" + line + "\n", error).has_value(); };
+    CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_goods_{}_title"));                                  // pictures by row of nothing
+    CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_goods_title pictures=/Game/"));                     // no {} for the id
+    CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_{}_title describe=_desc pictures=/Game/"));         // a suffix after a key
+    CHECK(!keyedCatalog("catalog - - title=:txt_{}_title pictures=/Game/"));                               // no namespace
+    CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_{}_title pictures=/Game/ pictures=/Other/"));       // an option twice
+    CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_{}_title colour=red pictures=/Game/"));             // an unknown option
     const auto byNameAgain = parseManifest(toText(*byName), error);
     CHECK(byNameAgain && byNameAgain->inventory->names() && toText(*byNameAgain) == toText(*byName));
     const auto withIds = parseManifest("inventory BackPackSubsystem\ncarried InventoryInfo ItemId HeldQuantity\n" // an id field

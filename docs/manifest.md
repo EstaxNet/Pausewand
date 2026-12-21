@@ -962,6 +962,21 @@ give AddItem text:{id} {count}
 remove AddItem text:{id} -{count}
 ```
 
+A game that names its items by localization keys gives `title=<namespace>:<key>` instead, `{}` standing for the id: the
+engine's text of that key, in the player's language (`title=ST_Game:txt_goods_{}_title describe=txt_goods_{}_desc`).
+A game without a table of pictures gives `-` for the row structure and `pictures=<path>`: each item's `=` then names its
+texture's path after it (`Food/T_bread`, its object's name added when left out). A listed catalog may have no `remove`
+line: its items are then only added.
+
+```
+inventory Console
+catalog - - title=ST_Game:txt_goods_{}_title describe=txt_goods_{}_desc pictures=/Game/UI/Inventory/
+catalog +kind Food Bread=Food/T_bread,Sausage=Food/T_sausage
+icon - 0x110 0x10 0xB8 0x20
+carried Mediator CountCarried {pawn} text:{id}
+give CreateItem text:{id} 0 {count} 1
+```
+
 The owner may be a world subsystem, the first live object of its class when the character does not lead to it. An
 item's id is its row's name (`-`); its category the fifth word, a text field or an enum field of the row (its values'
 names, "Book", "Letter"). Texts kept as localization keys (a structure with `Namespace` and `Key`) are read through the
@@ -980,7 +995,8 @@ added, the others are known as it when carried. Without a `remove` line, its ite
 `give`, `remove`, `consume` and `items` are functions of the inventory owner; `create`, `handle`, `locked` and `gold`
 of the first live object of their class. Their arguments may use `{count}` (the quantity chosen), `{tag}` (the
 definition's tag), `{definition}`, `{item}` (the item object), `{handle}`, `{owner}`, `{row}` (a copy of the catalog
-row, its quantity set to `{count}`), `{entry}` (the carried row) and `{field:Name}` (an object field of the owner).
+row, its quantity set to `{count}`), `{entry}` (the carried row), `{field:Name}` (an object field of the owner) and `{pawn}`
+(the character).
 
 ## The map's marker
 
