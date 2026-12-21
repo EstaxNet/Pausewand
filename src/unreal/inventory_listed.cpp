@@ -23,11 +23,26 @@ namespace {
 constexpr std::size_t kCallsPerPass = 25;
 constexpr DWORD kBetweenPassesMs = 10;
 
+// An object's function by its name, 0 without the object or the function.
+std::uintptr_t functionOf(const Reader& ue, std::uintptr_t object, std::string_view name)
+{
+    return object ? ue.findFunction(ue.classOf(object), name) : 0;
+}
+
 // The function's return value's place in its parameters, or -1.
 std::int32_t returnOffset(const Reader& ue, std::uintptr_t function)
 {
     for (const Field& p : function ? ue.fields(function) : std::vector<Field>{})
         if (p.flags & kReturnParm)
+            return p.offset;
+    return -1;
+}
+
+// A parameter's place in the function's parameters, by its name; -1 without it.
+std::int32_t paramOffset(const Reader& ue, std::uintptr_t function, std::string_view name)
+{
+    for (const Field& p : function ? ue.fields(function) : std::vector<Field>{})
+        if (p.name == name)
             return p.offset;
     return -1;
 }
@@ -48,10 +63,32 @@ std::string callInPasses(std::uintptr_t object, std::uintptr_t function, std::ve
     return {};
 }
 
+// The argument that passes a game function the bytes at `at` (a parameter of another call, an id), as fillParams reads it.
+std::string copyOf(const void* at)
+{
+    return std::format("copy:0x{:X}", reinterpret_cast<std::uintptr_t>(at));
+}
+
 // A name as the engine compares it: without its case (it spells a name as it first met it).
 std::string folded(std::string_view name)
 {
     return lowered(name);
+}
+
+// An asset's path names its object after a dot: the texture's own name when the manifest leaves it out
+// (/Game/Food/T_bread is /Game/Food/T_bread.T_bread).
+std::string assetPath(std::string path)
+{
+    if (const std::size_t name = path.rfind('/'); path.find('.', name == std::string::npos ? 0 : name) == std::string::npos)
+        path += "." + path.substr(name == std::string::npos ? 0 : name + 1);
+    return path;
+}
+
+// The key of `name` by the catalog's pattern: a key with {} standing for it (title=<namespace>:<key>), or a suffix.
+std::string keyFor(const std::string& name, const std::string& pattern)
+{
+    const std::size_t at = pattern.find("{}");
+    return at == std::string::npos ? name + pattern : pattern.substr(0, at) + name + pattern.substr(at + 2);
 }
 
 } // namespace
@@ -61,16 +98,29 @@ bool untranslated(const std::string& text, const std::string& key)
     return text.empty() || (text.starts_with('[') && text.ends_with(key + "]"));
 }
 
+// `function` of `object` called once per argument list, kCallsPerPass at a time; `blocks` its parameter blocks after,
+// in that order. "" on success.
+std::string Inventory::askEach(Reader& ue, std::uintptr_t object, std::uintptr_t function, const std::vector<std::vector<std::string>>& args,
+                               std::vector<std::vector<std::uint8_t>>& blocks)
+{
+    blocks.assign(args.size(), {});
+    for (std::size_t i = 0; i < args.size(); ++i)
+        if (std::string failed = calls::fillParams(ue, access_.read, function, args[i], blocks[i]); !failed.empty())
+            return failed;
+    return callInPasses(object, function, blocks);
+}
+
 Inventory::Answers Inventory::askTexts(Reader& ue, const ManifestCall& what, const std::vector<std::string>& texts)
 {
     const std::uintptr_t object = instance(ue, what.objectClass);
     const std::uintptr_t function = object ? calls::findFunction(ue, ue.classOf(object), what.function) : 0;
-    Answers answers{.at = returnOffset(ue, function), .blocks = std::vector<std::vector<std::uint8_t>>(texts.size())};
+    Answers answers{.at = returnOffset(ue, function)};
     std::string failed = answers.at < 0 ? "no function " + what.function + " on " + what.objectClass : "";
-    for (std::size_t i = 0; i < texts.size() && failed.empty(); ++i)
-        failed = calls::fillParams(ue, access_.read, function, {"text:" + texts[i]}, answers.blocks[i]);
+    std::vector<std::vector<std::string>> asking;
+    for (const std::string& text : texts)
+        asking.push_back({"text:" + text});
     if (failed.empty())
-        failed = callInPasses(object, function, answers.blocks);
+        failed = askEach(ue, object, function, asking, answers.blocks);
     if (!failed.empty()) {
         access_.log(std::format("inventory: {} not asked: {}", what.function, failed));
         answers.blocks.clear();
@@ -84,33 +134,29 @@ Inventory::Answers Inventory::askTexts(Reader& ue, const ManifestCall& what, con
 std::optional<std::vector<std::string>> Inventory::keyedTexts(Reader& ue, const std::vector<std::string>& keys)
 {
     const std::uintptr_t library = ue.defaultObject("KismetTextLibrary");
-    const std::uintptr_t find = library ? ue.findFunction(ue.classOf(library), "FindTextInLocalizationTable") : 0;
-    const std::uintptr_t toString = library ? ue.findFunction(ue.classOf(library), "Conv_TextToString") : 0;
-    std::int32_t outAt = -1;
-    for (const Field& p : find ? ue.fields(find) : std::vector<Field>{})
-        if (p.name == "OutText")
-            outAt = p.offset;
+    const std::uintptr_t find = functionOf(ue, library, "FindTextInLocalizationTable");
+    const std::uintptr_t toString = functionOf(ue, library, "Conv_TextToString");
+    const std::int32_t outAt = paramOffset(ue, find, "OutText");
     const std::int32_t foundAt = returnOffset(ue, find), stringAt = returnOffset(ue, toString);
     std::string failed = outAt < 0 || foundAt < 0 || stringAt < 0 ? "no FindTextInLocalizationTable or Conv_TextToString" : "";
-    std::vector<std::vector<std::uint8_t>> asked(keys.size());
-    for (std::size_t i = 0; i < keys.size() && failed.empty(); ++i)
-        failed = calls::fillParams(ue, access_.read, find, {"text:" + manifest_.titleSpace, "text:" + keys[i]}, asked[i]);
+    std::vector<std::vector<std::string>> asking;
+    for (const std::string& key : keys)
+        asking.push_back({"text:" + manifest_.titleSpace, "text:" + key});
+    std::vector<std::vector<std::uint8_t>> asked;
     if (failed.empty())
-        failed = callInPasses(library, find, asked);
+        failed = askEach(ue, library, find, asking, asked);
     // Only a text found is read: a key the game lacks leaves OutText without text data, which Conv_TextToString reads at 0.
     std::vector<std::size_t> found;
-    std::vector<std::vector<std::uint8_t>> strings;
+    std::vector<std::vector<std::string>> reading;
     for (std::size_t i = 0; i < asked.size() && failed.empty(); ++i) {
         std::uintptr_t textData = 0;
         std::memcpy(&textData, asked[i].data() + outAt, 8);
-        if (!asked[i][static_cast<std::size_t>(foundAt)] || !textData)
-            continue;
-        found.push_back(i);
-        failed = calls::fillParams(ue, access_.read, toString,
-                                   {std::format("copy:0x{:X}", reinterpret_cast<std::uintptr_t>(asked[i].data() + outAt))}, strings.emplace_back());
+        if (asked[i][static_cast<std::size_t>(foundAt)] && textData)
+            found.push_back(i), reading.push_back({copyOf(asked[i].data() + outAt)});
     }
+    std::vector<std::vector<std::uint8_t>> strings;
     if (failed.empty())
-        failed = callInPasses(library, toString, strings);
+        failed = askEach(ue, library, toString, reading, strings);
     if (!failed.empty()) {
         access_.log("inventory: texts by key not asked: " + failed);
         return std::nullopt;
@@ -127,26 +173,22 @@ std::optional<std::vector<std::string>> Inventory::keyedTexts(Reader& ue, const 
 std::vector<std::uintptr_t> Inventory::picturesByPath(Reader& ue, const std::vector<std::string>& paths)
 {
     const std::uintptr_t library = ue.defaultObject("KismetSystemLibrary");
-    const std::uintptr_t make = library ? ue.findFunction(ue.classOf(library), "MakeSoftObjectPath") : 0;
-    const std::uintptr_t toSoft = library ? ue.findFunction(ue.classOf(library), "Conv_SoftObjPathToSoftObjRef") : 0;
+    const std::uintptr_t make = functionOf(ue, library, "MakeSoftObjectPath");
+    const std::uintptr_t toSoft = functionOf(ue, library, "Conv_SoftObjPathToSoftObjRef");
     const std::int32_t pathAt = returnOffset(ue, make), softAt = returnOffset(ue, toSoft);
     std::string failed = pathAt < 0 || softAt < 0 ? "no MakeSoftObjectPath or Conv_SoftObjPathToSoftObjRef" : "";
-    std::vector<std::vector<std::uint8_t>> made(paths.size());
-    for (std::size_t i = 0; i < paths.size() && failed.empty(); ++i) {
-        // An asset's path names its object after a dot: the texture's own name when the manifest leaves it out.
-        std::string path = manifest_.picturesPath + paths[i];
-        if (const std::size_t name = path.rfind('/'); path.find('.', name) == std::string::npos)
-            path += "." + path.substr(name + 1);
-        failed = calls::fillParams(ue, access_.read, make, {"text:" + path}, made[i]);
-    }
+    std::vector<std::vector<std::string>> making;
+    for (const std::string& path : paths)
+        making.push_back({"text:" + assetPath(manifest_.picturesPath + path)});
+    std::vector<std::vector<std::uint8_t>> made;
     if (failed.empty())
-        failed = callInPasses(library, make, made);
-    listedPictures_.assign(paths.size(), {});
-    for (std::size_t i = 0; i < paths.size() && failed.empty(); ++i)
-        failed = calls::fillParams(ue, access_.read, toSoft,
-                                   {std::format("copy:0x{:X}", reinterpret_cast<std::uintptr_t>(made[i].data() + pathAt))}, listedPictures_[i]);
+        failed = askEach(ue, library, make, making, made);
+    std::vector<std::vector<std::string>> converting;
+    for (const auto& block : made)
+        converting.push_back({copyOf(block.data() + pathAt)});
+    listedPictures_.clear();
     if (failed.empty())
-        failed = callInPasses(library, toSoft, listedPictures_);
+        failed = askEach(ue, library, toSoft, converting, listedPictures_);
     std::vector<std::uintptr_t> places(paths.size());
     if (!failed.empty()) {
         access_.log("inventory: pictures by path not made: " + failed);
@@ -197,10 +239,7 @@ std::vector<std::string> Inventory::translatedOr(Reader& ue, const std::vector<s
     // A suffix, or a key with {} standing for the name (title=<namespace>:<key>).
     const auto suffixed = [&](std::vector<std::string> names) {
         for (std::string& name : names)
-            if (const std::size_t at = suffix.find("{}"); at != std::string::npos)
-                name = suffix.substr(0, at) + name + suffix.substr(at + 2);
-            else
-                name += suffix;
+            name = keyFor(name, suffix);
         return names;
     };
     const auto own = translated(ue, suffixed(keys));
@@ -313,7 +352,7 @@ void Inventory::readListed(Reader& ue, std::uintptr_t inventory)
         std::vector<std::vector<std::uint8_t>> blocks(items.size());
         for (std::size_t i = 0; i < items.size() && failed.empty(); ++i) {
             std::vector<std::string> args = manifest_.counted.args;
-            std::ranges::replace(args, "{tag}", std::format("copy:0x{:X}", items[i].tagAddress));
+            std::ranges::replace(args, "{tag}", copyOf(reinterpret_cast<const void*>(items[i].tagAddress)));
             std::ranges::replace(args, "text:{id}", "text:" + items[i].tag);
             std::ranges::replace(args, "{pawn}", std::format("0x{:X}", owner_.pawn)); // the character
             failed = calls::fillParams(ue, access_.read, function, args, blocks[i]);

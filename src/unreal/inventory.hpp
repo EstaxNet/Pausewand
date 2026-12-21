@@ -161,6 +161,8 @@ private:
         std::vector<std::vector<std::uint8_t>> blocks;
     };
     Answers askTexts(Reader& ue, const ManifestCall& what, const std::vector<std::string>& texts);
+    std::string askEach(Reader& ue, std::uintptr_t object, std::uintptr_t function,
+                        const std::vector<std::vector<std::string>>& args, std::vector<std::vector<std::uint8_t>>& blocks);
     // By the listed model's function: "" for a key without a text; none when the game could not be asked.
     std::optional<std::vector<std::string>> translated(Reader& ue, const std::vector<std::string>& keys);
     std::optional<std::vector<std::string>> keyedTexts(Reader& ue, const std::vector<std::string>& keys); // title=<namespace>:<key>

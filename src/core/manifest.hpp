@@ -356,6 +356,11 @@ struct ManifestInventory {
     bool rows() const { return !slots.empty(); }
     bool names() const { return !carriedClass.empty(); }
     bool listed() const { return !titled.function.empty() || !titleKey.empty(); }
+    // Whether the game can take an item back: this catalog, or one of its sections, has a remove line.
+    bool takesBack() const
+    {
+        return !remove.function.empty() || std::ranges::any_of(sections, [](const ManifestInventory& s) { return !s.remove.function.empty(); });
+    }
 };
 
 // A game function the menu shows the result of ("show": a level) or calls from a button ("button": gain a level), on the

@@ -1401,9 +1401,8 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
             }(),
             manifest.processEventSlot);
         // A game that cannot take an item back (a listed catalog without a remove line): no Remove button.
-        const bool removes = !manifest.inventory->remove.function.empty() ||
-                             std::ranges::any_of(manifest.inventory->sections, [](const auto& s) { return !s.remove.function.empty(); });
-        xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, addCarried, removes ? removeCarried : nullptr);
+        xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, addCarried,
+                             manifest.inventory->takesBack() ? removeCarried : nullptr);
         xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, addCatalog);
         g_inventory->onMissing(reportMissing);
         g_inventory->onIcon([](std::uintptr_t texture) { g_host->keep(reinterpret_cast<void*>(texture)); });
