@@ -4,6 +4,8 @@
 #include "core/game_window.hpp"
 #include "core/unreal.hpp"
 #include "unreal/calls.hpp"
+#include "../common/free_camera.hpp"
+#include "../common/lower_case.hpp"
 
 #include <windows.h>
 #include <timeapi.h>
@@ -24,6 +26,7 @@ namespace camera {
 namespace {
 
 using xm::unreal::Reader;
+namespace freecam = xm::modules::freecam;
 
 bool readMemory(std::uintptr_t address, void* out, std::size_t size)
 {
@@ -174,18 +177,11 @@ int virtualKey(const std::string& name)
     return 0;
 }
 
-// An action's or axis's name as compared: lower case.
-std::string lowered(std::string name)
-{
-    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return name;
-}
-
 // What an action's name says it does: up (jump), down (crouch; with `stance`, an input settings' "stance" too, not a
 // combat stance: a locomotion system's crouch), faster (sprint).
 std::vector<Key>* actionKeys(Bindings& out, const std::string& original, bool stance = false)
 {
-    const std::string name = lowered(original);
+    const std::string name = xm::modules::lowered(original);
     if (name.contains("jump"))
         return &out.up;
     if (name.contains("crouch") || (stance && name.contains("stance") && !name.contains("combat") && !name.contains("distance")))
@@ -251,7 +247,7 @@ Bindings readLegacyBindings(const Reader& ue, bool lettersByPlace)
         }
     };
     list("AxisMappings", "InputAxisKeyMapping", [&](const std::string& axis, float scale, const Key& key) {
-        const std::string name = lowered(axis);
+        const std::string name = xm::modules::lowered(axis);
         if (!name.starts_with("move") || scale == 0)
             return;
         if (name.contains("forward") || name.ends_with("_y"))
@@ -305,7 +301,7 @@ Bindings readBindings(const Reader& ue, std::uintptr_t controller)
         const Key key = keyOf(ue.name(keyName), true);
         if (!action || (!key.vk && !key.scan))
             continue;
-        const std::string name = lowered(ue.nameOf(action));
+        const std::string name = xm::modules::lowered(ue.nameOf(action));
         if (std::vector<Key>* keys = actionKeys(out, name)) {
             keys->push_back(key);
         } else if (name.ends_with("_move") || name == "move") {
@@ -567,22 +563,34 @@ private:
         double forward = 0, side = 0, up = 0;
         bool fast = false;
     };
-    template <class ByPosition>
-    Axes axes(const ByPosition& at) const
+    Axes axes() const
     {
+        const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
+        const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
         const auto held = [&](const std::vector<Key>& keys) {
             return std::ranges::any_of(keys, [&](const Key& k) { return k.scan ? at(k.scan) : (GetAsyncKeyState(k.vk) & 0x8000) != 0; });
         };
         // A game without jump or crouch (an action game's Space dodges): E up and Q down, by position, as without bindings.
-        const bool up = bindings_.up.empty() ? at(0x12) : held(bindings_.up);
-        const bool down = bindings_.down.empty() ? at(0x10) : held(bindings_.down);
+        const bool up = bindings_.up.empty() ? at(freecam::kUpScan) : held(bindings_.up);
+        const bool down = bindings_.down.empty() ? at(freecam::kDownScan) : held(bindings_.down);
         if (bindings_.found())
             return {(held(bindings_.forward) ? 1.0 : 0.0) - (held(bindings_.back) ? 1.0 : 0.0),
                     (held(bindings_.right) ? 1.0 : 0.0) - (held(bindings_.left) ? 1.0 : 0.0),
                     (up ? 1.0 : 0.0) - (down ? 1.0 : 0.0),
                     bindings_.fast.empty() ? (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 : held(bindings_.fast)};
-        return {(at(0x11) ? 1.0 : 0.0) - (at(0x1F) ? 1.0 : 0.0), (at(0x20) ? 1.0 : 0.0) - (at(0x1E) ? 1.0 : 0.0),
-                (at(0x12) ? 1.0 : 0.0) - (at(0x10) ? 1.0 : 0.0), (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0};
+        return {(at(freecam::kForwardScan) ? 1.0 : 0.0) - (at(freecam::kBackScan) ? 1.0 : 0.0),
+                (at(freecam::kRightScan) ? 1.0 : 0.0) - (at(freecam::kLeftScan) ? 1.0 : 0.0),
+                (at(freecam::kUpScan) ? 1.0 : 0.0) - (at(freecam::kDownScan) ? 1.0 : 0.0), (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0};
+    }
+
+    // `place` moved `distance` as the keys ask: along `look` (its pitch and yaw, in degrees), to the side, straight up.
+    static void moveAlong(Vec& place, const Vec& look, const Axes& axes, double distance)
+    {
+        constexpr double kRadians = 3.14159265358979 / 180.0;
+        const double p = look.x * kRadians, y = look.y * kRadians;
+        place.x += (axes.forward * std::cos(p) * std::cos(y) - axes.side * std::sin(y)) * distance;
+        place.y += (axes.forward * std::cos(p) * std::sin(y) + axes.side * std::cos(y)) * distance;
+        place.z += (axes.forward * std::sin(p) + axes.up) * distance;
     }
 
     // Flying: the character's movement component in its flying mode (held in the air, no gravity), the character moved
@@ -610,7 +618,7 @@ private:
             return;
         }
         flyAt_ = readVec(*whereCall_, "ReturnValue");
-        setMode(5); // MOVE_Flying
+        setMode(kFlying);
         flying_ = true;
         timeBeginPeriod(1);
         log_("fly: on");
@@ -619,11 +627,13 @@ private:
     void stopFlying()
     {
         if (ue_->itemOf(movement_))
-            setMode(3); // MOVE_Falling: gravity takes it back to the ground
+            setMode(kFalling); // gravity takes it back to the ground
         flying_ = false;
         timeEndPeriod(1);
         log_("fly: off");
     }
+
+    static constexpr std::uint8_t kFalling = 3, kFlying = 5; // the engine's EMovementMode
 
     void setMode(std::uint8_t mode)
     {
@@ -639,22 +649,19 @@ private:
     {
         if (host_.menuOpen() || !xm::gameInFront(window_))
             return;
-        const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
-        const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
-        const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
-        const Axes axes = this->axes(at);
-        const double forward = axes.forward, side = axes.side, up = axes.up;
+        const Axes axes = this->axes();
+        const bool still = !axes.forward && !axes.side && !axes.up;
         const auto now = std::chrono::steady_clock::now();
         if (now - lastMode_ > std::chrono::milliseconds(500)) {
             lastMode_ = now;
             const std::int32_t modeAt = ue_->offsetOf(ue_->classOf(movement_), "MovementMode");
             std::uint8_t mode = 0;
-            if (modeAt > 0 && readMemory(movement_ + static_cast<std::uintptr_t>(modeAt), &mode, 1) && mode != 5)
-                setMode(5);
-            if (!forward && !side && !up && call(pawn_, *whereCall_, "K2_GetActorLocation"))
+            if (modeAt > 0 && readMemory(movement_ + static_cast<std::uintptr_t>(modeAt), &mode, 1) && mode != kFlying)
+                setMode(kFlying);
+            if (still && call(pawn_, *whereCall_, "K2_GetActorLocation"))
                 flyAt_ = readVec(*whereCall_, "ReturnValue"); // where the game put it (pushed, carried)
         }
-        if (!forward && !side && !up)
+        if (still)
             return;
         // The view's direction: the controller's ControlRotation (pitch, yaw), doubles on Unreal 5, floats on Unreal 4.
         Vec look;
@@ -668,11 +675,8 @@ private:
                 look = {raw[0], raw[1], raw[2]};
             }
         }
-        const double speed = (axes.fast ? 3000.0 : 1000.0) * seconds; // centimetres
-        const double p = look.x * 3.14159265358979 / 180.0, y = look.y * 3.14159265358979 / 180.0;
-        flyAt_.x += (forward * std::cos(p) * std::cos(y) - side * std::sin(y)) * speed;
-        flyAt_.y += (forward * std::cos(p) * std::sin(y) + side * std::cos(y)) * speed;
-        flyAt_.z += (forward * std::sin(p) + up) * speed;
+        constexpr double kFlySpeed = 1000, kFastFlySpeed = 3000; // centimetres a second
+        moveAlong(flyAt_, look, axes, (axes.fast ? kFastFlySpeed : kFlySpeed) * seconds);
         Call place = *placeCall_;
         writeVec(place, "NewLocation", flyAt_);
         place.set<std::uint8_t>("bSweep", 1); // walls and the ground stop it
@@ -689,25 +693,19 @@ private:
         host_.motion(dx, dy); // taken even when unused: no jump when the menu closes
         if (host_.menuOpen() || !xm::gameInFront(window_))
             return;
-        const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window_, nullptr));
-        const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
         const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
-        const Axes axes = this->axes(at);
-        const double speed = (axes.fast ? 2400.0 : 600.0) * seconds; // centimetres
-        const double turn = 90.0 * seconds;                         // degrees
-        const double forward = axes.forward, side = axes.side, up = axes.up;
+        const Axes axes = this->axes();
+        const double turn = 90.0 * seconds; // degrees
         const double yaw = (key(VK_RIGHT) ? 1 : 0) - (key(VK_LEFT) ? 1 : 0);
         const double pitch = (key(VK_UP) ? 1 : 0) - (key(VK_DOWN) ? 1 : 0);
         const double zoom = (key(VK_NEXT) ? 1 : 0) - (key(VK_PRIOR) ? 1 : 0);
-        if (forward || side || up || yaw || pitch || dx || dy)
+        if (axes.forward || axes.side || axes.up || yaw || pitch || dx || dy)
             changed_ = true;
         constexpr double kMouse = 0.07; // degrees per Raw Input count
         rotation_.y += yaw * turn + dx * kMouse;
         rotation_.x = std::clamp(rotation_.x + pitch * turn - dy * kMouse, -89.0, 89.0);
-        const double p = rotation_.x * 3.14159265358979 / 180.0, y = rotation_.y * 3.14159265358979 / 180.0;
-        location_.x += (forward * std::cos(p) * std::cos(y) - side * std::sin(y)) * speed;
-        location_.y += (forward * std::cos(p) * std::sin(y) + side * std::cos(y)) * speed;
-        location_.z += (forward * std::sin(p) + up) * speed;
+        constexpr double kCameraSpeed = 600, kFastCameraSpeed = 2400; // centimetres a second
+        moveAlong(location_, rotation_, axes, (axes.fast ? kFastCameraSpeed : kCameraSpeed) * seconds);
         if (changed_ && moveCall_) {
             changed_ = false;
             Call move = *moveCall_;

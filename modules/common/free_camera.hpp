@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace xm::modules::freecam {
@@ -22,6 +23,15 @@ inline constexpr float kMostPitch = 89;                       // degrees, up or 
 inline constexpr float kRadiansPerDegree = 3.14159265f / 180;
 // Keys by position (scan codes), for a key the player's bindings do not give.
 inline constexpr UINT kForwardScan = 0x11, kBackScan = 0x1F, kLeftScan = 0x1E, kRightScan = 0x20, kUpScan = 0x12, kDownScan = 0x10;
+
+// The seconds since `last`, which becomes now, `most` at most (a long wait: no leap): a driver's frame.
+inline float frameSeconds(std::chrono::steady_clock::time_point& last, float most = std::numeric_limits<float>::infinity())
+{
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - last).count();
+    last = now;
+    return std::min(seconds, most);
+}
 
 // The player's own keys (virtual keys), each list maybe empty: the four directions all given, or keys by position for
 // them; up, down and faster each by position when empty.

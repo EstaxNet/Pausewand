@@ -36,6 +36,11 @@
 #include "../modules/common/fov.hpp"
 #include "../modules/common/overlay_rules.hpp"
 #include "../modules/common/action_choice.hpp"
+#include "../modules/common/lower_case.hpp"
+#include "../modules/common/page_rows.hpp"
+#include "../modules/common/positions.hpp"
+#include "../modules/common/work_queue.hpp"
+#include "../modules/unreal_values/place_bytes.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/outline.hpp"
 #include "unreal/containers.hpp"
@@ -5345,8 +5350,136 @@ void actionChoices()
     CHECK((xm::syntax::knownPick("weather") && !xm::syntax::knownPick("rain")));
 }
 
+// What every kit's pages share (modules/common/page_rows, positions, stored, work_queue), with a host standing for the
+// menu: the files players have are read and written back as they were.
+std::map<std::string, std::string> g_keptFiles;
+std::map<std::string, std::function<void()>> g_pressed; // a row's label -> what its Enter does
+char* g_typed = nullptr;                                // the last text row's
+
+PwHost pagesHost()
+{
+    PwHost host{};
+    host.size = sizeof(PwHost);
+    host.log = [](const PwHost*, const char*) {};
+    host.notify = [](const char*) {};
+    host.describe = [](PwPage*, const char*) {};
+    host.dynamic = [](PwPage*, const char*, void (*)(PwPage*, void*), void*) -> PwPage* { return nullptr; };
+    host.action = [](PwPage*, const char* label, void (*run)(void*), void* user) { g_pressed[label] = [run, user] { run(user); }; };
+    host.text = [](PwPage*, const char* label, char* buffer, std::size_t, void (*changed)(void*), void* user) {
+        g_typed = buffer;
+        g_pressed[label] = [changed, user] { changed(user); };
+    };
+    host.info = [](PwPage*, const char* label, void (*value)(void*, char*, std::size_t), void* user) {
+        g_pressed[label] = [label = std::string(label), value, user] {
+            char text[32] = {};
+            value(user, text, sizeof(text));
+            g_keptFiles[label] = text; // what the row shows
+        };
+    };
+    host.fileRead = [](const char* name, void* buffer, std::size_t capacity) {
+        const auto found = g_keptFiles.find(name);
+        if (found == g_keptFiles.end())
+            return static_cast<std::size_t>(-1);
+        std::memcpy(buffer, found->second.data(), std::min(capacity, found->second.size()));
+        return found->second.size();
+    };
+    host.fileWrite = [](const char* name, const void* data, std::size_t size) {
+        g_keptFiles[name] = std::string(static_cast<const char*>(data), size);
+        return true;
+    };
+    return host;
+}
+
+void sharedPageRows()
+{
+    static const PwHost host = pagesHost();
+    using namespace xm::modules;
+    namespace saved = xm::modules::positions;
+
+    CHECK((partsOf("a\t\tb", '\t') == std::vector<std::string>{"a", "", "b"} && partsOf("", '\n') == std::vector<std::string>{""}));
+    g_keptFiles["lines"] = "one\ntwo\n";
+    CHECK((storedLines(&host, "lines") == std::vector<std::string>{"one", "two", ""} && storedLines(&host, "none").empty()));
+
+    static int given = 0;
+    g_keptFiles["gold/kept.txt"] = "250";
+    addAmountRow(&host, nullptr, "Gold", "gold/kept.txt", kFirstAmount, "", [](int count) { given += count; });
+    CHECK(std::string(g_typed) == "250"); // the one typed last time
+    g_pressed["Gold"]();
+    CHECK(given == 250);
+    std::memcpy(g_typed, "none", sizeof("none"));
+    g_pressed["Gold"]();
+    CHECK((given == 250 && g_keptFiles["gold/kept.txt"] == "none")); // no number: nothing given
+    addAmountRow(&host, nullptr, "Other", "gold/new.txt", kFirstAmount, "", [](int) {});
+    CHECK(std::string(g_typed) == "1000"); // nothing kept: the first amount
+
+    struct Show {
+        std::string label;
+    };
+    static const std::vector<Show> shows{{"level"}, {"age"}};
+    static ShownValues values;
+    values.add(&host, nullptr, shows);
+    g_pressed["age"]();
+    CHECK(g_keptFiles["age"].empty()); // not read yet
+    values.set({"3", "41"});
+    g_pressed["level"](), g_pressed["age"]();
+    CHECK((g_keptFiles["level"] == "3" && g_keptFiles["age"] == "41"));
+
+    const std::vector<int> shown{10, 20, 30};
+    const std::size_t picked[] = {2, 7, 0}; // 7: a tile gone since the grid was filled
+    int sum = 0;
+    eachPicked(picked, std::size(picked), shown, [&](int item) { sum = sum * 100 + item; });
+    CHECK(sum == 3010); // those there, in the order picked
+    CHECK((counted("Apple", 1) == "Apple" && counted("Apple", 3) == "Apple x3" && lowered("BP_Tree 2") == "bp_tree 2"));
+
+    WorkQueue queue;
+    std::string ran;
+    queue.push([&] {
+        ran += "a";
+        queue.push([&] { ran += "c"; });
+    });
+    queue.push([&] { ran += "b"; });
+    CHECK((queue.runAll() && ran == "ab" && queue.runAll() && ran == "abc" && !queue.runAll())); // in their order, those given meanwhile next
+    queue.push([&] { ran += "d"; });
+    CHECK((queue.take().size() == 1 && !queue.runAll() && ran == "abc")); // taken away: never run
+    queue.push([&] { ran += "e"; });
+    queue.runNext(std::chrono::milliseconds(0)), queue.runNext(std::chrono::milliseconds(0));
+    CHECK(ran == "abce");
+
+    // The saved positions' file: what does not read is left out, the rest written back as it was.
+    const std::string camp = "Valley\tCamp\t1.500 -2.000 3.250\n";
+    g_keptFiles["teleport/game.txt"] = camp + "Valley\tBroken\t1 2\nno tabs\n\tNo map\t1 2 3\n";
+    static saved::Place went;
+    saved::add(host, nullptr, "teleport/game.txt",
+                   {[] { return std::optional(saved::Place{"Valley", 7, 8, 9}); },
+                    [](const saved::Place& place, std::string&) { return went = place, true; }, [](std::function<void()> job) { job(); }});
+    g_pressed["Save this position"]();
+    CHECK(g_keptFiles["teleport/game.txt"] == camp + "Valley\tPosition 1\t7.000 8.000 9.000\n");
+    saved::teleport({"Hills", 1, 1, 1}, "Elsewhere");
+    CHECK(went.map.empty()); // another map: not gone to
+    saved::teleport({"Valley", 1, 1, 1}, "Camp");
+    g_pressed["Back to the last point"]();
+    CHECK((went.x == 7 && went.z == 9)); // where it was before
+    saved::keepLastPoint({"Valley", 50, 0, 0}, [](const saved::Place& kept) { return kept.x == 7; });
+    g_pressed["Back to the last point"]();
+    CHECK(went.x == 7); // the way back kept as it was
+    saved::keepLastPoint({"Valley", 50, 0, 0}, [](const saved::Place&) { return false; });
+    g_pressed["Back to the last point"]();
+    CHECK(went.x == 50); // or replaced
+
+    // An Unreal game's: its FVector's bytes, floats or doubles.
+    const std::string floats = "0000803f000000c000005040", doubles = "000000000000f03f00000000000000c00000000000000a40";
+    for (const std::string& hex : {floats, doubles}) {
+        const auto bytes = ::positions::bytesFrom(hex);
+        CHECK((bytes && ::positions::vectorOf(*bytes) == std::array<double, 3>{1, -2, 3.25} && ::positions::hexOf(*bytes) == hex));
+        CHECK((bytes && ::positions::bytesOf({1, -2, 3.25}, bytes->size()) == *bytes));
+        CHECK(::positions::bytesFrom(hex + "\r") == bytes); // a file saved with Windows line ends
+    }
+    CHECK((!::positions::bytesFrom("") && !::positions::bytesFrom(floats.substr(2)) && !::positions::bytesFrom("zz" + floats.substr(2))));
+}
+
 int main()
 {
+    sharedPageRows();
     codedLog();
     fieldOfViewBlend();
     sdkFieldsAdded();

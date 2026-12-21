@@ -264,7 +264,7 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
     if (!there)
         return std::nullopt;
     const auto& [actor, at] = *there;
-    if (metres(std::hypot(at[0] - here[0], at[1] - here[1], at[2] - here[2])) > asked.range || ue.nameOf(object).starts_with("Default__")) // a name is slow to read: the near ones only
+    if (metres(std::hypot(at[0] - here[0], at[1] - here[1], at[2] - here[2])) > asked.range || objects::isDefault(ue, object)) // a name is slow to read: the near ones only
         return std::nullopt;
     // The first line it passes; a line switched off keeps it from the next ones (rare equipment is no plain item).
     std::size_t index = g_lines.size();

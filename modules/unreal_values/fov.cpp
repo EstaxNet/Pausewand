@@ -14,6 +14,7 @@
 #include "objects.hpp"
 #include "sets.hpp"
 #include "unreal/calls.hpp"
+#include "../common/fov.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -31,10 +32,9 @@ namespace {
 
 const PwHost* g_host = nullptr;
 
-constexpr const char* kNames[] = {"-10°", "-5°", "+0°", "+5°", "+10°", "+15°", "+20°", "+25°", "+30°"};
-constexpr float kDegrees[] = {-10, -5, 0, 5, 10, 15, 20, 25, 30};
-int g_choice = 2;     // written by the menu
-float g_degrees = 0;  // read by the detour at each frame
+using xm::modules::fov::kDegrees;
+int g_choice = xm::modules::fov::kNone; // written by the menu
+float g_degrees = 0;                    // read by the detour at each frame
 
 std::atomic<bool> g_queued = false; // one request waiting at most: the holder keeps them while no character is there
 
@@ -231,11 +231,10 @@ void probe()
 
 } // namespace
 
-void start(const PwHost* host, xm::unreal::Holder& holder, PwPage* page, const std::vector<xm::ManifestSet>& fields)
+void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestSet>& fields)
 {
     g_host = host;
-    host->choice(page, "Field of view", &g_choice, kNames, static_cast<int>(std::size(kNames)));
-    host->describe(page, descriptions::of("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
+    xm::modules::fov::addRow(host, &g_choice, descriptions::of("Field of view", xm::modules::fov::kRowLine));
     // A game naming its camera modes' own view (fov lines): the degrees go there, the set lines' walk keeping them.
     const bool inFields = !fields.empty();
     sets::addDegrees(host, fields, &g_degrees);
@@ -243,7 +242,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, PwPage* page, const s
     std::thread([&holder, inFields] {
         for (;; Sleep(inFields ? kFieldsEveryMs : kEveryMs)) {
             const int choice = std::atomic_ref(g_choice).load();
-            const float degrees = choice >= 0 && choice < static_cast<int>(std::size(kDegrees)) ? kDegrees[choice] : 0;
+            const float degrees = choice >= 0 && choice < static_cast<int>(std::size(kDegrees)) ? static_cast<float>(kDegrees[choice]) : 0;
             std::atomic_ref(g_degrees).store(degrees);
             if (inFields || degrees == 0 || g_queued.exchange(true))
                 continue;

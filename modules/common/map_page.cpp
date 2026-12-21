@@ -4,6 +4,7 @@
 #include "core/i18n.hpp"
 #include "overlay_icons.hpp"
 #include "overlay_rules.hpp"
+#include "stored.hpp"
 
 #include <pausewand.h>
 
@@ -250,24 +251,11 @@ std::optional<Stop> stopOf(const std::vector<std::string>& fields)
 
 void loadRoute()
 {
-    const std::size_t size = g_host->fileRead(kRouteFile, nullptr, 0);
-    if (size == static_cast<std::size_t>(-1))
-        return;
-    std::string text(size, '\0');
-    g_host->fileRead(kRouteFile, text.data(), text.size());
+    const auto lines = xm::modules::storedLines(g_host, kRouteFile);
     const std::lock_guard lock(g_routeLock);
-    for (std::size_t start = 0; start < text.size();) {
-        const std::size_t end = std::min(text.find('\n', start), text.size());
-        std::vector<std::string> fields;
-        for (std::size_t at = start; at <= end;) {
-            const std::size_t tab = std::min(text.find('\t', at), end);
-            fields.push_back(text.substr(at, tab - at));
-            at = tab + 1;
-        }
-        if (auto stop = stopOf(fields))
+    for (const std::string& line : lines)
+        if (auto stop = stopOf(xm::modules::partsOf(line, '\t')))
             g_route.push_back(std::move(*stop));
-        start = end + 1;
-    }
 }
 
 // Its place in the route (from 0), none when it is no stop. Under g_routeLock.
@@ -412,19 +400,11 @@ void saveFilters()
 
 void loadFilters()
 {
-    const std::size_t size = g_host->fileRead(kFiltersFile, nullptr, 0);
-    if (size == static_cast<std::size_t>(-1))
-        return;
-    std::string text(size, '\0');
-    g_host->fileRead(kFiltersFile, text.data(), text.size());
-    for (std::size_t start = 0; start < text.size();) {
-        const std::size_t end = std::min(text.find('\n', start), text.size());
-        const std::string label = text.substr(start, end - start);
+    for (const std::string& label : xm::modules::storedLines(g_host, kFiltersFile)) {
         g_spoilerFree = g_spoilerFree || label == kSpoilerLine;
         for (std::size_t i = 0; i < g_source.kinds.size(); ++i)
             if (g_source.kinds[i].label == label)
                 g_hidden[i] = true;
-        start = end + 1;
     }
 }
 

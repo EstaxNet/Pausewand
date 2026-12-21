@@ -5,6 +5,7 @@
 #include "core/i18n.hpp"
 #include "memory/manifest.hpp"
 #include "core/detour.hpp"
+#include "../common/work_queue.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -63,24 +64,16 @@ std::optional<std::uintptr_t> readPointer(std::uintptr_t address)
 
 // ---- Jobs the menu gives the worker (the World page's saved positions), run at each of its passes.
 
-std::mutex g_laterLock;
-std::deque<std::function<void()>> g_later; // jobs for the worker (under g_laterLock)
+xm::modules::WorkQueue g_later;
 
 void later(std::function<void()> job)
 {
-    std::lock_guard lock(g_laterLock);
-    g_later.push_back(std::move(job));
+    g_later.push(std::move(job));
 }
 
 void runLater()
 {
-    std::deque<std::function<void()>> jobs;
-    {
-        std::lock_guard lock(g_laterLock);
-        jobs.swap(g_later);
-    }
-    for (auto& job : jobs)
-        job();
+    g_later.runAll();
 }
 
 // ---- The game's own thread (tick line): jobs run there, before the tick function the game calls often, once it is
@@ -331,6 +324,14 @@ Texts readTexts(std::uintptr_t fmg)
     if (!readBytes(fmg, data.data(), data.size()))
         return {};
     return xm::memory::parseTexts(data, fmg);
+}
+
+Texts categoryTexts(int category)
+{
+    const auto table = addressOf(*g_manifest->messages);
+    const auto texts = table ? readPointer(*table) : std::nullopt;
+    const auto fmg = texts && *texts ? readPointer(*texts + static_cast<std::uintptr_t>(category) * sizeof(std::uintptr_t)) : std::nullopt;
+    return fmg && *fmg ? readTexts(*fmg) : Texts{};
 }
 
 std::optional<ParamRows> tableRows(std::uintptr_t list, const std::string& table)

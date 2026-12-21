@@ -49,4 +49,8 @@ private:
 // mods' files); none when it is not one, or another compression.
 std::optional<std::vector<std::uint8_t>> unpack(const std::filesystem::path& folder, std::span<const std::uint8_t> file);
 
+// The RGBA pixels of a compressed file's first texture; empty with `error` when it cannot be unpacked or decoded.
+std::vector<std::uint8_t> pixels(const std::filesystem::path& folder, const std::optional<std::vector<std::uint8_t>>& file, int& width,
+                                 int& height, std::string& error);
+
 } // namespace xm::memory::packed

@@ -1,0 +1,198 @@
+#pragma once
+
+// The pages and rows every kit has, the same in each: the Player and World pages' headings, the shown values, an amount typed, the game's speed, an item grid's
+// tiles. Header only.
+
+#include "pictures.hpp"
+#include "sections.hpp"
+
+#include "core/i18n.hpp"
+
+#include <pausewand.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <format>
+#include <functional>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace xm::modules {
+
+// ---- The two first tabs, with the manifest's sections.
+
+inline PwPage* playerPage(const PwHost* host, const std::string& game, const std::vector<xm::syntax::Section>& sections)
+{
+    PwPage* page = host->page(host->root, "Player");
+    host->decorate(page, "player", xm::later("{}: what the character controlled keeps", game).c_str());
+    giveSections(host, page, sections);
+    return page;
+}
+
+inline PwPage* worldPage(const PwHost* host, const std::vector<xm::syntax::Section>& sections)
+{
+    PwPage* page = host->page(host->root, "World");
+    host->decorate(page, "world", "");
+    giveSections(host, page, sections);
+    return page;
+}
+
+// A row the game refused, said on screen (the log has why).
+inline void sayRefused(const PwHost* host, const std::string& label)
+{
+    host->notify(xm::trf("{}: the game refused it", xm::tr(label.c_str())).c_str());
+}
+
+// Under a switch that holds a value, when the manifest says nothing.
+inline constexpr const char* kHeldLine = "Kept while on, after each load too; the game's own given back when off.";
+
+// ---- Shown values (show lines): read by the module's worker, shown by the menu's thread. One set per module.
+
+class ShownValues {
+public:
+    // A row for each of `shows` (their labels outlive the module), empty until read.
+    template <typename Show>
+    void add(const PwHost* host, PwPage* page, const std::vector<Show>& shows)
+    {
+        for (std::size_t i = 0; i < shows.size(); ++i)
+            host->info(page, shows[i].label.c_str(), [](void* user, char* buffer, std::size_t size) {
+                const Row& row = *static_cast<const Row*>(user);
+                const std::lock_guard lock(row.values->lock_);
+                const std::vector<std::string>& read = row.values->read_;
+                std::snprintf(buffer, size, "%s", row.at < read.size() ? read[row.at].c_str() : "");
+            }, &rows_.emplace_back(Row{this, i}));
+    }
+
+    // The values as just read, one per row in the rows' order. Any thread.
+    void set(std::vector<std::string> values)
+    {
+        const std::lock_guard lock(lock_);
+        read_ = std::move(values);
+    }
+
+private:
+    struct Row {
+        ShownValues* values;
+        std::size_t at;
+    };
+    std::deque<Row> rows_; // at stable addresses: the host points to them
+    std::mutex lock_;
+    std::vector<std::string> read_; // under lock_
+};
+
+// ---- An amount typed: given at each Enter, the one typed kept in the player's files for the next times.
+
+// `label` and `description` outlive the module; `give` is called on the menu's thread, never with 0.
+inline void addAmountRow(const PwHost* host, PwPage* page, const char* label, std::string file, std::string_view first,
+                         const char* description, std::function<void(int)> give)
+{
+    struct Row {
+        const PwHost* host;
+        std::string file;
+        std::function<void(int)> give;
+        char text[16] = {};
+    };
+    static std::deque<Row> rows; // at stable addresses: the host points to them
+    Row& row = rows.emplace_back(Row{host, std::move(file), std::move(give)});
+    std::snprintf(row.text, sizeof(row.text), "%.*s", static_cast<int>(first.size()), first.data());
+    char kept[sizeof(row.text)] = {};
+    if (const std::size_t size = host->fileRead(row.file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
+        std::memcpy(row.text, kept, sizeof(kept));
+    host->text(page, label, row.text, sizeof(row.text), [](void* user) {
+        const Row& row = *static_cast<const Row*>(user);
+        if (const int count = std::atoi(row.text))
+            row.give(count);
+        row.host->fileWrite(row.file.c_str(), row.text, std::strlen(row.text));
+    }, &row);
+    host->describe(page, description);
+}
+
+inline constexpr const char* kFirstAmount = "1000"; // a gold row's, until another is typed
+
+// ---- The game's speed: the World page's choice, its texts and values.
+
+inline constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
+inline constexpr const char* kSpeedValues[] = {"0.25", "0.5", "1", "2", "4"}; // as a speed line's {speed}
+inline constexpr int kSpeedNormal = 2;                                       // x1
+inline constexpr const char* kSpeedLine = "Slows the whole game down or speeds it up. Set again after each load.";
+
+inline bool isSpeed(int chosen)
+{
+    return chosen >= 0 && chosen < static_cast<int>(std::size(kSpeedValues));
+}
+
+inline void addSpeedRow(const PwHost* host, PwPage* page, int* chosen, const char* description = kSpeedLine)
+{
+    host->choice(page, "Game speed", chosen, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
+    host->describe(page, description);
+}
+
+// ---- Item grids (Inventory, Add items, Summon).
+
+// What a banner names: "Apple", or "Apple x3" for more than one.
+inline std::string counted(const std::string& title, long long count)
+{
+    return count > 1 ? std::format("{} x{}", title, count) : title;
+}
+
+using GridFill = void (*)(PwPage* page, void* user);
+using GridRun = void (*)(void* user, const size_t* tiles, size_t count, int quantity);
+
+// A grid's tab: `run` on Enter (`verb`), `remove` on Delete when there is one.
+inline PwPage* addGrid(const PwHost* host, const char* title, const char* verb, const char* icon, GridFill fill, GridRun run,
+                       GridRun remove = nullptr)
+{
+    PwPage* page = host->grid(host->root, title, verb, fill, run, nullptr);
+    if (remove)
+        host->alternate(page, "Remove", remove, nullptr);
+    host->decorate(page, icon, "");
+    return page;
+}
+
+// `act` on each item of the tiles picked, `shown` being what the grid was filled from.
+template <typename Item, typename Act>
+void eachPicked(const size_t* tiles, size_t count, const std::vector<Item>& shown, Act act)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (tiles[i] < shown.size())
+            act(shown[tiles[i]]);
+}
+
+// A grid whose items are not read yet: `why` in place of its tiles.
+inline void showReading(const PwHost* host, PwPage* page, const char* icon, const char* why)
+{
+    host->decorate(page, icon, "");
+    host->loading(page, why);
+}
+
+struct ItemTile { // for showItems, while its item lives
+    const std::string& title;
+    const std::string& group; // in English: translated here
+    std::string count;        // "x 3", "" for none
+    std::string description;
+    const std::string& picture; // its key, "" for none
+};
+
+// A grid's heading, then a tile per item (`tileOf(item)`), with its picture once read.
+template <typename Items, typename TileOf>
+void showItems(const PwHost* host, PwPage* page, pictures::Store& pictures, const char* icon, const std::string& heading, const Items& items,
+               TileOf tileOf)
+{
+    host->decorate(page, icon, heading.c_str());
+    for (const auto& item : items) {
+        const ItemTile tile = tileOf(item);
+        host->tile(page, tile.title.c_str(), xm::tr(tile.group.c_str()), tile.count.c_str(), "", false);
+        if (!tile.description.empty())
+            host->describe(page, tile.description.c_str());
+        pictures.show(host, page, tile.picture);
+    }
+    pictures.loading(host, page);
+}
+
+} // namespace xm::modules

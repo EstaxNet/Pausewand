@@ -4,9 +4,12 @@
 // degrees added to the game's own view; a view the game changes itself (a zoom, its own setting) becomes the one they
 // are added to. Header only.
 
+#include <pausewand.h>
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <string>
 
@@ -17,6 +20,17 @@ inline constexpr double kDegrees[] = {-10, -5, 0, 5, 10, 15, 20, 25, 30};
 inline constexpr int kNone = 2;               // +0°
 inline constexpr double kSame = 0.01;         // degrees: a view read back as written
 inline constexpr double kLeast = 0, kMost = 180; // degrees: a view outside (both excluded) is not one the game has made
+
+inline constexpr const char* kRowLine = "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept.";
+
+// The choice on the menu's own page (Pausewand, made before the modules start), bound to `chosen` (the menu keeps the
+// player's).
+inline void addRow(const PwHost* host, int* chosen, const char* description)
+{
+    PwPage* page = host->page(host->root, "Pausewand");
+    host->choice(page, "Field of view", chosen, kNames, static_cast<int>(std::size(kNames)));
+    host->describe(page, description);
+}
 
 // Keeps the game's view at its own plus the choice's degrees, called at each pass of the module's worker. Nothing is
 // written while the choice is +0° and nothing was added before; back at +0°, the game's own is given back once.

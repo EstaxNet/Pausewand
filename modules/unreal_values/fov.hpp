@@ -15,6 +15,6 @@ namespace fov {
 
 // Adds the choice to `page`, and fits the player's camera manager while degrees are added; or, given the manifest's
 // fov lines, adds them to those fields instead (before sets::start).
-void start(const PwHost* host, xm::unreal::Holder& holder, PwPage* page, const std::vector<xm::ManifestSet>& fields);
+void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestSet>& fields);
 
 } // namespace fov

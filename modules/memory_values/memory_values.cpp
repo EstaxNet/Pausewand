@@ -14,6 +14,7 @@
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
 #include "../common/positions.hpp"
+#include "../common/page_rows.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/rate_names.hpp"
 #include "../common/fov.hpp"
@@ -28,13 +29,9 @@
 #include <bit>
 #include <atomic>
 #include <chrono>
-#include <functional>
-#include <cstdio>
-#include <cstring>
 #include <deque>
 #include <format>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -316,10 +313,7 @@ void addFieldOfView(const PwHost* host)
 {
     if (!g_manifest->fov)
         return;
-    PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, as in the other engines' games
-    namespace fov = xm::modules::fov;
-    host->choice(own, "Field of view", &g_fovChoice, fov::kNames, static_cast<int>(std::size(fov::kNames)));
-    host->describe(own, describedOr("Field of view", "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept."));
+    xm::modules::fov::addRow(host, &g_fovChoice, describedOr("Field of view", xm::modules::fov::kRowLine));
 }
 
 // ---- Code patches (patch lines): the bytes written into the game's code while on, its own read first and given back
@@ -527,8 +521,7 @@ void applyMultipliers()
 // ---- Shown values (show lines), read once a second by the worker.
 
 constexpr auto kShownEvery = std::chrono::seconds(1);
-std::mutex g_shownLock;
-std::vector<std::string> g_shown; // one per show line: "" while unread (under g_shownLock)
+xm::modules::ShownValues g_shown;
 
 std::string shownText(const xm::memory::Show& show)
 {
@@ -551,25 +544,10 @@ void readShown()
     std::vector<std::string> values;
     for (const xm::memory::Show& show : g_manifest->shows)
         values.push_back(shownText(show));
-    std::lock_guard lock(g_shownLock);
-    g_shown = std::move(values);
-}
-
-void shownValue(void* user, char* buffer, std::size_t size)
-{
-    std::lock_guard lock(g_shownLock);
-    const auto i = reinterpret_cast<std::size_t>(user);
-    std::snprintf(buffer, size, "%s", i < g_shown.size() ? g_shown[i].c_str() : "");
+    g_shown.set(std::move(values));
 }
 
 // ---- Amounts (amount lines): the amount typed added to the int there, at each Enter.
-
-struct AmountRow {
-    const xm::memory::Amount* line = nullptr;
-    std::string file;
-    char text[16] = {};
-};
-std::vector<std::unique_ptr<AmountRow>> g_amounts;
 
 // An int plus an amount, kept between 0 (a negative amount takes away what there is, no more) and the int's most.
 std::int32_t added(std::int32_t now, int amount)
@@ -578,41 +556,30 @@ std::int32_t added(std::int32_t now, int amount)
     return static_cast<std::int32_t>(std::min<long long>(sum, INT32_MAX));
 }
 
-void giveAmount(void* user)
+void giveAmount(const xm::memory::Amount& line, int count)
 {
-    auto* row = static_cast<AmountRow*>(user);
-    g_host->fileWrite(row->file.c_str(), row->text, std::strlen(row->text));
-    const int count = std::atoi(row->text);
-    const auto now = valueAt(row->line->place, xm::memory::Kind::Int);
+    const auto now = valueAt(line.place, xm::memory::Kind::Int);
     // Both read before anything is written: the with int never left behind. A negative int is no save's (garbage).
-    const auto other = row->line->with ? valueAt(*row->line->with, xm::memory::Kind::Int) : std::nullopt;
+    const auto other = line.with ? valueAt(*line.with, xm::memory::Kind::Int) : std::nullopt;
     const std::int32_t before = now ? static_cast<std::int32_t>(*now) : 0;
-    if (!count || !now || before < 0 || (row->line->with && !other)) {
-        if (count)
-            g_host->notify(xm::tr("Load a save first"));
+    if (!now || before < 0 || (line.with && !other)) {
+        g_host->notify(xm::tr("Load a save first"));
         return;
     }
     const std::int32_t after = added(before, count);
     const std::int32_t delta = after - before; // what was really added: none below 0
-    if (!setValue(row->line->place, xm::memory::Kind::Int, static_cast<std::uint32_t>(after)))
+    if (!setValue(line.place, xm::memory::Kind::Int, static_cast<std::uint32_t>(after)))
         return;
     if (other)
-        setValue(*row->line->with, xm::memory::Kind::Int, static_cast<std::uint32_t>(added(static_cast<std::int32_t>(*other), delta)));
-    g_host->notify(std::format("{} {:+}", xm::tr(row->line->label.c_str()), delta).c_str());
+        setValue(*line.with, xm::memory::Kind::Int, static_cast<std::uint32_t>(added(static_cast<std::int32_t>(*other), delta)));
+    g_host->notify(std::format("{} {:+}", xm::tr(line.label.c_str()), delta).c_str());
 }
 
 void addAmount(const PwHost* host, PwPage* page, const xm::memory::Amount& line)
 {
-    auto row = std::make_unique<AmountRow>();
-    row->line = &line;
-    row->file = xm::modules::amountFile(g_manifest->exe, line.label);
-    std::snprintf(row->text, sizeof(row->text), "%s", line.amount.c_str());
-    char kept[sizeof(row->text)] = {};
-    if (const std::size_t size = host->fileRead(row->file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
-        std::memcpy(row->text, kept, sizeof(kept));
-    host->text(page, line.label.c_str(), row->text, sizeof(row->text), giveAmount, row.get());
-    host->describe(page, describedOr(line.label, "Enter, then Enter again, gives this amount; another one typed is kept."));
-    g_amounts.push_back(std::move(row));
+    xm::modules::addAmountRow(host, page, line.label.c_str(), xm::modules::amountFile(g_manifest->exe, line.label), line.amount,
+                              describedOr(line.label, "Enter, then Enter again, gives this amount; another one typed is kept."),
+                              [&line](int count) { giveAmount(line, count); });
 }
 
 // ---- Saved positions (position and area lines): the World page's, read and moved on the worker.
@@ -711,13 +678,8 @@ void addWrites(const PwHost* host, PwPage* page, bool world)
     for (const xm::memory::Write& line : g_manifest->writes)
         if (line.world == world)
             here.push_back(line);
-    xm::modules::addWithPicks(host, page, here, [](const xm::memory::Write& line) { return line.pick; }, [host, page](const xm::memory::Write& line) {
-        host->action(page, line.label.c_str(), [](void* user) {
-            const auto* line = static_cast<const xm::memory::Write*>(user);
-            later([line] { writeNow(*line); });
-        }, const_cast<xm::memory::Write*>(&line));
-        host->describe(page, describedOr(line.label, "Done once, now."));
-    }, [](const xm::memory::Write& line) { later([&line] { writeNow(line); }); });
+    xm::modules::addActions(host, page, here, [](const std::string& label) { return describedOr(label, "Done once, now."); },
+                            [](const xm::memory::Write& line) { later([&line] { writeNow(line); }); });
 }
 
 // ---- Flag buttons (flags lines): the game's function setting each event flag listed, on its thread.
@@ -747,7 +709,10 @@ void setFlags(const xm::memory::Manifest::FlagButton& button)
         if (!callSetFlag(reinterpret_cast<SetFlagFunction>(set->code), set->object, flag))
             ++failed;
     say(std::format("flags {}: {} set, {} calls failed", button.label, button.flags.size() - static_cast<std::size_t>(failed), failed));
-    g_host->notify(failed ? xm::trf("{}: the game refused it", xm::tr(button.label.c_str())).c_str() : xm::tr(button.label.c_str()));
+    if (failed)
+        xm::modules::sayRefused(g_host, button.label);
+    else
+        g_host->notify(xm::tr(button.label.c_str()));
 }
 
 // Buttons calling a game function on its thread (flags and talk lines): `run` for the line, once the tick is detoured.
@@ -865,7 +830,7 @@ void runTalk(const xm::memory::Manifest::TalkButton& button)
     const bool done = callTalk(reinterpret_cast<TalkDispatch>(code), &t.talkEvent, &t.event);
     say(std::format("talk {}: event {} {}", button.label, button.event, done ? "sent" : "failed"));
     if (!done)
-        g_host->notify(xm::trf("{}: the game refused it", xm::tr(button.label.c_str())).c_str());
+        xm::modules::sayRefused(g_host, button.label);
 }
 
 constexpr auto kPass = std::chrono::milliseconds(250);
@@ -958,18 +923,25 @@ void addLabelSwitches(const PwHost* host, PageOf pageOf, const std::vector<Line>
         const std::string& label = lines[i].label;
         PwPage* page = pageOf(lines[i]);
         host->toggle(page, label.c_str(), &states[i].on);
-        host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
+        host->describe(page, describedOr(label, xm::modules::kHeldLine));
     }
+}
+
+// Whether a line of the manifest is on the World page.
+bool hasWorldPage(const xm::memory::Manifest& manifest)
+{
+    return manifest.position || std::ranges::any_of(manifest.multipliers, &xm::memory::Multiplier::world) ||
+           std::ranges::any_of(manifest.flagButtons, &xm::memory::Manifest::FlagButton::world) ||
+           std::ranges::any_of(manifest.talkButtons, &xm::memory::Manifest::TalkButton::world) ||
+           std::ranges::any_of(manifest.patches, &xm::memory::CodePatch::world) ||
+           std::ranges::any_of(manifest.holds, &xm::memory::Hold::world) || std::ranges::any_of(manifest.writes, &xm::memory::Write::world);
 }
 
 void addPages(const PwHost* host)
 {
     const xm::memory::Manifest& manifest = *g_manifest;
-    PwPage* player = host->page(host->root, "Player");
-    host->decorate(player, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
-    xm::modules::giveSections(host, player, manifest.sections);
-    for (std::size_t i = 0; i < manifest.shows.size(); ++i)
-        host->info(player, manifest.shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
+    PwPage* player = xm::modules::playerPage(host, manifest.game, manifest.sections);
+    g_shown.add(host, player, manifest.shows);
     for (const xm::memory::Amount& amount : manifest.amounts)
         addAmount(host, player, amount);
     g_held = std::make_unique<HeldState[]>(manifest.holds.size());
@@ -979,7 +951,7 @@ void addPages(const PwHost* host)
             if (manifest.holds[i].world != world || std::ranges::contains(manifest.patches, label, &xm::memory::CodePatch::label))
                 continue; // a patch line's switch, below
             host->toggle(page, label.c_str(), &g_held[i].on);
-            host->describe(page, describedOr(label, "Kept while on, after each load too; the game's own given back when off."));
+            host->describe(page, describedOr(label, xm::modules::kHeldLine));
         }
     };
     addHolds(player, false);
@@ -1022,46 +994,25 @@ void addPages(const PwHost* host)
         }
     };
     addMultipliers(player, false);
-    if (!manifest.position && std::ranges::none_of(manifest.multipliers, &xm::memory::Multiplier::world) &&
-        std::ranges::none_of(manifest.flagButtons, &xm::memory::Manifest::FlagButton::world) &&
-        std::ranges::none_of(manifest.talkButtons, &xm::memory::Manifest::TalkButton::world) &&
-        std::ranges::none_of(manifest.patches, &xm::memory::CodePatch::world) &&
-        std::ranges::none_of(manifest.holds, &xm::memory::Hold::world) && std::ranges::none_of(manifest.writes, &xm::memory::Write::world))
+    if (!hasWorldPage(manifest))
         return;
-    PwPage* world = host->page(host->root, "World");
-    host->decorate(world, "world", "");
-    xm::modules::giveSections(host, world, manifest.sections);
+    PwPage* world = xm::modules::worldPage(host, manifest.sections);
     addMultipliers(world, true);
     addHolds(world, true);
     addWrites(host, world, true);
     if (manifest.position)
-        xm::modules::positions::add(*host, world, "teleport/" + std::filesystem::path(manifest.exe).stem().string() + ".txt",
-                                    {characterPlace, moveCharacter, [](std::function<void()> job) { later(std::move(job)); }});
+        xm::modules::positions::add(*host, world, xm::modules::gameFile("teleport", manifest.exe),
+                                    {characterPlace, moveCharacter, later});
 }
 
 } // namespace
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
 {
-    if (host->version >> 16 != PW_SDK_VERSION_MAJOR || !PW_HAS(host, info))
+    g_manifest = xm::modules::startModule(host, g_host, "memory ", xm::memory::parseManifest, xm::modules::engineIs("engine memory"));
+    if (!g_manifest)
         return false;
-    host = xm::modules::codedHost(host);
-    g_host = host;
-    xm::setLanguageSource(host->language);
-    std::string sealedTheme, sealedTranslations;
-    auto manifest = xm::modules::findManifest(
-        host, xm::memory::parseManifest, [](std::string_view text) { return text.find("engine memory") != std::string_view::npos; },
-        sealedTheme, sealedTranslations);
-    if (!manifest) {
-        say("no memory manifest for this game in Pausewand.pak (modules/)");
-        return false;
-    }
-    g_manifest = new xm::memory::Manifest(std::move(*manifest));
-    xm::modules::giveTheme(host, sealedTheme, g_manifest->theme);
-    xm::modules::giveTranslations(host, sealedTranslations, g_manifest->translations);
     xm::modules::sayIfUpdated(host, xm::modules::executablePath(), g_manifest->build);
-    if (!g_manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
-        host->supportVersion(g_manifest->supportVersion.c_str());
     // Before the rows that read it and the worker that writes it.
     makeBases();
     addPages(host);
@@ -1090,7 +1041,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        const auto xyz = here && here->map == map ? positionOf({map, where.x, where.y, where.z}) : std::nullopt;
                        return xyz && g_manifest->camera ? std::optional(marks::onPage(*xyz)) : std::nullopt; // another map: no way to it
                    },
-                   [](std::function<void()> job) { later(std::move(job)); }});
+                   later});
     freecamera::start(host);
     std::thread(work).detach();
     return true;

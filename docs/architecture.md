@@ -246,12 +246,18 @@ engine's reflection for what a command cannot give (`src/red3/`, [REDengine 3 ma
 
 ## 9. What the engine modules share
 
-The three engine modules differ in how they read a game, not in what the player sees. `modules/common/` holds what they
+The five engine modules differ in how they read a game, not in what the player sees. `modules/common/` holds what they
 share, compiled into each:
 
+- **The start** (`manifest_start`): the game's manifest found, its theme, translations and support version given to the
+  menu.
+- **The pages' common rows** (`page_rows`, `action_choice`, `factor_choice`): the Player and World pages' headings,
+  buttons and their action choices, shown values, amounts typed, the game's speed, factors, the item grids' tiles.
+- **The worker's jobs** (`work_queue`): what a button asks, run on the module's own thread.
 - **The Overlay page** (`overlay_screen`): its rows, and the drawing of a frame (markers, health bars, arrows at the
   screen's edge, radar, threat alert, session summary), in metres. Each module only reads its points and camera and
-  hands them over: Unreal's once a second in the object table, CryEngine's and REDengine 3's through their mark lines.
+  hands them over: Unreal's once a second in the object table, the others' through their mark lines.
+- **The Map tab and the minimap** (`map_page`, `map_tiles`, `kept_map`).
 - **Item pictures and details** (`pictures`, `item_details`): pictures decoded once and handed to the menu the first
   time a tile shows them; the text beside a tile, weight, value and description.
 - **Saved positions and field of view** (`positions`, `fov`).

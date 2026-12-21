@@ -9,6 +9,8 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+#include "one_request.hpp"
+#include "switch_groups.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -37,6 +39,7 @@ constexpr auto kRescan = std::chrono::seconds(2);    // how often new objects ar
 constexpr auto kRecheck = std::chrono::seconds(2);   // how often the objects already known are looked at again
 // The same for a line acting near the character: an item 5 m away is passed in about 1.5 s at a sprint.
 constexpr auto kRecheckNear = std::chrono::milliseconds(500);
+constexpr auto kMissedAgain = std::chrono::seconds(10); // a ">" object not found, or whose call failed: looked for again
 constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before anything is done
 
 const PwHost* g_host = nullptr;
@@ -86,7 +89,7 @@ struct Group {
     std::chrono::steady_clock::time_point knownAt;
     // Read by the asking thread.
     std::atomic<bool> busy = false; // objects applied, to undo when off
-    std::atomic<unsigned long long> queuedAt = 0; // GetTickCount64 when a request was made, 0 when none waits
+    OneRequest request;
 };
 std::deque<Group> g_groups; // stable addresses: the switches point into it
 
@@ -115,11 +118,8 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
     const std::uintptr_t function = functionOf(ue, object, name);
     if (!function)
         return false;
-    const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
     std::vector<std::uint8_t> params;
-    std::string failed = calls::fillParams(ue, read, function, args, params);
-    if (failed.empty())
-        failed = calls::call(object, function, params.data());
+    const std::string failed = objects::callFilled(ue, *g_host, object, function, args, params);
     if (!failed.empty()) {
         static std::set<std::string> told; // the holder's thread only
         if (const auto [text, fresh] = told.insert(std::format("{}: {} on {}: {}", label, name, ue.nameOf(object), failed)); fresh)
@@ -146,12 +146,10 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
     static const std::uintptr_t defaults = library ? objects::defaultOf(ue, *g_host, library) : 0;
     const char* name = on ? "AddLooseGameplayTags" : "RemoveLooseGameplayTags";
     const std::uintptr_t function = library ? ue.findFunction(library, name) : 0;
-    const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
     std::vector<std::uint8_t> params;
-    std::string failed = !defaults || !function ? std::string("no AbilitySystemBlueprintLibrary.") + name
-                                                : calls::fillParams(ue, read, function, {std::format("{:X}", object), "tags:" + line.tags, "false"}, params);
-    if (failed.empty())
-        failed = calls::call(defaults, function, params.data());
+    const std::string failed = !defaults || !function
+                                   ? std::string("no AbilitySystemBlueprintLibrary.") + name
+                                   : objects::callFilled(ue, *g_host, defaults, function, {std::format("{:X}", object), "tags:" + line.tags, "false"}, params);
     static std::set<std::string> told; // the lines whose failure was said: once each (retried every 2 s)
     if (!failed.empty() && told.insert(line.label).second)
         g_host->log(g_host, std::format("{}: {} on {}: {}", line.label, name, ue.nameOf(object), failed).c_str());
@@ -206,8 +204,7 @@ bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintpt
     const auto there = objects::placeOf(ue, *g_host, object);
     if (!here || !there)
         return false;
-    const double dx = (*there)[0] - (*here)[0], dy = (*there)[1] - (*here)[1], dz = (*there)[2] - (*here)[2];
-    return dx * dx + dy * dy + dz * dz <= metres * metres * objects::kCmPerMetre * objects::kCmPerMetre;
+    return objects::within(*here, *there, metres * objects::kCmPerMetre);
 }
 
 // An object to leave alone now: one whose outer is an AI controller without its character (being torn down, in a
@@ -216,6 +213,106 @@ bool unsettled(const xm::unreal::Reader& ue, std::uintptr_t object)
 {
     const std::uintptr_t outer = ue.outerOf(object);
     return outer && ue.isA(outer, "Controller") && !ue.pawnOf(outer);
+}
+
+// A new look for the objects to act on: the walk of the object table made ready, or the one object a ">" line names queued.
+void startLook(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, std::chrono::steady_clock::time_point now)
+{
+    group.scanned = now;
+    group.walked = {};
+    // Gone from the world, or no longer wanted (a character despawned): left, and acted on again if it comes
+    // back.
+    std::erase_if(group.applied, [&](std::uintptr_t object) { return !ue.itemOf(object); });
+    for (auto it = group.applied.begin(); it != group.applied.end();)
+        if (const auto* line = group.lineFor(ue.classOf(*it)); line && stillWanted(ue, *it, *line))
+            it = std::next(it);
+        else
+            it = group.applied.erase(it);
+    if (group.one) {
+        const std::string& objectClass = group.lines.front().objectClass;
+        // One object, no walk: the one it names now (another after a load), called again as the walk's are.
+        if (now - group.missedAt > kMissedAgain) {
+            if (const std::uintptr_t object = g_object(ue, objectClass, pawn))
+                group.pending.push_back(object);
+            else
+                group.missedAt = now;
+        }
+    } else {
+        group.lineClasses.resize(group.lines.size());
+        for (std::size_t l = 0; l < group.lines.size(); ++l)
+            if (!group.lineClasses[l])
+                group.lineClasses[l] = ue.findClass(group.lines[l].objectClass);
+        group.scanAt = std::ranges::any_of(group.lineClasses, [](std::uintptr_t c) { return c != 0; }) ? 1 : 0; // index + 1: 0, no walk
+    }
+}
+
+// A slice of the walk under way: the objects found queued. That class exactly: the player's own object may be of a class
+// deriving from it. The object table is walked on the thread that holds the values, so in slices like the calls (710 ms
+// at once during a load): one address compared per object, names read only for the few that match (the default object,
+// and "None" for one being destroyed, whose calls fault).
+void walkSlice(Group& group, const xm::unreal::Reader& ue, std::chrono::steady_clock::time_point now)
+{
+    const auto started = std::chrono::steady_clock::now();
+    const auto deadline = started + kBudget;
+    std::size_t i = group.scanAt - 1;
+    for (const std::size_t count = ue.objectCount(); i < count; ++i) {
+        if ((i & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
+            break;
+        if (const std::uintptr_t object = ue.object(i); object && group.lineFor(ue.classOf(object)))
+            if (const std::string name = ue.nameOf(object); name != "None" && !name.starts_with("Default__")) {
+                group.pending.push_back(object);
+                group.walkFound.push_back(object);
+            }
+    }
+    group.walked += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+    group.scanAt = i < ue.objectCount() ? i + 1 : 0;
+    if (!group.scanAt) {
+        group.known = std::exchange(group.walkFound, {});
+        group.knownAt = now; // just queued by the walk: not again right after it
+    }
+    if (!group.scanAt && !group.timed) {
+        group.timed = true;
+        g_host->log(g_host, std::format("{}: the object table walked in {} ms, in slices", group.label, group.walked.count()).c_str());
+    }
+}
+
+// The lines' calls on the objects queued, as many as kBudget allows.
+void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, int option, std::chrono::steady_clock::time_point now)
+{
+    // shortcut: an object freed and another of the class made at its address counts as done; tell them apart by
+    // the object table's serial number if a game turns out to reuse addresses that fast.
+    const auto deadline = std::chrono::steady_clock::now() + kBudget;
+    while (!group.pending.empty() && std::chrono::steady_clock::now() < deadline) {
+        const std::uintptr_t object = group.pending.front();
+        group.pending.pop_front();
+        const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
+        const auto* first = group.lineFor(objectClass);
+        if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, first->nearMetres) || !wanted(ue, object, *first))
+            continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
+        // Each call may wait seconds for the game thread: the rest not made once the switch is off or a load took the
+        // character away (a library's object outlives the world, nothing else would stop them).
+        for (std::size_t l = 0; l < group.lines.size() && group.isOn() && objects::alive(ue, *g_host, pawn, group.pawnIndex); ++l)
+            if (group.acts(l, objectClass) && !act(ue, object, group.lines[l], true, option))
+                group.missedAt = now; // read for ">" only: the next round later
+        group.applied.insert(object);
+    }
+}
+
+// Off: the lines' calls undone, as many as kBudget allows.
+void undoSome(Group& group, const xm::unreal::Reader& ue)
+{
+    const auto deadline = std::chrono::steady_clock::now() + kBudget;
+    while (!group.applied.empty() && std::chrono::steady_clock::now() < deadline) {
+        const std::uintptr_t object = *group.applied.begin();
+        group.applied.erase(group.applied.begin());
+        const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
+        const auto* first = group.lineFor(objectClass);
+        if (!first || unsettled(ue, object) || !stillWanted(ue, object, *first))
+            continue;
+        for (std::size_t l = 0; l < group.lines.size(); ++l)
+            if (group.acts(l, objectClass) && group.lines[l].restores)
+                act(ue, object, group.lines[l], false, 0);
+    }
 }
 
 void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
@@ -251,83 +348,16 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 if (ue.itemOf(object) && group.lineFor(ue.classOf(object))) // not another object at its address
                     group.pending.push_front(object);
         }
-        if (group.scanAt == 0 && group.pending.empty() && now - group.scanned > kRescan) {
-            group.scanned = now;
-            group.walked = {};
-            // Gone from the world, or no longer wanted (a character despawned): left, and acted on again if it comes
-            // back.
-            std::erase_if(group.applied, [&](std::uintptr_t object) { return !ue.itemOf(object); });
-            for (auto it = group.applied.begin(); it != group.applied.end();)
-                if (const auto* line = group.lineFor(ue.classOf(*it)); line && stillWanted(ue, *it, *line))
-                    it = std::next(it);
-                else
-                    it = group.applied.erase(it);
-            if (group.one) {
-                const std::string& objectClass = group.lines.front().objectClass;
-                // One object, no walk: the one it names now (another after a load), called again as the walk's are.
-                if (now - group.missedAt > std::chrono::seconds(10)) {
-                    if (const std::uintptr_t object = g_object(ue, objectClass, pawn))
-                        group.pending.push_back(object);
-                    else
-                        group.missedAt = now;
-                }
-            } else {
-                group.lineClasses.resize(group.lines.size());
-                for (std::size_t l = 0; l < group.lines.size(); ++l)
-                    if (!group.lineClasses[l])
-                        group.lineClasses[l] = ue.findClass(group.lines[l].objectClass);
-                group.scanAt = std::ranges::any_of(group.lineClasses, [](std::uintptr_t c) { return c != 0; }) ? 1 : 0; // index + 1: 0, no walk
-            }
-        }
-        // That class exactly: the player's own object may be of a class deriving from it. The object table is walked
-        // on the thread that holds the values, so in slices like the calls (710 ms at once during a load): one address
-        // compared per object, names read only for the few that match (the default object, and "None" for one being
-        // destroyed, whose calls fault).
+        if (group.scanAt == 0 && group.pending.empty() && now - group.scanned > kRescan)
+            startLook(group, ue, pawn, now);
         if (group.scanAt) {
-            const auto started = std::chrono::steady_clock::now();
-            const auto deadline = started + kBudget;
-            std::size_t i = group.scanAt - 1;
-            for (const std::size_t count = ue.objectCount(); i < count; ++i) {
-                if ((i & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
-                    break;
-                if (const std::uintptr_t object = ue.object(i); object && group.lineFor(ue.classOf(object)))
-                    if (const std::string name = ue.nameOf(object); name != "None" && !name.starts_with("Default__")) {
-                        group.pending.push_back(object);
-                        group.walkFound.push_back(object);
-                    }
-            }
-            group.walked += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
-            group.scanAt = i < ue.objectCount() ? i + 1 : 0;
-            if (!group.scanAt) {
-                group.known = std::exchange(group.walkFound, {});
-                group.knownAt = now; // just queued by the walk: not again right after it
-            }
-            if (!group.scanAt && !group.timed) {
-                group.timed = true;
-                g_host->log(g_host, std::format("{}: the object table walked in {} ms, in slices", group.label, group.walked.count()).c_str());
-            }
+            walkSlice(group, ue, now);
             if (group.scanAt && group.known.empty()) {
                 group.busy = true;
                 return; // the calls at the next request
             }
         }
-        // shortcut: an object freed and another of the class made at its address counts as done; tell them apart by
-        // the object table's serial number if a game turns out to reuse addresses that fast.
-        const auto deadline = std::chrono::steady_clock::now() + kBudget;
-        while (!group.pending.empty() && std::chrono::steady_clock::now() < deadline) {
-            const std::uintptr_t object = group.pending.front();
-            group.pending.pop_front();
-            const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
-            const auto* first = group.lineFor(objectClass);
-            if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, first->nearMetres) || !wanted(ue, object, *first))
-                continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
-            // Each call may wait seconds for the game thread: the rest not made once the switch is off or a load took the
-            // character away (a library's object outlives the world, nothing else would stop them).
-            for (std::size_t l = 0; l < group.lines.size() && group.isOn() && objects::alive(ue, *g_host, pawn, group.pawnIndex); ++l)
-                if (group.acts(l, objectClass) && !act(ue, object, group.lines[l], true, option))
-                    group.missedAt = now; // read for ">" only: the next round later
-            group.applied.insert(object);
-        }
+        actOnPending(group, ue, pawn, option, now);
         if (group.pending.empty() && !group.told && !group.applied.empty()) {
             group.told = true;
             g_host->log(g_host, std::format("{}: on for {} object(s)", group.label, group.applied.size()).c_str());
@@ -338,18 +368,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         group.scanAt = 0;
         group.walkFound.clear(); // a walk cut short: the next one starts afresh
         group.told = false;
-        const auto deadline = std::chrono::steady_clock::now() + kBudget;
-        while (!group.applied.empty() && std::chrono::steady_clock::now() < deadline) {
-            const std::uintptr_t object = *group.applied.begin();
-            group.applied.erase(group.applied.begin());
-            const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
-            const auto* first = group.lineFor(objectClass);
-            if (!first || unsettled(ue, object) || !stillWanted(ue, object, *first))
-                continue;
-            for (std::size_t l = 0; l < group.lines.size(); ++l)
-                if (group.acts(l, objectClass) && group.lines[l].restores)
-                    act(ue, object, group.lines[l], false, 0);
-        }
+        undoSome(group, ue);
     }
     group.busy = !group.applied.empty() || !group.pending.empty();
 }
@@ -363,25 +382,22 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     g_host = host;
     g_object = std::move(object);
     for (const xm::ManifestEach& line : lines) {
-        auto group = std::ranges::find(g_groups, line.label, &Group::label);
-        if (group == g_groups.end()) {
-            g_groups.emplace_back().label = line.label;
-            group = std::prev(g_groups.end());
+        Group& group = rowNamed(g_groups, line.label, [&](Group& made) {
             if (line.amounts.empty()) {
-                host->toggle(page, line.label.c_str(), &group->on);
+                host->toggle(page, line.label.c_str(), &made.on);
             } else {
                 static std::deque<std::string> texts; // for the process's life, as the rows
                 for (const std::string& amount : line.amounts)
-                    group->names.push_back(texts.emplace_back("+" + amount).c_str());
-                host->choice(page, line.label.c_str(), &group->chosen, group->names.data(), static_cast<int>(group->names.size()));
+                    made.names.push_back(texts.emplace_back("+" + amount).c_str());
+                host->choice(page, line.label.c_str(), &made.chosen, made.names.data(), static_cast<int>(made.names.size()));
             }
             // One object (">"): no default, only the manifest's own description.
-            group->one = line.objectClass.find('>') != std::string::npos;
-            host->describe(page, descriptions::of(line.label, group->one || !line.tags.empty() ? "" : "Every character the game has, the ones that appear later too."));
-        }
-        group->lines.push_back(line);
+            made.one = line.objectClass.find('>') != std::string::npos;
+            host->describe(page, descriptions::of(line.label, made.one || !line.tags.empty() ? "" : "Every character the game has, the ones that appear later too."));
+        });
+        group.lines.push_back(line);
         if (line.nearMetres > 0)
-            group->recheck = kRecheckNear;
+            group.recheck = kRecheckNear;
     }
     // Ten times a second at most, one request per switch waiting at most: while on, until every object is done, then
     // every 2 s for new ones; once off, until what was done is undone. A request waiting more than 2 s (dropped during a
@@ -389,15 +405,11 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     std::thread([&holder] {
         for (;; Sleep(100))
             for (Group& group : g_groups) {
-                const unsigned long long now = GetTickCount64();
-                if (!group.isOn() && !group.busy)
+                if ((!group.isOn() && !group.busy) || !group.request.ask())
                     continue;
-                if (const unsigned long long asked = group.queuedAt; asked && now - asked < 2000)
-                    continue;
-                group.queuedAt = now;
                 holder.run([&group](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                     work(group, ue, pawn);
-                    group.queuedAt = 0;
+                    group.request.done();
                 });
             }
     }).detach();

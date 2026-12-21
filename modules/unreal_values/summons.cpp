@@ -6,6 +6,8 @@
 #include "summons.hpp"
 
 #include "core/i18n.hpp"
+#include "../common/lower_case.hpp"
+#include "../common/page_rows.hpp"
 #include "objects.hpp"
 #include "unreal/calls.hpp"
 
@@ -15,7 +17,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -198,7 +199,7 @@ std::vector<std::uintptr_t> lookAtCharacters(const xm::unreal::Reader& ue)
     std::vector<std::uintptr_t> fresh;
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
         const std::uintptr_t object = ue.object(i);
-        if (!object || !isCharacter(ue, object) || ue.nameOf(object).starts_with("Default__"))
+        if (!object || !isCharacter(ue, object) || objects::isDefault(ue, object))
             continue;
         const std::int32_t index = objects::indexOf(*g_host, object);
         now.emplace(object, index);
@@ -310,16 +311,6 @@ bool readGame(std::uintptr_t address, void* out, std::size_t size)
     return g_host->read(address, out, size);
 }
 
-// A function without arguments called on an object: its parameters all zero, in a block of their own size. "" on
-// success, else what failed.
-std::string callBare(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t function)
-{
-    std::vector<std::uint8_t> none;
-    if (std::string failed = calls::fillParams(ue, readGame, function, {}, none); !failed.empty())
-        return failed;
-    return calls::call(object, function, none.data());
-}
-
 // The place of the `k`th of `count` creatures: rows of kPerRow side by side, one behind the other, in front of `here`
 // facing `yaw` (degrees).
 std::array<double, 3> spotOf(const std::array<double, 3>& here, double yaw, int k, int count)
@@ -368,10 +359,8 @@ void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t paw
     for (const std::string& word : g_unsummon->args)
         args.push_back(g_calls.argument(ue, word, pawn));
     std::vector<std::uint8_t> params;
-    std::string failed = function ? calls::fillParams(ue, readGame, function, args, params) : g_unsummon->function + " not found";
-    if (failed.empty())
-        failed = calls::call(leftover, function, params.data());
-    if (!failed.empty())
+    if (const std::string failed = function ? objects::callFilled(ue, *g_host, leftover, function, args, params) : g_unsummon->function + " not found";
+        !failed.empty())
         g_host->log(g_host, ("summon: unsummon: " + failed).c_str());
 }
 
@@ -481,9 +470,7 @@ std::string summonOne(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::si
             return step.function + ": " + failed;
     }
     std::vector<std::uint8_t> params;
-    if (std::string failed = calls::fillParams(ue, readGame, function, args, params); !failed.empty())
-        return step.function + ": " + failed;
-    if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+    if (const std::string failed = objects::callFilled(ue, *g_host, object, function, args, params); !failed.empty())
         return step.function + ": " + failed;
     for (const auto& p : ue.fields(function)) { // an object it gives back is the next steps' {made}
         std::uintptr_t given = 0;
@@ -498,7 +485,7 @@ std::string summonOne(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::si
     }
     // An asynchronous action comes back: it does its work once activated.
     if (const std::uintptr_t activate = g_steps.size() == 1 && made ? calls::findFunction(ue, ue.classOf(made), "Activate") : 0)
-        if (std::string failed = callBare(ue, made, activate); !failed.empty())
+        if (std::string failed = objects::callBare(ue, *g_host, made, activate); !failed.empty())
             return "Activate: " + failed;
     // The last step called the creature itself (what the step before made, or a field of it): kept as summoned now, not
     // one of the others that come with it (a dog tamer's dog). Else the character appearing near the place.
@@ -552,19 +539,12 @@ std::string summon(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::size_
     return {};
 }
 
-// A row's name as rowsOf keys it: case ignored, as FNames compare.
-std::string rowKey(std::string name)
-{
-    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return name;
-}
-
-// The rows of the summontable, by name (rowKey).
+// The rows of the summontable, by name in lower case (FNames compare without it).
 std::unordered_map<std::string, std::uintptr_t> rowsOf(const xm::unreal::Reader& ue, std::uintptr_t table)
 {
     std::unordered_map<std::string, std::uintptr_t> rows;
     for (const auto& r : objects::tableRows(ue, *g_host, table))
-        rows.emplace(rowKey(r.name), r.row);
+        rows.emplace(xm::modules::lowered(r.name), r.row);
     return rows;
 }
 
@@ -596,7 +576,7 @@ bool readTable(const xm::unreal::Reader& ue)
         return false;
     g_looks.resize(g_lines.size());
     const auto rows = rowsOf(ue, loaded);
-    const std::uintptr_t rowStruct = objects::follow(ue, *g_host, loaded, std::string_view("RowStruct"));
+    const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, loaded);
     // Only the types the engine's calls take: another field would be read as one and crash the game.
     // "Class.Function", given the row's name; its class looked for once here, not again for each line when the game lacks it.
     const std::size_t dot = table.name.rfind('.');
@@ -620,7 +600,7 @@ bool readTable(const xm::unreal::Reader& ue)
         const xm::ManifestSummon& summon = g_lines[line];
         if (nameByFunction && summon.title.empty() && !summon.row.empty())
             names[line] = objects::textBy(ue, *g_host, table.name, summon.row);
-        const auto row = rows.find(rowKey(summon.picture.empty() ? summon.row : summon.picture));
+        const auto row = rows.find(xm::modules::lowered(summon.picture.empty() ? summon.row : summon.picture));
         if (summon.row.empty() || row == rows.end())
             continue;
         if (picture && !g_pictures.iconPath.empty()) {
@@ -633,7 +613,7 @@ bool readTable(const xm::unreal::Reader& ue)
         }
     }
     g_host->log(g_host, std::format("summon: {} rows in {}, {} lines found in them", rows.size(), table.path,
-                                    std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(rowKey(line.row)); })).c_str());
+                                    std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(xm::modules::lowered(line.row)); })).c_str());
     const std::lock_guard guard(g_tileLock);
     g_names = std::move(names);
     g_pictureLeft.resize(g_looks.size());
@@ -888,7 +868,7 @@ bool removeOne(const xm::unreal::Reader& ue, std::size_t line, Kept& kept, std::
         return false;
     }
     const std::uintptr_t destroy = calls::findFunction(ue, ue.classOf(kept.object), "K2_DestroyActor");
-    const bool destroyed = destroy && callBare(ue, kept.object, destroy).empty();
+    const bool destroyed = destroy && objects::callBare(ue, *g_host, kept.object, destroy).empty();
     g_host->log(g_host, std::format("summon: {} {}", what, destroyed ? "destroyed (not killed)" : "neither killed nor destroyed").c_str());
     if (destroyed)
         unsummon(ue, kept, pawn);
@@ -936,9 +916,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCal
     g_lines = lines;
     g_calls = std::move(calls);
     g_made.resize(lines.size());
-    PwPage* page = host->grid(host->root, "Summon", "Summon", fill, run, nullptr);
-    host->alternate(page, "Remove", remove, nullptr);
-    host->decorate(page, "summon", "");
+    xm::modules::addGrid(host, "Summon", "Summon", "summon", fill, run, remove);
     // Once a second while creatures are asked for or summoned (the new ones taken, the counts kept); every 100 ms while a
     // summoner's steps wait or pictures load (the page open).
     std::thread([] {

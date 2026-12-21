@@ -8,6 +8,7 @@
 #include "core/log_codes.hpp"
 #include "core/manifest.hpp"
 #include "pack/pack.hpp"
+#include "executable_path.hpp"
 #include "stored.hpp"
 
 #include <pausewand.h>
@@ -115,21 +116,10 @@ inline std::optional<std::string> packFile(const PwHost* host, const std::string
     return !sealed.empty() ? std::optional(sealed) : stored(host, "modules/" + name);
 }
 
-// The running game's executable, whole: a path longer than the buffer comes back cut, filling it, and is asked again.
-inline std::filesystem::path runningExecutable()
-{
-    std::wstring path(MAX_PATH, L' ');
-    DWORD length = 0;
-    while ((length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()))) >= path.size() && path.size() < 32768)
-        path.resize(path.size() * 2);
-    path.resize(length);
-    return path;
-}
-
 // Whether a manifest's exe line names the running executable, its file name in any case.
 inline bool forGame(const std::string& exe)
 {
-    return _wcsicmp(runningExecutable().filename().c_str(), std::filesystem::path(exe).filename().c_str()) == 0;
+    return _wcsicmp(executablePath().filename().c_str(), std::filesystem::path(exe).filename().c_str()) == 0;
 }
 
 inline bool endsWith(const std::string& name, std::string_view end)

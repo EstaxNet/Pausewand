@@ -32,6 +32,7 @@
 #include "../common/title_state.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
+#include "../common/page_rows.hpp"
 #include "camera.hpp"
 #include "positions.hpp"
 #include "unreal/calls.hpp"
@@ -50,7 +51,6 @@
 #include <deque>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <functional>
 #include <format>
 #include <fstream>
@@ -98,7 +98,7 @@ std::string g_goldLabel = "Gold to add"; // the money row's text (a manifest's c
 
 // ---- Character: the manifest's show and call lines, game functions called on the holder's thread.
 
-const xm::Manifest* g_manifest = nullptr;
+const xm::Manifest* g_manifest = nullptr; // lives as long as the game: the rows point into it
 std::mutex g_shownLock;
 std::vector<std::string> g_shown;           // each show line's value, as last read ("16")
 std::atomic<bool> g_readQueued = false;
@@ -119,13 +119,13 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
         if (arrow + 1 == className.size()) // "Class>": that object itself, the default one for a library of static functions
             return base;
         // Its default object (no live one yet, a level still streaming): its fields lead to template parts, whose calls
-        // do nothing. None for now, and looked for again next time.
-        // Missed then: looked for again 5 s later only (each look walks the object table; unavailable lines ask every
-        // second).
+        // do nothing. None for now, and looked for again a while later only (each look walks the object table;
+        // unavailable lines ask every second).
+        constexpr unsigned long long kMissedAgainMs = 5000;
         static std::unordered_map<std::string, std::pair<std::uintptr_t, unsigned long long>> missed; // class: pawn, when
-        if (const auto miss = missed.find(baseClass); miss != missed.end() && miss->second.first == pawn && GetTickCount64() - miss->second.second < 5000)
+        if (const auto miss = missed.find(baseClass); miss != missed.end() && miss->second.first == pawn && GetTickCount64() - miss->second.second < kMissedAgainMs)
             return 0;
-        if (base && ue.nameOf(base).starts_with("Default__")) {
+        if (base && objects::isDefault(ue, base)) {
             g_commandObjects.erase(baseClass);
             missed[baseClass] = {pawn, GetTickCount64()};
             return 0;
@@ -160,7 +160,7 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
     };
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
         if (const std::uintptr_t object = ue.object(i); object && of(object)) {
-            const bool isDefault = ue.nameOf(object).starts_with("Default__");
+            const bool isDefault = objects::isDefault(ue, object);
             if (!isDefault && !ue.isClass(ue.outerOf(object))) {
                 g_commandObjects[className] = {pawn, object};
                 return object;
@@ -207,6 +207,15 @@ std::string decimal(double value)
     if (text.ends_with('.'))
         text.pop_back();
     return text == "-0" ? "0" : text;
+}
+
+// A value as the game keeps it at `bytes`.
+template <typename Value>
+Value valueAt(const std::uint8_t* bytes)
+{
+    Value value{};
+    std::memcpy(&value, bytes, sizeof(value));
+    return value;
 }
 
 // The field `name` of `object` ("Hero Level" for "Hero_Level"), as text in `result`, floats to the hundredth:
@@ -262,21 +271,13 @@ void showReturn(const xm::unreal::Reader& ue, std::uintptr_t function, const std
             continue;
         const std::uint8_t* at = params.data() + p.offset;
         if (p.type == "IntProperty") {
-            std::int32_t v = 0;
-            std::memcpy(&v, at, 4);
-            result = std::to_string(v);
+            result = std::to_string(valueAt<std::int32_t>(at));
         } else if (p.type == "Int64Property") {
-            std::int64_t v = 0;
-            std::memcpy(&v, at, 8);
-            result = std::to_string(v);
+            result = std::to_string(valueAt<std::int64_t>(at));
         } else if (p.type == "FloatProperty") {
-            float v = 0;
-            std::memcpy(&v, at, 4);
-            result = decimal(v);
+            result = decimal(valueAt<float>(at));
         } else if (p.type == "DoubleProperty") {
-            double v = 0;
-            std::memcpy(&v, at, 8);
-            result = decimal(v);
+            result = decimal(valueAt<double>(at));
         } else if (p.type == "BoolProperty") {
             result = *at ? xm::tr("Yes") : xm::tr("No");
         } else if (p.type == "ByteProperty" || p.type == "EnumProperty") {
@@ -285,9 +286,6 @@ void showReturn(const xm::unreal::Reader& ue, std::uintptr_t function, const std
     }
 }
 
-// Calls a command's function; its return value as text in `result`. "" on success, else what failed. Arguments after
-// "then" name a function called next on the object the first one returned (a turn-based RPG's experience: a functor made, then
-// Activate). `pawn` is the character the player controls.
 // "{=Function.Field}": that function of `object` called without arguments, and that field of what it gives (an out
 // parameter or ReturnValue), as a call's argument is written: a number, true or false. "" on success, else what failed.
 std::string resultOf(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& word, std::string& value)
@@ -298,22 +296,16 @@ std::string resultOf(const xm::unreal::Reader& ue, std::uintptr_t object, const 
     if (!word.ends_with('}') || !function)
         return word + ": no such function";
     std::vector<std::uint8_t> params;
-    if (std::string failed = calls::fillParams(ue, readGame, function, {}, params); !failed.empty())
-        return failed;
-    if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+    if (std::string failed = objects::callFilled(ue, *g_host, object, function, {}, params); !failed.empty())
         return failed;
     for (const auto& field : ue.fields(function)) {
         if (field.name != inside.substr(dot + 1) || field.offset < 0 || static_cast<std::size_t>(field.offset + field.size) > params.size())
             continue;
         const std::uint8_t* at = params.data() + field.offset;
         if (field.type == "IntProperty") {
-            std::int32_t v = 0;
-            std::memcpy(&v, at, 4);
-            value = std::to_string(v);
+            value = std::to_string(valueAt<std::int32_t>(at));
         } else if (field.type == "FloatProperty") {
-            float v = 0;
-            std::memcpy(&v, at, 4);
-            value = std::format("{}", v);
+            value = std::format("{}", valueAt<float>(at));
         } else if (field.type == "BoolProperty") {
             value = *at ? "true" : "false";
         } else if (field.type == "ByteProperty" || field.type == "EnumProperty") {
@@ -328,23 +320,6 @@ std::string resultOf(const xm::unreal::Reader& ue, std::uintptr_t object, const 
 
 constexpr std::string_view kRows = "{rows:"; // a call argument: once per row of a table
 constexpr std::string_view kEach = "{each:"; // a call argument: once per element of an array a function returns
-
-// `function` of `object` called once per argument list, all in one pass of the game thread (one call each would wait
-// for the game thread each: seconds for a table); the parameter blocks, or the error (an exception stops the rest).
-std::variant<std::vector<std::vector<std::uint8_t>>, std::string> callForEach(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t function,
-                                                                              const std::vector<std::vector<std::string>>& argLists)
-{
-    std::vector<std::vector<std::uint8_t>> params(argLists.size());
-    std::vector<void*> blocks;
-    for (std::size_t i = 0; i < argLists.size(); ++i) {
-        if (std::string failed = calls::fillParams(ue, readGame, function, argLists[i], params[i]); !failed.empty())
-            return failed;
-        blocks.push_back(params[i].data());
-    }
-    if (std::string failed = calls::callEach(object, function, blocks); !failed.empty())
-        return failed;
-    return params;
-}
 
 // Parameter n of function f (the return value not counted), if it has one.
 std::optional<xm::unreal::Field> parameterOf(const xm::unreal::Reader& ue, std::uintptr_t f, std::size_t n)
@@ -375,11 +350,11 @@ std::variant<std::vector<bool>, std::string> answersOf(const xm::unreal::Reader&
     std::vector<std::vector<std::string>> asked;
     for (const std::string& value : values)
         asked.push_back({value});
-    auto blocks = callForEach(ue, object, function, asked);
-    if (auto* failed = std::get_if<std::string>(&blocks))
-        return std::move(*failed);
+    std::vector<std::vector<std::uint8_t>> blocks;
+    if (std::string failed = objects::callForEach(ue, *g_host, object, function, asked, blocks); !failed.empty())
+        return failed;
     std::vector<bool> answers;
-    for (const auto& block : std::get<0>(blocks))
+    for (const auto& block : blocks)
         answers.push_back(answerAt < block.size() && block[answerAt] != 0);
     return answers;
 }
@@ -411,11 +386,12 @@ RowsSpec rowsSpec(std::string spec)
     return out;
 }
 
-std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue, const std::string& spec)
+std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue, const std::string& argument)
 {
-    const auto [path, fieldName, nameStart] = rowsSpec(spec);
+    const RowsSpec spec = rowsSpec(argument);
+    const auto& [path, fieldName, nameStart] = spec;
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
-    const std::uintptr_t rowStruct = table ? objects::follow(ue, *g_host, table, std::string_view("RowStruct")) : 0;
+    const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
     // The row's name stands as a field at no offset of the row: its FName, where the table keeps it.
     const auto field = !rowStruct            ? std::nullopt
                        : fieldName.empty() ? std::optional(xm::unreal::Field{.offset = -1, .type = "NameProperty", .name = "the row's name", .size = 8})
@@ -427,7 +403,7 @@ std::variant<GivenValues, std::string> valuesOfRows(const xm::unreal::Reader& ue
         return path + ": no rows read";
     GivenValues given{.type = *field, .from = path};
     for (const auto& [name, nameAt, row] : rows)
-        if (name.starts_with(nameStart))
+        if (spec.takes(name))
             given.values.push_back(std::format("copy:{:X}", field->offset < 0 ? nameAt : row + static_cast<std::uintptr_t>(field->offset)));
     if (given.values.empty()) // a misspelled @<start>: said, not reported as done with no call
         return std::format("{}: no row named {}...", path, nameStart);
@@ -515,8 +491,9 @@ std::string runPerValue(const xm::unreal::Reader& ue, const xm::ManifestCommand&
             argLists.push_back(args);
         }
     const std::size_t left = values.size() - argLists.size();
-    if (auto done = callForEach(ue, object, function, argLists); const auto* failed = std::get_if<std::string>(&done))
-        return std::format("{} ({} to call, {} skipped; an exception stops the rest)", *failed, argLists.size(), left);
+    std::vector<std::vector<std::uint8_t>> done;
+    if (const std::string failed = objects::callForEach(ue, *g_host, object, function, argLists, done); !failed.empty())
+        return std::format("{} ({} to call, {} skipped; an exception stops the rest)", failed, argLists.size(), left);
     say(std::format("{}: {} of {} ({} skipped)", command.label, argLists.size(), given.from, left));
     return {};
 }
@@ -557,7 +534,7 @@ std::string runPerRow(const xm::unreal::Reader& ue, const xm::ManifestCommand& c
         args.emplace_back(); // given per row
     }
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, path, false);
-    const std::uintptr_t rowStruct = table ? objects::follow(ue, *g_host, table, std::string_view("RowStruct")) : 0;
+    const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
     if (!rowStruct)
         return path + ": not loaded";
     constexpr std::int32_t kMostElements = 10000; // of a row's array: more is a misread count, not a table's
@@ -621,12 +598,16 @@ std::string runPerRow(const xm::unreal::Reader& ue, const xm::ManifestCommand& c
     }
     if (argLists.empty()) // every row's array empty: nothing done, said rather than reported as done
         return path + ": no values in its rows";
-    if (auto done = callForEach(ue, object, function, argLists); const auto* failed = std::get_if<std::string>(&done))
-        return std::format("{} ({} to call; an exception stops the rest)", *failed, argLists.size());
+    std::vector<std::vector<std::uint8_t>> done;
+    if (const std::string failed = objects::callForEach(ue, *g_host, object, function, argLists, done); !failed.empty())
+        return std::format("{} ({} to call; an exception stops the rest)", failed, argLists.size());
     say(std::format("{}: {} call(s) from {}", command.label, argLists.size(), path));
     return {};
 }
 
+// Calls a command's function; its return value as text in `result`. "" on success, else what failed. Arguments after
+// "then" name a function called next on the object the first one returned (a turn-based RPG's experience: a functor made, then
+// Activate). `pawn` is the character the player controls.
 std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::string* result, std::uintptr_t pawn)
 {
     const std::uintptr_t object = commandObject(ue, command.objectClass, pawn);
@@ -669,9 +650,7 @@ std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         args.push_back(argumentOf(ue, command.args[i], pawn));
     }
     std::vector<std::uint8_t> params;
-    if (std::string failed = calls::fillParams(ue, readGame, function, args, params); !failed.empty())
-        return failed;
-    if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
+    if (std::string failed = objects::callFilled(ue, *g_host, object, function, args, params); !failed.empty())
         return failed;
     if (!then.empty()) {
         std::uintptr_t made = 0;
@@ -681,11 +660,7 @@ std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         const std::uintptr_t next = made ? calls::findFunction(ue, ue.classOf(made), then) : 0;
         if (!next)
             return command.function + " gave nothing to call " + then + " on";
-        // Its parameters, all zero, in a block of their own size: the call may write past a fixed one.
-        std::vector<std::uint8_t> none;
-        if (std::string failed = calls::fillParams(ue, readGame, next, {}, none); !failed.empty())
-            return failed;
-        return calls::call(made, next, none.data());
+        return objects::callBare(ue, *g_host, made, next);
     }
     if (result)
         showReturn(ue, function, params, *result);
@@ -779,7 +754,7 @@ std::optional<std::unordered_set<std::uintptr_t>> missingIngredients(const xm::u
     if (!line || !g_inventory)
         return std::nullopt;
     const std::uintptr_t object = commandObject(ue, line->objectClass, pawn);
-    if (object && ue.nameOf(object).starts_with("Default__")) {
+    if (object && objects::isDefault(ue, object)) {
         g_commandObjects.erase(line->objectClass); // only the default yet: the live one looked for at the next ask
         return std::nullopt;
     }
@@ -795,7 +770,7 @@ std::optional<std::unordered_set<std::uintptr_t>> missingIngredients(const xm::u
         return std::nullopt; // not read yet: every ingredient would seem missing (and the game's call is not made for nothing)
     std::vector<std::uint8_t> params;
     if (!function || table->ingredientsAt < 0 || !table->read ||
-        !calls::fillParams(ue, readGame, function, {}, params).empty() || !calls::call(object, function, params.data()).empty())
+        !objects::callFilled(ue, *g_host, object, function, {}, params).empty())
         return std::nullopt;
     // shortcut: the returned array is the game's allocation and is never freed (4 bytes per recipe, every 30 s while the
     // herbalist is on); free it through the engine's allocator if a session ever runs long enough to matter.
@@ -965,9 +940,8 @@ void shownValue(void* user, char* buffer, std::size_t size)
 }
 
 // The game's speed, from the World page: the menu changes the choice on its thread, the holder reads it on its own.
-constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
 constexpr float kSpeeds[] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
-int g_speed = 2;
+int g_speed = xm::modules::kSpeedNormal;
 // Free camera and photo mode, from the World page.
 bool g_freeCamera = false;
 bool g_fly = false;
@@ -1121,8 +1095,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
     rows::showWorld(world, true); // the values the manifest's world lines name, first
-    host->choice(world, "Game speed", &g_speed, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
-    host->describe(world, "Slows the whole game down or speeds it up. Set again after each load.");
+    xm::modules::addSpeedRow(host, world, &g_speed);
     positions::MarkerSet isSet;
     if (marker && !marker->isSetFunction.empty())
         isSet = [check = xm::ManifestCommand{"", marker->isSetClass, marker->isSetFunction, marker->isSetArgs}](
@@ -1131,7 +1104,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
             // A bool comes back as the menu shows it.
             return runCommand(ue, check, &result, pawn).empty() && result == xm::tr("Yes");
         };
-    positions::add(*host, *g_holder, world, "teleport/" + std::filesystem::path(exe).stem().string() + ".txt", std::move(marker),
+    positions::add(*host, *g_holder, world, xm::modules::gameFile("teleport", exe), std::move(marker),
                    std::move(isSet));
     rows::showWorld(world, false); // the manifest's world lines: buttons and switches
     host->toggle(world, "Free camera", &g_freeCamera);
@@ -1174,7 +1147,7 @@ void addPictureRows(const PwHost* host, const std::vector<xm::ManifestSet>& fovs
                {bars, "LocalPlayer", "AspectRatioAxisConstraint", "0", true}},
               own);
     host->describe(own, descriptions::of(bars, "For a wide screen: the picture fills it, in game and in cutscenes; the view widens instead of being cut."));
-    fov::start(host, *g_holder, own, fovs);
+    fov::start(host, *g_holder, fovs);
 }
 
 // The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
@@ -1203,13 +1176,11 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
     const auto effects = manifest.processEventSlot >= 0 ? manifest.effects : std::vector<xm::ManifestEffect>{};
     const auto switches = g_holder->replace(values, effects, manifest.processEventSlot);
 
-    PwPage* page = host->page(host->root, "Player");
-    host->decorate(page, "player", xm::later("{}: what the character controlled keeps", manifest.game).c_str());
-    xm::modules::giveSections(host, page, manifest.sections);
+    PwPage* page = xm::modules::playerPage(host, manifest.game, manifest.sections);
     // From the top: what the character has (show lines), what can be done once (call lines, gold), then the switches.
     // The character's values and the game functions the manifest names: on this page too.
     if (manifest.processEventSlot >= 0 && (!manifest.shows.empty() || !manifest.calls.empty() || !manifest.conditions.empty())) {
-        g_manifest = new xm::Manifest(manifest); // lives as long as the game: the rows point into it
+        g_manifest = &manifest;
         for (std::size_t i = 0; i < g_manifest->shows.size(); ++i)
             host->info(page, g_manifest->shows[i].label.c_str(), shownValue, reinterpret_cast<void*>(i));
         std::unordered_set<std::string> buttons; // call lines with the same label: one button
@@ -1224,21 +1195,9 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
     // at each Enter; one typed instead is kept, in the player's files, for the next times. A negative one takes gold
     // away, when the game's function allows it.
     if (manifest.inventory && manifest.processEventSlot >= 0 && !manifest.inventory->gold.function.empty()) {
-        static char amount[16] = "1000";
-        static const std::string file = "gold/" + std::filesystem::path(manifest.exe).stem().string() + ".txt";
-        if (PW_HAS(g_host, fileRead)) {
-            char kept[sizeof(amount)] = {};
-            if (const std::size_t size = g_host->fileRead(file.c_str(), kept, sizeof(kept) - 1); size > 0 && size < sizeof(kept))
-                std::memcpy(amount, kept, sizeof(kept));
-        }
         g_goldLabel = xm::syntax::goldLabel(manifest.currency);
-        host->text(page, g_goldLabel.c_str(), amount, sizeof(amount), [](void*) {
-            if (const int count = std::atoi(amount))
-                g_inventory->addGold(count);
-            if (PW_HAS(g_host, fileWrite))
-                g_host->fileWrite(file.c_str(), amount, std::strlen(amount));
-        }, nullptr);
-        host->describe(page, xm::syntax::goldHelp(manifest.currency));
+        xm::modules::addAmountRow(host, page, g_goldLabel.c_str(), xm::modules::gameFile("gold", manifest.exe), xm::modules::kFirstAmount,
+                                  xm::syntax::goldHelp(manifest.currency), [](int count) { g_inventory->addGold(count); });
     }
     std::unordered_map<std::string, bool*> shown; // a switch's text -> the switch its row drives
     std::unordered_set<const float*> factorShown;
@@ -1392,7 +1351,7 @@ void tellShownVersion(const PwHost* host, const std::pair<std::string, std::stri
                     if (kind == ofClass.end())
                         kind = ofClass.emplace(structure, ue.isA(object, objectClass)).first;
                     // Not a default object, nor a widget blueprint's template (its widget tree's outer: the class).
-                    if (!kind->second || ue.nameOf(object).starts_with("Default__") ||
+                    if (!kind->second || objects::isDefault(ue, object) ||
                         (!objectName.empty() && ue.nameOf(object) != objectName) || ue.isClass(ue.outerOf(ue.outerOf(object))))
                         continue;
                     const std::string shown = textField(ue, object, structure, field);
@@ -1424,10 +1383,8 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
                 return inventory;
             }(),
             manifest.processEventSlot);
-        PwPage* carried = host->grid(host->root, "Inventory", "Add", fillCarried, addCarried, nullptr);
-        host->alternate(carried, "Remove", removeCarried, nullptr);
-        host->decorate(carried, "inventory", "");
-        host->decorate(host->grid(host->root, "Add items", "Add", fillCatalog, addCatalog, nullptr), "add", "");
+        xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, addCarried, removeCarried);
+        xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, addCatalog);
         g_inventory->onMissing(reportMissing);
         g_inventory->onIcon([](std::uintptr_t texture) { g_host->keep(reinterpret_cast<void*>(texture)); });
         // The titles and descriptions read last time: the catalog is ready in a moment rather than half a minute.
@@ -1444,47 +1401,41 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
     }
 }
 
+// The game's build compared with the manifest's. The one it was made on: whether its line names the public version, given
+// to the menu. Another one (a game updated since): said once, nothing turned off; what no longer works is greyed out as
+// it is found missing.
+bool tellBuild(const PwHost* host, const xm::Manifest& manifest)
+{
+    if (manifest.build.empty())
+        return false;
+    const std::string build = xm::exeBuild(xm::modules::executablePath());
+    if (build != manifest.build) {
+        say(std::format("game updated since its manifest: made on build {}, running {}", manifest.build, build));
+        host->notify(xm::tr("This game was updated since its menu was made: what no longer works is greyed out"));
+        return false;
+    }
+    if (manifest.buildVersion.empty() || !PW_HAS(host, gameVersion))
+        return false;
+    host->gameVersion(manifest.buildVersion.c_str());
+    return true;
+}
+
 } // namespace
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
 {
-    if (host->version >> 16 != PW_SDK_VERSION_MAJOR || host->size < offsetof(PwHost, info) + sizeof(host->info))
+    const xm::Manifest* manifest = xm::modules::startModule(host, g_host, "", xm::parseManifest, xm::modules::anyManifest);
+    if (!manifest)
         return false;
-    host = xm::modules::codedHost(host);
-    g_host = host;
     calls::setWarn(say); // before the detour runs: a game call that does not come back is said in the log
-    xm::setLanguageSource(host->language);
-    std::string sealedTheme, sealedTranslations;
-    const auto manifest = xm::modules::findManifest(host, xm::parseManifest, xm::modules::anyManifest, sealedTheme, sealedTranslations);
-    if (!manifest) {
-        say("no manifest for this game in Pausewand.pak (modules/)");
-        return false;
-    }
     descriptions::g_byLabel = manifest->descriptions; // before any page is built
-    // The game's look: the theme sealed with the manifest, else the theme file the manifest names, in modules/ too.
-    xm::modules::giveTheme(host, sealedTheme, manifest->theme);
-    xm::modules::giveTranslations(host, sealedTranslations, manifest->translations);
     if (manifest->engine != "unreal5" && manifest->engine != "unreal4") { // the same reader works on 4.27 (seen in an RPG)
         say("manifest engine " + manifest->engine + " not handled by this module");
         return false;
     }
     if (manifest->processEventSlot < 0 && !manifest->effects.empty())
         say("effects ignored: the manifest gives no processevent slot");
-    // A game updated since its manifest was made: said once, nothing turned off; what no longer works is greyed out as
-    // it is found missing.
-    bool versionGiven = false; // the build the manifest was made on runs, and its line names its public version (a
-                               // gameversion line, the version the game shows, still wins)
-    if (!manifest->build.empty()) {
-        wchar_t exe[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        if (const std::string build = xm::exeBuild(exe); build == manifest->build && !manifest->buildVersion.empty() && PW_HAS(host, gameVersion)) {
-            host->gameVersion(manifest->buildVersion.c_str());
-            versionGiven = true;
-        } else if (build != manifest->build) {
-            say(std::format("game updated since its manifest: made on build {}, running {}", manifest->build, build));
-            host->notify(xm::tr("This game was updated since its menu was made: what no longer works is greyed out"));
-        }
-    }
+    const bool versionGiven = tellBuild(host, *manifest); // a gameversion line, the version the game shows, still wins
 
     xm::unreal::Access access = gameAccess();
     access.loadClass = [](const xm::unreal::Reader& ue, const std::string& path) { return objects::loadAsset(ue, *g_host, path, true); };
@@ -1534,9 +1485,6 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                             return reinterpret_cast<void*>(icon);
                         });
     }
-    // This game's support version (its manifest's), at the bottom right beside the menu's and the game's.
-    if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
-        host->supportVersion(manifest->supportVersion.c_str());
     g_holder->start();
     watchConditions();
     watchWorld(manifest->titleWorld);

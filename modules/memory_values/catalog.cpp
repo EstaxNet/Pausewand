@@ -11,6 +11,7 @@
 #endif
 #include "../common/item_details.hpp"
 #include "../common/manifest_start.hpp" // executablePath
+#include "../common/page_rows.hpp"
 #include "../common/pictures.hpp"
 #include "packed.hpp"
 #include "cry/pak.hpp"
@@ -256,15 +257,8 @@ std::vector<std::uint8_t> decodeIcon(const xm::memory::packed::Archives& archive
         error = "not in " + line.index;
         return {};
     }
-    const auto file = archives.readPart(line.data, found->second->offset, found->second->size);
-    const auto texture = file ? xm::memory::packed::unpack(folder, *file) : std::nullopt;
-    const auto dds = texture ? xm::memory::archives::firstTexture(*texture) : std::nullopt;
-    if (!dds) {
-        error = "not unpacked";
-        return {};
-    }
     std::vector<std::uint8_t> rgba =
-        xm::cry::decodeDds(std::string_view(reinterpret_cast<const char*>(dds->data()), dds->size()), width, height, error);
+        xm::memory::packed::pixels(folder, archives.readPart(line.data, found->second->offset, found->second->size), width, height, error);
     xm::modules::pictures::shrink(rgba, width, height, kPictureSize);
     return rgba;
 }
@@ -329,8 +323,7 @@ void fillCatalog(PwPage* page, void*)
 {
     g_catalogShown = currentCatalog();
     if (!g_catalogShown) {
-        g_host->decorate(page, "add", "");
-        g_host->loading(page, kReadingCatalog);
+        xm::modules::showReading(g_host, page, "add", kReadingCatalog);
         return;
     }
     g_host->decorate(page, "add", xm::later("Items in the catalog: {}", g_catalogShown->size()).c_str());
@@ -425,8 +418,7 @@ void giveItems(void*, const size_t* tiles, size_t count, int quantity)
 
 void addCatalog(const PwHost* host)
 {
-    PwPage* page = host->grid(host->root, "Add items", "Add", fillCatalog, giveItems, nullptr);
-    host->decorate(page, "add", "");
+    xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, giveItems);
 }
 
 // ---- Summon (summon, summonkeep and unsummon lines): the items of a summon line's group summoned by writing the game's
@@ -750,10 +742,7 @@ void unsummonTiles(void*, const size_t*, size_t, int)
 
 void addSummons(const PwHost* host)
 {
-    PwPage* page = host->grid(host->root, "Summon", "Summon", fillSummons, summonTiles, nullptr);
-    if (g_manifest->unsummon)
-        host->alternate(page, "Remove", unsummonTiles, nullptr);
-    host->decorate(page, "summon", "");
+    xm::modules::addGrid(host, "Summon", "Summon", "summon", fillSummons, summonTiles, g_manifest->unsummon ? unsummonTiles : nullptr);
     if (g_manifest->foeSummon) {
         PwPage* world = host->page(host->root, "World");
         host->toggle(world, "Summoned foes fight at your side", &g_foesAllied);
@@ -894,8 +883,7 @@ void fillCarried(PwPage* page, void*)
     {
         std::lock_guard lock(g_itemsLock);
         if (!g_carriedRead) {
-            g_host->decorate(page, "inventory", "");
-            g_host->loading(page, "Reading the items carried");
+            xm::modules::showReading(g_host, page, "inventory", "Reading the items carried");
             return;
         }
         g_carriedShown = g_carried;
@@ -913,8 +901,7 @@ void giveCarried(void*, const size_t* tiles, size_t count, int quantity)
 
 void addInventory(const PwHost* host)
 {
-    PwPage* page = host->grid(host->root, "Inventory", "Add", fillCarried, giveCarried, nullptr);
-    host->decorate(page, "inventory", "");
+    xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, giveCarried);
 }
 
 } // namespace

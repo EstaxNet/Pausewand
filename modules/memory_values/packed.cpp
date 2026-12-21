@@ -1,4 +1,5 @@
 #include "packed.hpp"
+#include "../common/executable_path.hpp"
 
 #include "core/mod_loader.hpp"
 #include "cry/pak.hpp"
@@ -71,9 +72,7 @@ std::optional<RsaKey> rsaKeyOf(std::span<const std::uint8_t> der)
 // The RSA public keys written in the executable (PEM, "BEGIN RSA PUBLIC KEY").
 std::vector<RsaKey> executableKeys()
 {
-    wchar_t path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(xm::modules::executablePath(), std::ios::binary);
     const std::string exe{std::istreambuf_iterator<char>(in), {}};
     std::vector<RsaKey> keys;
     constexpr std::string_view kBegin = "-----BEGIN RSA PUBLIC KEY-----", kEnd = "-----END RSA PUBLIC KEY-----";
@@ -314,6 +313,18 @@ std::optional<std::vector<std::uint8_t>> unpack(const std::filesystem::path& fol
     if (done != static_cast<long long>(out.size()))
         return std::nullopt;
     return out;
+}
+
+std::vector<std::uint8_t> pixels(const std::filesystem::path& folder, const std::optional<std::vector<std::uint8_t>>& file, int& width,
+                                 int& height, std::string& error)
+{
+    const auto texture = file ? unpack(folder, *file) : std::nullopt;
+    const auto dds = texture ? archives::firstTexture(*texture) : std::nullopt;
+    if (!dds) {
+        error = "not unpacked";
+        return {};
+    }
+    return xm::cry::decodeDds(std::string_view(reinterpret_cast<const char*>(dds->data()), dds->size()), width, height, error);
 }
 
 } // namespace xm::memory::packed

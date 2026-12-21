@@ -148,15 +148,10 @@ std::vector<std::uint8_t> readTile(const Reader& reader, std::size_t index, cons
     const auto found = reader.tiles[index].find(xm::memory::mapTileName(line.name, tile.level, tile.x, tile.y, tile.mask));
     if (found == reader.tiles[index].end())
         return {};
-    const auto file = reader.archives.readPart(line.data, found->second.offset, found->second.size);
-    const auto texture = file ? xm::memory::packed::unpack(reader.folder, *file) : std::nullopt;
-    const auto dds = texture ? xm::memory::archives::firstTexture(*texture) : std::nullopt;
-    if (!dds)
-        return {};
     int width = 0, height = 0;
     std::string error;
-    std::vector<std::uint8_t> rgba =
-        xm::cry::decodeDds(std::string_view(reinterpret_cast<const char*>(dds->data()), dds->size()), width, height, error);
+    const auto file = reader.archives.readPart(line.data, found->second.offset, found->second.size);
+    std::vector<std::uint8_t> rgba = xm::memory::packed::pixels(reader.folder, file, width, height, error);
     return width == kTileSide && height == kTileSide ? rgba : std::vector<std::uint8_t>{};
 }
 

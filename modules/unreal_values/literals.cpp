@@ -5,7 +5,7 @@
 
 #include "literals.hpp"
 
-#include "descriptions.hpp"
+#include "switch_groups.hpp"
 #include "objects.hpp"
 
 #include <pausewand.h>
@@ -162,23 +162,17 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         return;
     g_host = host;
     for (const xm::ManifestLiteral& line : lines) {
-        auto group = std::ranges::find(g_groups, line.label, &Group::label);
-        if (group == g_groups.end()) {
-            g_groups.emplace_back().label = line.label;
-            group = std::prev(g_groups.end());
-            host->toggle(page, line.label.c_str(), &group->on);
-            host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
-        }
-        group->lines.push_back(line);
+        switchNamed(g_groups, host, page, line.label).lines.push_back(line);
     }
     // At once when a switch goes on, then every 5 s (a blueprint class loaded since, a constant the game put back), and
     // once after it goes off.
     std::thread([&holder] {
+        constexpr unsigned long long kAgainMs = 5000;
         for (;; Sleep(500))
             for (Group& group : g_groups) {
                 const bool on = std::atomic_ref(group.on).load();
                 const unsigned long long now = GetTickCount64();
-                if (group.queued || (!on && group.changed.empty()) || (on && now - group.lastRun < 5000 && !group.changed.empty()))
+                if (group.queued || (!on && group.changed.empty()) || (on && now - group.lastRun < kAgainMs && !group.changed.empty()))
                     continue;
                 group.queued = true;
                 group.lastRun = now;

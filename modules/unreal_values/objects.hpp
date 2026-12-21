@@ -7,6 +7,8 @@
 #include "unreal/attachment.hpp"
 #include "unreal/holder.hpp"
 
+#include <pausewand.h>
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -16,9 +18,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-struct PwHost;
-struct PwPage;
 
 namespace objects {
 
@@ -155,5 +154,35 @@ void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);
 // How a component lies in its parent (in the world when it has none); none when it cannot be read.
 std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component);
+
+// `function` called on `object` with `args` (calls::fillParams' words), its parameters after the call in `params`. "" on
+// success, else what failed. The holder's thread.
+std::string callFilled(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
+                       const std::vector<std::string>& args, std::vector<std::uint8_t>& params);
+// The same without arguments, for a function whose answer is not read.
+std::string callBare(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function);
+// The same once per list of `argLists`, all in one pass of the game thread (one call each would wait for it each: seconds
+// for a table); an exception stops the rest. `blocks`: each call's parameters after it.
+std::string callForEach(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
+                        const std::vector<std::vector<std::string>>& argLists, std::vector<std::vector<std::uint8_t>>& blocks);
+
+// Whether an object is what others are made from (a class's default object), not one of the world.
+inline bool isDefault(const xm::unreal::Reader& ue, std::uintptr_t object)
+{
+    return ue.nameOf(object).starts_with("Default__");
+}
+
+// Whether two places are within `cm` of each other.
+inline bool within(const std::array<double, 3>& a, const std::array<double, 3>& b, double cm)
+{
+    const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return dx * dx + dy * dy + dz * dz <= cm * cm;
+}
+
+// The game's memory read through `host`, as calls::fillParams takes it.
+inline xm::unreal::Read gameRead(const PwHost* host)
+{
+    return [host](std::uintptr_t address, void* out, std::size_t size) { return host->read(address, out, size); };
+}
 
 } // namespace objects

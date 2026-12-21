@@ -120,9 +120,7 @@ void drive()
     auto last = std::chrono::steady_clock::now();
     for (;;) {
         std::this_thread::sleep_for(freecam::kFrame);
-        const auto now = std::chrono::steady_clock::now();
-        const float seconds = std::min(std::chrono::duration<float>(now - last).count(), kLongestStep);
-        last = now;
+        const float seconds = freecam::frameSeconds(last, kLongestStep);
         const bool wanted = std::atomic_ref(g_on).load();
         float game[kFloats];
         if (wanted != g_active) {

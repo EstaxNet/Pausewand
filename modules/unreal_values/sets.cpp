@@ -8,6 +8,8 @@
 #include "sets.hpp"
 
 #include "descriptions.hpp"
+#include "held_reader.hpp"
+#include "switch_groups.hpp"
 #include "objects.hpp"
 #include "rows.hpp"
 #include "../common/factor_choice.hpp"
@@ -199,19 +201,14 @@ void refresh(const ChoiceRow& row, const xm::unreal::Reader& ue, xm::unreal::Hol
         std::vector<std::pair<std::uintptr_t, std::int32_t>> found; // each object and its index in the object table
         for (std::size_t i = 0; wanted && i < ue.objectCount(); ++i)
             if (const std::uintptr_t object = ue.object(i);
-                object && ue.classOf(object) == wanted && !ue.nameOf(object).starts_with("Default__"))
+                object && ue.classOf(object) == wanted && !objects::isDefault(ue, object))
                 found.emplace_back(object, objects::indexOf(*g_host, object));
         holder.run([line, wanted, found, label = row.label](const xm::unreal::Reader& ue, std::uintptr_t) {
-            const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
             const std::uintptr_t function = found.empty() ? 0 : calls::findFunction(ue, wanted, line.function); // one class
             for (const auto& [object, index] : found) {
                 if (!objects::alive(ue, *g_host, object, index)) // freed since (a load tore the HUD down)
                     continue;
-                std::vector<std::uint8_t> params;
-                std::string failed = function ? calls::fillParams(ue, read, function, {}, params) : "no such function";
-                if (failed.empty())
-                    failed = calls::call(object, function, params.data());
-                if (!failed.empty())
+                if (const std::string failed = function ? objects::callBare(ue, *g_host, object, function) : "no such function"; !failed.empty())
                     g_host->log(g_host, std::format("{}: {} on {}: {}", label, line.function, ue.nameOf(object), failed).c_str());
             }
             g_host->log(g_host, std::format("{}: {} called on {} {}", label, line.function, found.size(), line.objectClass).c_str());
@@ -226,6 +223,15 @@ std::uint64_t bitsOfNumber(const std::string& text, std::size_t size)
     const std::int64_t number = std::stoll(text);
     std::memcpy(&bits, &number, size);
     return bits;
+}
+
+// `text` as the target's number; the target left as it is (size 0) if it is none.
+template <typename Number>
+void numberInto(Target& target, const std::string& text)
+{
+    Number number{};
+    if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
+        std::memcpy(&target.value, &number, target.size = sizeof(number));
 }
 
 // The value's bytes for that field type; size 0 if the text does not fit it.
@@ -243,17 +249,11 @@ Target encode(const xm::unreal::Field& field, const std::string& text)
             number < (field.size == 1 ? 256 : 0x80000000ll))
             std::memcpy(&target.value, &number, target.size = static_cast<std::size_t>(field.size));
     } else if (field.type == "IntProperty") {
-        std::int32_t number = 0;
-        if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
-            std::memcpy(&target.value, &number, target.size = 4);
+        numberInto<std::int32_t>(target, text);
     } else if (field.type == "FloatProperty") {
-        float number = 0;
-        if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
-            std::memcpy(&target.value, &number, target.size = 4);
+        numberInto<float>(target, text);
     } else if (field.type == "DoubleProperty") {
-        double number = 0;
-        if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
-            std::memcpy(&target.value, &number, target.size = 8);
+        numberInto<double>(target, text);
     } else if ((field.type == "ObjectProperty" || field.type == "ClassProperty") && text == "none") {
         target.size = 8; // no object: what the game would use there is not used
     }
@@ -695,15 +695,9 @@ void add(const PwHost* host, const std::vector<xm::ManifestSet>& lines, PwPage* 
 {
     g_host = host;
     for (const xm::ManifestSet& line : lines) {
-        auto group = std::ranges::find(g_groups, line.label, &Group::label);
-        if (group == g_groups.end()) {
-            g_groups.emplace_back().label = line.label;
-            group = std::prev(g_groups.end());
-            host->toggle(page, line.label.c_str(), &group->on);
-            host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
-        }
-        group->watch |= line.watch;
-        lineOf(*group, line);
+        Group& group = switchNamed(g_groups, host, page, line.label);
+        group.watch |= line.watch;
+        lineOf(group, line);
     }
 }
 
@@ -730,20 +724,17 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
 {
     g_host = host;
     for (const xm::ManifestChoice& choice : lines) {
-        auto row = std::ranges::find(g_rows, choice.set.label, &ChoiceRow::label);
-        if (row == g_rows.end()) {
-            g_rows.emplace_back().label = choice.set.label;
-            row = std::prev(g_rows.end());
+        ChoiceRow& row = rowNamed(g_rows, choice.set.label, [&](ChoiceRow& made) {
             // A choice of factors: its options "×1", "×1.5"..., with the switches as a scale's (the manifest's reader
             // checked that its label's lines give the same).
             for (const float factor : choice.factors)
-                row->options.push_back(xm::syntax::factorName(factor));
-            row->factors = !choice.factors.empty();
-            if (row->factors)
-                rows::asSwitch(row->label);
-        }
-        if (choice.factors.empty() && !std::ranges::contains(row->options, choice.option))
-            row->options.push_back(choice.option);
+                made.options.push_back(xm::syntax::factorName(factor));
+            made.factors = !choice.factors.empty();
+            if (made.factors)
+                rows::asSwitch(made.label);
+        });
+        if (choice.factors.empty() && !std::ranges::contains(row.options, choice.option))
+            row.options.push_back(choice.option);
     }
     for (const xm::ManifestRefresh& line : refreshes)
         if (auto row = std::ranges::find(g_rows, line.label, &ChoiceRow::label); row != g_rows.end())
@@ -790,18 +781,13 @@ void start(xm::unreal::Holder& holder)
 {
     if (g_groups.empty())
         return;
-    // The holder's reader, copied once a character is there (the holder runs requests only then).
-    static std::optional<xm::unreal::Reader> reader;
-    static std::atomic<bool> ready = false;
-    holder.run([](const xm::unreal::Reader& ue, std::uintptr_t) {
-        reader = ue;
-        ready = true;
-    });
+    static HeldReader reader(holder);
     // At once when a switch goes on, then every kEveryMs or kWatchEveryMs (objects loaded since get the value too), and
     // once after it goes off.
     std::thread([&holder] { // the holder lives until the game exits
         for (;; Sleep(100)) {
-            if (!ready)
+            const xm::unreal::Reader* ue = reader.get();
+            if (!ue)
                 continue;
             for (ChoiceRow& row : g_rows)
                 row.seen = std::atomic_ref(row.index).load();
@@ -823,14 +809,14 @@ void start(xm::unreal::Holder& holder)
                     (on && group.applied && !changed && now - group.lastRun < (group.watch ? kWatchEveryMs : kEveryMs)))
                     continue;
                 group.degreesWritten = degreesOf(group);
-                work(group, *reader);
+                work(group, *ue);
                 group.lastRun = GetTickCount64();
             }
             // The option now set: what the game drew once from the value drawn again.
             for (ChoiceRow& row : g_rows)
                 if (row.seen != row.refreshed) {
                     row.refreshed = row.seen;
-                    refresh(row, *reader, holder);
+                    refresh(row, *ue, holder);
                 }
         }
     }).detach();

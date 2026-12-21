@@ -152,10 +152,7 @@ bool nameSources(const xm::memory::CharacterName& line)
         g_nameRows = std::move(rows);
     }
     if (!g_nameTexts) {
-        const auto table = addressOf(*g_manifest->messages);
-        const auto texts = table ? readPointer(*table) : std::nullopt;
-        const auto fmg = texts && *texts ? readPointer(*texts + static_cast<std::uintptr_t>(line.category) * sizeof(std::uintptr_t)) : std::nullopt;
-        Texts read = fmg && *fmg ? readTexts(*fmg) : Texts{};
+        Texts read = categoryTexts(line.category);
         if (read.empty())
             return false; // the texts not loaded yet: asked again, as the catalog does
         g_nameTexts = std::move(read);
@@ -664,15 +661,12 @@ std::optional<bool> flagSet(std::uint32_t flag)
 }
 
 // A text category's texts (the messages line's table), kept once the game has them; the caller's thread only.
-const Texts& categoryTexts(int category)
+const Texts& keptTexts(int category)
 {
     static std::unordered_map<int, Texts> kept; // tablePlaces's: the map's own thread
     if (const auto found = kept.find(category); found != kept.end())
         return found->second;
-    const auto table = addressOf(*g_manifest->messages);
-    const auto texts = table ? readPointer(*table) : std::nullopt;
-    const auto fmg = texts && *texts ? readPointer(*texts + static_cast<std::uintptr_t>(category) * sizeof(std::uintptr_t)) : std::nullopt;
-    Texts read = fmg && *fmg ? readTexts(*fmg) : Texts{};
+    Texts read = categoryTexts(category);
     static const Texts kNone;
     if (read.empty())
         return kNone; // not loaded yet: asked again next time
@@ -680,9 +674,8 @@ const Texts& categoryTexts(int category)
 }
 
 // A lot's first item: its id, its kind's text category and its name there (the treasures line's names=); left unnamed
-// when not. An item the
-// texts lack under its id is looked for without its upgrade level (the id rounded down to 100), then its affinity
-// (10000): a weapon's lot gives a variant.
+// when not. An item the texts lack under its id is looked for without its upgrade level (the id rounded down to 100),
+// then its affinity (10000): a weapon's lot gives a variant.
 void nameLot(std::uintptr_t row, TreasureMark& mark)
 {
     const xm::memory::Treasures& line = *g_manifest->treasures;
@@ -693,7 +686,7 @@ void nameLot(std::uintptr_t row, TreasureMark& mark)
         return;
     mark.itemCategory = category->second;
     mark.itemId = *id;
-    const Texts& texts = categoryTexts(category->second);
+    const Texts& texts = keptTexts(category->second);
     for (const std::int32_t tried : itemIdsTried(*id))
         if (const auto found = texts.find(tried); found != texts.end() && !xm::memory::unnamed(found->second)) {
             mark.name = utf8(found->second);

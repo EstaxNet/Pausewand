@@ -6,6 +6,7 @@
 
 #include "world_map.hpp"
 
+#include "held_reader.hpp"
 #include "map_files.hpp"
 
 #include "objects.hpp"
@@ -18,9 +19,11 @@
 #include "unreal/outline.hpp"
 #include "unreal/holder.hpp"
 #include "../common/clock.hpp"
+#include "../common/executable_path.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
 #include "../common/overlay_screen.hpp"
+#include "../common/stored.hpp"
 
 #include <pausewand.h>
 
@@ -176,10 +179,7 @@ bool direct3DObject(std::uintptr_t native)
         !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(vtable), &module))
         return false;
-    wchar_t path[MAX_PATH] = {};
-    if (!GetModuleFileNameW(module, path, MAX_PATH))
-        return false;
-    const std::wstring_view name = std::wstring_view(path).substr(std::wstring_view(path).find_last_of(L'\\') + 1);
+    const std::wstring name = xm::modules::modulePath(module).filename().wstring();
     return name.size() >= 4 && (_wcsnicmp(name.data(), L"d3d11", 5) == 0 || _wcsnicmp(name.data(), L"d3d12", 5) == 0);
 }
 
@@ -405,26 +405,21 @@ void checkTiles(const xm::unreal::Reader& ue)
 // The tiles' own thread: the holder's, busy for seconds after a load and at each look of the overlay, kept them waiting.
 void followTiles(xm::unreal::Holder& holder)
 {
-    // The holder's reader, copied once a character is there (the holder runs requests only then).
-    static std::optional<xm::unreal::Reader> reader;
-    static std::atomic<bool> ready = false;
-    holder.run([](const xm::unreal::Reader& ue, std::uintptr_t) {
-        reader = ue;
-        ready = true;
-    });
+    static HeldReader reader(holder);
     std::thread([] {
         constexpr DWORD kPassMs = 50;
         for (;; Sleep(kPassMs)) {
-            if (!ready)
+            const xm::unreal::Reader* ue = reader.get();
+            if (!ue)
                 continue;
-            checkTiles(*reader);
+            checkTiles(*ue);
             bool waiting = false;
             {
                 const std::lock_guard lock(g_lock);
                 waiting = !g_waiting.empty();
             }
             if (waiting)
-                tilesPass(*reader);
+                tilesPass(*ue);
         }
     }).detach();
 }
@@ -499,7 +494,7 @@ std::uintptr_t liveObject(const xm::unreal::Reader& ue, const std::string& class
     looked = now;
     const std::uintptr_t wanted = ue.findClass(className);
     for (std::size_t i = 0, count = wanted ? ue.objectCount() : 0; i < count && !object; ++i)
-        if (const std::uintptr_t candidate = ue.object(i); candidate && ue.classOf(candidate) == wanted && !ue.nameOf(candidate).starts_with("Default__"))
+        if (const std::uintptr_t candidate = ue.object(i); candidate && ue.classOf(candidate) == wanted && !objects::isDefault(ue, candidate))
             object = candidate;
     if (object)
         index = objects::indexOf(*g_host, object);
@@ -537,7 +532,7 @@ std::vector<std::optional<mappage::Point>> projected(const xm::unreal::Reader& u
     if (!function || (vectorSize != 24 && vectorSize != 12) || (returnSize != 16 && returnSize != 8))
         return fail(line.projectFunction + " not found, or not a location to a 2D vector");
     const auto locationOf = [&](const std::array<double, 3>& place) { return hexOf({place[0], place[1], place[2]}, vectorSize == 24); };
-    const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
+    const auto read = objects::gameRead(g_host);
     // Each map id of the line in turn (maps sharing one picture): a place on the first that has it. An id the game
     // cannot take (no such name yet) is passed over; none taken is a failure.
     std::vector<std::size_t> left;
@@ -595,6 +590,15 @@ std::vector<std::optional<mappage::Point>> mapPoints(const xm::unreal::Reader& u
     for (const std::array<double, 3>& place : places)
         points.push_back(pointOf(line, place));
     return points;
+}
+
+// mapPoints, or none while the game's map is not up yet (its projection failing, said in the log): to ask again later.
+std::optional<std::vector<std::optional<mappage::Point>>> placedOnMap(const xm::unreal::Reader& ue, const xm::ManifestWorldMap& line,
+                                                                      const std::vector<std::array<double, 3>>& places)
+{
+    g_projectionFailed = false;
+    auto points = mapPoints(ue, line, places);
+    return g_projectionFailed ? std::nullopt : std::optional(std::move(points));
 }
 
 // mapPoints, the holes of a game's projection crossed: a painted map is stretched over the world by patches, with gaps a
@@ -748,12 +752,12 @@ void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
             spots.push_back(*place);
         }
     }
-    g_projectionFailed = false;
-    const std::vector<std::optional<mappage::Point>> points = mapPoints(ue, line, spots);
-    if (g_projectionFailed) { // the game's map not up yet (said in the log): read again next second
+    const auto placed = placedOnMap(ue, line, spots);
+    if (!placed) { // read again next second
         layer.placesRead = false;
         return;
     }
+    const auto& points = *placed;
     std::vector<mappage::Place> places;
     std::vector<std::string> rows;
     for (std::size_t i = 0; i < kept.size(); ++i) {
@@ -779,11 +783,8 @@ std::uintptr_t callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const
         why = std::format("{} not found", name);
         return 0;
     }
-    const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
     std::vector<std::uint8_t> params;
-    why = calls::fillParams(ue, read, function, args, params);
-    if (why.empty())
-        why = calls::call(object, function, params.data());
+    why = objects::callFilled(ue, *g_host, object, function, args, params);
     if (!why.empty()) {
         why = std::format("{}: {}", name, why);
         return 0;
@@ -962,18 +963,14 @@ double pixelsPerMetre(const xm::unreal::Reader& ue, std::size_t layer, const std
 // of a painted map nothing tells how it is stretched.
 void followCharacter(xm::unreal::Holder& holder)
 {
-    static std::optional<xm::unreal::Reader> reader;
-    static std::atomic<bool> ready = false;
-    holder.run([](const xm::unreal::Reader& ue, std::uintptr_t) {
-        reader = ue;
-        ready = true;
-    });
+    static HeldReader reader(holder);
     std::thread([] {
         std::size_t lastLayer = 0;
         for (;; std::this_thread::sleep_for(mappage::followEvery())) {
-            if (!ready || !mappage::minimapShown() || !calls::worldSettled(*reader))
+            const xm::unreal::Reader* known = reader.get();
+            if (!known || !mappage::minimapShown() || !calls::worldSettled(*known))
                 continue;
-            const xm::unreal::Reader& ue = *reader;
+            const xm::unreal::Reader& ue = *known;
             std::uintptr_t pawn = 0;
             std::int32_t index = -1;
             {
@@ -1042,15 +1039,8 @@ std::optional<xm::unreal::Field> returnField(const xm::unreal::Reader& ue, std::
 std::optional<std::vector<std::vector<std::uint8_t>>> callBatch(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t function,
                                                                 const std::vector<std::vector<std::string>>& arguments)
 {
-    const auto read = [](std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); };
-    std::vector<std::vector<std::uint8_t>> blocks(arguments.size());
-    std::vector<void*> params;
-    for (std::size_t i = 0; i < arguments.size(); ++i) {
-        if (!calls::fillParams(ue, read, function, arguments[i], blocks[i]).empty())
-            return std::nullopt;
-        params.push_back(blocks[i].data());
-    }
-    if (!params.empty() && !calls::callEach(object, function, params).empty())
+    std::vector<std::vector<std::uint8_t>> blocks;
+    if (!objects::callForEach(ue, *g_host, object, function, arguments, blocks).empty())
         return std::nullopt;
     return blocks;
 }
@@ -1340,9 +1330,7 @@ void readDatabase(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
     const xm::ManifestWorldMap& line = layer.line;
     // The game's map not up yet (its projection failing): read again next second. Asked of one place first, the database
     // being long to read.
-    g_projectionFailed = false;
-    mapPoints(ue, line, std::vector<std::array<double, 3>>(1));
-    if (g_projectionFailed) {
+    if (!placedOnMap(ue, line, std::vector<std::array<double, 3>>(1))) {
         layer.pinsRead = false;
         return;
     }
@@ -1350,11 +1338,12 @@ void readDatabase(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
     std::vector<std::array<double, 3>> spots;
     for (const mapfiles::Place& place : places)
         spots.push_back(place.at);
-    const auto points = mapPoints(ue, line, spots);
-    if (g_projectionFailed) {
+    const auto placed = placedOnMap(ue, line, spots);
+    if (!placed) {
         layer.pinsRead = false;
         return;
     }
+    const auto& points = *placed;
     std::vector<Layer::Pin> pins;
     for (std::size_t i = 0; i < places.size(); ++i)
         if (points[i] && onPicture(line, *points[i])) // else another world's
@@ -1507,12 +1496,12 @@ void readPins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
         if (at)
             spots.push_back(*at), kinds.push_back(g_pinKindsFrom[index] + static_cast<std::size_t>(kind - line.pinKinds.begin()));
     }
-    g_projectionFailed = false;
-    const std::vector<std::optional<mappage::Point>> points = mapPoints(ue, line, spots);
-    if (g_projectionFailed) { // the game's map not up yet: read again next second
+    const auto placed = placedOnMap(ue, line, spots);
+    if (!placed) { // read again next second
         layer.pinsRead = false;
         return;
     }
+    const auto& points = *placed;
     std::vector<Layer::Pin> pins;
     for (std::size_t i = 0; i < spots.size(); ++i)
         if (points[i] && shows(line, *points[i]))
@@ -1618,20 +1607,8 @@ bool spawned(const std::string& id)
 // The things saved; read once at start. Their layer and line by label: another manifest's leave the unknown out.
 void loadThings()
 {
-    const std::size_t size = g_host->fileRead(kThingsFile, nullptr, 0);
-    if (size == static_cast<std::size_t>(-1))
-        return;
-    std::string text(size, '\0');
-    g_host->fileRead(kThingsFile, text.data(), text.size());
-    for (std::size_t start = 0; start < text.size();) {
-        const std::size_t end = std::min(text.find('\n', start), text.size());
-        std::vector<std::string> fields;
-        for (std::size_t at = start; at <= end;) {
-            const std::size_t tab = std::min(text.find('\t', at), end);
-            fields.push_back(text.substr(at, tab - at));
-            at = tab + 1;
-        }
-        start = end + 1;
+    for (const std::string& line : xm::modules::storedLines(g_host, kThingsFile)) {
+        const std::vector<std::string> fields = xm::modules::partsOf(line, '\t');
         if (fields.size() != kThingFields)
             continue;
         const auto layer = std::ranges::find_if(g_layers, [&](const Layer& each) { return each.line.label == fields[0]; });
@@ -1801,27 +1778,10 @@ mappage::Snapshot snapshot()
     return now;
 }
 
-} // namespace
-
-void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const std::vector<xm::ManifestWorldMap>& lines,
-           const std::vector<xm::ManifestDetect>& marks, std::function<void*(std::uintptr_t definition)> picture)
+// The kinds of places: the travel points, one per +map line (its label, its icon, the overlay's colour for it), then the
+// pins' of each layer (g_thingKinds and g_pinKindsFrom say where each stands).
+std::vector<mappage::Kind> kindsOf(const std::vector<xm::ManifestWorldMap>& lines, const std::vector<xm::ManifestDetect>& marks)
 {
-    if (lines.empty())
-        return;
-    g_host = host;
-    g_holder = &holder;
-    g_marks = marks;
-    g_picture = std::move(picture);
-    for (const xm::ManifestWorldMap& line : lines) {
-        g_layers.push_back({line, std::vector<Tile>(static_cast<std::size_t>(line.columns) * line.rows * std::max<std::size_t>(1, line.floors.size()))});
-        g_files.emplace_back();
-        if (line.path.starts_with(xm::ManifestWorldMap::kChunk)) // a loader, and its thread, for each such map
-            g_files.back().emplace(host, "unreal-map", line.tile, line.tile,
-                                   [line](std::size_t, std::size_t, std::uint32_t x, std::uint32_t y, std::uint32_t) {
-                                       return mapfiles::tile(g_host, line, static_cast<int>(x), line.rows - 1 - static_cast<int>(y));
-                                   });
-    }
-    // A kind per +map line, after the travel points: its label, its icon, the overlay's colour for it.
     std::vector<mappage::Kind> kinds = {mappage::travelKind()};
     g_thingKinds.assign(marks.size(), std::nullopt);
     for (std::size_t l = 0; l < marks.size(); ++l)
@@ -1846,56 +1806,62 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             else
                 kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon, "", true});
     }
-    loadThings();
-    followTiles(holder);
-    followCharacter(holder);
-    objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
-        const auto place = objects::placeOf(ue, *g_host, pawn);
-        const bool set = place && ((*place)[0] != 0 || (*place)[1] != 0 || (*place)[2] != 0); // all 0: the character not placed yet
-        {
-            const std::lock_guard lock(g_lock); // before the rest, which may take seconds once a save is in
-            g_followedPawn = set ? pawn : 0;
-            g_followedIndex = set ? objects::indexOf(*g_host, pawn) : -1;
+    return kinds;
+}
+
+// Each second, on the holder's thread: what the layers' tables and the game say now, and where the character is.
+void followWorld(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    const auto place = objects::placeOf(ue, *g_host, pawn);
+    const bool set = place && ((*place)[0] != 0 || (*place)[1] != 0 || (*place)[2] != 0); // all 0: the character not placed yet
+    {
+        const std::lock_guard lock(g_lock); // before the rest, which may take seconds once a save is in
+        g_followedPawn = set ? pawn : 0;
+        g_followedIndex = set ? objects::indexOf(*g_host, pawn) : -1;
+    }
+    for (Layer& layer : g_layers) {
+        if (!layer.placesRead && !layer.line.placesTable.empty() && calls::worldSettled(ue))
+            readPlaces(ue, layer);
+        if (!layer.nameRead && !layer.line.labelTable.empty() && calls::worldSettled(ue))
+            readName(ue, layer);
+        if (!layer.line.pinsTable.empty() && calls::worldSettled(ue)) {
+            if (!layer.pinsRead)
+                readPins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
+            if (!layer.pinsNamed)
+                layer.pinsNamed = namePins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
+            if (!layer.line.pinsSaveTable.empty() && set)
+                readSavedStates(ue, layer);
+            const bool shown = nowMs() - g_tilesShownAt.load() <= kPageShownMs; // only the page shows them: the game's thread spared
+            if (layer.line.pinsDatabase() && !layer.line.pinsStateFunction.empty() && set && shown)
+                askStates(ue, layer);
+            if (!layer.line.pinsDatabase() && shown)
+                askPinStates(ue, layer);
         }
-        for (Layer& layer : g_layers) {
-            if (!layer.placesRead && !layer.line.placesTable.empty() && calls::worldSettled(ue))
-                readPlaces(ue, layer);
-            if (!layer.nameRead && !layer.line.labelTable.empty() && calls::worldSettled(ue))
-                readName(ue, layer);
-            if (!layer.line.pinsTable.empty() && calls::worldSettled(ue)) {
-                if (!layer.pinsRead)
-                    readPins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
-                if (!layer.pinsNamed)
-                    layer.pinsNamed = namePins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
-                if (!layer.line.pinsSaveTable.empty() && set)
-                    readSavedStates(ue, layer);
-                const bool shown = nowMs() - g_tilesShownAt.load() <= kPageShownMs; // only the page shows them: the game's thread spared
-                if (layer.line.pinsDatabase() && !layer.line.pinsStateFunction.empty() && set && shown)
-                    askStates(ue, layer);
-                if (!layer.line.pinsDatabase() && shown)
-                    askPinStates(ue, layer);
+        auto point = set ? mapPoints(ue, layer.line, {*place}).front() : std::nullopt;
+        if (point && !shows(layer.line, *point))
+            point.reset(); // out of the building: the next map's
+        const std::lock_guard lock(g_lock);
+        layer.player = point;
+        if (point && !layer.line.floors.empty())
+            layer.floor = layer.line.floorAt((*place)[2]);
+    }
+    if (set && calls::worldSettled(ue))
+        for (Layer& layer : g_layers)
+            if (layer.line.regionOutlines()) // the menu's own work: for every layer, not only the one the character is on
+                askRegions(ue, layer);
+    if (set)
+        for (std::size_t i = 0; i < g_layers.size(); ++i)
+            if (g_layers[i].player) { // the first layer the character is on (snapshot's)
+                rememberThings(ue, i, *place);
+                if (!g_layers[i].line.regionFunction.empty() && calls::worldSettled(ue))
+                    askRegions(ue, g_layers[i]);
+                break;
             }
-            auto point = set ? mapPoints(ue, layer.line, {*place}).front() : std::nullopt;
-            if (point && !shows(layer.line, *point))
-                point.reset(); // out of the building: the next map's
-            const std::lock_guard lock(g_lock);
-            layer.player = point;
-            if (point && !layer.line.floors.empty())
-                layer.floor = layer.line.floorAt((*place)[2]);
-        }
-        if (set && calls::worldSettled(ue))
-            for (Layer& layer : g_layers)
-                if (layer.line.regionOutlines()) // the menu's own work: for every layer, not only the one the character is on
-                    askRegions(ue, layer);
-        if (set)
-            for (std::size_t i = 0; i < g_layers.size(); ++i)
-                if (g_layers[i].player) { // the first layer the character is on (snapshot's)
-                    rememberThings(ue, i, *place);
-                    if (!g_layers[i].line.regionFunction.empty() && calls::worldSettled(ue))
-                        askRegions(ue, g_layers[i]);
-                    break;
-                }
-    });
+}
+
+// What the page asks of the layers.
+mappage::Source sourceOf(std::vector<mappage::Kind> kinds)
+{
     mappage::Source source;
     for (const Layer& layer : g_layers)
         source.layers.push_back({.label = layer.line.label, .levels = {{1, 0, 0}}, .tileWidth = layer.line.tile, .tileHeight = layer.line.tile,
@@ -1916,7 +1882,7 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             return std::nullopt; // another map than the character's
         return objects::metres(std::array{place.x, place.y, place.z});
     };
-    source.kinds = std::move(kinds); // the travel points, then the things met
+    source.kinds = std::move(kinds);
     source.uncovers = std::ranges::any_of(g_layers, [](const Layer& layer) {
         return !layer.line.regionVisited.empty() || (layer.line.pinsDatabase() && layer.line.pinsHaveState());
     });
@@ -1926,7 +1892,35 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
             std::from_chars(key.data(), key.data() + key.size(), definition, 16);
             return definition ? g_picture(definition) : nullptr;
         };
-    mappage::add(host, root, lines.size() == 1 ? lines.front().label : "Map", std::move(source)); // several: the tab is the map
+    return source;
+}
+
+} // namespace
+
+void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const std::vector<xm::ManifestWorldMap>& lines,
+           const std::vector<xm::ManifestDetect>& marks, std::function<void*(std::uintptr_t definition)> picture)
+{
+    if (lines.empty())
+        return;
+    g_host = host;
+    g_holder = &holder;
+    g_marks = marks;
+    g_picture = std::move(picture);
+    for (const xm::ManifestWorldMap& line : lines) {
+        g_layers.push_back({line, std::vector<Tile>(static_cast<std::size_t>(line.columns) * line.rows * std::max<std::size_t>(1, line.floors.size()))});
+        g_files.emplace_back();
+        if (line.path.starts_with(xm::ManifestWorldMap::kChunk)) // a loader, and its thread, for each such map
+            g_files.back().emplace(host, "unreal-map", line.tile, line.tile,
+                                   [line](std::size_t, std::size_t, std::uint32_t x, std::uint32_t y, std::uint32_t) {
+                                       return mapfiles::tile(g_host, line, static_cast<int>(x), line.rows - 1 - static_cast<int>(y));
+                                   });
+    }
+    std::vector<mappage::Kind> kinds = kindsOf(lines, marks);
+    loadThings();
+    followTiles(holder);
+    followCharacter(holder);
+    objects::everySecond(holder, followWorld);
+    mappage::add(host, root, lines.size() == 1 ? lines.front().label : "Map", sourceOf(std::move(kinds))); // several: the tab is the map
 }
 
 } // namespace worldmap

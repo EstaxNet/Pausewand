@@ -10,6 +10,7 @@
 #include "cry/pak.hpp"
 #include "core/i18n.hpp"
 #include "../common/executable_path.hpp"
+#include "../common/lower_case.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
 
@@ -19,7 +20,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cmath>
 #include <charconv>
 #include <chrono>
@@ -139,12 +139,6 @@ std::string languageName()
     return found != kNames.end() ? found->second : "English";
 }
 
-std::string lower(std::string text)
-{
-    std::ranges::transform(text, text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return text;
-}
-
 // The pak's files a worldmap option lists ("a.xml,layers/b_*": each name, every file starting as a name ending in *).
 std::vector<std::string> filesOf(const xm::cry::Pak& pak, const std::string& list)
 {
@@ -187,7 +181,7 @@ std::unordered_map<std::string, std::string> readTexts(const Line& line)
             }
             constexpr std::size_t kKey = 0, kEnglish = 1, kTranslated = 2;
             if (cells.size() > kTranslated)
-                textOf.emplace(lower(cells[kKey]), cells[kTranslated].empty() ? cells[kEnglish] : cells[kTranslated]);
+                textOf.emplace(xm::modules::lowered(cells[kKey]), cells[kTranslated].empty() ? cells[kEnglish] : cells[kTranslated]);
         }
     }
     return textOf;
@@ -220,7 +214,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
                               : std::unordered_map<std::string, std::string>{};
     const auto texts = readTexts(line);
     const auto textOf = [&](const std::string& key) {
-        const auto found = texts.find(lower(key.starts_with('@') ? key.substr(1) : key));
+        const auto found = texts.find(xm::modules::lowered(key.starts_with('@') ? key.substr(1) : key));
         return key.empty() || found == texts.end() ? std::string() : found->second;
     };
     const auto labelIn = [](const std::unordered_map<std::string, std::string>& table, const std::string& id) {
@@ -235,7 +229,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
         std::string unnamed = xm::tr("Fast travel point");
         if (attribute(object, "IsFastTravel") != "1") {
             const auto shows = [&](const xm::syntax::PinKind& k) {
-                return std::ranges::any_of(k.types, [&](const std::string& key) { return lower(type) == lower(g_pins->names + key); });
+                return std::ranges::any_of(k.types, [&](const std::string& key) { return xm::modules::lowered(type) == xm::modules::lowered(g_pins->names + key); });
             };
             const auto shown = g_pins && !type.empty() ? std::ranges::find_if(g_pins->kinds, shows) : std::vector<xm::syntax::PinKind>::const_iterator{};
             if (!g_pins || type.empty() || shown == g_pins->kinds.end())

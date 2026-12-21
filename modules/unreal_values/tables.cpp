@@ -94,7 +94,7 @@ void work(const xm::unreal::Reader& ue, Table& table)
     const std::uintptr_t object = tableOf(ue, table);
     if (!object)
         return;
-    const std::uintptr_t rowStruct = objects::follow(ue, *g_host, object, std::string_view("RowStruct"));
+    const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, object);
     const auto field = rowStruct ? objects::fieldOf(ue, rowStruct, table.line.field) : std::nullopt;
     const bool isInt = field && field->type == "IntProperty", isFloat = field && field->type == "FloatProperty";
     if (!isInt && !isFloat)

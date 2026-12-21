@@ -9,11 +9,22 @@
 
 namespace xm::modules {
 
+// A module's own file, the running executable's without one. A path longer than the buffer comes back cut, filling it, and
+// is asked again.
+inline std::filesystem::path modulePath(HMODULE module)
+{
+    constexpr std::size_t kLongest = 32768; // Windows' own limit
+    std::wstring path(MAX_PATH, L' ');
+    DWORD length = 0;
+    while ((length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()))) >= path.size() && path.size() < kLongest)
+        path.resize(path.size() * 2);
+    path.resize(length);
+    return path;
+}
+
 inline std::filesystem::path executablePath()
 {
-    wchar_t path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    return path;
+    return modulePath(nullptr);
 }
 
 // A path from a manifest (UTF-8, relative to the executable's folder) made whole.

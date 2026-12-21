@@ -6,8 +6,9 @@
 
 #include "blocks.hpp"
 
-#include "descriptions.hpp"
 #include "objects.hpp"
+#include "one_request.hpp"
+#include "switch_groups.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -97,25 +98,15 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     if (lines.empty())
         return;
     g_host = host;
-    for (const xm::ManifestBlock& block : lines) {
-        auto group = std::ranges::find(g_groups, block.label, &Group::label);
-        if (group == g_groups.end()) {
-            g_groups.emplace_back().label = block.label;
-            group = std::prev(g_groups.end());
-            host->toggle(page, block.label.c_str(), &group->on);
-            host->describe(page, descriptions::of(block.label, "The game keeps this while it is on."));
-        }
-        group->lines.emplace_back().block = block;
-    }
+    for (const xm::ManifestBlock& block : lines)
+        switchNamed(g_groups, host, page, block.label).lines.emplace_back().block = block;
     // Twice a second, through the holder (it knows the character of now, after each load): the functions found once,
     // then the objects compared kept up to date; what each line dropped meanwhile said in the log.
     std::thread([&holder] {
-        static std::atomic<unsigned long long> queuedAt = 0;
+        static OneRequest request;
         for (;; Sleep(500)) {
-            const unsigned long long now = GetTickCount64();
-            if (const unsigned long long asked = queuedAt; asked && now - asked < 2000)
+            if (!request.ask())
                 continue;
-            queuedAt = now;
             holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 if (pawn != g_lastPawn) {
                     g_lastPawn = pawn;
@@ -133,7 +124,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                                                             line.block.function, total).c_str());
                         }
                     }
-                queuedAt = 0;
+                request.done();
             });
         }
     }).detach();

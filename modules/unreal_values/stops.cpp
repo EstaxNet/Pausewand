@@ -4,7 +4,7 @@
 
 #include "stops.hpp"
 
-#include "descriptions.hpp"
+#include "switch_groups.hpp"
 #include "unreal/calls.hpp"
 
 #include <pausewand.h>
@@ -105,14 +105,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         return;
     g_host = host;
     for (const xm::ManifestStop& line : lines) {
-        auto group = std::ranges::find(g_groups, line.label, &Group::label);
-        if (group == g_groups.end()) {
-            g_groups.emplace_back().label = line.label;
-            group = std::prev(g_groups.end());
-            host->toggle(page, line.label.c_str(), &group->on);
-            host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
-        }
-        group->lines.push_back(line);
+        switchNamed(g_groups, host, page, line.label).lines.push_back(line);
     }
     // Twice a second: a switch turned on or off is followed within half a second. Until a character is there (the holder
     // runs requests only then), every switch is kept off. The menu gives the switches of the last session back once all

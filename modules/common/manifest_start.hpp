@@ -1,7 +1,7 @@
 #pragma once
 
-// What every player module does with its game's manifest at start, the same in each kit: its theme and translations
-// given to the menu, a game update said, a row's explanation looked up, an amount row's file named.
+// What every player module does with its game's manifest at start, the same in each kit: found, its theme, translations
+// and support version given to the menu, a game update said, a row's explanation looked up, the game's files named.
 
 #include "executable_path.hpp"
 #include "manifest_search.hpp" // packFile
@@ -13,9 +13,12 @@
 
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace xm::modules {
 
@@ -74,6 +77,44 @@ inline const char* describedOr(const std::map<std::string, std::string>& descrip
 {
     const auto found = descriptions.find(row);
     return found != descriptions.end() ? found->second.c_str() : fallback;
+}
+
+// The module's start: `host` made the module's own (its log coded) and kept in `kept`, then this game's manifest found
+// (`parse`, `claims`: findManifest's), its theme, translations and support version given to the menu. The manifest lives as
+// long as the game; null when the menu is too old or no manifest is this game's, said as "no <kind>manifest".
+template <typename Parse>
+auto startModule(const PwHost*& host, const PwHost*& kept, const char* kind, Parse parse, const std::function<bool(std::string_view)>& claims)
+{
+    using Manifest = typename decltype(parse(std::string(), std::declval<std::string&>()))::value_type;
+    const Manifest* none = nullptr;
+    if (host->version >> 16 != PW_SDK_VERSION_MAJOR || !PW_HAS(host, info))
+        return none;
+    host = kept = codedHost(host);
+    xm::setLanguageSource(host->language);
+    std::string sealedTheme, sealedTranslations;
+    auto found = findManifest(host, parse, claims, sealedTheme, sealedTranslations);
+    if (!found) {
+        sayTo(host, std::format("no {}manifest for this game in Pausewand.pak (modules/)", kind));
+        return none;
+    }
+    const Manifest* manifest = new Manifest(std::move(*found));
+    giveTheme(host, sealedTheme, manifest->theme);
+    giveTranslations(host, sealedTranslations, manifest->translations);
+    if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
+        host->supportVersion(manifest->supportVersion.c_str());
+    return manifest;
+}
+
+// A manifest claimed by the kit whose engine line it has ("engine redengine3").
+inline std::function<bool(std::string_view)> engineIs(std::string line)
+{
+    return [line = std::move(line)](std::string_view text) { return text.contains(line); };
+}
+
+// A file kept for the game, one per kind: "teleport/<game>.txt".
+inline std::string gameFile(std::string_view folder, const std::string& exe)
+{
+    return std::format("{}/{}.txt", folder, std::filesystem::path(exe).stem().string());
 }
 
 // Where an amount row keeps the amount last typed: under amounts/<game>/, its label as a file name (what a name cannot

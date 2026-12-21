@@ -2,7 +2,7 @@
 
 // Saved positions for a player module whose engine reads and sets the character's place as x, y, z on a map: the World
 // page's Save this position, Back to the last point and Saved positions (each named, gone to, renamed, forgotten), kept
-// in the player's files (teleport/<game>.txt, one "map<TAB>name<TAB>x y z" line each, as the CryEngine module's).
+// in the player's files (teleport/<game>.txt, one "map<TAB>name<TAB>x y z" line each, or as the engine writes a place).
 // Header only: one module includes it once.
 
 #include "stored.hpp"
@@ -39,11 +39,26 @@ inline std::map<std::string, std::string> coordinates(const Place& place)
     return {{"x", std::format("{:.3f}", place.x)}, {"y", std::format("{:.3f}", place.y)}, {"z", std::format("{:.3f}", place.z)}};
 }
 
-// What the engine does, each called on the module's worker (through `onWorker`).
+inline std::string placeText(const Place& place)
+{
+    return std::format("{:.3f} {:.3f} {:.3f}", place.x, place.y, place.z);
+}
+
+// `place`'s x, y and z from a kept line's text; false for anything else (a file edited by hand).
+inline bool readPlace(const std::string& text, Place& place)
+{
+    std::istringstream words(text);
+    std::string rest;
+    return (words >> place.x >> place.y >> place.z) && !(words >> rest);
+}
+
+// What the engine does, each called on the module's worker (through `onWorker`) but for the texts'.
 struct Engine {
     std::function<std::optional<Place>()> here;               // where the character stands; none if unknown
     std::function<bool(const Place&, std::string& why)> go;   // moves it there (same map); false and why if not
     std::function<void(std::function<void()>)> onWorker;     // runs a job on the module's worker
+    std::function<std::string(const Place&)> text = placeText; // a place in its kept line, without the map
+    std::function<bool(const std::string& text, Place&)> read = readPlace; // and back; any thread, as `text`
 };
 
 namespace detail {
@@ -80,7 +95,7 @@ inline void save() // under g_lock
 {
     std::string text;
     for (const Position& p : g_positions)
-        text += std::format("{}\t{}\t{:.3f} {:.3f} {:.3f}\n", p.place.map, p.name, p.place.x, p.place.y, p.place.z);
+        text += std::format("{}\t{}\t{}\n", p.place.map, p.name, g_engine.text(p.place));
     g_host->fileWrite(g_file.c_str(), text.data(), text.size());
 }
 
@@ -93,9 +108,7 @@ inline void load()
             continue;
         // A file edited by hand may hold anything: a line that does not read is left out.
         Place place{line.substr(0, a)};
-        std::istringstream words(line.substr(b + 1));
-        std::string rest;
-        if (place.map.empty() || !(words >> place.x >> place.y >> place.z) || (words >> rest))
+        if (place.map.empty() || !g_engine.read(line.substr(b + 1), place))
             continue;
         g_positions.push_back({place, line.substr(a + 1, b - a - 1), g_nextId++});
     }
@@ -253,8 +266,17 @@ inline void fillPositions(PwPage* page, void*)
 
 using detail::teleport; // for a module's own rows that go somewhere
 
-// Adds the rows to the World page and reads the positions kept in `file`. `host` lives as long as the game.
-inline void add(const PwHost& host, PwPage* world, std::string file, Engine engine)
+// The way back, for a module that moved the character itself: from `from`, unless `keeps` says the one kept stays.
+inline void keepLastPoint(const Place& from, const std::function<bool(const Place& kept)>& keeps)
+{
+    const std::lock_guard lock(detail::g_lock);
+    if (!detail::g_lastPoint || !keeps(*detail::g_lastPoint))
+        detail::g_lastPoint = from;
+}
+
+// Adds the rows to the World page and reads the positions kept in `file`; `more` adds the module's own after the first.
+// `host` lives as long as the game.
+inline void add(const PwHost& host, PwPage* world, std::string file, Engine engine, const std::function<void()>& more = {})
 {
     detail::g_host = &host;
     detail::g_engine = std::move(engine);
@@ -262,6 +284,8 @@ inline void add(const PwHost& host, PwPage* world, std::string file, Engine engi
     detail::load();
     host.action(world, "Save this position", detail::savePosition, nullptr);
     host.describe(world, "Where the character stands, kept for this game and its map.");
+    if (more)
+        more();
     host.action(world, "Back to the last point", detail::backToLastPoint, nullptr);
     host.describe(world, "Where the character was before the last teleport.");
     host.dynamic(world, "Saved positions", detail::fillPositions, nullptr);

@@ -7,6 +7,7 @@
 
 #include "descriptions.hpp"
 #include "objects.hpp"
+#include "one_request.hpp"
 
 #include "core/i18n.hpp"
 #include "unreal/calls.hpp"
@@ -116,8 +117,7 @@ bool die(const xm::unreal::Reader& ue, std::uintptr_t set, const Health& health,
     for (const std::string& word : g_line.killArgs)
         args.push_back(g_calls.argument(ue, word, pawn));
     std::vector<std::uint8_t> params;
-    const auto read = [](std::uintptr_t address, void* to, std::size_t size) { return g_host->read(address, to, size); };
-    return calls::fillParams(ue, read, function, args, params).empty() && calls::call(character, function, params.data()).empty();
+    return objects::callFilled(ue, *g_host, character, function, args, params).empty();
 }
 
 // The objects the hostiles line's function gives (its return value or out array): the player's enemies; empty if
@@ -142,9 +142,7 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
             return out;
     }
     std::vector<std::uint8_t> params;
-    const auto read = [](std::uintptr_t address, void* to, std::size_t size) { return g_host->read(address, to, size); };
-    if (const std::string failed = calls::fillParams(ue, read, function, args, params); !failed.empty() ||
-        !calls::call(object, function, params.data()).empty())
+    if (!objects::callFilled(ue, *g_host, object, function, args, params).empty())
         return out;
     for (const auto& field : ue.fields(function)) {
         const auto array = field.type == "ArrayProperty" && (field.flags & (xm::unreal::kOutParm | xm::unreal::kReturnParm))
@@ -164,10 +162,11 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
 // character just made has no faction yet).
 bool askedHostile(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintptr_t character)
 {
+    constexpr auto kYesKept = std::chrono::seconds(10), kNoKept = std::chrono::seconds(2);
     static std::unordered_map<std::uintptr_t, std::pair<bool, std::chrono::steady_clock::time_point>> known;
     const auto now = std::chrono::steady_clock::now();
     if (const auto it = known.find(character);
-        it != known.end() && now - it->second.second < std::chrono::seconds(it->second.first ? 10 : 2))
+        it != known.end() && now - it->second.second < (it->second.first ? kYesKept : kNoKept))
         return it->second.first;
     if (known.size() > 4096)
         known.clear();
@@ -181,10 +180,7 @@ bool askedHostile(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintpt
         for (const std::string& word : g_hostiles->args)
             args.push_back(word == "{character}" ? std::format("{:X}", asked) : g_calls.argument(ue, word, pawn));
         std::vector<std::uint8_t> params;
-        const auto read = [](std::uintptr_t address, void* to, std::size_t size) { return g_host->read(address, to, size); };
-        std::string failed = calls::fillParams(ue, read, function, args, params);
-        if (failed.empty())
-            failed = calls::call(object, function, params.data());
+        const std::string failed = objects::callFilled(ue, *g_host, object, function, args, params);
         if (!failed.empty() && !known.contains(character))
             g_host->log(g_host, std::format("hostiles: {} not asked: {}", ue.nameOf(character), failed).c_str());
         if (failed.empty())
@@ -242,8 +238,8 @@ void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std
                     known->second = c == s.baseClass || ue.nameOf(c) == g_line.setClass; // a second class of that name too
             }
             // Not a template: an object named Default__, or a part of one (its outer a default object).
-            if (known->second && ue.outerOf(object) != pawn && !ue.nameOf(object).starts_with("Default__") &&
-                !ue.nameOf(ue.outerOf(object)).starts_with("Default__"))
+            if (known->second && ue.outerOf(object) != pawn && !objects::isDefault(ue, object) &&
+                !objects::isDefault(ue, ue.outerOf(object)))
                 s.walking.push_back(object);
         }
         if (i < ue.objectCount()) {
@@ -333,8 +329,7 @@ void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         const auto there = objects::placeOf(ue, *g_host, ue.outerOf(set));
         if (!health || !there || !isEnemy(set))
             continue;
-        const double dx = (*there)[0] - (*here)[0], dy = (*there)[1] - (*here)[1], dz = (*there)[2] - (*here)[2];
-        if (dx * dx + dy * dy + dz * dz <= kKillRangeCm * kKillRangeCm && health->value() > 0 && die(ue, set, *health, pawn)) {
+        if (objects::within(*here, *there, kKillRangeCm) && health->value() > 0 && die(ue, set, *health, pawn)) {
             ++killed;
             names += " " + ue.nameOf(ue.outerOf(set));
         }
@@ -419,18 +414,14 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
     // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now. One
     // waiting more than 2 s (dropped during a load) no longer blocks the next.
     std::thread([&holder] {
-        static std::atomic<unsigned long long> queuedAt = 0; // GetTickCount64 when one was asked, 0 when none waits
+        static OneRequest request;
         for (bool wasOn = false;; Sleep(100)) {
-            const unsigned long long now = GetTickCount64();
             const bool on = std::atomic_ref(g_superDamage).load();
             if (on && !std::exchange(wasOn, true))
                 g_superDamageOn = true;
             wasOn = on;
-            if (!on)
+            if (!on || !request.ask())
                 continue;
-            if (const unsigned long long asked = queuedAt; asked && now - asked < 2000)
-                continue;
-            queuedAt = now;
             holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 static unsigned long long told = 0; // a slow look said once a minute at most
                 const unsigned long long started = GetTickCount64();
@@ -439,7 +430,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
                     told = started;
                     g_host->log(g_host, std::format("super damage: a look took {} ms", took).c_str());
                 }
-                queuedAt = 0;
+                request.done();
             });
         }
     }).detach();

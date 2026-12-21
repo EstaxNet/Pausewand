@@ -1,4 +1,5 @@
 #include "objects.hpp"
+#include "one_request.hpp"
 
 #include "core/manifest.hpp"
 
@@ -12,7 +13,6 @@
 #include <algorithm>
 #include <thread>
 #include <memory>
-#include <atomic>
 #include <charconv>
 #include <tuple>
 #include <cstring>
@@ -266,7 +266,7 @@ std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::
         return found.object;
     found = {};
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == structure && ue.nameOf(object).starts_with("Default__")) {
+        if (const std::uintptr_t object = ue.object(i); object && ue.classOf(object) == structure && isDefault(ue, object)) {
             found = {object, indexOf(host, object)};
             break;
         }
@@ -275,13 +275,16 @@ std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::
 
 namespace {
 
-// The engine's KismetSystemLibrary: its default object and a function of it; 0 if absent.
-std::pair<std::uintptr_t, std::uintptr_t> library(const xm::unreal::Reader& ue, const PwHost& host, std::string_view function)
+// A function library of the engine: its default object and a function of it; 0 if absent.
+std::pair<std::uintptr_t, std::uintptr_t> library(const xm::unreal::Reader& ue, const PwHost& host, std::string_view function,
+                                                  const std::string& name = "KismetSystemLibrary")
 {
-    const std::uintptr_t structure = classNamed(ue, host, "KismetSystemLibrary");
+    const std::uintptr_t structure = classNamed(ue, host, name);
     const std::uintptr_t object = structure ? defaultOf(ue, host, structure) : 0;
     return {object, object ? ue.findFunction(structure, function) : 0};
 }
+
+constexpr const char* kTextLibrary = "KismetTextLibrary";
 
 // The return value of a call made with `params`, or empty.
 std::vector<std::uint8_t> returned(const xm::unreal::Reader& ue, std::uintptr_t function, const std::vector<std::uint8_t>& params)
@@ -297,10 +300,8 @@ std::vector<std::uint8_t> returned(const xm::unreal::Reader& ue, std::uintptr_t 
 std::vector<std::uint8_t> callWith(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
                                    const void* argument)
 {
-    const xm::unreal::Read read = readerOf(host);
     std::vector<std::uint8_t> params;
-    if (!calls::fillParams(ue, read, function, {std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(argument))}, params).empty() ||
-        !calls::call(object, function, params.data()).empty())
+    if (!callFilled(ue, host, object, function, {std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(argument))}, params).empty())
         return {};
     return returned(ue, function, params);
 }
@@ -320,15 +321,11 @@ std::vector<std::vector<std::uint8_t>> softReferences(const xm::unreal::Reader& 
     const auto [unused, load] = library(ue, host, isClass ? "LoadClassAsset_Blocking" : "LoadAsset_Blocking"); // only looked at
     if (paths.empty() || !make || !load)
         return {};
-    const xm::unreal::Read read = readerOf(host);
-    std::vector<std::vector<std::uint8_t>> blocks(paths.size()); // not resized once filled: their text is in them
-    std::vector<void*> params;
-    for (std::size_t i = 0; i < paths.size(); ++i) {
-        if (!calls::fillParams(ue, read, make, {"text:" + paths[i]}, blocks[i]).empty())
-            return {};
-        params.push_back(blocks[i].data());
-    }
-    if (!calls::callEach(object, make, params).empty())
+    std::vector<std::vector<std::string>> texts;
+    for (const std::string& path : paths)
+        texts.push_back({"text:" + path});
+    std::vector<std::vector<std::uint8_t>> blocks;
+    if (!callForEach(ue, host, object, make, texts, blocks).empty())
         return {};
     // The size of a soft reference: the load function's parameter.
     std::int32_t size = 0;
@@ -393,10 +390,8 @@ std::vector<std::size_t> shownTiles(const PwHost& host, PwPage* page)
 
 std::string textOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address)
 {
-    const std::uintptr_t structure = classNamed(ue, host, "KismetTextLibrary");
-    const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
-    const std::uintptr_t toString = library ? ue.findFunction(structure, "Conv_TextToString") : 0;
-    const std::vector<std::uint8_t> returned = toString ? callWith(ue, host, library, toString, reinterpret_cast<const void*>(address))
+    const auto [texts, toString] = library(ue, host, "Conv_TextToString", kTextLibrary);
+    const std::vector<std::uint8_t> returned = toString ? callWith(ue, host, texts, toString, reinterpret_cast<const void*>(address))
                                                         : std::vector<std::uint8_t>{};
     constexpr std::int32_t kLongest = 4095;
     return returned.size() >= 16 ? stringOf(host, returned.data(), kLongest) : std::string{};
@@ -410,9 +405,8 @@ std::string textBy(const xm::unreal::Reader& ue, const PwHost& host, const std::
     const std::uintptr_t structure = dot == std::string::npos ? 0 : classNamed(ue, host, function.substr(0, dot));
     const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
     const std::uintptr_t called = library ? calls::findFunction(ue, ue.classOf(library), function.substr(dot + 1)) : 0;
-    const xm::unreal::Read read = readerOf(host);
     std::vector<std::uint8_t> params;
-    if (!called || !calls::fillParams(ue, read, called, {"text:" + key}, params).empty() || !calls::call(library, called, params.data()).empty())
+    if (!called || !callFilled(ue, host, library, called, {"text:" + key}, params).empty())
         return {};
     for (const xm::unreal::Field& p : ue.fields(called))
         if (p.flags & xm::unreal::kReturnParm && p.type == "StrProperty")
@@ -428,15 +422,13 @@ std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::u
     if (space < 0 || key < 0 || !host.read(address + static_cast<std::uintptr_t>(space), spaceBytes, 16) ||
         !host.read(address + static_cast<std::uintptr_t>(key), keyBytes, 16))
         return {};
-    const std::uintptr_t structure = classNamed(ue, host, "KismetTextLibrary");
-    const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
-    const std::uintptr_t find = library ? ue.findFunction(structure, "FindTextInLocalizationTable") : 0;
+    const auto [texts, find] = library(ue, host, "FindTextInLocalizationTable", kTextLibrary);
     std::int32_t out = -1;
     for (const auto& p : find ? ue.fields(find) : std::vector<xm::unreal::Field>{})
         if (p.name == "OutText")
             out = p.offset;
     const xm::unreal::Read read = readerOf(host);
-    const auto params = calls::findKeyedText(ue, read, library, find, out, stringOf(host, spaceBytes, kLongestKey),
+    const auto params = calls::findKeyedText(ue, read, texts, find, out, stringOf(host, spaceBytes, kLongestKey),
                                              stringOf(host, keyBytes, kLongestKey));
     return params ? textOf(ue, host, reinterpret_cast<std::uintptr_t>(params->data() + out)) : std::string{}; // in this process
 }
@@ -560,21 +552,45 @@ std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const
 void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal::Reader& ue, std::uintptr_t pawn)> pass)
 {
     constexpr DWORD kPassEveryMs = 1000;
-    constexpr unsigned long long kGivenUpMs = 2000;
     std::thread([&holder, pass = std::move(pass)] {
-        // When a pass was asked, 0 when none waits: shared with the pass, which may run after this loop asked again.
-        const auto queuedAt = std::make_shared<std::atomic<unsigned long long>>(0);
+        const auto request = std::make_shared<OneRequest>(); // shared with the pass, which may run after this loop asked again
         for (;; Sleep(kPassEveryMs)) {
-            const unsigned long long now = GetTickCount64();
-            if (const unsigned long long asked = *queuedAt; asked && now - asked < kGivenUpMs)
+            if (!request->ask())
                 continue;
-            *queuedAt = now;
-            holder.run([&pass, queuedAt](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            holder.run([&pass, request](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 pass(ue, pawn);
-                *queuedAt = 0;
+                request->done();
             });
         }
     }).detach();
+}
+
+std::string callFilled(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
+                       const std::vector<std::string>& args, std::vector<std::uint8_t>& params)
+{
+    if (std::string failed = calls::fillParams(ue, readerOf(host), function, args, params); !failed.empty())
+        return failed;
+    return calls::call(object, function, params.data());
+}
+
+std::string callBare(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function)
+{
+    std::vector<std::uint8_t> none; // all zero, in a block of its own size: the call may write past a fixed one
+    return callFilled(ue, host, object, function, {}, none);
+}
+
+std::string callForEach(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
+                        const std::vector<std::vector<std::string>>& argLists, std::vector<std::vector<std::uint8_t>>& blocks)
+{
+    const xm::unreal::Read read = readerOf(host);
+    blocks.assign(argLists.size(), {}); // not resized once filled: their texts are in them
+    std::vector<void*> params;
+    for (std::size_t i = 0; i < argLists.size(); ++i) {
+        if (std::string failed = calls::fillParams(ue, read, function, argLists[i], blocks[i]); !failed.empty())
+            return failed;
+        params.push_back(blocks[i].data());
+    }
+    return calls::callEach(object, function, params);
 }
 
 std::uintptr_t rowStructOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table)

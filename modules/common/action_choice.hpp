@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace xm::modules {
@@ -95,25 +96,27 @@ inline void addActionChoice(const PwHost* host, PwPage* page, const char* label,
     }).detach();
 }
 
-// A page's buttons, each with its label and pick= (`pickName(line)`, "" for none): `plain` adds one without; those of a pick
-// become one action choice, where the first of them is, each option doing `act(line)`. The lines outlive the module.
-template <typename Line, typename PickName, typename Plain, typename Act>
-void addWithPicks(const PwHost* host, PwPage* page, const std::vector<Line>& lines, PickName pickName, Plain plain, Act act)
+// A page's buttons, one per line (its label, its pick=), each doing `act(line)`: `act` captures nothing, the host keeping
+// only the line. `describe` gives a label's explanation. The lines of a pick are one action choice instead, where the
+// first of them is, each option doing its line's. The lines outlive the module.
+template <typename Line, typename Describe, typename Act>
+void addActions(const PwHost* host, PwPage* page, const std::vector<Line>& lines, Describe describe, Act act)
 {
+    static_assert(std::is_empty_v<Act>);
     std::vector<std::string> added;
     for (const Line& line : lines) {
-        const std::string name = pickName(line);
-        if (name.empty()) {
-            plain(line);
+        if (line.pick.empty()) {
+            host->action(page, line.label.c_str(), [](void* user) { Act{}(*static_cast<const Line*>(user)); }, const_cast<Line*>(&line));
+            host->describe(page, describe(line.label));
             continue;
         }
-        const xm::syntax::Pick* pick = xm::syntax::pickNamed(name);
-        if (!pick || std::ranges::find(added, name) != added.end())
+        const xm::syntax::Pick* pick = xm::syntax::pickNamed(line.pick);
+        if (!pick || std::ranges::contains(added, line.pick))
             continue;
-        added.push_back(name);
+        added.push_back(line.pick);
         std::vector<ChoiceAction> actions;
         for (const Line& option : lines)
-            if (pickName(option) == name)
+            if (option.pick == line.pick)
                 actions.push_back({option.label, [&option, act] { act(option); }});
         addActionChoice(host, page, pick->label, pick->description, std::move(actions));
     }
