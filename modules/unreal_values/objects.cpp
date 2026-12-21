@@ -116,14 +116,24 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
     for (std::size_t start = 0; object && structure;) {
         const std::size_t end = std::min(path.find_first_of("/.", start), path.size());
         std::string_view name = path.substr(start, end - start);
-        // The last step may be a float kept out of reflection, by its offset: "+0x1A4".
+        // The last step may be a float kept out of reflection, by its offset: "+0x1A4", or behind a native pointer of the
+        // object's: "+0x650>+0x148" (a model the engine does not describe).
         if (name.starts_with("+0x")) {
             const auto out = xm::unreal::parseLocation(name);
-            if (!out || out->inner >= 0 || end != path.size())
+            if (!out || end != path.size())
                 return std::nullopt;
+            std::uintptr_t address = object + static_cast<std::uintptr_t>(out->offset);
+            if (out->inner >= 0) {
+                // Past the object's end, another object's memory: refused, as the holder does.
+                std::uintptr_t pointed = 0;
+                if (out->offset + static_cast<std::int32_t>(sizeof(pointed)) > ue.structSize(structure) ||
+                    !readerOf(host)(object + static_cast<std::uintptr_t>(out->offset), &pointed, sizeof(pointed)) || !pointed)
+                    return std::nullopt;
+                address = pointed + static_cast<std::uintptr_t>(out->inner);
+            }
             xm::unreal::Field number;
-            number.offset = out->offset, number.size = 4, number.type = "FloatProperty";
-            return FieldAt{object + static_cast<std::uintptr_t>(out->offset), number};
+            number.offset = out->inner >= 0 ? out->inner : out->offset, number.size = 4, number.type = "FloatProperty";
+            return FieldAt{address, number};
         }
         // The last step may name an entry of a map whose keys are a byte or an int: "Stats[1]".
         int key = -1;
