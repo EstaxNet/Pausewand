@@ -387,8 +387,9 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                 host->toggle(page, line.label.c_str(), &made.on);
             } else {
                 static std::deque<std::string> texts; // for the process's life, as the rows
+                const char* sign = line.amounts.front() == "1" ? "×" : "+"; // the game's own is 1: a multiplier, not an addition
                 for (const std::string& amount : line.amounts)
-                    made.names.push_back(texts.emplace_back("+" + amount).c_str());
+                    made.names.push_back(texts.emplace_back(sign + amount).c_str());
                 host->choice(page, line.label.c_str(), &made.chosen, made.names.data(), static_cast<int>(made.names.size()));
             }
             // One object (">"): no default, only the manifest's own description.

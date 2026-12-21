@@ -1349,7 +1349,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         std::optional<syntax::Row> row;
         if (key == "button" || key == "hold" || key == "mark") {
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
-            if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen"}, {"effect", "grant"}, error)
+            if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen"}, {"effect", "grant", "clear"}, error)
                          : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map"}, error)
                                          : syntax::onlyKnown(*row, {"pick"}, {}, error)))
                 row.reset();
@@ -1357,6 +1357,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 error = "+effect or +grant, not both", row.reset();
             if (row && row->options.contains("regen") && (row->flags.contains("effect") || row->flags.contains("grant")))
                 error = "regen= is a held value's, not an effect's", row.reset();
+            if (row && row->flags.contains("clear") && (row->flags.contains("effect") || row->flags.contains("grant")))
+                error = "+clear is a held value's, not an effect's", row.reset();
             if (!row)
                 return bad(error);
             if (const std::string pick = row->option("pick"); !pick.empty()) {
@@ -1816,6 +1818,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                                        : parseScale(rest, number, error);
             if (!value)
                 return std::nullopt;
+            value->clear = row && row->flags.contains("clear");
+            if (value->clear && !value->constant)
+                return bad("hold <label> +clear <owner> <field> <kind> =<number>");
             manifest.values.push_back(std::move(*value));
         } else if (inventoryKey(key)) {
             if (!parseInventoryLine(key, rest, number, manifest.inventory ? *manifest.inventory : manifest.inventory.emplace(), error))
@@ -1850,7 +1855,7 @@ std::string ManifestSummon::shownTitle() const
 std::string toLine(const ManifestValue& value)
 {
     static constexpr const char* kKinds[] = {"float", "int32", "gas"};
-    std::string regen;
+    std::string regen = value.clear ? " +clear" : "";
     for (const double percent : value.regen)
         regen += std::format("{}{}", regen.empty() ? " regen=" : ",", percent);
     std::string line = std::format("{} {}{} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,

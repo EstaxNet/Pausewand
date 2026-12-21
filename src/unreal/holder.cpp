@@ -54,7 +54,8 @@ struct Holder::Item {
     std::vector<std::uint8_t> grantedParams;
     int takeBackFailures = 0;
     // value in a map ("Stats[6]"): where the map keeps its elements, and their address when found. The game may build
-    // the map again (a save loaded after the character exists): the elements then move, and are looked for again.
+    // the map again (a save loaded after the character exists): the elements then move, and are looked for again. The
+    // same for a value behind a native pointer ("+0x650>+0x148"): where the pointer is, and what it pointed to.
     std::uintptr_t mapField = 0, mapData = 0;
     std::vector<std::uint8_t> params;
     std::string lastReport; // logged only when it changes: an effect's lookup is retried every 2 s
@@ -183,11 +184,26 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
     item.owner = ownerOf(ue, pawn, value.owner, &item.parent);
     const std::uintptr_t structure = ue.classOf(item.owner);
     // A field, an entry of a map field ("Stats[6]"), or a place the engine does not describe: "+0x1A4" on the owner,
-    // "MaxHealth+0x54" in a field (an open-world game keeps its health out of reflection). An update moves those: the
-    // manifest's build line tells it.
+    // "MaxHealth+0x54" in a field (an open-world game keeps its health out of reflection), "+0x650>+0x148" behind a
+    // native pointer of the owner's. An update moves those: the manifest's build line tells it.
+    // shortcut: one pointer (or map) is watched per item, its max field's last; a value and a max behind two different
+    // pointers need both watched.
     const auto address = [&](const std::string& name) -> std::uintptr_t {
         if (!item.owner || name.empty())
             return 0;
+        if (name.contains('>')) {
+            const auto at = parseLocation(name);
+            std::uintptr_t pointed = 0;
+            // Past the owner's end, another object's memory: the character ("-") may be of a class without that place.
+            if (!at || at->offset + static_cast<std::int32_t>(sizeof(pointed)) > ue.structSize(structure))
+                return 0;
+            const std::uintptr_t field = item.owner + static_cast<std::uintptr_t>(at->offset);
+            access_.read(field, &pointed, sizeof(pointed));
+            // Watched from now on, even null: the game may free what it points to and make another.
+            item.mapField = field;
+            item.mapData = pointed;
+            return pointed ? pointed + static_cast<std::uintptr_t>(at->inner) : 0;
+        }
         if (const auto plus = name.find("+0x"); plus != std::string::npos) {
             std::uintptr_t extra = 0;
             const char* digits = name.data() + plus + 3;
@@ -452,7 +468,7 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             item->regenOwed = 0;
             continue;
         }
-        if (item->mapField) { // a map rebuilt by the game: its elements moved
+        if (item->mapField) { // a map rebuilt by the game, or a native pointer changed: the value moved
             std::uintptr_t data = 0;
             access_.read(item->mapField, &data, 8);
             if (data != item->mapData) {
@@ -463,7 +479,7 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
         if (!item->ready())
             continue;
         const ManifestValue& value = *item->value;
-        if (value.constant && item->savedAt != item->address) {
+        if (value.constant && !value.clear && item->savedAt != item->address) {
             item->savedAt = item->address; // another character, or a field found again: its own value is kept
             access_.read(item->address + (value.kind == ValueKind::Gas ? kAttributeBaseValue : 0), item->saved,
                          value.kind == ValueKind::Gas ? 8 : 4);
@@ -595,6 +611,10 @@ void Holder::grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsi
 // not loaded yet comes later; one whose owner or removal call is absent will not.
 std::uintptr_t Holder::ownerOf(const Reader& ue, std::uintptr_t pawn, const std::string& path, std::uintptr_t* parent)
 {
+    if (path == "-") { // the character itself
+        *parent = ue.outerOf(pawn);
+        return pawn;
+    }
     if (!caching_)
         return ue.follow(pawn, path, parent);
     auto [found, fresh] = owners_.try_emplace(path);

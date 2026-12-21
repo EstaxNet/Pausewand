@@ -161,7 +161,7 @@ menu version that reads it tells the player to update instead.
 ## Values and effects
 
 ```
-hold <label> [regen=<percent>,...] <owner> <field> <kind> <hold> [by <function> <arguments>]
+hold <label> [regen=<percent>,...] [+clear] <owner> <field> <kind> <hold> [by <function> <arguments>]
 hold <label> +effect <owner> <gameplay effect class>
 hold <label> +grant <owner> <gameplay effect class>
 ```
@@ -179,6 +179,21 @@ death stays the game's). Several percents, rising, make the row a choice instead
 
 ```
 hold "Health regeneration" regen=0.5,1,2 MainStatSet Health gas MaxHealth
+```
+
+What the field held before is given back when a switch held at a number (`=`) goes off. With `+clear` it is not: for a
+state of the character (bleeding, radiation), which would otherwise come back with the switch off.
+
+```
+hold "No bleeding" +clear StatusAttributeSet Bleeding gas =0
+```
+
+A field the game keeps out of reflection is given by its offset: `+0x1A4` on the owner, `MaxHealth+0x54` in a field, or
+`+0x650>+0x148`, the place 0x148 in what the owner's native pointer at 0x650 points to. The owner may be `-`, the
+character itself. Offsets move with the game's updates: the `build` line tells the player.
+
+```
+hold Health - +0x650>+0x148 float +0x650>+0x14C
 ```
 
 Better, when the game has its own function that heals: `by <function> <arguments>` calls it on the owner once a
@@ -319,7 +334,7 @@ each "Infinite potions" InventoryLibrary> AddItem name:Potion 99
 
 With `amounts=<the game's own>,<another>...` among its arguments, the line is a choice of those instead of a switch,
 `{amount}` standing for the one chosen: the game's own function given 0, 100 or 200, and the first again when the choice
-comes back to it (no `/` then):
+comes back to it (no `/` then). The options read `+100`, or `×1.5` when the first amount is 1 (a multiplier):
 
 ```
 each "Camera distance" HeroCameraComponent AddDistance name:Distance {amount} 0.5 amounts=0,100,200,300

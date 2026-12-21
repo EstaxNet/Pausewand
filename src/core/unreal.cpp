@@ -92,8 +92,10 @@ ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr
         for (const ArrayLayout& layout : kLayouts) {
             const auto field = [&](std::ptrdiff_t offset) { return at<std::int32_t>(bytes, k + offset); };
             const std::int32_t count = field(layout.elements), maxChunks = field(layout.maxChunks), numChunks = field(layout.chunks);
-            if (count < 2 || count > field(layout.maxElements) || maxChunks > kMaxChunks || numChunks > maxChunks
-                || numChunks != static_cast<std::int32_t>((count + kChunkSize - 1) / kChunkSize))
+            if (count < 2 || count > field(layout.maxElements) || maxChunks > kMaxChunks || numChunks > maxChunks)
+                continue;
+            // The chunks the objects fill, or every one: an engine may allocate them all at its start.
+            if (numChunks != static_cast<std::int32_t>((count + kChunkSize - 1) / kChunkSize) && numChunks != maxChunks)
                 continue;
             if (!chunk && (!read(chunks, &chunk, 8) || !plausiblePointer(chunk)))
                 break;

@@ -9,12 +9,18 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Unreal kit: a held value may be behind a native pointer (`+0x650>+0x148`), and on the character itself (owner `-`).
+- Unreal kit: a held number with `+clear` does not give back what the field held before (bleeding, radiation), and a choice of amounts whose first is 1 reads ×1.5, not +1.5.
+
 ### Changed
 
 - Log: the menu's key pressed while another program is in front names that window's class, no longer its title (a report carries the log's end, and a title may be private).
 
 ### Fixed
 
+- Unreal kit: a game whose object table has all its chunks allocated from the start is read.
 - A shortcut given to an amount row (gold to add) is kept from one launch to the next, as a switch's or an action's.
 - A failed save of the settings no longer ends the game when the Windows user's folder is named in another script than the system's own.
 - An item page's buttons are in capitals whole in every Latin language (HINZUFÜGEN, AÑADIR), accented letters too.

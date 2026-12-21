@@ -1263,6 +1263,12 @@ static void unrealReflection()
     CHECK(unreal::findNamePool(read, 0x200000, 0x200400) == 0x200040);
     const unreal::ObjectArray found = unreal::findObjectArray(read, 0x200000, 0x200400);
     CHECK(found.chunks == array + 0x10 && found.count == array + 0x24 && found.stride == 24 && found.object == 0 && found.flags == 8);
+    // Every chunk allocated at the start (10 of 10) for the objects of one; a number of chunks that is neither is refused.
+    put32(array + 0x2C, 10);
+    CHECK(unreal::findObjectArray(read, 0x200000, 0x200400).chunks == array + 0x10);
+    put32(array + 0x2C, 5);
+    CHECK(!unreal::findObjectArray(read, 0x200000, 0x200400).chunks);
+    put32(array + 0x2C, 1);
 
     const unreal::Reader reader(read, 0x200040, found);
     CHECK(reader.name(nStamina) == "Stamina");
@@ -1490,6 +1496,12 @@ static void manifestParsing()
     const auto regen = parseManifest("hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth\n", error);
     CHECK(regen && regen->values.size() == 1 && (regen->values[0].regen == std::vector<double>{2.5}) &&
           xm::toLine(regen->values[0]) == "hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth");
+    // A state cleared, its old value not given back: with a number only.
+    const auto cleared = parseManifest("hold \"No bleeding\" +clear - +0x650>+0x158 float =0\n", error);
+    CHECK(cleared && cleared->values.size() == 1 && cleared->values[0].clear && cleared->values[0].owner == "-" &&
+          xm::toLine(cleared->values[0]) == "hold \"No bleeding\" +clear - +0x650>+0x158 float =0");
+    CHECK(!parseManifest("hold H +clear A Health gas Max\n", error) && error.contains("+clear"));
+    CHECK(!parseManifest("hold H +clear +effect Owner Effect_C\n", error) && error.contains("+clear"));
     // Several rates: the player's choice, rising only.
     const auto rates = parseManifest("hold R regen=0.5,1,2 A Health gas MaxHealth by Heal {amount}\n", error);
     CHECK(rates && (rates->values[0].regen == std::vector<double>{0.5, 1, 2}) && rates->values[0].regenBy == "Heal" &&

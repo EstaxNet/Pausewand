@@ -102,6 +102,9 @@ struct ManifestValue {
     // health due (the game caps it and says it), instead of the field written.
     std::string regenBy;
     std::vector<std::string> regenArgs;
+    // `hold <label> +clear ... =<number>`: a state of the character (bleeding, radiation), not a setting of the game's:
+    // what it was before the switch went on is not given back when it goes off.
+    bool clear = false;
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
     // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step (or a list of
     // factors, "1,1.5,2,3,5", in place of the three), plus offset (a damage amplification is the factor less 1), or with
