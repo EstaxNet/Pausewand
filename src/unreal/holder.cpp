@@ -17,23 +17,43 @@
 
 namespace xm::unreal {
 
-// One switch: a value written, or an effect removed. Where it lives is found again after each load.
-// A grant's call on its owner (an ability system component): the parameter block filled by name (the effect's class,
-// level 1, every stack of a copy), where its return value and its Handle parameter are. Function 0 if the owner lacks it.
 namespace {
+
+// The factor or rate chosen on a choice row: the menu's thread writes it.
+float chosen(const float* source)
+{
+    return std::atomic_ref(const_cast<float&>(*source)).load();
+}
 
 // Where a value's number is read and written: an attribute's current value, else the field itself.
 constexpr std::uintptr_t currentAt(ValueKind kind)
 {
     return kind == ValueKind::Gas ? kAttributeCurrentValue : 0;
 }
+
+// What a value with a number keeps of its field before the switch goes on: an attribute's base and current values,
+// else the field.
+constexpr std::uintptr_t keptFrom(ValueKind kind)
+{
+    return kind == ValueKind::Gas ? kAttributeBaseValue : 0;
+}
+
+constexpr std::size_t keptSize(ValueKind kind)
+{
+    return kind == ValueKind::Gas ? 8 : 4;
+}
+
+// A grant's call on its owner (an ability system component): the parameter block filled by name (the effect's class,
+// level 1, every stack of a copy), where its return value and its Handle parameter are. Function 0 if the owner lacks it.
 struct GrantCall {
     std::uintptr_t function = 0;
     std::vector<std::uint8_t> params;
     std::int32_t returnAt = -1, returnSize = 0, handleAt = -1;
 };
+
 } // namespace
 
+// One switch: a value written, or an effect removed. Where it lives is found again after each load.
 struct Holder::Item {
     std::optional<ManifestValue> value;
     std::optional<ManifestEffect> effect;
@@ -82,6 +102,7 @@ constexpr unsigned kEffectPasses = 5;  // effects removed four times a second: e
 constexpr unsigned kRetryPasses = 40;  // an effect whose class is not loaded yet: looked for every 2 s
 constexpr int kTakeBackTries = 10;     // a grant's copy not taken back after this many failed calls: tried more slowly
 constexpr int kTakeBackSlowly = 8;     // then one pass in this many (every 2 s), until it is taken back or its owner gone
+constexpr float kSameFloat = 1e-4f; // a field reads a number within this share of it
 constexpr int kGrantParamsMax = 1 << 16; // a grant call's parameter block, at most: larger is a misread function
 
 // A scale line's number for the slider at `factor`: the field's own value (`saved` before the first write: an attribute's
@@ -127,6 +148,28 @@ GrantCall grantCall(const Reader& ue, std::uintptr_t owner, std::uintptr_t effec
         }
     }
     return out;
+}
+
+// A value's number written: an attribute's base value too, otherwise the game computes the current one again.
+void writeNumber(const Access& access, std::uintptr_t address, ValueKind kind, float number)
+{
+    if (kind == ValueKind::Gas)
+        access.write(address + kAttributeBaseValue, &number, 4);
+    access.write(address + currentAt(kind), &number, 4);
+}
+
+// "+0x1A4" on the owner, "MaxHealth+0x54" in one of its fields (the "+0x" at `plus`): the place, 0 when the field
+// or the number cannot be read.
+std::uintptr_t offsetPlace(const Reader& ue, std::uintptr_t owner, std::uintptr_t structure, const std::string& name,
+                           std::size_t plus)
+{
+    std::uintptr_t extra = 0;
+    const char* digits = name.data() + plus + 3;
+    const char* end = name.data() + name.size();
+    if (const auto [stop, failure] = std::from_chars(digits, end, extra, 16); failure != std::errc{} || stop != end)
+        return 0;
+    const std::int32_t offset = plus == 0 ? 0 : ue.offsetOf(structure, name.substr(0, plus));
+    return offset >= 0 ? owner + static_cast<std::uintptr_t>(offset) + extra : 0;
 }
 
 void report(const Access& access, std::string& last, std::string text)
@@ -204,15 +247,8 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
             item.mapData = pointed;
             return pointed ? pointed + static_cast<std::uintptr_t>(at->inner) : 0;
         }
-        if (const auto plus = name.find("+0x"); plus != std::string::npos) {
-            std::uintptr_t extra = 0;
-            const char* digits = name.data() + plus + 3;
-            const char* end = name.data() + name.size();
-            if (const auto [stop, failure] = std::from_chars(digits, end, extra, 16); failure != std::errc{} || stop != end)
-                return 0;
-            const std::int32_t offset = plus == 0 ? 0 : ue.offsetOf(structure, name.substr(0, plus));
-            return offset >= 0 ? item.owner + static_cast<std::uintptr_t>(offset) + extra : 0;
-        }
+        if (const auto plus = name.find("+0x"); plus != std::string::npos)
+            return offsetPlace(ue, item.owner, structure, name, plus);
         const auto open = name.find('[');
         if (open == std::string::npos || !name.ends_with(']')) {
             const std::int32_t offset = ue.offsetOf(structure, name);
@@ -343,9 +379,11 @@ void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
         if (dilate_ && !statics_)
             statics_ = ue.firstObject([&](std::uintptr_t object) { return ue.isA(object, "GameplayStatics") && ue.isDefault(object); });
     }
-    std::vector<std::uint8_t> params(16, 0);
+    constexpr std::size_t kParams = 16;      // its parameters: a world object and a float
+    constexpr std::int32_t kParamsMost = 256; // a parameter past this is a misread
+    std::vector<std::uint8_t> params(kParams, 0);
     for (const auto& p : dilate_ ? ue.fields(dilate_) : decltype(ue.fields(dilate_)){}) {
-        if (p.offset < 0 || p.size <= 0 || p.offset + p.size > 256)
+        if (p.offset < 0 || p.size <= 0 || p.offset + p.size > kParamsMost)
             continue;
         params.resize(std::max(params.size(), static_cast<std::size_t>(p.offset + p.size)));
         if (p.name == "WorldContextObject")
@@ -388,7 +426,7 @@ void Holder::raise(const Reader& ue, Item& item)
                               : std::chrono::duration<float>(std::min<std::chrono::steady_clock::duration>(
                                     now - item.regenAt, kLongestStep)).count();
     item.regenAt = now;
-    const float percent = value.regen.size() > 1 && value.source ? std::atomic_ref(const_cast<float&>(*value.source)).load()
+    const float percent = value.regen.size() > 1 && value.source ? chosen(value.source)
                                                                  : static_cast<float>(value.regen.front());
     const float rate = percent / 100.0f * seconds; // of the max
     const std::uintptr_t current = item.address + currentAt(value.kind);
@@ -426,43 +464,49 @@ void Holder::raise(const Reader& ue, Item& item)
         item.regenOwed = 0;
         return;
     }
-    const float raised = std::min(max, have + max * rate);
-    if (value.kind == ValueKind::Gas)
-        access_.write(item.address + kAttributeBaseValue, &raised, 4);
-    access_.write(current, &raised, 4);
+    writeNumber(access_, item.address, value.kind, std::min(max, have + max * rate));
+}
+
+// A scale with own=: its field held at the game's own number times the factor while on, written only while the field
+// reads the game's number or the last one written (the game may set others for a moment: a plunge's gravity).
+void Holder::holdAroundOwn(Item& item)
+{
+    const auto reads = [this, &item](float value) {
+        float now = 0;
+        return access_.read(item.address, &now, 4) && std::abs(now - value) < kSameFloat * std::max(1.0f, std::abs(value));
+    };
+    const float own = *item.value->scale->own;
+    if (!item.ready())
+        return;
+    const float held = item.isOn() ? own * chosen(item.value->source) : own;
+    if (reads(own) || (item.held != 0 && reads(item.held))) {
+        if (held != own || item.held != 0)
+            access_.write(item.address, &held, 4);
+        item.held = held != own ? held : 0;
+    }
+}
+
+// A value with a number switched off: its field given what it held before (a multiplier, a speed).
+void Holder::giveBack(Item& item)
+{
+    // shortcut: a change the game made to the field while the switch was on is lost; fine for the multipliers
+    // and speeds such lines hold.
+    if (item.savedAt == item.address)
+        access_.write(item.savedAt + keptFrom(item.value->kind), item.saved, keptSize(item.value->kind));
+    item.savedAt = 0;
 }
 
 // The values switched on: the maximum, or the number, written into each. An attribute of the Gameplay Ability System
 // has a base value and a current value: both, otherwise the game recomputes the current one.
 void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
 {
-    const auto write = [this](std::uintptr_t address, float value) { access_.write(address, &value, 4); };
-    // A field the game sets to other values for a moment (a plunge's gravity): whether it reads `value` now.
-    const auto reads = [this](const Item& item, float value) {
-        float now = 0;
-        return access_.read(item.address, &now, 4) && std::abs(now - value) < 1e-4f * std::max(1.0f, std::abs(value));
-    };
     for (const auto& item : items_) {
         if (item->value && item->value->scale && item->value->scale->own) {
-            const float own = *item->value->scale->own;
-            if (!item->ready())
-                continue;
-            const float held = item->isOn() ? own * std::atomic_ref(const_cast<float&>(*item->value->source)).load() : own;
-            if (reads(*item, own) || (item->held != 0 && reads(*item, item->held))) {
-                if (held != own || item->held != 0)
-                    write(item->address, held);
-                item->held = held != own ? held : 0;
-            }
+            holdAroundOwn(*item);
             continue;
         }
-        if (item->value && item->value->constant && !item->isOn() && item->savedAt) {
-            // shortcut: a change the game made to the field while the switch was on is lost; fine for the multipliers
-            // and speeds such lines hold.
-            if (item->savedAt == item->address)
-                access_.write(item->savedAt + (item->value->kind == ValueKind::Gas ? kAttributeBaseValue : 0), item->saved,
-                              item->value->kind == ValueKind::Gas ? 8 : 4);
-            item->savedAt = 0;
-        }
+        if (item->value && item->value->constant && !item->isOn() && item->savedAt)
+            giveBack(*item);
         if (!item->value || !item->isOn()) {
             item->regenAt = {}; // a regen switched on again starts from then, owing nothing
             item->regenOwed = 0;
@@ -481,8 +525,7 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
         const ManifestValue& value = *item->value;
         if (value.constant && !value.clear && item->savedAt != item->address) {
             item->savedAt = item->address; // another character, or a field found again: its own value is kept
-            access_.read(item->address + (value.kind == ValueKind::Gas ? kAttributeBaseValue : 0), item->saved,
-                         value.kind == ValueKind::Gas ? 8 : 4);
+            access_.read(item->address + keptFrom(value.kind), item->saved, keptSize(value.kind));
         }
         if (!value.regen.empty()) {
             raise(ue, *item);
@@ -495,12 +538,10 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             access_.write(item->address, &held, 4);
             continue;
         }
-        const float held = value.source ? scaled(value, std::atomic_ref(const_cast<float&>(*value.source)).load(), item->saved)
+        const float held = value.source ? scaled(value, chosen(value.source), item->saved)
                            : value.constant ? static_cast<float>(*value.constant)
                                           : maxOf(*item);
-        if (value.kind == ValueKind::Gas)
-            write(item->address + kAttributeBaseValue, held);
-        write(item->address + currentAt(value.kind), held);
+        writeNumber(access_, item->address, value.kind, held);
     }
 }
 

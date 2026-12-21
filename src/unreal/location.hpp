@@ -13,6 +13,8 @@
 
 namespace xm::unreal {
 
+constexpr std::int32_t kFarthestOffset = 0x10000; // a written offset past this is a mistake
+
 struct Location {
     std::int32_t offset = 0;
     std::int32_t inner = -1; // after following the pointer at `offset`; -1: the word at `offset` itself
@@ -25,7 +27,7 @@ inline std::optional<Location> parseLocation(std::string_view text)
             return std::nullopt;
         std::int32_t value = -1;
         const auto [end, failure] = std::from_chars(part.data() + 3, part.data() + part.size(), value, 16);
-        if (failure != std::errc{} || end != part.data() + part.size() || value < 0 || value > 0x10000)
+        if (failure != std::errc{} || end != part.data() + part.size() || value < 0 || value > kFarthestOffset)
             return std::nullopt;
         return value;
     };

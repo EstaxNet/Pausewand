@@ -22,6 +22,7 @@ constexpr ArrayLayout kLayouts[] = {
 };
 constexpr std::size_t kChunkSize = 65536;
 constexpr std::uint32_t kMostNameBlocks = 8192; // the engine's own bound (FNameMaxBlocks)
+constexpr std::uint32_t kMostNameCursor = 0x40000; // FNamePool's cursor, the bytes used in its current block: more is no pool
 constexpr int kMostTriedFields = 512;  // a chain looked at to find the fields' layout: enough of it to trust
 constexpr int kMostFields = 4096;      // a structure's fields: more is a chain that loops
 constexpr std::string_view kDefaultPrefix = "Default__"; // a class's default object: its name's start
@@ -50,91 +51,20 @@ std::vector<std::uint8_t> readRange(const Read& read, std::uintptr_t begin, std:
     return bytes;
 }
 
-} // namespace
-
-std::uintptr_t findNamePool(const Read& read, std::uintptr_t begin, std::uintptr_t end)
+// An FName entry's 2-byte header: its length in characters (shifted by 6), bit 0 set for UTF-16.
+std::size_t entryLength(std::uint16_t header)
 {
-    // Other structures also start with the first block (an open-world game keeps one in its data, before the pool, with a
-    // single block): of every candidate, the pool is the one with the most blocks, each allocated, the one after not yet.
-    const auto bytes = readRange(read, begin, end);
-    std::uintptr_t best = 0;
-    std::uint32_t bestBlocks = 0;
-    for (std::size_t k = kBlocks; k + 8 <= bytes.size(); k += 8) {
-        const auto block = at<std::uint64_t>(bytes, k);
-        const auto currentBlock = at<std::uint32_t>(bytes, k - 8);
-        const auto cursor = at<std::uint32_t>(bytes, k - 4);
-        if (!plausiblePointer(block) || currentBlock >= 8192 || cursor > 0x40000 || (best && currentBlock < bestBlocks))
-            continue;
-        bool blocks = k + (currentBlock + 2) * 8 <= bytes.size();
-        for (std::uint32_t i = 1; blocks && i <= currentBlock; ++i)
-            blocks = plausiblePointer(at<std::uint64_t>(bytes, k + i * 8));
-        if (!blocks || at<std::uint64_t>(bytes, k + (currentBlock + 1) * 8) != 0)
-            continue;
-        char entry[6] = {};
-        std::uint16_t header = 0;
-        if (read(block, entry, sizeof(entry)) && (std::memcpy(&header, entry, 2), header >> 6) == 4
-            && std::memcmp(entry + 2, "None", 4) == 0 && (!best || currentBlock > bestBlocks)) {
-            best = begin + k - kBlocks;
-            bestBlocks = currentBlock;
-        }
-    }
-    return best;
+    return header >> 6;
 }
 
-ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end)
+bool entryWide(std::uint16_t header)
 {
-    const auto bytes = readRange(read, begin, end);
-    for (std::size_t k = 8; k + 0x20 <= bytes.size(); k += 8) {
-        const auto chunks = at<std::uint64_t>(bytes, k);
-        std::uint64_t chunk = 0;
-        if (!plausiblePointer(chunks))
-            continue;
-        for (const ArrayLayout& layout : kLayouts) {
-            const auto field = [&](std::ptrdiff_t offset) { return at<std::int32_t>(bytes, k + offset); };
-            const std::int32_t count = field(layout.elements), maxChunks = field(layout.maxChunks), numChunks = field(layout.chunks);
-            if (count < 2 || count > field(layout.maxElements) || maxChunks > kMaxChunks || numChunks > maxChunks)
-                continue;
-            // The chunks the objects fill, or every one: an engine may allocate them all at its start.
-            if (numChunks != static_cast<std::int32_t>((count + kChunkSize - 1) / kChunkSize) && numChunks != maxChunks)
-                continue;
-            if (!chunk && (!read(chunks, &chunk, 8) || !plausiblePointer(chunk)))
-                break;
-            for (const std::size_t stride : {16, 24}) {
-                std::uint64_t first = 0, second = 0;
-                std::int32_t index0 = -1, index1 = -1;
-                if (read(chunk + layout.object, &first, 8) && read(chunk + stride + layout.object, &second, 8)
-                    && plausiblePointer(first) && plausiblePointer(second) && read(first + kInternalIndex, &index0, 4)
-                    && read(second + kInternalIndex, &index1, 4) && index0 == 0 && index1 == 1)
-                    return {begin + k, begin + k + layout.elements, stride, layout.object, layout.flags};
-            }
-        }
-    }
-    return {};
+    return header & 1;
 }
 
-Reader::Reader(Read read, std::uintptr_t namePool, const ObjectArray& objects)
-    : read_(std::move(read)), names_(namePool), objects_(objects)
+// A game's wide name (its own names in Chinese, its item ids) in UTF-8; a lone surrogate becomes U+FFFD.
+std::string utf8Of(const std::u16string& wide)
 {
-}
-
-std::string Reader::name(std::uint32_t index) const
-{
-    const auto block = get<std::uint64_t>(names_ + kBlocks + (index >> 16) * 8);
-    if (!block)
-        return {};
-    const std::uintptr_t entry = block + (index & 0xFFFF) * 2;
-    const auto header = get<std::uint16_t>(entry);
-    const std::size_t length = header >> 6;
-    if (length == 0 || length > 1024)
-        return {};
-    if (!(header & 1)) {
-        std::string text(length, '\0');
-        return read_(entry + 2, text.data(), length) ? text : std::string{};
-    }
-    // A wide name (UTF-16: a game's own names in Chinese, its item ids), in UTF-8.
-    std::u16string wide(length, u'\0');
-    if (!read_(entry + 2, wide.data(), length * 2))
-        return {};
     std::string text;
     for (std::size_t i = 0; i < wide.size(); ++i) {
         char32_t c = wide[i];
@@ -161,6 +91,106 @@ std::string Reader::name(std::uint32_t index) const
     return text;
 }
 
+// Whether a chunk's first two items, `stride` bytes apart (the object at `object` in each), hold the objects of index
+// 0 and 1: the object table's start.
+bool startsTable(const Read& read, std::uint64_t chunk, std::size_t object, std::size_t stride)
+{
+    std::uint64_t first = 0, second = 0;
+    std::int32_t index0 = -1, index1 = -1;
+    return read(chunk + object, &first, 8) && read(chunk + stride + object, &second, 8) && plausiblePointer(first)
+           && plausiblePointer(second) && read(first + kInternalIndex, &index0, 4) && read(second + kInternalIndex, &index1, 4)
+           && index0 == 0 && index1 == 1;
+}
+
+// An object table's counts: its objects within their room, and the chunks they fill, or every one (an engine may
+// allocate them all at its start).
+bool plausibleCounts(std::int32_t count, std::int32_t maxElements, std::int32_t maxChunks, std::int32_t numChunks)
+{
+    const auto filled = static_cast<std::int32_t>((count + kChunkSize - 1) / kChunkSize);
+    return count >= 2 && count <= maxElements && maxChunks <= kMaxChunks && numChunks <= maxChunks
+           && (numChunks == filled || numChunks == maxChunks);
+}
+
+} // namespace
+
+std::uintptr_t findNamePool(const Read& read, std::uintptr_t begin, std::uintptr_t end)
+{
+    // Other structures also start with the first block (an open-world game keeps one in its data, before the pool, with a
+    // single block): of every candidate, the pool is the one with the most blocks, each allocated, the one after not yet.
+    const auto bytes = readRange(read, begin, end);
+    std::uintptr_t best = 0;
+    std::uint32_t bestBlocks = 0;
+    for (std::size_t k = kBlocks; k + 8 <= bytes.size(); k += 8) {
+        const auto block = at<std::uint64_t>(bytes, k);
+        const auto currentBlock = at<std::uint32_t>(bytes, k - 8);
+        const auto cursor = at<std::uint32_t>(bytes, k - 4);
+        if (!plausiblePointer(block) || currentBlock >= kMostNameBlocks || cursor > kMostNameCursor || (best && currentBlock < bestBlocks))
+            continue;
+        bool blocks = k + (currentBlock + 2) * 8 <= bytes.size();
+        for (std::uint32_t i = 1; blocks && i <= currentBlock; ++i)
+            blocks = plausiblePointer(at<std::uint64_t>(bytes, k + i * 8));
+        if (!blocks || at<std::uint64_t>(bytes, k + (currentBlock + 1) * 8) != 0)
+            continue;
+        char entry[6] = {};
+        std::uint16_t header = 0;
+        if (read(block, entry, sizeof(entry)) && (std::memcpy(&header, entry, 2), entryLength(header)) == 4
+            && std::memcmp(entry + 2, "None", 4) == 0 && (!best || currentBlock > bestBlocks)) {
+            best = begin + k - kBlocks;
+            bestBlocks = currentBlock;
+        }
+    }
+    return best;
+}
+
+ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr_t end)
+{
+    const auto bytes = readRange(read, begin, end);
+    for (std::size_t k = 8; k + 0x20 <= bytes.size(); k += 8) {
+        const auto chunks = at<std::uint64_t>(bytes, k);
+        std::uint64_t chunk = 0;
+        if (!plausiblePointer(chunks))
+            continue;
+        for (const ArrayLayout& layout : kLayouts) {
+            const auto field = [&](std::ptrdiff_t offset) { return at<std::int32_t>(bytes, k + offset); };
+            const std::int32_t count = field(layout.elements), maxChunks = field(layout.maxChunks), numChunks = field(layout.chunks);
+            if (!plausibleCounts(count, field(layout.maxElements), maxChunks, numChunks))
+                continue;
+            if (!chunk && (!read(chunks, &chunk, 8) || !plausiblePointer(chunk)))
+                break;
+            for (const std::size_t stride : {16, 24})
+                if (startsTable(read, chunk, layout.object, stride))
+                    return {begin + k, begin + k + layout.elements, stride, layout.object, layout.flags};
+        }
+    }
+    return {};
+}
+
+Reader::Reader(Read read, std::uintptr_t namePool, const ObjectArray& objects)
+    : read_(std::move(read)), names_(namePool), objects_(objects)
+{
+}
+
+std::string Reader::name(std::uint32_t index) const
+{
+    const auto block = get<std::uint64_t>(names_ + kBlocks + (index >> 16) * 8);
+    if (!block)
+        return {};
+    const std::uintptr_t entry = block + (index & 0xFFFF) * 2;
+    const auto header = get<std::uint16_t>(entry);
+    const std::size_t length = entryLength(header);
+    if (length == 0 || length > 1024)
+        return {};
+    if (!entryWide(header)) {
+        std::string text(length, '\0');
+        return read_(entry + 2, text.data(), length) ? text : std::string{};
+    }
+    // A wide name: UTF-16.
+    std::u16string wide(length, u'\0');
+    if (!read_(entry + 2, wide.data(), length * 2))
+        return {};
+    return utf8Of(wide);
+}
+
 void Reader::forEachName(const std::function<bool(std::uint32_t, const std::string&)>& each) const
 {
     // FNamePool: the current block and the cursor (bytes used in it), then the blocks. A block's entries follow each
@@ -181,7 +211,7 @@ void Reader::forEachName(const std::function<bool(std::uint32_t, const std::stri
         for (std::size_t at = 0; at + 2 <= used;) {
             std::uint16_t header = 0;
             std::memcpy(&header, bytes.data() + at, 2);
-            const std::size_t length = header >> 6, size = length * ((header & 1) ? 2 : 1);
+            const std::size_t length = entryLength(header), size = length * (entryWide(header) ? 2 : 1);
             if (length == 0 || at + 2 + size > used)
                 break; // the rest of a block not filled
             const auto index = static_cast<std::uint32_t>(b << 16 | at / 2);
@@ -359,77 +389,80 @@ std::uintptr_t Reader::findClass(std::string_view className) const
 std::vector<Field> Reader::fields(std::uintptr_t structure) const
 {
     ensureLayout(structure);
+    // FProperty, from the field's name: ArrayDim (+0x10), ElementSize, PropertyFlags, RepIndex, Offset_Internal.
+    constexpr std::size_t kElementSize = 0x14, kPropertyFlags = 0x18, kOffsetInternal = 0x24;
     std::vector<Field> out;
     if (!fieldName_ || !structure)
         return out;
     // FField: ClassPrivate at 8, Next at fieldNext_ (before NamePrivate, or before the owner); FProperty::Offset_Internal
     // 0x24 after the name.
+    // A property's type ("FloatProperty"), and the structure a structure property holds (FStructProperty::Struct, as
+    // read below; 0 for any other).
+    const auto typeOf = [&](std::uint64_t property) {
+        const auto propertyClass = property ? get<std::uint64_t>(property + 8) : 0;
+        return propertyClass ? name(get<std::uint32_t>(propertyClass + fieldTypeName_)) : std::string{};
+    };
+    const auto structureOf = [&](std::uint64_t property) -> std::uintptr_t {
+        const auto inner = property ? get<std::uint64_t>(property + fieldName_ + 0x50) : 0;
+        return inner && nameOf(classOf(inner)).ends_with("Struct") ? inner : 0;
+    };
     auto field = get<std::uint64_t>(structure + childProperties_);
     for (int guard = 0; field && guard < kMostFields; ++guard) {
         // After the name (8): FlagsPrivate (4, padded to 8), then FProperty: ArrayDim (+0x10), ElementSize (+0x14),
         // PropertyFlags (+0x18), RepIndex and replication condition, Offset_Internal (+0x24).
-        out.push_back({get<std::int32_t>(field + fieldName_ + 0x24), name(get<std::uint32_t>(get<std::uint64_t>(field + 8) + fieldTypeName_)),
-                       name(get<std::uint32_t>(field + fieldName_)), get<std::int32_t>(field + fieldName_ + 0x14),
-                       get<std::uint64_t>(field + fieldName_ + 0x18)});
+        out.push_back({get<std::int32_t>(field + fieldName_ + kOffsetInternal), name(get<std::uint32_t>(get<std::uint64_t>(field + 8) + fieldTypeName_)),
+                       name(get<std::uint32_t>(field + fieldName_)), get<std::int32_t>(field + fieldName_ + kElementSize),
+                       get<std::uint64_t>(field + fieldName_ + kPropertyFlags)});
+        Field& made = out.back();
         // FStructProperty::Struct, after FProperty's RepNotifyFunc (+0x28) and its four link pointers; kept only if it
         // is a structure indeed.
-        if (out.back().type == "StructProperty")
+        if (made.type == "StructProperty")
             if (const auto inner = get<std::uint64_t>(field + fieldName_ + 0x50); inner && nameOf(classOf(inner)).ends_with("Struct"))
-                out.back().structure = inner;
+                made.structure = inner;
         // FEnumProperty::Enum after its underlying property; FByteProperty::Enum where a structure property keeps its
         // structure (0 for a plain byte). Kept only if it is an enum indeed.
-        if (out.back().type == "EnumProperty" || out.back().type == "ByteProperty")
-            if (const auto inner = get<std::uint64_t>(field + fieldName_ + (out.back().type == "EnumProperty" ? 0x58 : 0x50));
+        if (made.type == "EnumProperty" || made.type == "ByteProperty")
+            if (const auto inner = get<std::uint64_t>(field + fieldName_ + (made.type == "EnumProperty" ? 0x58 : 0x50));
                 inner && nameOf(classOf(inner)).ends_with("Enum"))
-                out.back().enumeration = inner;
+                made.enumeration = inner;
         // FBoolProperty after FProperty (+0x50): FieldSize, ByteOffset, ByteMask, FieldMask; kept when they read as such.
-        if (out.back().type == "BoolProperty") {
+        if (made.type == "BoolProperty") {
             const auto size = get<std::uint8_t>(field + fieldName_ + 0x50), byte = get<std::uint8_t>(field + fieldName_ + 0x51);
             const auto mask = get<std::uint8_t>(field + fieldName_ + 0x52);
             if ((size == 1 || size == 2 || size == 4 || size == 8) && byte < size && mask) {
-                out.back().boolByte = byte;
-                out.back().boolMask = mask;
+                made.boolByte = byte;
+                made.boolMask = mask;
             }
         }
-        // A property's type ("FloatProperty"), and the structure a structure property holds (FStructProperty::Struct, as
-        // above; 0 for any other).
-        const auto typeOf = [&](std::uint64_t property) {
-            const auto propertyClass = property ? get<std::uint64_t>(property + 8) : 0;
-            return propertyClass ? name(get<std::uint32_t>(propertyClass + fieldTypeName_)) : std::string{};
-        };
-        const auto structureOf = [&](std::uint64_t property) -> std::uintptr_t {
-            const auto inner = property ? get<std::uint64_t>(property + fieldName_ + 0x50) : 0;
-            return inner && nameOf(classOf(inner)).ends_with("Struct") ? inner : 0;
-        };
         // FArrayProperty::Inner, the elements' property: after its ArrayFlags in UE5 (+0x58), where a structure
         // property keeps its structure in UE4 (+0x50); kept where its type reads as a property.
-        if (out.back().type == "ArrayProperty")
+        if (made.type == "ArrayProperty")
             for (const std::size_t at : {0x58, 0x50}) {
                 const auto inner = get<std::uint64_t>(field + fieldName_ + at);
                 if (std::string type = typeOf(inner); type.ends_with("Property")) {
-                    out.back().elementStructure = type == "StructProperty" ? structureOf(inner) : 0;
-                    out.back().elementType = std::move(type);
-                    out.back().elementSize = get<std::int32_t>(inner + fieldName_ + 0x14);
+                    made.elementStructure = type == "StructProperty" ? structureOf(inner) : 0;
+                    made.elementType = std::move(type);
+                    made.elementSize = get<std::int32_t>(inner + fieldName_ + kElementSize);
                     break;
                 }
             }
         // FMapProperty (Unreal 4.25 on): KeyProp (+0x50), ValueProp (+0x58), then its FScriptMapLayout: ValueOffset
         // (+0x60), the set's HashNextIdOffset and HashIndexOffset, then an element's Size (+0x6C). Kept when both read as
         // properties and the layout holds together (the value after the key, within the element).
-        if (out.back().type == "MapProperty") {
+        if (made.type == "MapProperty") {
             const auto key = get<std::uint64_t>(field + fieldName_ + 0x50), value = get<std::uint64_t>(field + fieldName_ + 0x58);
             std::string keyType = typeOf(key), valueType = typeOf(value);
-            const auto keySize = key ? get<std::int32_t>(key + fieldName_ + 0x14) : 0, valueSize = value ? get<std::int32_t>(value + fieldName_ + 0x14) : 0;
+            const auto keySize = key ? get<std::int32_t>(key + fieldName_ + kElementSize) : 0, valueSize = value ? get<std::int32_t>(value + fieldName_ + kElementSize) : 0;
             const auto valueOffset = get<std::int32_t>(field + fieldName_ + 0x60), stride = get<std::int32_t>(field + fieldName_ + 0x6C);
             if (keyType.ends_with("Property") && valueType.ends_with("Property") && keySize > 0 && valueOffset >= keySize &&
                 valueOffset + valueSize <= stride && stride <= 0x10000) {
-                out.back().keyType = std::move(keyType);
-                out.back().keySize = keySize;
-                out.back().elementType = std::move(valueType);
-                out.back().elementSize = valueSize;
-                out.back().elementStructure = structureOf(value);
-                out.back().valueOffset = valueOffset;
-                out.back().mapStride = stride;
+                made.keyType = std::move(keyType);
+                made.keySize = keySize;
+                made.elementType = std::move(valueType);
+                made.elementSize = valueSize;
+                made.elementStructure = structureOf(value);
+                made.valueOffset = valueOffset;
+                made.mapStride = stride;
             }
         }
         field = get<std::uint64_t>(field + fieldNext_);
