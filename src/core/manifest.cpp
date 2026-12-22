@@ -989,7 +989,12 @@ std::optional<RawField> rawField(std::string_view field)
         if (!readNumber(stride, found.stride) || found.stride <= kSmallestEntry || found.stride > kLargestEntry || !found.size ||
             offset[0] < kSmallestEntry || offset[0] % static_cast<std::int32_t>(found.size) || offset[0] + static_cast<std::int32_t>(found.size) > found.stride)
             return std::nullopt;
-        found.table = table[0], found.offset = offset[0], found.entry = field.substr(open + 1, slash - open - 1);
+        found.table = table[0], found.offset = offset[0];
+        for (const auto part : std::views::split(field.substr(open + 1, slash - open - 1), ',')) {
+            found.entries.emplace_back(std::string_view(part));
+            if (found.entries.back().empty())
+                return std::nullopt;
+        }
         return found;
     }
     const std::size_t colon = field.find(':');
@@ -1073,32 +1078,58 @@ std::optional<std::vector<std::pair<std::int32_t, std::int32_t>>> entryRuns(std:
     return runs;
 }
 
+// The number `text` starts with, up to `end`, both taken off it; -1 when not so written (hex: "0x8").
+std::int32_t takeNumber(std::string_view& text, std::string_view end, bool hex)
+{
+    const std::size_t at = text.find(end);
+    const std::string_view digits = text.substr(0, at);
+    std::int32_t number = -1;
+    if (at == std::string_view::npos || (hex && !digits.starts_with("0x")) || !readNumber(digits.substr(hex ? 2 : 0), number, hex ? 16 : 10))
+        return -1;
+    text.remove_prefix(at + end.size());
+    return number;
+}
+
 } // namespace
+
+std::optional<MarkerRecord> markerRecord(std::string_view text)
+{
+    constexpr std::int32_t kPointer = 8, kNumber = 4, kLargest = 0x10000; // bytes: past any class's or entry's size
+    const std::string whole = std::string(text) + ";"; // the last number's end
+    std::string_view rest = whole;
+    MarkerRecord found;
+    found.ids = takeNumber(rest, "[/", true);
+    found.idStride = takeNumber(rest, "].", false);
+    found.id = takeNumber(rest, "=", true);
+    found.places = takeNumber(rest, "[/", true);
+    found.placeStride = takeNumber(rest, "].", false);
+    found.pointer = takeNumber(rest, ">", true);
+    found.recordId = takeNumber(rest, ":", true);
+    found.at = takeNumber(rest, ";", true);
+    const auto fits = [](std::int32_t offset, std::int32_t size, std::int32_t within) {
+        return offset >= 0 && offset % size == 0 && offset + size <= within;
+    };
+    if (!rest.empty() || !fits(found.ids, kPointer, kLargest) || !fits(found.places, kPointer, kLargest) || found.idStride > kLargest ||
+        found.placeStride > kLargest || !fits(found.id, kNumber, found.idStride) || !fits(found.pointer, kPointer, found.placeStride) ||
+        !fits(found.recordId, kNumber, kLargest) || !fits(found.at, kNumber, kLargest))
+        return std::nullopt;
+    return found;
+}
 
 std::optional<ExeField> exeField(std::string_view field)
 {
     constexpr std::int32_t kMostInner = 0x10000, kLargestEntry = 1024, kPointer = 8, kHalf = 2; // bytes
-    // The number (hexadecimal after "0x") before `end` in what is left, both taken off; -1 when it is not there.
-    const auto take = [&field](std::string_view end, bool hex) {
-        const std::size_t at = field.find(end);
-        std::string_view digits = field.substr(0, at);
-        std::int32_t number = -1;
-        if (at == std::string_view::npos || (hex && !digits.starts_with("0x")) || !readNumber(digits.substr(hex ? 2 : 0), number, hex ? 16 : 10))
-            return -1;
-        field.remove_prefix(at + end.size());
-        return number;
-    };
     ExeField found;
-    found.table = take("[", true);
+    found.table = takeNumber(field, "[", true);
     const std::size_t listed = field.find('/');
     auto entries = listed == std::string_view::npos ? std::nullopt : entryRuns(field.substr(0, listed));
     if (!entries)
         return std::nullopt;
     found.entries = std::move(*entries);
     field.remove_prefix(listed + 1);
-    found.stride = take("].", false);
-    found.pointer = take(">", true);
-    found.inner = take(":", true);
+    found.stride = takeNumber(field, "].", false);
+    found.pointer = takeNumber(field, ">", true);
+    found.inner = takeNumber(field, ":", true);
     if (field != "half" || found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry || found.pointer < 0 ||
         found.pointer % kPointer || found.pointer + kPointer > found.stride || found.inner < 0 || found.inner % kHalf || found.inner > kMostInner)
         return std::nullopt;
@@ -1124,7 +1155,8 @@ std::string mapUsage(std::string_view aspect)
                  "library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...], or map pins same, or map pins inline [state=saves:<folder>]"},
         {"pin", "map pin \"<label>\" types=<type>[,<type>...] icon=<icon>, or after map pins sqlite:<path> [state=<class>.<function>|sqlite:<save's property>/<table> [slots=<class>.<function>[,...]] done=<state> known=<state>[,...]] types=<table>[:<prefix>][?<column>][,...] "
                 "icon=<icon> [names=<class>.<function>] [travel=<class>.<function>] [state=none]"},
-        {"marker", "map marker <class> at=<hex offset> [check=<class>.<function> [arguments]]"},
+        {"marker", "map marker <class> at=<hex offset> [check=<class>.<function> [arguments]], or map marker <class> "
+                   "at=<ids>[/<stride>].<id>=<places>[/<stride>].<pointer>><id>:<place> [check=...]"},
     };
     const auto found = kUsage.find(aspect);
     return found != kUsage.end() ? found->second : "map <places|place|travel|project|label|regions|pins|pin|marker> ...";
@@ -1318,10 +1350,15 @@ bool readMapLine(const std::string& key, const std::string& rest, Manifest& mani
     if (key == "marker") {
         std::istringstream parts(rest);
         std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
-        std::vector<std::int32_t> offset;
-        if (fields.size() < 2 || fields.size() == 3 || !parseOffsets({fields[0], fields[1]}, 1, offset) || offset.size() != 1 || offset[0] < 0)
+        if (fields.size() < 2 || fields.size() == 3)
             return false;
-        ManifestMarker marker{fields[0], offset[0]};
+        ManifestMarker marker{.objectClass = fields[0], .record = markerRecord(fields[1])};
+        if (!marker.record) {
+            std::vector<std::int32_t> offset;
+            if (!parseOffsets({fields[1]}, 0, offset))
+                return false;
+            marker.offset = offset[0];
+        }
         if (fields.size() > 3) {
             marker.isSetClass = fields[2];
             marker.isSetFunction = fields[3];
@@ -2046,6 +2083,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     ms > ManifestCommand::kMostWaitMs || !command->args.empty())
                     return bad(std::format("button <label> wait <milliseconds, 1 to {}>", ManifestCommand::kMostWaitMs));
             }
+            if (command->function.starts_with("0x")) { // a number written in named entries, instead of a call
+                const auto field = rawField(command->function);
+                std::int32_t value = 0;
+                if (key == "show" || !field || field->entries.empty() || command->args.size() != 1 || !readNumber(command->args[0], value))
+                    return bad("button <label> <class> <table>[<name>,.../<stride>].<offset>:<size> <number>");
+            }
             if (row && row->page == syntax::Page::World && !std::ranges::contains(manifest.world, command->label))
                 manifest.world.push_back(command->label); // a button of several lines: one name
             (key == "show" ? manifest.shows : manifest.calls).push_back(std::move(*command));
@@ -2466,7 +2509,12 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     }
     if (manifest.marker)
     {
-        text += std::format("map marker {} at=0x{:X}", manifest.marker->objectClass, manifest.marker->offset);
+        text += std::format("map marker {} at=", manifest.marker->objectClass);
+        if (const auto& record = manifest.marker->record)
+            text += std::format("0x{:X}[/{}].0x{:X}=0x{:X}[/{}].0x{:X}>0x{:X}:0x{:X}", record->ids, record->idStride, record->id, record->places,
+                                record->placeStride, record->pointer, record->recordId, record->at);
+        else
+            text += std::format("0x{:X}", manifest.marker->offset);
         if (!manifest.marker->isSetFunction.empty())
             text += " check=" + manifest.marker->isSetClass + "." + manifest.marker->isSetFunction;
         for (const std::string& arg : manifest.marker->isSetArgs)

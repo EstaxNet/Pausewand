@@ -3,6 +3,7 @@
 // What the module's parts read the same way on any object: its index in the object table, a field by name, a path of
 // fields, an actor's place.
 
+#include "core/manifest.hpp"
 #include "core/unreal.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/holder.hpp"
@@ -55,6 +56,12 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
 // The whole number (int32) kept at the end of these offsets from `object`, each but the last a pointer followed (what the
 // engine does not describe); none when a pointer leads nowhere.
 std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets);
+
+// Where each entry of a table out of reflection is, its header (data, count) at `header`; none when it reads as no table.
+std::vector<std::uintptr_t> tableEntries(const PwHost& host, std::uintptr_t header, std::int32_t stride);
+
+// Where the field is in each entry of these names of the object's table out of reflection; none for a name not there.
+std::vector<std::uintptr_t> namedEntries(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, const xm::RawField& field);
 
 // Where a path of fields ("Interaction/State", "Config.Item") ends from `object`: the address of the last field; a
 // field before a '/' holds an object, before a '.' a structure the next is in; the last may be a map's entry, by its

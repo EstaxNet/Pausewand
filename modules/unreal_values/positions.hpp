@@ -3,6 +3,7 @@
 #include "core/manifest.hpp"
 
 #include <array>
+#include <chrono>
 #include <functional>
 #include <optional>
 
@@ -37,6 +38,27 @@ bool goTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<do
 // whose altitude is not the ground's (a shelter's volume, its middle). "" on success, else why (no floor met: put back
 // where it was). The holder's thread.
 std::string settle(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+
+// The character's movement component (ACharacter::CharacterMovement); 0 for a pawn without one. The holder's thread.
+std::uintptr_t movementOf(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+
+// The component walking again, or held where it is, with no gravity; false when the game did not take it.
+bool setWalking(const xm::unreal::Reader& ue, std::uintptr_t movement, bool walking);
+
+// A teleported character held in the air (movement mode none) this long, while the place's ground streams in: landed
+// before it, he would fall through (seen in one game: he came back to his last rest point, the game saving meanwhile).
+inline constexpr auto kGroundWait = std::chrono::seconds(6);
+
+// Why another teleport is refused when endArrival is false.
+inline constexpr const char* kStillHeld = "still held above the map marker, the game takes no call";
+
+// Ends a go to the map marker still waiting for its ground: the character back where it was, walking. Before any other
+// teleport, given up when false: the game took none of these calls (stuck in a load), the go still tries to end itself.
+// The holder's thread.
+bool endArrival(const xm::unreal::Reader& ue);
+
+// Whether such a go holds this movement component: it alone lets it walk again. The holder's thread.
+bool arriving(std::uintptr_t movement);
 
 // The game's own travel to `place` (`travel`: "" once on its way, or why not); the character's place before it kept as
 // the way back only when it went (as goTo keeps it). The holder's thread.

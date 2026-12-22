@@ -114,6 +114,34 @@ std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t obj
     return host.read(at + static_cast<std::uintptr_t>(offsets.back()), &number, sizeof number) ? std::optional(number) : std::nullopt;
 }
 
+std::vector<std::uintptr_t> tableEntries(const PwHost& host, std::uintptr_t header, std::int32_t stride)
+{
+    constexpr std::int32_t kMostEntries = 4096; // more: not a table's count
+    std::uintptr_t entries = 0;
+    std::int32_t count = 0;
+    if (!host.read(header, &entries, sizeof entries) || !host.read(header + sizeof entries, &count, sizeof count) || count <= 0 ||
+        count > kMostEntries)
+        return {};
+    std::vector<std::uintptr_t> found;
+    for (std::int32_t i = 0; i < count; ++i)
+        found.push_back(entries + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(stride));
+    return found;
+}
+
+std::vector<std::uintptr_t> namedEntries(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, const xm::RawField& field)
+{
+    std::vector<std::uintptr_t> found;
+    for (const std::uintptr_t at : tableEntries(host, object + static_cast<std::uintptr_t>(field.table), field.stride)) {
+        std::uint32_t index[2] = {}; // an FName: its index, its number; its case is the first spelling the engine met
+        if (!host.read(at, index, sizeof index))
+            continue;
+        const std::string name = ue.name(index[0], index[1]);
+        if (std::ranges::any_of(field.entries, [&](const std::string& wanted) { return _stricmp(name.c_str(), wanted.c_str()) == 0; }))
+            found.push_back(at + static_cast<std::uintptr_t>(field.offset));
+    }
+    return found;
+}
+
 std::uintptr_t fieldAddress(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path)
 {
     const auto at = fieldAt(ue, host, object, path);

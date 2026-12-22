@@ -2427,6 +2427,9 @@ static void detectClasses()
     CHECK(!parseManifest("mark Merchants ShopPin||SmithPin\n", error) && error.starts_with("line 1: mark"));
     CHECK(!parseManifest("mark Merchants ShopPin|\n", error) && error.starts_with("line 1: mark"));
     // The rows every engine shares: a World page button, a hold's one flag, a mark's flags; anything else refused, said.
+    CHECK(parseManifest("button world Unlock Manager 0xD8[North,South/32].0xC:i8 1\n", error)->calls.front().args.size() == 1);
+    for (const char* bad : {"0x80:i8 1", "0xD8[North/32].0x8:i8", "0xD8[North/32].0x8:i8 x", "0xD8[North/32].0x8 1"})
+        CHECK(!parseManifest("button Unlock Manager " + std::string(bad) + "\n", error));
     const auto worldButton = parseManifest("button world Noon Sky_C SetTime 1200\nbutton Heal Pawn Heal\n", error);
     CHECK(worldButton && worldButton->calls.size() == 2 && worldButton->world == std::vector<std::string>{"Noon"});
     CHECK(!parseManifest("hold Fall +effect +grant Owner GE_Fall_C\n", error) && error.find("not both") != std::string::npos);
@@ -2655,6 +2658,14 @@ static void markerLine()
     CHECK(!parseManifest("map marker MapMarkerSystem\n", error) && error.starts_with("line 1: map marker"));
     CHECK(!parseManifest("marker MapMarkerSystem 0x568\n", error) && error.contains("unknown line kind")); // the older form: gone
     CHECK(!parseManifest("map marker MapMarkerSystem at=568\n", error));
+    // The player's markers among the map's places, by their ids.
+    const std::string listed = "map marker MapMarkerSystem at=0x2A0[/16].0x4=0x240[/64].0x8>0x8:0x20\n";
+    const auto record = parseManifest(listed, error);
+    CHECK(record && record->marker->record && record->marker->record->idStride == 16 && record->marker->record->places == 0x240 &&
+          record->marker->record->pointer == 8 && record->marker->record->at == 0x20 && toText(*record).contains(listed));
+    for (const char* bad : {"0x2A0[/16].0x4", "0x2A0[/16].0x10=0x240[/64].0x8>0x8:0x20", "0x2A0[/16].0x4=0x240[/64].0x3C>0x8:0x20",
+                            "0x2A0[/16].0x4=0x240[/64].0x8>0x8", "0x2A0[/16].0x4=0x240[/64].0x8>0x8:0x21", "0x2A0[/x].0x4=0x240[/64].0x8>0x8:0x20"})
+        CHECK(!parseManifest("map marker MapMarkerSystem at=" + std::string(bad) + "\n", error));
     // The Overlay page's marks hidden while the game shows its mouse cursor.
     const auto hidden = parseManifest("overlayhide cursor\n", error);
     CHECK(hidden && hidden->overlayHidesWithCursor && toText(*hidden).contains("overlayhide cursor\n"));
@@ -2727,8 +2738,10 @@ static void setLines()
     CHECK(rawField("0x1E8:i64") && rawField("0x1E8:i64")->offset == 0x1E8 && rawField("0x1E8:i64")->size == 8);
     CHECK(rawField("0x41B:i8") && rawField("0x41B:i8")->size == 1);
     const auto entry = rawField("0xD8[Backpack/32].0xC:i32");
-    CHECK(entry && entry->table == 0xD8 && entry->entry == "Backpack" && entry->stride == 32 && entry->offset == 0xC && entry->size == 4);
+    CHECK(entry && entry->table == 0xD8 && entry->entries == std::vector<std::string>(1, "Backpack") && entry->stride == 32 && entry->offset == 0xC && entry->size == 4);
     CHECK(rawField("0x1E8:i64")->table == -1);
+    const auto both = rawField("0xD8[Backpack,Pouch/32].0xC:i32");
+    CHECK(both && both->entries.size() == 2 && both->entries.back() == "Pouch" && !rawField("0xD8[Backpack,/32].0xC:i32"));
     for (const char* bad : {"0xD8[Backpack].0xC:i32", "0xD8[/32].0xC:i32", "0xD8[Backpack/32]0xC:i32", "0xD8[Backpack/32].0xC", "0xD8[Backpack/32].0x20:i32",
                             "0xD8[Backpack/32].0x4:i32", "0xD8[Backpack/x].0xC:i32", "0xD4[Backpack/32].0xC:i32", "0xD8[Backpack/32].0xD:i32", "0xD8[Backpack/4].0xC:i32"})
         CHECK(!rawField(bad));

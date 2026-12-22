@@ -299,7 +299,9 @@ unavailable "<label>" "<reason>" <class> <function or field>
 button, on the World page with `world`; `then <function>` after its arguments calls a function of the object the first
 one returned. Button lines with the same label make one button, which calls them in order (the first that fails stops the others);
 `button <label> wait <milliseconds>` among them (1 to 10000) runs the next ones that much later, for a game function
-that finishes its work after it returns (a save gathered, then written to a slot). With `pick=time`, `pick=weather` or `pick=season` after its label, the button is one option of a choice row instead ("Time of day", "Weather", "Season", the options in the order of their lines): the option is done once the choice has stayed on it a moment or the menu closes, so going past options does none of them, and a choice the menu restores from the player's settings is never done. `unavailable`
+that finishes its work after it returns (a save gathered, then written to a slot). A field of named entries in the
+function's place (`button world "Unlock travel" StoryManager 0xD8[NorthGuide,SouthGuide/32].0xC:i8 1`, the form of a
+[choice's](#a-choice-of-values)) is no call: the number is written there, once and for good, when every entry is found. With `pick=time`, `pick=weather` or `pick=season` after its label, the button is one option of a choice row instead ("Time of day", "Weather", "Season", the options in the order of their lines): the option is done once the choice has stayed on it a moment or the menu closes, so going past options does none of them, and a choice the menu restores from the player's settings is never done. `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
 
@@ -498,7 +500,8 @@ written only while it holds one of the numbers the label's lines give it (the ga
 that after a game update that moved it, it is left alone and the log says so. The class's default object is left
 alone: it holds none of what the game copies at start. In a table kept out of reflection, the entry is named:
 `0xD8[Backpack/32].0xC:i32` is the field at `0xC` of the entry `Backpack` of the table at `0xD8` (its data pointer, then its
-count), whose entries are 32 bytes each and start with their name (an FName).
+count), whose entries are 32 bytes each and start with their name (an FName); several names, `[Backpack,Pouch/32]`, take
+each of these entries.
 
 ```
 choice "Segments per phase" 8 TimeSettings SegmentsPer12H 8
@@ -1044,12 +1047,17 @@ row, its quantity set to `{count}`), `{entry}` (the carried row), `{field:Name}`
 
 ```
 map marker <class> at=<hex offset> [check=<class>.<function> [arguments]]
+map marker <class> at=<ids>[/<stride>].<id>=<places>[/<stride>].<pointer>><id>:<place> [check=<class>.<function> [arguments]]
 ```
 
 Where the game keeps the marker the player sets on its map, when no function gives it: the first live object of that
 class, and the offset (`at=`, written `0x...`) of an FVector in it. The World page then gets "Go to the map marker":
 the character is placed far above the marker, then moved straight down until it meets the ground there (a map click
-gives no altitude). `check=`, when there is one, names a call returning true while a marker is set, with its
+gives no altitude); a ground not there yet is waited for, 15 s at most, then the character goes back where it was.
+A game that keeps the player's marker among its map's places, each its own record, is told by
+`at=0x2A0[/16].0x4=0x240[/64].0x8>0x8:0x20`: the ids of the player's markers (a table at `0x2A0`, 16 bytes an entry, the
+id at `0x4`), then the places (a table at `0x240`, 64 bytes an entry, at `0x8` the pointer to the record, whose id is at
+`0x8` and X, Y, Z, three floats, at `0x20`). `check=`, when there is one, names a call returning true while a marker is set, with its
 arguments after it: a game may keep the place of one taken away.
 
 ## Overlay hidden in the game's menus

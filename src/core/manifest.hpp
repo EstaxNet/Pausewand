@@ -299,10 +299,19 @@ struct ManifestWorldMap {
 // class) and the offset of an FVector in it. The World page gets "Go to the map marker". After them, a call returning
 // true while a marker is set (the game may keep the place of one taken away).
 //     map marker MapMarkerSystem at=0x568 check=MapLibrary.IsMarkerSet {object:MapMarkerSystem}
+// Or the game keeps the player's markers among its map's places, each its own record: "0x2A0[/16].0x4=0x240[/64].0x8>0x8:0x20",
+// the ids of the player's (a table at 0x2A0, 16 bytes an entry, the id 4 bytes in) and the places (a table at 0x240, 64
+// bytes an entry, the pointer to the record 8 bytes in, its id 8 bytes and its X, Y, Z, floats, 32 bytes in it).
+struct MarkerRecord {
+    std::int32_t ids = 0, idStride = 0, id = 0;
+    std::int32_t places = 0, placeStride = 0, pointer = 0, recordId = 0, at = 0;
+};
+std::optional<MarkerRecord> markerRecord(std::string_view text);
 
 struct ManifestMarker {
     std::string objectClass;
     std::int32_t offset = 0;
+    std::optional<MarkerRecord> record; // instead of the offset
     std::string isSetClass, isSetFunction; // empty: none
     std::vector<std::string> isSetArgs;
 };
@@ -400,6 +409,8 @@ struct ManifestInventory {
 //     button "Save the game" SaveSubsystem Gather
 //     button "Save the game" wait 2000
 //     button "Save the game" SaveSubsystem WriteSlot text:Slot1
+// A function written "0xD8[Backpack,Pouch/32].0xC:i32" (RawField) is no call: the one argument, a number, is written there,
+// once, in each of these entries.
 struct ManifestCommand {
     std::string label;             // "Gain a level": in quotes in the manifest when it has spaces
     std::string objectClass;       // "ProgressionSubsystem"; kWait for a wait line
@@ -645,10 +656,11 @@ struct RawField {
     std::int32_t offset = 0;
     std::size_t size = 0; // in bytes: 1, 4 or 8
     // "0xD8[Backpack/32].0xC:i32": in the entry of that name of a table out of reflection, its header (data, count) at
-    // `table`, its entries `stride` bytes each starting with their name (an FName); the offset is in the entry.
+    // `table`, its entries `stride` bytes each starting with their name (an FName); the offset is in the entry. Several
+    // names, separated by commas: in each of these entries.
     std::int32_t table = -1; // -1: in the object itself
     std::int32_t stride = 0;
-    std::string entry;
+    std::vector<std::string> entries;
 };
 std::optional<RawField> rawField(std::string_view field);
 

@@ -64,12 +64,7 @@ constexpr std::size_t kLoadsAtOnce = 64; // tiles the engine loads together
 // The passes a tile's load has to come (20 s, one every 50 ms), and those between two asks. Counted in passes, not by the
 // clock: each waits for the game, held up to a minute by a travel.
 constexpr int kLooks = 400, kAskEvery = 200;
-// A teleported character held in the air (movement mode none) this long, while the place's ground streams in: landed
-// before it, he would fall through (seen in one game: he came back to his last rest point, the game saving meanwhile).
-constexpr auto kGroundWait = std::chrono::seconds(6);
-constexpr const char* kMoveNone = "0";
 constexpr double kPartWidth = 2048; // a building's or a town's picture as first shown, in screen pixels: about the page's height
-constexpr const char* kMoveWalking = "1"; // EMovementMode
 
 const PwHost* g_host = nullptr;
 xm::unreal::Holder* g_holder = nullptr;
@@ -875,46 +870,38 @@ std::string travel(const xm::unreal::Reader& ue, std::uintptr_t pawn, const xm::
     return {};
 }
 
-// The character's movement component (ACharacter::CharacterMovement); 0 for a pawn without one.
-std::uintptr_t movementOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
-{
-    const std::uintptr_t at = objects::fieldAddress(ue, *g_host, pawn, "CharacterMovement");
-    std::uintptr_t movement = 0;
-    if (at)
-        g_host->read(at, &movement, sizeof movement);
-    return movement;
-}
-
 // The end of a held move: `settle`, the character set down on the floor under it, then `movement` walking again. Only the
 // character held is set down: `pawn`, the one possessed now, may be another.
 void letGo(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintptr_t movement, bool settle)
 {
-    if (settle && movementOf(ue, pawn) == movement)
+    if (settle && positions::movementOf(ue, pawn) == movement)
         if (const std::string failed = positions::settle(ue, pawn); !failed.empty())
             g_host->log(g_host, ("map: down to the floor: " + failed).c_str());
-    std::string ignored;
-    callOn(ue, movement, "SetMovementMode", {kMoveWalking, "0"}, ignored);
+    positions::setWalking(ue, movement, true);
 }
 
 // The character moved there with no gravity until the ground has had time to stream in, then walking again (on the
-// holder's thread, kGroundWait later). A direct move as positions::goTo makes it. `settle`: before walking, moved
-// straight down onto the floor under it (a place whose altitude is not the ground's: a fall from it would hurt).
+// holder's thread, positions::kGroundWait later). A direct move as positions::goTo makes it. `settle`: before walking,
+// moved straight down onto the floor under it (a place whose altitude is not the ground's: a fall from it would hurt).
 bool moveHeld(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& at, std::string& why, bool settle = false)
 {
-    const std::uintptr_t movement = movementOf(ue, pawn);
-    std::string ignored;
-    const bool held = movement && callOn(ue, movement, "SetMovementMode", {kMoveNone, "0"}, ignored);
+    if (!positions::endArrival(ue)) { // before the hold: it lets the character walk
+        why = positions::kStillHeld;
+        return false;
+    }
+    const std::uintptr_t movement = positions::movementOf(ue, pawn);
+    const bool held = movement && positions::setWalking(ue, movement, false);
     const bool gone = positions::goTo(ue, pawn, at, why);
     if (held && !gone)
-        callOn(ue, movement, "SetMovementMode", {kMoveWalking, "0"}, ignored); // not moved: walking at once
+        positions::setWalking(ue, movement, true); // not moved: walking at once
     else if (held) {
         g_lastHeld = movement;
         std::thread([hold = ++g_holds, movement, index = objects::indexOf(*g_host, movement), settle] {
-            std::this_thread::sleep_for(kGroundWait);
+            std::this_thread::sleep_for(positions::kGroundWait);
             // The component held, not the pawn then possessed (a mount left meanwhile would stay held for good).
             g_holder->run([hold, movement, index, settle](const xm::unreal::Reader& ue, std::uintptr_t now) {
                 const bool heldAgain = hold != g_holds && g_lastHeld == movement; // a later teleport's: its own wait lets it land
-                if (!heldAgain && objects::alive(ue, *g_host, movement, index))
+                if (!heldAgain && !positions::arriving(movement) && objects::alive(ue, *g_host, movement, index))
                     letGo(ue, now, movement, settle);
             });
         }).detach();

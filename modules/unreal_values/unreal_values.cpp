@@ -608,12 +608,28 @@ std::string runPerRow(const xm::unreal::Reader& ue, const xm::ManifestCommand& c
     return {};
 }
 
+// A button's number written in the entries it names of a table out of reflection: in all of them or, one missing (the game
+// changed), in none.
+std::string writeEntries(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::uintptr_t object, const xm::RawField& field)
+{
+    const std::vector<std::uintptr_t> places = object ? objects::namedEntries(ue, *g_host, object, field) : std::vector<std::uintptr_t>{};
+    if (places.size() != field.entries.size())
+        return std::format("{}: {} of its {} entries found", command.label, places.size(), field.entries.size());
+    const std::int64_t value = std::stoll(command.args.front()); // checked by the manifest's reader
+    for (const std::uintptr_t at : places)
+        if (!g_host->write(at, &value, field.size))
+            return command.label + ": not written";
+    return {};
+}
+
 // Calls a command's function; its return value as text in `result`. "" on success, else what failed. Arguments after
 // "then" name a function called next on the object the first one returned (a turn-based RPG's experience: a functor made, then
 // Activate). `pawn` is the character the player controls.
 std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::string* result, std::uintptr_t pawn)
 {
     const std::uintptr_t object = commandObject(ue, command.objectClass, pawn);
+    if (const auto field = result ? std::nullopt : xm::rawField(command.function))
+        return writeEntries(ue, command, object, *field);
     // A show line may name a field of the function's result ("GetPlan.HoursLeft"): an out parameter.
     if (object && result && command.function.contains('.') && command.args.empty()) {
         std::string failed = resultOf(ue, object, "{=" + command.function + "}", *result);

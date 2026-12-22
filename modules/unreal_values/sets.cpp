@@ -118,7 +118,7 @@ struct Line {
     std::unordered_map<std::uintptr_t, std::vector<Spotted>> spots;
     bool templateOnly = false;  // the walk under way met its class's template, which a line through containers leaves
     bool toldTemplate = false;  // said once that only a template holds it
-    std::optional<xm::RawField> entry; // a choice's field in a named entry of a table out of reflection: one spot
+    std::optional<xm::RawField> entry; // a choice's field in named entries of a table out of reflection: a spot in each
     std::optional<xm::ExeField> exe;   // a choice's field in a table of the executable: a spot in each entry
     bool nested() const { return !steps.empty() || entry || exe; }
 };
@@ -471,20 +471,6 @@ void hold(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t
     put(object, target, original.written);
 }
 
-// Where each entry of a table out of reflection is, its header (data, count) at `header`; none when it reads as no table.
-std::vector<std::uintptr_t> tableEntries(std::uintptr_t header, std::int32_t stride)
-{
-    constexpr std::int32_t kMostEntries = 4096; // more: not a table's count
-    std::uintptr_t entries = 0;
-    std::int32_t count = 0;
-    if (!g_host->read(header, &entries, sizeof entries) || !g_host->read(header + sizeof entries, &count, sizeof count) || count <= 0 || count > kMostEntries)
-        return {};
-    std::vector<std::uintptr_t> found;
-    for (std::int32_t i = 0; i < count; ++i)
-        found.push_back(entries + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(stride));
-    return found;
-}
-
 // The field in each entry the line takes of the executable's table (ExeField's). One that is no factor (not a number,
 // below 0 or past kMostFactor) says the table is not the one meant: none is written, said once. What we wrote there
 // ourselves is not asked (its own times the factor may be past kMostFactor). A block two entries share is one spot: never
@@ -497,7 +483,7 @@ std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
         return kept != line.spots.end() && std::ranges::any_of(kept->second, [&](const Line::Spotted& spot) { return spot.address == address && spot.written == bits; });
     };
     std::vector<Spot> found;
-    const auto entries = tableEntries(executable + static_cast<std::uintptr_t>(line.exe->table), line.exe->stride);
+    const auto entries = objects::tableEntries(*g_host, executable + static_cast<std::uintptr_t>(line.exe->table), line.exe->stride);
     for (std::size_t i = 0; i < entries.size(); ++i) {
         if (!line.exe->takes(static_cast<std::int32_t>(i)))
             continue;
@@ -520,15 +506,13 @@ std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
     return found;
 }
 
-// The field in the entry of that name of the object's table (RawField's); none when there is no such entry.
-std::vector<Spot> entrySpot(const Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
+// The field in each entry of these names of the object's table (RawField's); none when there is no such entry.
+std::vector<Spot> entrySpots(const Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
 {
-    for (const std::uintptr_t at : tableEntries(object + static_cast<std::uintptr_t>(line.entry->table), line.entry->stride)) {
-        std::uint32_t name[2] = {}; // an FName: its index, its number; its case is the first spelling the engine met
-        if (g_host->read(at, name, sizeof name) && _stricmp(ue.name(name[0], name[1]).c_str(), line.entry->entry.c_str()) == 0)
-            return {{at + static_cast<std::uintptr_t>(line.entry->offset), Target{0, line.entry->size, bitsOfNumber(line.set.value, line.entry->size)}}};
-    }
-    return {};
+    std::vector<Spot> found;
+    for (const std::uintptr_t at : objects::namedEntries(ue, *g_host, object, *line.entry))
+        found.push_back({at, Target{0, line.entry->size, bitsOfNumber(line.set.value, line.entry->size)}});
+    return found;
 }
 
 // Each instance of a line through containers in the object, where it is now: a container the game grew or rebuilt
@@ -538,7 +522,7 @@ std::vector<Spot> spotsOf(Line& line, const xm::unreal::Reader& ue, std::uintptr
     if (line.exe)
         return exeSpots(line, object);
     if (line.entry)
-        return entrySpot(line, ue, object);
+        return entrySpots(line, ue, object);
     std::vector<Spot> found;
     spotsIn(line, ue, object, structure, line.steps, MapKey{}, found);
     return found;
