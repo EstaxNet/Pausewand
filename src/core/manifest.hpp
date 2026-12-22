@@ -424,6 +424,11 @@ struct ManifestEach {
     std::string condition; // after "when"; empty: every object
     std::vector<std::string> conditionArgs; // its arguments
     bool conditionNot = false; // "when not": the objects for which it returns false
+    // "<n" as the condition's last word: the function returns a number, the condition holds while it is below n (a count
+    // kept topped up). A condition "Class>Function" asks that other object (a command class's, as a line's own) instead
+    // of the one acted on; "{pawn}" among any arguments is the player's character.
+    std::optional<double> conditionBelow;
+    static constexpr std::string_view kPawn = "{pawn}"; // among any arguments: the player's character
     // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
     // first is the game's own: called with it once when the choice comes back to it.
     std::vector<std::string> amounts;

@@ -2193,6 +2193,13 @@ static void eachLines()
           toText(*far).contains("each \"Camera distance\" HeroCamera_C AddDistance name:Far {amount} 0.5 amounts=0,100,250\n"));
     CHECK(!parseManifest("each Far HeroCamera_C AddDistance 1 amounts=0,100\n", error) && error.contains("amounts="));
     CHECK(!parseManifest("each Far HeroCamera_C AddDistance {amount} amounts=0\n", error));
+    // A count kept topped up: the condition asks another object (Class>Function) for a number, held while below n.
+    const std::string topUp = "each \"Infinite medkits\" Console> AddItem text:Medkit 1 if Library>CountOf {pawn} text:Medkit <5\n";
+    const auto stocked = parseManifest(topUp, error);
+    CHECK(stocked && stocked->eaches[0].condition == "Library>CountOf" && stocked->eaches[0].conditionBelow == 5.0 &&
+          (stocked->eaches[0].conditionArgs == std::vector<std::string>{"{pawn}", "text:Medkit"}) && toText(*stocked).contains(topUp));
+    CHECK(!parseManifest("each Stock Console> AddItem 1 if Library>CountOf <five\n", error) && error.contains("<number"));
+    CHECK(!parseManifest("each Stock Console> AddItem 1 if Library> <5\n", error) && error.contains("a class and a function"));
     // A tag line: loose gameplay tags on each object of the class while on, round-tripping as written.
     const auto tagged = parseManifest("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n", error);
     CHECK(tagged && tagged->eaches.size() == 1 && tagged->eaches[0].tags == "State.Debug.Perfect,State.Debug.Other" &&

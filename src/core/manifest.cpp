@@ -1763,6 +1763,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 each.condition = *word;
                 each.conditionArgs.assign(word + 1, command->args.end());
                 command->args.erase(when, command->args.end());
+                constexpr char kBelow = '<'; // a condition's last word "<n": a count, held while below n
+                if (!each.conditionArgs.empty() && each.conditionArgs.back().starts_with(kBelow)) {
+                    double below = 0;
+                    if (!readNumber(std::string_view(each.conditionArgs.back()).substr(1), below) || !std::isfinite(below))
+                        return bad("each ... if|unless <function> [arguments] [<number]");
+                    each.conditionBelow = below;
+                    each.conditionArgs.pop_back();
+                }
+                if (const std::size_t arrow = each.condition.rfind('>');
+                    arrow != std::string::npos && (arrow == 0 || arrow + 1 == each.condition.size()))
+                    return bad("each ... if|unless <Class>Function> [arguments]: a class and a function");
             }
             constexpr std::string_view kAmounts = "amounts=", kAmount = "{amount}";
             if (const auto word = std::ranges::find_if(command->args, [&](const std::string& w) { return w.starts_with(kAmounts); });
@@ -2199,6 +2210,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += (each.conditionNot ? " unless " : " if ") + each.condition;
         for (const std::string& arg : each.conditionArgs)
             text += " " + arg;
+        if (each.conditionBelow)
+            text += std::format(" <{}", *each.conditionBelow);
         text += "\n";
     }
     if (manifest.marker)

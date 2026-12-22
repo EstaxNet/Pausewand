@@ -20,7 +20,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <deque>
+#include <limits>
 #include <set>
 #include <format>
 #include <string>
@@ -44,6 +47,7 @@ constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before any
 
 const PwHost* g_host = nullptr;
 Object g_object;
+std::uintptr_t g_pawn = 0; // the player's character, as work last saw it (the holder's thread only): {pawn}
 
 // The lines of one label, under its switch; they may name several classes (two kinds of bell), all found by one walk.
 struct Group {
@@ -109,11 +113,50 @@ std::uintptr_t functionOf(const xm::unreal::Reader& ue, std::uintptr_t object, c
     return found->second;
 }
 
+// The value of type T at `at` (a parameter block's field, not aligned), as a number.
+template <typename T>
+double valueAt(const std::uint8_t* at)
+{
+    T value{};
+    std::memcpy(&value, at, sizeof(value));
+    return static_cast<double>(value);
+}
+
+// A function's answer read as a number, by its type; a bool, a byte, an enum or another type: its first byte (a flag).
+double answerOf(const std::uint8_t* at, const std::string& type)
+{
+    if (type == "IntProperty") {
+        return valueAt<std::int32_t>(at);
+    }
+    if (type == "Int64Property") {
+        return valueAt<std::int64_t>(at);
+    }
+    if (type == "UInt32Property") {
+        return valueAt<std::uint32_t>(at);
+    }
+    if (type == "FloatProperty") {
+        return valueAt<float>(at);
+    }
+    if (type == "DoubleProperty") {
+        return valueAt<double>(at);
+    }
+    return *at;
+}
+
+// Whether a condition's answer says to act: true (false after "unless"), or below its number for a count kept topped
+// up. No answer read (NaN): a flag counts as false, a count never acts (it would add without end).
+bool decides(const xm::ManifestEach& line, double answer)
+{
+    if (std::isnan(answer))
+        return !line.conditionBelow && line.conditionNot;
+    return (line.conditionBelow ? answer < *line.conditionBelow : answer != 0) != line.conditionNot;
+}
+
 // Calls `name` on the object; false if it could not (no such function, wrong arguments, an exception in the game),
-// said in the log, once for the same failure (the work retries). `returned`, if given, receives the first byte of the return value, or of the
-// first out parameter (a bool).
+// said in the log, once for the same failure (the work retries). `returned`, if given, receives the return value, or the
+// first out parameter (a bool), as a number; left as it was when the function has neither.
 bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& label, const std::string& name,
-            const std::vector<std::string>& args, bool* returned = nullptr)
+            const std::vector<std::string>& args, double* returned = nullptr)
 {
     const std::uintptr_t function = functionOf(ue, object, name);
     if (!function)
@@ -133,9 +176,16 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
         if (answer == fields.end())
             answer = std::ranges::find_if(fields, [](const auto& p) { return (p.flags & xm::unreal::kOutParm) && p.type == "BoolProperty"; });
         if (answer != fields.end())
-            *returned = params[static_cast<std::size_t>(answer->offset)] != 0;
+            *returned = answerOf(params.data() + answer->offset, answer->type);
     }
     return true;
+}
+
+// The line's arguments with "{pawn}" the player's character (its address, as calls read an object).
+std::vector<std::string> withPawn(std::vector<std::string> args)
+{
+    std::ranges::replace(args, std::string(xm::ManifestEach::kPawn), std::format("{:X}", g_pawn));
+    return args;
 }
 
 // A tag line's call: the ability system library's AddLooseGameplayTags (on) or RemoveLooseGameplayTags (off), the
@@ -165,27 +215,47 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
         const bool taken = tagCall(ue, object, line, false);
         return on && taken ? tagCall(ue, object, line, true) : taken;
     }
-    std::vector<std::string> args = on ? line.onArgs : line.offArgs;
+    std::vector<std::string> args = withPawn(on ? line.onArgs : line.offArgs);
     if (!line.amounts.empty())
         std::ranges::replace(args, std::string("{amount}"), line.amounts[on ? static_cast<std::size_t>(option) % line.amounts.size() : 0]);
     return callOn(ue, object, line.label, line.function, args);
+}
+
+// A command class's object ("Class>": its default one) a condition asks; 0 when there is none, said once. A class with
+// no object walks the whole object table at each look: not looked for again for a while.
+std::uintptr_t classObject(const xm::unreal::Reader& ue, const std::string& askedClass, const std::string& label)
+{
+    static std::unordered_map<std::string, std::chrono::steady_clock::time_point> missed; // the holder's thread only
+    const auto now = std::chrono::steady_clock::now();
+    if (const auto miss = missed.find(askedClass); miss != missed.end() && now - miss->second < kMissedAgain)
+        return 0;
+    const std::uintptr_t asked = g_object(ue, askedClass, g_pawn);
+    if (!asked && missed.insert_or_assign(askedClass, now).second) // said once
+        g_host->log(g_host, std::format("{}: no object {} to ask", label, askedClass).c_str());
+    return asked;
 }
 
 // Whether the line acts on the object now: its "if" function returns true (false after "unless"), or it has none.
 // The condition may also be a Bool field of the object, read (a flag no function tells: an item's bGone).
 bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
 {
-    bool yes = false;
     if (line.condition.empty())
         return true;
-    if (line.conditionArgs.empty())
+    // "Class>Function": that object asked instead of the one acted on.
+    constexpr double kUnread = std::numeric_limits<double>::quiet_NaN(); // no answer read: decides() acts on none
+    const std::size_t arrow = line.condition.rfind('>');
+    const bool elsewhere = arrow != std::string::npos;
+    if (!elsewhere && line.conditionArgs.empty())
         if (const auto field = objects::fieldOf(ue, ue.classOf(object), line.condition); field && field->type == "BoolProperty") {
             constexpr std::uint8_t kWholeByte = 0xFF; // a bool whose mask was not read: its byte
             std::uint8_t flag = 0;
             return g_host->read(object + static_cast<std::uintptr_t>(field->offset + field->boolByte), &flag, 1) &&
                    ((flag & (field->boolMask ? field->boolMask : kWholeByte)) != 0) != line.conditionNot;
         }
-    return callOn(ue, object, line.label, line.condition, line.conditionArgs, &yes) && yes != line.conditionNot;
+    const std::uintptr_t asked = elsewhere ? classObject(ue, line.condition.substr(0, arrow + 1), line.label) : object;
+    const std::string function = elsewhere ? line.condition.substr(arrow + 1) : line.condition;
+    double answer = kUnread;
+    return asked && callOn(ue, asked, line.label, function, withPawn(line.conditionArgs), &answer) && decides(line, answer);
 }
 
 // Whether an object already done still counts as done. After "when not" always: the call itself turns the answer (a
@@ -193,6 +263,28 @@ bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
 bool stillWanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
 {
     return line.conditionNot || wanted(ue, object, line);
+}
+
+// One object (">"): each line is a call of its own, asking its own condition (a stock of each item kept topped up); a
+// class's objects: its first line's condition says whether any is acted on.
+bool objectWanted(const Group& group, const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& first)
+{
+    return group.one || wanted(ue, object, first);
+}
+
+bool lineWanted(const Group& group, const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
+{
+    return !group.one || wanted(ue, object, line);
+}
+
+bool objectStillWanted(const Group& group, const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& first)
+{
+    return group.one || stillWanted(ue, object, first);
+}
+
+bool lineStillWanted(const Group& group, const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
+{
+    return !group.one || stillWanted(ue, object, line);
 }
 
 // Whether the object is within `metres` of the character (0: no limit); where either is not known, not yet.
@@ -224,7 +316,8 @@ void startLook(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, 
     // back.
     std::erase_if(group.applied, [&](std::uintptr_t object) { return !ue.itemOf(object); });
     for (auto it = group.applied.begin(); it != group.applied.end();)
-        if (const auto* line = group.lineFor(ue.classOf(*it)); line && stillWanted(ue, *it, *line))
+        // One object (">"): kept while it is there, each line's own condition asked when it acts or is undone.
+        if (const auto* line = group.lineFor(ue.classOf(*it)); line && (group.one || stillWanted(ue, *it, *line)))
             it = std::next(it);
         else
             it = group.applied.erase(it);
@@ -287,12 +380,12 @@ void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t paw
         group.pending.pop_front();
         const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
         const auto* first = group.lineFor(objectClass);
-        if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, first->nearMetres) || !wanted(ue, object, *first))
+        if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, first->nearMetres) || !objectWanted(group, ue, object, *first))
             continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
         // Each call may wait seconds for the game thread: the rest not made once the switch is off or a load took the
         // character away (a library's object outlives the world, nothing else would stop them).
         for (std::size_t l = 0; l < group.lines.size() && group.isOn() && objects::alive(ue, *g_host, pawn, group.pawnIndex); ++l)
-            if (group.acts(l, objectClass) && !act(ue, object, group.lines[l], true, option))
+            if (group.acts(l, objectClass) && lineWanted(group, ue, object, group.lines[l]) && !act(ue, object, group.lines[l], true, option))
                 group.missedAt = now; // read for ">" only: the next round later
         group.applied.insert(object);
     }
@@ -307,16 +400,17 @@ void undoSome(Group& group, const xm::unreal::Reader& ue)
         group.applied.erase(group.applied.begin());
         const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
         const auto* first = group.lineFor(objectClass);
-        if (!first || unsettled(ue, object) || !stillWanted(ue, object, *first))
+        if (!first || unsettled(ue, object) || !objectStillWanted(group, ue, object, *first))
             continue;
         for (std::size_t l = 0; l < group.lines.size(); ++l)
-            if (group.acts(l, objectClass) && group.lines[l].restores)
+            if (group.acts(l, objectClass) && group.lines[l].restores && lineStillWanted(group, ue, object, group.lines[l]))
                 act(ue, object, group.lines[l], false, 0);
     }
 }
 
 void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
+    g_pawn = pawn;
     // A new character: a load. What was done belongs to a world gone; nothing done until this one is in place.
     const auto now = std::chrono::steady_clock::now();
     if (const std::int32_t index = objects::indexOf(*g_host, pawn); pawn != group.pawn || index != group.pawnIndex) {

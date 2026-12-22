@@ -314,16 +314,22 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 ## Calling a function on many objects
 
 ```
-each <label> <class> <function> [arguments] [/ arguments] [near <metres>] [if|unless <function> [arguments]]
+each <label> <class> <function> [arguments] [/ arguments] [near <metres>] [if|unless <function> [arguments] [<number]]
 ```
 
 While the switch is on, the function is called once on every object of that class (that class exactly), and on the
-ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one walk; the first line of a class gives the condition for its objects. After `/`, the arguments of a call made when the switch goes off. After `if`, a function of
+ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one walk; the first line of a class gives the condition for its objects (on one object, `Class>`, each line asks its own). After `/`, the arguments of a call made when the switch goes off. After `if`, a function of
 the object, with its arguments, that returns true for the objects to act on (false after `unless`); an object for
 which that changes is left, and acted on again when it changes back (looked at every 2 s). So a flag the game clears
 is set again. The condition may name a Bool field of the object instead of a function (a flag no function tells). After
 `near`, only the objects within that many metres of the character, the others once it comes close: items picked up
-as the character walks by.
+as the character walks by. A condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a
+last word `<number` makes it a count: the function returns a number, held while below that one. `{pawn}`, among any
+arguments, is the player's character. So a stock is kept topped up, one added every 2 s while fewer are carried:
+
+```
+each "Infinite medkits" Console> AddItem text:Medkit 1 if ItemLibrary>CountOf {pawn} text:Medkit <10
+```
 
 ```
 each "Travel from anywhere" Quests_C SetFlag text:map_open true unless HasFlag text:map_open

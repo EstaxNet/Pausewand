@@ -15,6 +15,7 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: listed items named by localization keys (`title=<namespace>:<key>`), their pictures given by path
   (`pictures=`), and a listed catalog that only adds (no `remove` line).
 - Unreal kit: a map from a virtual texture whose tiles are not packed (Unreal 5), read from its file as they are.
+- Unreal kit: an each line's condition may ask another object (`Class>Function`) for a count, held while below a number (`<10`), with `{pawn}` the player's character: a stock kept topped up.
 - pwcheck: a manifest's `include <file>` lines (generated lines kept in a file of their own) read in place, as the creator tools seal them.
 - Unreal kit: map places given by their world location (`map place "<label>" at=<x>,<y>,<z>`), for a game whose places are in no DataTable; clicked twice, the character goes there. With `map pins inline` and `type=`, the map's pins written the same way, each of its `map pin` line's kind; with `state=saves:<folder>` and `id=`, a pin is shown only while the newest save there holds its spawn (taken ones gone).
 - Unreal kit: a held number with `+clear` does not give back what the field held before (bleeding, radiation), and a choice of amounts whose first is 1 reads ×1.5, not +1.5.
