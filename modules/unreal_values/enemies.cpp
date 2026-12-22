@@ -40,6 +40,8 @@ std::optional<xm::ManifestHostiles> g_hostiles;
 Calls g_calls;
 bool g_superDamage = false;
 std::atomic<bool> g_superDamageOn = false; // the switch just turned on: what was seen before is forgotten
+constexpr unsigned long long kNoSetLookMs = 10000; // a character found without a health object: looked at again after this
+constexpr std::size_t kMostKnownCharacters = 4096; // the characters' health objects kept, at most
 constexpr double kKillRangeCm = 4000; // Kill nearby enemies: within 40 m (its description says so)
 
 // The holder's thread only.
@@ -102,9 +104,23 @@ std::optional<Health> healthOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 
 // The character a health object belongs to: its owner (an attribute set, a stats component), or the object itself when
 // the enemies line names the characters' own class (their health kept on them: "+0x650>+0x148").
+// Whether the enemies line names the characters' own class (a Pawn's): their health kept on them, each its own "set".
+// Asked once the class is loaded.
+bool healthOnCharacters(const xm::unreal::Reader& ue)
+{
+    static int known = -1; // the holder's thread only: -1 not known yet
+    if (known < 0)
+        if (const std::uintptr_t lineClass = ue.findClass(g_line.setClass)) {
+            known = 0;
+            for (std::uintptr_t c = lineClass; c && !known; c = ue.superOf(c))
+                known = ue.nameOf(c) == "Pawn";
+        }
+    return known > 0;
+}
+
 std::uintptr_t characterOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 {
-    return ue.isA(set, "Pawn") ? set : ue.outerOf(set);
+    return healthOnCharacters(ue) ? set : ue.outerOf(set);
 }
 
 // Kills the character a set belongs to: the line's kill function called on it (a hit the game takes as mortal, its own
@@ -359,16 +375,16 @@ std::uintptr_t setOwnedBy(const xm::unreal::Reader& ue, std::uintptr_t character
     static std::unordered_map<std::uintptr_t, Known> known; // the holder's thread only
     if (g_line.setClass.empty() || !character)
         return 0;
-    if (ue.isA(character, g_line.setClass)) // the line names the characters' own class: their health kept on them
-        return character;
+    if (healthOnCharacters(ue))
+        return ue.isA(character, g_line.setClass) ? character : 0;
     const unsigned long long now = GetTickCount64();
     if (const auto found = known.find(character); found != known.end()) {
         if (found->second.set && ue.itemOf(found->second.set) && characterOf(ue, found->second.set) == character)
             return found->second.set;
-        if (!found->second.set && now - found->second.lookedAt < 10000)
+        if (!found->second.set && now - found->second.lookedAt < kNoSetLookMs)
             return 0;
     }
-    if (known.size() > 4096) // characters come and go: what was kept for the gone ones is dropped now and then
+    if (known.size() > kMostKnownCharacters) // characters come and go: what was kept for the gone ones is dropped now and then
         known.clear();
     return (known[character] = {ue.ownedBy(character, g_line.setClass), now}).set;
 }
