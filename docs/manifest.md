@@ -176,8 +176,9 @@ hold <label> +grant <owner> <gameplay effect class>
 Lines that make the same switch text share one switch: "Infinite Health" can hold the health of the human form and of
 another form at once, and a quoted `"Super damage"` can group several values.
 
-A **value** (a `hold` line without a flag) is held while its switch is on. `kind` is `float`, `int32` or `gas` (a Gameplay Ability System attribute:
-base and current values both held). `hold` is a field of the owner to copy (`MaxHealth`), two fields multiplied
+A **value** (a `hold` line without `+effect` or `+grant`) is held while its switch is on. `kind` is `float`, `int32`, `gas` (a Gameplay Ability System attribute:
+base and current values both held) or `flag` (`flag =4`: only those bits of a 4-byte field set, the others left to the
+game, and given back as they were). `hold` is a field of the owner to copy (`MaxHealth`), two fields multiplied
 (`PointsPerStep*GaugeStepCount`: a max made of segments; `float` or `gas`), or `=` and a number (`=0`, for a
 "damage taken" counter). With a max field, `regen=<percent>` makes it a regeneration instead (`float` or
 `gas`): the field is raised toward its max by that percent of it each second, never past it, and left alone at 0 (a
@@ -327,8 +328,8 @@ acted on again when it changes back (looked at every 2 s). So a flag the game cl
 name a Bool field of the object instead of a function (a flag no function tells). After `near`, only the objects
 within that many metres of the character, the others once it comes close: items picked up as the character walks by. A
 condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a last word `<number` makes
-it a count: the function returns a number, held while below that one. `{pawn}`, among any arguments, is the player's
-character. So a stock is kept topped up, one added every 2 s while fewer are carried:
+it a count: the function returns a number, held while below that one (`0<120`: and above 0, so that only the kinds
+carried are topped up). `{pawn}`, among any arguments, is the player's character. So a stock is kept topped up, one added every 2 s while fewer are carried:
 
 ```
 each "Infinite medkits" Console> AddItem text:Medkit 1 if ItemLibrary>CountOf {pawn} text:Medkit <10

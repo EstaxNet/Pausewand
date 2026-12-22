@@ -91,9 +91,12 @@ private:
     void setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
     void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
+    void writeHeld(const Item& item); // a value switched on
+    void followMoved(const Reader& ue, std::uintptr_t pawn, Item& item);
     void giveBack(Item& item); // a value with a number, switched off
     void holdAroundOwn(Item& item); // a scale line with own=
     void raise(const Reader& ue, Item& item); // a regen value's pass
+    void giveOwed(const Reader& ue, Item& item); // what it owes, by the game's function
     float maxOf(const Item& item) const;      // a float value's max, its max field (times the second, "A*B")
     void removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick);
     void grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsigned tick);

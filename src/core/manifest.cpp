@@ -688,6 +688,8 @@ std::optional<ManifestWeights> parseWeights(const std::string& rest, int number,
 
 // hold <label> <owner class> <field> <kind> [max field | =number]; nullopt and `error` set if malformed.
 
+constexpr std::string_view kKinds[] = {"float", "int32", "gas", "flag"}; // a value's, in ValueKind's order
+
 // What hold and scale lines start with: the label (one word, or a quoted phrase that is the switch's whole text), the
 // owner, the field and the kind; `parts` left at what follows.
 bool readValueHead(const std::string& rest, ManifestValue& value, std::string& kind, std::istringstream& parts)
@@ -696,6 +698,14 @@ bool readValueHead(const std::string& rest, ManifestValue& value, std::string& k
     value.whole = takeQuoted(remaining, value.label);
     parts.str(std::string(remaining));
     return (value.whole || parts >> value.label) && (parts >> value.owner >> value.field >> kind);
+}
+
+// Whether a value's number names bits to hold: a whole one, not 0, within the 31 lowest.
+bool namesBits(const ManifestValue& value)
+{
+    constexpr double kMostBits = 0x7FFFFFFF;
+    const double bits = value.constant.value_or(0);
+    return bits >= 1 && bits <= kMostBits && bits == std::floor(bits);
 }
 
 // A hold line's value: `rest` its label and payload, `regen` its regen= option's list ("" without).
@@ -708,16 +718,12 @@ std::optional<ManifestValue> parseValue(const std::string& rest, std::string reg
         error = std::format("line {}: hold <label> <owner class> <field> <kind> [max field]", number);
         return std::nullopt;
     }
-    if (kind == "float")
-        value.kind = ValueKind::Float;
-    else if (kind == "int32")
-        value.kind = ValueKind::Int32;
-    else if (kind == "gas")
-        value.kind = ValueKind::Gas;
-    else {
-        error = std::format("line {}: kind is float, int32 or gas, not {}", number, kind);
+    const auto named = std::ranges::find(kKinds, std::string_view(kind));
+    if (named == std::end(kKinds)) {
+        error = std::format("line {}: kind is float, int32, gas or flag, not {}", number, kind);
         return std::nullopt;
     }
+    value.kind = static_cast<ValueKind>(named - std::begin(kKinds));
     std::string hold;
     parts >> hold;
     if (hold.starts_with('=')) {
@@ -739,6 +745,10 @@ std::optional<ManifestValue> parseValue(const std::string& rest, std::string reg
                 return std::nullopt;
             }
         }
+    }
+    if (value.kind == ValueKind::Flag && !namesBits(value)) {
+        error = std::format("line {}: a flag is held at its bits: hold <label> <owner class> <field> flag =<whole number>", number);
+        return std::nullopt;
     }
     // regen=<percent>,...: the field raised toward its max field by that much of it per second (several: the player's
     // choice, from the slowest up).
@@ -1406,6 +1416,26 @@ bool isCondition(const std::string& word)
     return word == "if" || word == "unless";
 }
 
+// A condition's last word taken off its arguments when it makes it a count: "<n", held while below n, or "m<n", and above
+// m. Another word with a "<" in it is an argument. False for a count that reads wrong.
+bool takeCount(ManifestEach& each)
+{
+    if (each.conditionArgs.empty())
+        return true;
+    const std::string_view last = each.conditionArgs.back();
+    const std::size_t sign = last.find('<');
+    double above = 0, below = 0;
+    if (sign == std::string_view::npos || (sign && !readNumber(last.substr(0, sign), above)))
+        return true;
+    if (!readNumber(last.substr(sign + 1), below) || !std::isfinite(below) || (sign && !(above < below)))
+        return false;
+    each.conditionBelow = below;
+    if (sign)
+        each.conditionAbove = above;
+    each.conditionArgs.pop_back();
+    return true;
+}
+
 // An each line's condition, taken off the end of its arguments into `each`; "", or what the line should be.
 std::string takeCondition(std::vector<std::string>& args, ManifestEach& each)
 {
@@ -1419,14 +1449,8 @@ std::string takeCondition(std::vector<std::string>& args, ManifestEach& each)
     each.condition = *word;
     each.conditionArgs.assign(word + 1, args.end());
     args.erase(when, args.end());
-    constexpr char kBelow = '<'; // a condition's last word "<n": a count, held while below n
-    if (!each.conditionArgs.empty() && each.conditionArgs.back().starts_with(kBelow)) {
-        double below = 0;
-        if (!readNumber(std::string_view(each.conditionArgs.back()).substr(1), below) || !std::isfinite(below))
-            return "each ... if|unless <function> [arguments] [<number]";
-        each.conditionBelow = below;
-        each.conditionArgs.pop_back();
-    }
+    if (!takeCount(each))
+        return "each ... if|unless <function> [arguments] [<number, or number<number]";
     if (const std::size_t arrow = each.condition.rfind('>');
         arrow != std::string::npos && (arrow == 0 || arrow + 1 == each.condition.size()))
         return "each ... if|unless <Class>Function> [arguments]: a class and a function";
@@ -2034,9 +2058,16 @@ std::string ManifestSummon::shownTitle() const
     return name;
 }
 
+// What a scale line does with its factor, as its end says it: times the field's own value, less it, or an offset added.
+static std::string scaleUse(const ManifestValue::Scale& scale)
+{
+    if (scale.times)
+        return scale.own ? std::format(" times own={}", *scale.own) : " times";
+    return scale.less ? " less" : std::format(" {}", scale.offset);
+}
+
 std::string toLine(const ManifestValue& value)
 {
-    static constexpr const char* kKinds[] = {"float", "int32", "gas"};
     std::string regen = value.clear ? " +clear" : "";
     for (const double percent : value.regen)
         regen += std::format("{}{}", regen.empty() ? " regen=" : ",", percent);
@@ -2045,7 +2076,7 @@ std::string toLine(const ManifestValue& value)
     if (value.scale) {
         line += value.scale->factors.empty() ? std::format(" {} {} {}", value.scale->lowest, value.scale->highest, value.scale->step)
                                              : " " + syntax::factorsText(value.scale->factors);
-        line += value.scale->times ? value.scale->own ? std::format(" times own={}", *value.scale->own) : std::string(" times") : value.scale->less ? std::string(" less") : std::format(" {}", value.scale->offset);
+        line += scaleUse(*value.scale);
         if (value.scale->slider)
             line += " slider";
     } else if (value.constant)
@@ -2307,7 +2338,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += (each.conditionNot ? " unless " : " if ") + each.condition;
         for (const std::string& arg : each.conditionArgs)
             text += " " + arg;
-        if (each.conditionBelow)
+        if (each.conditionAbove)
+            text += std::format(" {}<{}", *each.conditionAbove, *each.conditionBelow);
+        else if (each.conditionBelow)
             text += std::format(" <{}", *each.conditionBelow);
         text += "\n";
     }

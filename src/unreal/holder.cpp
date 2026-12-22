@@ -150,6 +150,21 @@ GrantCall grantCall(const Reader& ue, std::uintptr_t owner, std::uintptr_t effec
     return out;
 }
 
+std::uint32_t flagBits(const ManifestValue& value)
+{
+    return static_cast<std::uint32_t>(*value.constant);
+}
+
+// Those `bits` of the 4 bytes there set as in `to`, the others left as the game has them.
+void writeFlag(const Access& access, std::uintptr_t address, std::uint32_t bits, std::uint32_t to)
+{
+    std::uint32_t now = 0;
+    if (!access.read(address, &now, sizeof now) || (now & bits) == to)
+        return;
+    now = (now & ~bits) | to;
+    access.write(address, &now, sizeof now);
+}
+
 // A value's number written: an attribute's base value too, otherwise the game computes the current one again.
 void writeNumber(const Access& access, std::uintptr_t address, ValueKind kind, float number)
 {
@@ -411,6 +426,31 @@ float Holder::maxOf(const Item& item) const
     return max * times;
 }
 
+// The health a regen value owes, given through the game's own function (`by`); still owed when the call fails.
+void Holder::giveOwed(const Reader& ue, Item& item)
+{
+    const ManifestValue& value = *item.value;
+    if (processEventSlot_ < 0 || !hook(ue)) {
+        report(access_, item.lastReport, value.label + ": no ProcessEvent slot, the game's function cannot be called");
+        return;
+    }
+    if (!item.regenFunction && !(item.regenFunction = calls::findFunction(ue, ue.classOf(item.owner), value.regenBy))) {
+        report(access_, item.lastReport, std::format("{}: no {} on its owner", value.label, value.regenBy));
+        return;
+    }
+    std::vector<std::string> args = value.regenArgs;
+    std::ranges::replace(args, std::string(kRegenAmount), std::format("{}", item.regenOwed));
+    std::vector<std::uint8_t> params;
+    std::string failed = calls::fillParams(ue, access_.read, item.regenFunction, args, params);
+    if (failed.empty())
+        failed = calls::call(item.owner, item.regenFunction, params.data());
+    if (!failed.empty()) {
+        report(access_, item.lastReport, std::format("{}: {} {}", value.label, value.regenBy, failed));
+        return;
+    }
+    item.regenOwed = 0;
+}
+
 // A regen value raised toward its max by the time gone since its last pass: a float, or an attribute's current value and
 // its base, or (`by`) the game's own function given the health due once a second. Left alone full, or at 0 (a death is
 // the game's).
@@ -443,25 +483,7 @@ void Holder::raise(const Reader& ue, Item& item)
         if (now - item.regenCalled < kCallEvery)
             return;
         item.regenCalled = now;
-        if (processEventSlot_ < 0 || !hook(ue)) {
-            report(access_, item.lastReport, value.label + ": no ProcessEvent slot, the game's function cannot be called");
-            return;
-        }
-        if (!item.regenFunction && !(item.regenFunction = calls::findFunction(ue, ue.classOf(item.owner), value.regenBy))) {
-            report(access_, item.lastReport, std::format("{}: no {} on its owner", value.label, value.regenBy));
-            return;
-        }
-        std::vector<std::string> args = value.regenArgs;
-        std::ranges::replace(args, std::string(kRegenAmount), std::format("{}", item.regenOwed));
-        std::vector<std::uint8_t> params;
-        std::string failed = calls::fillParams(ue, access_.read, item.regenFunction, args, params);
-        if (failed.empty())
-            failed = calls::call(item.owner, item.regenFunction, params.data());
-        if (!failed.empty()) {
-            report(access_, item.lastReport, std::format("{}: {} {}", value.label, value.regenBy, failed));
-            return;
-        }
-        item.regenOwed = 0;
+        giveOwed(ue, item);
         return;
     }
     writeNumber(access_, item.address, value.kind, std::min(max, have + max * rate));
@@ -489,11 +511,52 @@ void Holder::holdAroundOwn(Item& item)
 // A value with a number switched off: its field given what it held before (a multiplier, a speed).
 void Holder::giveBack(Item& item)
 {
+    if (std::exchange(item.savedAt, 0) != item.address)
+        return; // kept from a field no longer this one
+    const ManifestValue& value = *item.value;
+    if (value.kind == ValueKind::Flag) { // its bits only: the others stay as the game has them now
+        std::uint32_t was = 0;
+        std::memcpy(&was, item.saved, sizeof was);
+        writeFlag(access_, item.address, flagBits(value), was & flagBits(value));
+        return;
+    }
     // shortcut: a change the game made to the field while the switch was on is lost; fine for the multipliers
     // and speeds such lines hold.
-    if (item.savedAt == item.address)
-        access_.write(item.savedAt + keptFrom(item.value->kind), item.saved, keptSize(item.value->kind));
-    item.savedAt = 0;
+    access_.write(item.address + keptFrom(value.kind), item.saved, keptSize(value.kind));
+}
+
+// What a value switched on holds, written: a flag's bits, else its factor's number, its own or its maximum.
+void Holder::writeHeld(const Item& item)
+{
+    const ManifestValue& value = *item.value;
+    if (value.kind == ValueKind::Flag) {
+        writeFlag(access_, item.address, flagBits(value), flagBits(value));
+        return;
+    }
+    if (value.kind == ValueKind::Int32) {
+        std::int32_t held = static_cast<std::int32_t>(value.constant.value_or(0));
+        if (!value.constant)
+            access_.read(item.max, &held, 4);
+        access_.write(item.address, &held, 4);
+        return;
+    }
+    const float held = value.source ? scaled(value, chosen(value.source), item.saved)
+                       : value.constant ? static_cast<float>(*value.constant)
+                                      : maxOf(item);
+    writeNumber(access_, item.address, value.kind, held);
+}
+
+// A value behind a map the game rebuilt, or a native pointer that changed: found again.
+void Holder::followMoved(const Reader& ue, std::uintptr_t pawn, Item& item)
+{
+    if (!item.mapField)
+        return;
+    std::uintptr_t data = 0;
+    access_.read(item.mapField, &data, 8);
+    if (data == item.mapData)
+        return;
+    item.lastReport.clear(); // say where it is found again
+    resolve(ue, pawn, item);
 }
 
 // The values switched on: the maximum, or the number, written into each. An attribute of the Gameplay Ability System
@@ -513,14 +576,7 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             item->regenOwed = 0;
             continue;
         }
-        if (item->mapField) { // a map rebuilt by the game, or a native pointer changed: the value moved
-            std::uintptr_t data = 0;
-            access_.read(item->mapField, &data, 8);
-            if (data != item->mapData) {
-                item->lastReport.clear(); // say where it is found again
-                resolve(ue, pawn, *item);
-            }
-        }
+        followMoved(ue, pawn, *item);
         if (!item->ready())
             continue;
         const ManifestValue& value = *item->value;
@@ -532,17 +588,7 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             raise(ue, *item);
             continue;
         }
-        if (value.kind == ValueKind::Int32) {
-            std::int32_t held = static_cast<std::int32_t>(value.constant.value_or(0));
-            if (!value.constant)
-                access_.read(item->max, &held, 4);
-            access_.write(item->address, &held, 4);
-            continue;
-        }
-        const float held = value.source ? scaled(value, chosen(value.source), item->saved)
-                           : value.constant ? static_cast<float>(*value.constant)
-                                          : maxOf(*item);
-        writeNumber(access_, item->address, value.kind, held);
+        writeHeld(*item);
     }
 }
 

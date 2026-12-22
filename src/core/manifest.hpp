@@ -83,7 +83,7 @@
 
 namespace xm {
 
-enum class ValueKind { Float, Int32, Gas };
+enum class ValueKind { Float, Int32, Gas, Flag }; // Flag: bits of 4 bytes, the number's; the others left to the game
 
 constexpr std::string_view kRegenAmount = "{amount}"; // a regen's `by` call: where the health due goes
 
@@ -431,6 +431,7 @@ struct ManifestEach {
     // kept topped up). A condition "Class>Function" asks that other object (a command class's, as a line's own) instead
     // of the one acted on; "{pawn}" among any arguments is the player's character.
     std::optional<double> conditionBelow;
+    std::optional<double> conditionAbove; // "m<n": and above m (0<120: only what is carried); never without conditionBelow
     static constexpr std::string_view kPawn = "{pawn}"; // among any arguments: the player's character
     // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
     // first is the game's own: called with it once when the choice comes back to it.

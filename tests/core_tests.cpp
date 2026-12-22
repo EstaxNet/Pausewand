@@ -1496,6 +1496,12 @@ static void manifestParsing()
     const auto regen = parseManifest("hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth\n", error);
     CHECK(regen && regen->values.size() == 1 && (regen->values[0].regen == std::vector<double>{2.5}) &&
           xm::toLine(regen->values[0]) == "hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth");
+    // A flag: only its bits held, a whole number of them.
+    const std::string bit = "hold \"Infinite ammo\" - +0x650>+0x13C flag =4";
+    const auto flagged = parseManifest(bit + "\n", error);
+    CHECK(flagged && flagged->values[0].kind == ValueKind::Flag && flagged->values[0].constant == 4.0 && xm::toLine(flagged->values[0]) == bit);
+    for (const char* wrong : {"", " Most", " =0", " =1.5", " =-4"})
+        CHECK(!parseManifest(std::format("hold Ammo - +0x13C flag{}\n", wrong), error) && error.contains("flag =<whole number>"));
     // A state cleared, its old value not given back: with a number only.
     const auto cleared = parseManifest("hold \"No bleeding\" +clear - +0x650>+0x158 float =0\n", error);
     CHECK(cleared && cleared->values.size() == 1 && cleared->values[0].clear && cleared->values[0].owner == "-" &&
@@ -2221,6 +2227,13 @@ static void eachLines()
     CHECK(stocked && stocked->eaches[0].condition == "Library>CountOf" && stocked->eaches[0].conditionBelow == 5.0 &&
           (stocked->eaches[0].conditionArgs == std::vector<std::string>{"{pawn}", "text:Medkit"}) && toText(*stocked).contains(topUp));
     CHECK(!parseManifest("each Stock Console> AddItem 1 if Library>CountOf <five\n", error) && error.contains("<number"));
+    const std::string carriedOnly = "each Ammo Console> AddItem text:Round 30 if Library>CountOf {pawn} text:Round 0<120\n";
+    const auto carried = parseManifest(carriedOnly, error);
+    CHECK(stocked && !stocked->eaches[0].conditionAbove && carried && carried->eaches[0].conditionAbove == 0.0 &&
+          carried->eaches[0].conditionBelow == 120.0 && carried->eaches[0].conditionArgs.size() == 2 && toText(*carried).contains(carriedOnly));
+    CHECK(!parseManifest("each Stock Console> AddItem 1 if Library>CountOf 9<5\n", error) && error.contains("number<number"));
+    const auto argument = parseManifest("each Stock Console> AddItem 1 if Library>CountOf text:a<b\n", error);
+    CHECK(argument && !argument->eaches[0].conditionBelow && argument->eaches[0].conditionArgs.size() == 1);
     CHECK(!parseManifest("each Stock Console> AddItem 1 if Library> <5\n", error) && error.contains("a class and a function"));
     // A tag line: loose gameplay tags on each object of the class while on, round-tripping as written.
     const auto tagged = parseManifest("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n", error);

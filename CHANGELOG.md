@@ -15,8 +15,9 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: listed items named by localization keys (`title=<namespace>:<key>`), their pictures given by path
   (`pictures=`), and a listed catalog that only adds (no `remove` line).
 - Unreal kit: a map from a virtual texture whose tiles are not packed (Unreal 5), read from its file as they are.
-- Unreal kit: an each line's condition may ask another object (`Class>Function`) for a count, held while below a number (`<10`), with `{pawn}` the player's character: a stock kept topped up.
+- Unreal kit: an each line's condition may ask another object (`Class>Function`) for a count, held while below a number (`<10`), with `{pawn}` the player's character: a stock kept topped up; `0<120` tops up only what is carried.
 - Unreal kit: a map place of the manifest's own, clicked twice, sets the character down on the floor under it once the ground is in, rather than letting it fall from the data's altitude (a shelter's is its volume's middle).
+- Unreal kit: a value may be held as a flag (`hold ... flag =4`): only those bits set, the field's others left to the game.
 - Unreal kit: a listed catalog's items show numbers too (weight, price), given by the manifest (`detail Weight Bread=0.2,Medkit=0.1`).
 - Unreal kit: an each line may call another function when its switch goes off (`off=<function>`).
 - Unreal kit: a summoner's words `{x}`, `{y}`, `{z}` and `{facing}`, for a function taking the place and the facing as numbers.
