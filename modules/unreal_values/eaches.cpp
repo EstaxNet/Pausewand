@@ -185,10 +185,30 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
     return true;
 }
 
-// The line's arguments with "{pawn}" the player's character (its address, as calls read an object).
-std::vector<std::string> withPawn(std::vector<std::string> args)
+// The whole number at a "{pawn>...}" word's place in the character; nullopt when a step is unread, or it is none (-1).
+std::optional<std::int32_t> pawnNumber(const std::vector<std::int32_t>& path)
 {
-    std::ranges::replace(args, std::string(xm::ManifestEach::kPawn), std::format("{:X}", g_pawn));
+    std::uintptr_t at = g_pawn;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i)
+        if (!g_host->read(at + static_cast<std::uintptr_t>(path[i]), &at, sizeof at) || !at)
+            return std::nullopt;
+    std::int32_t number = -1;
+    return g_host->read(at + static_cast<std::uintptr_t>(path.back()), &number, sizeof number) && number != -1 ? std::optional(number) : std::nullopt;
+}
+
+// The line's arguments with "{pawn}" the player's character (its address, as calls read an object) and "{pawn>...}" the
+// numbers kept there; nullopt when one is none: no call to make.
+std::optional<std::vector<std::string>> withPawn(std::vector<std::string> args)
+{
+    for (std::string& arg : args)
+        if (arg == xm::ManifestEach::kPawn)
+            arg = std::format("{:X}", g_pawn);
+        else if (const auto path = xm::pawnPath(arg)) {
+            const auto number = pawnNumber(*path);
+            if (!number)
+                return std::nullopt;
+            arg = std::to_string(*number);
+        }
     return args;
 }
 
@@ -210,7 +230,8 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
     return failed.empty();
 }
 
-// The line's call on the object: its function with the on or off arguments, or a tag line's. False if it failed.
+// The line's call on the object: its function with the on or off arguments, or a tag line's. False if it failed; one
+// with no number to give (nothing worn there) has nothing to do.
 bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on, int option)
 {
     // Loose tags count their adds, and the work acts on an object again (every 2 s, after a load): taken off first
@@ -219,11 +240,13 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
         const bool taken = tagCall(ue, object, line, false);
         return on && taken ? tagCall(ue, object, line, true) : taken;
     }
-    std::vector<std::string> args = withPawn(on ? line.onArgs : line.offArgs);
+    auto args = withPawn(on ? line.onArgs : line.offArgs);
+    if (!args)
+        return true;
     if (!line.amounts.empty())
-        std::ranges::replace(args, std::string(xm::ManifestEach::kAmount), line.amounts[on ? static_cast<std::size_t>(option) % line.amounts.size() : 0]);
+        std::ranges::replace(*args, std::string(xm::ManifestEach::kAmount), line.amounts[on ? static_cast<std::size_t>(option) % line.amounts.size() : 0]);
     const std::string& function = on || line.offFunction.empty() ? line.function : line.offFunction;
-    return callOn(ue, object, line.label, function, args);
+    return callOn(ue, object, line.label, function, *args);
 }
 
 // A command class's object ("Class>": its default one) a condition asks; 0 when there is none, said once. A class with
@@ -259,8 +282,9 @@ bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
         }
     const std::uintptr_t asked = elsewhere ? classObject(ue, line.condition.substr(0, arrow + 1), line.label) : object;
     const std::string function = elsewhere ? line.condition.substr(arrow + 1) : line.condition;
+    const auto args = withPawn(line.conditionArgs);
     double answer = kUnread;
-    return asked && callOn(ue, asked, line.label, function, withPawn(line.conditionArgs), &answer) && decides(line, answer);
+    return asked && args && callOn(ue, asked, line.label, function, *args, &answer) && decides(line, answer);
 }
 
 // Whether an object already done still counts as done. After "when not" always: the call itself turns the answer (a

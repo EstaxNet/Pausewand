@@ -433,6 +433,9 @@ struct ManifestEach {
     std::optional<double> conditionBelow;
     std::optional<double> conditionAbove; // "m<n": and above m (0<120: only what is carried); never without conditionBelow
     static constexpr std::string_view kPawn = "{pawn}"; // among any arguments: the player's character
+    // "{pawn>+0x650>+0x678>+0x220}", among any arguments: the whole number (4 bytes) kept natively there, each step but
+    // the last a pointer followed (the number of the item worn). None (-1, or a step unread): the call is not made.
+    static constexpr std::string_view kPawnPath = "{pawn>";
     // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
     // first is the game's own: called with it once when the choice comes back to it.
     std::vector<std::string> amounts;
@@ -635,6 +638,9 @@ struct RawField {
     std::string entry;
 };
 std::optional<RawField> rawField(std::string_view field);
+
+// The offsets of an each line's "{pawn>+0x..>+0x..}" word (kPawnPath), first to last; nullopt when not so written.
+std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word);
 
 // A factors= choice's field in a table of the game's executable, its class the word `exe`: "0x1234560[/24].0x8>0x80:half",
 // the table (data, count) at `table` from the executable's base, in each of its entries of `stride` bytes the pointer at

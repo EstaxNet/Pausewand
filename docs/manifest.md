@@ -329,7 +329,8 @@ name a Bool field of the object instead of a function (a flag no function tells)
 within that many metres of the character, the others once it comes close: items picked up as the character walks by. A
 condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a last word `<number` makes
 it a count: the function returns a number, held while below that one (`0<120`: and above 0, so that only the kinds
-carried are topped up). `{pawn}`, among any arguments, is the player's character. So a stock is kept topped up, one added every 2 s while fewer are carried:
+carried are topped up). `{pawn}`, among any arguments, is the player's character; `{pawn>+0x650>+0x678>+0x220}`, the whole number kept out of
+reflection there, each step but the last a pointer followed (the number of the item worn; -1 is none, and the call is not made). So a stock is kept topped up, one added every 2 s while fewer are carried:
 
 ```
 each "Infinite medkits" Console> AddItem text:Medkit 1 if ItemLibrary>CountOf {pawn} text:Medkit <10

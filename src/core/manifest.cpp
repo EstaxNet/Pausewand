@@ -1003,6 +1003,25 @@ std::optional<RawField> rawField(std::string_view field)
     return RawField{.offset = offset[0], .size = bytes};
 }
 
+std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
+{
+    if (!word.starts_with(ManifestEach::kPawnPath) || !word.ends_with('}'))
+        return std::nullopt;
+    word.remove_prefix(ManifestEach::kPawnPath.size());
+    word.remove_suffix(1);
+    std::vector<std::string> steps;
+    for (std::size_t start = 0; start <= word.size();) {
+        const std::size_t end = std::min(word.find('>', start), word.size());
+        const std::string_view step = word.substr(start, end - start);
+        if (!step.starts_with('+'))
+            return std::nullopt;
+        steps.emplace_back(step.substr(1));
+        start = end + 1;
+    }
+    std::vector<std::int32_t> offsets;
+    return parseOffsets(steps, 0, offsets) ? std::optional(offsets) : std::nullopt;
+}
+
 std::optional<ExeField> exeField(std::string_view field)
 {
     constexpr std::int32_t kMostInner = 0x10000, kLargestEntry = 1024, kPointer = 8, kHalf = 2; // bytes
@@ -1543,6 +1562,8 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
     // "when" was this line's condition word: read as an argument now, it would call the game with it.
     if (std::ranges::contains(args, std::string("when")))
         return "each ... if|unless <function of the object>: \"when\" is no longer read";
+    if (std::ranges::any_of(args, [](const std::string& w) { return w.starts_with(ManifestEach::kPawnPath) && !pawnPath(w); }))
+        return "each ...: a number of the character's is written {pawn>+0x650>+0x678>+0x220}";
     if (std::string why = takeNear(args, each); !why.empty())
         return why;
     if (std::string why = takeCondition(args, each); !why.empty())

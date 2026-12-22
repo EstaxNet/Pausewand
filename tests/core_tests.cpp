@@ -2235,6 +2235,15 @@ static void eachLines()
     const auto argument = parseManifest("each Stock Console> AddItem 1 if Library>CountOf text:a<b\n", error);
     CHECK(argument && !argument->eaches[0].conditionBelow && argument->eaches[0].conditionArgs.size() == 1);
     CHECK(!parseManifest("each Stock Console> AddItem 1 if Library> <5\n", error) && error.contains("a class and a function"));
+    // A number kept natively in the character, among the arguments.
+    CHECK((pawnPath("{pawn>+0x650>+0x678>+0x220}") == std::vector<std::int32_t>{0x650, 0x678, 0x220}) && pawnPath("{pawn>+0x8}")->size() == 1);
+    for (const char* wrong : {"{pawn}", "{pawn>}", "{pawn>0x8}", "{pawn>+8}", "{pawn>+0x8>}", "{pawn>+0x8", "{pawn>+0x20000}", "+0x8"})
+        CHECK(!pawnPath(wrong));
+    const std::string mend = "each \"No wear\" Console> Mend {pawn>+0x650>+0x220} -1000\n";
+    const auto mended = parseManifest(mend, error);
+    CHECK(mended && mended->eaches[0].onArgs.size() == 2 && toText(*mended).contains(mend));
+    CHECK(!parseManifest("each \"No wear\" Console> Mend {pawn>0x650}\n", error) && error.contains("{pawn>+0x650"));
+    CHECK(!parseManifest("each A Console> Mend if Has {pawn>x}\n", error));
     // A tag line: loose gameplay tags on each object of the class while on, round-tripping as written.
     const auto tagged = parseManifest("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n", error);
     CHECK(tagged && tagged->eaches.size() == 1 && tagged->eaches[0].tags == "State.Debug.Perfect,State.Debug.Other" &&
