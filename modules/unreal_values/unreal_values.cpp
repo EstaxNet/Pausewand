@@ -1442,6 +1442,22 @@ bool tellBuild(const PwHost* host, const xm::Manifest& manifest)
     return true;
 }
 
+// The manifest's choice lines, without the rows that have one in the executable when the game is another build: its
+// address would lead to something else, and a row is never set in part.
+std::vector<xm::ManifestChoice> choicesOf(const xm::Manifest& manifest)
+{
+    std::vector<xm::ManifestChoice> choices = manifest.choices;
+    const auto inExe = [](const xm::ManifestChoice& choice) { return choice.set.inExe(); };
+    if (std::ranges::any_of(choices, inExe) && xm::exeBuild(xm::modules::executablePath()) != manifest.build)
+        say(std::format("{} choice lines left out, their rows' addresses in the executable made on another build",
+                        std::erase_if(choices, [&](const xm::ManifestChoice& choice) {
+                            return std::ranges::any_of(manifest.choices, [&](const xm::ManifestChoice& other) {
+                                return inExe(other) && other.set.label == choice.set.label;
+                            });
+                        })));
+    return choices;
+}
+
 } // namespace
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
@@ -1471,7 +1487,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (manifest->processEventSlot >= 0) {
         eaches::start(gathering, *g_holder, manifest->eaches, commandObject, page);
         sets::add(gathering, manifest->sets, page);
-        sets::addChoices(gathering, manifest->choices, manifest->refreshes, page);
+        sets::addChoices(gathering, choicesOf(*manifest), manifest->refreshes, page);
         weights::start(gathering, *g_holder, manifest->weights, commandObject, page);
         tables::start(gathering, *g_holder, manifest->tableScales, page);
         literals::start(gathering, *g_holder, manifest->literals, page);

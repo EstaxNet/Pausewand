@@ -1003,6 +1003,30 @@ std::optional<RawField> rawField(std::string_view field)
     return RawField{.offset = offset[0], .size = bytes};
 }
 
+std::optional<ExeField> exeField(std::string_view field)
+{
+    constexpr std::int32_t kMostInner = 0x10000, kLargestEntry = 1024, kPointer = 8, kHalf = 2; // bytes
+    // The number (hexadecimal after "0x") before `end` in what is left, both taken off; -1 when it is not there.
+    const auto take = [&field](std::string_view end, bool hex) {
+        const std::size_t at = field.find(end);
+        std::string_view digits = field.substr(0, at);
+        std::int32_t number = -1;
+        if (at == std::string_view::npos || (hex && !digits.starts_with("0x")) || !readNumber(digits.substr(hex ? 2 : 0), number, hex ? 16 : 10))
+            return -1;
+        field.remove_prefix(at + end.size());
+        return number;
+    };
+    ExeField found;
+    found.table = take("[/", true);
+    found.stride = take("].", false);
+    found.pointer = take(">", true);
+    found.inner = take(":", true);
+    if (field != "half" || found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry || found.pointer < 0 ||
+        found.pointer % kPointer || found.pointer + kPointer > found.stride || found.inner < 0 || found.inner % kHalf || found.inner > kMostInner)
+        return std::nullopt;
+    return found;
+}
+
 // ---- The map's lines: "map <aspect> <what> name=value...". Each is turned into an inner line ("mapplaces ...",
 // "mapregions ...": the map's older form, proved to read the same with pwcheck --canonical) and read by that line's
 // code below. A manifest writing an inner line itself is refused, and their code's errors are said in the map line's
@@ -1371,6 +1395,9 @@ std::string crossLineError(const Manifest& manifest)
         for (const ManifestChoice& b : manifest.choices)
             if (a.set.label == b.set.label && a.factors != b.factors)
                 return std::format("choice {}: its lines give different factors, or some are factors= lines and others not", a.set.label);
+    // An address in the executable holds for one build of the game.
+    if (manifest.build.empty() && std::ranges::any_of(manifest.choices, [](const ManifestChoice& c) { return c.set.inExe(); }))
+        return "choice lines in the executable (exe) need a build line";
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
     // be kept under one name).
     for (const ManifestValue& scaled : manifest.values) {
@@ -1868,15 +1895,17 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const std::string& value = choice.set.value;
             std::int64_t given = 0;
             const bool numeric = readNumber(value, given);
-            // The times form: its option the factors, its field by name.
+            // The times form: its option the factors, its field by name, or in a table of the executable (class exe).
             const bool times = parsed && value == kTimesChoice;
             if (times) {
-                const auto factors = syntax::factors(choice.option);
-                if (!factors || choice.set.field.starts_with("0x"))
-                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>");
+                const auto factors = syntax::factorsDownToZero(choice.option);
+                if (!factors || (choice.set.inExe() ? !exeField(choice.set.field) : choice.set.field.starts_with("0x")))
+                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half");
+                if (choice.set.nested() && std::ranges::contains(*factors, 0.0f))
+                    return bad("choice: a factor of 0 is not for a field through containers");
                 choice.factors = *factors;
             }
-            if (!parsed || (!times && choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric)))
+            if (!parsed || (!times && (choice.set.inExe() || (choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric)))))
                 return bad("choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
                                     "choice <label> factors=<factors> <class> <field> [where <field>=<names>]");
             manifest.choices.push_back(std::move(choice));

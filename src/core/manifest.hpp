@@ -601,6 +601,10 @@ struct ManifestSet {
     static constexpr std::string_view kEachValue = "{}";   // after a map's name: each of its values
     static constexpr std::string_view kEachElement = "[]"; // after an array's name: each of its elements
     bool nested() const { return field.find(kEachElement) != std::string::npos || field.find(kEachValue) != std::string::npos; }
+
+    // Whether a choice's field is in a table of the game's executable (exeField()), the word `exe` in the class's place.
+    static constexpr std::string_view kExeClass = "exe";
+    bool inExe() const { return objectClass == kExeClass; }
 };
 
 // choice <label> <option> <class> <field> <value>: one option of a choice row, the set line its option gives while
@@ -609,7 +613,8 @@ struct ManifestSet {
 // of reflection: written only while it holds one of the values the label's lines know.
 // choice <label> <factors> <class> <field> times: a choice of factors ("1,1.25,1.5,2,3", the first 1: the game's own),
 // the field (an int, a float or a double, by name) of every object of the class at its own value times the factor
-// chosen. Lines of one label give the same factors, and are all of this form or none.
+// chosen (0 allowed, down to nothing, but not through containers: a rebuilt one's own 0 would pass for ours). Lines of
+// one label give the same factors, and are all of this form or none.
 //     choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run WalkConfig.BaseSpeedScale times
 struct ManifestChoice {
     std::string option;
@@ -630,6 +635,15 @@ struct RawField {
     std::string entry;
 };
 std::optional<RawField> rawField(std::string_view field);
+
+// A factors= choice's field in a table of the game's executable, its class the word `exe`: "0x1234560[/24].0x8>0x80:half",
+// the table (data, count) at `table` from the executable's base, in each of its entries of `stride` bytes the pointer at
+// `pointer`, and `inner` bytes past what it points to a half float (2 bytes). Such an address holds for one build of the
+// game: the manifest needs its build line, and the choice is not offered on another build. nullopt when not so written.
+struct ExeField {
+    std::int32_t table = 0, stride = 0, pointer = 0, inner = 0;
+};
+std::optional<ExeField> exeField(std::string_view field);
 
 // refresh <label> <class> <function>: after a choice row's option changes, the function (no arguments) is called on every
 // live object of the class (that class exactly): a widget the game drew once from the value (a HUD's segment bar).

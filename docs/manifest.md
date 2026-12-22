@@ -484,6 +484,7 @@ set "Travel from anywhere" MapScreen TravelEnabled true watch
 ```
 choice <label> <option> <class> <field> <number>
 choice <label> factors=<factors> <class> <field> [where ...]
+choice <label> factors=<factors> exe <table>[/<entry size>].<pointer>><place>:half
 ```
 
 The lines with the same label make one choice row, its options in the order the lines give them. The first option is
@@ -515,6 +516,19 @@ own value times it, rounded for an int; each object gets its own value back at Ã
 ```
 choice "Fast run" factors=1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile WalkConfig.BaseSpeedScale
 choice "Easy parry" factors=1,1.5,2,3,5 CombatConfig "Perfect Window Frames"
+```
+
+A factor may be 0 (`1,0.5,0.1,0`: down to nothing), but not on a field through containers (`[]`, `{}`).
+
+A factor the game keeps in a table of its executable (its difficulties' prices, say) is reached with `exe` for the class:
+`0x1234560[/24].0x8>0x80:half` is, in the table at `0x1234560` from the executable's base (its data pointer, then its
+count), whose entries are 24 bytes each, the half float (2 bytes) at `0x80` in what each entry's pointer at `0x8` leads
+to. Every entry is multiplied, and gets its own value back at Ã—1. Such an address holds for one build: the manifest needs
+its `build` line, and on another build the row is not shown; nothing is written either where the values are no factors (0
+to 100).
+
+```
+choice "Shop prices" factors=1,0.5,0.1,0 exe 0x1234560[/24].0x8>0x80:half
 ```
 
 What the game drew once from a value (a HUD's bar of segments, a quest's days left) stays as drawn: a refresh line

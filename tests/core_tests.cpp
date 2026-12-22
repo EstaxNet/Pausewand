@@ -2705,6 +2705,25 @@ static void setLines()
     for (const char* bad : {"0xD8[Backpack].0xC:i32", "0xD8[/32].0xC:i32", "0xD8[Backpack/32]0xC:i32", "0xD8[Backpack/32].0xC", "0xD8[Backpack/32].0x20:i32",
                             "0xD8[Backpack/32].0x4:i32", "0xD8[Backpack/x].0xC:i32", "0xD4[Backpack/32].0xC:i32", "0xD8[Backpack/32].0xD:i32", "0xD8[Backpack/4].0xC:i32"})
         CHECK(!rawField(bad));
+    // A factor in a table of the executable: only as the exe class's, with a build line; 0 allowed among the factors.
+    const auto inExe = exeField("0x1234560[/24].0x8>0x80:half");
+    CHECK(inExe && inExe->table == 0x1234560 && inExe->stride == 24 && inExe->pointer == 8 && inExe->inner == 0x80);
+    for (const char* bad : {"0x1234560[/24].0x8>0x80", "0x1234560[/24].0x8>0x80:i32", "0x1234560[/24].0x8>0x81:half", "0x1234560[/24].0x14>0x80:half",
+                            "0x1234560[/24].0x18>0x80:half", "0x1234560[/4].0x0>0x80:half", "0x1234564[/24].0x8>0x80:half", "1234560[/24].0x8>0x80:half",
+                            "0x1234560[A/24].0x8>0x80:half", "0x1234560[/24]0x8>0x80:half", "0x1234560[/24].0x8:half", "0x1234560[/24].0x8>0x80:halfx", ""})
+        CHECK(!exeField(bad));
+    const std::string exeLine = "choice Prices factors=1,0.5,0 exe 0x1234560[/24].0x8>0x80:half\n";
+    const auto prices = parseManifest("build 1-2\n" + exeLine, error);
+    CHECK(prices && (prices->choices[0].factors == std::vector<float>{1, 0.5f, 0}) && toText(*prices).contains(exeLine));
+    CHECK(!parseManifest(exeLine, error) && error.contains("build line"));
+    CHECK(!parseManifest("build 1-2\nchoice Prices factors=1,2 exe Cost\n", error) && error.contains("exe 0xTABLE"));
+    CHECK(!parseManifest("build 1-2\nchoice Prices factors=1,2 C 0x1234560[/24].0x8>0x80:half\n", error));
+    CHECK(!parseManifest("build 1-2\nchoice Prices Free exe 0x1234560[/24].0x8>0x80:half 0\n", error));
+    CHECK(!parseManifest("build 1-2\nchoice Prices factors=1,2 exe 0x1234560[/24].0x8>0x80:half where Item=A\n", error));
+    CHECK(!parseManifest("build 1-2\nchoice Prices Free exe Cost 0\n", error)); // the executable's: by factors only
+    CHECK(!parseManifest("choice Rich factors=1,0 Store Sets[].Max\n", error) && error.contains("containers"));
+    CHECK(parseManifest("choice Rich factors=1,0 Store Max\n", error).has_value());
+    CHECK(!parseManifest("choice A factors=0,1 C F\n", error) && !parseManifest("choice A factors=1,-1 C F\n", error));
     CHECK(!rawField("0x10:i32") && !rawField("0x41A:i32") && !rawField("0x418") && !rawField("0x418:i16") && !rawField("HoursToWait"));
     // Refresh lines: a label, a class, a function quoted when it has spaces.
     const auto refreshes = parseManifest("refresh \"Segments per phase\" WBP_HudClock_C \"Setup Segment Display\"\n", error);

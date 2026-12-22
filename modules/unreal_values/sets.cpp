@@ -19,6 +19,8 @@
 #include <pausewand.h>
 #include <windows.h>
 
+#include <DirectXPackedVector.h>
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -38,6 +40,10 @@
 namespace sets {
 namespace {
 
+using DirectX::PackedVector::HALF;
+using DirectX::PackedVector::XMConvertFloatToHalf;
+using DirectX::PackedVector::XMConvertHalfToFloat;
+
 const PwHost* g_host = nullptr;
 
 constexpr unsigned long long kEveryMs = 15000;     // a new walk while on: definitions load rarely
@@ -53,6 +59,7 @@ struct Target {
     std::uint64_t mask = ~0ull;
     bool whole = false; // an int: a line that multiplies rounds its product
     bool wide = false;  // a double: a line that multiplies works on its 8 bytes
+    bool half = false;  // a half float, 2 bytes (in the executable's tables)
 };
 
 // The field's bits of what is there now, and the bytes with them replaced.
@@ -90,7 +97,7 @@ struct Line {
     // A times choice's factor: an int, float or double field given its own value times it, its own read when first set.
     // shortcut: a value the game writes itself later is overwritten, and not given back; adopt it (as gameWrote does
     // for degrees) once a game's times line needs it.
-    float times = 0;
+    std::optional<float> times;
     std::int32_t offset = -1;            // a field by its offset ("0x9D4"), out of reflection: a line that adds, or a choice's
     std::size_t rawSize = 0;             // a choice's field by its offset: its size in bytes (1, 4 or 8)
     std::vector<std::uint64_t> allowed;  // a choice's field by its offset: what it may hold to be written (the label's values)
@@ -112,13 +119,14 @@ struct Line {
     bool templateOnly = false;  // the walk under way met its class's template, which a line through containers leaves
     bool toldTemplate = false;  // said once that only a template holds it
     std::optional<xm::RawField> entry; // a choice's field in a named entry of a table out of reflection: one spot
-    bool nested() const { return !steps.empty() || entry; }
+    std::optional<xm::ExeField> exe;   // a choice's field in a table of the executable: a spot in each entry
+    bool nested() const { return !steps.empty() || entry || exe; }
 };
 
-// The object as it was set: still alive, at the same index.
-bool same(const xm::unreal::Reader& ue, std::uintptr_t object, const Original& original)
+// The object as it was set: still alive, at the same index. A line in the executable has it for its only object.
+bool same(const xm::unreal::Reader& ue, const Line& line, std::uintptr_t object, const Original& original)
 {
-    return objects::alive(ue, *g_host, object, original.index);
+    return line.exe || objects::alive(ue, *g_host, object, original.index);
 }
 
 struct Group {
@@ -158,12 +166,16 @@ std::uint64_t bitsOfFloat(float value) { return std::bit_cast<std::uint32_t>(val
 // What the object's field gets: the line's value, the field's own plus the degrees, or its own times the factor.
 std::uint64_t valueOf(Group& group, const Line& line, const Target& target, std::uint64_t original)
 {
-    if (line.times != 0 && target.wide)
-        return std::bit_cast<std::uint64_t>(std::bit_cast<double>(original) * line.times);
-    if (line.times != 0 && target.whole)
-        return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(static_cast<std::int32_t>(original) * line.times)));
-    if (line.times != 0)
-        return bitsOfFloat(floatOf(original) * line.times);
+    if (line.times) {
+        const float times = *line.times;
+        if (target.half)
+            return XMConvertFloatToHalf(XMConvertHalfToFloat(static_cast<HALF>(original)) * times);
+        if (target.wide)
+            return std::bit_cast<std::uint64_t>(std::bit_cast<double>(original) * times);
+        if (target.whole)
+            return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(static_cast<std::int32_t>(original) * times)));
+        return bitsOfFloat(floatOf(original) * times);
+    }
     return line.adds ? bitsOfFloat(floatOf(original) + degreesOf(group)) : target.value;
 }
 
@@ -264,7 +276,7 @@ Target encode(const xm::unreal::Field& field, const std::string& text)
 // A line that multiplies: an int, a float or a double, its value its own times the factor (any number encodes it).
 Target encodeLast(Line& line, const xm::unreal::Field& found)
 {
-    const bool multiplies = line.times != 0;
+    const bool multiplies = line.times.has_value();
     Target target = encode(found, multiplies ? "0" : line.set.value);
     target.whole = found.type == "IntProperty";
     target.wide = found.type == "DoubleProperty";
@@ -459,17 +471,55 @@ void hold(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t
     put(object, target, original.written);
 }
 
-// The field in the entry of that name of the object's table (RawField's); none when there is no such entry.
-std::vector<Spot> entrySpot(const Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
+// Where each entry of a table out of reflection is, its header (data, count) at `header`; none when it reads as no table.
+std::vector<std::uintptr_t> tableEntries(std::uintptr_t header, std::int32_t stride)
 {
     constexpr std::int32_t kMostEntries = 4096; // more: not a table's count
-    const std::uintptr_t header = object + static_cast<std::uintptr_t>(line.entry->table);
     std::uintptr_t entries = 0;
     std::int32_t count = 0;
     if (!g_host->read(header, &entries, sizeof entries) || !g_host->read(header + sizeof entries, &count, sizeof count) || count <= 0 || count > kMostEntries)
         return {};
-    for (std::int32_t i = 0; i < count; ++i) {
-        const std::uintptr_t at = entries + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(line.entry->stride);
+    std::vector<std::uintptr_t> found;
+    for (std::int32_t i = 0; i < count; ++i)
+        found.push_back(entries + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(stride));
+    return found;
+}
+
+// The field in each entry of the executable's table (ExeField's). One that is no factor (not a number, below 0 or past
+// kMostFactor) says the table is not the one meant: none is written, said once. What we wrote there ourselves is not
+// asked (its own times the factor may be past kMostFactor). A block two entries share is one spot: never multiplied twice.
+std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
+{
+    constexpr float kMostFactor = 100; // a game's own factor, at most
+    const auto kept = line.spots.find(executable);
+    const auto ours = [&](std::uintptr_t address, std::uint64_t bits) {
+        return kept != line.spots.end() && std::ranges::any_of(kept->second, [&](const Line::Spotted& spot) { return spot.address == address && spot.written == bits; });
+    };
+    std::vector<Spot> found;
+    for (const std::uintptr_t entry : tableEntries(executable + static_cast<std::uintptr_t>(line.exe->table), line.exe->stride)) {
+        std::uintptr_t pointed = 0;
+        if (!g_host->read(entry + static_cast<std::uintptr_t>(line.exe->pointer), &pointed, sizeof pointed) || !pointed)
+            continue;
+        const Spot spot{pointed + static_cast<std::uintptr_t>(line.exe->inner), Target{.offset = 0, .size = sizeof(HALF), .half = true}};
+        if (std::ranges::contains(found, spot.address, &Spot::address))
+            continue;
+        const auto bits = fieldOf(spot.address, spot.target);
+        const float factor = bits ? XMConvertHalfToFloat(static_cast<HALF>(*bits)) : -1.0f;
+        if (!(factor >= 0 && factor <= kMostFactor) && !(bits && ours(spot.address, *bits))) {
+            found.clear();
+            break;
+        }
+        found.push_back(spot);
+    }
+    if (found.empty() && !std::exchange(line.told, true))
+        g_host->log(g_host, std::format("{}: no factors at {}: left alone", line.set.label, line.set.field).c_str());
+    return found;
+}
+
+// The field in the entry of that name of the object's table (RawField's); none when there is no such entry.
+std::vector<Spot> entrySpot(const Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
+{
+    for (const std::uintptr_t at : tableEntries(object + static_cast<std::uintptr_t>(line.entry->table), line.entry->stride)) {
         std::uint32_t name[2] = {}; // an FName: its index, its number; its case is the first spelling the engine met
         if (g_host->read(at, name, sizeof name) && _stricmp(ue.name(name[0], name[1]).c_str(), line.entry->entry.c_str()) == 0)
             return {{at + static_cast<std::uintptr_t>(line.entry->offset), Target{0, line.entry->size, bitsOfNumber(line.set.value, line.entry->size)}}};
@@ -481,6 +531,8 @@ std::vector<Spot> entrySpot(const Line& line, const xm::unreal::Reader& ue, std:
 // holds its elements elsewhere, the old addresses freed (never written to again).
 std::vector<Spot> spotsOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t structure)
 {
+    if (line.exe)
+        return exeSpots(line, object);
     if (line.entry)
         return entrySpot(line, ue, object);
     std::vector<Spot> found;
@@ -507,18 +559,21 @@ std::vector<std::optional<std::size_t>> matchSpots(const std::vector<Spot>& foun
 }
 
 // A line through containers: the object's own values put back where the walk finds them still holding what was
-// written (matched as matchSpots says).
-void giveSpotsBack(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
+// written (matched as matchSpots says). False: the executable's table is unread this time, to be asked again.
+bool giveSpotsBack(Line& line, const xm::unreal::Reader& ue, std::uintptr_t object)
 {
     const auto kept = line.spots.find(object);
     if (kept == line.spots.end())
-        return;
+        return true;
     const std::vector<Spot> found = spotsOf(line, ue, object, ue.classOf(object));
+    if (line.exe && found.empty())
+        return false;
     const std::vector<std::optional<std::size_t>> match = matchSpots(found, kept->second);
     for (std::size_t i = 0; i < found.size(); ++i)
         if (const auto now = fieldOf(found[i].address, found[i].target);
             match[i] && now && bitsOf(found[i].target, *now) == bitsOf(found[i].target, kept->second[*match[i]].written))
             put(found[i].address, found[i].target, kept->second[*match[i]].original);
+    return true;
 }
 
 // The objects' own values put back, for every line of the group.
@@ -526,12 +581,17 @@ void giveBack(Group& group, const xm::unreal::Reader& ue)
 {
     group.applied = false;
     for (Line& line : group.lines) {
+        bool given = true;
         for (const auto& [object, original] : line.originals)
-            if (line.nested() && same(ue, object, original))
-                giveSpotsBack(line, ue, object);
+            if (line.nested() && same(ue, line, object, original))
+                given &= giveSpotsBack(line, ue, object);
+        if (!given) { // its own values kept, given back at a next pass (applied asks for one)
+            group.applied = true;
+            continue;
+        }
         line.spots.clear();
         for (const auto& [object, original] : line.originals)
-            if (!line.nested() && same(ue, object, original))
+            if (!line.nested() && same(ue, line, object, original))
                 if (const Target target = targetOf(line, ue, ue.classOf(object)); target.size) {
                     // A line that adds: a value the game wrote since our last is its own, and stays.
                     if (line.adds && (!fieldOf(object, target) || gameWrote(object, target, original)))
@@ -549,6 +609,8 @@ void giveBack(Group& group, const xm::unreal::Reader& ue)
 void setSpots(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t structure)
 {
     const std::vector<Spot> found = spotsOf(line, ue, object, structure);
+    if (line.exe && found.empty()) // unread this time: the own values stay known, or ours would pass for them next time
+        return;
     std::vector<Line::Spotted>& kept = line.spots[object];
     const std::vector<std::optional<std::size_t>> match = matchSpots(found, kept);
     std::vector<Line::Spotted> spots(found.size());
@@ -582,7 +644,7 @@ void holdKnown(Group& group, const xm::unreal::Reader& ue)
     for (Line& line : group.lines) {
         // Objects freed (or replaced at their address) are forgotten; the others keep the value, set again if the game
         // put its own back.
-        std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, entry.first, entry.second); });
+        std::erase_if(line.originals, [&](const auto& entry) { return !same(ue, line, entry.first, entry.second); });
         if (line.nested()) {
             std::erase_if(line.spots, [&](const auto& entry) { return !line.originals.contains(entry.first); });
             for (const auto& [object, original] : line.originals)
@@ -611,7 +673,7 @@ void sayWalk(Group& group, long long ms)
         if (const std::size_t set = std::exchange(line.setInWalk, 0))
             g_host->log(g_host, std::format("{}: {} {} {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
                                             line.adds    ? std::format("given {:+} degrees", degreesOf(group))
-                                            : line.times ? std::format("given their own times {}", line.times)
+                                            : line.times ? std::format("given their own times {}", *line.times)
                                                          : "set to " + line.set.value,
                                             line.originals.size(), ms).c_str());
 }
@@ -632,7 +694,13 @@ void work(Group& group, const xm::unreal::Reader& ue)
     };
     std::vector<SetTemplate> setTemplates; // the templates this walk sets: known to the next walks
     holdKnown(group, ue);
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+    // Lines in the executable: known at once, no object to look for.
+    const auto executable = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    for (Line& line : group.lines)
+        if (line.exe && line.originals.try_emplace(executable).second)
+            setSpots(group, line, ue, executable, 0);
+    const bool walks = !std::ranges::all_of(group.lines, [](const Line& line) { return line.exe.has_value(); });
+    for (std::size_t i = 0, count = walks ? ue.objectCount() : 0; i < count; ++i) {
         const std::uintptr_t object = ue.object(i);
         const std::uintptr_t structure = object ? ue.classOf(object) : 0;
         if (!structure)
@@ -648,7 +716,7 @@ void work(Group& group, const xm::unreal::Reader& ue)
             // Nor factors: an object loaded later from a multiplied default would be multiplied twice.
             const std::string name = ue.nameOf(object); // slow to read: once
             const bool isTemplate = name.starts_with("Default__") || name.ends_with("_GEN_VARIABLE"); // what objects are made from
-            if ((line.adds || line.offset >= 0 || line.times != 0 || line.nested()) && isTemplate) {
+            if ((line.adds || line.offset >= 0 || line.times || line.nested()) && isTemplate) {
                 line.templateOnly |= line.nested();
                 continue;
             }
@@ -768,6 +836,8 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
                 Line& added = lineOf(group, choice.set);
                 if (times)
                     added.times = choice.factors[static_cast<std::size_t>(option)];
+                if (choice.set.inExe())
+                    added.exe = xm::exeField(choice.set.field); // checked by the manifest's reader
                 if (const auto raw = xm::rawField(choice.set.field)) { // checked by the manifest's reader
                     if (raw->table >= 0)
                         added.entry = raw;
