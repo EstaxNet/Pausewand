@@ -2314,6 +2314,24 @@ static void detectLines()
     const auto pathsAgain = reparsed(*paths);
     CHECK(pathsAgain && pathsAgain->detects[0].lockedPath == "Lock.bOn" && pathsAgain->detects[0].titlePath == "Item");
 
+    // A title by its number in the executable's table of texts, and what is marked only while it holds something.
+    const std::string numbered = "+0x2B8>+0x0>+0x20@0x1234560/32";
+    const auto text = numberedText(numbered);
+    CHECK((text && text->path == std::vector<std::int32_t>{0x2B8, 0, 0x20}) && text->table == 0x1234560 && text->stride == 32);
+    CHECK(!numberedText("+0x2B8") && !numberedText("+0x2B8@0x1234561/32") && !numberedText("+0x2B8@0x1234560/8") && !numberedText("0x2B8@0x1234560/32") &&
+          !numberedText("+0x2B8@0x1234560") && !numberedText("Item"));
+    const auto held = parseManifest("build 1A2B3C4D-123456789\nmark Chests +held Chest_C title " + numbered + "\n", error);
+    CHECK(held && held->detects[0].held && held->detects[0].titlePath == numbered);
+    const auto heldAgain = reparsed(*held);
+    CHECK(heldAgain && heldAgain->detects[0].held && heldAgain->detects[0].titlePath == numbered);
+    CHECK(!parseManifest("mark Chests +held Chest_C title " + numbered + "\n", error)); // an address needs its build
+    CHECK(!parseManifest("build 1A2B3C4D-123456789\nmark Chests +held Chest_C title Item\n", error));
+    CHECK(!parseManifest("build 1A2B3C4D-123456789\nmark Chests Chest_C title +0x2B8@0x12\n", error));
+
+    const auto merchants = parseManifest("build 1-2\nmark Merchants Man_C named " + numbered + " Ann|Bob\n", error);
+    CHECK(merchants && needsExe(merchants->detects[0]) && merchants->detects[0].conditions[0].name == "Ann|Bob" && reparsed(*merchants));
+    CHECK(!parseManifest("build 1-2\nmark Merchants Man_C state " + numbered + " 1-2\n", error)); // a name only is read there
+
     // The rarity scale: junk's value and quest items' value; without quest, none (-1).
     const auto rarity = parseManifest("mark Items PickupComponent rarity Item/Rarity lowest 1 quest 8\n", error);
     CHECK(rarity && rarity->detects[0].rarityLowest == 1 && rarity->detects[0].rarityQuest == 8);

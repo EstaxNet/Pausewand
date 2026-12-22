@@ -188,12 +188,8 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
 // The whole number at a "{pawn>...}" word's place in the character; nullopt when a step is unread, or it is none (-1).
 std::optional<std::int32_t> pawnNumber(const std::vector<std::int32_t>& path)
 {
-    std::uintptr_t at = g_pawn;
-    for (std::size_t i = 0; i + 1 < path.size(); ++i)
-        if (!g_host->read(at + static_cast<std::uintptr_t>(path[i]), &at, sizeof at) || !at)
-            return std::nullopt;
-    std::int32_t number = -1;
-    return g_host->read(at + static_cast<std::uintptr_t>(path.back()), &number, sizeof number) && number != -1 ? std::optional(number) : std::nullopt;
+    const auto number = objects::numberThrough(*g_host, g_pawn, path);
+    return number != -1 ? number : std::nullopt;
 }
 
 // The line's arguments with "{pawn}" the player's character (its address, as calls read an object) and "{pawn>...}" the

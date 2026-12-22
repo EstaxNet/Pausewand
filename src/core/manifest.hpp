@@ -516,7 +516,7 @@ struct ManifestDetect {
     struct Condition {
         std::string path;
         int min = 0, max = 255; // state
-        std::string name;       // named: not empty
+        std::string name;       // named: not empty; several separated by '|' at a NumberedText path
         std::string tag;        // tagged: an array of names at the path holds it
     };
     std::string label;
@@ -540,7 +540,20 @@ struct ManifestDetect {
     bool treasure = false;
     bool hostile = false;
     bool onMap = false; // +map: the Map tab shows those met, remembered (a chest, an item: not taken yet, or taken)
+    bool held = false; // +held: marked only while its title's number (NumberedText) leads to one: a chest emptied is not
 };
+
+// A mark line's title (or named path) kept out of reflection, "+0x2B8>+0x0>+0x20@0x1234560/32": the whole number found
+// from the object, each step but the last a pointer followed, is an entry of the game's table of texts, whose header
+// (data, count) is at that address of the executable; an entry of that many bytes starts with its text (pointer, count):
+// the catalog's item of that id, or a name to compare. nullopt when not so written.
+struct NumberedText {
+    static constexpr std::string_view kTable = "@0x"; // before the table's address
+    std::vector<std::int32_t> path;
+    std::int32_t table = 0, stride = 0;
+};
+std::optional<NumberedText> numberedText(std::string_view word);
+bool needsExe(const ManifestDetect& line); // a title or a named condition read so
 
 // The recipes the player can make, for the Overlay page's herbalist: a function (of the first live object of a class)
 // returning the known recipes as row indices into a DataTable the object holds (its field `table`), and the rows'

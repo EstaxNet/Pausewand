@@ -639,7 +639,7 @@ literal "Easy parry" CombatModule_C KismetSystemLibrary.K2_SetTimer Time 0.3 wit
 ## Marking what is around the player
 
 ```
-mark <label> [icon=<name>] [+hostile] [+treasure] [+map] <class> [state <path> <min>-<max>]... [named <path> <name>]...
+mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]...
      [tagged <path> <name>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
      [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]
 ```
@@ -674,6 +674,13 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   `highest` gives the scale's top: a higher value (a kind of item, not a rarity) colors nothing.
 - `title` may lead to a name (FName) instead of an object: the catalog's item of that id (a pickup naming its table
   row). A `value`, `rarity` or `state` path starting with `@` is then read on that item (its class's defaults).
+- `title +0x2B8>+0x0>+0x20@0x1234560/32`: for a game whose items are out of reflection, the item's number found from the
+  object, each step but the last a pointer followed; it is an entry of the game's own table of texts, whose data pointer
+  and count are at that address of the executable, each entry (32 bytes here) starting with its text's pointer and count:
+  the catalog's item of that id. It needs a `build` line: on another build of the game the points keep their label only.
+  `named` takes such a path too, with one or more names (`named +0x2B8>+0x20@0x1234560/32 Ann|Bob`): the characters whose
+  own id is one of these; on another build the whole line is left out.
+- `+held`, with such a title: marked only while that number is there: a chest emptied leaves the overlay.
 - `stolen`, `locked`: a bool that, set, marks the point as theft (red) or locked (a padlock).
 - `bar`: a value and its maximum (attributes of the Gameplay Ability System, or numbers) drawn as a bar over the
   point; a point whose value is 0 (dead) is left out.

@@ -1442,13 +1442,36 @@ bool tellBuild(const PwHost* host, const xm::Manifest& manifest)
     return true;
 }
 
+// Whether the game running is the build its manifest was made on: its addresses in the executable hold for that one only.
+bool onItsBuild(const xm::Manifest& manifest)
+{
+    return xm::exeBuild(xm::modules::executablePath()) == manifest.build;
+}
+
+// The manifest's mark lines; made on another build of the game, a title read through a table of the executable is left out,
+// and what is held no longer asked: the point is still marked, by its line's label. A line choosing by a name read there
+// is left out whole: a later line marks what it would have.
+std::vector<xm::ManifestDetect> detectsOf(const xm::Manifest& manifest)
+{
+    std::vector<xm::ManifestDetect> detects = manifest.detects;
+    if (std::ranges::none_of(detects, xm::needsExe) || onItsBuild(manifest))
+        return detects;
+    for (xm::ManifestDetect& line : detects)
+        if (xm::numberedText(line.titlePath)) {
+            line.titlePath.clear();
+            line.held = false;
+        }
+    std::erase_if(detects, xm::needsExe);
+    return detects;
+}
+
 // The manifest's choice lines, without the rows that have one in the executable when the game is another build: its
 // address would lead to something else, and a row is never set in part.
 std::vector<xm::ManifestChoice> choicesOf(const xm::Manifest& manifest)
 {
     std::vector<xm::ManifestChoice> choices = manifest.choices;
     const auto inExe = [](const xm::ManifestChoice& choice) { return choice.set.inExe(); };
-    if (std::ranges::any_of(choices, inExe) && xm::exeBuild(xm::modules::executablePath()) != manifest.build)
+    if (std::ranges::any_of(choices, inExe) && !onItsBuild(manifest))
         say(std::format("{} choice lines left out, their rows' addresses in the executable made on another build",
                         std::erase_if(choices, [&](const xm::ManifestChoice& choice) {
                             return std::ranges::any_of(manifest.choices, [&](const xm::ManifestChoice& other) {
@@ -1505,7 +1528,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         sets::start(*g_holder); // the manifest's set lines and the picture's
         if (manifest->pinSpeed)
             g_holder->pinSpeed();
-        unrealoverlay::start(host, *g_holder, manifest->detects, // its page after the World page
+        // One list for both: the map takes a thing's line by its index in the overlay's.
+        const std::vector<xm::ManifestDetect> detects = detectsOf(*manifest);
+        unrealoverlay::start(host, *g_holder, detects, // its page after the World page
                        {.catalog = [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; },
                         // The game's list, read by the enemies module (an enemies line); without that line the test
                         // marks no one, rather than every character passing the line's conditions.
@@ -1515,7 +1540,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         .playing = [] { return g_worldPlayed.load(); },
                         .hideWithCursor = manifest->overlayHidesWithCursor,
                         .minimap = !manifest->worldMaps.empty()});
-        worldmap::start(host, host->root, *g_holder, manifest->worldMaps, manifest->detects, // a tab of its own, below the Overlay's
+        worldmap::start(host, host->root, *g_holder, manifest->worldMaps, detects, // a tab of its own, below the Overlay's
                         [](std::uintptr_t definition) -> void* {
                             const std::uintptr_t icon = g_inventory ? g_inventory->icon(definition) : 0;
                             if (g_inventory && !icon)

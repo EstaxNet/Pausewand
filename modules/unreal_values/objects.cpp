@@ -104,6 +104,16 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
     return ofStructure[std::string(name)] = result;
 }
 
+std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets)
+{
+    std::uintptr_t at = object;
+    for (std::size_t i = 0; i + 1 < offsets.size(); ++i)
+        if (!host.read(at + static_cast<std::uintptr_t>(offsets[i]), &at, sizeof at) || !at)
+            return std::nullopt;
+    std::int32_t number = 0;
+    return host.read(at + static_cast<std::uintptr_t>(offsets.back()), &number, sizeof number) ? std::optional(number) : std::nullopt;
+}
+
 std::uintptr_t fieldAddress(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path)
 {
     const auto at = fieldAt(ue, host, object, path);

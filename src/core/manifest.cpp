@@ -1003,12 +1003,11 @@ std::optional<RawField> rawField(std::string_view field)
     return RawField{.offset = offset[0], .size = bytes};
 }
 
-std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
+namespace {
+
+// The offsets of "+0x650>+0x678>+0x220", first to last; nullopt when not so written.
+std::optional<std::vector<std::int32_t>> offsetSteps(std::string_view word)
 {
-    if (!word.starts_with(ManifestEach::kPawnPath) || !word.ends_with('}'))
-        return std::nullopt;
-    word.remove_prefix(ManifestEach::kPawnPath.size());
-    word.remove_suffix(1);
     std::vector<std::string> steps;
     for (std::size_t start = 0; start <= word.size();) {
         const std::size_t end = std::min(word.find('>', start), word.size());
@@ -1020,6 +1019,38 @@ std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
     }
     std::vector<std::int32_t> offsets;
     return parseOffsets(steps, 0, offsets) ? std::optional(offsets) : std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
+{
+    if (!word.starts_with(ManifestEach::kPawnPath) || !word.ends_with('}'))
+        return std::nullopt;
+    word.remove_prefix(ManifestEach::kPawnPath.size());
+    word.remove_suffix(1);
+    return offsetSteps(word);
+}
+
+std::optional<NumberedText> numberedText(std::string_view word)
+{
+    constexpr std::int32_t kPointer = 8, kText = 16, kLargestEntry = 1024; // bytes; a text: its pointer, its count
+    const std::size_t at = word.find(NumberedText::kTable), slash = word.rfind('/');
+    if (at == std::string_view::npos || slash == std::string_view::npos || slash < at)
+        return std::nullopt;
+    auto path = offsetSteps(word.substr(0, at));
+    NumberedText found;
+    const std::string_view table = word.substr(at, slash - at).substr(NumberedText::kTable.size());
+    if (!path || !readNumber(table, found.table, 16) || found.table <= 0 || found.table % kPointer ||
+        !readNumber(word.substr(slash + 1), found.stride) || found.stride < kText || found.stride > kLargestEntry || found.stride % kPointer)
+        return std::nullopt;
+    found.path = std::move(*path);
+    return found;
+}
+
+bool needsExe(const ManifestDetect& line)
+{
+    return numberedText(line.titlePath) || std::ranges::any_of(line.conditions, [](const auto& c) { return numberedText(c.path).has_value(); });
 }
 
 std::optional<ExeField> exeField(std::string_view field)
@@ -1417,6 +1448,8 @@ std::string crossLineError(const Manifest& manifest)
     // An address in the executable holds for one build of the game.
     if (manifest.build.empty() && std::ranges::any_of(manifest.choices, [](const ManifestChoice& c) { return c.set.inExe(); }))
         return "choice lines in the executable (exe) need a build line";
+    if (manifest.build.empty() && std::ranges::any_of(manifest.detects, needsExe))
+        return "mark lines reading a table of the executable (@0x...) need a build line";
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
     // be kept under one name).
     for (const ManifestValue& scaled : manifest.values) {
@@ -1639,7 +1672,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         if (key == "button" || key == "hold" || key == "mark") {
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
             if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen"}, {"effect", "grant", "clear"}, error)
-                         : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map"}, error)
+                         : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map", "held"}, error)
                                          : syntax::onlyKnown(*row, {"pick"}, {}, error)))
                 row.reset();
             if (row && row->flags.contains("effect") && row->flags.contains("grant"))
@@ -1750,6 +1783,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             detect.hostile = row->flags.contains("hostile");
             detect.treasure = row->flags.contains("treasure");
             detect.onMap = row->flags.contains("map");
+            detect.held = row->flags.contains("held");
             detect.icon = row->option("icon");
             std::istringstream parts{row->payload};
             bool good = parts >> detect.objectClass && !detect.objectClass.starts_with('|') &&
@@ -1797,8 +1831,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 good = false;
             if (detect.lootPath.empty() != detect.lootItems.empty() || (!detect.lootMoneyPath.empty() && detect.lootPath.empty()))
                 good = false; // loot and its items go together; lootmoney with them
+            // A title by its number in the game's table of texts; what is held is known by that number alone
+            if ((detect.titlePath.contains(NumberedText::kTable) || detect.held) && !numberedText(detect.titlePath))
+                good = false;
+            for (const ManifestDetect::Condition& condition : detect.conditions)
+                if (condition.path.contains(NumberedText::kTable) && (condition.name.empty() || !numberedText(condition.path)))
+                    good = false; // names only are compared there
             if (!good)
-                return bad("mark <label> [icon=<name>] [+hostile] [+treasure] [+map] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
+                return bad("mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
                                     "[tagged <path> <name>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]");
             manifest.detects.push_back(std::move(detect));
         } else if (key == "recipes") {
@@ -2281,6 +2321,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " +treasure";
         if (detect.onMap)
             text += " +map";
+        if (detect.held)
+            text += " +held";
         text += " " + detect.objectClass;
         for (const ManifestDetect::Condition& condition : detect.conditions)
             text += !condition.tag.empty()   ? std::format(" tagged {} {}", condition.path, condition.tag)

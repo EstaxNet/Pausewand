@@ -52,6 +52,10 @@ std::uintptr_t classNamed(const xm::unreal::Reader& ue, const PwHost& host, cons
 // is many reads).
 std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uintptr_t structure, std::string_view name);
 
+// The whole number (int32) kept at the end of these offsets from `object`, each but the last a pointer followed (what the
+// engine does not describe); none when a pointer leads nowhere.
+std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets);
+
 // Where a path of fields ("Interaction/State", "Config.Item") ends from `object`: the address of the last field; a
 // field before a '/' holds an object, before a '.' a structure the next is in; the last may be a map's entry, by its
 // byte or int key ("Stats/Stats[1]", a float). 0 if a step is missing.

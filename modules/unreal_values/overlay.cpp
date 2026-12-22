@@ -153,6 +153,7 @@ void findCamera(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 std::unordered_map<std::uintptr_t, std::string> g_titles;
 std::unordered_map<std::string, std::uintptr_t> g_byTag; // the catalog's ids: an item named by its table row
 std::unordered_map<std::uintptr_t, std::uintptr_t> g_defaults; // an item class's default object, as the catalog found it
+std::unordered_map<std::int32_t, std::uintptr_t> g_byNumber; // the numbers of the game's table of texts met: their item, 0 none
 
 void takeTitles(std::uintptr_t pawn)
 {
@@ -163,6 +164,7 @@ void takeTitles(std::uintptr_t pawn)
         return;
     g_byTag.clear();
     g_defaults.clear();
+    g_byNumber.clear();
     for (const auto& item : g_sources.catalog()) {
         g_titles.emplace(item.definition, item.title);
         g_byTag.emplace(item.tag, item.definition);
@@ -615,10 +617,61 @@ std::uintptr_t lootDefinitionOf(const xm::unreal::Reader& ue, std::uintptr_t obj
     return 0;
 }
 
+// The number a title kept out of reflection leads to: what the object holds first, 0 when it holds nothing.
+std::int32_t heldNumber(std::uintptr_t object, const xm::NumberedText& text)
+{
+    return objects::numberThrough(*g_host, object, text.path).value_or(0);
+}
+
+// The text of that number in the executable's table, "" if none.
+std::string numberedName(std::int32_t number, const xm::NumberedText& text)
+{
+    constexpr std::int32_t kLongest = 128; // characters: an id
+    if (number <= 0)
+        return {};
+    const std::uintptr_t header = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + static_cast<std::uintptr_t>(text.table);
+    std::uintptr_t entries = 0, characters = 0;
+    std::int32_t count = 0, length = 0;
+    if (!readGame(header, &entries, sizeof entries) || !readGame(header + sizeof entries, &count, sizeof count) || number >= count)
+        return {};
+    const std::uintptr_t entry = entries + static_cast<std::uintptr_t>(number) * static_cast<std::uintptr_t>(text.stride);
+    if (!readGame(entry, &characters, sizeof characters) || !readGame(entry + sizeof characters, &length, sizeof length) ||
+        length <= 0 || length > kLongest)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    if (!readGame(characters, wide.data(), wide.size() * sizeof(wchar_t)))
+        return {};
+    std::string id;
+    for (const wchar_t c : wide)
+        id += c < 0x80 ? static_cast<char>(c) : '?'; // an id is plain ASCII: any other names nothing
+    return id;
+}
+
+// Whether the name of the object's number is one of these, separated by '|'.
+bool numberedOneOf(std::uintptr_t object, const xm::NumberedText& text, std::string_view names)
+{
+    const std::string name = numberedName(heldNumber(object, text), text);
+    return !name.empty() && std::ranges::any_of(std::views::split(names, '|'), [&](auto part) { return std::string_view(part) == name; });
+}
+
+// The item of that number, by its id in the catalog. 0 if none.
+std::uintptr_t numberedDefinition(std::int32_t number, const xm::NumberedText& text)
+{
+    if (const auto known = g_byNumber.find(number); known != g_byNumber.end())
+        return known->second;
+    const std::string name = numberedName(number, text);
+    if (name.empty())
+        return 0; // not read: asked again at the next look
+    const auto found = g_byTag.find(name);
+    return g_byNumber[number] = found == g_byTag.end() ? 0 : found->second;
+}
+
 // A point's item definition, by the line's title path: an object field, or a name the catalog knows as an item's id (a
-// pickup naming its table row). 0 if none.
+// pickup naming its table row), or that id's number. 0 if none.
 std::uintptr_t definitionOf(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
 {
+    if (const auto text = xm::numberedText(line.titlePath))
+        return numberedDefinition(heldNumber(object, *text), *text);
     const auto title = line.titlePath.empty() ? std::nullopt : objects::fieldAt(ue, *g_host, object, line.titlePath);
     if (!title)
         return line.lootPath.empty() ? 0 : lootDefinitionOf(ue, object, line);
@@ -655,9 +708,17 @@ constexpr std::uintptr_t kArrayCountAt = 8; // a TArray: the elements' pointer (
 
 bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line, bool states)
 {
+    if (states && line.held)
+        if (const auto text = xm::numberedText(line.titlePath); text && !heldNumber(object, *text))
+            return false; // emptied
     for (const xm::ManifestDetect::Condition& condition : line.conditions) {
         if (!states && condition.tag.empty() && condition.name.empty())
             continue; // a state: whether used up, not what it is
+        if (const auto text = xm::numberedText(condition.path)) {
+            if (!numberedOneOf(object, *text, condition.name))
+                return false;
+            continue;
+        }
         const auto field = lineField(ue, object, line, condition.path);
         const std::uintptr_t at = field ? field->address : 0;
         if (!at)
