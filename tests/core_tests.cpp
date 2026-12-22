@@ -2735,6 +2735,12 @@ static void setLines()
     // A factor in a table of the executable: only as the exe class's, with a build line; 0 allowed among the factors.
     const auto inExe = exeField("0x1234560[/24].0x8>0x80:half");
     CHECK(inExe && inExe->table == 0x1234560 && inExe->stride == 24 && inExe->pointer == 8 && inExe->inner == 0x80);
+    const auto some = exeField("0x1234560[35,84-149/24].0x8>0x80:half");
+    CHECK(inExe && inExe->takes(0)); // no list: every entry
+    CHECK(some && some->stride == 24 && some->takes(35) && some->takes(84) && some->takes(149));
+    CHECK(some && !some->takes(36) && !some->takes(150));
+    for (const char* bad : {"-1", "9-3", "35,", "3-", "a"})
+        CHECK(!exeField("0x1234560[" + std::string(bad) + "/24].0x8>0x80:half"));
     for (const char* bad : {"0x1234560[/24].0x8>0x80", "0x1234560[/24].0x8>0x80:i32", "0x1234560[/24].0x8>0x81:half", "0x1234560[/24].0x14>0x80:half",
                             "0x1234560[/24].0x18>0x80:half", "0x1234560[/4].0x0>0x80:half", "0x1234564[/24].0x8>0x80:half", "1234560[/24].0x8>0x80:half",
                             "0x1234560[A/24].0x8>0x80:half", "0x1234560[/24]0x8>0x80:half", "0x1234560[/24].0x8:half", "0x1234560[/24].0x8>0x80:halfx", ""})

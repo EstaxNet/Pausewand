@@ -1053,6 +1053,28 @@ bool needsExe(const ManifestDetect& line)
     return numberedText(line.titlePath) || std::ranges::any_of(line.conditions, [](const auto& c) { return numberedText(c.path).has_value(); });
 }
 
+namespace {
+
+// The entries of "35,84-149", each a first and a last; none written: every one. nullopt when not so written.
+std::optional<std::vector<std::pair<std::int32_t, std::int32_t>>> entryRuns(std::string_view list)
+{
+    std::vector<std::pair<std::int32_t, std::int32_t>> runs;
+    if (list.empty())
+        return runs;
+    for (const auto part : std::views::split(list, ',')) {
+        const std::string_view run(part);
+        const std::size_t dash = run.find('-');
+        std::int32_t first = 0, last = 0;
+        if (!readNumber(run.substr(0, dash), first) || !readNumber(dash == std::string_view::npos ? run : run.substr(dash + 1), last) ||
+            first < 0 || last < first)
+            return std::nullopt;
+        runs.emplace_back(first, last);
+    }
+    return runs;
+}
+
+} // namespace
+
 std::optional<ExeField> exeField(std::string_view field)
 {
     constexpr std::int32_t kMostInner = 0x10000, kLargestEntry = 1024, kPointer = 8, kHalf = 2; // bytes
@@ -1067,7 +1089,13 @@ std::optional<ExeField> exeField(std::string_view field)
         return number;
     };
     ExeField found;
-    found.table = take("[/", true);
+    found.table = take("[", true);
+    const std::size_t listed = field.find('/');
+    auto entries = listed == std::string_view::npos ? std::nullopt : entryRuns(field.substr(0, listed));
+    if (!entries)
+        return std::nullopt;
+    found.entries = std::move(*entries);
+    field.remove_prefix(listed + 1);
     found.stride = take("].", false);
     found.pointer = take(">", true);
     found.inner = take(":", true);

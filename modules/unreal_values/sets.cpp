@@ -485,20 +485,24 @@ std::vector<std::uintptr_t> tableEntries(std::uintptr_t header, std::int32_t str
     return found;
 }
 
-// The field in each entry of the executable's table (ExeField's). One that is no factor (not a number, below 0 or past
-// kMostFactor) says the table is not the one meant: none is written, said once. What we wrote there ourselves is not
-// asked (its own times the factor may be past kMostFactor). A block two entries share is one spot: never multiplied twice.
+// The field in each entry the line takes of the executable's table (ExeField's). One that is no factor (not a number,
+// below 0 or past kMostFactor) says the table is not the one meant: none is written, said once. What we wrote there
+// ourselves is not asked (its own times the factor may be past kMostFactor). A block two entries share is one spot: never
+// multiplied twice.
 std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
 {
-    constexpr float kMostFactor = 100; // a game's own factor, at most
+    constexpr float kMostFactor = 1000; // a game's own factor, or what a weapon hits for, at most
     const auto kept = line.spots.find(executable);
     const auto ours = [&](std::uintptr_t address, std::uint64_t bits) {
         return kept != line.spots.end() && std::ranges::any_of(kept->second, [&](const Line::Spotted& spot) { return spot.address == address && spot.written == bits; });
     };
     std::vector<Spot> found;
-    for (const std::uintptr_t entry : tableEntries(executable + static_cast<std::uintptr_t>(line.exe->table), line.exe->stride)) {
+    const auto entries = tableEntries(executable + static_cast<std::uintptr_t>(line.exe->table), line.exe->stride);
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (!line.exe->takes(static_cast<std::int32_t>(i)))
+            continue;
         std::uintptr_t pointed = 0;
-        if (!g_host->read(entry + static_cast<std::uintptr_t>(line.exe->pointer), &pointed, sizeof pointed) || !pointed)
+        if (!g_host->read(entries[i] + static_cast<std::uintptr_t>(line.exe->pointer), &pointed, sizeof pointed) || !pointed)
             continue;
         const Spot spot{pointed + static_cast<std::uintptr_t>(line.exe->inner), Target{.offset = 0, .size = sizeof(HALF), .half = true}};
         if (std::ranges::contains(found, spot.address, &Spot::address))

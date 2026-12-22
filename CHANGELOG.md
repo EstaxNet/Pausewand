@@ -19,6 +19,7 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: a map place of the manifest's own, clicked twice, sets the character down on the floor under it once the ground is in, rather than letting it fall from the data's altitude (a shelter's is its volume's middle).
 - Unreal kit: an each line's argument may be a number kept natively in the character (`{pawn>+0x650>+0x220}`: the item worn).
 - Unreal kit: the overlay names an item the engine does not describe, by its number in the game's own table of texts (`title +0x2B8>...@0x1234560/32`), and `+held` leaves out the chests that hold nothing; `named` takes such a path too, with several names (`Ann|Bob`).
+- Unreal kit: a choice on a table of the executable may take some of its entries only (`exe 0x1234560[35,84-149/24]...`): the player's weapons, not the others'.
 - Unreal kit: a choice of factors may go down to 0, and multiply half floats in a table of the game's executable (`exe 0x...[/24].0x8>0x80:half`), offered only on the build the manifest names.
 - Unreal kit: a value may be held as a flag (`hold ... flag =4`): only those bits set, the field's others left to the game.
 - Unreal kit: a listed catalog's items show numbers too (weight, price), given by the manifest (`detail Weight Bread=0.2,Medkit=0.1`).

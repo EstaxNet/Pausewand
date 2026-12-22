@@ -657,10 +657,16 @@ std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word);
 
 // A factors= choice's field in a table of the game's executable, its class the word `exe`: "0x1234560[/24].0x8>0x80:half",
 // the table (data, count) at `table` from the executable's base, in each of its entries of `stride` bytes the pointer at
-// `pointer`, and `inner` bytes past what it points to a half float (2 bytes). Such an address holds for one build of the
+// `pointer`, and `inner` bytes past what it points to a half float (2 bytes); "[35,84-149/24]" takes these entries only,
+// counted from 0 (`entries`, each a first and a last; none: every one). Such an address holds for one build of the
 // game: the manifest needs its build line, and the choice is not offered on another build. nullopt when not so written.
 struct ExeField {
     std::int32_t table = 0, stride = 0, pointer = 0, inner = 0;
+    std::vector<std::pair<std::int32_t, std::int32_t>> entries;
+    bool takes(std::int32_t entry) const
+    {
+        return entries.empty() || std::ranges::any_of(entries, [&](const auto& run) { return run.first <= entry && entry <= run.second; });
+    }
 };
 std::optional<ExeField> exeField(std::string_view field);
 
