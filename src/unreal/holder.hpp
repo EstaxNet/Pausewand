@@ -56,6 +56,9 @@ public:
         const std::lock_guard guard(jobsLock_);
         jobs_.push_back(std::move(job));
     }
+    // For a job that takes long (a walk of the whole object table): writes the held values when a pass is due, as the
+    // thread does between two jobs. From within a job only.
+    void holdMeanwhile(const Reader& ue);
     // Where each item was found on the character: a value's field and its maximum's (0 when held at a number), in the
     // order replace was given them; zeros for one not found yet, and for effects. For the creators' test bench, which
     // lowers a value to see it held. Any thread (waits for the pass in progress).
@@ -79,6 +82,7 @@ public:
 private:
     struct Item;
     void loop();
+    bool playerChanged(const Reader& ue) const; // a load replaced what the items were found on
     void findItems(const Reader& ue, std::uintptr_t pawn);
     void resolve(const Reader& ue, std::uintptr_t pawn, Item& item);
     void resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item);
@@ -116,6 +120,8 @@ private:
     std::mutex jobsLock_; // apart from lock_, which a pass holds for seconds
     std::vector<Job> jobs_;
     // The holder's thread only.
+    std::uintptr_t controller_ = 0, pawn_ = 0;         // the player's, as the last pass found them
+    std::chrono::steady_clock::time_point heldAt_{};   // when the held values were last written
     bool hooked_ = false;
     bool hookFailed_ = false;                               // the detour cannot be made in this game
     std::chrono::steady_clock::time_point hookRetry_{};      // a detour that may pass is not tried before

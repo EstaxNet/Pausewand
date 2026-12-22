@@ -129,6 +129,7 @@ private:
     std::string cachedText(Reader& ue, const std::string& key, std::uintptr_t address); // textAt, through the cache
     void saveCache() const;
     std::string detailsOf(const Reader& ue, std::uintptr_t definition, std::uintptr_t layout = 0); // the manifest's detail lines, read
+    std::string listedDetails(const std::string& id) const; // the same, from the numbers the manifest gives a listed item
     void settleIcons(Reader& ue);                                       // hands the settled ones to the menu
     std::uintptr_t followIcon(std::uintptr_t texture) const;            // the manifest's offsets, or 0
     // What a manifest call's {placeholders} stand for.

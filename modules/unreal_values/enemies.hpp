@@ -25,8 +25,9 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
            Calls calls, PwPage* page);
 
 // Kills a character through the game's own death: its health (the enemies line's attribute set it owns) set to 0.
-// False without an enemies line, or when the character has no such set. The holder's thread.
-bool kill(const xm::unreal::Reader& ue, std::uintptr_t character);
+// False without an enemies line, or when the character has no such set. `pawn`: the player's character, as the holder
+// has it. The holder's thread.
+bool kill(const xm::unreal::Reader& ue, std::uintptr_t character, std::uintptr_t pawn);
 
 // Whether a character's health (as kill() finds it) is at 0 or below: dead, its body still there. None when unknown.
 std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character);

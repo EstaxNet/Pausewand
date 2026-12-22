@@ -50,6 +50,7 @@ struct Found {
 Sources g_sources;
 // Where the game's "show the mouse cursor" bit is (its player controller's bShowMouseCursor) and its mask, found by
 // each look; 0 while unknown. Read at each frame to hide the marks over the game's map and menus.
+constexpr unsigned long long kSlowMs = 50; // a look or a pass longer than this is logged: the holder's other work waits meanwhile
 std::atomic<std::uintptr_t> g_cursorAt = 0;
 std::atomic<std::uint8_t> g_cursorMask = 0;
 std::unordered_set<std::uintptr_t> g_missing; // the holder's thread only
@@ -117,9 +118,9 @@ bool shown(const xm::unreal::Reader& ue, std::uintptr_t object, std::int32_t ind
 
 // The camera's view: PlayerCameraManager.CameraCachePrivate.POV, looked for at each look (a level loaded makes another
 // camera manager), and how its field of view is kept (the local player's setting).
-void findCamera(const xm::unreal::Reader& ue)
+void findCamera(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
-    const std::uintptr_t controller = ue.playerController();
+    const std::uintptr_t controller = objects::controllerOf(ue, *g_host, pawn);
     const std::uintptr_t managerAt = controller ? objects::fieldAddress(ue, *g_host, controller, "PlayerCameraManager") : 0;
     std::uintptr_t manager = 0;
     if (!managerAt || !readGame(managerAt, &manager, 8) || !manager)
@@ -438,9 +439,11 @@ std::optional<Point> markerPoint(const xm::unreal::Reader& ue, std::uintptr_t pa
 // nowhere. The holder's thread.
 std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t pawn, const overlay::Asked& asked)
 {
-    findCamera(ue);
+    const unsigned long long started = GetTickCount64();
+    findCamera(ue, pawn);
     if (g_sources.hideWithCursor)
         findCursor(ue, pawn);
+    const unsigned long long cameraAt = GetTickCount64();
     const auto here = pawn ? objects::placeOf(ue, *g_host, pawn) : std::nullopt;
     if (!here)
         return std::nullopt;
@@ -448,7 +451,6 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     seen.here = metres(*here);
     if (!asked.points)
         return seen;
-    const unsigned long long started = GetTickCount64();
     walk(ue);
     const unsigned long long walkedAt = GetTickCount64();
     takeTitles(pawn);
@@ -471,9 +473,9 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     seen.read.assign(g_lines.size(), true);
     if (auto marker = settled ? markerPoint(ue, pawn, *here) : std::nullopt)
         seen.points.push_back(std::move(*marker));
-    if (const unsigned long long took = GetTickCount64() - started; took > 50) // the holder's other work waits meanwhile
-        g_host->log(g_host, std::format("overlay: a look took {} ms ({} points of {} candidates; walk {}, titles {}, hostile {}, recipes {}, "
-                                        "points {})", took, points.size(), g_candidates.size(), walkedAt - started,
+    if (const unsigned long long took = GetTickCount64() - started; took > kSlowMs)
+        g_host->log(g_host, std::format("overlay: a look took {} ms ({} points of {} candidates; camera {}, walk {}, titles {}, hostile {}, recipes {}, "
+                                        "points {})", took, points.size(), g_candidates.size(), cameraAt - started, walkedAt - cameraAt,
                                         titledAt - walkedAt, hostileAt - titledAt, recipesAt - hostileAt, pointsAt - recipesAt).c_str());
     return seen;
 }
@@ -739,7 +741,7 @@ void passThings(const xm::unreal::Reader& ue, std::uintptr_t pawn)
             title = g_lines[*line].lootMoneyName; // translated where it is shown
         found.push_back({std::move(id), *line, there->at, std::move(title), !passes(ue, candidate.object, g_lines[*line]), definition});
     }
-    if (const unsigned long long took = GetTickCount64() - started; took > 50) // the holder's other work waits meanwhile
+    if (const unsigned long long took = GetTickCount64() - started; took > kSlowMs)
         g_host->log(g_host, std::format("map: a pass over the things took {} ms ({} of {} candidates)", took, found.size(), g_candidates.size()).c_str());
     const std::lock_guard lock(g_lock);
     g_things = std::move(found);

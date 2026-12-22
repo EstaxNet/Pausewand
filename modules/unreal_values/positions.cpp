@@ -248,6 +248,25 @@ bool goTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<do
     return true;
 }
 
+std::string settle(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    constexpr double kSettleCm = 5000; // 50 m: a shelter's middle is some 15 m up; past that, no floor was there to meet
+    constexpr double kWholeWayCm = 1; // this near the end of the way: nothing met
+    const auto here = locationOf(ue, pawn);
+    if (here.empty())
+        return "the character's position cannot be read";
+    const auto [x, y, z] = vectorOf(here);
+    const double lowest = z - kSettleCm;
+    if (std::string failed = moveTo(ue, pawn, bytesOf({x, y, lowest}, here.size()), true); !failed.empty())
+        return failed;
+    // No floor met (not streamed in yet, or further down): put back, rather than left under a ground still to come.
+    const auto there = locationOf(ue, pawn);
+    if (!there.empty() && vectorOf(there)[2] > lowest + kWholeWayCm)
+        return "";
+    const std::string back = moveTo(ue, pawn, here);
+    return back.empty() ? "no floor met" : "no floor met, and not put back: " + back;
+}
+
 std::string leaving(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place,
                     const std::function<std::string()>& travel)
 {

@@ -5,6 +5,7 @@
 #include "core/unreal.hpp"
 #include "core/lower_case.hpp"
 #include "unreal/calls.hpp"
+#include "unreal/details.hpp"
 #include "unreal/inventory.hpp"
 
 #include <windows.h>
@@ -261,6 +262,16 @@ std::vector<std::string> Inventory::translatedOr(Reader& ue, const std::vector<s
     return texts;
 }
 
+// The detail lines' numbers for a listed item, by its id.
+std::string Inventory::listedDetails(const std::string& id) const
+{
+    std::string text;
+    for (const ManifestDetail& detail : manifest_.details)
+        if (const auto value = detail.values.find(id); value != detail.values.end())
+            addDetail(text, tr(detail.label.c_str()), {value->second}, language());
+    return text;
+}
+
 void Inventory::buildListed(Reader& ue)
 {
     std::vector<std::string> ids;
@@ -309,6 +320,7 @@ void Inventory::buildListed(Reader& ue)
             continue;
         const std::uintptr_t definition = reinterpret_cast<std::uintptr_t>(listedNames_[i].data());
         items.push_back({ids[i], titles[i], filed[i].first, definition, definition});
+        items.back().details = listedDetails(ids[i]);
         if (const auto picture = pictures.find(folded(filed[i].second)); picture != pictures.end())
             items.back().iconSource = picture->second;
         else if (pathPictures[i])

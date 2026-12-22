@@ -414,13 +414,11 @@ bool parseKind(std::string_view remaining, int number, ManifestInventory& invent
     ManifestKind kind;
     std::string list, extra;
     bool good = inventory.listed() && takeWord(remaining, kind.category) && takeWord(remaining, list) && !takeWord(remaining, extra);
-    for (std::size_t start = 0; good && start <= list.size();) {
-        const std::size_t end = std::min(list.find(',', start), list.size());
-        const auto item = nameAndPicture(list.substr(start, end - start));
-        good = item.has_value();
+    for (const auto part : std::views::split(list, ',')) {
+        const auto item = nameAndPicture(std::string(std::string_view(part)));
+        good = good && item.has_value();
         if (good)
             kind.items.emplace_back(item->first, item->second.empty() ? item->first : item->second);
-        start = end + 1;
     }
     if (!good) {
         error = std::format("line {}: catalog +kind <kind> <id>[=<picture's row>],..., after a catalog line with title=", number);
@@ -428,6 +426,33 @@ bool parseKind(std::string_view remaining, int number, ManifestInventory& invent
     }
     inventory.kinds.push_back(std::move(kind));
     return true;
+}
+
+// A listed catalog's detail line, after its label: <id>=<number>,... into `values`; false when it is not one, or gives an
+// item twice.
+bool parseDetailValues(std::string_view list, std::map<std::string, double>& values)
+{
+    for (const auto part : std::views::split(list, ',')) {
+        const std::string_view item(part);
+        const std::size_t equal = item.find('=');
+        double value = 0;
+        if (equal == std::string_view::npos || equal == 0 || !readNumber(item.substr(equal + 1), value) || !std::isfinite(value) ||
+            !values.emplace(item.substr(0, equal), value).second)
+            return false;
+    }
+    return true;
+}
+
+// A listed catalog's detail line (its one word the items' numbers), added to its label's; false when it is not one, or
+// the label's other line reads a field.
+bool addListedDetail(const ManifestDetail& line, ManifestInventory& inventory)
+{
+    if (!inventory.listed() || line.fields.size() != 1)
+        return false;
+    auto same = std::ranges::find(inventory.details, line.label, &ManifestDetail::label);
+    if (same == inventory.details.end())
+        same = inventory.details.insert(same, ManifestDetail{line.label, {}, {}});
+    return same->fields.empty() && parseDetailValues(line.fields.front(), same->values);
 }
 
 // A listed model's catalog line: <row structure of the pictures, or -> - title=<class>.<function> or
@@ -1358,8 +1383,10 @@ std::string crossLineError(const Manifest& manifest)
                 return std::format("hold {}: its regen lines give different rates, or not all are regen", a.label);
     if (!manifest.summons.empty() && !manifest.summoner)
         return "summon lines need a summoner line";
-    if (!manifest.summonTable && std::ranges::any_of(manifest.summons, [](const ManifestSummon& s) { return !s.row.empty(); }))
-        return "summon lines with a row need a summontable line";
+    // A row names a picture in the table, or is the id the summoner's function is given.
+    const bool givesRow = manifest.summoner && std::ranges::contains(manifest.summoner->args, ManifestSummon::kRowWord);
+    if (!manifest.summonTable && !givesRow && std::ranges::any_of(manifest.summons, [](const ManifestSummon& s) { return !s.row.empty(); }))
+        return "summon lines with a row need a summontable line, or text:{row} among the summoner's words";
     if (manifest.inventory) // a section lacking its own lines, said as such
         for (std::size_t s = 0; s < manifest.inventory->sections.size(); ++s)
             if (const ManifestInventory& section = manifest.inventory->sections[s]; section.catalogClass.empty() || section.give.function.empty())
@@ -1370,6 +1397,122 @@ std::string crossLineError(const Manifest& manifest)
                 "or carried (items by their row's name)";
     return {};
 }
+
+namespace {
+
+// The words that start an each line's condition.
+bool isCondition(const std::string& word)
+{
+    return word == "if" || word == "unless";
+}
+
+// An each line's condition, taken off the end of its arguments into `each`; "", or what the line should be.
+std::string takeCondition(std::vector<std::string>& args, ManifestEach& each)
+{
+    const auto when = std::ranges::find_if(args, isCondition);
+    if (when == args.end())
+        return {};
+    each.conditionNot = *when == "unless";
+    const auto word = when + 1;
+    if (word == args.end() || std::find(word, args.end(), "/") != args.end())
+        return "each ... if|unless <function of the object> [arguments]";
+    each.condition = *word;
+    each.conditionArgs.assign(word + 1, args.end());
+    args.erase(when, args.end());
+    constexpr char kBelow = '<'; // a condition's last word "<n": a count, held while below n
+    if (!each.conditionArgs.empty() && each.conditionArgs.back().starts_with(kBelow)) {
+        double below = 0;
+        if (!readNumber(std::string_view(each.conditionArgs.back()).substr(1), below) || !std::isfinite(below))
+            return "each ... if|unless <function> [arguments] [<number]";
+        each.conditionBelow = below;
+        each.conditionArgs.pop_back();
+    }
+    if (const std::size_t arrow = each.condition.rfind('>');
+        arrow != std::string::npos && (arrow == 0 || arrow + 1 == each.condition.size()))
+        return "each ... if|unless <Class>Function> [arguments]: a class and a function";
+    return {};
+}
+
+// "near <metres>", after the arguments and before its condition: only the objects that close to the character, the
+// others once it comes. "", or what the line should be.
+std::string takeNear(std::vector<std::string>& args, ManifestEach& each)
+{
+    constexpr double kMostNear = 1000; // metres: farther, the world around is not loaded anyway
+    const auto whenWord = std::ranges::find_if(args, isCondition);
+    const auto nearWord = std::find(args.begin(), whenWord, std::string("near"));
+    if (nearWord == whenWord)
+        return {};
+    double metres = 0;
+    const auto metresWord = nearWord + 1 != whenWord ? *(nearWord + 1) : std::string();
+    if (!readNumber(metresWord, metres) || !std::isfinite(metres) || metres <= 0 || metres > kMostNear || nearWord + 2 != whenWord)
+        return std::format("each ... near <metres, above 0, {} at most> [if|unless ...], after the arguments", kMostNear);
+    each.nearMetres = metres;
+    args.erase(nearWord, whenWord);
+    return {};
+}
+
+// "amounts=<the game's own>,<another>...", among the arguments: a choice of those, {amount} the one chosen, the first
+// given back when the switch goes off. "", or what the line should be.
+std::string takeAmounts(std::vector<std::string>& args, ManifestEach& each)
+{
+    constexpr std::string_view kAmounts = "amounts=";
+    const auto word = std::ranges::find_if(args, [&](const std::string& w) { return w.starts_with(kAmounts); });
+    if (word == args.end())
+        return {};
+    const auto numbers = syntax::numbers(std::string_view(*word).substr(kAmounts.size()));
+    args.erase(word);
+    if (!numbers || numbers->size() < 2 || !std::ranges::contains(args, ManifestEach::kAmount) || std::ranges::contains(args, std::string("/")))
+        return "each <label> <class> <function> <arguments, {amount} among them> amounts=<the game's own>,<another>...";
+    for (const float amount : *numbers)
+        each.amounts.push_back(std::format("{}", amount));
+    each.restores = true;
+    each.offArgs = args;
+    return {};
+}
+
+// off=<function>, the arguments' last word: another function when the switch goes off, given the arguments after "/", else
+// the same ones. "", or what the line should be.
+std::string takeOff(std::vector<std::string>& args, ManifestEach& each)
+{
+    constexpr std::string_view kOff = "off=";
+    const auto off = std::ranges::find_if(args, [&](const std::string& w) { return w.starts_with(kOff); });
+    if (off == args.end())
+        return {};
+    each.offFunction = off->substr(kOff.size());
+    if (each.offFunction.empty() || off + 1 != args.end() || !each.amounts.empty())
+        return "each <label> <class> <function> [arguments] [/ arguments] off=<function> [near ...] [if|unless ...]";
+    args.erase(off);
+    return {};
+}
+
+// What follows an each line's function: its arguments, those for off, its options and its condition, into `each`. "", or
+// what the line should be.
+std::string readEach(std::vector<std::string> args, ManifestEach& each)
+{
+    // "when" was this line's condition word: read as an argument now, it would call the game with it.
+    if (std::ranges::contains(args, std::string("when")))
+        return "each ... if|unless <function of the object>: \"when\" is no longer read";
+    if (std::string why = takeNear(args, each); !why.empty())
+        return why;
+    if (std::string why = takeCondition(args, each); !why.empty())
+        return why;
+    if (std::string why = takeAmounts(args, each); !why.empty())
+        return why;
+    if (std::string why = takeOff(args, each); !why.empty())
+        return why;
+    const auto slash = std::ranges::find(args, std::string("/"));
+    each.onArgs.assign(args.begin(), slash);
+    if (slash != args.end()) {
+        each.restores = true;
+        each.offArgs.assign(slash + 1, args.end());
+    } else if (!each.offFunction.empty()) {
+        each.restores = true;
+        each.offArgs = each.onArgs;
+    }
+    return {};
+}
+
+} // namespace
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
@@ -1737,62 +1880,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!command)
                 return std::nullopt;
             ManifestEach each{command->label, command->objectClass, command->function, {}, {}, false, {}};
-            // "near <metres>", after the arguments and before its condition: only the objects that close to the
-            // character, the others once it comes.
-            constexpr double kMostNear = 1000; // metres: farther, the world around is not loaded anyway
-            const auto isCondition = [](const std::string& word) { return word == "if" || word == "unless"; };
-            // "when" was this line's condition word: read as an argument now, it would call the game with it.
-            if (std::ranges::contains(command->args, std::string("when")))
-                return bad("each ... if|unless <function of the object>: \"when\" is no longer read");
-            const auto whenWord = std::ranges::find_if(command->args, isCondition);
-            if (const auto nearWord = std::find(command->args.begin(), whenWord, std::string("near")); nearWord != whenWord) {
-                double metres = 0;
-                const auto metresWord = nearWord + 1 != whenWord ? *(nearWord + 1) : std::string();
-                if (!readNumber(metresWord, metres) || !std::isfinite(metres) ||
-                    metres <= 0 || metres > kMostNear || nearWord + 2 != whenWord)
-                    return bad(std::format("each ... near <metres, above 0, {} at most> [if|unless ...], after the "
-                                        "arguments", kMostNear));
-                each.nearMetres = metres;
-                command->args.erase(nearWord, whenWord);
-            }
-            if (const auto when = std::ranges::find_if(command->args, isCondition); when != command->args.end()) {
-                each.conditionNot = *when == "unless";
-                const auto word = when + 1;
-                if (word == command->args.end() || std::find(word, command->args.end(), "/") != command->args.end())
-                    return bad("each ... if|unless <function of the object> [arguments]");
-                each.condition = *word;
-                each.conditionArgs.assign(word + 1, command->args.end());
-                command->args.erase(when, command->args.end());
-                constexpr char kBelow = '<'; // a condition's last word "<n": a count, held while below n
-                if (!each.conditionArgs.empty() && each.conditionArgs.back().starts_with(kBelow)) {
-                    double below = 0;
-                    if (!readNumber(std::string_view(each.conditionArgs.back()).substr(1), below) || !std::isfinite(below))
-                        return bad("each ... if|unless <function> [arguments] [<number]");
-                    each.conditionBelow = below;
-                    each.conditionArgs.pop_back();
-                }
-                if (const std::size_t arrow = each.condition.rfind('>');
-                    arrow != std::string::npos && (arrow == 0 || arrow + 1 == each.condition.size()))
-                    return bad("each ... if|unless <Class>Function> [arguments]: a class and a function");
-            }
-            constexpr std::string_view kAmounts = "amounts=", kAmount = "{amount}";
-            if (const auto word = std::ranges::find_if(command->args, [&](const std::string& w) { return w.starts_with(kAmounts); });
-                word != command->args.end()) {
-                const auto numbers = syntax::numbers(std::string_view(*word).substr(kAmounts.size()));
-                command->args.erase(word);
-                if (!numbers || numbers->size() < 2 || !std::ranges::contains(command->args, kAmount) || std::ranges::contains(command->args, std::string("/")))
-                    return bad("each <label> <class> <function> <arguments, {amount} among them> amounts=<the game's own>,<another>...");
-                for (const float amount : *numbers)
-                    each.amounts.push_back(std::format("{}", amount));
-                each.restores = true;
-                each.offArgs = command->args;
-            }
-            const auto slash = std::ranges::find(command->args, std::string("/"));
-            each.onArgs.assign(command->args.begin(), slash);
-            if (slash != command->args.end()) {
-                each.restores = true;
-                each.offArgs.assign(slash + 1, command->args.end());
-            }
+            if (const std::string why = readEach(std::move(command->args), each); !why.empty())
+                return bad(why);
             manifest.eaches.push_back(std::move(each));
         } else if (key == "tag") { // tag <label> <class> <gameplay tag>[,<tag>...]
             auto command = parseCommand(key, rest, number, error);
@@ -1833,8 +1922,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             for (std::string field; parts >> field;)
                 detail.fields.push_back(field);
             if (detail.label.empty() || detail.fields.empty() || detail.fields.size() > 2)
-                return bad("detail <label> <field> [<field>]");
-            (manifest.inventory ? *manifest.inventory : manifest.inventory.emplace()).details.push_back(std::move(detail));
+                return bad("detail <label> <field> [<field>], or in a listed catalog detail <label> <id>=<number>,...");
+            ManifestInventory& inventory = manifest.inventory ? *manifest.inventory : manifest.inventory.emplace();
+            if (!detail.fields.front().contains('='))
+                inventory.details.push_back(std::move(detail));
+            else if (!addListedDetail(detail, inventory))
+                return bad("detail <label> <id>=<number>,... (each item once), after a listed catalog's line");
         } else if (key == "title") {
             std::istringstream parts(rest);
             std::string extra;
@@ -2040,6 +2133,8 @@ std::string inventoryLines(const ManifestInventory& i)
         text += "detail " + labelWord(detail.label);
         for (const std::string& field : detail.fields)
             text += " " + field;
+        for (char before = ' '; const auto& [id, value] : detail.values)
+            text += std::format("{}{}={}", std::exchange(before, ','), id, value);
         text += "\n";
     }
     if (!i.iconField.empty()) {
@@ -2199,11 +2294,13 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " amounts=";
             for (std::size_t i = 0; i < each.amounts.size(); ++i)
                 text += (i ? "," : "") + each.amounts[i];
-        } else if (each.restores) {
+        } else if (each.restores && (each.offFunction.empty() || each.offArgs != each.onArgs)) {
             text += " /";
             for (const std::string& arg : each.offArgs)
                 text += " " + arg;
         }
+        if (!each.offFunction.empty())
+            text += " off=" + each.offFunction;
         if (each.nearMetres > 0)
             text += std::format(" near {}", each.nearMetres);
         if (!each.condition.empty())

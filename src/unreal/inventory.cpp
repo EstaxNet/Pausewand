@@ -462,9 +462,8 @@ std::string Inventory::detailsOf(const Reader& ue, std::uintptr_t definition, st
                 values.push_back(value);
             }
         }
-        // All zero: nothing to say (a quest item weighs nothing, a key has no price).
-        if (!values.empty() && values.size() == found->second[i].size() && std::ranges::any_of(values, [](double v) { return v != 0.0; }))
-            text += std::format("{}{}: {}", text.empty() ? "" : "\n", tr(manifest_.details[i].label.c_str()), detailText(values, language()));
+        if (values.size() == found->second[i].size())
+            addDetail(text, tr(manifest_.details[i].label.c_str()), values, language());
     }
     return text;
 }

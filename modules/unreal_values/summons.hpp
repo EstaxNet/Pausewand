@@ -21,7 +21,8 @@ struct Calls {
     std::function<std::uintptr_t(const xm::unreal::Reader&, const std::string& objectClass, std::uintptr_t pawn)> object;
     std::function<std::string(const xm::unreal::Reader&, const std::string& word, std::uintptr_t pawn)> argument;
     // Kills a creature through the game's own death; false when it cannot (no enemies line): Remove destroys it then.
-    std::function<bool(const xm::unreal::Reader&, std::uintptr_t character)> kill;
+    // `pawn`: the player's character, as the holder has it (looked for anew, it would be a walk of the object table).
+    std::function<bool(const xm::unreal::Reader&, std::uintptr_t character, std::uintptr_t pawn)> kill;
     // Whether a creature is dead though still there (a body left lying): no longer counted. None: not known (its health
     // not readable yet). Empty: none is.
     std::function<std::optional<bool>(const xm::unreal::Reader&, std::uintptr_t character)> dead;

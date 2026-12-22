@@ -33,6 +33,11 @@ std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, s
 // the reason in `why`. The holder's thread.
 bool goTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place, std::string& why);
 
+// The character moved straight down from where it is until it meets a floor (or a roof), kSettleCm at most: a place
+// whose altitude is not the ground's (a shelter's volume, its middle). "" on success, else why (no floor met: put back
+// where it was). The holder's thread.
+std::string settle(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+
 // The game's own travel to `place` (`travel`: "" once on its way, or why not); the character's place before it kept as
 // the way back only when it went (as goTo keeps it). The holder's thread.
 std::string leaving(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place,

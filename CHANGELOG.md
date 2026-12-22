@@ -16,6 +16,10 @@ date; until then, everything is under "Unreleased".
   (`pictures=`), and a listed catalog that only adds (no `remove` line).
 - Unreal kit: a map from a virtual texture whose tiles are not packed (Unreal 5), read from its file as they are.
 - Unreal kit: an each line's condition may ask another object (`Class>Function`) for a count, held while below a number (`<10`), with `{pawn}` the player's character: a stock kept topped up.
+- Unreal kit: a map place of the manifest's own, clicked twice, sets the character down on the floor under it once the ground is in, rather than letting it fall from the data's altitude (a shelter's is its volume's middle).
+- Unreal kit: a listed catalog's items show numbers too (weight, price), given by the manifest (`detail Weight Bread=0.2,Medkit=0.1`).
+- Unreal kit: an each line may call another function when its switch goes off (`off=<function>`).
+- Unreal kit: a summoner's words `{x}`, `{y}`, `{z}` and `{facing}`, for a function taking the place and the facing as numbers.
 - pwcheck: a manifest's `include <file>` lines (generated lines kept in a file of their own) read in place, as the creator tools seal them.
 - Unreal kit: map places given by their world location (`map place "<label>" at=<x>,<y>,<z>`), for a game whose places are in no DataTable; clicked twice, the character goes there. With `map pins inline` and `type=`, the map's pins written the same way, each of its `map pin` line's kind; with `state=saves:<folder>` and `id=`, a pin is shown only while the newest save there holds its spawn (taken ones gone).
 - Unreal kit: a held number with `+clear` does not give back what the field held before (bleeding, radiation), and a choice of amounts whose first is 1 reads ×1.5, not +1.5.
@@ -26,6 +30,9 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- Unreal kit: with the overlay on, or the field of view changed, every switch let its value go for up to 2.5 s out of 3 in a game of many objects (invincible, one could die of a fall): the player was looked for anew each time among all the game's objects.
+- Unreal kit: a summon, or the first use of a game command after a load, no longer makes the switches let their values go meanwhile (1.6 s at each summon in a game of many objects).
+- Unreal kit: a creature's title on the Summon page is shown in the player's language when the game's translations have it.
 - Unreal kit: "Kill nearby enemies" is no longer offered in a game that cannot tell who is an enemy (it killed no one).
 - Unreal kit: super damage on characters whose health is kept on themselves spares the player.
 - Unreal kit: a game whose object table has all its chunks allocated from the start is read.

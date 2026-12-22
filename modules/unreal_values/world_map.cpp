@@ -885,9 +885,21 @@ std::uintptr_t movementOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     return movement;
 }
 
+// The end of a held move: `settle`, the character set down on the floor under it, then `movement` walking again. Only the
+// character held is set down: `pawn`, the one possessed now, may be another.
+void letGo(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintptr_t movement, bool settle)
+{
+    if (settle && movementOf(ue, pawn) == movement)
+        if (const std::string failed = positions::settle(ue, pawn); !failed.empty())
+            g_host->log(g_host, ("map: down to the floor: " + failed).c_str());
+    std::string ignored;
+    callOn(ue, movement, "SetMovementMode", {kMoveWalking, "0"}, ignored);
+}
+
 // The character moved there with no gravity until the ground has had time to stream in, then walking again (on the
-// holder's thread, kGroundWait later). A direct move as positions::goTo makes it.
-bool moveHeld(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& at, std::string& why)
+// holder's thread, kGroundWait later). A direct move as positions::goTo makes it. `settle`: before walking, moved
+// straight down onto the floor under it (a place whose altitude is not the ground's: a fall from it would hurt).
+bool moveHeld(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& at, std::string& why, bool settle = false)
 {
     const std::uintptr_t movement = movementOf(ue, pawn);
     std::string ignored;
@@ -897,15 +909,13 @@ bool moveHeld(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::arra
         callOn(ue, movement, "SetMovementMode", {kMoveWalking, "0"}, ignored); // not moved: walking at once
     else if (held) {
         g_lastHeld = movement;
-        std::thread([hold = ++g_holds, movement, index = objects::indexOf(*g_host, movement)] {
+        std::thread([hold = ++g_holds, movement, index = objects::indexOf(*g_host, movement), settle] {
             std::this_thread::sleep_for(kGroundWait);
             // The component held, not the pawn then possessed (a mount left meanwhile would stay held for good).
-            g_holder->run([hold, movement, index](const xm::unreal::Reader& ue, std::uintptr_t) {
-                std::string ignored;
-                if (hold != g_holds && g_lastHeld == movement) // a later teleport holds it now: its own wait lets it land
-                    return;
-                if (objects::alive(ue, *g_host, movement, index))
-                    callOn(ue, movement, "SetMovementMode", {kMoveWalking, "0"}, ignored);
+            g_holder->run([hold, movement, index, settle](const xm::unreal::Reader& ue, std::uintptr_t now) {
+                const bool heldAgain = hold != g_holds && g_lastHeld == movement; // a later teleport's: its own wait lets it land
+                if (!heldAgain && objects::alive(ue, *g_host, movement, index))
+                    letGo(ue, now, movement, settle);
             });
         }).detach();
     }
@@ -934,7 +944,9 @@ void go(std::size_t index, const mappage::Place& place)
     const bool travelling = pinKind || (!layer.line.travelClass.empty() && !row.empty());
     if (travelling)
         g_host->play("x");
-    g_holder->run([at = std::array{place.x, place.y, place.z}, name = place.name, row, travelling, pinKind, line = &layer.line](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+    // A place of the manifest's own (map place ... at=): its altitude the game's data, not always the ground's.
+    const bool ownPlace = std::ranges::any_of(layer.line.spots, [&](const auto& spot) { return spot.at == std::array{place.x, place.y, place.z}; });
+    g_holder->run([at = std::array{place.x, place.y, place.z}, name = place.name, row, travelling, pinKind, ownPlace, line = &layer.line](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         std::string why;
         bool gone = false;
         if (travelling) {
@@ -949,7 +961,7 @@ void go(std::size_t index, const mappage::Place& place)
             });
             gone = why.empty();
         } else {
-            gone = moveHeld(ue, pawn, at, why);
+            gone = moveHeld(ue, pawn, at, why, ownPlace);
         }
         if (!gone)
             g_host->log(g_host, ("map: teleport to " + name + ": " + why).c_str());

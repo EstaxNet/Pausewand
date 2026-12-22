@@ -150,6 +150,14 @@ bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t 
 // through a load).
 void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal::Reader& ue, std::uintptr_t pawn)> pass);
 
+// A walk of the whole object table lets the held values be written every this many objects (Holder::holdMeanwhile).
+constexpr std::size_t kHoldEvery = 4096;
+
+// The character's controller, as the character says. Searched for (Reader::playerController) only when it says none: that
+// search walks the whole object table, 2.5 s in a game of 370,000 objects, the holder's thread writing no held value
+// meanwhile.
+std::uintptr_t controllerOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t pawn);
+
 // An actor's place: its RootComponent's RelativeLocation, doubles (UE5) or floats (UE4).
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);
 // How a component lies in its parent (in the world when it has none); none when it cannot be read.

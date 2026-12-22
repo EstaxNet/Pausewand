@@ -315,10 +315,12 @@ struct ManifestCall {
 };
 
 // A number shown with an item's description: its label ("Weight") and the definition's field, or two for a range
-// ("Base damage": min and max). A field the item's class lacks is left out.
+// ("Base damage": min and max). A field the item's class lacks is left out. In a listed catalog, whose items have no
+// definition to read: each item's number, by its id (detail Weight Bread=0.2,Medkit=0.1; one label's lines add up).
 struct ManifestDetail {
     std::string label;
     std::vector<std::string> fields;
+    std::map<std::string, double> values;
 };
 
 // Items a catalog lists by their ids (listed model), under the kind they are shown in.
@@ -410,20 +412,21 @@ struct ManifestCommand {
 
 // A switch that calls a game function on every object of a class (that class only, not those deriving from it: the
 // player's own may derive from the others'), each object once while the switch is on, the ones that appear later too;
-// when it goes off, the same function with the arguments after "/", if the line has them. After "when", a function of
-// the object, without arguments, that returns true for the objects to act on (a character present in the world); one
-// for which it turns false is left, and acted on again when it turns true. Lines with one label share one switch,
-// whose text is the label.
-//     each Invisibility GuardAIAgent SetSensesEnabled false / true when HasPawn
+// when it goes off, the same function (or off='s) with the arguments after "/", if the line has them. After "if"
+// ("unless": false), a function of the object that returns true for the objects to act on (a character present in the
+// world); one for which it turns false is left, and acted on again when it turns true. Lines with one label share one
+// switch, whose text is the label.
+//     each Invisibility GuardAIAgent SetSensesEnabled false / true if HasPawn
 struct ManifestEach {
     std::string label;
     std::string objectClass;
     std::string function;
     std::vector<std::string> onArgs, offArgs;
-    bool restores = false; // the line has "/": something to call when the switch goes off
-    std::string condition; // after "when"; empty: every object
+    bool restores = false; // the line has "/" or off=: something to call when the switch goes off
+    std::string offFunction; // off=<function>: that one called then, not the same (one switches on, another off); "" the same
+    std::string condition; // after "if" or "unless"; empty: every object
     std::vector<std::string> conditionArgs; // its arguments
-    bool conditionNot = false; // "when not": the objects for which it returns false
+    bool conditionNot = false; // "unless": the objects for which it returns false
     // "<n" as the condition's last word: the function returns a number, the condition holds while it is below n (a count
     // kept topped up). A condition "Class>Function" asks that other object (a command class's, as a line's own) instead
     // of the one acted on; "{pawn}" among any arguments is the player's character.
@@ -432,6 +435,7 @@ struct ManifestEach {
     // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
     // first is the game's own: called with it once when the choice comes back to it.
     std::vector<std::string> amounts;
+    static constexpr std::string_view kAmount = "{amount}";
     double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
     // A tag line ("tag <label> <class> <tags>"): these gameplay tags, comma-separated, added to each object as loose
     // tags while on, taken off when off; function and arguments unused.
@@ -561,6 +565,7 @@ struct ManifestRecipes {
 //     summoner table /Game/Codex/DT_Codex.DT_Codex Image Name
 //     summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf" row Wolf
 struct ManifestSummon {
+    static constexpr std::string_view kRowWord = "text:{row}"; // among the summoner's words: the line's row, given to the function
     std::string group;
     std::string path;
     std::string title; // empty: from the path

@@ -384,10 +384,10 @@ std::optional<std::pair<std::uintptr_t, Health>> healthOfCharacter(const xm::unr
     return health ? std::optional(std::pair{set, *health}) : std::nullopt;
 }
 
-bool kill(const xm::unreal::Reader& ue, std::uintptr_t character)
+bool kill(const xm::unreal::Reader& ue, std::uintptr_t character, std::uintptr_t pawn)
 {
     const auto found = healthOfCharacter(ue, character);
-    return found && die(ue, found->first, found->second, ue.playerPawn());
+    return found && die(ue, found->first, found->second, pawn);
 }
 
 std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character)

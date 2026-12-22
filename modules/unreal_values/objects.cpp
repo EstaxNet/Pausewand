@@ -545,6 +545,12 @@ std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue,
     return location && rotation && scale ? std::optional(xm::unreal::Attachment{*location, *rotation, *scale}) : std::nullopt;
 }
 
+std::uintptr_t controllerOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t pawn)
+{
+    const std::uintptr_t controller = pawn ? follow(ue, host, pawn, std::string_view("Controller")) : 0;
+    return controller ? controller : ue.playerController();
+}
+
 // shortcut: a component attached to a bone (a socket) is placed at its parent's own place: read the component's
 // ComponentToWorld if a game's marks need it.
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor)

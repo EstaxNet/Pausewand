@@ -500,6 +500,7 @@ void Holder::giveBack(Item& item)
 // has a base value and a current value: both, otherwise the game recomputes the current one.
 void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
 {
+    heldAt_ = std::chrono::steady_clock::now();
     for (const auto& item : items_) {
         if (item->value && item->value->scale && item->value->scale->own) {
             holdAroundOwn(*item);
@@ -697,11 +698,26 @@ void Holder::start()
     std::thread([this] { loop(); }).detach();
 }
 
+// A load replaces the player: one read of the controller's Pawn field tells, and each owner must still belong to what it
+// was found on. All must still be in the object table: a freed controller's memory can still name the old pawn, which
+// kept every switch writing into the character that was unloaded.
+bool Holder::playerChanged(const Reader& ue) const
+{
+    return !pawn_ || !ue.itemOf(controller_) || !ue.itemOf(pawn_) || ue.pawnOf(controller_) != pawn_ ||
+           std::ranges::any_of(items_, [&ue](const auto& item) {
+               return item->owner && (!ue.itemOf(item->owner) || ue.outerOf(item->owner) != item->parent);
+           });
+}
+
+void Holder::holdMeanwhile(const Reader& ue)
+{
+    if (std::chrono::steady_clock::now() - heldAt_ >= std::chrono::milliseconds(kPassMs) && !playerChanged(ue))
+        holdValues(ue, pawn_);
+}
+
 void Holder::loop()
 {
     std::optional<Reader> ue;
-    std::uintptr_t controller = 0;
-    std::uintptr_t pawn = 0;
     unsigned tick = 0;
     bool checked = false; // what the manifest names was looked for once, to report what this game version lacks
     float appliedSpeed = 1.0f; // what the world runs at: 1 after each load
@@ -734,34 +750,28 @@ void Holder::loop()
             }
         }
 
-        // A load replaces the player: one read of the controller's Pawn field tells, and each owner must still belong to
-        // what it was found on. All must still be in the object table: a freed controller's memory can still name the old
-        // pawn, which kept every switch writing into the character that was unloaded.
-        bool stale = changed_ || !pawn || !ue->itemOf(controller) || !ue->itemOf(pawn) || ue->pawnOf(controller) != pawn;
-        for (const auto& item : items_)
-            stale |= item->owner && (!ue->itemOf(item->owner) || ue->outerOf(item->owner) != item->parent);
-        if (stale) {
+        if (changed_ || playerChanged(*ue)) {
             changed_ = false;
-            controller = ue->playerController();
-            pawn = ue->pawnOf(controller);
-            if (!pawn) {
+            controller_ = ue->playerController();
+            pawn_ = ue->pawnOf(controller_);
+            if (!pawn_) {
                 keepJobs(); // for the next character
                 Sleep(kNoCharacterMs);
                 changed_ = true;
                 continue;
             }
             appliedSpeed = 1.0f; // a new world
-            findItems(*ue, pawn);
+            findItems(*ue, pawn_);
             checked = true;
         }
 
-        holdValues(*ue, pawn);
+        holdValues(*ue, pawn_);
 
         // What the menu asked (teleports): run now, with the character of now.
         if (!jobs.empty()) {
             if (processEventSlot_ >= 0 && hook(*ue))
                 for (const Job& job : jobs)
-                    job(*ue, pawn);
+                    job(*ue, pawn_);
             else if (processEventSlot_ >= 0 && !hookFailed_)
                 keepJobs(); // the detour is tried again in a moment
             else
@@ -771,11 +781,11 @@ void Holder::loop()
         // The game's speed: one call when it changes, and after a load; tried once, a failure is logged, not retried.
         if (wantedSpeed != appliedSpeed) {
             appliedSpeed = wantedSpeed;
-            setSpeed(*ue, controller, wantedSpeed);
+            setSpeed(*ue, controller_, wantedSpeed);
         }
 
         if (++tick % kEffectPasses == 0)
-            removeEffects(*ue, pawn, tick);
+            removeEffects(*ue, pawn_, tick);
     }
 }
 

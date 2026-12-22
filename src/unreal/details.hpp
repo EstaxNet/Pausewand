@@ -32,4 +32,12 @@ inline std::string detailText(const std::vector<double>& values, std::string_vie
     return text;
 }
 
+// A detail's line added to `text`, under its label in the player's language; none when it has no value but 0 (a quest
+// item weighs nothing, a key has no price).
+inline void addDetail(std::string& text, std::string_view label, const std::vector<double>& values, std::string_view language)
+{
+    if (std::ranges::any_of(values, [](double value) { return value != 0; }))
+        text += std::format("{}{}: {}", text.empty() ? "" : "\n", label, detailText(values, language));
+}
+
 } // namespace xm::unreal

@@ -67,6 +67,7 @@ struct Group {
     std::chrono::steady_clock::time_point scanned;
     std::vector<std::uintptr_t> lineClasses; // each line's class, found once (0: not yet): the walk compares addresses
     bool one = false;                        // its lines name one object (">"), not a class to walk
+    bool owed = false; // ">": acted on before a load; what a command changed may outlive the world, so still to undo once off
 
     // Whether line i acts on an object of that class.
     bool acts(std::size_t i, std::uintptr_t objectClass) const { return one || (i < lineClasses.size() && lineClasses[i] == objectClass); }
@@ -217,8 +218,9 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
     }
     std::vector<std::string> args = withPawn(on ? line.onArgs : line.offArgs);
     if (!line.amounts.empty())
-        std::ranges::replace(args, std::string("{amount}"), line.amounts[on ? static_cast<std::size_t>(option) % line.amounts.size() : 0]);
-    return callOn(ue, object, line.label, line.function, args);
+        std::ranges::replace(args, std::string(xm::ManifestEach::kAmount), line.amounts[on ? static_cast<std::size_t>(option) % line.amounts.size() : 0]);
+    const std::string& function = on || line.offFunction.empty() ? line.function : line.offFunction;
+    return callOn(ue, object, line.label, function, args);
 }
 
 // A command class's object ("Class>": its default one) a condition asks; 0 when there is none, said once. A class with
@@ -416,6 +418,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
     if (const std::int32_t index = objects::indexOf(*g_host, pawn); pawn != group.pawn || index != group.pawnIndex) {
         group.pawn = pawn;
         group.pawnIndex = index;
+        group.owed |= group.one && !group.applied.empty();
         group.applied.clear();
         group.pending.clear();
         group.scanAt = 0;
@@ -425,7 +428,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         group.settled = now + kSettle;
     }
     if (now < group.settled) {
-        group.busy = group.isOn();
+        group.busy = group.isOn() || group.owed;
         return;
     }
     const bool on = group.isOn();
@@ -462,6 +465,9 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         group.scanAt = 0;
         group.walkFound.clear(); // a walk cut short: the next one starts afresh
         group.told = false;
+        if (std::exchange(group.owed, false))
+            if (const std::uintptr_t object = g_object(ue, group.lines.front().objectClass, pawn)) // this world's one
+                group.applied.insert(object);
         undoSome(group, ue);
     }
     group.busy = !group.applied.empty() || !group.pending.empty();

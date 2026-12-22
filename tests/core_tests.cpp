@@ -2111,6 +2111,17 @@ static void detailLines()
     CHECK(toText(*manifest).contains("detail Weight ItemMass\ndetail \"Base damage\" Blade_Damage_Min Blade_Damage_Max\n"));
     CHECK(!parseManifest("detail Weight\n", error) && error.starts_with("line 1: detail"));
     CHECK(!parseManifest("detail Damage A B C\n", error) && error.starts_with("line 1: detail"));
+    // A listed catalog's: each item's number by its id, one label's lines adding up, written as one.
+    const std::string listed = "inventory Bag\ncatalog IconRow - title=TextLibrary.Translate\n";
+    const std::string calls = "catalog +kind Food Bread,Medkit,Rifle\ncarried BagLibrary GetCount {tag}\ngive Add text:{id} {count}\n";
+    const auto numbered = parseManifest(listed + calls + "detail Weight Bread=0.2,Medkit=0.1\ndetail Weight Rifle=3.3\n", error);
+    CHECK(numbered && numbered->inventory->details.size() == 1 && numbered->inventory->details[0].values.size() == 3 &&
+          numbered->inventory->details[0].values.at("Rifle") == 3.3 && toText(*numbered).contains("detail Weight Bread=0.2,Medkit=0.1,Rifle=3.3\n"));
+    for (const char* wrong : {"detail Weight Bread=heavy\n", "detail Weight Bread=\n", "detail Weight =1\n", "detail Weight Bread=1,\n",
+                              "detail Weight Bread=1,Bread=2\n", "detail Weight Bread=1 Medkit=2\n", "detail Weight Bread=inf\n"})
+        CHECK(!parseManifest(listed + wrong, error) && error.starts_with("line 3: detail"));
+    CHECK(!parseManifest(listed + "detail Weight Mass\ndetail Weight Bread=1\n", error) && error.starts_with("line 4: detail")); // a field's label
+    CHECK(!parseManifest("detail Weight Bread=1\n", error) && error.starts_with("line 1: detail")); // no listed catalog
 }
 
 // An item's detail as the player reads it: whole numbers plain, others with two decimals at most, a comma in the
@@ -2193,6 +2204,17 @@ static void eachLines()
           toText(*far).contains("each \"Camera distance\" HeroCamera_C AddDistance name:Far {amount} 0.5 amounts=0,100,250\n"));
     CHECK(!parseManifest("each Far HeroCamera_C AddDistance 1 amounts=0,100\n", error) && error.contains("amounts="));
     CHECK(!parseManifest("each Far HeroCamera_C AddDistance {amount} amounts=0\n", error));
+    // off=: another function when the switch goes off, with the same arguments, or those after "/".
+    for (const char* line : {"each Invisibility Console> StopSense 32 off=StartSense\n", "each Lamp Lamp_C TurnOn 5 / 0 off=TurnOff if IsWired\n"}) {
+        const auto pair = parseManifest(line, error);
+        CHECK(pair && pair->eaches[0].restores && toText(*pair).contains(line));
+    }
+    const auto sense = parseManifest("each Invisibility Console> StopSense 32 off=StartSense\n", error);
+    CHECK(sense && sense->eaches[0].offFunction == "StartSense" && sense->eaches[0].offArgs == sense->eaches[0].onArgs &&
+          sense->eaches[0].onArgs == std::vector<std::string>{"32"});
+    CHECK(!parseManifest("each Lamp Lamp_C TurnOn off=\n", error) && error.contains("off=<function>"));
+    CHECK(!parseManifest("each Lamp Lamp_C TurnOn off=TurnOff 5\n", error) && error.contains("off=<function>"));
+    CHECK(!parseManifest("each Lamp Lamp_C Dim {amount} off=TurnOff amounts=0,1\n", error) && error.contains("off=<function>"));
     // A count kept topped up: the condition asks another object (Class>Function) for a number, held while below n.
     const std::string topUp = "each \"Infinite medkits\" Console> AddItem text:Medkit 1 if Library>CountOf {pawn} text:Medkit <5\n";
     const auto stocked = parseManifest(topUp, error);
@@ -2449,6 +2471,9 @@ static void summonLines()
     CHECK(!parseManifest("summon Beasts Wolf\n", error) && error.starts_with("line 1: summon"));          // not a path
     CHECK(!parseManifest("summon Beasts /Game/Wolf.Wolf_C\n", error) && error.starts_with("summon lines")); // no summoner line
     CHECK(!parseManifest("summon Beasts /Game/Wolf.Wolf_C \"Wolf\" extra\n", error) && error.starts_with("line 1: summon")); // words after the title
+    CHECK(!parseManifest("summoner A B\nsummon Beasts /Game/Wolf.Wolf_C row Wolf\n", error) && error.starts_with("summon lines with a row"));
+    const auto byRow = parseManifest("summoner A B text:{row} {x} {y} {z} {facing}\nsummon Beasts /Game/Wolf.Wolf_C \"Wolf\" row Wolf_01\n", error);
+    CHECK(byRow && byRow->summons[0].row == "Wolf_01" && !byRow->summonTable); // the id the function is given, no pictures
     const auto tabbed = parseManifest("summoner A B\nsummon Beasts /Game/Wolf.Wolf_C\t\"Grey wolf\"\n", error);
     CHECK(tabbed && tabbed->summons[0].title == "Grey wolf");
     // A table giving pictures and names, and the rows the lines take them from, with or without a title.

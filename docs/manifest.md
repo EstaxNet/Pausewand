@@ -314,18 +314,21 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 ## Calling a function on many objects
 
 ```
-each <label> <class> <function> [arguments] [/ arguments] [near <metres>] [if|unless <function> [arguments] [<number]]
+each <label> <class> <function> [arguments] [/ arguments] [off=<function>] [near <metres>] [if|unless <function> [arguments] [<number]]
 ```
 
 While the switch is on, the function is called once on every object of that class (that class exactly), and on the
-ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one walk; the first line of a class gives the condition for its objects (on one object, `Class>`, each line asks its own). After `/`, the arguments of a call made when the switch goes off. After `if`, a function of
-the object, with its arguments, that returns true for the objects to act on (false after `unless`); an object for
-which that changes is left, and acted on again when it changes back (looked at every 2 s). So a flag the game clears
-is set again. The condition may name a Bool field of the object instead of a function (a flag no function tells). After
-`near`, only the objects within that many metres of the character, the others once it comes close: items picked up
-as the character walks by. A condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a
-last word `<number` makes it a count: the function returns a number, held while below that one. `{pawn}`, among any
-arguments, is the player's character. So a stock is kept topped up, one added every 2 s while fewer are carried:
+ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one
+walk; the first line of a class gives the condition for its objects (on one object, `Class>`, each line asks its own).
+After `/`, the arguments of a call made when the switch goes off; `off=` names another function for it (one stops what
+the other starts), given the same arguments without a `/`. After `if`, a function of the object, with its arguments,
+that returns true for the objects to act on (false after `unless`); an object for which that changes is left, and
+acted on again when it changes back (looked at every 2 s). So a flag the game clears is set again. The condition may
+name a Bool field of the object instead of a function (a flag no function tells). After `near`, only the objects
+within that many metres of the character, the others once it comes close: items picked up as the character walks by. A
+condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a last word `<number` makes
+it a count: the function returns a number, held while below that one. `{pawn}`, among any arguments, is the player's
+character. So a stock is kept topped up, one added every 2 s while fewer are carried:
 
 ```
 each "Infinite medkits" Console> AddItem text:Medkit 1 if ItemLibrary>CountOf {pawn} text:Medkit <10
@@ -729,8 +732,8 @@ summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wol
 ```
 A game that makes its characters in several steps gets them after `then`: each step calls a function of a class's object,
 or of the object the step before gave back (`{made}`, followed by object fields: `{made}/SpawnedActor`); `{made}` is
-also a word for that object, `{class}` the definition's class itself, `{transform}` the place and a facing toward the player
-as a transform, `{rotation}` a rotator facing the player (a creature made looking away does not see them). A single step that gives back an object with an `Activate` function gets it called, as above.
+also a word for that object, `{class}` the definition's class itself, `{x}`, `{y}` and `{z}` the place a number at a time, `{transform}` the place and a facing toward the player
+as a transform, `{rotation}` a rotator facing the player (a creature made looking away does not see them), `{facing}` its yaw alone. A single step that gives back an object with an `Activate` function gets it called, as above.
 A `summoner remove <path from the creature> <function> [arguments]` line calls that function on an object reached from a
 creature once it is dead or gone (Remove, or killed in the game): its spawner, destroyed, so that the game neither keeps
 nor saves it (`summoner remove Stats/Spawner K2_DestroyActor`).
@@ -952,6 +955,7 @@ remove <function> [arguments]
 inventory <owner>
 catalog <row structure of the pictures> - title=<class>.<function> [describe=<suffix>]
 catalog +kind <kind> <id>[=<picture's row>],...                              (repeatable: lines of one kind add up)
+detail <label> <id>=<number>,...                                             (optional; lines of one label add up)
 icon <row icon field> <hex offsets>
 carried <class> <function> <arguments>
 give <function> <arguments>
@@ -963,7 +967,9 @@ remove <function> <arguments>
 (a recipe named after what it makes), and is left out without either. An item's picture is the row of its id in the
 DataTables of that structure, or the row after `=`. `carried` is the function telling how many are carried (an int).
 Arguments may use `{tag}` (the id as a name), `text:{id}` (as a string), `{count}` and `-{count}` (the quantity taken
-away, for a function that adds a negative one). All the items are asked in a few passes of the game's thread.
+away, for a function that adds a negative one). All the items are asked in a few passes of the game's thread. Such items
+have no definition to read numbers from: a `detail` line gives them, item by item (`detail Weight Bread=0.2,Medkit=0.1`),
+best written by a tool from the game's data into an included file.
 
 ```
 inventory BagManager

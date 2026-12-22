@@ -158,7 +158,9 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
             known->second = ue.isA(object, className);
         return known->second;
     };
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
+    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+        if (i % objects::kHoldEvery == 0)
+            g_holder->holdMeanwhile(ue);
         if (const std::uintptr_t object = ue.object(i); object && of(object)) {
             const bool isDefault = objects::isDefault(ue, object);
             if (!isDefault && !ue.isClass(ue.outerOf(object))) {
@@ -168,6 +170,7 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
             if (isDefault && !fallback)
                 fallback = object;
         }
+    }
     g_commandObjects[className] = {pawn, fallback};
     return fallback;
 }

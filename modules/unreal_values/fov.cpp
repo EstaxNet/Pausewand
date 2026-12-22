@@ -90,11 +90,11 @@ bool hook(const xm::unreal::Reader& ue)
 }
 
 // The player's camera manager holds one of our base modifiers: the one of a manager made at a load is added again.
-void fit(const xm::unreal::Reader& ue)
+void fit(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     if (!hook(ue))
         return;
-    const std::uintptr_t controller = ue.playerController();
+    const std::uintptr_t controller = objects::controllerOf(ue, *g_host, pawn);
     const std::int32_t managerAt = controller ? ue.offsetOf(ue.classOf(controller), "PlayerCameraManager") : -1;
     const std::uintptr_t manager = managerAt >= 0 ? readAt<std::uintptr_t>(controller + managerAt) : 0;
     if (!manager || (manager == g_manager && objects::alive(ue, *g_host, g_modifier, g_modifierIndex)))
@@ -246,8 +246,8 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             std::atomic_ref(g_degrees).store(degrees);
             if (inFields || degrees == 0 || g_queued.exchange(true))
                 continue;
-            holder.run([](const xm::unreal::Reader& ue, std::uintptr_t) {
-                fit(ue);
+            holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+                fit(ue, pawn);
                 check(ue);
                 g_queued = false;
             });

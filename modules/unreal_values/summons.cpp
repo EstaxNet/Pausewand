@@ -198,6 +198,8 @@ std::vector<std::uintptr_t> lookAtCharacters(const xm::unreal::Reader& ue)
     std::unordered_map<std::uintptr_t, std::int32_t> now;
     std::vector<std::uintptr_t> fresh;
     for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
+        if (i % objects::kHoldEvery == 0)
+            g_holder->holdMeanwhile(ue);
         const std::uintptr_t object = ue.object(i);
         if (!object || !isCharacter(ue, object) || objects::isDefault(ue, object))
             continue;
@@ -212,11 +214,23 @@ std::vector<std::uintptr_t> lookAtCharacters(const xm::unreal::Reader& ue)
 
 void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t pawn);
 
+// A line's title in the player's language.
+std::string titleOf(std::size_t line)
+{
+    return xm::tr(g_lines[line].shownTitle().c_str());
+}
+
+// A line's name in `names` (g_names, or the page's copy): the game's own for its row, else its title.
+std::string nameIn(const std::vector<std::string>& names, std::size_t line)
+{
+    return line < names.size() && !names[line].empty() ? names[line] : titleOf(line);
+}
+
 // A line's name as its tile shows it: the game's own, else the line's title.
 std::string shownName(std::size_t line)
 {
     const std::lock_guard guard(g_tileLock);
-    return line < g_names.size() && !g_names[line].empty() ? g_names[line] : g_lines[line].shownTitle();
+    return nameIn(g_names, line);
 }
 
 // A creature of a line, kept as summoned: the object the unsummon line acts on found from it now.
@@ -325,7 +339,7 @@ std::array<double, 3> spotOf(const std::array<double, 3>& here, double yaw, int 
 std::optional<std::pair<std::array<double, 3>, double>> standing(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     const auto here = objects::placeOf(ue, *g_host, pawn);
-    const std::uintptr_t controller = ue.playerController();
+    const std::uintptr_t controller = objects::controllerOf(ue, *g_host, pawn);
     const auto rotation = controller ? objects::fieldOf(ue, ue.classOf(controller), "ControlRotation") : std::nullopt;
     if (!here || !rotation)
         return std::nullopt;
@@ -365,15 +379,16 @@ void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t paw
 }
 
 // A summoner's word as the call takes it, for a parameter of `size` bytes and the creature to make at `place`:
-// {definition}, {default:Field}, {class}, text:{row}, {world}, {place}, {transform}, {rotation}, {yaw}, {made} (what the
-// step before gave), else the module's own words. `failed` says why when it cannot be given.
+// {definition}, {default:Field}, {class}, text:{row}, {world}, {place}, {x}, {y}, {z}, {transform}, {rotation}, {yaw},
+// {facing}, {made} (what the step before gave), else the module's own words. `failed` says why when it cannot be given.
 std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::string& word, std::int32_t size,
                         const Definition& definition, const std::array<double, 3>& place, double yaw, std::uintptr_t made,
                         std::string& failed)
 {
+    const double towardPlayer = std::fmod(yaw + 180, 360);
     if (word == "{class}")
         return std::format("{:X}", definition.structure);
-    if (word == "text:{row}")
+    if (word == xm::ManifestSummon::kRowWord)
         return "text:" + definition.id;
     if (word == "{world}") // the character's: its level's owner
         return std::format("{:X}", ue.outerOf(ue.outerOf(pawn)));
@@ -418,14 +433,18 @@ std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const
     if (word == "{rotation}") {
         // An FRotator facing the player (pitch, yaw, roll): a creature made looking away does not see them. Floats on
         // Unreal 4 (12 bytes), doubles on Unreal 5 (24).
-        const std::array<double, 3> facing{0, std::fmod(yaw + 180, 360), 0};
-        const std::array<float, 3> floats{0, static_cast<float>(facing[1]), 0};
+        const std::array<double, 3> facing{0, towardPlayer, 0};
+        const std::array<float, 3> floats{0, static_cast<float>(towardPlayer), 0};
         if (size != 12 && size != 24)
             failed = word + ": the parameter is no rotator";
         return "hex:" + (size == 24 ? hex(facing.data(), 24) : hex(floats.data(), 12));
     }
+    if (word == "{x}" || word == "{y}" || word == "{z}") // the place, a number at a time
+        return std::format("{}", place[static_cast<std::size_t>(word[1] - 'x')]);
     if (word == "{yaw}")
         return std::format("{}", yaw);
+    if (word == "{facing}")
+        return std::format("{}", towardPlayer);
     return g_calls.argument(ue, word, pawn);
 }
 
@@ -754,7 +773,7 @@ void fill(PwPage* page, void*)
     for (std::size_t i = 0; i < g_lines.size(); ++i) {
         const int made = i < counts.size() ? counts[i] : 0;
         alive += made;
-        const std::string title = i < names.size() && !names[i].empty() ? names[i] : g_lines[i].shownTitle(); // as shownName
+        const std::string title = nameIn(names, i);
         g_host->tile(page, title.c_str(), g_lines[i].group.c_str(), made ? std::format("x {}", made).c_str() : "", "", false);
         if (i < pictures.size() && pictures[i])
             g_host->image(page, reinterpret_cast<void*>(pictures[i]));
@@ -769,12 +788,12 @@ void fill(PwPage* page, void*)
 void sayFailed(std::size_t line, const std::string& why)
 {
     g_host->log(g_host, std::format("summon {}: {}", g_lines[line].path, why).c_str());
-    g_host->notify(xm::trf("{} cannot be summoned", g_lines[line].shownTitle()).c_str());
+    g_host->notify(xm::trf("{} cannot be summoned", titleOf(line)).c_str());
 }
 
 // The creatures Remove killed, watched until gone or dead (logged), hit again meanwhile at their pace (each second, or
 // every kDyingRetryMs for a game's own death), given up after kKillingMs or kDyingMs.
-void watchDying(const xm::unreal::Reader& ue, unsigned long long now)
+void watchDying(const xm::unreal::Reader& ue, unsigned long long now, std::uintptr_t pawn)
 {
     std::erase_if(g_dying, [&](Dying& dying) {
         const bool gone = !objects::alive(ue, *g_host, dying.kept.object, dying.kept.index);
@@ -791,7 +810,7 @@ void watchDying(const xm::unreal::Reader& ue, unsigned long long now)
             if (g_calls.killsOnce)
                 g_host->log(g_host, "summon: a creature removed is still there: killed again");
             dying.hitAt = now;
-            g_calls.kill(ue, dying.kept.object);
+            g_calls.kill(ue, dying.kept.object, pawn);
         }
         return false;
     });
@@ -804,7 +823,7 @@ void next(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     forgetOnLoad(pawn); // first: a load meanwhile drops the steps waiting, made in the world gone
     const unsigned long long now = GetTickCount64();
-    watchDying(ue, now);
+    watchDying(ue, now, pawn);
     for (Later& later : std::exchange(g_later, {})) {
         if (g_steps[later.step].usesMade() && !ue.itemOf(later.made)) // what the step before made is gone (destroyed by the game), or none
             sayFailed(later.line, std::format("step {}: what the step before made is gone", later.step + 1));
@@ -853,7 +872,7 @@ bool removeOne(const xm::unreal::Reader& ue, std::size_t line, Kept& kept, std::
         return true;
     }
     const std::string what = ue.nameOf(kept.object);
-    if (g_calls.kill && g_calls.kill(ue, kept.object)) {
+    if (g_calls.kill && g_calls.kill(ue, kept.object, pawn)) {
         g_host->log(g_host, std::format("summon: {} killed through the game", what).c_str());
         if (!g_calls.dead) {
             unsummon(ue, kept, pawn);
