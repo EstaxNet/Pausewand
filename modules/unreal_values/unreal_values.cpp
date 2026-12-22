@@ -1090,7 +1090,7 @@ void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
 // mode: the world almost stopped (the engine's pause would stop the free camera too), the camera free, the game's
 // interface hidden.
 void addWorldPage(const PwHost* host, const std::string& exe, int processEventSlot, std::optional<xm::ManifestMarker> marker,
-                  bool inputSettingsKeys, bool lettersByPlace)
+                  bool inputSettingsKeys, bool lettersByPlace, bool enhancedLettersTyped)
 {
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
@@ -1123,7 +1123,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
                   {[] { return g_host->menuOpen(); }, [](bool hold) { g_host->holdInput(hold); },
                    [](long& dx, long& dy) { g_host->pointerMotion(&dx, &dy); }, host->window(), say,
                    [](const std::string& text) { g_host->notify(text.c_str()); }},
-                  inputSettingsKeys, lettersByPlace);
+                  inputSettingsKeys, lettersByPlace, enhancedLettersTyped);
     g_holder->holdSpeed([] {
         if (std::atomic_ref(g_freezeWorld).load(std::memory_order_relaxed))
             return 0.0001f; // the engine's lowest
@@ -1480,7 +1480,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         artwork::start(host, *g_holder, *manifest->artwork);
     if (manifest->processEventSlot >= 0) {
         addWorldPage(host, manifest->exe, manifest->processEventSlot, manifest->marker, manifest->moveKeysFromInputSettings,
-                     manifest->moveKeysByPlace);
+                     manifest->moveKeysByPlace, manifest->moveKeysTyped);
         xm::modules::giveSections(host, host->page(host->root, "World"), manifest->sections);
         addPictureRows(host, manifest->fovs);
         sets::start(*g_holder); // the manifest's set lines and the picture's

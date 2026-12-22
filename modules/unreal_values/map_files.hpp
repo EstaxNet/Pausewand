@@ -47,4 +47,9 @@ using States = std::map<std::string, int, NoCase>;
 // again. The holder's thread.
 std::optional<States> savedStates(const PwHost* host, const std::filesystem::path& file, const std::string& image, const std::string& table);
 
+// Which of `ids` (32 hex digits each) a save file holds, as GUIDs (four little-endian ints), the file being its unpacked
+// size then an Oodle stream: one flag per id. None when it cannot be read or unpacked (the game writing it). The holder's
+// thread.
+std::optional<std::vector<bool>> idsInSave(const PwHost* host, const std::filesystem::path& file, const std::vector<std::string>& ids);
+
 } // namespace mapfiles

@@ -735,12 +735,10 @@ void readName(const xm::unreal::Reader& ue, Layer& layer)
     layer.name = std::move(name);
 }
 
-// The holder's thread, once the world is in: the mapplace rows of the mapplaces table, with their place. Said once
-// in the log when the table or its field cannot be read.
-void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
+// The mapplace rows of the mapplaces table: each one's label, row name and world place, appended.
+void readTablePlaces(const xm::unreal::Reader& ue, const xm::ManifestWorldMap& line, std::vector<std::string>& labels,
+                     std::vector<std::string>& rows, std::vector<std::array<double, 3>>& spots)
 {
-    layer.placesRead = true;
-    const xm::ManifestWorldMap& line = layer.line;
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.placesTable, false);
     const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
     const auto field = rowStruct ? objects::fieldOf(ue, rowStruct, line.placesField) : std::nullopt;
@@ -756,21 +754,43 @@ void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
         g_host->log(g_host, ("map: " + line.placesNames + " is no text field of the rows of " + line.placesTable).c_str());
     const bool named = nameOf.has_value();
     // The rows shown and their world places, then all placed at once (the game's projection: a pass per map id).
-    const std::vector<objects::TableRow> tableRows = objects::tableRows(ue, *g_host, table);
-    std::vector<const objects::TableRow*> kept;
-    std::vector<const std::pair<std::string, std::string>*> lines; // each kept row's mapplace line, or none
-    std::vector<std::array<double, 3>> spots;
-    for (const objects::TableRow& row : tableRows) {
+    for (const objects::TableRow& row : objects::tableRows(ue, *g_host, table)) {
         auto shown = std::ranges::find_if(line.places, [&](const auto& place) { return sameName(row.name, place.first); });
         if (shown == line.places.end()) // "mapplace * <label>": every row not named, under that label
             shown = std::ranges::find(line.places, std::string("*"), &std::pair<std::string, std::string>::first);
         if (shown == line.places.end() && !named)
             continue;
         if (const auto place = placeIn(row.row, *field)) {
-            kept.push_back(&row);
-            lines.push_back(shown != line.places.end() ? &*shown : nullptr);
+            std::string label = shown != line.places.end() ? shown->second : (*nameOf)(row.row); // a mapplace line's label first
+            labels.push_back(label.empty() ? row.name : std::move(label));
+            rows.push_back(row.name);
             spots.push_back(*place);
         }
+    }
+}
+
+// Whether a layer has places to read: a table's (map places) or its own (map place ... at=).
+bool hasPlaces(const xm::ManifestWorldMap& line)
+{
+    return !line.placesTable.empty() || !line.spots.empty();
+}
+
+// The holder's thread, once the world is in: the mapplace rows of the mapplaces table, with their place, then the map's
+// own places (map place ... at=). Said once in the log when the table or its field cannot be read.
+void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
+{
+    layer.placesRead = true;
+    const xm::ManifestWorldMap& line = layer.line;
+    std::vector<std::string> labels, rows; // each spot's label and its table row ("" for a place of its own)
+    std::vector<std::array<double, 3>> spots;
+    if (!line.placesTable.empty())
+        readTablePlaces(ue, line, labels, rows, spots);
+    for (const xm::ManifestWorldMap::Spot& spot : line.spots) {
+        if (spot.pin()) // readInlinePins'
+            continue;
+        labels.push_back(spot.label);
+        rows.emplace_back();
+        spots.push_back(spot.at);
     }
     const auto placed = placedOnMap(ue, line, spots);
     if (!placed) { // read again next second
@@ -779,18 +799,18 @@ void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
     }
     const auto& points = *placed;
     std::vector<mappage::Place> places;
-    std::vector<std::string> rows;
-    for (std::size_t i = 0; i < kept.size(); ++i) {
+    std::vector<std::string> kept;
+    for (std::size_t i = 0; i < spots.size(); ++i) {
         if (!points[i] || !shows(line, *points[i]))
             continue;
-        std::string label = lines[i] ? lines[i]->second : (*nameOf)(kept[i]->row); // a mapplace line's label first
-        places.push_back({*points[i], spots[i][0], spots[i][1], spots[i][2], true, label.empty() ? kept[i]->name : std::move(label)});
-        rows.push_back(kept[i]->name);
+        places.push_back({*points[i], spots[i][0], spots[i][1], spots[i][2], true, labels[i]});
+        kept.push_back(rows[i]);
     }
-    g_host->log(g_host, std::format("map: {} places from {} mapplace lines", places.size(), line.places.size()).c_str());
+    const auto ownPlaces = static_cast<std::size_t>(std::ranges::count_if(line.spots, [](const auto& spot) { return !spot.pin(); }));
+    g_host->log(g_host, std::format("map: {} places from {} map place lines", places.size(), line.places.size() + ownPlaces).c_str());
     const std::lock_guard lock(g_lock);
     layer.places = std::move(places);
-    layer.placeRows = std::move(rows);
+    layer.placeRows = std::move(kept);
 }
 
 // Calls `name` on `object` with calls::fillParams' words; the object it returns, 1 when it returns none, 0 on failure
@@ -1360,8 +1380,16 @@ void readDatabase(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
     layer.pins = std::move(pins);
 }
 
-// The folder of the game's saves, asked of the engine once; empty until it answers (the holder's thread).
-const std::filesystem::path& savesFolder(const xm::unreal::Reader& ue)
+constexpr auto kSavesEvery = std::chrono::seconds(10); // how often the saves' folder is looked at for a newer one
+
+// A path from its UTF-8 text (the engine's, the manifest's).
+std::filesystem::path utf8Path(std::string_view text)
+{
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+// The game's Saved folder, asked of the engine once; empty until it answers (the holder's thread).
+const std::filesystem::path& savedFolder(const xm::unreal::Reader& ue)
 {
     static std::filesystem::path folder;
     const std::uintptr_t library = folder.empty() ? objects::defaultOf(ue, *g_host, objects::classNamed(ue, *g_host, "KismetSystemLibrary")) : 0;
@@ -1370,9 +1398,16 @@ const std::filesystem::path& savesFolder(const xm::unreal::Reader& ue)
     const auto blocks = returned ? callBatch(ue, library, function, {{}}) : std::nullopt;
     if (blocks) {
         if (const std::string saved = textIn(blocks->front().data() + returned->offset); !saved.empty())
-            folder = std::filesystem::path(std::u8string(saved.begin(), saved.end())) / "SaveGames";
+            folder = utf8Path(saved);
     }
     return folder;
+}
+
+// Its saves' folder: the Saved folder's SaveGames; empty until the engine answers (the holder's thread).
+std::filesystem::path savesFolder(const xm::unreal::Reader& ue)
+{
+    const std::filesystem::path& saved = savedFolder(ue);
+    return saved.empty() ? saved : saved / "SaveGames";
 }
 
 // The files of the character's slots as the game lists them now, "<slot>.sav"; none when it did not answer for all of them
@@ -1409,12 +1444,11 @@ std::optional<std::vector<std::filesystem::path>> slotFiles(const xm::unreal::Re
 // one since (the holder's thread).
 void readSavedStates(const xm::unreal::Reader& ue, Layer& layer)
 {
-    constexpr auto kSavesEvery = std::chrono::seconds(10);
     const auto now = std::chrono::steady_clock::now();
     if (layer.pins.empty() || now - layer.pinsAskedAt < kSavesEvery) // no pins yet: the save is read once they are there
         return;
     layer.pinsAskedAt = now;
-    const std::filesystem::path& folder = savesFolder(ue);
+    const std::filesystem::path folder = savesFolder(ue);
     const auto slots = folder.empty() ? std::nullopt : slotFiles(ue, layer.line);
     if (!slots)
         return;
@@ -1441,6 +1475,49 @@ void readSavedStates(const xm::unreal::Reader& ue, Layer& layer)
             pin.state = state->second;
         else
             pin.state = -1; // not met yet
+}
+
+// The newest .sav of a folder and when it was written; an empty path when there is none or the folder cannot be read.
+std::pair<std::filesystem::path, std::filesystem::file_time_type> newestSave(const std::filesystem::path& folder)
+{
+    std::filesystem::path newest;
+    std::filesystem::file_time_type written{};
+    std::error_code failed;
+    for (std::filesystem::directory_iterator at(folder, failed), end; !failed && at != end; at.increment(failed))
+        if (at->path().extension() == ".sav")
+            if (const auto when = at->last_write_time(failed); !failed && (newest.empty() || when > written))
+                newest = at->path(), written = when;
+    return failed ? std::pair{std::filesystem::path(), written} : std::pair{newest, written};
+}
+
+// Inline pins' states out of the newest save of their folder (map pins inline state=saves:), read again once a newer one is
+// written (the holder's thread): a pin whose spawn id the save no longer holds is taken.
+// shortcut: the folder's newest save, not the one loaded (an older one loaded shows the newest's until the next save); ask
+// the game which slot is loaded if players mix campaigns.
+void readPackedSaves(const xm::unreal::Reader& ue, Layer& layer)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (layer.pins.empty() || now - layer.pinsAskedAt < kSavesEvery)
+        return;
+    layer.pinsAskedAt = now;
+    const std::filesystem::path& saved = savedFolder(ue);
+    if (saved.empty())
+        return;
+    const auto [newest, written] = newestSave(saved / utf8Path(layer.line.pinsSaveFolder));
+    if (newest.empty() || (newest == layer.saveRead && written == layer.saveWritten))
+        return;
+    std::vector<std::string> ids;   // the pins are changed by this thread only: read here without the lock
+    std::vector<std::size_t> which; // each id's pin
+    for (std::size_t i = 0; i < layer.pins.size(); ++i)
+        if (!layer.pins[i].row.empty())
+            ids.push_back(layer.pins[i].row), which.push_back(i);
+    const auto found = mapfiles::idsInSave(g_host, newest, ids);
+    if (!found)
+        return; // being written: tried again
+    layer.saveRead = newest, layer.saveWritten = written;
+    const std::lock_guard lock(g_lock);
+    for (std::size_t n = 0; n < which.size(); ++n)
+        layer.pins[which[n]].state = (*found)[n] ? xm::ManifestWorldMap::kThere : xm::ManifestWorldMap::kGone;
 }
 
 // A database's pins' states, asked of the game by name, some at each call (the holder's thread): all of them first, then
@@ -1475,6 +1552,37 @@ void askStates(const xm::unreal::Reader& ue, Layer& layer)
         layer.pins[asked[i]].state = (*blocks)[i][static_cast<std::size_t>(returned->offset)];
 }
 
+// The pins written in the manifest (map pins inline): its map place ... type= lines, each of its type's kind, placed on
+// the layer's picture (the holder's thread). A pin with an id keeps it as its row: its state read in the saves (readPackedSaves).
+void readInlinePins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
+{
+    const xm::ManifestWorldMap& line = layer.line;
+    std::vector<std::array<double, 3>> spots;
+    std::vector<const xm::ManifestWorldMap::Spot*> kept;
+    std::vector<std::size_t> kinds;
+    for (const xm::ManifestWorldMap::Spot& spot : line.spots) {
+        const auto kind = line.kindOf(spot.type);
+        if (kind == line.pinKinds.end()) // a travel place (no type): readPlaces'
+            continue;
+        spots.push_back(spot.at);
+        kept.push_back(&spot);
+        kinds.push_back(g_pinKindsFrom[index] + static_cast<std::size_t>(kind - line.pinKinds.begin()));
+    }
+    const auto placed = placedOnMap(ue, line, spots);
+    if (!placed) { // read again next second
+        layer.pinsRead = false;
+        return;
+    }
+    const auto& points = *placed;
+    std::vector<Layer::Pin> pins;
+    for (std::size_t i = 0; i < spots.size(); ++i)
+        if (points[i] && shows(line, *points[i]))
+            pins.push_back({.point = *points[i], .at = spots[i], .kind = kinds[i], .row = kept[i]->id, .name = kept[i]->label});
+    g_host->log(g_host, std::format("map: {} pins from the manifest", pins.size()).c_str());
+    const std::lock_guard lock(g_lock);
+    layer.pins = std::move(pins);
+}
+
 // The pins of the layer's table, those of a mappin line's types, placed on its picture (the holder's thread).
 void readPins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
 {
@@ -1482,6 +1590,10 @@ void readPins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
     layer.pinsRead = true;
     if (line.pinsDatabase()) {
         readDatabase(ue, layer, index);
+        return;
+    }
+    if (line.pinsInline()) {
+        readInlinePins(ue, layer, index);
         return;
     }
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.pinsTable, false);
@@ -1498,7 +1610,7 @@ void readPins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
         std::uint8_t value = 0;
         if (!g_host->read(row.row + type->offset, &value, 1))
             continue;
-        const auto kind = std::ranges::find_if(line.pinKinds, [&](const auto& k) { return std::ranges::contains(k.types, value); });
+        const auto kind = line.kindOf(value);
         const auto at = kind != line.pinKinds.end() ? placeIn(row.row, *place) : std::nullopt;
         if (at)
             spots.push_back(*at), kinds.push_back(g_pinKindsFrom[index] + static_cast<std::size_t>(kind - line.pinKinds.begin()));
@@ -1836,7 +1948,7 @@ void followWorld(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         g_followedIndex = set ? objects::indexOf(*g_host, pawn) : -1;
     }
     for (Layer& layer : g_layers) {
-        if (!layer.placesRead && !layer.line.placesTable.empty() && calls::worldSettled(ue))
+        if (!layer.placesRead && hasPlaces(layer.line) && calls::worldSettled(ue))
             readPlaces(ue, layer);
         if (!layer.nameRead && !layer.line.labelTable.empty() && calls::worldSettled(ue))
             readName(ue, layer);
@@ -1847,10 +1959,12 @@ void followWorld(const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 layer.pinsNamed = namePins(ue, layer, static_cast<std::size_t>(&layer - g_layers.data()));
             if (!layer.line.pinsSaveTable.empty() && set)
                 readSavedStates(ue, layer);
+            if (!layer.line.pinsSaveFolder.empty() && set)
+                readPackedSaves(ue, layer);
             const bool shown = nowMs() - g_tilesShownAt.load() <= kPageShownMs; // only the page shows them: the game's thread spared
             if (layer.line.pinsDatabase() && !layer.line.pinsStateFunction.empty() && set && shown)
                 askStates(ue, layer);
-            if (!layer.line.pinsDatabase() && shown)
+            if (!layer.line.pinsDatabase() && !layer.line.pinsInline() && shown) // the game's own pins' states
                 askPinStates(ue, layer);
         }
         auto point = set ? mapPoints(ue, layer.line, {*place}).front() : std::nullopt;

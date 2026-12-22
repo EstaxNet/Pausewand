@@ -2415,7 +2415,9 @@ static void summonLines()
               toText(*places).contains("movekeys inputsettings +byplace\n"));
         CHECK(!parseManifest("movekeys inputsettings +other\n", error) && error.starts_with("line 1: movekeys"));
         const auto plain = parseManifest("exe Game.exe\n", error);
-        CHECK(plain && !plain->moveKeysFromInputSettings);
+        CHECK(plain && !plain->moveKeysFromInputSettings && !plain->moveKeysTyped);
+        const auto typed = parseManifest("movekeys typed\n", error);
+        CHECK(typed && typed->moveKeysTyped && !typed->moveKeysFromInputSettings && toText(*typed).contains("movekeys typed\n"));
         CHECK(!parseManifest("movekeys other\n", error) && error.starts_with("line 1: movekeys"));
         // Once a creature is dead or gone: its spawner destroyed.
         const auto un = parseManifest("summoner remove Stats/Spawner K2_DestroyActor\n", error);
@@ -2812,6 +2814,31 @@ static void worldMapLine()
     CHECK(!parseManifest(line + "map places /Game/T.T field=SpotPosition names=\n", error) && error.starts_with("line 2: map places"));
     CHECK(!parseManifest(line + "map places /Game/T.T field=A field=B\n", error) && error.starts_with("line 2: map places"));
     CHECK(!parseManifest(line + "map places /Game/T.T field=L\nmap place \"row a\" \"Camp\"\n", error) && error.starts_with("line 3: map place"));
+    // A place of its own, by its world location: no table needed.
+    const auto spot = parseManifest(line + "map place \"Old mill\" at=398700,545500,1090.5\n", error);
+    CHECK(spot && spot->worldMaps.back().spots.size() == 1 && spot->worldMaps.back().spots[0].label == "Old mill" &&
+          spot->worldMaps.back().spots[0].at == (std::array{398700.0, 545500.0, 1090.5}) &&
+          toText(*spot).contains("map place \"Old mill\" at=398700,545500,1090.5\n"));
+    CHECK(!parseManifest(line + "map place \"Mill\" at=1,2\n", error) && error.starts_with("line 2: map place"));
+    CHECK(!parseManifest(line + "map place \"Mill\" at=1,2,3x\n", error) && error.starts_with("line 2: map place"));
+    // Pins written in the manifest: a kind by its type, each a map place of that type.
+    const std::string inlinePins = line + "map pins inline\nmap pin \"Stashes\" types=1 icon=gem\nmap place \"Stash\" at=10,20,30 type=1\n";
+    const auto inlined = parseManifest(inlinePins, error);
+    CHECK(inlined && inlined->worldMaps.back().pinsInline() && inlined->worldMaps.back().spots.size() == 1 &&
+          inlined->worldMaps.back().spots[0].type == 1 && toText(*inlined).contains(inlinePins.substr(line.size())));
+    CHECK(!parseManifest(line + "map pins inline\nmap pin \"Stashes\" types=1 icon=gem\nmap place \"Stash\" at=1,2,3 type=2\n", error) &&
+          error.starts_with("line 4: map place")); // no kind of that type
+    CHECK(!parseManifest(line + "map place \"Stash\" at=1,2,3 type=1\n", error) && error.starts_with("line 2: map place")); // no inline pins
+    // Their taken state out of the saves: a pin with its spawn's id; a kind without any, state=none.
+    const std::string savedPins = line + "map pins inline state=saves:Game/Saves\nmap pin \"Places\" types=1 icon=pin state=none\n"
+                                         "map pin \"Weapons\" types=2 icon=sword\nmap place \"Rifle\" at=1,2,3 type=2 id=313349B240F127917CD5A9A2556CD7A5\n";
+    const auto saved = parseManifest(savedPins, error);
+    CHECK(saved && saved->worldMaps.back().pinsSaveFolder == "Game/Saves" && saved->worldMaps.back().pinsHaveState() &&
+          saved->worldMaps.back().pinKinds[0].stateless && saved->worldMaps.back().spots[0].id == "313349B240F127917CD5A9A2556CD7A5" &&
+          toText(*saved).contains(savedPins.substr(line.size())));
+    CHECK(!parseManifest(line + "map pins inline\nmap pin \"W\" types=2 icon=sword\nmap place \"R\" at=1,2,3 type=2 id=12AB\n", error) &&
+          error.starts_with("line 4: map place")); // not 32 hex digits
+    CHECK(!parseManifest(line + "map place \"R\" at=1,2,3 id=313349B240F127917CD5A9A2556CD7A5\n", error) && error.starts_with("line 2: map place")); // an id without a type
     // A quoted label holding "=" is a label, not an option.
     const auto equalsLabel = parseManifest(line + "map places /Game/T.T field=L\nmap place r \"camp=north\"\n", error);
     CHECK(equalsLabel && equalsLabel->worldMaps[0].places.at(0).second == "camp=north");

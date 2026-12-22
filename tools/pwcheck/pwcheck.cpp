@@ -37,6 +37,35 @@ std::optional<std::string> readFile(const std::filesystem::path& path)
     return std::string{std::istreambuf_iterator<char>(in), {}};
 }
 
+// A manifest as it is sealed: each "include <file>" line (a file beside it holding generated lines) replaced by that
+// file's text, as the creator tools do before sealing; none when a file cannot be read. Lines count in the whole text.
+std::optional<std::string> readManifest(const std::filesystem::path& path)
+{
+    constexpr std::string_view kInclude = "include ";
+    const auto text = readFile(path);
+    if (!text)
+        return std::nullopt;
+    std::string whole;
+    for (std::size_t at = 0; at < text->size();) {
+        const std::size_t end = std::min(text->find('\n', at), text->size());
+        std::string_view line = std::string_view(*text).substr(at, end - at);
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
+        if (line.starts_with(kInclude)) {
+            const auto included = readFile(path.parent_path() / std::string(line.substr(kInclude.size())));
+            if (!included)
+                return std::nullopt;
+            whole += *included;
+            if (!included->ends_with('\n')) // the next line on its own line
+                whole += '\n';
+        } else {
+            whole.append(*text, at, end - at).append(end < text->size() ? "\n" : "");
+        }
+        at = end + 1;
+    }
+    return whole;
+}
+
 // A manifest's line ("engine unreal5") read by the kits' grammar, the last one winning as in the kits: its value, ""
 // when none.
 std::string lineValue(std::string_view text, std::string_view key)
@@ -201,7 +230,7 @@ std::string translationsRead(const std::filesystem::path& folder, const std::str
 // One manifest and its translations; false when anything is wrong (said on stdout).
 bool check(const std::filesystem::path& path)
 {
-    const auto text = readFile(path);
+    const auto text = readManifest(path);
     if (!text) {
         std::printf("%s: not readable\n", path.string().c_str());
         return false;
@@ -224,7 +253,7 @@ bool check(const std::filesystem::path& path)
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::string_view(argv[1]) == "--canonical") {
-        const auto text = readFile(argv[2]);
+        const auto text = readManifest(argv[2]);
         std::string error;
         const std::string engine = text ? lineValue(*text, "engine") : "";
         std::optional<std::string> canonical;

@@ -273,7 +273,12 @@ Bindings readLegacyBindings(const Reader& ue, bool lettersByPlace)
     return out;
 }
 
+// One game's single movement action, its four ways told by its Swizzle and Negate modifiers (lowered; not its lean,
+// walk... siblings).
+constexpr std::string_view kLocomotionAction = "ia_locomotionforward";
+
 bool g_lettersByPlace = false;    // and a letter there is a place on the keyboard (its `+byplace`)
+bool g_enhancedLettersTyped = false; // movekeys typed: an Enhanced Input letter is the key that types it
 bool g_inputSettingsKeys = false; // the manifest asks for the input settings' mappings (set once, before the thread)
 
 // What a mapping's modifiers (an array of objects) do to its key: an axis swizzle (forward or back, not sideways), a negate
@@ -331,13 +336,13 @@ Bindings readBindings(const Reader& ue, std::uintptr_t controller)
         std::uint32_t keyName = 0;
         readMemory(entry + static_cast<std::uintptr_t>(actionAt), &action, 8);
         readMemory(entry + static_cast<std::uintptr_t>(keyAt), &keyName, 4); // FKey: its FName first
-        const Key key = keyOf(ue.name(keyName), true);
+        const Key key = keyOf(ue.name(keyName), !g_enhancedLettersTyped);
         if (!action || (!key.vk && !key.scan))
             continue;
         const std::string name = xm::lowered(ue.nameOf(action));
         if (std::vector<Key>* keys = actionKeys(out, name)) {
             keys->push_back(key);
-        } else if (name.ends_with("_move") || name == "move") {
+        } else if (name.ends_with("_move") || name == "move" || name == kLocomotionAction) {
             const auto [swizzle, negate] = modifiersOf(ue, entry + static_cast<std::uintptr_t>(modifiersAt));
             (swizzle ? (negate ? out.back : out.forward) : (negate ? out.left : out.right)).push_back(key);
         }
@@ -862,10 +867,11 @@ private:
 
 } // namespace
 
-void start(Switches switches, int processEventSlot, Host host, bool inputSettingsKeys, bool lettersByPlace)
+void start(Switches switches, int processEventSlot, Host host, bool inputSettingsKeys, bool lettersByPlace, bool enhancedLettersTyped)
 {
     g_inputSettingsKeys = inputSettingsKeys;
     g_lettersByPlace = lettersByPlace;
+    g_enhancedLettersTyped = enhancedLettersTyped;
     std::thread([switches, processEventSlot, host = std::move(host)] {
         FreeCamera camera(switches, processEventSlot, host);
         camera.run();

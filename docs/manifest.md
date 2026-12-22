@@ -136,6 +136,13 @@ what to look for again. The rest of this page lists every line.
 | `currency <word>` | The money's name, in the game's words (`groschen`, `dust`): the gold line's row becomes *Groschen to add* and its notices *Added 50 groschen*, *Removed 5 groschen*. These texts go in the game's translations file. Without it, *Gold to add*. |
 | `translations <file>` | The game's own texts in the player's languages (its places, its items' kinds, its switches' names): a file in `modules/`, sealed in the pack with the manifest. See below. |
 | `movekeys inputsettings [+byplace]` | The free camera and flying read the player's movement, jump, crouch and sprint keys from the input settings' mappings (Unreal 4's input) when the game has no Enhanced Input mappings; a letter is the key that types it, or with `+byplace` the key at its place on a QWERTY keyboard (try it on another layout: games differ). Without this line, such a game's keys are taken by position (WASD, ZQSD on AZERTY). |
+| `movekeys typed` | A letter in the game's Enhanced Input mappings is the key that types it; without this line, the key at its place on a QWERTY keyboard (try it on another layout: games differ). |
+
+### Generated lines in a file of their own
+
+`include <file>`, in a manifest's source: the lines of that file (beside the manifest) in its place, for lines a tool
+writes from the game's data (thousands of map places). The creator tools put them in before sealing, and `pwcheck`
+reads them so; the menu itself never meets this line (it refuses it).
 
 ### The game's translations
 
@@ -1096,7 +1103,8 @@ worldmap Castle grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=0.02 floors=-
 
 A map the game draws from a virtual texture has no texture to load whole: its path is then `chunk:` and the id (24 hex
 digits) of the file holding its tiles in the game's IoStore containers (a `.ubulk`), without offsets. The menu reads the
-file itself: tiles of 128 pixels with a border of 4, BC3 or BC1, each packed with zlib, the most detailed first in Morton order;
+file itself: tiles of 128 pixels with a border of 4, BC3 or BC1, each packed with zlib (Unreal 4) or as they are, each level after 4 bytes (Unreal 5: the level
+of the picture's size is read, the most detailed first otherwise), in Morton order;
 `tile=` is a multiple of 128. Only containers that are not encrypted are read; their Oodle blocks are unpacked by the
 game's own function, found in its executable.
 
@@ -1107,6 +1115,7 @@ worldmap Land grid=16x16 tile=512 right=+X up=-Y origin=0,-98437 scale=0.0102 ch
 ```
 map places <DataTable path> field=<a row's place field> [names=<its name's text field>]
 map place <row name> "<label>"
+map place "<label>" at=<x>,<y>,<z> [type=<a map pin line's type> [id=<32 hex digits>]]
 map travel <actor class> field=<its string field>
 map project <object class>.<function> maps=<map id>[,<map id>...]
 map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>]
@@ -1115,6 +1124,7 @@ map pins <DataTable path> place=<field> type=<field> system=<object class> map=<
 map pin "<label>" types=<type>[,<type>...] icon=<icon>
 map pins sqlite:<path in the game's .pak files> [state=<class>.<function>|sqlite:<save's property>/<table> [slots=<class>.<function>[,...]] done=<state> known=<state>[,<state>...]]
 map pins same
+map pins inline [state=saves:<folder>]
 map pin "<label>" types=<table>[:<prefix>][?<column>],... icon=<icon> [names=<class>.<function>] [travel=<class>.<function>] [state=none]
 map label <DataTable path> row=<row> text=<its text field>
 ```
@@ -1130,6 +1140,17 @@ key), read in the game's language for every row no `map place` line names. A pla
 there; with `map travel`, the game's own travel takes it there instead, as its map's buttons do: an actor of that class
 (its name, or its path `/Game/.../X.X_C`) spawned with its string field set to the row's name, which loads the place's
 levels before moving the character (a direct move can leave the world there half loaded).
+
+`map place "<label>" at=<x>,<y>,<z>`, after the `worldmap` line, with no table: a place of its own at that world
+location (Unreal units), for a game that keeps its places out of DataTables. Its label is translated the same way;
+clicked twice, the character is moved there. `map pins inline`, after the `worldmap` line: the map's pins are written
+in the manifest itself, each a `map place "<label>" at=<x>,<y>,<z> type=<n>` line, of the kind of the `map pin` line
+(`types=<n> icon=<icon>`, before them) holding that type: shown and filtered as that kind, never taken (no state to
+read), clicked twice gone to. For a game whose things to find are in its data files rather than in reflection.
+With `state=saves:<folder>` (under the game's Saved folder), a pin with `id=` (its spawn's id, 32 hex digits) is shown
+only while the newest `.sav` there holds that id, as a GUID (four little-endian ints), the file being its unpacked size
+then an Oodle stream: gone once taken, and not yet shown while the game has not made it; read again each time the game
+writes a save. Its kind counts them (taken of all); a kind whose pins have no id says `state=none` (no progress).
 
 `map project`, after the `worldmap` line: where the character (and each place) is drawn, asked of the game rather than
 found by the axes, origin and scale: a live object of that class (a subsystem) and its function taking a world

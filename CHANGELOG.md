@@ -14,6 +14,9 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: a held value may be behind a native pointer (`+0x650>+0x148`), and on the character itself (owner `-`).
 - Unreal kit: listed items named by localization keys (`title=<namespace>:<key>`), their pictures given by path
   (`pictures=`), and a listed catalog that only adds (no `remove` line).
+- Unreal kit: a map from a virtual texture whose tiles are not packed (Unreal 5), read from its file as they are.
+- pwcheck: a manifest's `include <file>` lines (generated lines kept in a file of their own) read in place, as the creator tools seal them.
+- Unreal kit: map places given by their world location (`map place "<label>" at=<x>,<y>,<z>`), for a game whose places are in no DataTable; clicked twice, the character goes there. With `map pins inline` and `type=`, the map's pins written the same way, each of its `map pin` line's kind; with `state=saves:<folder>` and `id=`, a pin is shown only while the newest save there holds its spawn (taken ones gone).
 - Unreal kit: a held number with `+clear` does not give back what the field held before (bleeding, radiation), and a choice of amounts whose first is 1 reads ×1.5, not +1.5.
 
 ### Changed
@@ -25,6 +28,7 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: "Kill nearby enemies" is no longer offered in a game that cannot tell who is an enemy (it killed no one).
 - Unreal kit: super damage on characters whose health is kept on themselves spares the player.
 - Unreal kit: a game whose object table has all its chunks allocated from the start is read.
+- Unreal kit: flying and the free camera follow the game's own keys (jump to rise, crouch to sink) in a game whose movement is one locomotion action, and take its letters as the keys that type them when the manifest says so (`movekeys typed`).
 - A shortcut given to an amount row (gold to add) is kept from one launch to the next, as a switch's or an action's.
 - A failed save of the settings no longer ends the game when the Windows user's folder is named in another script than the system's own.
 - An item page's buttons are in capitals whole in every Latin language (HINZUFÜGEN, AÑADIR), accented letters too.

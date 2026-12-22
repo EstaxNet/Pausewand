@@ -7,11 +7,14 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <utility>
 #include <optional>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -55,7 +58,11 @@ struct VirtualTexture {
     Bytes bytes;
     std::vector<std::size_t> starts; // each tile's place in the bytes, in order
     std::size_t tileBytes = kBc3Bytes; // unpacked: says which blocks they are
+    bool raw = false;                  // the blocks as they are, not packed with zlib
 };
+constexpr std::size_t kRawSlack = 50;  // a raw texture's file within 1/50 of its levels' total (their payloads, rounding)
+constexpr std::size_t kLevelTiles = 4; // a texture level holds 4 times the tiles of the next one
+constexpr std::size_t kRawPayload = 4; // shortcut: one game's value; read the codec payload size from the texture's asset if another differs
 
 // Where each of the first `count` tiles starts: the table saying it is in another file, so they are unpacked one after
 // the other, each ending with its check value.
@@ -76,6 +83,40 @@ std::vector<std::size_t> tileStarts(const Bytes& bytes, std::size_t count, std::
     return starts;
 }
 
+// Tiles not packed: the levels one after the other, the most detailed first, all of them together 4/3 of it. Its tile
+// count is a power of 4 and its blocks BC1 or BC3: the one pair that fills the file. The level of `count` tiles is read
+// (a picture past the tile loader's budget would be read again and again). False when none fits.
+bool rawStarts(std::size_t size, std::size_t count, std::vector<std::size_t>& starts, std::size_t& tileBytes)
+{
+    for (const std::size_t bytes : {kBc1Bytes, kBc3Bytes})
+        for (std::size_t first = 1; first * bytes <= size; first *= kLevelTiles) {
+            const double whole = static_cast<double>(first * bytes) * kLevelTiles / (kLevelTiles - 1); // every level together
+            if (std::abs(whole - static_cast<double>(size)) > static_cast<double>(size) / kRawSlack || first < count)
+                continue;
+            std::size_t at = 0, tiles = first;
+            for (; tiles > count; tiles /= kLevelTiles)
+                at += kRawPayload + tiles * bytes;
+            if (tiles != count) // no level of `count` tiles (not a power of 4): the levels' starts would be wrong
+                return false;
+            if (at + kRawPayload + count * bytes > size)
+                return false;
+            for (std::size_t i = 0; i < count; ++i)
+                starts.push_back(at + kRawPayload + i * bytes);
+            tileBytes = bytes;
+            return true;
+        }
+    return false;
+}
+
+// A tile's blocks from its bytes on: as they are (raw), or unpacked with zlib; none when there are too few.
+std::optional<Bytes> tileBlocks(const VirtualTexture& texture, std::span<const std::uint8_t> packed)
+{
+    if (packed.empty() || (texture.raw && packed.size() < texture.tileBytes))
+        return std::nullopt;
+    return texture.raw ? std::optional(Bytes(packed.begin(), packed.begin() + static_cast<std::ptrdiff_t>(texture.tileBytes)))
+                       : xm::cry::unzlib(packed, texture.tileBytes);
+}
+
 // The map's file, read once (empty when it cannot be).
 const VirtualTexture& textureOf(const PwHost* host, const xm::ManifestWorldMap& line)
 {
@@ -93,6 +134,8 @@ const VirtualTexture& textureOf(const PwHost* host, const xm::ManifestWorldMap& 
         for (const std::size_t tileBytes : {kBc3Bytes, kBc1Bytes})
             if (found->second.starts.empty())
                 found->second.starts = tileStarts(*bytes, count, found->second.tileBytes = tileBytes);
+        if (found->second.starts.empty()) // Unreal 5: not packed, each level after its 4 bytes of codec payload
+            found->second.raw = rawStarts(bytes->size(), count, found->second.starts, found->second.tileBytes);
         found->second.bytes = std::move(*bytes);
     }
     host->log(host, std::format("map: {} tiles read from {}", found->second.starts.size(), line.path).c_str());
@@ -269,7 +312,7 @@ std::vector<std::uint8_t> tile(const PwHost* host, const xm::ManifestWorldMap& l
         for (int x = 0; x < across; ++x) {
             const std::size_t index = mortonIndex(static_cast<unsigned>(column * across + x), static_cast<unsigned>(row * across + y));
             const auto packed = index < texture.starts.size() ? std::span(texture.bytes).subspan(texture.starts[index]) : std::span<const std::uint8_t>();
-            const auto blocks = packed.empty() ? std::nullopt : xm::cry::unzlib(packed, texture.tileBytes);
+            const auto blocks = tileBlocks(texture, packed);
             if (!blocks)
                 return {};
             std::string error;
@@ -341,6 +384,64 @@ std::optional<States> savedStates(const PwHost* host, const std::filesystem::pat
         host->log(host, say.c_str());
     said = say;
     return why.empty() ? std::optional(std::move(states)) : std::nullopt;
+}
+
+constexpr std::size_t kGuid = 16, kWordDigits = 8, kWordBytes = 4; // a GUID's bytes; an int's hex digits and bytes
+
+// An id's GUID as the engine writes it: its 32 hex digits as four little-endian ints (zeros when it is not 32 digits).
+std::array<std::uint8_t, kGuid> guidOf(const std::string& id)
+{
+    std::array<std::uint8_t, kGuid> guid{};
+    for (std::size_t w = 0; w < kGuid / kWordBytes && id.size() == xm::ManifestWorldMap::kIdDigits; ++w) {
+        const auto word = static_cast<std::uint32_t>(std::stoul(id.substr(w * kWordDigits, kWordDigits), nullptr, 16));
+        std::memcpy(guid.data() + w * kWordBytes, &word, kWordBytes);
+    }
+    return guid;
+}
+
+// A save file that is its unpacked size then an Oodle stream, unpacked; none when it cannot be read or unpacked.
+std::optional<Bytes> unpackedSave(const std::filesystem::path& file)
+{
+    const auto save = readAtOnce(file);
+    std::uint32_t size = 0;
+    if (!save || save->size() <= sizeof(size))
+        return std::nullopt;
+    std::memcpy(&size, save->data(), sizeof(size));
+    if (size == 0 || size > kMostImage)
+        return std::nullopt;
+    Bytes unpacked(size);
+    const auto oodle = xm::unreal::containers::gameOodle(); // empty when the game carries no Oodle: calling it would throw
+    if (!oodle || !oodle(std::span(*save).subspan(sizeof(size)), unpacked))
+        return std::nullopt;
+    return unpacked;
+}
+
+// Which ids the save holds: each one's GUID looked for at every offset (map_files.hpp).
+std::optional<std::vector<bool>> idsInSave(const PwHost* host, const std::filesystem::path& file, const std::vector<std::string>& ids)
+{
+    const auto unpacked = unpackedSave(file);
+    if (!unpacked)
+        return std::nullopt;
+    // Each id's GUID bytes, looked up at every offset of the save by its first int (one hash lookup per byte).
+    std::unordered_map<std::uint32_t, std::vector<std::size_t>> byFirst;
+    std::vector<std::array<std::uint8_t, kGuid>> guids(ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        guids[i] = guidOf(ids[i]);
+        std::uint32_t first = 0;
+        std::memcpy(&first, guids[i].data(), kWordBytes);
+        byFirst[first].push_back(i);
+    }
+    std::vector<bool> found(ids.size(), false);
+    for (std::size_t at = 0; at + kGuid <= unpacked->size(); ++at) {
+        std::uint32_t first = 0;
+        std::memcpy(&first, unpacked->data() + at, kWordBytes);
+        if (const auto hit = byFirst.find(first); hit != byFirst.end())
+            for (const std::size_t i : hit->second)
+                found[i] = found[i] || std::memcmp(unpacked->data() + at, guids[i].data(), kGuid) == 0;
+    }
+    const std::u8string name = file.filename().u8string();
+    host->log(host, std::format("map: {}: {} of {} spawns still there", std::string(name.begin(), name.end()), std::ranges::count(found, true), ids.size()).c_str());
+    return found;
 }
 
 } // namespace mapfiles

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <format>
@@ -310,6 +311,12 @@ std::string pinTablesText(const std::vector<ManifestWorldMap::PinTable>& tables)
     return text;
 }
 
+// Whether `text` is an id of `digits` hexadecimal digits (a file chunk's, a spawn's).
+bool hexId(std::string_view text, std::size_t digits)
+{
+    return text.size() == digits && std::ranges::all_of(text, [](unsigned char c) { return std::isxdigit(c) != 0; });
+}
+
 // A worldmap line's words after its kind; none when one is missing or wrong.
 std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
 {
@@ -358,8 +365,7 @@ std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
     if (map.path.contains(ManifestWorldMap::kFloor) == map.floors.empty() || (ofChunk && !map.floors.empty()))
         return std::nullopt; // floors and no picture each, or the other way round
     const std::string_view id = ofChunk ? std::string_view(map.path).substr(ManifestWorldMap::kChunk.size()) : std::string_view();
-    if (ofChunk && (id.size() != ManifestWorldMap::kChunkDigits || map.tile % ManifestWorldMap::kChunkTile != 0 ||
-                    !std::ranges::all_of(id, [](unsigned char c) { return std::isxdigit(c) != 0; })))
+    if (ofChunk && (!hexId(id, ManifestWorldMap::kChunkDigits) || map.tile % ManifestWorldMap::kChunkTile != 0))
         return std::nullopt;
     return map;
 }
@@ -972,13 +978,13 @@ std::string mapUsage(std::string_view aspect)
 {
     static const std::map<std::string, std::string, std::less<>> kUsage = {
         {"places", "map places <DataTable path> field=<a row's place field> [names=<its name's text field>]"},
-        {"place", "map place <row name> \"<label>\""},
+        {"place", "map place <row name> \"<label>\", or map place \"<label>\" at=<x>,<y>,<z> [type=<a map pin line's type> [id=<its 32 hex digits>]]"},
         {"travel", "map travel <actor class> field=<its string field taking the row's name>"},
         {"project", "map project <object class>.<function> maps=<map id>[,<map id>...]"},
         {"label", "map label <DataTable path> row=<row> text=<its text field>"},
         {"regions", "map regions <object class>.<function> table=<DataTable path> text=<its text field> [visited=<function>], or map regions outlines:<actor class> key=<its name's key field> names=<class>.<function>"},
         {"pins", "map pins <DataTable path> place=<field> type=<field> system=<object class> map=<hex offset> stride=<element size> "
-                 "library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...], or map pins same"},
+                 "library=<class> placeof=<function> stateof=<function> done=<state> known=<state>[,<state>...], or map pins same, or map pins inline [state=saves:<folder>]"},
         {"pin", "map pin \"<label>\" types=<type>[,<type>...] icon=<icon>, or after map pins sqlite:<path> [state=<class>.<function>|sqlite:<save's property>/<table> [slots=<class>.<function>[,...]] done=<state> known=<state>[,...]] types=<table>[:<prefix>][?<column>][,...] "
                 "icon=<icon> [names=<class>.<function>] [travel=<class>.<function>] [state=none]"},
         {"marker", "map marker <class> at=<hex offset> [check=<class>.<function> [arguments]]"},
@@ -1004,7 +1010,7 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
     // Only a label (map place's second word, map pin's first) and map travel's field may hold spaces: the inner lines
     // split the rest at spaces, so a spaced word elsewhere would be read as two.
     const auto spaced = [&](std::size_t position, const std::string& word) {
-        return word.contains(' ') && !(aspect == "place" && position == 1) && !(aspect == "pin" && position == 0);
+        return word.contains(' ') && !(aspect == "place" && position == (named.contains("at") ? 0 : 1)) && !(aspect == "pin" && position == 0);
     };
     // The form's words: `positions` positional words (more when `more`), the names it needs, those it may have; none
     // holding a space where the inner line cannot.
@@ -1035,6 +1041,9 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
         older = {{"mapplaces", positional[0] + " " + named["field"] + (named.contains("names") ? " " + named["names"] : "")}};
     else if (aspect == "place" && fits(2, false, {}, {}))
         older = {{"mapplace", positional[0] + " " + positional[1]}};
+    else if (aspect == "place" && fits(1, false, {"at"}, {"type", "id"}) && (!named.contains("id") || named.contains("type")))
+        older = {{"mapplace", std::string(ManifestWorldMap::kSpotRow) + named["at"] + (named.contains("type") ? ManifestWorldMap::kSpotType + named["type"] : "") +
+                                  (named.contains("id") ? ManifestWorldMap::kSpotId + named["id"] : "") + " " + positional[0]}};
     else if (aspect == "travel" && fits(1, false, {"field"}, {}))
         older = {{"maptravel", positional[0] + " " + named["field"]}};
     else if (aspect == "project" && fits(1, false, {"maps"}, {}) && !classAndFunction(positional[0]).empty())
@@ -1052,8 +1061,11 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
         older = {{"mappins", std::format("{} {} {} {}@{}/{} {} {} {} done={} known={}", positional[0], named["place"], named["type"],
                                          named["system"], named["map"], named["stride"], named["library"], named["placeof"],
                                          named["stateof"], named["done"], named["known"])}};
-    else if (aspect == "pins" && fits(1, false, {}, {}) && positional[0] == "same")
+    else if (aspect == "pins" && fits(1, false, {}, {}) && (positional[0] == "same" || positional[0] == ManifestWorldMap::kInline))
         older = {{"mappins", positional[0]}};
+    else if (aspect == "pins" && fits(1, false, {"state"}, {}) && positional[0] == ManifestWorldMap::kInline &&
+             named["state"].starts_with(ManifestWorldMap::kSaves) && named["state"].size() > ManifestWorldMap::kSaves.size())
+        older = {{"mappins", positional[0] + " " + named["state"]}};
     else if (aspect == "pins" && fits(1, false, {}, {}) && positional[0].starts_with(ManifestWorldMap::kDatabase))
         older = {{"mappins", positional[0]}};
     else if (aspect == "pins" && fits(1, false, {"state", "slots", "done", "known"}, {}) && positional[0].starts_with(ManifestWorldMap::kDatabase) &&
@@ -1137,6 +1149,31 @@ bool nameMatches(std::string_view patterns, std::string_view name)
     return false;
 }
 
+// A map place of its own, by its inner row word ("@x,y,z[/type[#id]]") and its label: a travel place, or a pin of
+// a map pin line's type under map pins inline; false when it is not one.
+bool readSpot(std::string_view row, const std::string& label, ManifestWorldMap& map)
+{
+    ManifestWorldMap::Spot spot{label};
+    std::istringstream numbers(std::string(row.substr(ManifestWorldMap::kSpotRow.size())));
+    char comma1 = 0, comma2 = 0, slash = 0;
+    if (!(numbers >> spot.at[0] >> comma1 >> spot.at[1] >> comma2 >> spot.at[2]) || comma1 != ',' || comma2 != ',')
+        return false;
+    if (numbers >> slash && (slash != ManifestWorldMap::kSpotType || !(numbers >> spot.type) || spot.type < 0))
+        return false;
+    if (char hash = 0; numbers >> hash) { // #<id>: the spawn's id, its taken state read in the saves
+        std::getline(numbers, spot.id);
+        if (hash != ManifestWorldMap::kSpotId || !hexId(spot.id, ManifestWorldMap::kIdDigits))
+            return false;
+    }
+    if (!numbers.eof() && !(numbers >> std::ws).eof())
+        return false;
+    // A pin: of a map pin line's type, under map pins inline.
+    if (spot.pin() && (!map.pinsInline() || map.kindOf(spot.type) == map.pinKinds.end()))
+        return false;
+    map.spots.push_back(std::move(spot));
+    return true;
+}
+
 // A map line's inner form (olderMapLine's) read into the manifest: its marker, else what the last worldmap line's map
 // shows; false when it does not read.
 bool readMapLine(const std::string& key, const std::string& rest, Manifest& manifest)
@@ -1170,7 +1207,11 @@ bool readMapLine(const std::string& key, const std::string& rest, Manifest& mani
     } else if (key == "mapplace") {
         const std::size_t space = rest.find(' ');
         const std::string label = space == std::string::npos ? std::string() : rest.substr(space + 1);
-        if (map.placesTable.empty() || label.empty())
+        if (label.empty())
+            return false;
+        if (rest.starts_with(ManifestWorldMap::kSpotRow)) // map place "<label>" at=x,y,z [type=n [id=...]]: a place of its own
+            return readSpot(rest.substr(0, space), label, map);
+        if (map.placesTable.empty())
             return false;
         map.places.emplace_back(rest.substr(0, space), label);
     } else if (key == "mapproject") {
@@ -1184,7 +1225,18 @@ bool readMapLine(const std::string& key, const std::string& rest, Manifest& mani
         map.projectFunction = function;
         map.projectMap = mapIds;
     } else if (key == "mappins") {
-        if (rest == "same") { // another map of the same world: its pins written once
+        const std::string inlineSaves = std::format("{} {}", ManifestWorldMap::kInline, ManifestWorldMap::kSaves);
+        if (rest == ManifestWorldMap::kInline || rest.starts_with(inlineSaves)) {
+            // Its pins are its own map place ... type= lines; with saves:<folder>, a pin with an id is taken once the newest
+            // save there no longer holds that id.
+            if (!map.pinsTable.empty())
+                return false;
+            map.pinsTable = ManifestWorldMap::kInline;
+            if (rest.size() > ManifestWorldMap::kInline.size()) {
+                map.pinsSaveFolder = rest.substr(inlineSaves.size());
+                map.pinsDone = ManifestWorldMap::kGone, map.pinsKnown = {ManifestWorldMap::kGone, ManifestWorldMap::kThere, ManifestWorldMap::kUnread};
+            }
+        } else if (rest == "same") { // another map of the same world: its pins written once
             const std::size_t maps = manifest.worldMaps.size();
             if (maps < 2 || manifest.worldMaps[maps - 2].pinKinds.empty() || !map.pinsTable.empty())
                 return false;
@@ -1196,7 +1248,7 @@ bool readMapLine(const std::string& key, const std::string& rest, Manifest& mani
             map.pinsPlaceFunction = before.pinsPlaceFunction, map.pinsStateFunction = before.pinsStateFunction;
             map.pinsMap = before.pinsMap, map.pinsStride = before.pinsStride;
             map.pinsDone = before.pinsDone, map.pinsKnown = before.pinsKnown;
-            map.pinKinds = before.pinKinds, map.pinsSame = true;
+            map.pinKinds = before.pinKinds, map.pinsSame = true, map.pinsSaveFolder = before.pinsSaveFolder;
         } else if (!parseMapPins(rest, map))
             return false;
     } else if (key == "mappin") {
@@ -1223,7 +1275,7 @@ bool readMapLine(const std::string& key, const std::string& rest, Manifest& mani
         if (database)
             kind.tables = pinTables(types);
         if (map.pinsTable.empty() || map.pinsSame || !numbers || icon.empty() || label.empty() ||
-            (database ? kind.tables.empty() : !kind.namesClass.empty() || !kind.travelClass.empty() || kind.stateless))
+            (database ? kind.tables.empty() : !kind.namesClass.empty() || !kind.travelClass.empty() || (kind.stateless && !map.pinsInline())))
             return false;
         kind.types = std::move(*numbers), kind.icon = icon, kind.label = label;
         map.pinKinds.push_back(std::move(kind));
@@ -1409,10 +1461,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.build = rest.substr(0, space);
             manifest.buildVersion = space == std::string::npos ? std::string{} : rest.substr(rest.find_first_not_of(" 	", space));
         } else if (key == "movekeys") {
-            if (rest != "inputsettings" && rest != "inputsettings +byplace")
-                return bad("movekeys inputsettings [+byplace]");
-            manifest.moveKeysFromInputSettings = true;
-            manifest.moveKeysByPlace = rest.ends_with("+byplace");
+            if (rest == "typed") {
+                manifest.moveKeysTyped = true;
+            } else if (rest == "inputsettings" || rest == "inputsettings +byplace") {
+                manifest.moveKeysFromInputSettings = true;
+                manifest.moveKeysByPlace = rest.ends_with("+byplace");
+            } else {
+                return bad("movekeys inputsettings [+byplace] | typed");
+            }
         } else if (key == "processevent") {
             if (!readNumber(rest, manifest.processEventSlot) || manifest.processEventSlot < 0)
                 return bad("processevent <slot number>");
@@ -2010,6 +2066,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("processevent {}\n", manifest.processEventSlot);
     if (manifest.moveKeysFromInputSettings)
         text += manifest.moveKeysByPlace ? "movekeys inputsettings +byplace\n" : "movekeys inputsettings\n";
+    if (manifest.moveKeysTyped)
+        text += "movekeys typed\n";
     for (const ManifestValue& value : manifest.values)
         text += toLine(value) + "\n";
     for (const ManifestEffect& effect : manifest.effects)
@@ -2184,6 +2242,10 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         };
         if (map.pinsSame) {
             text += "map pins same\n";
+        } else if (map.pinsInline()) {
+            text += map.pinsSaveFolder.empty() ? "map pins inline\n" : std::format("map pins inline state={}{}\n", ManifestWorldMap::kSaves, map.pinsSaveFolder);
+            for (const ManifestWorldMap::PinKind& kind : map.pinKinds)
+                text += std::format("map pin \"{}\" types={} icon={}{}\n", kind.label, listText(kind.types), kind.icon, kind.stateless ? " state=none" : "");
         } else if (map.pinsDatabase()) {
             text += "map pins " + map.pinsTable;
             if (!map.pinsSaveTable.empty()) {
@@ -2227,6 +2289,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
                 text += std::format("map travel {} field={}\n", map.travelClass,
                                     map.travelField.contains(' ') ? "\"" + map.travelField + "\"" : map.travelField);
         }
+        for (const auto& spot : map.spots)
+            text += std::format("map place \"{}\" at={},{},{}{}{}\n", spot.label, spot.at[0], spot.at[1], spot.at[2],
+                                spot.pin() ? std::format(" type={}", spot.type) : "", spot.id.empty() ? "" : " id=" + spot.id);
     }
     if (manifest.enemies) {
         const ManifestEnemies& e = *manifest.enemies;

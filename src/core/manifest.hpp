@@ -73,6 +73,7 @@
 #include "core/manifest_syntax.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -210,6 +211,19 @@ struct ManifestWorldMap {
     // no map place line names.
     std::string placesTable, placesField, placesNames;
     std::vector<std::pair<std::string, std::string>> places;
+    // Places of its own (map place "<label>" at=x,y,z lines, no table): a world location each, gone to by moving the
+    // character there. For a game keeping its places out of DataTables. With type=, a pin of that map pin line's kind
+    // (under map pins inline) rather than a travel place.
+    struct Spot {
+        std::string label;
+        std::array<double, 3> at{};
+        int type = -1; // -1: a travel place
+        std::string id; // a pin's spawn id (32 hex digits), "" none: taken once the newest save no longer holds it
+        bool pin() const { return type >= 0; }
+    };
+    std::vector<Spot> spots;
+    static constexpr std::string_view kSpotRow = "@"; // the inner mapplace line's row word of such a place: "@x,y,z[/type[#id]]"
+    static constexpr char kSpotType = '/', kSpotId = '#';
     // How a place is gone to (map travel line, after map places): the game's own travel, an actor of this class spawned
     // with this string field set to the row's name; empty: the character moved there at once.
     std::string travelClass, travelField;
@@ -252,18 +266,32 @@ struct ManifestWorldMap {
         bool stateless = false; // `state=none`: places the game keeps no state of (shops): always uncovered, never counted
     };
     static constexpr std::string_view kDatabase = "sqlite:";
+    static constexpr std::string_view kInline = "inline"; // map pins inline: the pins are its map place ... type= lines
+    bool pinsInline() const { return pinsTable == kInline; }
+    // map pins inline state=saves:<folder>: the folder under the game's Saved folder whose newest .sav (its size, then
+    // packed with Oodle) holds the ids of the spawns still in the world, each as a GUID (four little-endian ints).
+    std::string pinsSaveFolder;
+    static constexpr std::string_view kSaves = "saves:";
+    static constexpr std::size_t kIdDigits = 32;
+    static constexpr int kGone = 0, kThere = 1; // such a pin's state: its id no longer in the save (taken), still there
+    static constexpr int kUnread = -1;          // a pin's state while no save was read (or it has no id)
     bool pinsDatabase() const { return pinsTable.starts_with(kDatabase); }
     // Or their state as the player's save has it: a table (name, state) of the SQLite database a property of the save file
     // holds, packed. The files: those the functions of pinsSlotsClass list (an array of entries starting with a slot's name),
     // the newest one read again each time the game writes it.
     std::string pinsSaveImage, pinsSaveTable, pinsSlotsClass;
     std::vector<std::string> pinsSlotsFunctions;
-    bool pinsHaveState() const { return !pinsStateFunction.empty() || !pinsSaveTable.empty(); } // else never taken, always uncovered
+    bool pinsHaveState() const { return !pinsStateFunction.empty() || !pinsSaveTable.empty() || !pinsSaveFolder.empty(); } // else never taken, always uncovered
     std::string pinsTable, pinsPlace, pinsType, pinsClass, pinsLibrary, pinsPlaceFunction, pinsStateFunction;
     std::int32_t pinsMap = 0, pinsStride = 0;
     int pinsDone = -1;
     std::vector<int> pinsKnown;
     std::vector<PinKind> pinKinds;
+    // The kind whose types hold `type` (a table's byte, an inline pin's type=), else pinKinds.end().
+    std::vector<PinKind>::const_iterator kindOf(int type) const
+    {
+        return std::ranges::find_if(pinKinds, [&](const PinKind& kind) { return std::ranges::contains(kind.types, type); });
+    }
     bool pinsSame = false; // `map pins same`: the pins and their kinds are those of the worldmap line before, copied here
 };
 
@@ -659,6 +687,9 @@ struct Manifest {
     // `+byplace`: this game takes a letter there by its place on a QWERTY keyboard, not by what it types.
     bool moveKeysFromInputSettings = false;
     bool moveKeysByPlace = false;
+    // movekeys typed: a letter in the Enhanced Input mappings is the key that types it, not the key at its place on a
+    // QWERTY keyboard (the default, as the first game with flying took them).
+    bool moveKeysTyped = false;
     std::vector<ManifestValue> values;
     std::vector<ManifestEffect> effects;
     std::optional<ManifestEnemies> enemies;
