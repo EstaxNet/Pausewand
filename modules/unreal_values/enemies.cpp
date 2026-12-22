@@ -104,23 +104,10 @@ std::optional<Health> healthOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 
 // The character a health object belongs to: its owner (an attribute set, a stats component), or the object itself when
 // the enemies line names the characters' own class (their health kept on them: "+0x650>+0x148").
-// Whether the enemies line names the characters' own class (a Pawn's): their health kept on them, each its own "set".
-// Asked once the class is loaded.
-bool healthOnCharacters(const xm::unreal::Reader& ue)
-{
-    static int known = -1; // the holder's thread only: -1 not known yet
-    if (known < 0)
-        if (const std::uintptr_t lineClass = ue.findClass(g_line.setClass)) {
-            known = 0;
-            for (std::uintptr_t c = lineClass; c && !known; c = ue.superOf(c))
-                known = ue.nameOf(c) == "Pawn";
-        }
-    return known > 0;
-}
-
+// Asked of each object rather than once of the line's class by its name: two classes may share a name.
 std::uintptr_t characterOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 {
-    return healthOnCharacters(ue) ? set : ue.outerOf(set);
+    return ue.isA(set, "Pawn") ? set : ue.outerOf(set);
 }
 
 // Kills the character a set belongs to: the line's kill function called on it (a hit the game takes as mortal, its own
@@ -375,8 +362,8 @@ std::uintptr_t setOwnedBy(const xm::unreal::Reader& ue, std::uintptr_t character
     static std::unordered_map<std::uintptr_t, Known> known; // the holder's thread only
     if (g_line.setClass.empty() || !character)
         return 0;
-    if (healthOnCharacters(ue))
-        return ue.isA(character, g_line.setClass) ? character : 0;
+    if (ue.isA(character, g_line.setClass)) // the line names the characters' own class: their health kept on them
+        return character;
     const unsigned long long now = GetTickCount64();
     if (const auto found = known.find(character); found != known.end()) {
         if (found->second.set && ue.itemOf(found->second.set) && characterOf(ue, found->second.set) == character)
