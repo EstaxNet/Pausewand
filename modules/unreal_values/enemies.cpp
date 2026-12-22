@@ -100,6 +100,13 @@ std::optional<Health> healthOf(const xm::unreal::Reader& ue, std::uintptr_t set)
     return Health{at->address, at->field.type == "StructProperty"};
 }
 
+// The character a health object belongs to: its owner (an attribute set, a stats component), or the object itself when
+// the enemies line names the characters' own class (their health kept on them: "+0x650>+0x148").
+std::uintptr_t characterOf(const xm::unreal::Reader& ue, std::uintptr_t set)
+{
+    return ue.isA(set, "Pawn") ? set : ue.outerOf(set);
+}
+
 // Kills the character a set belongs to: the line's kill function called on it (a hit the game takes as mortal, its own
 // death following), else its health set to 0 (the game runs the death of a character without health). False if neither
 // could be done.
@@ -109,7 +116,7 @@ bool die(const xm::unreal::Reader& ue, std::uintptr_t set, const Health& health,
         health.zero();
         return true;
     }
-    const std::uintptr_t character = ue.outerOf(set);
+    const std::uintptr_t character = characterOf(ue, set);
     const std::uintptr_t function = character ? calls::findFunction(ue, ue.classOf(character), g_line.killFunction) : 0;
     if (!function)
         return false;
@@ -238,7 +245,7 @@ void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std
                     known->second = c == s.baseClass || ue.nameOf(c) == g_line.setClass; // a second class of that name too
             }
             // Not a template: an object named Default__, or a part of one (its outer a default object).
-            if (known->second && ue.outerOf(object) != pawn && !objects::isDefault(ue, object) &&
+            if (known->second && characterOf(ue, object) != pawn && !objects::isDefault(ue, object) &&
                 !objects::isDefault(ue, ue.outerOf(object)))
                 s.walking.push_back(object);
         }
@@ -291,7 +298,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false,
         s.previous[set] = current;
         if (const auto hit = s.dying.find(set); hit != s.dying.end()) {
             if (current <= 0 || now - hit->second.since > std::chrono::seconds(3)) {
-                g_host->log(g_host, std::format("super damage: {} {}", ue.nameOf(ue.outerOf(set)), current <= 0 ? "dead" : "still alive after 3 s").c_str());
+                g_host->log(g_host, std::format("super damage: {} {}", ue.nameOf(characterOf(ue, set)), current <= 0 ? "dead" : "still alive after 3 s").c_str());
                 s.dying.erase(hit);
             } else if (now - hit->second.last >= std::chrono::milliseconds(300)) {
                 hit->second.last = now;
@@ -299,7 +306,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false,
             }
         } else if (xm::unreal::killedByHit(before, current) && die(ue, set, *health, pawn)) {
             s.dying[set] = {now, now};
-            g_host->log(g_host, std::format("super damage: {} hit to death ({} health left)", ue.nameOf(ue.outerOf(set)), current).c_str());
+            g_host->log(g_host, std::format("super damage: {} hit to death ({} health left)", ue.nameOf(characterOf(ue, set)), current).c_str());
         }
     }
 }
@@ -314,9 +321,9 @@ void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const auto hostile = g_hostiles && g_hostiles->equals.empty() ? hostileObjects(ue, pawn) : std::unordered_set<std::uintptr_t>{};
     const auto isEnemy = [&](std::uintptr_t set) {
         if (g_hostiles && !g_hostiles->equals.empty())
-            return askedHostile(ue, pawn, ue.outerOf(set));
+            return askedHostile(ue, pawn, characterOf(ue, set));
         if (g_hostiles)
-            return hostile.contains(objects::follow(ue, *g_host, ue.outerOf(set), std::string_view(g_hostiles->fromCharacter)));
+            return hostile.contains(objects::follow(ue, *g_host, characterOf(ue, set), std::string_view(g_hostiles->fromCharacter)));
         const std::uintptr_t names = g_line.tag.empty() ? 0 : objects::fieldAddress(ue, *g_host, set, g_line.tagPath);
         return names && objects::namesHold(ue, *g_host, names, g_line.tag);
     };
@@ -326,12 +333,12 @@ void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         if (!ue.itemOf(set))
             continue;
         const auto health = healthOf(ue, set);
-        const auto there = objects::placeOf(ue, *g_host, ue.outerOf(set));
+        const auto there = objects::placeOf(ue, *g_host, characterOf(ue, set));
         if (!health || !there || !isEnemy(set))
             continue;
         if (objects::within(*here, *there, kKillRangeCm) && health->value() > 0 && die(ue, set, *health, pawn)) {
             ++killed;
-            names += " " + ue.nameOf(ue.outerOf(set));
+            names += " " + ue.nameOf(characterOf(ue, set));
         }
     }
     g_host->log(g_host, std::format("kill nearby enemies: {}{}", killed, names).c_str());
@@ -352,9 +359,11 @@ std::uintptr_t setOwnedBy(const xm::unreal::Reader& ue, std::uintptr_t character
     static std::unordered_map<std::uintptr_t, Known> known; // the holder's thread only
     if (g_line.setClass.empty() || !character)
         return 0;
+    if (ue.isA(character, g_line.setClass)) // the line names the characters' own class: their health kept on them
+        return character;
     const unsigned long long now = GetTickCount64();
     if (const auto found = known.find(character); found != known.end()) {
-        if (found->second.set && ue.itemOf(found->second.set) && ue.outerOf(found->second.set) == character)
+        if (found->second.set && ue.itemOf(found->second.set) && characterOf(ue, found->second.set) == character)
             return found->second.set;
         if (!found->second.set && now - found->second.lookedAt < 10000)
             return 0;
@@ -407,9 +416,12 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
         host->toggle(page, "Super damage", &g_superDamage);
         host->describe(page, descriptions::of("Super damage", "Other characters die from the first hit."));
         // Within 40 m, on demand: every enemy still alive there (the game's own list of the player's enemies, or the
-        // line's tag) dies through the game. Without either, no one: townsfolk and quest characters stay alive.
-        host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
-        host->describe(page, descriptions::of("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
+        // line's tag) dies through the game. Without either it would kill no one (townsfolk and quest characters stay
+        // alive): not offered then.
+        if (g_hostiles || !line.tag.empty()) {
+            host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
+            host->describe(page, descriptions::of("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
+        }
     }
     // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now.
     std::thread([&holder] {

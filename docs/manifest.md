@@ -250,7 +250,7 @@ hostiles <path from a character> <class> <function> [arguments]
 player's enemies, through a function returning (or giving out) an array of objects, each character matched by the
 object a path of fields leads to from it (its AI, say). Without a hostiles line, `tagged` says who is an enemy: an array
 of names a path from the enemies line's object leads to holds the name (the character's own list of whom it fights).
-With neither, the button kills no one, so that townsfolk and quest characters are never caught.
+With neither, the button is not offered: it would kill no one, so that townsfolk and quest characters are never caught.
 Every character has an object of the enemies line's class (an attribute set, a stats component), and its health is a
 path from it: a GAS attribute, a float, or a map's entry (`Stats[1]`). When one that is still alive loses health, its
 health is set to zero, and the game runs its death as it would after a normal blow. A game that does not (a character

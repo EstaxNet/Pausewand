@@ -22,6 +22,8 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- Unreal kit: "Kill nearby enemies" is no longer offered in a game that cannot tell who is an enemy (it killed no one).
+- Unreal kit: super damage on characters whose health is kept on themselves spares the player.
 - Unreal kit: a game whose object table has all its chunks allocated from the start is read.
 - A shortcut given to an amount row (gold to add) is kept from one launch to the next, as a switch's or an action's.
 - A failed save of the settings no longer ends the game when the Windows user's folder is named in another script than the system's own.
