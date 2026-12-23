@@ -389,10 +389,9 @@ void Holder::pinWorldTime(const Reader& ue, std::uintptr_t controller, float spe
 
 void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
 {
-    if (!dilate_) {
-        dilate_ = ue.findFunction(ue.findClass("GameplayStatics"), "SetGlobalTimeDilation");
-        if (dilate_ && !statics_)
-            statics_ = ue.firstObject([&](std::uintptr_t object) { return ue.isA(object, "GameplayStatics") && ue.isDefault(object); });
+    if (!dilate_) { // one walk, by name: by class, the first pause took 2.3 s in one game
+        statics_ = ue.defaultObject("GameplayStatics");
+        dilate_ = statics_ ? ue.findFunction(ue.classOf(statics_), "SetGlobalTimeDilation") : 0;
     }
     constexpr std::size_t kParams = 16;      // its parameters: a world object and a float
     constexpr std::int32_t kParamsMost = 256; // a parameter past this is a misread

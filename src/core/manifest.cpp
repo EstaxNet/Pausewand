@@ -1061,9 +1061,9 @@ bool needsExe(const ManifestDetect& line)
 namespace {
 
 // The entries of "35,84-149", each a first and a last; none written: every one. nullopt when not so written.
-std::optional<std::vector<std::pair<std::int32_t, std::int32_t>>> entryRuns(std::string_view list)
+std::optional<ExeField::Runs> entryRuns(std::string_view list)
 {
-    std::vector<std::pair<std::int32_t, std::int32_t>> runs;
+    ExeField::Runs runs;
     if (list.empty())
         return runs;
     for (const auto part : std::views::split(list, ',')) {
@@ -1090,11 +1090,45 @@ std::int32_t takeNumber(std::string_view& text, std::string_view end, bool hex)
     return number;
 }
 
+// Whether `size` bytes at `offset`, aligned to their size, end within `within` bytes (never added up: a huge offset
+// would overflow and pass).
+bool fits(std::int32_t offset, std::int32_t size, std::int32_t within)
+{
+    return offset >= 0 && offset % size == 0 && offset <= within - size;
+}
+
+constexpr std::int32_t kPointer = 8, kInt = 4, kHalf = 2; // bytes
+constexpr std::int32_t kLargestEntry = 1024;              // an executable's table's, or a list's, in bytes
+
+// The list `field` starts with ("0x18[0x4=1,5/96]."), taken off it, its place in something of `within` bytes; nullopt when
+// not so written.
+std::optional<ExeField::List> takeList(std::string_view& field, std::int32_t within)
+{
+    constexpr std::int32_t kCount = 8; // after the pointer, its padding included
+    ExeField::List list{.at = takeNumber(field, "[", true)};
+    const std::size_t kindsEnd = field.find('/');
+    if (kindsEnd == std::string_view::npos)
+        return std::nullopt;
+    if (std::string_view kinds = field.substr(0, kindsEnd); !kinds.empty()) {
+        list.kindAt = takeNumber(kinds, "=", true);
+        auto runs = entryRuns(kinds);
+        if (!runs || runs->empty() || list.kindAt < 0)
+            return std::nullopt;
+        list.kinds = std::move(*runs);
+    }
+    field.remove_prefix(kindsEnd + 1);
+    list.stride = takeNumber(field, "].", false);
+    const bool kindFits = list.kindAt < 0 || fits(list.kindAt, kInt, list.stride);
+    if (!fits(list.at, kPointer, within - kCount) || list.stride < kInt || list.stride > kLargestEntry || !kindFits)
+        return std::nullopt;
+    return list;
+}
+
 } // namespace
 
 std::optional<MarkerRecord> markerRecord(std::string_view text)
 {
-    constexpr std::int32_t kPointer = 8, kNumber = 4, kLargest = 0x10000; // bytes: past any class's or entry's size
+    constexpr std::int32_t kNumber = 4, kLargest = 0x10000; // bytes: past any class's or entry's size
     const std::string whole = std::string(text) + ";"; // the last number's end
     std::string_view rest = whole;
     MarkerRecord found;
@@ -1106,9 +1140,6 @@ std::optional<MarkerRecord> markerRecord(std::string_view text)
     found.pointer = takeNumber(rest, ">", true);
     found.recordId = takeNumber(rest, ":", true);
     found.at = takeNumber(rest, ";", true);
-    const auto fits = [](std::int32_t offset, std::int32_t size, std::int32_t within) {
-        return offset >= 0 && offset % size == 0 && offset + size <= within;
-    };
     if (!rest.empty() || !fits(found.ids, kPointer, kLargest) || !fits(found.places, kPointer, kLargest) || found.idStride > kLargest ||
         found.placeStride > kLargest || !fits(found.id, kNumber, found.idStride) || !fits(found.pointer, kPointer, found.placeStride) ||
         !fits(found.recordId, kNumber, kLargest) || !fits(found.at, kNumber, kLargest))
@@ -1118,7 +1149,7 @@ std::optional<MarkerRecord> markerRecord(std::string_view text)
 
 std::optional<ExeField> exeField(std::string_view field)
 {
-    constexpr std::int32_t kMostInner = 0x10000, kLargestEntry = 1024, kPointer = 8, kHalf = 2; // bytes
+    constexpr std::int32_t kMostInner = 0x10000; // bytes
     ExeField found;
     found.table = takeNumber(field, "[", true);
     const std::size_t listed = field.find('/');
@@ -1129,9 +1160,19 @@ std::optional<ExeField> exeField(std::string_view field)
     field.remove_prefix(listed + 1);
     found.stride = takeNumber(field, "].", false);
     found.pointer = takeNumber(field, ">", true);
+    std::int32_t within = kMostInner; // the size of what holds the next place
+    while (field.contains('[')) {
+        auto list = takeList(field, within);
+        if (!list)
+            return std::nullopt;
+        within = list->stride;
+        found.lists.push_back(std::move(*list));
+    }
     found.inner = takeNumber(field, ":", true);
-    if (field != "half" || found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry || found.pointer < 0 ||
-        found.pointer % kPointer || found.pointer + kPointer > found.stride || found.inner < 0 || found.inner % kHalf || found.inner > kMostInner)
+    found.whole = field == "i32";
+    const std::int32_t size = found.whole ? kInt : kHalf;
+    if ((!found.whole && field != "half") || found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry ||
+        !fits(found.pointer, kPointer, found.stride) || !fits(found.inner, size, within))
         return std::nullopt;
     return found;
 }
@@ -2026,7 +2067,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (times) {
                 const auto factors = syntax::factorsDownToZero(choice.option);
                 if (!factors || (choice.set.inExe() ? !exeField(choice.set.field) : choice.set.field.starts_with("0x")))
-                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half");
+                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half (or :i32)");
                 if (choice.set.nested() && std::ranges::contains(*factors, 0.0f))
                     return bad("choice: a factor of 0 is not for a field through containers");
                 choice.factors = *factors;

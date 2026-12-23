@@ -2754,10 +2754,19 @@ static void setLines()
     CHECK(some && !some->takes(36) && !some->takes(150));
     for (const char* bad : {"-1", "9-3", "35,", "3-", "a"})
         CHECK(!exeField("0x1234560[" + std::string(bad) + "/24].0x8>0x80:half"));
-    for (const char* bad : {"0x1234560[/24].0x8>0x80", "0x1234560[/24].0x8>0x80:i32", "0x1234560[/24].0x8>0x81:half", "0x1234560[/24].0x14>0x80:half",
+    for (const char* bad : {"0x1234560[/24].0x8>0x80", "0x1234560[/24].0x8>0x80:i64", "0x1234560[/24].0x8>0x81:half", "0x1234560[/24].0x14>0x80:half",
                             "0x1234560[/24].0x18>0x80:half", "0x1234560[/4].0x0>0x80:half", "0x1234564[/24].0x8>0x80:half", "1234560[/24].0x8>0x80:half",
                             "0x1234560[A/24].0x8>0x80:half", "0x1234560[/24]0x8>0x80:half", "0x1234560[/24].0x8:half", "0x1234560[/24].0x8>0x80:halfx", ""})
         CHECK(!exeField(bad));
+    // Through lists: each its place, which of its elements (an int of theirs), their size.
+    const auto listed = exeField("0x1234560[/24].0x8>0x18[0x4=1,5-6/96].0x8[/48].0x4:i32");
+    CHECK(listed && listed->whole && listed->inner == 4 && listed->lists.size() == 2 && !inExe->whole && inExe->lists.empty());
+    CHECK(listed && listed->lists[0].at == 0x18 && listed->lists[0].stride == 96 && listed->lists[0].kindAt == 4 && listed->lists[0].takes(5) && !listed->lists[0].takes(2));
+    CHECK(listed && listed->lists[1].at == 8 && listed->lists[1].stride == 48 && listed->lists[1].takes(2)); // no list of kinds: every one
+    for (const char* bad : {"0x18[0x4=/96].0x4:i32", "0x18[4=1/96].0x4:i32", "0x18[0x4=1/96]0x4:i32", "0x18[0x5=1/96].0x4:i32", "0x18[0x60=1/96].0x4:i32", "0x18[/96].0x60:i32",
+                            "0x14[/96].0x4:i32", "0x18[/96].0x58[/48].0x4:i32", "0x18[/0].0x4:i32", "0x18[96].0x4:i32", "0x18[/96]:i32",
+                            "0x7FFFFFFE:half", "0x7FFFFFF8[/96].0x4:i32", "0x18[0x7FFFFFFC=1/96].0x4:i32"}) // the last three: past an int once their size is added
+        CHECK(!exeField("0x1234560[/24].0x8>" + std::string(bad)));
     const std::string exeLine = "choice Prices factors=1,0.5,0 exe 0x1234560[/24].0x8>0x80:half\n";
     const auto prices = parseManifest("build 1-2\n" + exeLine, error);
     CHECK(prices && (prices->choices[0].factors == std::vector<float>{1, 0.5f, 0}) && toText(*prices).contains(exeLine));

@@ -35,6 +35,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace sets {
@@ -471,10 +472,45 @@ void hold(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintptr_t
     put(object, target, original.written);
 }
 
-// The field in each entry the line takes of the executable's table (ExeField's). One that is no factor (not a number,
-// below 0 or past kMostFactor) says the table is not the one meant: none is written, said once. What we wrote there
-// ourselves is not asked (its own times the factor may be past kMostFactor). A block two entries share is one spot: never
+// Where the field's lists lead from what a table's entry points to: that place itself without lists.
+std::vector<std::uintptr_t> throughLists(const xm::ExeField& field, std::uintptr_t pointed)
+{
+    std::vector<std::uintptr_t> places{pointed};
+    for (const xm::ExeField::List& list : field.lists) {
+        std::vector<std::uintptr_t> elements;
+        for (const std::uintptr_t place : places)
+            for (const std::uintptr_t element : objects::tableEntries(*g_host, place + static_cast<std::uintptr_t>(list.at), list.stride)) {
+                std::int32_t kind = 0;
+                if (list.kindAt < 0 || (g_host->read(element + static_cast<std::uintptr_t>(list.kindAt), &kind, sizeof kind) && list.takes(kind)))
+                    elements.push_back(element);
+            }
+        places = std::move(elements);
+    }
+    return places;
+}
+
+// Where the field is for each entry it takes of the executable's table. A block two entries share is one place: never
 // multiplied twice.
+std::vector<std::uintptr_t> exePlaces(const xm::ExeField& field, std::uintptr_t executable)
+{
+    std::vector<std::uintptr_t> places;
+    std::unordered_set<std::uintptr_t> met;
+    const auto entries = objects::tableEntries(*g_host, executable + static_cast<std::uintptr_t>(field.table), field.stride);
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        std::uintptr_t pointed = 0;
+        if (!field.takes(static_cast<std::int32_t>(i)) ||
+            !g_host->read(entries[i] + static_cast<std::uintptr_t>(field.pointer), &pointed, sizeof pointed) || !pointed)
+            continue;
+        for (const std::uintptr_t holder : throughLists(field, pointed))
+            if (const std::uintptr_t place = holder + static_cast<std::uintptr_t>(field.inner); met.insert(place).second)
+                places.push_back(place);
+    }
+    return places;
+}
+
+// The line's spots in the executable's table (exePlaces). One that is no factor (not a number, below 0 or past
+// kMostFactor) says the table is not the one meant: none is written, said once. What we wrote there ourselves is not
+// asked (its own times the factor may be past kMostFactor).
 std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
 {
     constexpr float kMostFactor = 1000; // a game's own factor, or what a weapon hits for, at most
@@ -482,24 +518,20 @@ std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
     const auto ours = [&](std::uintptr_t address, std::uint64_t bits) {
         return kept != line.spots.end() && std::ranges::any_of(kept->second, [&](const Line::Spotted& spot) { return spot.address == address && spot.written == bits; });
     };
+    const Target target = line.exe->whole ? Target{.offset = 0, .size = sizeof(std::int32_t), .whole = true}
+                                          : Target{.offset = 0, .size = sizeof(HALF), .half = true};
+    const auto factorIn = [&](std::uint64_t bits) {
+        return target.whole ? static_cast<float>(static_cast<std::int32_t>(bits)) : XMConvertHalfToFloat(static_cast<HALF>(bits));
+    };
     std::vector<Spot> found;
-    const auto entries = objects::tableEntries(*g_host, executable + static_cast<std::uintptr_t>(line.exe->table), line.exe->stride);
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (!line.exe->takes(static_cast<std::int32_t>(i)))
-            continue;
-        std::uintptr_t pointed = 0;
-        if (!g_host->read(entries[i] + static_cast<std::uintptr_t>(line.exe->pointer), &pointed, sizeof pointed) || !pointed)
-            continue;
-        const Spot spot{pointed + static_cast<std::uintptr_t>(line.exe->inner), Target{.offset = 0, .size = sizeof(HALF), .half = true}};
-        if (std::ranges::contains(found, spot.address, &Spot::address))
-            continue;
-        const auto bits = fieldOf(spot.address, spot.target);
-        const float factor = bits ? XMConvertHalfToFloat(static_cast<HALF>(*bits)) : -1.0f;
-        if (!(factor >= 0 && factor <= kMostFactor) && !(bits && ours(spot.address, *bits))) {
+    for (const std::uintptr_t place : exePlaces(*line.exe, executable)) {
+        const auto bits = fieldOf(place, target);
+        const float factor = bits ? factorIn(*bits) : -1.0f;
+        if (!(factor >= 0 && factor <= kMostFactor) && !(bits && ours(place, *bits))) {
             found.clear();
             break;
         }
-        found.push_back(spot);
+        found.push_back({place, target});
     }
     if (found.empty() && !std::exchange(line.told, true))
         g_host->log(g_host, std::format("{}: no factors at {}: left alone", line.set.label, line.set.field).c_str());

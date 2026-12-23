@@ -527,13 +527,17 @@ A factor may be 0 (`1,0.5,0.1,0`: down to nothing), but not on a field through c
 A factor the game keeps in a table of its executable (its difficulties' prices, say) is reached with `exe` for the class:
 `0x1234560[/24].0x8>0x80:half` is, in the table at `0x1234560` from the executable's base (its data pointer, then its
 count), whose entries are 24 bytes each, the half float (2 bytes) at `0x80` in what each entry's pointer at `0x8` leads
-to. Every entry is multiplied (with `[35,84-149/24]`, these only, counted from 0), and gets its own value back at ×1. Such an address holds for one build: the manifest needs
-its `build` line, and on another build the row is not shown; nothing is written either where the values are no factors (0
-to 1000).
+to. Every entry is multiplied (with `[35,84-149/24]`, these only, counted from 0), and gets its own value back at ×1.
+Such an address holds for one build: the manifest needs its `build` line, and on another build the row is not shown;
+nothing is written either where the values are no factors (0 to 1000).
 
 ```
 choice "Shop prices" factors=1,0.5,0.1,0 exe 0x1234560[/24].0x8>0x80:half
 ```
+
+`:i32` is an int instead. Lists may lead to the number, past the pointer: in `0x1234560[/24].0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32`,
+the list (its data pointer, then its count) at `0x18`, the elements of 96 bytes whose int at `0x4` is 1 or 5 (`[/96]`: every
+one), the list at `0x8` in each, and the int its elements of 48 bytes start with.
 
 What the game drew once from a value (a HUD's bar of segments, a quest's days left) stays as drawn: a refresh line
 names a function, without arguments, that the menu calls on every live object of a class (that class exactly) each
