@@ -27,12 +27,14 @@ struct View {
     bool leftHanded = false; // the world's axes turn the other way (screen::Camera)
 };
 
+inline constexpr const char* kMarkedNear = "Marked when it is near.";
+
 // One switch of the page: its label, its icon (chest, gem, sword, swords, leaf, bag, scales, or another word for a ring),
 // whether it is told the page's Minimum value, and what its row says.
 struct Mark {
     std::string label, icon;
     bool minimum = false;
-    std::string description = "Marked when it is near.";
+    std::string description = kMarkedNear;
 };
 
 // The switch of the map's marker, a kit's extra or a mark line of its own.

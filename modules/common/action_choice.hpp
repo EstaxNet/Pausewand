@@ -72,7 +72,8 @@ public:
     // Twice: a loading screen may still run at the first (a second giving changes nothing).
     static constexpr std::array<long long, 2> kAfterMs{3000, 10000};
 
-    // Whether to give it now. `world`: which world the player is in, another number after each load, 0 in none.
+    // Whether to give it now. `world`: which world the player is in, another number after each load (or when the game takes its own
+    // back, a kit that knows says so), 0 in none.
     bool look(std::uint64_t world, long long nowMs)
     {
         enter(world, nowMs);

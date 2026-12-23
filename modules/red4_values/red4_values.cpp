@@ -753,7 +753,7 @@ void startOverlay(const PwHost* host)
         return;
     overlay::Source source;
     for (const xm::red4::MarkLine& mark : g_manifest->marks)
-        source.marks.push_back({mark.label, mark.icon, false});
+        source.marks.push_back({.label = mark.label, .icon = mark.icon, .description = describedOr(mark.label, overlay::kMarkedNear)});
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = overlayReady;

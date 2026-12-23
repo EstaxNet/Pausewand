@@ -1066,6 +1066,20 @@ bool callBare(std::uintptr_t rtti, std::uintptr_t object, const char* function, 
            error.empty();
 }
 
+// Whether an object answers true to `name`: its Bool getter ("IsBoss"), else its Bool property ("isOpen"); none when
+// it has neither.
+std::optional<bool> truthOf(std::uintptr_t rtti, std::uintptr_t object, const std::string& name)
+{
+    Bytes result{};
+    if (callBare(rtti, object, name.c_str(), result))
+        return result[0] != 0;
+    Answer answer;
+    std::string none;
+    if (getProperty(object, {.arguments = {name}}, answer, none) && answer.type == typeNamed(rtti, "Bool"))
+        return answer.bytes[0] != 0;
+    return std::nullopt;
+}
+
 // An enum's value's name (its CName's hash), 0 when not one of its values.
 std::uint64_t enumName(std::uintptr_t type, std::int64_t value)
 {
@@ -1848,11 +1862,10 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         const auto leaves = [&](Condition& condition, std::uintptr_t object) {
             if (condition.getter.empty())
                 return false;
-            Bytes answer{};
-            const bool answered = callBare(rtti, object, condition.getter.c_str(), answer);
+            const std::optional<bool> answer = truthOf(rtti, object, condition.getter);
             condition.asked = true;
-            condition.answered = condition.answered || answered;
-            return (answered && answer[0]) == condition.left;
+            condition.answered = condition.answered || answer;
+            return answer.value_or(false) == condition.left;
         };
         for (std::uint32_t i = 0; entries && i < count; ++i) {
             const std::uintptr_t object = entityOf(rtti, component, entries + i * partSize, partSize);
@@ -1879,7 +1892,7 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         dropQuery();
         for (const Condition& condition : conditions)
             if (listed && condition.asked && !condition.answered) { // a mistaken getter name: said, not every entity kept silently
-                error = std::format("no {}() without arguments on what {} finds", condition.getter, query);
+                error = std::format("no {}() without arguments nor such a property on what {} finds", condition.getter, query);
                 return false;
             }
         return listed;

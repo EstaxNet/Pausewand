@@ -15,7 +15,8 @@
 //     holddrawing playing               nothing of the menu drawn (it does not open either) until the playing line is
 //                                       true: for a game where a first drawing before then leaves it unseen
 //     playing <Lua>                     true once the save's loading is over and the world runs: the overlay waits for
-//                                       it (without it, ready is enough)
+//                                       it (without it, ready is enough); a number instead of true: another one gives a
+//                                       pick=weather choice again (the game's clock by slices: it draws its own)
 // Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <Lua>.
 //
 //     hold <label> <Lua>                a switch "Infinite <label>" (a quoted label: its whole text); the Lua runs four

@@ -117,6 +117,7 @@ void later(std::function<void()> work)
 std::atomic<bool> g_ready = false; // a save is loaded (the ready line said so)
 xm::modules::TitleState g_title;   // the title screen (the title line) told to the menu, for its logo (worker only)
 std::atomic<bool> g_playing = false; // and its loading is over (the playing line said so, or ready without one)
+std::atomic<std::uint64_t> g_world = 1; // the number the playing line gave for true, if any
 
 // Work for a button, run on the worker. Without a save, nothing to act on: refused now rather than run on whatever save
 // loads next.
@@ -145,10 +146,10 @@ void runAction(const std::string& chunk, const std::string& what, const std::str
     });
 }
 
-// The world the player is in (ChoiceAgain): the same number each time, none while a save loads.
+// The world the player is in (ChoiceAgain), as the playing line numbers it; none while a save loads.
 std::uint64_t worldNow()
 {
-    return g_ready && g_playing ? 1 : 0;
+    return g_ready && g_playing ? g_world.load() : 0;
 }
 
 // ---- Player page
@@ -1458,8 +1459,13 @@ void checkPlaying(const xm::cry::Manifest& manifest)
     std::string out;
     if (manifest.playing.empty())
         g_playing = true;
-    else if (lua(manifest.playing, out))
-        g_playing = out == "true";
+    else if (lua(manifest.playing, out)) {
+        std::uint64_t world = out == "true" ? 1 : 0;
+        std::from_chars(out.data(), out.data() + out.size(), world);
+        if (world)
+            g_world = world;
+        g_playing = world != 0;
+    }
 }
 
 // Whether a save is loaded, by the ready line; nullopt when the game gave no answer (a long frame, a loading screen):

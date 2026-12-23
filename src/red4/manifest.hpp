@@ -114,7 +114,7 @@
 //                                            Overlay page: what the targeting system's search query (a TSQ_
 //                                            function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) finds around the character,
 //                                            seen or not, maybe only the entities of those classes or their children,
-//                                            and not those whose Bool getter answers true (IsEmpty); +hostile an
+//                                            and not those whose Bool getter, or property, is true (IsEmpty); +hostile an
 //                                            enemy (with its health bar), +treasure a treasure
 //     worldmap <label> from=<x>,<y> size=<metres> detail=<pixels a metre> levels=<count> tile=<pixels>
 //                                            the Map tab: the square of the world whose south-west corner is there,
@@ -169,8 +169,8 @@ struct MarkLine {
     std::string label, icon;
     std::string query;                // a TSQ_ function giving the targeting system's search query
     std::vector<std::string> classes; // only entities of these classes (or their children); none: all
-    std::string only, unless;         // Bool getters without arguments: only the entities answering true to `only`
-                                      // ("IsBoss"), those answering true to `unless` left out ("IsEmpty")
+    std::string only, unless;         // Bool getters without arguments, or properties: only the entities true to `only`
+                                      // ("IsBoss"), those true to `unless` left out ("IsEmpty")
     bool hostile = false, treasure = false;
 };
 

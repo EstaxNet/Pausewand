@@ -129,7 +129,7 @@ struct Target {
 };
 // What to look for: a search query's finds (`query`, a TSQ_ function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) within `range`
 // metres of the character, seen or not; only those of `classes` (or their children) when some are given, and not those
-// whose Bool getter `unless` ("IsEmpty") answers true; `health`: their health read too (a character's).
+// whose Bool getter, or property, `unless` ("IsEmpty") is true; `health`: their health read too (a character's).
 struct TargetSearch {
     std::string query;
     float range = 0;

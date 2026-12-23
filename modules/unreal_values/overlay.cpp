@@ -895,7 +895,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     g_lines = lines;
     overlay::Source source;
     for (const xm::ManifestDetect& line : lines)
-        source.marks.push_back({line.label, line.icon, true, descriptions::of(line.label, "Marked when it is near.")});
+        source.marks.push_back({line.label, line.icon, true, descriptions::of(line.label, overlay::kMarkedNear)});
     source.minimumAtFirst = 0;
     if (g_sources.marker)
         source.extras.push_back({overlay::kMapMarker, overlay::kMapMarkerLine, &g_marker});
