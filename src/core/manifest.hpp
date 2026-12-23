@@ -451,6 +451,8 @@ struct ManifestEach {
     // first is the game's own: called with it once when the choice comes back to it.
     std::vector<std::string> amounts;
     static constexpr std::string_view kAmount = "{amount}";
+    // Whether they are factors (the game's own is 1, not an addition of 0): lines of one label then give the same ones.
+    bool multiplies() const { return !amounts.empty() && amounts.front() == "1"; }
     double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
     // A tag line ("tag <label> <class> <tags>"): these gameplay tags, comma-separated, added to each object as loose
     // tags while on, taken off when off; function and arguments unused.
@@ -733,10 +735,10 @@ struct ManifestWeights {
 };
 
 // Whether a factor (a scale's, a tilt's, a tablescale's) at `value` has left its 1, the game's own: by half a step or
-// more, so that its 1 read back with a float's rounding still counts as 1.
+// more, so that its 1 read back with a float's rounding still counts as 1. A number typed may be nearer to 1 than the steps.
 inline bool offOne(float value, double step)
 {
-    return std::abs(value - 1.0f) >= static_cast<float>(step) / 2;
+    return std::abs(value - 1.0f) >= std::min(static_cast<float>(step), 1 / syntax::kTypedParts) / 2;
 }
 
 // A field of every row of a DataTable (an int or a float: the experience a reward gives) at the game's own value times a

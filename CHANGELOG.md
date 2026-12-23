@@ -11,6 +11,9 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Every game: a multiplier takes any number. Left and Right go through its steps as before; Enter (or a click on its value) types your own, `1.33` or `1,33`, between the least and the most of the steps. The last ten you typed stay among the steps, from one launch to the next. The sliders (damage, a level) take a typed number too, and Game speed is one of these rows.
+- Quitting a game with the menu open (Alt+F4) closes the menu first: a game the menu paused could stay running without a window.
+- SDK 1.11: `factor`, a multiplier's row bound to a float.
 - Unreal kit: a `literal` line may change whole numbers, the calls a blueprint makes by name, those of one of its functions only (`Class.Function`), the constants given to a variable (`let`), and by a choice of factors (`factors=`).
 - Unreal kit: a choice of factors may name the classes' default objects (`Effect_C:Default__**`), for what is read once as an object is made: an effect's duration.
 - REDengine 4 kit: a button may run its calls for every item of a group (`items=<group>`), and a choice's calls take 100 / the factor (`{inverse100}`), for prices the game keeps as a discount.

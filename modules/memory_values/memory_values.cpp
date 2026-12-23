@@ -370,12 +370,11 @@ struct MultipliedRow {
     std::uint32_t own = 0;
 };
 struct MultiplierState {
-    int chosen = 0;                    // the menu's choice (read through atomic_ref)
     std::vector<MultipliedRow> rows;   // a table's field: each row's own, read before the first write (the worker's)
     float applied = 1.0f;              // a table's field: the factor written (the worker's)
     std::optional<std::uint32_t> own;  // the game's own value's bits, read before the first write (the worker's)
     std::uint32_t written = 0;         // the bits last written there, to tell them from a new value of the game's (the worker's)
-    xm::modules::FactorChoice row;     // the choice's options, kept for the host
+    xm::modules::FactorChoice row;     // the factor chosen
     // An events= line's (the worker's): its list's files as last looked at, their events as the files have them.
     std::vector<std::uint64_t> files;
     std::vector<xm::memory::TimedEvent> events;
@@ -411,6 +410,30 @@ std::optional<std::unordered_set<std::int64_t>> referencedIds(const xm::memory::
     return ids;
 }
 
+// `size` bytes of `value` stored there; false when the page is not there or not writable. Apart: __try takes no objects to
+// unwind.
+bool store(std::uintptr_t address, std::uint32_t value, std::size_t size)
+{
+    __try {
+        std::memcpy(reinterpret_cast<void*>(address), &value, size);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Every row's own times the factor, each field stored straight in the table: one write call costs some 80 us in a large game
+// (2026-12-23), 4.6 s for a table's 55000 fields, the holds waiting meanwhile. Only the fields: a row's other bytes change
+// on the game's thread (a summoned foe's team).
+void writeRows(const std::vector<MultipliedRow>& rows, float factor)
+{
+    for (const MultipliedRow& row : rows) {
+        const std::uint32_t value = xm::memory::scaled(*row.field, row.own, factor);
+        if (!store(row.address, value, row.field->size()))
+            setField(row.address, *row.field, value);
+    }
+}
+
 // A table's fields (its tables stay where they are once loaded): every row's own times the factor, written when the
 // choice changes; the rows read the first time, once the game has the table (and from='s).
 void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, float factor)
@@ -430,8 +453,7 @@ void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, f
                     state.rows.push_back({data + field.at, &field, *own}); // below 0: a sentinel (-1: for ever), left as it is
         }
     }
-    for (const MultipliedRow& row : state.rows)
-        setField(row.address, *row.field, xm::memory::scaled(*row.field, row.own, factor));
+    writeRows(state.rows, factor);
     state.applied = factor;
     say(std::format("{}: {} rows of {} times {}", line.label, state.rows.size(), line.table, factor));
 }
@@ -439,7 +461,7 @@ void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, f
 // The end of an event lasting that many times as long, its own at ×1.
 float endAfter(const xm::memory::TimedEvent& event, float factor)
 {
-    return factor == 1.0f ? event.to : event.from + (event.to - event.from) * factor;
+    return factor == xm::modules::kOwnFactor ? event.to : event.from + (event.to - event.from) * factor;
 }
 
 // The events an events= line changes in those files, as they hold them now.
@@ -461,7 +483,7 @@ std::vector<xm::memory::TimedEvent> eventsIn(const std::vector<std::uint64_t>& f
 // looked at again when the list changes or one no longer holds what was written (a load).
 void multiplyEvents(const xm::memory::Multiplier& line, MultiplierState& state, float factor)
 {
-    if (factor == 1.0f && state.applied == 1.0f)
+    if (factor == xm::modules::kOwnFactor && state.applied == factor)
         return;
     const auto list = addressOf(line.place);
     std::vector<std::uint64_t> files(line.events->files);
@@ -491,8 +513,7 @@ void applyMultipliers()
     for (std::size_t i = 0; i < g_manifest->multipliers.size(); ++i) {
         const xm::memory::Multiplier& line = g_manifest->multipliers[i];
         MultiplierState& state = g_multipliers[i];
-        MultiplierState& shown = g_multipliers[switchOf(g_manifest->multipliers, i)];
-        const float factor = shown.row.factor(std::atomic_ref(shown.chosen).load());
+        const float factor = g_multipliers[switchOf(g_manifest->multipliers, i)].row.factor();
         if (line.events) {
             multiplyEvents(line, state, factor);
             continue;
@@ -506,7 +527,7 @@ void applyMultipliers()
         const auto now = valueAt(line.place, xm::memory::Kind::Float);
         if (!now)
             continue; // not made yet (a load): written once it is there
-        if (factor == 1.0f) { // the game's own
+        if (factor == xm::modules::kOwnFactor) {
             // Given back only over the value written: another one there is the game's own since.
             if (state.own && (*now != state.written || setValue(line.place, xm::memory::Kind::Float, *state.own)))
                 state.own.reset(); // read again at the next choice: an older one would undo the game's own since
@@ -1097,7 +1118,7 @@ void addMultipliers(const PwHost* host, PwPage* page, bool world)
         const xm::memory::Multiplier& line = g_manifest->multipliers[i];
         if (line.world != world || switchOf(g_manifest->multipliers, i) != i)
             continue;
-        g_multipliers[i].row.add(host, page, line.label, &g_multipliers[i].chosen, line.factors);
+        g_multipliers[i].row.add(host, page, line.label, line.factors);
         host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
 }

@@ -354,7 +354,8 @@ each "Infinite potions" InventoryLibrary> AddItem name:Potion 99
 
 With `amounts=<the game's own>,<another>...` among its arguments, the line is a choice of those instead of a switch,
 `{amount}` standing for the one chosen: the game's own function given 0, 100 or 200, and the first again when the choice
-comes back to it (no `/` then). The options read `+100`, or `×1.5` when the first amount is 1 (a multiplier):
+comes back to it (no `/` then). The options read `+100`, or `×1.5` when the first amount is 1 (a
+multiplier; the lines of one label then give the same amounts):
 
 ```
 each "Camera distance" HeroCameraComponent AddDistance name:Distance {amount} 0.5 amounts=0,100,200,300
@@ -513,7 +514,8 @@ choice "Main quest deadline" 60 TaskSettings HoursToWait 60
 ```
 
 With `factors=`, the line is a choice of factors instead, comma-separated, the first 1 (`1,1.25,1.5,2,3`, shown
-×1, ×1.25...): ×1 is the game's own, and another factor gives the field (an int, a float or a double, by name) of
+×1, ×1.25...). As in every row of factors, those listed are the steps of Left and Right, and the player types any
+other number between the least and the most of them: choose these two as its bounds. ×1 is the game's own, and another factor gives the field (an int, a float or a double, by name) of
 every object of the class (its default object left alone: objects made from it later would be multiplied twice) its
 own value times it, rounded for an int; each object gets its own value back at ×1. For objects that read the field
 once, as they are made (an effect's duration), name the default objects instead (`Effect_C:Default__**`: those of the

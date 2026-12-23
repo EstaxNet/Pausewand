@@ -106,20 +106,20 @@ void runCommand(const std::string& command, const std::string& what, const std::
 // again after a load (the engine stalled for it, applyToggles). The game's own option is not given while nothing else
 // was: what the game holds by itself (a slowed scene, its clock) is left alone.
 
-constexpr int kGiveAgain = -1; // Giving::set: nothing given, or given again at the next pass
-constexpr int kRefused = -2;   // Giving::set: the last try was refused, said once
+constexpr float kGiveAgain = -1; // Giving::set: nothing given, or given again at the next pass
+constexpr float kRefused = -2;   // Giving::set: the last try was refused, said once
 constexpr auto kGivingRetry = std::chrono::seconds(5); // a refused option waits this long before it is tried again
 
 struct Giving { // the worker's only
-    int set = kGiveAgain;      // the option last given to the game
+    float set = kGiveAgain;    // the option (a factor, a speed) last given to the game
     bool away = false;         // an option other than the game's own is in the game: the own is then given back too
-    int asked = kGiveAgain;    // the option last asked: another one is tried at once, whatever the last one's wait
+    float asked = kGiveAgain;  // the option last asked: another one is tried at once, whatever the last one's wait
     std::chrono::steady_clock::time_point retry; // a refused option is tried again from then
 };
 
 // Gives option `chosen` through `command` when it is not the one last given; `own` is the game's own option, given
 // back by the native call instead when there is one (the command if that fails: a game left slowed is worse).
-void giveChoice(Giving& giving, int chosen, int own, const std::string& command, const std::string& label,
+void giveChoice(Giving& giving, float chosen, float own, const std::string& command, const std::string& label,
                 const xm::red3::NativeCall& ownCall = {})
 {
     if (std::exchange(giving.asked, chosen) != chosen)
@@ -151,13 +151,13 @@ void giveChoice(Giving& giving, int chosen, int own, const std::string& command,
 
 // ---- The game's speed (the manifest's speed line): the same choice, texts and values as other engines' World page.
 
-int g_speed = xm::modules::kSpeedNormal; // the menu's (read through atomic_ref), kept between sessions
+float g_speed = xm::modules::kSpeedNormal; // the menu's (read through atomic_ref), kept between sessions
 Giving g_speedGiving;                    // the worker's
 
 void applySpeed()
 {
-    const int speed = xm::modules::speedWanted(g_host, g_speed);
-    if (g_manifest->speed.empty() || !xm::modules::isSpeed(speed))
+    const float speed = xm::modules::speedWanted(g_host, g_speed);
+    if (g_manifest->speed.empty())
         return;
     giveChoice(g_speedGiving, speed, xm::modules::kSpeedNormal,
                xm::red3::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}), "Game speed", g_manifest->speedOwn);
@@ -165,12 +165,9 @@ void applySpeed()
 
 // ---- Factor lines: a choice of factors, each running the line's command with its value (the base times it).
 
-constexpr int kOwnFactor = 0; // syntax::factors: the first factor is 1, the base, the game's own
-
 struct FactorState {
-    int chosen = kOwnFactor;        // the menu's (read through atomic_ref), kept between sessions
-    Giving giving;                  // the worker's
-    xm::modules::FactorChoice row;  // the choice's options, kept for the host
+    Giving giving;                 // the worker's
+    xm::modules::FactorChoice row; // the factor chosen, kept between sessions
 };
 std::unique_ptr<FactorState[]> g_factors; // one per factor line, made before the worker starts
 
@@ -179,9 +176,8 @@ void applyFactors()
     for (std::size_t i = 0; i < g_manifest->factorLines.size(); ++i) {
         const xm::red3::FactorLine& line = g_manifest->factorLines[i];
         FactorState& state = g_factors[i];
-        // Kept from a session whose line had more factors: the last one.
-        const int chosen = std::clamp(std::atomic_ref(state.chosen).load(), 0, static_cast<int>(line.factors.size()) - 1);
-        giveChoice(state.giving, chosen, kOwnFactor, xm::red3::factorCommand(line, line.factors[chosen]), line.label);
+        const float factor = state.row.factor();
+        giveChoice(state.giving, factor, xm::modules::kOwnFactor, xm::red3::factorCommand(line, factor), line.label);
     }
 }
 
@@ -192,7 +188,7 @@ void addFactors(const PwHost* host, PwPage* page, bool world)
         const xm::red3::FactorLine& line = g_manifest->factorLines[i];
         if (line.world != world)
             continue;
-        g_factors[i].row.add(host, page, line.label, &g_factors[i].chosen, line.factors);
+        g_factors[i].row.add(host, page, line.label, line.factors);
         host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
 }
@@ -548,9 +544,8 @@ void addHeldEaches(const PwHost* host, PwPage* page)
 // the game's own back once.
 
 struct MultiplierState {
-    int chosen = 0;                                // the menu's choice (read through atomic_ref)
     std::vector<std::optional<std::uint32_t>> own; // per path, the game's own value, read before the first write (the worker's)
-    xm::modules::FactorChoice row;                 // the choice's options, kept for the host
+    xm::modules::FactorChoice row;                 // the factor chosen
 };
 std::unique_ptr<MultiplierState[]> g_multipliers;
 
@@ -560,13 +555,13 @@ void applyMultipliers()
     for (std::size_t i = 0; i < g_manifest->multipliers.size() && g_objectsFound; ++i) {
         const xm::red3::MultiplierLine& line = g_manifest->multipliers[i];
         MultiplierState& state = g_multipliers[i];
-        const float factor = state.row.factor(std::atomic_ref(state.chosen).load());
+        const float factor = state.row.factor();
         for (std::size_t k = 0; k < line.paths.size(); ++k) {
             const std::optional<std::uint32_t> now = xm::red3::objects::value(line.paths[k], kFloatSize);
             if (!now)
                 continue; // no game object yet (a load): written once it is there
             std::optional<std::uint32_t>& own = state.own[k];
-            if (factor == 1.0f) { // the game's own
+            if (factor == xm::modules::kOwnFactor) {
                 if (own && (*now == *own || xm::red3::objects::setValue(line.paths[k], *own, kFloatSize)))
                     own.reset(); // read again at the next choice: an older one would undo the game's own since
                 continue;
@@ -587,7 +582,7 @@ void addMultipliers(const PwHost* host, PwPage* page)
         const xm::red3::MultiplierLine& line = g_manifest->multipliers[i];
         MultiplierState& state = g_multipliers[i];
         state.own.resize(line.paths.size());
-        state.row.add(host, page, line.label, &state.chosen, line.factors);
+        state.row.add(host, page, line.label, line.factors);
         host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
 }

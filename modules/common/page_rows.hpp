@@ -118,13 +118,12 @@ inline constexpr const char* kFirstAmount = "1000"; // a gold row's, until anoth
 
 // ---- The game's speed: the World page's choice, its texts and values, and the pause while the menu is open.
 
-inline constexpr const char* kSpeedNames[] = {"x0.25", "x0.5", "x1", "x2", "x4"};
-inline constexpr const char* kSpeedValues[] = {"0.25", "0.5", "1", "2", "4"}; // as a speed line's {speed}
-inline constexpr int kSpeedNormal = 2;                                       // x1
+inline constexpr float kSpeedSteps[] = {0.25f, 0.5f, 1, 2, 4};
+inline constexpr float kSpeedNormal = 1;
 inline constexpr const char* kSpeedLine = "Slows the whole game down or speeds it up. Set again after each load.";
 
-inline constexpr int kSpeedPaused = static_cast<int>(std::size(kSpeedValues)); // past the choice's: the world almost stopped
-inline constexpr const char* kPausedValue = "0.0001"; // not 0: a game may stop answering the menu then; Unreal's lowest
+// The world almost stopped; not 0: a game may stop answering the menu then; Unreal's lowest.
+inline constexpr float kSpeedPaused = 0.0001f;
 
 inline constexpr const char* kMenuPausesLabel = "Pause while the menu is open";
 inline bool g_menuPauses = false; // its switch, the menu's (read through atomic_ref)
@@ -135,28 +134,23 @@ inline bool menuPauses(const PwHost* host)
 }
 
 // The speed the game is to have now: the player's choice (read through atomic_ref), or kSpeedPaused.
-inline int speedWanted(const PwHost* host, int& chosen)
+inline float speedWanted(const PwHost* host, float& chosen)
 {
     return menuPauses(host) ? kSpeedPaused : std::atomic_ref(chosen).load(std::memory_order_relaxed);
 }
 
-inline bool isSpeed(int speed)
+// As a speed line's {speed}: never "1e-04", which a game's console may not read.
+inline std::string speedValue(float speed)
 {
-    return speed >= 0 && speed <= kSpeedPaused;
+    return speed == kSpeedPaused ? "0.0001" : std::format("{}", speed);
 }
 
-// As a speed line's {speed}; `speed` one isSpeed says is one.
-inline const char* speedValue(int speed)
-{
-    return speed == kSpeedPaused ? kPausedValue : kSpeedValues[speed];
-}
-
-// The pause while the menu is open, then the choice.
-inline void addSpeedRow(const PwHost* host, PwPage* page, int* chosen, const char* description = kSpeedLine)
+// The pause while the menu is open, then the speed.
+inline void addSpeedRow(const PwHost* host, PwPage* page, float* chosen, const char* description = kSpeedLine)
 {
     host->toggle(page, kMenuPausesLabel, &g_menuPauses);
     host->describe(page, "Open this menu and the game stops, fights too; close it and it goes on.");
-    host->choice(page, "Game speed", chosen, kSpeedNames, static_cast<int>(std::size(kSpeedNames)));
+    host->factor(page, "Game speed", chosen, kSpeedSteps, static_cast<int>(std::size(kSpeedSteps)));
     host->describe(page, description);
 }
 

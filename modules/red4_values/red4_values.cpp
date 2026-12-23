@@ -16,6 +16,7 @@
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
 #include "../common/fov.hpp"
+#include "../common/factor_choice.hpp"
 #include "../common/free_camera.hpp"
 #include "../common/item_details.hpp"
 #include "../common/map_page.hpp"
@@ -141,15 +142,15 @@ void readShown()
 
 // ---- The game's speed (the speed line): the same choice, texts and values as the other engines' World page.
 
-int g_speed = xm::modules::kSpeedNormal;    // the menu's (read through atomic_ref), kept between sessions
-int g_speedSet = xm::modules::kSpeedNormal; // the choice last given to the game (worker only); x1 never given before another
-unsigned g_speedStalls = 0;                 // the stalls seen when it was given: a load undoes it (worker only)
+float g_speed = xm::modules::kSpeedNormal;    // the menu's (read through atomic_ref), kept between sessions
+float g_speedSet = xm::modules::kSpeedNormal; // the speed last given to the game (worker only); x1 never given before another
+unsigned g_speedStalls = 0;                   // the stalls seen when it was given: a load undoes it (worker only)
 
 void applySpeed()
 {
-    const int speed = xm::modules::speedWanted(g_host, g_speed);
+    const float speed = xm::modules::speedWanted(g_host, g_speed);
     const unsigned stalls = xm::red4::stalls();
-    if (g_manifest->speed.empty() || !xm::modules::isSpeed(speed) ||
+    if (g_manifest->speed.empty() ||
         (speed == g_speedSet && (speed == xm::modules::kSpeedNormal || stalls == g_speedStalls)))
         return;
     if (callsRun(xm::red4::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}), g_speedSet == -1 ? "" : "Game speed")) {
@@ -163,7 +164,7 @@ void applySpeed()
 }
 
 struct Toggle {
-    const xm::red4::Line* line;
+    const xm::red4::Line* line = nullptr;
     bool held = false;    // a hold row or a held choice: its calls run at every pass while on (or every line->every ms), none when off
     std::chrono::steady_clock::time_point due; // a hold's next run (worker only)
     xm::red4::Kept kept;  // what its calls keep between runs, released when it is turned off (worker only)
@@ -172,10 +173,11 @@ struct Toggle {
     bool given = false;   // the state last given to the game (worker only)
     unsigned stalls = 0;  // the stalls seen when it was given (worker only)
     bool ran = false;     // a hold: it ran since it was turned on, its off calls due (worker only)
-    // A choice row: the option the menu shows (its first the game's own: off), and its options' texts, kept for the host.
+    float givenOption = 0; // the option last given to the game: a choice's, a switch's 1 on, 0 off (worker only)
+    // A choice row: the factor chosen, or the amount's index among its options and their texts, kept for the host.
     bool choice = false;
+    xm::modules::FactorChoice factor;
     int chosen = 0;       // the menu's (read through atomic_ref)
-    int givenOption = 0;  // the option last given to the game: a switch's 1 on, 0 off (worker only)
     std::vector<std::string> names;
     std::vector<const char*> options;
 };
@@ -200,33 +202,61 @@ void releaseOldWorld()
         }
 }
 
-// The option the menu wants: a choice's index among its options, a switch's or a hold's 1 on, 0 off.
-int optionWanted(Toggle& toggle)
+// Whether its row is a multiplier (its `factor`), not a choice of amounts (its `chosen`).
+bool multiplies(const Toggle& toggle)
+{
+    return toggle.choice && !toggle.line->amounts;
+}
+
+// The option that leaves the game its own: a choice's first (×1, +0), a switch's or a hold's off.
+float ownOption(const Toggle& toggle)
+{
+    return toggle.choice ? toggle.line->options.front() : 0.0f;
+}
+
+// The option the menu wants: a choice's factor or amount, a switch's or a hold's 1 on, 0 off.
+float optionWanted(Toggle& toggle)
 {
     if (!toggle.choice)
-        return std::atomic_ref(toggle.shown).load() ? 1 : 0;
-    return std::clamp(std::atomic_ref(toggle.chosen).load(), 0, static_cast<int>(toggle.line->options.size()) - 1);
+        return std::atomic_ref(toggle.shown).load() ? 1.0f : 0.0f;
+    if (multiplies(toggle))
+        return toggle.factor.factor();
+    const std::vector<float>& amounts = toggle.line->options;
+    const int last = static_cast<int>(amounts.size()) - 1;
+    return amounts[static_cast<std::size_t>(std::clamp(std::atomic_ref(toggle.chosen).load(), 0, last))];
+}
+
+// The row shows this option (what the game has, the one wanted refused).
+void showOption(Toggle& toggle, float option)
+{
+    const std::vector<float>& options = toggle.line->options;
+    if (!toggle.choice)
+        std::atomic_ref(toggle.shown).store(option != 0);
+    else if (multiplies(toggle))
+        toggle.factor.show(option);
+    else
+        std::atomic_ref(toggle.chosen).store(static_cast<int>(std::ranges::find(options, option) - options.begin()));
 }
 
 // Whether a switch, a choice or a hold has something to do: on, or given, or its off calls due.
 bool anyToggleActive()
 {
     return std::ranges::any_of(g_toggles, [](const auto& toggle) {
-        return optionWanted(*toggle) != 0 || toggle->given || toggle->ran;
+        return optionWanted(*toggle) != ownOption(*toggle) || toggle->given || toggle->ran;
     });
 }
 
-// A row's on calls for the option `wanted` (not 0): a choice's with that option filled in, a switch's or a hold's as written.
-std::string onCalls(const Toggle& toggle, int wanted)
+// A row's on calls for the option `wanted` (not its own): a choice's with that option filled in, a switch's or a hold's as written.
+std::string onCalls(const Toggle& toggle, float wanted)
 {
-    return toggle.choice ? xm::red4::choiceCalls(*toggle.line, toggle.line->options[static_cast<std::size_t>(wanted)]) : toggle.line->call;
+    return toggle.choice ? xm::red4::choiceCalls(*toggle.line, wanted) : toggle.line->call;
 }
 
 // A hold or a held choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls run when due (not
 // while the game is paused), its off calls once when turned off (a choice back to its first option).
-void applyHold(Toggle& toggle, int wanted, bool paused)
+void applyHold(Toggle& toggle, float wanted, bool paused)
 {
-    if (wanted == 0) {
+    if (wanted == ownOption(toggle)) {
         if (toggle.ran) { // its off calls, once
             toggle.ran = false;
             if (!toggle.line->off.empty())
@@ -251,21 +281,19 @@ void applyHold(Toggle& toggle, int wanted, bool paused)
 // A switch or a choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls (a choice's with that
 // option) or its off calls when it differs from what it gave, its on calls again after a stall; refused, the row shows
 // the game's state again.
-void applySwitch(Toggle& toggle, int wanted, unsigned stalls)
+void applySwitch(Toggle& toggle, float wanted, unsigned stalls)
 {
-    if (wanted == toggle.givenOption && (wanted == 0 || stalls == toggle.stalls))
+    const bool on = wanted != ownOption(toggle);
+    if (wanted == toggle.givenOption && (!on || stalls == toggle.stalls))
         return;
-    if (callsRun(wanted ? onCalls(toggle, wanted) : toggle.line->off, toggle.line->label, &toggle.kept)) {
-        toggle.given = wanted != 0;
+    if (callsRun(on ? onCalls(toggle, wanted) : toggle.line->off, toggle.line->label, &toggle.kept)) {
+        toggle.given = on;
         toggle.givenOption = wanted;
         toggle.stalls = stalls;
-        if (!wanted)
+        if (!on)
             xm::red4::release(toggle.kept, kCallWaitMs);
     } else if (wanted != toggle.givenOption) {
-        if (toggle.choice) // refused: the row shows what the game has
-            std::atomic_ref(toggle.chosen).store(toggle.givenOption);
-        else
-            std::atomic_ref(toggle.shown).store(toggle.given);
+        showOption(toggle, toggle.givenOption); // refused: the row shows what the game has
         xm::modules::sayRefused(g_host, toggle.line->label);
     } else {
         toggle.stalls = stalls; // given again after a load and refused: not tried at every pass
@@ -281,10 +309,10 @@ void applyToggles(bool ready)
     releaseOldWorld();
     // Holds wait while the game is paused (the menu open over it): what they check is only updated as it runs, and they
     // would give it again and again meanwhile (a status effect stacked a hundred times, 2026-12-07).
-    const bool anyHeld = std::ranges::any_of(g_toggles, [](const auto& toggle) { return toggle->held && optionWanted(*toggle) != 0; });
+    const bool anyHeld = std::ranges::any_of(g_toggles, [](const auto& toggle) { return toggle->held && optionWanted(*toggle) != ownOption(*toggle); });
     const bool paused = anyHeld && xm::red4::gamePaused(kCallWaitMs);
     for (const auto& toggle : g_toggles) {
-        const int wanted = optionWanted(*toggle);
+        const float wanted = optionWanted(*toggle);
         if (toggle->held) {
             applyHold(*toggle, wanted, paused);
             continue;
@@ -1649,11 +1677,16 @@ void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::L
     std::ranges::stable_sort(rows, {}, [](const auto& row) { return row.first->order; });
     for (const auto& [line, kind] : rows) {
         const bool held = kind == Kind::Hold || line->held; // a hold, or a choice with +hold
-        Toggle& toggle = *g_toggles.emplace_back(std::make_unique<Toggle>(Toggle{line, held}));
+        Toggle& toggle = *g_toggles.emplace_back(std::make_unique<Toggle>());
+        toggle.line = line;
+        toggle.held = held;
+        toggle.choice = kind == Kind::Choice;
+        toggle.givenOption = ownOption(toggle);
         if (held && line->every)
             g_pass = std::min(g_pass, std::chrono::milliseconds(line->every));
-        if (kind == Kind::Choice) {
-            toggle.choice = true;
+        if (multiplies(toggle)) {
+            toggle.factor.add(host, page, line->label, line->options);
+        } else if (toggle.choice) {
             for (const float value : line->options)
                 toggle.names.push_back(xm::red4::choiceName(*line, value));
             for (const std::string& name : toggle.names)

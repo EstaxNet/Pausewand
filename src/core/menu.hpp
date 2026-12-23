@@ -45,6 +45,9 @@ class Page;
 struct Toggle { bool* value; };
 struct Slider { float* value; float min; float max; float step; };
 struct Choice { int* index; std::vector<std::string> options; };
+// A multiplier: Left and Right go through its steps, Enter types any number between the least and the most of them. The last
+// ones typed (`own`, the latest last) are steps too, in their place among the others.
+struct Factor { float* value; std::vector<float> steps; std::vector<float> own; };
 struct Action { std::function<void()> run; };
 // Text the player types: Enter starts, Enter keeps, Esc cancels. `max` in bytes of UTF-8.
 struct Text { std::function<std::string()> get; std::function<void(std::string)> set; std::size_t max; };
@@ -54,23 +57,27 @@ struct Link { std::unique_ptr<Page> page; };
 
 struct Row {
     std::string label;
-    std::variant<Toggle, Slider, Choice, Action, Link, Text, Info> kind;
+    std::variant<Toggle, Slider, Choice, Factor, Action, Link, Text, Info> kind;
     std::string description; // what it does, shown under the label and in its detail; may be empty
     Shortcut shortcut = 0;   // switches or runs it with the menu closed (switches, actions, texts: kept again as they are)
     bool pinned = false;     // shown in the bar drawn over the game while the menu is closed
 };
 
+// The least and the most a number typed in the row may be, as shown ("×1", "×10"); none on a row that takes no number.
+std::optional<std::pair<std::string, std::string>> typedBounds(const Row& row);
+
 inline constexpr std::size_t kMaxPinned = 4;
 
 // What a click lands on: the view lists where each is drawn, the menu does what it means.
 // (Section: one of the home page's rows on the left; Heading: a list page's section heading.)
-enum class Spot { Close, Section, Row, Group, Tile, Quantity, Command, Shortcut, Heading };
+// StepBack, StepOn: the arrows on either side of a multiplier's value.
+enum class Spot { Close, Section, Row, Group, Tile, Quantity, Command, Shortcut, Heading, StepBack, StepOn };
 
 struct Hotspot {
     float x0, y0, x1, y1;
     Spot spot;
     std::size_t index = 0; // section, row, group, tile (position in visible()), quantity, command (0 Enter, 1 Delete),
-                           // the row whose shortcut cap it is, or a heading's section (in Page::sections())
+                           // the row whose shortcut cap or arrow it is, or a heading's section (in Page::sections())
 };
 
 // An item in a grid page: what it shows, and the group it is filed under.
@@ -135,6 +142,7 @@ public:
     void toggle(std::string label, bool* value);
     void slider(std::string label, float* value, float min, float max, float step);
     void choice(std::string label, int* index, std::vector<std::string> options);
+    void factor(std::string label, float* value, std::vector<float> steps);
     void action(std::string label, std::function<void()> run);
     void text(std::string label, std::function<std::string()> get, std::function<void(std::string)> set, std::size_t max);
     void info(std::string label, std::function<std::string()> get);
@@ -280,7 +288,8 @@ public:
     }
     void handle(Nav nav);
     // A click on `spot`; `alternate` for the right button. A tile: left checks or unchecks it, right only focuses it.
-    // A slider or choice: left steps right, right steps left. Anything else: as Enter.
+    // A slider or choice: left steps right, right steps left. A multiplier: left types a number, right steps left.
+    // Anything else: as Enter.
     void click(Spot spot, std::size_t index, bool alternate);
     // Typed text (UTF-8): the search of an item grid, or the text row being typed in. Ignored elsewhere.
     void type(std::string_view text);

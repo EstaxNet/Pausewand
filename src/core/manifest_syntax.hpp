@@ -165,6 +165,9 @@ inline constexpr const char* kPickUsage = "pick=time, weather or season";
 // The most options a choice of factors has: more is no row to go through one press at a time.
 inline constexpr std::size_t kMostFactors = 100;
 
+// The parts of 1 a multiplier typed in the menu is rounded to: two decimals.
+inline constexpr float kTypedParts = 100;
+
 // How many factors a range from `lowest` to `highest` by `step` holds, ends included (in double: a tiny step's count can
 // pass any integer's range).
 inline double rangeCount(double lowest, double highest, double step)

@@ -11,6 +11,8 @@
 #include "objects.hpp"
 #include "one_request.hpp"
 #include "switch_groups.hpp"
+#include "../common/factor_choice.hpp"
+#include "core/read_number.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -24,6 +26,7 @@
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <optional>
 #include <set>
 #include <format>
 #include <string>
@@ -57,11 +60,18 @@ struct Group {
     bool on = false; // the switch, written by the menu
     int chosen = 0;  // a choice of amounts' instead, written by the menu: 0 the game's own, off
     std::vector<const char*> names; // its options' texts, kept for the menu
+    bool multiplies = false;          // amounts that multiply (the first 1): `factor` instead
+    xm::modules::FactorChoice factor;
 
-    int option() { return std::atomic_ref(chosen).load(); }
-    bool isOn() { return option() != 0 || std::atomic_ref(on).load(); }
-    int acted = 0; // the option last acted with (the holder's thread)
+    // The amount chosen, by its index among the line's or itself for a factor; none: the game's own.
+    std::optional<float> option()
+    {
+        const float wanted = multiplies ? factor.factor() : static_cast<float>(std::atomic_ref(chosen).load());
+        return wanted == (multiplies ? xm::modules::kOwnFactor : 0.0f) ? std::nullopt : std::optional(wanted);
+    }
+    bool isOn() { return option() || std::atomic_ref(on).load(); }
     // The holder's thread only.
+    std::optional<float> acted; // the option last acted with
     std::unordered_set<std::uintptr_t> applied;
     std::deque<std::uintptr_t> pending;
     std::chrono::steady_clock::time_point scanned;
@@ -226,9 +236,17 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
     return failed.empty();
 }
 
+// What {amount} stands for: the option's amount, the game's own without one.
+std::string amountText(const xm::ManifestEach& line, std::optional<float> option)
+{
+    if (!option)
+        return line.amounts.front();
+    return line.multiplies() ? std::format("{}", *option) : line.amounts[static_cast<std::size_t>(*option) % line.amounts.size()];
+}
+
 // The line's call on the object: its function with the on or off arguments, or a tag line's. False if it failed; one
 // with no number to give (nothing worn there) has nothing to do.
-bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on, int option)
+bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on, std::optional<float> option)
 {
     // Loose tags count their adds, and the work acts on an object again (every 2 s, after a load): taken off first
     // (a count never goes below 0), so that one add stays and one removal undoes it.
@@ -240,7 +258,7 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
     if (!args)
         return true;
     if (!line.amounts.empty())
-        std::ranges::replace(*args, std::string(xm::ManifestEach::kAmount), line.amounts[on ? static_cast<std::size_t>(option) % line.amounts.size() : 0]);
+        std::ranges::replace(*args, std::string(xm::ManifestEach::kAmount), amountText(line, on ? option : std::nullopt));
     const std::string& function = on || line.offFunction.empty() ? line.function : line.offFunction;
     return callOn(ue, object, line.label, function, *args);
 }
@@ -393,7 +411,7 @@ void walkSlice(Group& group, const xm::unreal::Reader& ue, std::chrono::steady_c
 }
 
 // The lines' calls on the objects queued, as many as kBudget allows.
-void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, int option, std::chrono::steady_clock::time_point now)
+void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, std::optional<float> option, std::chrono::steady_clock::time_point now)
 {
     // shortcut: an object freed and another of the class made at its address counts as done; tell them apart by
     // the object table's serial number if a game turns out to reuse addresses that fast.
@@ -432,7 +450,7 @@ void undoSome(Group& group, const xm::unreal::Reader& ue)
         bool undone = true;
         for (std::size_t l = 0; l < group.lines.size(); ++l)
             if (group.acts(l, objectClass) && group.lines[l].restores && lineStillWanted(group, ue, object, group.lines[l]))
-                undone &= act(ue, object, group.lines[l], false, 0);
+                undone &= act(ue, object, group.lines[l], false, std::nullopt);
         if (!undone)
             failed.push_back(object);
     }
@@ -494,7 +512,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         return;
     }
     const bool on = group.isOn();
-    const int option = group.option();
+    const std::optional<float> option = group.option();
     if (on && std::exchange(group.acted, option) != option) // another amount: given at once to the objects known, or the one named
         (group.one ? group.scanned : group.knownAt) = {};
     if (on) {
@@ -524,11 +542,17 @@ void addRow(const PwHost* host, PwPage* page, const xm::ManifestEach& line, Grou
 {
     if (line.amounts.empty()) {
         host->toggle(page, line.label.c_str(), &made.on);
+    } else if (line.multiplies()) {
+        made.multiplies = true;
+        std::vector<float> steps;
+        for (const std::string& amount : line.amounts)
+            if (float step = 0; xm::readNumber(amount, step))
+                steps.push_back(step);
+        made.factor.add(host, page, line.label, steps);
     } else {
         static std::deque<std::string> texts; // for the process's life, as the rows
-        const char* sign = line.amounts.front() == "1" ? "×" : "+"; // the game's own is 1: a multiplier, not an addition
         for (const std::string& amount : line.amounts)
-            made.names.push_back(texts.emplace_back(sign + amount).c_str());
+            made.names.push_back(texts.emplace_back("+" + amount).c_str());
         host->choice(page, line.label.c_str(), &made.chosen, made.names.data(), static_cast<int>(made.names.size()));
     }
     // One object (">"): no default, only the manifest's own description.

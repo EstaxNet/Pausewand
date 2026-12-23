@@ -4,6 +4,7 @@
 #include <imgui_internal.h>
 
 #include "core/i18n.hpp"
+#include "core/manifest_syntax.hpp"
 
 #include <algorithm>
 #include <array>
@@ -420,6 +421,7 @@ Kind kindOf(const Row& row)
         [](const Toggle&) { return Kind{"power", "Switch", "Enter switches it on or off."}; },
         [](const Slider&) { return Kind{"sliders", "Slider", "Left and right change the value."}; },
         [](const Choice&) { return Kind{"choice", "Choice", "Left and right pick an option."}; },
+        [](const Factor&) { return Kind{"choice", "Choice", "Left and right pick an option."}; },
         [](const Action&) { return Kind{"action", "Action", "Enter runs it."}; },
         [](const Text&) { return Kind{"choice", "Text", "Enter types in it."}; },
         [](const Info&) { return Kind{"status", "Value", "Read from the game."}; },
@@ -497,6 +499,19 @@ float keyHint(ImDrawList& draw, const Pen& pen, float x, float y, float height, 
     return x + pen.width(what) + pen.size * kHintGap;
 }
 
+constexpr float kStepperPad = 38.0f; // a stepper's side, its arrow in the middle: menu pixels
+
+// A value between its two arrows, in a box at the right of a row's card; returns the width it takes.
+float drawStepper(ImDrawList& draw, const Pen& pen, const std::string& text, float right, float y, float height, float s)
+{
+    const float w = pen.width(text) + kStepperPad * 2.0f * s, h = 42.0f * s, top = y + (height - h) / 2.0f;
+    card(draw, {right - w, top, right, top + h}, th().radiusChip * s, kClear, th().border, 1.0f);
+    icon(draw, "chevron-left", right - w + 18.0f * s, top + h / 2.0f, 12.0f * s, th().muted);
+    pen.center(right - w, right, top, h, th().text, text);
+    icon(draw, "chevron", right - 18.0f * s, top + h / 2.0f, 12.0f * s, th().muted);
+    return w;
+}
+
 // The value at the right of a row's card; returns the width it takes.
 float drawValue(ImDrawList& draw, const Pen& pen, const Row& row, float right, float y, float height, float s, bool focused)
 {
@@ -523,15 +538,8 @@ float drawValue(ImDrawList& draw, const Pen& pen, const Row& row, float right, f
             draw.AddCircleFilled({x0 + barWidth * ratio, mid}, 9.0f * s, th().focus);
             return textWidth + barWidth + 9.0f * s;
         },
-        [&](const Choice& choice) {
-            const std::string text = choiceText(choice);
-            const float w = pen.width(text) + 76.0f * s, h = 42.0f * s, top = y + (height - h) / 2.0f;
-            card(draw, {right - w, top, right, top + h}, th().radiusChip * s, kClear, th().border, 1.0f);
-            icon(draw, "chevron-left", right - w + 18.0f * s, top + h / 2.0f, 12.0f * s, th().muted);
-            pen.center(right - w, right, top, h, th().text, text);
-            icon(draw, "chevron", right - 18.0f * s, top + h / 2.0f, 12.0f * s, th().muted);
-            return w;
-        },
+        [&](const Choice& choice) { return drawStepper(draw, pen, choiceText(choice), right, y, height, s); },
+        [&](const Factor& factor) { return drawStepper(draw, pen, syntax::factorName(*factor.value), right, y, height, s); },
         [&](const Info& info) {
             const std::string text = textOrDash(info.get());
             pen.right(right, y, height, th().text, text);
@@ -759,7 +767,12 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
     if (focused && menu.editing()) {
         used = drawDraft(draw, value, menu.draft(), line.x1 - 20.0f * s, y, cardHeight, s);
     } else if (!menu.unavailable(row.label) || std::holds_alternative<Link>(row.kind)) {
-        used = drawValue(draw, value, row, line.x1 - 20.0f * s, y, cardHeight, s, focused);
+        const float right = line.x1 - 20.0f * s;
+        used = drawValue(draw, value, row, right, y, cardHeight, s, focused);
+        if (index && std::holds_alternative<Factor>(row.kind)) { // a click between its arrows types a number
+            spot({right - used, line.y0, right - used + kStepperPad * s, line.y1}, Spot::StepBack, *index);
+            spot({right - kStepperPad * s, line.y0, right, line.y1}, Spot::StepOn, *index);
+        }
     }
     // Its shortcut, as a key cap left of the value: the key given; "Press a key..." while the player picks it; on the
     // focused row or the one under the pointer, "+ Shortcut" to give one. A click on the cap waits for the key, a right
@@ -1058,6 +1071,7 @@ std::string stateText(const Row& row)
         [](const Toggle& toggle) { return std::string(*toggle.value ? "ON" : "OFF"); },
         [](const Slider& slider) { return sliderText(slider); },
         [](const Choice& choice) { return choiceText(choice); },
+        [](const Factor& factor) { return syntax::factorName(*factor.value); },
         [](const Action&) { return std::string("ACTION"); },
         [](const Text& field) { return textOrDash(field.get()); },
         [](const Info& info) { return textOrDash(info.get()); },
@@ -1085,8 +1099,14 @@ float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& 
         say(th().warnText, tr(off->c_str()));
     else if (!row.description.empty())
         say(th().text, xm::shown(row.description).c_str());
-    if (menu.editing())
+    if (const auto bounds = off ? std::nullopt : typedBounds(row)) {
+        if (const auto& [least, most] = *bounds; menu.editing())
+            say(th().warnText, trf("Type a number from {} to {}. Enter keeps it, Esc gives up, Backspace erases.", least, most));
+        else
+            say(th().muted, trf("Enter: your own number, from {} to {}", least, most));
+    } else if (menu.editing()) {
         say(th().warnText, tr("Type the text. Enter keeps it, Esc gives up, Backspace erases."));
+    }
     if (menu.binding())
         say(th().warnText, tr("Press the shortcut key, with Ctrl, Shift or Alt if wanted. Esc cancels, Delete removes it."));
     else if (const std::string key = shortcutName(row.shortcut); !key.empty())
@@ -2132,6 +2152,7 @@ void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Fr
             [](const Toggle& toggle) { return std::string(tr(*toggle.value ? "ON" : "OFF")); },
             [](const Slider& slider) { return sliderText(slider); },
             [](const Choice& choice) { return choiceText(choice); },
+            [](const Factor& factor) { return syntax::factorName(*factor.value); },
             [](const Info& info) { return info.get(); },
             [](const auto&) { return std::string(); },
         }, row->kind);

@@ -18,6 +18,7 @@ std::atomic<bool> g_blocked{false};
 std::atomic<bool> g_pretendActive{false};
 std::atomic<long long> g_cursor{-1}; // client x in the high half, y in the low half; -1: none
 std::atomic<long> g_dx{0}, g_dy{0}, g_wheel{0};
+std::atomic<bool> g_closeAsked = false;
 std::atomic<bool> g_rawMouse{false};
 std::atomic<bool> g_rawSeen{false}; // the game read its mouse through Raw Input at least once
 HWND g_window = nullptr;
@@ -288,6 +289,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     if (g_pretendActive && ((message == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE)
                             || (message == WM_ACTIVATEAPP && !wParam) || message == WM_KILLFOCUS))
         return 0;
+    if (message == WM_CLOSE)
+        g_closeAsked = true;
     if (g_blocked && message == WM_MOUSEWHEEL && !g_rawMouse)
         g_wheel += GET_WHEEL_DELTA_WPARAM(wParam);
     // The game's cursor hidden while the menu is open, over the window's inside; given back at the next one after.
@@ -347,6 +350,11 @@ void neutralize(RAWINPUT& input, UINT bytes)
         if (!(mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
             mouse.lLastX = mouse.lLastY = 0;
     }
+}
+
+bool takeCloseAsked()
+{
+    return g_closeAsked.exchange(false);
 }
 
 PointerMotion takePointerMotion()

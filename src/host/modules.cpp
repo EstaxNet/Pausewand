@@ -72,6 +72,11 @@ void addChoice(PwPage* handle, const char* label, int* index, const char* const*
     page(handle).choice(text(label), index, std::move(names));
 }
 
+void addFactor(PwPage* handle, const char* label, float* value, const float* steps, int count)
+{
+    page(handle).factor(text(label), value, steps && count > 0 ? std::vector<float>(steps, steps + count) : std::vector<float>());
+}
+
 void addText(PwPage* handle, const char* label, char* buffer, size_t size, void (*changed)(void*), void* user)
 {
     if (!buffer || size == 0)
@@ -447,6 +452,7 @@ PwHost hostApi(Menu& menu)
         },
         .canvasText = canvasText,
         .tilesShown = tilesShown,
+        .factor = addFactor,
     };
 }
 

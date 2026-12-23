@@ -87,7 +87,7 @@ auto startModule(const PwHost*& host, const PwHost*& kept, const char* kind, Par
 {
     using Manifest = typename decltype(parse(std::string(), std::declval<std::string&>()))::value_type;
     const Manifest* none = nullptr;
-    if (host->version >> 16 != PW_SDK_VERSION_MAJOR || !PW_HAS(host, info))
+    if (host->version >> 16 != PW_SDK_VERSION_MAJOR || !PW_HAS(host, factor))
         return none;
     host = kept = codedHost(host);
     xm::setLanguageSource(host->language);

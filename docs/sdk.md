@@ -173,8 +173,9 @@ is open), for lists known only in game.
 |---|---|
 | `page(parent, title)` | A page, opened from `parent` (`host->root` for the home page). The same title gives the same page: `page(host->root, "Pausewand")` adds rows to the menu's own page, after its language and pinned options. |
 | `toggle(page, label, &value)` | A switch, bound to a `bool`. |
-| `slider(page, label, &value, min, max, step)` | A slider, bound to a `float`. |
+| `slider(page, label, &value, min, max, step)` | A slider, bound to a `float`; Enter types a number between `min` and `max`. |
 | `choice(page, label, &index, options, count)` | A choice among options, bound to an index. |
+| `factor(page, label, &value, steps, count)` | Since 1.11 (`PW_HAS`): a multiplier, bound to a `float`: Left and Right go through its steps (1, 1.5, 2, 5: shown ×1, ×1.5...), Enter types any number between the least and the most of them, two decimals, which is a step too from then on (the last ten). |
 | `action(page, label, run, user)` | A button: `run(user)` on the render thread. |
 | `text(page, label, buffer, size, changed, user)` | A text field the player types in. |
 | `info(page, label, value, user)` | A value read from the game, written by `value` at each display. |
@@ -183,7 +184,7 @@ is open), for lists known only in game.
 | `dynamic(parent, title, fill, user)` | A page rebuilt at each opening. |
 | `section(page, title, label)` | Since 1.7 (`PW_HAS`): files the row `label` of `page` under the section `title` (the same title again adds to it); a section shows its rows by kind (values, sliders and choices, what acts once, switches), in the order named within a kind. The page then shows its rows under headings the player opens and closes, those no section names under a last one, "Other"; a page none names a row of shows no headings. A label naming no row of the page is ignored, so a module may give the same sections to each of its pages. The title is translated like a row's label. Older runtimes: no sections, the rows as before. |
 
-Every switch, slider and choice is saved with the player's settings and put back at the next launch, except on
+Every switch, slider, choice and multiplier is saved with the player's settings and put back at the next launch, except on
 dynamic pages, which are rebuilt each time. The player can
 also pin a row to see it over the game, and give a switch or an action a key shortcut: your module has nothing to do.
 

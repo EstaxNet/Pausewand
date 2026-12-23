@@ -175,11 +175,146 @@ static void sliderClamped()
     CHECK(near(value, 1.4f));
     menu.handle(Nav::Right);
     CHECK(near(value, 1.5f));
-    menu.handle(Nav::Select);
-    CHECK(near(value, 1.5f));
     for (int i = 0; i < 10; ++i)
         menu.handle(Nav::Left);
     CHECK(near(value, 0.0f));
+    // Enter types a number, within its bounds; whole on a slider that steps by whole numbers (a level).
+    const auto type = [&](const char* text) {
+        menu.handle(Nav::Select);
+        menu.type(text);
+        menu.handle(Nav::Select);
+        return value;
+    };
+    CHECK(near(type("1,33"), 1.33f) && near(type("9"), 1.5f));
+    Menu levels("Root");
+    float level = 5;
+    levels.root().slider("Level", &level, 1, 60, 1);
+    levels.toggleOpen();
+    levels.handle(Nav::Select);
+    levels.type("24.6");
+    levels.handle(Nav::Select);
+    CHECK(level == 25);
+}
+
+// A multiplier: Left and Right go through its steps and stop at the ends, Enter types any number between the least and the
+// most of them, its arrows are clicked; a typed number stands between two steps. Saved as a choice of factors was.
+static void multiplierTyped()
+{
+    Menu menu("Root");
+    float factor = 1;
+    menu.page("Player").factor("Damage dealt", &factor, {1, 1.5f, 2, 5, 10});
+    menu.toggleOpen();
+    menu.handle(Nav::Select);
+    const auto type = [&](const char* text) {
+        menu.handle(Nav::Select);
+        CHECK(menu.editing() && menu.draft().empty());
+        menu.type(text);
+        menu.handle(Nav::Select);
+        CHECK(!menu.editing());
+        return factor;
+    };
+    menu.handle(Nav::Left);
+    CHECK(factor == 1);
+    menu.handle(Nav::Right);
+    CHECK(factor == 1.5f);
+    CHECK(type("1,33") == 1.33f && type("1.33x") == 1.33f && type("7.654") == 7.65f);
+    CHECK(type("50") == 10 && type("0") == 1 && type("") == 1); // brought within; nothing typed: kept
+    type("4.3");
+    CHECK(type(".") == 4.3f && type("1.2.3") == 4.3f && type("abc") == 4.3f); // no number: kept
+    menu.handle(Nav::Select);
+    menu.type("2");
+    menu.handle(Nav::Back);
+    CHECK(factor == 4.3f && !menu.editing() && menu.isOpen()); // given up
+    menu.handle(Nav::Select);
+    menu.type("33");
+    menu.handle(Nav::Erase);
+    menu.handle(Nav::Select);
+    CHECK(factor == 3);
+    menu.handle(Nav::Right);
+    CHECK(factor == 4.3f); // typed before: kept
+    // The numbers typed stay steps, each in its place.
+    type("4.3");
+    menu.handle(Nav::Left);
+    CHECK(factor == 3);
+    menu.handle(Nav::Left);
+    CHECK(factor == 2);
+    menu.handle(Nav::Right);
+    menu.handle(Nav::Right);
+    CHECK(factor == 4.3f);
+    menu.handle(Nav::Right);
+    CHECK(factor == 5);
+    CHECK(type("1.2") == 1.2f);
+    menu.handle(Nav::Right);
+    CHECK(factor == 1.33f);
+    menu.handle(Nav::Left);
+    CHECK(factor == 1.2f);
+    // The last ten only: one typed again is the latest, an eleventh takes the oldest's place (7.65).
+    for (const char* number : {"6", "7", "8", "9", "1.1", "1.33", "2.5"})
+        type(number);
+    CHECK(menu.settings().contains("Player/Damage dealt#own\t×3 ×4.3 ×1.2 ×6 ×7 ×8 ×9 ×1.1 ×1.33 ×2.5\n"));
+    CHECK(type("2") == 2);
+    // Kept with another step chosen, and put back among the steps.
+    CHECK(menu.settings().contains("Player/Damage dealt\t×2\n"));
+    {
+        Menu again("Root");
+        float same = 1;
+        again.page("Player").factor("Damage dealt", &same, {1, 1.5f, 2, 5, 10});
+        CHECK(again.applySettings(menu.settings()) == 11 && same == 2); // the ten and the one chosen
+        again.toggleOpen();
+        again.handle(Nav::Select);
+        again.handle(Nav::Left);
+        again.handle(Nav::Left);
+        CHECK(same == 1.33f); // 1.33, 1.5, 2
+        CHECK(again.settings() == Menu("Root").settings(again.settings())); // unknown to a game without the row: kept
+    }
+    // The mouse: its arrows step, a click elsewhere on the row types, a right click steps back.
+    menu.click(Spot::StepOn, 0, false);
+    CHECK(factor == 2.5f);
+    menu.click(Spot::StepBack, 0, false);
+    CHECK(factor == 2);
+    menu.click(Spot::Row, 0, true);
+    CHECK(factor == 1.5f && !menu.editing());
+    menu.click(Spot::Row, 0, false);
+    CHECK(factor == 1.5f && menu.editing()); // typing: nothing changed yet
+    menu.handle(Nav::Back);
+    menu.play("{Player>Damage dealt=x1.33}");
+    CHECK(factor == 1.33f);
+    // The settings: what a choice of the same factors wrote, a typed number, one past the steps, none.
+    const auto read = [&](const char* value) { return menu.applySettings(std::string("Player/Damage dealt\t") + value + "\n"); };
+    CHECK(read("×2") == 1 && factor == 2 && menu.settings().contains("Player/Damage dealt\t×2\n"));
+    CHECK(read("×1.33") == 1 && factor == 1.33f && menu.settings().contains("Player/Damage dealt\t×1.33\n"));
+    CHECK(read("x4") == 1 && factor == 4 && read("×99") == 1 && factor == 10);
+    CHECK(read("nan") == 0 && read("fast") == 0 && factor == 10);
+}
+
+// Steps down to 0, out of order, with more decimals than typed: the neighbours in the list, the bounds of the numbers.
+static void multiplierOddSteps()
+{
+    Menu odd("Root");
+    float taken = 1, slow = 1;
+    odd.root().factor("Taken", &taken, {1, 0.5f, 0, 2, 3});
+    odd.root().factor("Time flow", &slow, {1, 0.5f, 0.333f});
+    odd.toggleOpen();
+    odd.handle(Nav::Select);
+    odd.type("0.3");
+    odd.handle(Nav::Select);
+    CHECK(taken == 0.3f);
+    odd.handle(Nav::Right);
+    CHECK(taken == 0);
+    odd.handle(Nav::Select);
+    odd.type("2.5");
+    odd.handle(Nav::Select);
+    odd.handle(Nav::Left);
+    CHECK(taken == 2);
+    odd.handle(Nav::Down);
+    odd.handle(Nav::Select);
+    odd.type("0.1");
+    odd.handle(Nav::Select);
+    CHECK(slow == 0.333f && odd.settings().contains("Time flow\t×0.333\n"));
+    const auto bounds = xm::typedBounds(odd.root().rows()[0]);
+    CHECK(bounds && bounds->first == "×0" && bounds->second == "×3");
+    odd.root().factor("Empty", &slow, {}); // no steps: no row
+    CHECK(odd.root().rows().size() == 2);
 }
 
 // A choice row: Left and Right stop at its ends (as a slider's), Enter goes round.
@@ -396,12 +531,20 @@ static void rangeFactorsChoice()
     const std::vector<float> factors = xm::modules::rangeFactors(0, 20, 0.25);
     CHECK(factors.size() == 81 && factors[4] == 1.0f && factors.back() == 20.0f);
     CHECK(xm::modules::rangeFactors(0.1, 2, 0.1)[9] == 1.0f);
+    // A number typed between 1 and the next step has left 1, whatever the step; 1 with a float's rounding has not.
+    CHECK(offOne(1.33f, 1) && offOne(1.01f, 1) && offOne(0.99f, 0.25) && offOne(1.001f, 0.001));
+    CHECK(!offOne(1.0f, 1) && !offOne(1.000001f, 0.25));
     PwHost host{};
-    host.choice = [](PwPage*, const char*, int*, const char* const*, int) {};
+    static float* bound = nullptr;
+    host.factor = [](PwPage*, const char*, float* value, const float*, int count) { bound = count == 81 ? value : nullptr; };
     xm::modules::FactorChoice row;
-    int chosen = -1;
-    row.add(&host, nullptr, "Damage dealt", &chosen, factors);
-    CHECK(chosen == 4 && row.factor(chosen) == 1.0f && row.factor(99) == 20.0f && row.factor(-1) == 0.0f);
+    row.add(&host, nullptr, "Damage dealt", factors);
+    CHECK(bound && row.factor() == 1.0f);
+    *bound = 1.33f;
+    CHECK(row.factor() == 1.33f);
+    row.show(2.0f);
+    CHECK(*bound == 2.0f);
+    CHECK(xm::modules::speedValue(xm::modules::kSpeedPaused) == "0.0001" && xm::modules::speedValue(1.33f) == "1.33" && xm::modules::speedValue(2) == "2");
 }
 
 // Pins: P on a row, kMaxPinned at most, never a page's entry, kept in the settings.
@@ -2211,6 +2354,12 @@ static void eachLines()
           toText(*far).contains("each \"Camera distance\" HeroCamera_C AddDistance name:Far {amount} 0.5 amounts=0,100,250\n"));
     CHECK(!parseManifest("each Far HeroCamera_C AddDistance 1 amounts=0,100\n", error) && error.contains("amounts="));
     CHECK(!parseManifest("each Far HeroCamera_C AddDistance {amount} amounts=0\n", error));
+    // Factors (the first 1): one number for every line of the label, so the same amounts; additions go by their place.
+    const std::string faster = "each Fast Hero_C SetSpeed {amount} amounts=1,1.5,2\n";
+    CHECK(parseManifest(faster + "each Fast Horse_C SetSpeed {amount} amounts=1,1.5,2\neach Fast Hero_C Wake\n", error));
+    CHECK(!parseManifest(faster + "each Fast Horse_C SetSpeed {amount} amounts=1,2,3\n", error) && error.contains("each Fast"));
+    CHECK(!parseManifest("each Fast Horse_C Push {amount} amounts=0,50,100\n" + faster, error) && error.contains("each Fast"));
+    CHECK(parseManifest("each Far A_C Add {amount} amounts=0,1\neach Far B_C Add {amount} amounts=0,100\n", error));
     // off=: another function when the switch goes off, with the same arguments, or those after "/".
     for (const char* line : {"each Invisibility Console> StopSense 32 off=StartSense\n", "each Lamp Lamp_C TurnOn 5 / 0 off=TurnOff if IsWired\n"}) {
         const auto pair = parseManifest(line, error);
@@ -5893,6 +6042,8 @@ int main()
     emptyPage();
     subMenusAndBack();
     sliderClamped();
+    multiplierTyped();
+    multiplierOddSteps();
     choiceEnds();
     choiceWithoutOptions();
     action();

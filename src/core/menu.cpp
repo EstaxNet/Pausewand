@@ -2,11 +2,13 @@
 
 #include "core/i18n.hpp"
 #include "core/lower_case.hpp"
+#include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 #include "core/utf8_text.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 #include <format>
@@ -46,7 +48,7 @@ int kindRank(const Row& row)
                 return kSwitch;
             else if constexpr (std::is_same_v<T, Action> || std::is_same_v<T, Text> || std::is_same_v<T, Link>)
                 return kOnce;
-            else if constexpr (std::is_same_v<T, Slider> || std::is_same_v<T, Choice>)
+            else if constexpr (std::is_same_v<T, Slider> || std::is_same_v<T, Choice> || std::is_same_v<T, Factor>)
                 return kScale;
             else
                 return kValue;
@@ -54,7 +56,118 @@ int kindRank(const Row& row)
         row.kind);
 }
 
+constexpr std::size_t kNumberLength = 8; // the most characters of a number typed
+
+// Whether Left steps the row's value back (a slider, a choice, a multiplier).
+bool stepsBack(const Row& row)
+{
+    return std::holds_alternative<Slider>(row.kind) || std::holds_alternative<Choice>(row.kind) || std::holds_alternative<Factor>(row.kind);
+}
+
+// The numbers a row takes when one is typed: whole ones only on a slider that steps by whole numbers (a level).
+struct Typed {
+    float* value;
+    float least, most;
+    bool whole;
+};
+std::optional<Typed> typedIn(const Row& row)
+{
+    if (const Factor* factor = std::get_if<Factor>(&row.kind)) {
+        const auto [least, most] = std::ranges::minmax(factor->steps);
+        return Typed{factor->value, least, most, false};
+    }
+    if (const Slider* slider = std::get_if<Slider>(&row.kind))
+        return Typed{slider->value, slider->min, slider->max, slider->step >= 1 && slider->step == std::floor(slider->step)};
+    return std::nullopt;
+}
+
+// A number as the player types it or the settings keep it ("1.33", "1,33", "×1.33", "x1.33"); none for anything else.
+std::optional<float> numberOf(std::string_view text)
+{
+    for (const std::string_view times : {"×", "x", "X"})
+        if (text.starts_with(times)) {
+            text.remove_prefix(times.size());
+            break;
+        }
+    std::string digits(text);
+    std::ranges::replace(digits, ',', '.');
+    float number = 0;
+    return readNumber(digits, number) && std::isfinite(number) ? std::optional(number) : std::nullopt;
+}
+
+// The number brought within a multiplier's steps: one of the player's own from then on when it is none of them, the
+// oldest leaving when they are too many. The value is not touched: a module's thread reads it.
+float keepOwn(Factor& factor, float number)
+{
+    constexpr std::size_t kOwnKept = 10;
+    const auto [least, most] = std::ranges::minmax(factor.steps);
+    const float within = std::clamp(number, least, most);
+    if (std::ranges::contains(factor.steps, within))
+        return within;
+    std::erase(factor.own, within);
+    factor.own.push_back(within);
+    if (factor.own.size() > kOwnKept)
+        factor.own.erase(factor.own.begin());
+    return within;
+}
+
+// A multiplier's saved number put back as it was kept (a step may have more decimals than a typed one).
+bool giveSaved(Factor& factor, std::string_view text)
+{
+    const auto number = numberOf(text);
+    if (number)
+        *factor.value = keepOwn(factor, *number);
+    return number.has_value();
+}
+
+// The number typed given to the row, rounded (typed.whole, kTypedParts) and brought within its bounds; nothing typed, or no
+// number: the row keeps the one it has.
+void giveTyped(Row& row, const Typed& typed, std::string_view text)
+{
+    const auto number = numberOf(text);
+    if (!number)
+        return;
+    const float rounded = typed.whole ? std::round(*number) : std::round(*number * syntax::kTypedParts) / syntax::kTypedParts;
+    if (Factor* factor = std::get_if<Factor>(&row.kind))
+        *factor->value = keepOwn(*factor, rounded);
+    else
+        *typed.value = std::clamp(rounded, typed.least, typed.most);
+}
+
+// A multiplier's steps, each of the player's own numbers between the two it stands between: there is always such a pair
+// next to each other, whatever their order, as it is between the least and the most.
+std::vector<float> stepsWithOwn(const Factor& factor)
+{
+    std::vector<float> steps = factor.steps;
+    for (const float own : factor.own)
+        for (std::size_t i = 1; i < steps.size(); ++i)
+            if ((steps[i - 1] < own) == (own < steps[i])) {
+                steps.insert(steps.begin() + static_cast<std::ptrdiff_t>(i), own);
+                break;
+            }
+    return steps;
+}
+
+// The step after or before the value (direction 1 or -1), stopping at the ends.
+float stepFrom(const Factor& factor, int direction)
+{
+    const std::vector<float> steps = stepsWithOwn(factor);
+    const auto at = std::ranges::find(steps, *factor.value) - steps.begin();
+    const auto last = static_cast<std::ptrdiff_t>(steps.size()) - 1;
+    return at > last ? steps.front() : steps[static_cast<std::size_t>(std::clamp<std::ptrdiff_t>(at + direction, 0, last))];
+}
+
 } // namespace
+
+std::optional<std::pair<std::string, std::string>> typedBounds(const Row& row)
+{
+    const auto typed = typedIn(row);
+    if (!typed)
+        return std::nullopt;
+    if (std::holds_alternative<Factor>(row.kind))
+        return std::pair{syntax::factorName(typed->least), syntax::factorName(typed->most)};
+    return std::pair{std::format("{}", typed->least), std::format("{}", typed->most)};
+}
 
 void Page::order(std::vector<std::string> titles)
 {
@@ -86,6 +199,12 @@ void Page::slider(std::string label, float* value, float min, float max, float s
 void Page::choice(std::string label, int* index, std::vector<std::string> options)
 {
     rows_.push_back({std::move(label), Choice{index, std::move(options)}});
+}
+
+void Page::factor(std::string label, float* value, std::vector<float> steps)
+{
+    if (value && !steps.empty())
+        rows_.push_back({std::move(label), Factor{value, std::move(steps), {}}});
 }
 
 void Page::text(std::string label, std::function<std::string()> get, std::function<void(std::string)> set, std::size_t max)
@@ -539,7 +658,7 @@ bool Menu::go(std::string_view path)
                 *choice->index = static_cast<int>(option - choice->options.begin());
             } else if (Toggle* toggle = std::get_if<Toggle>(&row->kind); toggle && (value == "on" || value == "off")) {
                 *toggle->value = value == "on";
-            } else {
+            } else if (Factor* factor = std::get_if<Factor>(&row->kind); !factor || !giveSaved(*factor, value)) {
                 return false;
             }
         }
@@ -559,6 +678,10 @@ void Menu::type(std::string_view text)
     if (open_ && editing_ && page.selected_ < page.rows_.size()) {
         if (const Text* field = std::get_if<Text>(&page.rows_[page.selected_].kind); field && draft_.size() + text.size() <= field->max)
             draft_ += text;
+        if (typedIn(page.rows_[page.selected_])) // a number: anything else typed is left out ("1,33x")
+            for (const char c : text)
+                if (std::string_view("0123456789.,").contains(c) && draft_.size() < kNumberLength)
+                    draft_ += c;
         return;
     }
     if (open_ && page.isCanvas()) {
@@ -600,16 +723,23 @@ void Menu::click(Spot spot, std::size_t index, bool alternate)
                 startBinding();
         }
         break;
+    case Spot::StepBack:
+    case Spot::StepOn:
+        if (!page.isGrid() && index < page.rows_.size()) {
+            page.focusRow(index);
+            handle(spot == Spot::StepBack || alternate ? Nav::Left : Nav::Right);
+        }
+        break;
     case Spot::Row:
         if (!page.isGrid() && index < page.rows_.size()) {
             page.focusRow(index);
-            const auto& kind = page.rows_[index].kind;
-            // On a slider or a choice a right click steps back; a left click steps a slider on, and takes a choice round
-            // as Enter does (Right stops at its last option). Any other row: Enter.
-            const bool slider = std::holds_alternative<Slider>(kind), choice = std::holds_alternative<Choice>(kind);
-            if ((slider || choice) && alternate)
+            const Row& row = page.rows_[index];
+            // A right click steps back (stepsBack). A left click steps a slider on, and is Enter on any other row: it takes
+            // a choice round (Right stops at its last option), types a multiplier's number (its arrows step: StepBack,
+            // StepOn).
+            if (alternate && stepsBack(row))
                 handle(Nav::Left);
-            else if (slider)
+            else if (std::holds_alternative<Slider>(row.kind))
                 handle(Nav::Right);
             else
                 handle(Nav::Select);
@@ -674,11 +804,18 @@ void Menu::handleBinding(Nav nav)
 void Menu::handleTyping(Nav nav)
 {
     Page& page = *path_.back();
-    Text* field = page.selected_ < page.rows_.size() ? std::get_if<Text>(&page.rows_[page.selected_].kind) : nullptr;
-    if (!field || nav == Nav::Back) {
+    Row* const row = page.selected_ < page.rows_.size() ? &page.rows_[page.selected_] : nullptr;
+    Text* field = row ? std::get_if<Text>(&row->kind) : nullptr;
+    const auto number = row ? typedIn(*row) : std::nullopt;
+    if ((!field && !number) || nav == Nav::Back) {
         editing_ = false;
     } else if (nav == Nav::Erase) {
         eraseLastCharacter(draft_);
+    } else if (number) {
+        if (nav == Nav::Select) {
+            editing_ = false;
+            giveTyped(*row, *number, draft_);
+        }
     } else if (nav == Nav::Check) {
         if (draft_.size() < field->max)
             draft_ += ' ';
@@ -691,13 +828,18 @@ void Menu::handleTyping(Nav nav)
     }
 }
 
-// Acts on the row selected on `page`, a list page: Left and Right change a value, Enter switches, runs, types or opens.
+// Acts on the row selected on `page`, a list page: Left and Right change a value, Enter switches, runs, types (a text, a
+// slider's or a multiplier's number: from nothing, as it replaces the one there) or opens.
 void Menu::activate(Page& page, Nav nav)
 {
     if (unavailable(page.rows_[page.selected_].label) && !std::holds_alternative<Link>(page.rows_[page.selected_].kind))
         return;
     const int direction = nav == Nav::Left ? -1 : 1;
     const bool action = std::holds_alternative<Action>(page.rows_[page.selected_].kind);
+    const auto startNumber = [&] {
+        editing_ = true;
+        draft_.clear();
+    };
     std::visit(Overloaded{
         [&](Toggle& toggle) {
             if (nav == Nav::Select)
@@ -706,6 +848,14 @@ void Menu::activate(Page& page, Nav nav)
         [&](Slider& slider) {
             if (nav != Nav::Select)
                 *slider.value = std::clamp(*slider.value + direction * slider.step, slider.min, slider.max);
+            else
+                startNumber();
+        },
+        [&](Factor& factor) {
+            if (nav != Nav::Select)
+                *factor.value = stepFrom(factor, direction);
+            else
+                startNumber();
         },
         [&](Choice& choice) {
             // Left and Right stop at the ends, as a slider's do (a held key does not jump from the least to the most);
@@ -767,8 +917,8 @@ void Menu::reveal(Page& page)
 }
 
 // Up and Down through what the list shows (the rows of closed sections skipped); on a heading, Enter opens or closes
-// its section, Right opens it, Left closes it; Left on a row that does not use it (a slider or a choice steps back)
-// closes the row's section, the focus on its heading. True when done here, false for the row to act on.
+// its section, Right opens it, Left closes it; Left on a row that does not use it (stepsBack) closes the row's section, the
+// focus on its heading. True when done here, false for the row to act on.
 bool Menu::handleSections(Page& page, Nav nav)
 {
     const auto sections = page.sections();
@@ -791,8 +941,7 @@ bool Menu::handleSections(Page& page, Nav nav)
             fold(page, title, nav == Nav::Select ? !page.open(title) : nav == Nav::Right);
         return true;
     }
-    const auto& kind = page.rows_[lines[at].row].kind;
-    if (nav != Nav::Left || std::holds_alternative<Slider>(kind) || std::holds_alternative<Choice>(kind))
+    if (nav != Nav::Left || stepsBack(page.rows_[lines[at].row]))
         return false;
     fold(page, title, false);
     page.heading_ = title;
@@ -960,7 +1109,8 @@ void Menu::gridSettings(const Page& page, const std::string& path, std::vector<s
         lines.push_back(path + "/#recent\t" + joinedTitles(page.recent_));
 }
 
-// A row's settings under `key`: its shortcut, its pin, its value (switches, sliders and choices only).
+// A row's settings under `key`: its shortcut, its pin, its value (switches, sliders, choices and multipliers only) and the
+// multipliers the player typed.
 void Menu::rowSettings(const Row& row, const std::string& key, std::vector<std::string>& lines)
 {
     if (const std::string name = shortcutName(row.shortcut); !name.empty())
@@ -973,6 +1123,14 @@ void Menu::rowSettings(const Row& row, const std::string& key, std::vector<std::
         [&](const Choice& choice) {
             if (*choice.index >= 0 && *choice.index < static_cast<int>(choice.options.size()))
                 lines.push_back(key + "\t" + choice.options[static_cast<std::size_t>(*choice.index)]);
+        },
+        [&](const Factor& factor) { // as the choices of factors it took over; the player's own numbers, chosen or not
+            lines.push_back(key + "\t" + syntax::factorName(*factor.value));
+            std::string own;
+            for (const float number : factor.own)
+                own += (own.empty() ? "" : " ") + syntax::factorName(number);
+            if (!own.empty())
+                lines.push_back(key + "#own\t" + own);
         },
         [](const auto&) {},
     }, row.kind);
@@ -1069,6 +1227,13 @@ int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordere
         row.pinned = true;
         ++applied;
     }
+    if (const auto own = wanted.find(key + "#own"); own != wanted.end())
+        if (Factor* factor = std::get_if<Factor>(&row.kind))
+            for (const auto word : std::views::split(own->second, ' '))
+                if (const auto number = numberOf(std::string_view(word))) {
+                    keepOwn(*factor, *number); // the one chosen is read next
+                    ++applied;
+                }
     const auto found = wanted.find(key);
     if (found == wanted.end())
         return applied;
@@ -1093,6 +1258,7 @@ int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordere
                 ++applied;
             }
         },
+        [&](Factor& factor) { applied += giveSaved(factor, value); },
         [](auto&) {},
     }, row.kind);
     return applied;

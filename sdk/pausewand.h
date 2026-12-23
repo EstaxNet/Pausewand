@@ -9,7 +9,7 @@
  * version, builds its pages and starts its own threads if it needs any; false means it did not start (said in the log).
  * A module is never stopped or unloaded: it lives as long as the game.
  *
- * Threads: the functions that build the menu (page, toggle, slider, choice, action, dynamic, grid, tile, alternate, image,
+ * Threads: the functions that build the menu (page, toggle, slider, choice, factor, action, dynamic, grid, tile, alternate, image,
  * loading, describe, decorate, text, info, section) are called only in pw_module_start, or in the fill function of a
  * dynamic page or an item grid. Every other function may be called from any thread, the module's own included, unless
  * its comment says otherwise. Rows' callbacks (actions, fill, run, changed, value) run on the game's render thread: they
@@ -37,7 +37,7 @@ extern "C" {
 #endif
 
 #define PW_SDK_VERSION_MAJOR 1
-#define PW_SDK_VERSION_MINOR 10
+#define PW_SDK_VERSION_MINOR 11
 #define PW_SDK_VERSION ((PW_SDK_VERSION_MAJOR << 16) | PW_SDK_VERSION_MINOR)
 
 typedef struct PwPage PwPage;
@@ -291,6 +291,11 @@ typedef struct PwHost {
      * their index in the fill before, `capacity` at most; returns how many (0 at the page's opening). For pictures that
      * are long to load: these first. */
     size_t (*tilesShown)(PwPage* page, size_t* tiles, size_t capacity);
+    /* since 1.11 (PW_HAS(host, factor) first): a multiplier of the game's own values, bound to a float. Left and Right go
+     * through its `count` `steps`, copied by the menu, in their order (1, 1.5, 2, 5: shown x1, x1.5...); Enter types any
+     * number between the least and the most of them, two decimals, a step too from then on (the last ten). `value` is
+     * written on the render thread. Saved with the player's settings, as the text a choice of the same factors had. */
+    void (*factor)(PwPage* page, const char* label, float* value, const float* steps, int count);
 } PwHost;
 
 typedef bool (*PwModuleStart)(const PwHost* host);

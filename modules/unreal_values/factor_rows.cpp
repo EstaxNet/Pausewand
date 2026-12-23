@@ -23,7 +23,6 @@ constexpr DWORD kFollowEveryMs = 100; // how soon a factor chosen reaches the va
 
 struct Row {
     xm::modules::FactorChoice choice;
-    int chosen = 0;        // the menu's (read through atomic_ref)
     float* value = nullptr; // the code's (written through atomic_ref)
 };
 
@@ -74,7 +73,7 @@ void add(const PwHost* host, PwPage* page, const std::string& label, float* valu
     std::lock_guard lock(g_lock);
     Row& row = g_rows.emplace_back();
     row.value = value;
-    row.choice.add(host, page, label, &row.chosen, factors);
+    row.choice.add(host, page, label, factors);
     host->describe(page, descriptions::of(label, xm::later("At ×1, the game's own; the game keeps the factor chosen.").c_str()));
     if (g_rows.size() + g_rates.size() == 1)
         follow();
@@ -88,7 +87,7 @@ void follow()
         for (;; Sleep(kFollowEveryMs)) {
             std::lock_guard lock(g_lock);
             for (Row& row : g_rows)
-                std::atomic_ref(*row.value).store(row.choice.factor(std::atomic_ref(row.chosen).load()));
+                std::atomic_ref(*row.value).store(row.choice.factor());
             for (Rates& row : g_rates) {
                 const int chosen = std::clamp(std::atomic_ref(row.chosen).load(), 0, static_cast<int>(row.percents.size()) - 1);
                 std::atomic_ref(*row.value).store(row.percents[static_cast<std::size_t>(chosen)]);

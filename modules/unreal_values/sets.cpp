@@ -199,15 +199,36 @@ std::deque<Group> g_groups;
 // A choice row, and what its refresh lines call once the option the menu shows is set.
 struct ChoiceRow {
     std::string label;
-    std::vector<std::string> options; // in the order the lines give them, the game's own first
+    std::vector<std::string> options; // in the order the lines give them, the game's own first (multiplies(): none)
     int index = 0;                    // the menu's
     int seen = 0;                     // the menu's, read once per pass of the thread: its groups and refresh agree
     int refreshed = 0;                // the option the refresh lines were last called for
     std::vector<const char*> names;
     std::vector<xm::ManifestRefresh> refreshes;
-    bool factors = false; // a choice of factors (times lines)
+    // A choice of factors (times lines): two groups of the same lines take turns, one giving the game its own back as the
+    // other sets its product, whatever the factor (typed ones too).
+    std::vector<float> steps; // the factors its lines give
+    xm::modules::FactorChoice factor;
+    float seenFactor = xm::modules::kOwnFactor; // the factor of the group `seen` names
+    bool multiplies() const { return !steps.empty(); }
 };
 std::deque<ChoiceRow> g_rows; // lives as long as the game: the menu keeps pointers into it
+
+constexpr int kTurns = 2; // the groups of a choice of factors
+
+// Another factor chosen: the group that was off takes it and is the one seen, or none at 1.
+void takeTurns(ChoiceRow& row)
+{
+    const float factor = row.factor.factor();
+    if (factor == row.seenFactor)
+        return;
+    row.seenFactor = factor;
+    row.seen = factor == xm::modules::kOwnFactor ? 0 : row.seen == 1 ? kTurns : 1;
+    for (Group& group : g_groups)
+        if (group.choice == &row.seen && group.option == row.seen)
+            for (Line& line : group.lines)
+                line.times = factor;
+}
 
 // Calls the row's refresh lines on every live object of their class (default objects left out), on the holder's thread.
 void refresh(const ChoiceRow& row, const xm::unreal::Reader& ue, xm::unreal::Holder& holder)
@@ -841,12 +862,10 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
     g_host = host;
     for (const xm::ManifestChoice& choice : lines) {
         ChoiceRow& row = rowNamed(g_rows, choice.set.label, [&](ChoiceRow& made) {
-            // A choice of factors: its options "×1", "×1.5"..., with the switches as a scale's (the manifest's reader
+            // A choice of factors: its steps, with the switches as a scale's (the manifest's reader
             // checked that its label's lines give the same).
-            for (const float factor : choice.factors)
-                made.options.push_back(xm::syntax::factorName(factor));
-            made.factors = !choice.factors.empty();
-            if (made.factors)
+            made.steps = choice.factors;
+            if (made.multiplies())
                 rows::asSwitch(made.label);
         });
         if (choice.factors.empty() && !std::ranges::contains(row.options, choice.option))
@@ -860,19 +879,21 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
     for (ChoiceRow& row : g_rows) {
         for (const std::string& option : row.options)
             row.names.push_back(option.c_str());
-        // Each option but the game's own: a group of set lines, on while the row shows it.
-        for (int option = 1; option < static_cast<int>(row.options.size()); ++option) {
+        // Each option but the game's own: a group of set lines, on while the row shows it. Factors: the two groups that
+        // take turns (takeTurns).
+        const int groups = row.multiplies() ? kTurns : static_cast<int>(row.options.size()) - 1;
+        for (int option = 1; option <= groups; ++option) {
             Group& group = g_groups.emplace_back();
-            group.label = row.label + ": " + row.options[option];
+            group.label = row.multiplies() ? row.label : row.label + ": " + row.options[option];
             group.choice = &row.seen;
             group.option = option;
             for (const xm::ManifestChoice& choice : lines) {
-                const bool times = !choice.factors.empty(); // every line of its label, each in every option's group
-                if (choice.set.label != row.label || (!times && choice.option != row.options[option]))
+                // A multiplier's lines go in both its groups.
+                if (choice.set.label != row.label || (!row.multiplies() && choice.option != row.options[option]))
                     continue;
                 Line& added = lineOf(group, choice.set);
-                if (times)
-                    added.times = choice.factors[static_cast<std::size_t>(option)];
+                if (row.multiplies())
+                    added.times = xm::modules::kOwnFactor; // the one chosen, given by takeTurns
                 if (choice.set.inExe())
                     added.exe = xm::exeField(choice.set.field); // checked by the manifest's reader
                 if (const auto raw = xm::rawField(choice.set.field)) { // checked by the manifest's reader
@@ -889,9 +910,12 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
                 }
             }
         }
-        host->choice(page, row.label.c_str(), &row.index, row.names.data(), static_cast<int>(row.names.size()));
-        host->describe(page, descriptions::of(row.label, row.factors ? xm::modules::kFactorChoiceLine
-                                                                     : "The game's own value first; another one is set while chosen."));
+        if (row.multiplies())
+            row.factor.add(host, page, row.label, row.steps);
+        else
+            host->choice(page, row.label.c_str(), &row.index, row.names.data(), static_cast<int>(row.names.size()));
+        const char* const line = row.multiplies() ? xm::modules::kFactorChoiceLine : "The game's own value first; another one is set while chosen.";
+        host->describe(page, descriptions::of(row.label, line));
     }
 }
 
@@ -908,7 +932,10 @@ void start(xm::unreal::Holder& holder)
             if (!ue)
                 continue;
             for (ChoiceRow& row : g_rows)
-                row.seen = std::atomic_ref(row.index).load();
+                if (row.multiplies())
+                    takeTurns(row);
+                else
+                    row.seen = std::atomic_ref(row.index).load();
             // Groups going off first: one option of a choice gives the game its values back before another sets its own,
             // which then keeps the game's as what to give back.
             std::vector<Group*> order;

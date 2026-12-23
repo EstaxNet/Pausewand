@@ -1,8 +1,8 @@
 #pragma once
 
-// The rows of the manifest's factors (scale, tablescale and tilt lines): a choice "×<lowest>" ... "×<highest>" by step
-// (or a scale's list of factors),
-// at ×1 at first, among the page's switches, keeping a float at the factor chosen for the code that reads it.
+// The rows of the manifest's factors (scale, tablescale and tilt lines): a multiplier whose steps go from the lowest to the
+// highest by step (or are a scale's list of factors), any number between typed, at ×1 at first, among the page's switches,
+// keeping a float at the factor chosen for the code that reads it.
 
 #include <string>
 #include <vector>

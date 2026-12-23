@@ -172,10 +172,9 @@ std::vector<std::vector<float>> g_paramOwn; // each line's parameters as the gam
 
 // The parammultiplier lines: the engine's RPG parameters at their own values times the factor chosen (read when first
 // changed), given back at the first factor, 1. Kept for the session by the game, as the paramswitch lines' values.
-std::unique_ptr<int[]> g_multiplierChosen;      // one per line, the menu's choice
 std::vector<float> g_multiplierSet;             // the factor each was last given, 1 (the game's own) at first (worker only)
 std::vector<std::vector<float>> g_multiplierOwn; // each line's parameters as the game had them (worker only)
-std::unique_ptr<xm::modules::FactorChoice[]> g_multiplierRows; // each line's choice, its options kept for the host
+std::unique_ptr<xm::modules::FactorChoice[]> g_multiplierRows; // one per line, the factor chosen
 
 constexpr auto kParamRetryAfter = std::chrono::seconds(10); // a failed search reads the whole library: not at each pass
 
@@ -346,12 +345,6 @@ void applyCrosshairs(const xm::cry::Manifest& manifest)
     g_crosshairShown = shown;
 }
 
-// The factor chosen on that choice line, any thread.
-float chosenFactor(std::size_t line)
-{
-    return g_multiplierRows[line].factor(std::atomic_ref(g_multiplierChosen[line]).load());
-}
-
 // Each parammultiplier line given the factor chosen, once it changed: the parameters found as a paramswitch line's
 // are, their own values read before the first change. A +lua line has no parameter: hold() runs it.
 void applyParamMultipliers(const xm::cry::Manifest& manifest)
@@ -360,7 +353,7 @@ void applyParamMultipliers(const xm::cry::Manifest& manifest)
     static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.paramMultipliers.size());
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
-        const float factor = chosenFactor(i);
+        const float factor = g_multiplierRows[i].factor();
         if (!line.lua.empty() || factor == g_multiplierSet[i] || std::chrono::steady_clock::now() < nextTry[i])
             continue;
         const std::vector<float*> where = rpgParams(line.keys, line.label, lastError[i], nextTry[i]);
@@ -537,7 +530,7 @@ void addPlayerPage(const PwHost* host)
     addSwitches(manifest.timerHolds, g_timerHolds.get(), "Kept from running out while on, after each load too.");
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
-        g_multiplierRows[i].add(host, page, line.label, &g_multiplierChosen[i], line.factors);
+        g_multiplierRows[i].add(host, page, line.label, line.factors);
         host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
 }
@@ -545,8 +538,8 @@ void addPlayerPage(const PwHost* host)
 // ---- World page: the game's speed, and positions saved and gone back to (the manifest's speed, position and teleport
 // lines). The same rows, texts and file as an Unreal game's.
 
-int g_speed = xm::modules::kSpeedNormal; // the menu keeps the player's choice
-std::atomic<int> g_speedSet = -1;        // the choice last given to the game; -1: give it again (a save loaded)
+float g_speed = xm::modules::kSpeedNormal; // the menu keeps the player's choice
+std::atomic<float> g_speedSet = -1.0f;     // the speed last given to the game; -1: give it again (a save loaded)
 bool g_speedGiven = false;               // a speed was given once: x1 is then given back too (worker only)
 
 // Given to the game when it changes, and again after each load: by the worker. x1 is not given while nothing else was:
@@ -554,8 +547,8 @@ bool g_speedGiven = false;               // a speed was given once: x1 is then g
 void applySpeed(const xm::cry::Manifest& manifest)
 {
     static std::string lastError;
-    const int speed = xm::modules::speedWanted(g_host, g_speed);
-    if (manifest.speed.empty() || speed == g_speedSet || !xm::modules::isSpeed(speed))
+    const float speed = xm::modules::speedWanted(g_host, g_speed);
+    if (manifest.speed.empty() || speed == g_speedSet)
         return;
     if (speed == xm::modules::kSpeedNormal && !g_speedGiven) {
         g_speedSet = speed;
@@ -1511,7 +1504,7 @@ void hold(const xm::cry::Manifest& manifest)
             run("hold " + manifest.holds[i].label, manifest.holds[i].lua, holdErrors[i]);
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
-        if (const float factor = chosenFactor(i); !line.lua.empty() && factor != 1.0f)
+        if (const float factor = g_multiplierRows[i].factor(); !line.lua.empty() && factor != xm::modules::kOwnFactor)
             run("choice " + line.label, xm::cry::fill(line.lua, {{"factor", std::format("{}", factor)}}), choiceErrors[i]);
     }
 }
@@ -1634,7 +1627,6 @@ void makeStates(const xm::cry::Manifest& manifest)
     g_crosshairs = std::make_unique<bool[]>(manifest.crosshairs.size());
     g_paramSet.assign(manifest.paramSwitches.size(), -1);
     g_paramOwn.assign(manifest.paramSwitches.size(), {});
-    g_multiplierChosen = std::make_unique<int[]>(manifest.paramMultipliers.size());
     g_multiplierSet.assign(manifest.paramMultipliers.size(), 1.0f);
     g_multiplierOwn.assign(manifest.paramMultipliers.size(), {});
     g_multiplierRows = std::make_unique<xm::modules::FactorChoice[]>(manifest.paramMultipliers.size());

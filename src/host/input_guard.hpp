@@ -31,6 +31,9 @@ struct PointerMotion {
 // The mouse motion and wheel kept from the game while blocked, since the last call.
 PointerMotion takePointerMotion();
 
+// Whether the game's window was asked to close (Alt+F4) since the last call.
+bool takeCloseAsked();
+
 // Turns presses into releases and clears movement. `bytes`: size read by GetRawInputData.
 void neutralize(RAWINPUT& input, UINT bytes);
 

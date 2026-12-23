@@ -745,6 +745,12 @@ std::string windowClass(HWND window)
 // The player's keys, buttons, typing and pointer, applied to the menu.
 void applyInput(Menu& menu, HWND window, Clock::time_point now)
 {
+    // The game quits, or asks whether to: under an open menu its question is hidden, and paused by it a game never ends
+    // (a process without a window left behind, 2026-12-23).
+    if (takeCloseAsked() && menu.isOpen()) {
+        menu.toggleOpen();
+        log("menu closed: the game's window is asked to close");
+    }
     const bool inFront = gameInFront(window);
     const bool canvasTyping = g.canvasTyping && menu.isOpen() && menu.path().size() > 1 && menu.current().isCanvas();
     const NavFrame nav = g.input.poll(std::chrono::duration<double>(now - g.start).count(), inFront, menu.editing() || canvasTyping);

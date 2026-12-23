@@ -1569,6 +1569,12 @@ std::string crossLineError(const Manifest& manifest)
         return std::format("choice {}: {}", label, kUnlikeFactors);
     if (const auto label = labelOfUnlikeFactors(manifest.literals, [](const ManifestLiteral& l) { return l.label; }); !label.empty())
         return std::format("literal {}: {}", label, kUnlikeFactors);
+    // Each lines of one label share one row. A factor chosen there is given to them all, any number typed too: the same
+    // amounts for all. (Amounts added go by their place in each line's own list.)
+    for (const ManifestEach& a : manifest.eaches)
+        for (const ManifestEach& b : manifest.eaches)
+            if (a.label == b.label && a.multiplies() && !b.amounts.empty() && a.amounts != b.amounts)
+                return std::format("each {}: its lines give different amounts, the first 1 (factors)", a.label);
     // An address in the executable holds for one build of the game.
     if (manifest.build.empty() && std::ranges::any_of(manifest.choices, [](const ManifestChoice& c) { return c.set.inExe(); }))
         return "choice lines in the executable (exe) need a build line";

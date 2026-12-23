@@ -959,7 +959,7 @@ void shownValue(void* user, char* buffer, std::size_t size)
 }
 
 // The game's speed, from the World page: the menu changes the choice on its thread, the holder reads it on its own.
-int g_speed = xm::modules::kSpeedNormal;
+float g_speed = xm::modules::kSpeedNormal;
 // Free camera and photo mode, from the World page.
 bool g_freeCamera = false;
 bool g_fly = false;
@@ -1145,8 +1145,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
                   inputSettingsKeys, lettersByPlace, enhancedLettersTyped);
     g_holder->holdSpeed([] {
         const bool frozen = std::atomic_ref(g_freezeWorld).load(std::memory_order_relaxed);
-        const int speed = frozen ? xm::modules::kSpeedPaused : xm::modules::speedWanted(g_host, g_speed);
-        return xm::modules::isSpeed(speed) ? std::strtof(xm::modules::speedValue(speed), nullptr) : 1.0f;
+        return frozen ? xm::modules::kSpeedPaused : xm::modules::speedWanted(g_host, g_speed);
     });
 }
 

@@ -99,9 +99,15 @@ const PwHost* recorder(const PwHost* real)
                               h.slider(p, label.c_str(), value, min, max, step);
                           }});
     };
-    g_recorder.choice = [](PwPage*, const char* label, int* value, const char* const* names, int count) { // a choice line's, or a factor's
+    g_recorder.choice = [](PwPage*, const char* label, int* value, const char* const* names, int count) { // a choice line's
         g_rows.push_back({g_switchChoices.contains(label) ? kSwitch : kOnce, label, [label = std::string(label), value, names, count](const PwHost& h, PwPage* p) {
                               h.choice(p, label.c_str(), value, names, count);
+                          }});
+    };
+    g_recorder.factor = [](PwPage*, const char* label, float* value, const float* steps, int count) { // a multiplier's
+        g_rows.push_back({g_switchChoices.contains(label) ? kSwitch : kOnce, label,
+                          [label = std::string(label), value, steps = std::vector<float>(steps, steps + count)](const PwHost& h, PwPage* p) {
+                              h.factor(p, label.c_str(), value, steps.data(), static_cast<int>(steps.size()));
                           }});
     };
     g_recorder.describe = [](PwPage*, const char* text) {
