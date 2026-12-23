@@ -332,7 +332,7 @@ void draw(PwCanvas* canvas)
     if (g_source.crosshair && g_source.crosshair())
         drawCrosshair(canvas);
     if (g_switches.minimapOn())
-        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.sideCornerNow(), pointsFresh());
+        mappage::drawMinimap(canvas, g_switches.minimapZoomScale(), g_switches.sideSpotNow(), pointsFresh());
     const bool on = g_switches.isOn(), frameWanted = on || g_switches.radarOn(); // the markers or the radar
     const auto view = frameWanted || g_guiding ? viewNow() : std::nullopt;
     if (!view)

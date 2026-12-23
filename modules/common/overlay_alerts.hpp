@@ -16,6 +16,7 @@ typedef struct PwCanvas PwCanvas;
 namespace alerts {
 
 inline constexpr float kLeftPx = 30;     // the radar and what goes under it, from the screen's left, times the menu's scale
+inline constexpr float kRadarPx = 80;    // the radar's radius, times the menu's scale
 inline constexpr float kLeftTop = 0.25f; // the radar's top, a part of the screen's height
 
 // The page's "Minimum value" choice: items worth less are not marked.
@@ -34,9 +35,10 @@ struct RadarDot {
 // axis toward its y), `range` at its edge, the player an arrow at its middle, in screen `corner` (0 top-right, 1 top-left,
 // 2 bottom-right, 3 bottom-left).
 void drawRadar(const PwHost& host, PwCanvas* canvas, const std::vector<RadarDot>& dots, double yaw, double range, float width,
-               float height, float scale, int corner);
-// Where what goes under the radar (the summary, at the top left) starts: below the radar only when it is in the top-left corner.
-float underRadar(bool radarTopLeft, float height, float scale);
+               float height, float scale, int spot);
+// Where the summary, at the left, starts: below what is `side` tall (times the scale; 0: nothing) at `spot` when that is
+// at the left too, but at the bottom.
+float summaryTop(int spot, float side, float height, float scale);
 
 // The session's summary, from `top` down at the screen's left: each line done something with (a count over 0), in its
 // color, then the way walked.

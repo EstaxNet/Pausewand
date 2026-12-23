@@ -16,7 +16,6 @@ namespace alerts {
 
 namespace {
 
-constexpr float kRadarPx = 80; // the radar's radius, times the menu's scale
 constexpr float kBeepMetres = 30;
 constexpr float kThreatMetres = 20; // an enemy closer sets off the threat alert
 constexpr std::uint32_t kThreatColor = 0xFF4040FF;
@@ -25,13 +24,13 @@ constexpr std::uint32_t kRadarShade = 0x90101010;
 } // namespace
 
 void drawRadar(const PwHost& host, PwCanvas* canvas, const std::vector<RadarDot>& dots, double yaw, double range, float width,
-               float height, float scale, int corner)
+               float height, float scale, int spot)
 {
     const float radius = kRadarPx * scale, margin = kLeftPx * scale, marginTop = height * kLeftTop;
-    const auto [left, bottom] = overlay::cornerOf(corner);
+    const auto [left, row] = overlay::spotOf(spot);
     const float cx = left ? margin + radius : width - margin - radius;
     // Top keeps its usual inset (clear of the game's top HUD); the bottom hugs the edge by the same margin as the sides.
-    const float cy = bottom ? height - margin - radius : marginTop + radius;
+    const float cy = overlay::topOf(row, height, 2 * radius, marginTop, margin) + radius;
     host.drawCircle(canvas, cx, cy, radius, kRadarShade, 0.0f);
     host.drawCircle(canvas, cx, cy, radius, 0x80FFFFFF, 1.5f * scale);
     host.drawCircle(canvas, cx, cy, radius * 0.5f, 0x40FFFFFF, 1.0f * scale);
@@ -53,9 +52,13 @@ void drawRadar(const PwHost& host, PwCanvas* canvas, const std::vector<RadarDot>
     host.drawLine(canvas, cx, cy - s, cx + s * 0.7f, cy + s * 0.7f, 0xFFFFFFFF, 2.0f * scale);
 }
 
-float underRadar(bool radarTopLeft, float height, float scale) // the summary sits at the top left, below the radar only when it is there too
+float summaryTop(int spot, float side, float height, float scale)
 {
-    return radarTopLeft ? height * kLeftTop + 2.0f * kRadarPx * scale + 16.0f * scale : height * kLeftTop;
+    constexpr float kGap = 16;
+    const float top = height * kLeftTop;
+    const auto [left, row] = overlay::spotOf(spot);
+    const float bottom = overlay::topOf(row, height, side * scale, top, 0) + side * scale;
+    return side > 0 && left && row != overlay::Row::Bottom ? bottom + kGap * scale : top;
 }
 
 void drawSummary(const PwHost& host, PwCanvas* canvas, const std::vector<SummaryLine>& lines, double walkedMetres, float top,

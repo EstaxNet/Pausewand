@@ -564,6 +564,8 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
 {
     heldAt_ = std::chrono::steady_clock::now();
     for (const auto& item : items_) {
+        if (item->value) // before any write, one giving back a number too: the old place may be freed memory
+            followMoved(ue, pawn, *item);
         if (item->value && item->value->scale && item->value->scale->own) {
             holdAroundOwn(*item);
             continue;
@@ -575,7 +577,6 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             item->regenOwed = 0;
             continue;
         }
-        followMoved(ue, pawn, *item);
         if (!item->ready())
             continue;
         const ManifestValue& value = *item->value;

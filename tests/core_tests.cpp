@@ -2948,6 +2948,12 @@ static void worldMapLine()
     CHECK(!parseManifest(line + "map pins inline\nmap pin \"Stashes\" types=1 icon=gem\nmap place \"Stash\" at=1,2,3 type=2\n", error) &&
           error.starts_with("line 4: map place")); // no kind of that type
     CHECK(!parseManifest(line + "map place \"Stash\" at=1,2,3 type=1\n", error) && error.starts_with("line 2: map place")); // no inline pins
+    // Another map of the same world: the same pins, not the travel places, and none of its own.
+    const std::string samePins = inlinePins + "map place \"Mill\" at=1,2,3\n" + line + "map pins same\n";
+    const auto same = parseManifest(samePins, error);
+    CHECK(same && same->worldMaps.size() == 2 && same->worldMaps[1].spots.size() == 1 && same->worldMaps[1].spots[0].label == "Stash" &&
+          toText(*same).ends_with("map pins same\n") && toText(*parseManifest(toText(*same), error)) == toText(*same));
+    CHECK(!parseManifest(samePins + "map place \"Stash 2\" at=1,2,3 type=1\n", error) && error.contains("map place"));
     // Their taken state out of the saves: a pin with its spawn's id; a kind without any, state=none.
     const std::string savedPins = line + "map pins inline state=saves:Game/Saves\nmap pin \"Places\" types=1 icon=pin state=none\n"
                                          "map pin \"Weapons\" types=2 icon=sword\nmap place \"Rifle\" at=1,2,3 type=2 id=313349B240F127917CD5A9A2556CD7A5\n";
@@ -5460,11 +5466,15 @@ void overlayRules()
     CHECK((!overlay::mayShow({.playing = true, .hidden = true}))); // nothing over the game's menus
     CHECK((!overlay::mayShow({.playing = true, .cursor = true}))); // nothing under a cursor
 
-    const auto corner = [](int choice, bool left, bool bottom) {
-        const overlay::Corner at = overlay::cornerOf(choice);
-        return at.left == left && at.bottom == bottom;
+    using overlay::Row;
+    const auto spot = [](int choice, bool left, Row row) {
+        const overlay::Spot at = overlay::spotOf(choice);
+        return at.left == left && at.row == row;
     };
-    CHECK((corner(0, false, false) && corner(1, true, false) && corner(2, false, true) && corner(3, true, true))); // corners
+    CHECK((spot(0, false, Row::Top) && spot(1, true, Row::Top) && spot(2, false, Row::Bottom) && spot(3, true, Row::Bottom))); // corners
+    CHECK((spot(4, false, Row::Middle) && spot(5, true, Row::Middle))); // the sides' middles
+    CHECK((overlay::topOf(Row::Top, 1080, 220, 28, 30) == 28 && overlay::topOf(Row::Bottom, 1080, 220, 28, 30) == 830 &&
+           overlay::topOf(Row::Middle, 1080, 220, 28, 30) == 430)); // centred, whatever the insets
 
     overlay::Slide slide;
     CHECK((!slide.known(5000))); // nowhere before it is told

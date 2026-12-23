@@ -1439,27 +1439,47 @@ std::optional<std::vector<std::filesystem::path>> slotFiles(const xm::unreal::Re
     return slots;
 }
 
+// Whether the layer's pins are to be looked for in the saves now, every kSavesEvery: not before there are pins.
+bool savesDue(Layer& layer)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (layer.pins.empty() || now - layer.pinsAskedAt < kSavesEvery)
+        return false;
+    layer.pinsAskedAt = now;
+    return true;
+}
+
+// The newest of a folder's files that `takes` accepts, and when it was written: an empty path when there is none; nullopt
+// when the folder cannot be read. `Files`: the folder's own files, or its sub-folders' too.
+template <class Files, class Takes>
+std::optional<std::pair<std::filesystem::path, std::filesystem::file_time_type>> newestFile(const std::filesystem::path& folder, const Takes& takes)
+{
+    std::filesystem::path newest;
+    std::filesystem::file_time_type written{};
+    std::error_code failed;
+    for (Files at(folder, failed), end; !failed && at != end; at.increment(failed))
+        if (takes(at->path()))
+            if (const auto when = at->last_write_time(failed); !failed && (newest.empty() || when > written))
+                newest = at->path(), written = when;
+    return failed ? std::nullopt : std::optional(std::pair{newest, written});
+}
+
 // The pins' states as the character's newest save has them, looked for every kSavesEvery and read when the game wrote
 // one since (the holder's thread).
 void readSavedStates(const xm::unreal::Reader& ue, Layer& layer)
 {
-    const auto now = std::chrono::steady_clock::now();
-    if (layer.pins.empty() || now - layer.pinsAskedAt < kSavesEvery) // no pins yet: the save is read once they are there
+    if (!savesDue(layer))
         return;
-    layer.pinsAskedAt = now;
     const std::filesystem::path folder = savesFolder(ue);
     const auto slots = folder.empty() ? std::nullopt : slotFiles(ue, layer.line);
     if (!slots)
         return;
-    std::filesystem::path newest;
-    std::filesystem::file_time_type written{};
-    std::error_code failed;
-    for (std::filesystem::recursive_directory_iterator at(folder, failed), end; !failed && at != end; at.increment(failed))
-        if (std::ranges::contains(*slots, at->path().filename())) // compared as paths: another file's name may not convert
-            if (const auto when = at->last_write_time(failed); !failed && (newest.empty() || when > written))
-                newest = at->path(), written = when;
-    if (failed || (newest == layer.saveRead && written == layer.saveWritten))
+    const auto save = newestFile<std::filesystem::recursive_directory_iterator>(folder, [&](const std::filesystem::path& file) {
+        return std::ranges::contains(*slots, file.filename()); // compared as paths: another file's name may not convert
+    });
+    if (!save || *save == std::pair{layer.saveRead, layer.saveWritten})
         return;
+    const auto& [newest, written] = *save;
     mapfiles::States states; // a character without a save yet: none, not the last one's
     if (!newest.empty()) {
         auto read = mapfiles::savedStates(g_host, newest, layer.line.pinsSaveImage, layer.line.pinsSaveTable);
@@ -1476,35 +1496,22 @@ void readSavedStates(const xm::unreal::Reader& ue, Layer& layer)
             pin.state = -1; // not met yet
 }
 
-// The newest .sav of a folder and when it was written; an empty path when there is none or the folder cannot be read.
-std::pair<std::filesystem::path, std::filesystem::file_time_type> newestSave(const std::filesystem::path& folder)
-{
-    std::filesystem::path newest;
-    std::filesystem::file_time_type written{};
-    std::error_code failed;
-    for (std::filesystem::directory_iterator at(folder, failed), end; !failed && at != end; at.increment(failed))
-        if (at->path().extension() == ".sav")
-            if (const auto when = at->last_write_time(failed); !failed && (newest.empty() || when > written))
-                newest = at->path(), written = when;
-    return failed ? std::pair{std::filesystem::path(), written} : std::pair{newest, written};
-}
-
 // Inline pins' states out of the newest save of their folder (map pins inline state=saves:), read again once a newer one is
 // written (the holder's thread): a pin whose spawn id the save no longer holds is taken.
 // shortcut: the folder's newest save, not the one loaded (an older one loaded shows the newest's until the next save); ask
 // the game which slot is loaded if players mix campaigns.
 void readPackedSaves(const xm::unreal::Reader& ue, Layer& layer)
 {
-    const auto now = std::chrono::steady_clock::now();
-    if (layer.pins.empty() || now - layer.pinsAskedAt < kSavesEvery)
+    if (!savesDue(layer))
         return;
-    layer.pinsAskedAt = now;
     const std::filesystem::path& saved = savedFolder(ue);
     if (saved.empty())
         return;
-    const auto [newest, written] = newestSave(saved / utf8Path(layer.line.pinsSaveFolder));
-    if (newest.empty() || (newest == layer.saveRead && written == layer.saveWritten))
+    const auto save = newestFile<std::filesystem::directory_iterator>(saved / utf8Path(layer.line.pinsSaveFolder),
+                                                                      [](const std::filesystem::path& file) { return file.extension() == ".sav"; });
+    if (!save || save->first.empty() || *save == std::pair{layer.saveRead, layer.saveWritten})
         return;
+    const auto& [newest, written] = *save;
     std::vector<std::string> ids;   // the pins are changed by this thread only: read here without the lock
     std::vector<std::size_t> which; // each id's pin
     for (std::size_t i = 0; i < layer.pins.size(); ++i)
@@ -2049,7 +2056,7 @@ void start(const PwHost* host, PwPage* root, xm::unreal::Holder& holder, const s
     followTiles(holder);
     followCharacter(holder);
     objects::everySecond(holder, followWorld);
-    mappage::add(host, root, lines.size() == 1 ? lines.front().label : "Map", sourceOf(std::move(kinds))); // several: the tab is the map
+    mappage::add(host, root, "Map", sourceOf(std::move(kinds))); // never a lone map's own label: the tabs are ordered by title
 }
 
 } // namespace worldmap

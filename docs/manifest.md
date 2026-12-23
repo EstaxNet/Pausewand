@@ -705,7 +705,7 @@ reflection, by its offset (`StateInfo/+0x1A4`).
 
 An object goes to the first line it passes: write the narrower lines first (rare items before items).
 
-The page also has a radar (a small map at the screen's left, the view's direction up, the page's range at its edge)
+The page also has a radar (a small map at the screen's edge, the view's direction up, the page's range at its rim)
 and a session summary: per line, what was used up before the player or killed while the overlay was on (a point that
 stops passing its line's conditions, or whose bar empties), and how far the player walked.
 

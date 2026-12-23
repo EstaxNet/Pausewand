@@ -29,7 +29,7 @@ struct Switches {
     int range = 1;            // 50 m
     int minimum = 0;          // Any
     int minimapZoom = 1;      // the minimap's zoom choice (×1 by default)
-    int sideCorner = 0;       // the corner the radar or minimap sits in (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
+    int sideSpot = 0;         // where the radar or minimap sits (overlay::spotOf)
     std::unique_ptr<bool[]> shown; // one per mark line
 
     bool isOn();
@@ -42,7 +42,7 @@ struct Switches {
     double rangeMetres();
     int minimumValue();
     double minimapZoomScale(); // the minimap zoom choice: 0.5, 1 or 2 times its usual reach
-    int sideCornerNow();       // the radar/minimap corner choice (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left)
+    int sideSpotNow();         // where the radar or minimap sits (overlay::spotOf)
 };
 
 // The page's rows: the mark lines' switches (each with its description), then the module's own switches after them

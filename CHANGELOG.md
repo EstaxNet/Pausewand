@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Every game: the radar and the minimap may also sit at the middle of the screen's left or right side (Position, on the Overlay page).
 - Unreal kit: a held value may be behind a native pointer (`+0x650>+0x148`), and on the character itself (owner `-`).
 - Unreal kit: listed items named by localization keys (`title=<namespace>:<key>`), their pictures given by path
   (`pictures=`), and a listed catalog that only adds (no `remove` line).
@@ -35,11 +36,13 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- Unreal kit: the map's page is always named Map, so that it stays at its place among the tabs; a `worldmap` line's label names that map in the choice between several.
 - Log: the menu's key pressed while another program is in front names that window's class, no longer its title (a report carries the log's end, and a title may be private).
 
 ### Fixed
 
 - Unreal kit: with the overlay on, or the field of view changed, every switch let its value go for up to 2.5 s out of 3 in a game of many objects (invincible, one could die of a fall): the player was looked for anew each time among all the game's objects.
+- Unreal kit: a switch turned off just as the game rebuilt what holds its value no longer writes the old number where the value was before.
 - Unreal kit: a summon, or the first use of a game command after a load, no longer makes the switches let their values go meanwhile (1.6 s at each summon in a game of many objects).
 - Unreal kit: a creature's title on the Summon page is shown in the player's language when the game's translations have it.
 - Unreal kit: "Kill nearby enemies" is no longer offered in a game that cannot tell who is an enemy (it killed no one).

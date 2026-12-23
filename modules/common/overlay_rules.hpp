@@ -55,13 +55,25 @@ inline bool mayShow(const Moment& now)
     return !now.atTitle && now.playing && !now.hidden && !now.cursor;
 }
 
-// The corner choice of the radar and the minimap: 0 top right, 1 top left, 2 bottom right, 3 bottom left.
-struct Corner {
-    bool left = false, bottom = false;
+// Where the radar or the minimap sits: 0 top right, 1 top left, 2 bottom right, 3 bottom left, 4 middle right, 5 middle left.
+enum class Row { Top, Bottom, Middle };
+struct Spot {
+    bool left = false;
+    Row row = Row::Top;
 };
-inline Corner cornerOf(int choice)
+inline Spot spotOf(int choice)
 {
-    return {choice == 1 || choice == 3, choice == 2 || choice == 3};
+    return {choice % 2 == 1, static_cast<Row>(choice / 2)};
+}
+
+// The top of what is `side` tall at that row of a screen `height` tall: `top` from its top, or `bottom` from its bottom.
+inline float topOf(Row row, float height, float side, float top, float bottom)
+{
+    switch (row) {
+    case Row::Bottom: return height - bottom - side;
+    case Row::Middle: return (height - side) / 2;
+    default: return top;
+    }
 }
 
 // What the minimap is centred on: told a few times a second, slid from one place to the next so that it moves at every

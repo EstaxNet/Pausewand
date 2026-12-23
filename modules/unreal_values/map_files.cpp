@@ -364,6 +364,13 @@ std::vector<Place> places(const PwHost* host, const std::string& path, const std
     return found;
 }
 
+// A file's name, for the log.
+std::string nameOf(const std::filesystem::path& file)
+{
+    const std::u8string name = file.filename().u8string();
+    return {name.begin(), name.end()};
+}
+
 std::optional<States> savedStates(const PwHost* host, const std::filesystem::path& file, const std::string& image, const std::string& table)
 {
     States states;
@@ -377,8 +384,7 @@ std::optional<States> savedStates(const PwHost* host, const std::filesystem::pat
             states[textAt(row, 0)] = static_cast<int>(sqlite().number(row, 1));
         }))
         why = "no table " + table + ", or damaged";
-    const std::u8string name = file.filename().u8string();
-    const std::string say = std::format("map: {}: {}", std::string(name.begin(), name.end()), why.empty() ? std::format("{} states", states.size()) : why);
+    const std::string say = std::format("map: {}: {}", nameOf(file), why.empty() ? std::format("{} states", states.size()) : why);
     static std::string said; // a save that cannot be read is tried again every few seconds: said once
     if (say != said)
         host->log(host, say.c_str());
@@ -439,8 +445,7 @@ std::optional<std::vector<bool>> idsInSave(const PwHost* host, const std::filesy
             for (const std::size_t i : hit->second)
                 found[i] = found[i] || std::memcmp(unpacked->data() + at, guids[i].data(), kGuid) == 0;
     }
-    const std::u8string name = file.filename().u8string();
-    host->log(host, std::format("map: {}: {} of {} spawns still there", std::string(name.begin(), name.end()), std::ranges::count(found, true), ids.size()).c_str());
+    host->log(host, std::format("map: {}: {} of {} spawns still there", nameOf(file), std::ranges::count(found, true), ids.size()).c_str());
     return found;
 }
 

@@ -194,10 +194,13 @@ bool summonOptions(std::string_view remaining, ManifestSummon& summon)
     return named.has_value();
 }
 
+constexpr std::int32_t kPointer = 8, kInt = 4, kHalf = 2; // bytes
+constexpr std::int32_t kLargestOffset = 0x10000;          // past any class's size: a written offset beyond is a mistake
+constexpr std::int32_t kLargestEntry = 1024;              // bytes, of a table's or a list's in the game's memory: more is a misread
+
 // Hex offsets written "0x110", from words[first] on: false if one is not, or is out of reach.
 bool parseOffsets(const std::vector<std::string>& words, std::size_t first, std::vector<std::int32_t>& offsets)
 {
-    constexpr std::int32_t kLargestOffset = 0x10000; // past any class's size
     offsets.clear();
     for (std::size_t i = first; i < words.size(); ++i) {
         std::int32_t offset = -1;
@@ -975,7 +978,7 @@ std::optional<RawField> rawField(std::string_view field)
     constexpr std::int32_t kObjectHeader = 0x28; // past UObject's own fields
     // A table's entry: "<table>[<name>/<stride>].<offset>:<size>".
     if (const std::size_t open = field.find('['); open != std::string_view::npos) {
-        constexpr std::int32_t kSmallestEntry = 8, kLargestEntry = 1024; // bytes: more than its name, less than a misread
+        constexpr std::int32_t kSmallestEntry = 8; // bytes: more than its name
         const std::size_t slash = field.find('/', open), close = field.find("].", open);
         const std::size_t colon = field.find(':');
         std::vector<std::int32_t> table, offset;
@@ -1014,16 +1017,14 @@ namespace {
 std::optional<std::vector<std::int32_t>> offsetSteps(std::string_view word)
 {
     std::vector<std::string> steps;
-    for (std::size_t start = 0; start <= word.size();) {
-        const std::size_t end = std::min(word.find('>', start), word.size());
-        const std::string_view step = word.substr(start, end - start);
+    for (const auto part : std::views::split(word, '>')) {
+        const std::string_view step(part);
         if (!step.starts_with('+'))
             return std::nullopt;
         steps.emplace_back(step.substr(1));
-        start = end + 1;
     }
     std::vector<std::int32_t> offsets;
-    return parseOffsets(steps, 0, offsets) ? std::optional(offsets) : std::nullopt;
+    return !steps.empty() && parseOffsets(steps, 0, offsets) ? std::optional(offsets) : std::nullopt;
 }
 
 } // namespace
@@ -1039,7 +1040,7 @@ std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
 
 std::optional<NumberedText> numberedText(std::string_view word)
 {
-    constexpr std::int32_t kPointer = 8, kText = 16, kLargestEntry = 1024; // bytes; a text: its pointer, its count
+    constexpr std::int32_t kText = 16; // bytes: its pointer, its count
     const std::size_t at = word.find(NumberedText::kTable), slash = word.rfind('/');
     if (at == std::string_view::npos || slash == std::string_view::npos || slash < at)
         return std::nullopt;
@@ -1097,9 +1098,6 @@ bool fits(std::int32_t offset, std::int32_t size, std::int32_t within)
     return offset >= 0 && offset % size == 0 && offset <= within - size;
 }
 
-constexpr std::int32_t kPointer = 8, kInt = 4, kHalf = 2; // bytes
-constexpr std::int32_t kLargestEntry = 1024;              // an executable's table's, or a list's, in bytes
-
 // The list `field` starts with ("0x18[0x4=1,5/96]."), taken off it, its place in something of `within` bytes; nullopt when
 // not so written.
 std::optional<ExeField::List> takeList(std::string_view& field, std::int32_t within)
@@ -1128,7 +1126,6 @@ std::optional<ExeField::List> takeList(std::string_view& field, std::int32_t wit
 
 std::optional<MarkerRecord> markerRecord(std::string_view text)
 {
-    constexpr std::int32_t kNumber = 4, kLargest = 0x10000; // bytes: past any class's or entry's size
     const std::string whole = std::string(text) + ";"; // the last number's end
     std::string_view rest = whole;
     MarkerRecord found;
@@ -1140,16 +1137,15 @@ std::optional<MarkerRecord> markerRecord(std::string_view text)
     found.pointer = takeNumber(rest, ">", true);
     found.recordId = takeNumber(rest, ":", true);
     found.at = takeNumber(rest, ";", true);
-    if (!rest.empty() || !fits(found.ids, kPointer, kLargest) || !fits(found.places, kPointer, kLargest) || found.idStride > kLargest ||
-        found.placeStride > kLargest || !fits(found.id, kNumber, found.idStride) || !fits(found.pointer, kPointer, found.placeStride) ||
-        !fits(found.recordId, kNumber, kLargest) || !fits(found.at, kNumber, kLargest))
+    if (!rest.empty() || !fits(found.ids, kPointer, kLargestOffset) || !fits(found.places, kPointer, kLargestOffset) ||
+        found.idStride > kLargestOffset || found.placeStride > kLargestOffset || !fits(found.id, kInt, found.idStride) || !fits(found.pointer, kPointer, found.placeStride) ||
+        !fits(found.recordId, kInt, kLargestOffset) || !fits(found.at, kInt, kLargestOffset))
         return std::nullopt;
     return found;
 }
 
 std::optional<ExeField> exeField(std::string_view field)
 {
-    constexpr std::int32_t kMostInner = 0x10000; // bytes
     ExeField found;
     found.table = takeNumber(field, "[", true);
     const std::size_t listed = field.find('/');
@@ -1160,7 +1156,7 @@ std::optional<ExeField> exeField(std::string_view field)
     field.remove_prefix(listed + 1);
     found.stride = takeNumber(field, "].", false);
     found.pointer = takeNumber(field, ">", true);
-    std::int32_t within = kMostInner; // the size of what holds the next place
+    std::int32_t within = kLargestOffset; // the size of what holds the next place
     while (field.contains('[')) {
         auto list = takeList(field, within);
         if (!list)
@@ -1377,8 +1373,8 @@ bool readSpot(std::string_view row, const std::string& label, ManifestWorldMap& 
     }
     if (!numbers.eof() && !(numbers >> std::ws).eof())
         return false;
-    // A pin: of a map pin line's type, under map pins inline.
-    if (spot.pin() && (!map.pinsInline() || map.kindOf(spot.type) == map.pinKinds.end()))
+    // A pin: of a map pin line's type, under map pins inline (map pins same has those of the map before, no others).
+    if (spot.pin() && (!map.pinsInline() || map.pinsSame || map.kindOf(spot.type) == map.pinKinds.end()))
         return false;
     map.spots.push_back(std::move(spot));
     return true;
@@ -1464,6 +1460,7 @@ bool readMapLine(const std::string& key, const std::string& rest, Manifest& mani
             map.pinsMap = before.pinsMap, map.pinsStride = before.pinsStride;
             map.pinsDone = before.pinsDone, map.pinsKnown = before.pinsKnown;
             map.pinKinds = before.pinKinds, map.pinsSame = true, map.pinsSaveFolder = before.pinsSaveFolder;
+            std::ranges::copy_if(before.spots, std::back_inserter(map.spots), &ManifestWorldMap::Spot::pin); // map pins inline
         } else if (!parseMapPins(rest, map))
             return false;
     } else if (key == "mappin") {
@@ -2641,9 +2638,12 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
                 text += std::format("map travel {} field={}\n", map.travelClass,
                                     map.travelField.contains(' ') ? "\"" + map.travelField + "\"" : map.travelField);
         }
-        for (const auto& spot : map.spots)
+        for (const auto& spot : map.spots) {
+            if (spot.pin() && map.pinsSame)
+                continue; // written once, by the map before
             text += std::format("map place \"{}\" at={},{},{}{}{}\n", spot.label, spot.at[0], spot.at[1], spot.at[2],
                                 spot.pin() ? std::format(" type={}", spot.type) : "", spot.id.empty() ? "" : " id=" + spot.id);
+        }
     }
     if (manifest.enemies) {
         const ManifestEnemies& e = *manifest.enemies;

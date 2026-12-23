@@ -186,8 +186,7 @@ bool drawTiles(PwCanvas* canvas, std::size_t index, const Screen& screen)
 // The game's own map in a screen corner, centred on the character, drawn each frame the menu is closed. It reuses the
 // Map tab's tiles and snapshot through g_source. The overlay has no clip, so each tile is cut to the minimap's frame
 // by hand (drawImageClamped). The render thread only; g_source is read-only once g_sourceSet.
-constexpr float kMiniSide = 220;                   // the minimap's side, menu pixels at 1080 lines
-constexpr float kMiniMargin = 28;                  // from the screen's top-right corner
+constexpr float kMiniMargin = 28;                  // from the screen's edges
 constexpr std::uint32_t kMiniBack = 0xC0101010;    // under the tiles, before they are read
 constexpr std::uint32_t kMiniBorder = 0xE0000000;  // the frame's edge
 constexpr float kMiniBorderWidth = 2;
@@ -1540,7 +1539,7 @@ void foes(std::vector<std::array<double, 3>> places)
     ++g_foesEdit;
 }
 
-void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes)
+void drawMinimap(PwCanvas* canvas, double zoom, int spot, bool withFoes)
 {
     if (!g_sourceSet.load() || g_source.layers.empty())
         return;
@@ -1567,9 +1566,9 @@ void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes)
     float width = 0, height = 0, scale = 1;
     g_host->canvasInfo(canvas, &width, &height, &scale);
     const float side = kMiniSide * scale, margin = kMiniMargin * scale;
-    const auto [left, bottom] = overlay::cornerOf(corner);
+    const auto [left, row] = overlay::spotOf(spot);
     const float l = left ? margin : width - margin - side, r = l + side;
-    const float t = bottom ? height - margin - side : margin, b = t + side;
+    const float t = overlay::topOf(row, height, side, margin, margin), b = t + side;
     const float cx = (l + r) / 2, cy = (t + b) / 2;
     g_host->drawRect(canvas, l, t, r, b, kMiniBack, 0, 0); // square frame box: tiles are clamped to it (no round clip)
     // Screen (device) pixels per map pixel: the same ground across the frame in every game, whatever its map's detail.

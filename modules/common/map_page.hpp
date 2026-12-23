@@ -167,9 +167,11 @@ std::chrono::milliseconds followEvery();
 // The enemies the overlay found at its last look (metres, z up). The thread it was read on.
 void foes(std::vector<std::array<double, 3>> places);
 
-// Draws the minimap for this frame in a screen corner (the overlay's draw, menu closed): the same game map as the
-// Map tab, centred on the character, `zoom` times its usual reach (overlay_screen's choice), in `corner` (overlay::cornerOf),
+inline constexpr float kMiniSide = 220; // the minimap's side, menu pixels at 1080 lines
+
+// Draws the minimap for this frame at the screen's edge (the overlay's draw, menu closed): the same game map as the
+// Map tab, centred on the character, `zoom` times its usual reach (overlay_screen's choice), at `spot` (overlay::spotOf),
 // the enemies as red dots when `withFoes`. Nothing while the character is nowhere on a map. The render thread.
-void drawMinimap(PwCanvas* canvas, double zoom, int corner, bool withFoes);
+void drawMinimap(PwCanvas* canvas, double zoom, int spot, bool withFoes);
 
 } // namespace mappage
