@@ -14,6 +14,7 @@ date; until then, everything is under "Unreleased".
 - Every game: a multiplier takes any number. Left and Right go through its steps as before; Enter (or a click on its value) types your own, `1.33` or `1,33`, between the least and the most of the steps. The last ten you typed stay among the steps, from one launch to the next. The sliders (damage, a level) take a typed number too, and Game speed is one of these rows.
 - Quitting a game with the menu open (Alt+F4) closes the menu first: a game the menu paused could stay running without a window.
 - Unreal kit: a mark line's `posture <path> <max path>`, a thinner bar under an enemy's health on the overlay: what is left before it staggers.
+- Unreal kit: a mark line's `+held` goes with a `loot` too (only what holds a weapon...), and its paths from the object take several fields, `a|b`: the first it has.
 - Unreal kit: a mark line's `named` takes classes, one of several (a spawner by whom it made), and a `+map` line without a state marks what stays: remembered once met, no progress.
 - SDK 1.11: `factor`, a multiplier's row bound to a float.
 - Unreal kit: a `literal` line may change whole numbers, the calls a blueprint makes by name, those of one of its functions only (`Class.Function`), the constants given to a variable (`let`), and by a choice of factors (`factors=`).

@@ -174,6 +174,10 @@ std::optional<FieldAt> nativeFloat(const xm::unreal::Reader& ue, const PwHost& h
 
 std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path)
 {
+    if (const std::size_t bar = path.find('|'); bar != std::string_view::npos) { // several paths: the first the object has
+        const auto first = fieldAt(ue, host, object, path.substr(0, bar));
+        return first ? first : fieldAt(ue, host, object, path.substr(bar + 1));
+    }
     std::uintptr_t structure = object ? ue.classOf(object) : 0; // where the next name is looked for
     for (std::size_t start = 0; object && structure;) {
         const std::size_t end = std::min(path.find_first_of("/.", start), path.size());

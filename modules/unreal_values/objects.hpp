@@ -69,7 +69,7 @@ std::vector<std::uintptr_t> namedEntries(const xm::unreal::Reader& ue, const PwH
 
 // Where a path of fields ("Interaction/State", "Config.Item") ends from `object`: the address of the last field; a
 // field before a '/' holds an object, before a '.' a structure the next is in; the last may be a map's entry, by its
-// byte or int key ("Stats/Stats[1]", a float). 0 if a step is missing.
+// byte or int key ("Stats/Stats[1]", a float). Several paths, '|': the first the object has. 0 if a step is missing.
 std::uintptr_t fieldAddress(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
 // The same, with the last field itself (its type, its size); none if a step is missing.
 struct FieldAt {

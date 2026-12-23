@@ -1773,7 +1773,7 @@ std::string oneLine(std::string title)
 // elsewhere for a while), and count no progress.
 bool usedUpSometimes(const xm::ManifestDetect& mark)
 {
-    return mark.held || std::ranges::any_of(mark.conditions, [](const auto& c) { return c.name.empty() && c.tag.empty() && !c.own; });
+    return (mark.held && xm::numberedText(mark.titlePath)) || std::ranges::any_of(mark.conditions, [](const auto& c) { return c.name.empty() && c.tag.empty() && !c.own; });
 }
 
 // The layer's things seen this session, near the character and not in `now` (the last pass's) for long enough: picked up.

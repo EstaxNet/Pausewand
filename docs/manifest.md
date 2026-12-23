@@ -715,7 +715,9 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   the catalog's item of that id. It needs a `build` line: on another build of the game the points keep their label only.
   `named` takes such a path too, with one or more names (`named +0x2B8>+0x20@0x1234560/32 Ann|Bob`): the characters whose
   own id is one of these; on another build the whole line is left out.
-- `+held`, with such a title: marked only while that number is there: a chest emptied leaves the overlay.
+- `+held`, with such a title: marked only while that number is there: a chest emptied leaves the overlay. With `loot`: marked
+  only when a `lootitem` path names something (unless its title is such a number), for a line of its own before the general one (what holds a weapon:
+  `+held Chest_C|Pickup_C state bTaken|bOpened 0-0 loot Row /Game/DT_Loot.DT_Loot lootitem Parts/Weapons/Id`).
 - `stolen`, `locked`: a bool that, set, marks the point as theft (red) or locked (a padlock).
 - `bar`: a value and its maximum (attributes of the Gameplay Ability System, or numbers) drawn as a bar over the
   point; a point whose value is 0 (dead) is left out.
@@ -731,7 +733,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 
 Paths go through objects with `/` and into structures with `.` (`Config.Item`); the last step may be an entry of a map
 whose keys are a byte or an int, read as a float (`Stats/Stats[1]`, a character's health in its stats map), or a float the game keeps out of
-reflection, by its offset (`StateInfo/+0x1A4`).
+reflection, by its offset (`StateInfo/+0x1A4`). A path from the object may be several, separated by `|`: the first the object has
+(`state bTaken|bOpened 0-0`, for the classes of one line, each with its own field); not the `lootitem` and `lootmoney` ones.
 
 An object goes to the first line it passes: write the narrower lines first (rare items before items).
 

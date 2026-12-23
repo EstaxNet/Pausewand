@@ -620,6 +620,13 @@ std::uintptr_t lootDefinitionOf(const xm::unreal::Reader& ue, std::uintptr_t obj
     return 0;
 }
 
+// Whether one of its line's lootitem paths names something in the object's row, in the catalog or not.
+bool lootNamed(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line)
+{
+    const auto row = lootRowOf(ue, object, line);
+    return row && std::ranges::any_of(line.lootItems, [&](const std::string& path) { return !nameThrough(ue, row->second, row->first->rowStruct, path).empty(); });
+}
+
 // The number a title kept out of reflection leads to: what the object holds first, 0 when it holds nothing.
 std::int32_t heldNumber(std::uintptr_t object, const xm::NumberedText& text)
 {
@@ -770,7 +777,8 @@ bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
                 return false;
         }
     }
-    return true;
+    // What is held is known by its title's number (above), or by the loot.
+    return !line.held || line.lootPath.empty() || xm::numberedText(line.titlePath) || lootNamed(ue, object, line);
 }
 
 // The camera at this frame: location, then rotation (pitch, yaw, roll), its field of view and aspect ratio; none if

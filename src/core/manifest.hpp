@@ -535,6 +535,7 @@ struct ManifestStop {
 // "bar": a value and its maximum (attributes of the Gameplay Ability System, or numbers), drawn as a bar, and the point
 // left out when the value is 0 (dead); "posture": the same, a thinner bar under it (what is left before an enemy
 // staggers), none while its maximum is 0. An object goes to the first line it passes.
+// A path from the object may be several, '|': the first it has (classes of one line, each with its own field).
 //     mark Caches +treasure ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot
 //     mark Items PickupComponent state State 4-4 value Item/Price
 struct ManifestDetect {
@@ -567,7 +568,8 @@ struct ManifestDetect {
     bool treasure = false;
     bool hostile = false;
     bool onMap = false; // +map: the Map tab shows those met, remembered (a chest, an item: not taken yet, or taken)
-    bool held = false; // +held: marked only while its title's number (NumberedText) leads to one: a chest emptied is not
+    bool held = false; // +held: marked only while its title's number (NumberedText) leads to one: a chest emptied is not;
+                       // without such a title, with loot: only if a lootitem path names something (a weapon, not the rest)
 };
 
 // A mark line's title (or named path) kept out of reflection, "+0x2B8>+0x0>+0x20@0x1234560/32": the whole number found

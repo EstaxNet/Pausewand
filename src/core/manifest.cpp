@@ -1967,8 +1967,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 good = false;
             if (detect.lootPath.empty() != detect.lootItems.empty() || (!detect.lootMoneyPath.empty() && detect.lootPath.empty()))
                 good = false; // loot and its items go together; lootmoney with them
-            // A title by its number in the game's table of texts; what is held is known by that number alone
-            if ((detect.titlePath.contains(NumberedText::kTable) || detect.held) && !numberedText(detect.titlePath))
+            // A title by its number in the game's table of texts; what is held is known by that number, or by the loot
+            if ((detect.titlePath.contains(NumberedText::kTable) || (detect.held && detect.lootPath.empty())) && !numberedText(detect.titlePath))
                 good = false;
             for (const ManifestDetect::Condition& condition : detect.conditions)
                 if (condition.path.contains(NumberedText::kTable) && (condition.name.empty() || !numberedText(condition.path)))

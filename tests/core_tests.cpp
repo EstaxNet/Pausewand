@@ -2483,6 +2483,11 @@ static void detectLines()
     const auto heldAgain = reparsed(*held);
     CHECK(heldAgain && heldAgain->detects[0].held && heldAgain->detects[0].titlePath == numbered);
     CHECK(!parseManifest("mark Chests +held Chest_C title " + numbered + "\n", error)); // an address needs its build
+    // What the loot table names: +held with a loot, a state read at the first field the object has; neither: refused.
+    const auto weapons = parseManifest("mark Weapons +held Chest_C|Pickup_C state bTaken|bOpened 0-0 loot Row /Game/DT_Loot.DT_Loot lootitem Parts/Weapons/Id\n", error);
+    const auto weaponsAgain = weapons ? reparsed(*weapons) : weapons;
+    CHECK(weaponsAgain && weaponsAgain->detects[0].held && weaponsAgain->detects[0].conditions[0].path == "bTaken|bOpened");
+    CHECK(!parseManifest("mark Weapons +held Chest_C state bOpened 0-0\n", error));
     CHECK(!parseManifest("build 1A2B3C4D-123456789\nmark Chests +held Chest_C title Item\n", error));
     CHECK(!parseManifest("build 1A2B3C4D-123456789\nmark Chests Chest_C title +0x2B8@0x12\n", error));
 
