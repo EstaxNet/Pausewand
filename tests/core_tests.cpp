@@ -5868,16 +5868,17 @@ void actionChoices()
     CHECK(settle.look(6, false, 9500 + 2 * kSettle) == 6); // changed and the menu closed between two looks: still chosen
     CHECK(!settle.look(1, false, 9600 + 2 * kSettle));     // changed with the menu closed at both looks: restored
     CHECK((xm::syntax::knownPick("weather") && !xm::syntax::knownPick("rain")));
-    // What a load gives back to the game: given again some time after the player is in a world, twice, once per world.
+    // What a load gives back to the game: given again some time after the player is in a world, each once per world.
     using xm::modules::ChoiceAgain;
-    constexpr long long kFirst = ChoiceAgain::kAfterMs[0], kLast = ChoiceAgain::kAfterMs[1];
+    constexpr long long kFirst = ChoiceAgain::kAfterMs[0], kLast = ChoiceAgain::kAfterMs.back();
     ChoiceAgain again;
     CHECK(!again.look(0, 90000)); // no world yet
     CHECK(!again.look(1, 100000));
     CHECK(!again.look(1, 100000 + kFirst - 1));
     CHECK(again.look(1, 100000 + kFirst));
     CHECK(!again.look(1, 100000 + kFirst + 100));
-    CHECK(again.look(1, 100000 + kLast));
+    for (const long long after : ChoiceAgain::kAfterMs)
+        CHECK(again.look(1, 100000 + after) == (after != kFirst));
     CHECK(!again.look(1, 100000 + 10 * kLast));
     CHECK(!again.look(0, 300000)); // a travel: the character gone, then back
     CHECK(!again.look(1, 301000));
@@ -5888,8 +5889,17 @@ void actionChoices()
     again.chosen();
     CHECK(!again.look(3, 400000 + kFirst));
     CHECK(!again.look(3, 400000 + kLast));
-    CHECK(!again.look(4, 500000));
+    CHECK(!again.look(4, 500000, true)); // another drawn by the game: undone too, not before the first giving
     CHECK(again.look(4, 500000 + kFirst));
+    CHECK(again.look(4, 500000 + kFirst + 100, true));
+    CHECK(!again.look(4, 500000 + kFirst + 200));
+    CHECK(!again.look(0, 500000 + 2 * kFirst, true));
+    const auto drawn = xm::parseDrawn("SkyManager.Today+1:0-6");
+    CHECK((drawn && drawn->objectClass == "SkyManager" && drawn->field == "Today" && drawn->byte == 1 && drawn->first == 0 && drawn->last == 6));
+    CHECK((drawn && drawn->covers(0) && drawn->covers(6) && !drawn->covers(7)));
+    for (const char* wrong : {"", "SkyManager", "SkyManager.Today", "SkyManager.Today:6-0", "SkyManager.Today+x:0-6", ".Today:0-6",
+                              "SkyManager.:0-6", "SkyManager.Today:0-300"})
+        CHECK(!xm::parseDrawn(wrong));
 }
 
 // What every kit's pages share (modules/common/page_rows, positions, stored, work_queue), with a host standing for the

@@ -982,6 +982,26 @@ std::size_t rawSize(std::string_view name)
 
 } // namespace
 
+std::optional<DrawnValue> parseDrawn(std::string_view text)
+{
+    constexpr int kLargest = 255; // a byte
+    const std::size_t dot = text.find('.'), colon = text.find(':'), dash = text.find('-', colon == text.npos ? 0 : colon);
+    if (dot == text.npos || colon == text.npos || dash == text.npos || dot == 0 || dot > colon)
+        return std::nullopt;
+    DrawnValue drawn{.objectClass = std::string(text.substr(0, dot))};
+    std::string_view field = text.substr(dot + 1, colon - dot - 1);
+    if (const std::size_t plus = field.find('+'); plus != field.npos) {
+        if (!readNumber(field.substr(plus + 1), drawn.byte) || drawn.byte < 0 || drawn.byte > kLargest)
+            return std::nullopt;
+        field = field.substr(0, plus);
+    }
+    drawn.field = field;
+    if (field.empty() || !readNumber(text.substr(colon + 1, dash - colon - 1), drawn.first) || !readNumber(text.substr(dash + 1), drawn.last) ||
+        drawn.first < 0 || drawn.last < drawn.first || drawn.last > kLargest)
+        return std::nullopt;
+    return drawn;
+}
+
 std::optional<RawField> rawField(std::string_view field)
 {
     constexpr std::int32_t kObjectHeader = 0x28; // past UObject's own fields
@@ -1803,7 +1823,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
             if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen"}, {"effect", "grant", "clear"}, error)
                          : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map", "held"}, error)
-                                         : syntax::onlyKnown(*row, {"pick"}, {}, error)))
+                                         : syntax::onlyKnown(*row, {"pick", "drawn"}, {}, error)))
                 row.reset();
             if (row && row->flags.contains("effect") && row->flags.contains("grant"))
                 error = "+effect or +grant, not both", row.reset();
@@ -1817,6 +1837,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 if (!syntax::knownPick(pick))
                     return bad(syntax::kPickUsage);
                 manifest.picks[row->label] = pick;
+            }
+            if (const std::string drawn = row->option("drawn"); !drawn.empty()) {
+                manifest.drawn = parseDrawn(drawn);
+                if (!manifest.drawn || row->option("pick") != "weather")
+                    return bad("pick=weather drawn=<class>.<field>[+<byte>]:<first>-<last>");
             }
             rest = (row->quoted ? "\"" + row->label + "\"" : row->label) + " " + row->payload;
         }

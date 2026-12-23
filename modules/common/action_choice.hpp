@@ -69,18 +69,22 @@ private:
 // When a choice the game undoes at each load is given again: some time after the player came into a world.
 class ChoiceAgain {
 public:
-    // Twice: a loading screen may still run at the first (a second giving changes nothing).
-    static constexpr std::array<long long, 2> kAfterMs{3000, 10000};
+    // Several times: the game may still be loading, and put the save's own back after the first ones (seen up to 46 s
+    // after the character came); giving it once more changes nothing.
+    static constexpr std::array<long long, 4> kAfterMs{3000, 10000, 30000, 60000};
 
-    // Whether to give it now. `world`: which world the player is in, another number after each load (or when the game takes its own
-    // back, a kit that knows says so), 0 in none.
-    bool look(std::uint64_t world, long long nowMs)
+    // Whether to give it now. `world`: which world the player is in, another number after each load (or when the game
+    // takes its own back, for a kit that knows), 0 in none. `lost`: the game has just put another in its place.
+    bool look(std::uint64_t world, long long nowMs, bool lost = false)
     {
         enter(world, nowMs);
-        if (!world_ || given_ == kAfterMs.size() || nowMs - cameAt_ < kAfterMs[given_])
+        if (!world_ || nowMs - cameAt_ < kAfterMs[0])
             return false;
-        ++given_;
-        return true;
+        if (given_ < kAfterMs.size() && nowMs - cameAt_ >= kAfterMs[given_]) {
+            ++given_;
+            return true;
+        }
+        return lost;
     }
 
     // The world the player is in, nothing given (the menu open).
@@ -103,15 +107,17 @@ private:
 using World = std::function<std::uint64_t()>; // what ChoiceAgain::look is told
 
 // One option of an action choice: its text (translated when shown) and what it does (the module's own thread); `again`:
-// given again by itself, so nothing said on screen.
+// given again by itself, so nothing said on screen. `lost`: the game has put another in its place while playing, for a
+// kit that can read it (asked often: answers from what was last read, once for each reading).
 struct ChoiceAction {
     std::string label;
     std::function<void(bool again)> act;
+    std::function<bool()> lost = nullptr;
 };
 
 // A choice row on `page` doing its options' actions (ChoiceSettle), looked at from its own thread. One whose pick has an
 // option of the game's own: that one first (doing nothing when no line gives it: the game changes it back by itself),
-// the others given again in each `world`.
+// the others given again in each `world`, and when `lost`.
 inline void addActionChoice(const PwHost* host, PwPage* page, const xm::syntax::Pick& pick, std::vector<ChoiceAction> actions, World world)
 {
     if (actions.empty())
@@ -155,7 +161,7 @@ inline void addActionChoice(const PwHost* host, PwPage* page, const xm::syntax::
             if (chosen) {
                 action.act(false);
                 again.chosen();
-            } else if (kept && !open && again.look(in, now)) {
+            } else if (kept && !open && again.look(in, now, action.lost && action.lost())) {
                 action.act(true);
             }
         }

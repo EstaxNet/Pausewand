@@ -421,6 +421,16 @@ struct ManifestCommand {
     bool waits() const { return objectClass == kWait; }
 };
 
+// drawn=<class>.<field>[+<byte>]:<first>-<last>: the byte telling the weather the game draws by itself while playing, and
+// the numbers that are one; another than the option's number (its last argument): the option is given again.
+struct DrawnValue {
+    std::string objectClass, field;
+    int byte = 0; // in the field, a structure's
+    int first = 0, last = 0;
+    bool covers(int value) const { return value >= first && value <= last; }
+};
+std::optional<DrawnValue> parseDrawn(std::string_view text);
+
 // A switch that calls a game function on every object of a class (that class only, not those deriving from it: the
 // player's own may derive from the others'), each object once while the switch is on, the ones that appear later too;
 // when it goes off, the same function (or off='s) with the arguments after "/", if the line has them. After "if"
@@ -849,6 +859,7 @@ struct Manifest {
     std::vector<std::string> world;
     // A button label's pick= (syntax::knownPick): one option of that action choice row rather than a row of its own.
     std::map<std::string, std::string> picks;
+    std::optional<DrawnValue> drawn; // a pick=weather button's drawn=, for all of them
     // section lines: rows grouped under a title, on the page they are on.
     std::vector<syntax::Section> sections;
     std::vector<ManifestBlock> blocks;

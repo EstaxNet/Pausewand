@@ -106,6 +106,25 @@ std::atomic<bool> g_readQueued = false;
 // Per class: the character it was found with, and the object. The holder's thread only.
 std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> g_commandObjects;
 
+std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& className, std::uintptr_t pawn);
+
+// The live object of a class: none while there is only its default one (a level still streaming), whose fields tell
+// nothing of the game and lead to template parts, whose calls do nothing. Looked for again a while later only (each look
+// walks the object table; some ask every second). The holder's thread only.
+std::uintptr_t liveObject(const xm::unreal::Reader& ue, const std::string& className, std::uintptr_t pawn)
+{
+    constexpr unsigned long long kMissedAgainMs = 5000;
+    static std::unordered_map<std::string, std::pair<std::uintptr_t, unsigned long long>> missed; // class: pawn, when
+    if (const auto miss = missed.find(className); miss != missed.end() && miss->second.first == pawn && GetTickCount64() - miss->second.second < kMissedAgainMs)
+        return 0;
+    const std::uintptr_t object = commandObject(ue, className, pawn);
+    if (object && !objects::isDefault(ue, object))
+        return object;
+    g_commandObjects.erase(className);
+    missed[className] = {pawn, GetTickCount64()};
+    return 0;
+}
+
 // The object of a path from the character the player controls ("AvatarActor/ExperienceAttributeSet": its fields,
 // then the object of that class it owns), kept while the character is the same; or, for a class name alone, the first
 // live object of that class, else its default object (static functions). Looked for again with each new character: a
@@ -116,23 +135,9 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
     // timeline, whose functions set the time of day).
     if (const std::size_t arrow = className.find('>'); arrow != std::string::npos) {
         const std::string baseClass = className.substr(0, arrow);
-        const std::uintptr_t base = commandObject(ue, baseClass, pawn);
         if (arrow + 1 == className.size()) // "Class>": that object itself, the default one for a library of static functions
-            return base;
-        // Its default object (no live one yet, a level still streaming): its fields lead to template parts, whose calls
-        // do nothing. None for now, and looked for again a while later only (each look walks the object table;
-        // unavailable lines ask every second).
-        constexpr unsigned long long kMissedAgainMs = 5000;
-        static std::unordered_map<std::string, std::pair<std::uintptr_t, unsigned long long>> missed; // class: pawn, when
-        if (const auto miss = missed.find(baseClass); miss != missed.end() && miss->second.first == pawn && GetTickCount64() - miss->second.second < kMissedAgainMs)
-            return 0;
-        if (base && objects::isDefault(ue, base)) {
-            g_commandObjects.erase(baseClass);
-            missed[baseClass] = {pawn, GetTickCount64()};
-            return 0;
-        }
-        if (!base)
-            missed[baseClass] = {pawn, GetTickCount64()};
+            return commandObject(ue, baseClass, pawn);
+        const std::uintptr_t base = liveObject(ue, baseClass, pawn);
         return base ? objects::follow(ue, *g_host, base, std::string_view(className).substr(arrow + 1)) : 0;
     }
     if (className.find('/') != std::string::npos) {
@@ -820,13 +825,31 @@ std::optional<std::unordered_set<std::uintptr_t>> missingIngredients(const xm::u
     return missing;
 }
 
+// The byte the manifest's drawn= names, as the game has it now; none without that line or its live object. The holder's
+// thread only.
+std::optional<std::uint8_t> drawnNow(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    if (!g_manifest->drawn)
+        return std::nullopt;
+    const xm::DrawnValue& line = *g_manifest->drawn;
+    const std::uintptr_t object = liveObject(ue, line.objectClass, pawn);
+    const std::int32_t offset = object ? ue.offsetOf(ue.classOf(object), line.field) : -1;
+    std::uint8_t value = 0;
+    if (offset < 0 || !readGame(object + static_cast<std::uintptr_t>(offset + line.byte), &value, 1))
+        return std::nullopt;
+    return value;
+}
+
 // The call lines of a button from `from` (an index in g_manifest->calls), on the holder's thread: every line with its
 // label, in the manifest's order (one button for a game function called on several places); the first that fails
 // stops the others. A wait line hands the rest to a thread that runs them that much later (the holder's thread, the
-// game's calls with it, never waits). `again`: given again by itself, nothing said on screen.
+// game's calls with it, never waits). `again`: given again by itself, nothing said on screen, and not over a weather the
+// story brings (drawn=: given once the game draws one of its own after it).
 void runCallsFrom(const xm::ManifestCommand* command, std::size_t from, bool again)
 {
     g_holder->run([command, from, again](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        if (const auto now = again && from == 0 ? drawnNow(ue, pawn) : std::nullopt; now && !g_manifest->drawn->covers(*now))
+            return;
         const stops::Lift lift; // a button may need what a switch stops: the next phase while the clock is frozen
         const std::vector<xm::ManifestCommand>& calls = g_manifest->calls;
         for (std::size_t i = from; i < calls.size(); ++i) {
@@ -863,22 +886,56 @@ void runCharacterCall(void* user)
     runPicked(user, false);
 }
 
+// Something the choice row's thread asks of the holder again and again: at most once a second, one request waiting at
+// most, the answer coming for the next look. Never freed (the holder answers later).
+class SteadyAsk {
+public:
+    template <typename Read>
+    void look(Read read)
+    {
+        constexpr long long kEveryMs = 1000;
+        const long long now = xm::modules::nowMs();
+        if (now < next_ || asked_.exchange(true))
+            return;
+        next_ = now + kEveryMs;
+        g_holder->run([this, read](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            read(ue, pawn);
+            asked_ = false;
+        });
+    }
+
+private:
+    std::atomic<bool> asked_ = false;
+    long long next_ = 0; // the asking thread only
+};
+
 // The world the player is in, as the holder last saw it: its character, by address and name (a new one may take the
-// address of the last). Asked of the holder at most once a second, the answer coming for the next look.
+// address of the last).
 std::uint64_t worldNow()
 {
     static std::atomic<std::uint64_t> world = 0;
-    static std::atomic<bool> asked = false;
-    static long long nextAsk = 0; // the choice row's thread only
-    constexpr long long kAskEveryMs = 1000;
-    if (const long long now = xm::modules::nowMs(); now >= nextAsk && !asked.exchange(true)) {
-        nextAsk = now + kAskEveryMs;
-        g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
-            world = std::hash<std::string>{}(std::format("{:X} {}", pawn, ue.nameOf(pawn)));
-            asked = false;
-        });
-    }
+    static SteadyAsk ask;
+    ask.look([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        world = std::hash<std::string>{}(std::format("{:X} {}", pawn, ue.nameOf(pawn)));
+    });
     return world;
+}
+
+// Whether the game has drawn another weather than the option's (its command's last argument), as the holder last read it
+// (the manifest's drawn=), each reading answered once. A number out of the range is not a
+// weather to undo (a storm the story brings).
+bool drawnAnother(void* user)
+{
+    constexpr int kNothing = -1;
+    static std::atomic<int> drawn = kNothing;
+    static SteadyAsk ask;
+    ask.look([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+        if (const auto value = drawnNow(ue, pawn); value && g_manifest->drawn->covers(*value))
+            drawn = *value;
+    });
+    const int value = drawn.exchange(kNothing);
+    const std::vector<std::string>& args = static_cast<const xm::ManifestCommand*>(user)->args;
+    return value != kNothing && !args.empty() && args.back() != std::to_string(value);
 }
 
 // The module's own switches, by label: one greyed out by an unavailable line is also turned off.
@@ -1552,7 +1609,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     access.loadClass = [](const xm::unreal::Reader& ue, const std::string& path) { return objects::loadAsset(ue, *g_host, path, true); };
     g_holder = new xm::unreal::Holder(std::move(access));
     const PwHost* gathering = rows::recorder(host); // the Player page's rows, shown in order below
-    rows::picks(manifest->picks, runPicked, worldNow);
+    rows::picks(manifest->picks, runPicked, worldNow, manifest->drawn ? drawnAnother : nullptr);
     PwPage* page = addPlayerPage(gathering, *manifest);
     if (manifest->enemies)
         enemies::start(gathering, *g_holder, *manifest->enemies, manifest->hostiles,

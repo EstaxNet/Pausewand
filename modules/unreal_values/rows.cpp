@@ -40,6 +40,7 @@ std::unordered_set<std::string> g_switchChoices; // the choices that go with the
 std::map<std::string, std::string> g_picks;       // a button label -> its pick (picks())
 void (*g_runPicked)(void*, bool) = nullptr;       // a pick's button, done
 std::uint64_t (*g_worldNow)() = nullptr;          // the world the player is in
+bool (*g_lost)(void*) = nullptr;                  // whether the game put another in a pick's button's place
 // A pick's options as the buttons came, and the labels of those buttons (where the row goes: the World page if they do).
 struct Picked {
     std::vector<xm::modules::ChoiceAction> actions;
@@ -81,6 +82,8 @@ const PwHost* recorder(const PwHost* real)
             }
             if (group) {
                 group->actions.push_back({label, [user](bool again) { g_runPicked(user, again); }});
+                if (g_lost)
+                    group->actions.back().lost = [user] { return g_lost(user); };
                 group->labels.push_back(label);
             }
             g_rowsAtPick = g_rows.size();
@@ -119,11 +122,13 @@ const PwHost* recorder(const PwHost* real)
     return &g_recorder;
 }
 
-void picks(const std::map<std::string, std::string>& byLabel, void (*run)(void* user, bool again), std::uint64_t (*world)())
+void picks(const std::map<std::string, std::string>& byLabel, void (*run)(void* user, bool again), std::uint64_t (*world)(),
+           bool (*lost)(void* user))
 {
     g_picks = byLabel;
     g_runPicked = run;
     g_worldNow = world;
+    g_lost = lost;
 }
 
 void asSwitch(const std::string& label)

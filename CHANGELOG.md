@@ -21,6 +21,7 @@ date; until then, everything is under "Unreleased".
 - SDK 1.11: `factor`, a multiplier's row bound to a float.
 - Unreal kit: a `literal` line may change whole numbers, the calls a blueprint makes by name, those of one of its functions only (`Class.Function`), the constants given to a variable (`let`), and by a choice of factors (`factors=`).
 - Unreal kit: a choice of factors may name the classes' default objects (`Effect_C:Default__**`), for what is read once as an object is made: an effect's duration.
+- Unreal kit: `drawn=` on a pick=weather button: the weather chosen is given again when the game draws another by itself while playing.
 - CryEngine kit: the playing line may give a number instead of true; another one gives the weather chosen again (a game drawing its own every few hours).
 - REDengine 4 kit: a mark's `if` and `unless` take a Bool property as well as a getter, and its `describe` shows on the Overlay page.
 - REDengine 4 kit: a button may run its calls for every item of a group (`items=<group>`), and a choice's calls take 100 / the factor (`{inverse100}`), for prices the game keeps as a discount.

@@ -301,7 +301,11 @@ one returned. Button lines with the same label make one button, which calls them
 `button <label> wait <milliseconds>` among them (1 to 10000) runs the next ones that much later, for a game function
 that finishes its work after it returns (a save gathered, then written to a slot). A field of named entries in the
 function's place (`button world "Unlock travel" StoryManager 0xD8[NorthGuide,SouthGuide/32].0xC:i8 1`, the form of a
-[choice's](#a-choice-of-values)) is no call: the number is written there, once and for good, when every entry is found. With `pick=time`, `pick=weather` or `pick=season` after its label, the button is one option of a choice row instead ("Time of day", "Weather", "Season", the options in the order of their lines): the option is done once the choice has stayed on it a moment or the menu closes, so going past options does none of them, and a choice the menu restores from the player's settings is not done. The weather's first option is always Natural weather, the game's own (what the button of that label does, else nothing: the game changes it back by itself); any other is given again after each load, travel and start of the game. `unavailable`
+[choice's](#a-choice-of-values)) is no call: the number is written there, once and for good, when every entry is found. With `pick=time`, `pick=weather` or `pick=season` after its label, the button is one option of a choice row instead ("Time of day", "Weather", "Season", the options in the order of their lines): the option is done once the choice has stayed on it a moment or the menu closes, so going past options does none of them, and a choice the menu restores from the player's settings is not done. The weather's first option is always Natural weather, the game's own (what the button of that label does, else nothing: the game changes it back by itself); any other is given again after each load, travel and start of the game.
+
+A game that draws another weather by itself while playing: `drawn=<class>.<field>[+<byte>]:<first>-<last>` on one of these buttons (`button world Rain pick=weather drawn=SkyManager.Today+1:0-6 SkyManager SetSky 5`) names the byte that tells the weather drawn, and the numbers that are one; when it is another than the option's (its last argument), the option is given again. A number out of these, a storm the story brings, is left alone.
+
+`unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
 
