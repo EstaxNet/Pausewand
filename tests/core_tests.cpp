@@ -3591,6 +3591,17 @@ static void red4Manifest()
     const auto inverse = red4Lines("choice Reload 1,2,3 $m = S.Make(ReloadTime, Multiplier, {inverse}) / ?S.Remove(playerid, $m)\n");
     CHECK(inverse && !inverse->choices[0].held && xm::red4::choiceCalls(inverse->choices[0], 2) == "$m = S.Make(ReloadTime, Multiplier, 0.5)" &&
           xm::red4::choiceCalls(inverse->choices[0], 3) == "$m = S.Make(ReloadTime, Multiplier, 0.33333334)");
+    // {inverse100}: 100 / the factor: a discount of 15 % and these, times 0.5, takes 57.5 %: half of the price left.
+    const auto prices = red4Lines("choice Prices 1,0.5 $m = S.Make(Discount, Additive, {inverse100}) / ?S.Remove(playerid, $m)\n");
+    CHECK(prices && xm::red4::choiceCalls(prices->choices[0], 0.5f) == "$m = S.Make(Discount, Additive, 200)");
+    CHECK(!red4Lines("choice A +0,5 S.Set({inverse100}) / S.Off()\n"));
+    // items=: a group of the Add items page, {key} each of its records.
+    const std::string items = "give S.Give(player, {key}, {count})\ngroup Wear_Hat Clothing\n";
+    const auto outfits = red4Lines(items + "button Outfits items=Clothing ?S.Store({key})\n");
+    CHECK(outfits && outfits->calls[0].items == "Clothing" && outfits->calls[0].call == "?S.Store({key})");
+    for (const char* bad : {"button Outfits items=Hats ?S.Store({key})\n", "button Outfits items=Clothing ?S.Store(1)\n", "button Outfits ?S.Store({key})\n"})
+        CHECK(!red4Lines(items + bad) && error.contains("items="));
+    CHECK(!red4Lines(items + "position P.Get()\nteleport P.Set({x}, {y}, {z})\nbutton Outfits +place items=Clothing S.Place({key})\n") && error.contains("+place"));
     // A held choice (+hold, maybe every=): its on calls run as a hold's while past its first option, the option filled in;
     // the kept modifier taken off the kept weapon before the weapon in hand is read again (never stacked on the old one).
     const auto held = red4Lines("choice \"Fire rate\" +hold every=100 1,2,4 ?S.Remove($id, $m); $w = T.Get(player); $id = $w.Id(); "

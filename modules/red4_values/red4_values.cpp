@@ -1586,6 +1586,38 @@ void goToPlace(const xm::red4::Line& line)
     });
 }
 
+// The keys of every record of an Add items group, none before the catalog is read. Each record's own: item.key is its tile's.
+std::vector<std::string> keysOfGroup(const std::string& group)
+{
+    std::vector<std::string> keys;
+    const std::lock_guard lock(g_catalogLock);
+    for (const auto& [id, item] : g_named)
+        if (item.group == group)
+            keys.push_back(recordKey(id));
+    return keys;
+}
+
+// An items= button: its calls for every record of its group, a few at a tick (a group has a thousand); refused before the
+// catalog is read.
+void runForItems(const xm::red4::Line& line)
+{
+    later([&line] {
+        constexpr std::size_t kAtATick = 50;
+        const std::vector<std::string> keys = keysOfGroup(line.items);
+        bool done = !keys.empty();
+        for (std::size_t from = 0; done && from < keys.size(); from += kAtATick) {
+            std::string text;
+            for (std::size_t i = from; i < std::min(from + kAtATick, keys.size()); ++i)
+                text += xm::red4::fill(line.call, {{"key", keys[i]}}) + "; ";
+            done = callsRun(text, line.label);
+        }
+        if (!done)
+            return xm::modules::sayRefused(g_host, line.label);
+        say(std::format("{}: run for {} records of {}", line.label, keys.size(), line.items));
+        g_host->notify(xm::tr(line.label.c_str()));
+    });
+}
+
 // ---- Pages
 
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& calls)
@@ -1594,6 +1626,8 @@ void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line
                             [](const xm::red4::Line& line) {
         if (line.place)
             goToPlace(line);
+        else if (!line.items.empty())
+            runForItems(line);
         else
             runCalls(line.call, line.label, xm::tr(line.label.c_str()));
     });

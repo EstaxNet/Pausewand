@@ -37,6 +37,8 @@
 //     button [world] <label> +place <calls>  a button that moves the character to the place its last call gives (x, y
 //                                            and z floats first; all 0: none now), as a saved position does: the place
 //                                            it left is the last point, Fly goes on from there; needs position, teleport
+//     button [world] <label> items=<group> <calls>   a button whose calls run for every record of a group of the Add items
+//                                            page (its `group` lines), {key} each one's; not with +place
 //     switch [world] <label> <on> / <off>    a switch on the Player page, or the World page: its on calls at each
 //                                            turn on, and again after a load (the game remade what they changed);
 //                                            its off calls at each turn off
@@ -50,7 +52,8 @@
 //                                            ("+0,50,100": shown +0, +50..., the first 0). The first is the game's own:
 //                                            its off calls; another runs the on calls with {factor} (the factor chosen)
 //                                            and {bonus} (the factor less 1: an additive bonus, ×3 adds 2; factors 1 at least)
-//                                            and {inverse} (1 / the factor: a time where smaller is faster, ×2 gives 0.5), or
+//                                            and {inverse} (1 / the factor: a time where smaller is faster, ×2 gives 0.5;
+//                                            {inverse100}: 100 / the factor, for a percentage taken off or added), or
 //                                            {amount}, at each change and again after a load, as a switch's ("?S.
 //                                            RemoveModifier(playerid, $m); $m = CreateStatModifier(MaxSpeed, Multiplier,
 //                                            {factor}); S.AddModifier(playerid, $m)": the kept $m taken off first)
@@ -150,11 +153,13 @@ struct Line {
     std::vector<float> options; // a choice's: its factors (the first 1) or, with `amounts`, its amounts (the first 0)
     bool amounts = false;
     bool place = false; // a button with +place: its last call gives where the character goes
+    std::string items;  // a button's items=: a group of the Add items page, its calls run for each of its records ({key})
     std::string pick;   // a button's pick= (syntax::knownPick): one option of that choice row rather than a row
     bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
 };
 
-// A choice's on calls for its option of that value, its {factor}, {bonus} and {inverse}, or {amount}, filled in.
+// A choice's on calls for its option of that value, its {factor}, {bonus}, {inverse} and {inverse100}, or {amount}, filled
+// in.
 std::string choiceCalls(const Line& choice, float value);
 // A choice's option as the menu shows it: "×1.5", "+50".
 std::string choiceName(const Line& choice, float value);

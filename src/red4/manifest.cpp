@@ -9,6 +9,7 @@
 #include <set>
 #include <cmath>
 #include <format>
+#include <ranges>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -50,9 +51,13 @@ constexpr int kMinEvery = 50; // a hold's shortest period, in milliseconds: a fe
 
 constexpr std::string_view kAmounts = "+"; // a choice's options starting so: amounts added ("+0,50,100"), not factors
 // What a choice's on calls are given: a factor's placeholders, or an amount's.
-constexpr std::string_view kFactor = "factor", kBonus = "bonus", kInverse = "inverse", kAmount = "amount";
+constexpr std::string_view kFactor = "factor", kBonus = "bonus", kInverse = "inverse", kInverse100 = "inverse100",
+                           kAmount = "amount";
+constexpr std::string_view kOfAFactor[] = {kFactor, kBonus, kInverse, kInverse100};
 constexpr std::string_view kHeld = "hold"; // a choice's flag: its on calls run at every pass, as a hold's
 constexpr std::string_view kEach = "each"; // an option of a hold or a held choice, and its placeholder: its calls for each word
+constexpr std::string_view kItems = "items"; // a button's option: its calls run for each record of that group, {key} each one's
+constexpr std::string_view kKey = "key";
 constexpr std::string_view kPlace = "place"; // a button's flag: its last call gives where the character goes
 
 // The Player page's list or the World page's, by the row's page.
@@ -246,8 +251,8 @@ bool repeated(const std::string& given, std::string& on, std::string& off)
     return true;
 }
 
-// A choice's options and its on calls: factors ("1,1.5,2": syntax::factors) with {factor}, {bonus} or {inverse}, or amounts
-// ("+0,50,100", the first 0) with {amount}, never the other kind's; false for anything else.
+// A choice's options and its on calls: factors ("1,1.5,2": syntax::factors) with {factor}, {bonus}, {inverse} or
+// {inverse100}, or amounts ("+0,50,100", the first 0) with {amount}, never the other kind's; false for anything else.
 bool choiceRead(const std::string& options, Line& choice)
 {
     const bool amounts = options.starts_with(kAmounts);
@@ -256,8 +261,8 @@ bool choiceRead(const std::string& options, Line& choice)
         return false;
     choice.options = *values;
     choice.amounts = amounts;
-    const bool factorUsed = uses(choice.call, kFactor) || uses(choice.call, kBonus) || uses(choice.call, kInverse),
-               amountUsed = uses(choice.call, kAmount);
+    const bool factorUsed = std::ranges::any_of(kOfAFactor, [&](std::string_view name) { return uses(choice.call, name); });
+    const bool amountUsed = uses(choice.call, kAmount);
     // {bonus} is the factor less 1: a factor below 1 would take from the game's own (as a scale's offset may not).
     if (uses(choice.call, kBonus) && std::ranges::any_of(choice.options, [](float factor) { return factor < 1; }))
         return false;
@@ -271,9 +276,10 @@ std::string choiceCalls(const Line& choice, float value)
     const auto number = [](float v) { return std::format("{}", v); };
     if (choice.amounts)
         return fill(choice.call, {{std::string(kAmount), number(value)}});
-    // {inverse}: 1 / the factor, for a time where smaller is faster (factors are positive: syntax::factors).
+    // {inverse}: a time where smaller is faster. {inverse100}: a price kept as a discount d in percent, which becomes the
+    // factor f's with (d + 100/f - 100) x f. Neither divides by 0: factors are positive (syntax::factors).
     return fill(choice.call, {{std::string(kFactor), number(value)}, {std::string(kBonus), number(value - 1)},
-                              {std::string(kInverse), number(1 / value)}});
+                              {std::string(kInverse), number(1 / value)}, {std::string(kInverse100), number(100 / value)}});
 }
 
 std::string choiceName(const Line& choice, float value)
@@ -288,8 +294,14 @@ std::string crossLineError(const Manifest& manifest)
         if (!(manifest.*line).empty() && (manifest.position.empty() || manifest.facing.empty()))
             return std::string(key) + " needs the position and facing lines (where the character stands and faces)";
     for (const auto* buttons : {&manifest.calls, &manifest.worldCalls})
-        if (manifest.teleport.empty() && std::ranges::any_of(*buttons, &Line::place))
-            return "a button with +place needs the position and teleport lines";
+        for (const Line& button : *buttons) {
+            if (button.place && manifest.teleport.empty())
+                return "a button with +place needs the position and teleport lines";
+            const bool keyed = uses(button.call, kKey);
+            const bool ofAGroup = std::ranges::contains(manifest.groups | std::views::values, button.items);
+            if (button.items.empty() ? keyed : !keyed || !ofAGroup || button.place)
+                return std::format("button {}: items=<a group line's group> and {{key}} in its calls go together, without +place", button.label);
+        }
     for (const auto& [first, second, why] : kPairs)
         if ((manifest.*first).empty() != (manifest.*second).empty())
             return std::string(why);
@@ -337,19 +349,21 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("freecamera <calls keeping $camera, the camera component>");
             *single = rest;
         } else if (key == "button" || key == "hold") {
+            const bool hold = key == "hold";
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             int every = 0;
             const bool periodRead = !row || periodOf(row->option("every"), every);
             // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
-            auto [calls, off] = row && key == "hold" ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
-            if (!row || !syntax::onlyKnown(*row, {key == "hold" ? "every" : "pick", key == "hold" ? kEach : ""}, {key == "button" ? kPlace : ""}, why) ||
-                !periodRead || !repeated(row->option(std::string(kEach)), calls, off) || !onOffRead(calls, off, key == "hold", why))
-                return said(key == "hold" ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>]" : "button [world] <label> [+place] [pick=time|weather|season] <calls>");
+            auto [calls, off] = row && hold ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
+            if (!row || !syntax::onlyKnown(*row, {hold ? "every" : "pick", hold ? kEach : kItems}, {hold ? "" : kPlace}, why) ||
+                !periodRead || !repeated(row->option(std::string(kEach)), calls, off) || !onOffRead(calls, off, hold, why))
+                return said(hold ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>]"
+                                 : "button [world] <label> [+place] [items=<group>] [pick=time|weather|season] <calls>");
             if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
                 return bad(syntax::kPickUsage);
-            auto& lines = key == "button" ? onPage(*row, manifest.calls, manifest.worldCalls) : onPage(*row, manifest.holds, manifest.worldHolds);
+            auto& lines = hold ? onPage(*row, manifest.holds, manifest.worldHolds) : onPage(*row, manifest.calls, manifest.worldCalls);
             lines.push_back({.label = row->label, .call = calls, .off = off, .every = every, .order = order,
-                             .place = row->flags.contains(std::string(kPlace)), .pick = row->option("pick")});
+                             .place = row->flags.contains(std::string(kPlace)), .items = row->option(std::string(kItems)), .pick = row->option("pick")});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();
@@ -372,7 +386,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!split || !syntax::onlyKnown(*row, {"every", kEach}, {kHeld}, why) || !periodRead || !eachRead || off.empty() || !choiceRead(options, choice) ||
                 !onOffRead(choiceCalls(choice, choice.options[1]), off, true, why))
                 return said("choice [world] <label> [+hold [every=<ms>, 50 at least] [each=<words>]] <factors 1,1.5,2 | amounts +0,50,100> "
-                            "<on calls with {factor}, {bonus}, {inverse} | {amount}> / <off calls>");
+                            "<on calls with {factor}, {bonus}, {inverse}, {inverse100} | {amount}> / <off calls>");
             onPage(*row, manifest.choices, manifest.worldChoices).push_back(std::move(choice));
         } else if (key == "show") {
             const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
