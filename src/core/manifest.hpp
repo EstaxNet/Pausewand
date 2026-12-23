@@ -528,7 +528,8 @@ struct ManifestDetect {
         std::string path;
         int min = 0, max = 255; // state
         std::string name;       // named: not empty; several separated by '|' at a NumberedText path
-        std::string tag;        // tagged: an array of names at the path holds it
+        std::string tag;        // tagged: the name or array of names at the path is or holds it (or one of several, '|')
+        bool own = false;       // own: the field's value is not its class's default (a boss's name)
     };
     std::string label;
     std::string objectClass;

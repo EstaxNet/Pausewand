@@ -134,11 +134,11 @@ struct TargetSearch {
     std::string query;
     float range = 0;
     std::vector<std::string> classes;
-    std::string unless;
+    std::string only, unless; // MarkLine's
     bool health = false;
 };
 // What `search` finds, at the game's next tick; false and `error` when the game did not answer, has no targeting
-// system, or none of the entities found has the `unless` getter.
+// system, or none of the entities found has one of the getters asked.
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error);
 
 // A fast travel point the player knows: its name in the game's language, where its pin stands on the game's map.

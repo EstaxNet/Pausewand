@@ -959,13 +959,11 @@ void shownValue(void* user, char* buffer, std::size_t size)
 }
 
 // The game's speed, from the World page: the menu changes the choice on its thread, the holder reads it on its own.
-constexpr float kSpeeds[] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
 int g_speed = xm::modules::kSpeedNormal;
 // Free camera and photo mode, from the World page.
 bool g_freeCamera = false;
 bool g_fly = false;
 bool g_freezeWorld = false;
-bool g_menuPauses = false; // the same, while the menu is open only
 bool g_hideInterface = false;
 
 // What this game version lacks of the inventory, greyed out where the menu shows it.
@@ -1115,10 +1113,8 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
     PwPage* world = host->page(host->root, "World");
     host->decorate(world, "world", "");
     rows::showWorld(world, true); // the values the manifest's world lines name, first
-    host->toggle(world, "Pause while the menu is open", &g_menuPauses);
-    g_switchesByLabel["Pause while the menu is open"] = &g_menuPauses;
-    host->describe(world, "Open this menu and the game stops, fights too; close it and it goes on.");
     xm::modules::addSpeedRow(host, world, &g_speed);
+    g_switchesByLabel[xm::modules::kMenuPausesLabel] = &xm::modules::g_menuPauses;
     positions::MarkerSet isSet;
     if (marker && !marker->isSetFunction.empty())
         isSet = [check = xm::ManifestCommand{"", marker->isSetClass, marker->isSetFunction, marker->isSetArgs}](
@@ -1148,11 +1144,9 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
                    [](const std::string& text) { g_host->notify(text.c_str()); }},
                   inputSettingsKeys, lettersByPlace, enhancedLettersTyped);
     g_holder->holdSpeed([] {
-        if (std::atomic_ref(g_freezeWorld).load(std::memory_order_relaxed) ||
-            (std::atomic_ref(g_menuPauses).load(std::memory_order_relaxed) && g_host->menuOpen()))
-            return 0.0001f; // the engine's lowest
-        const int choice = std::atomic_ref(g_speed).load(std::memory_order_relaxed);
-        return choice >= 0 && choice < static_cast<int>(std::size(kSpeeds)) ? kSpeeds[choice] : 1.0f;
+        const bool frozen = std::atomic_ref(g_freezeWorld).load(std::memory_order_relaxed);
+        const int speed = frozen ? xm::modules::kSpeedPaused : xm::modules::speedWanted(g_host, g_speed);
+        return xm::modules::isSpeed(speed) ? std::strtof(xm::modules::speedValue(speed), nullptr) : 1.0f;
     });
 }
 

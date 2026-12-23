@@ -169,6 +169,7 @@ public:
     double walked() const { return walked_; }              // metres
 
 private:
+    // A thing marked by another line now (a boss, once its line is switched on) is still there.
     void countGone(const Read& read)
     {
         const double nearEnough = read.range - kGoneMarginMetres;
@@ -176,7 +177,7 @@ private:
             if (point.id.empty() || !read.lines[point.line] || !linesBefore_[point.line] || metresFrom(here_, point) > nearEnough ||
                 metresFrom(read.here, point) > nearEnough)
                 continue;
-            if (std::ranges::none_of(read.points, [&](const Point& p) { return p.line == point.line && p.id == point.id; }))
+            if (std::ranges::none_of(read.points, [&](const Point& p) { return p.id == point.id; }))
                 ++done_[point.line];
         }
     }

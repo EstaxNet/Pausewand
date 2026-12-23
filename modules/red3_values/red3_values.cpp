@@ -113,12 +113,17 @@ constexpr auto kGivingRetry = std::chrono::seconds(5); // a refused option waits
 struct Giving { // the worker's only
     int set = kGiveAgain;      // the option last given to the game
     bool away = false;         // an option other than the game's own is in the game: the own is then given back too
+    int asked = kGiveAgain;    // the option last asked: another one is tried at once, whatever the last one's wait
     std::chrono::steady_clock::time_point retry; // a refused option is tried again from then
 };
 
-// Gives option `chosen` through `command` when it is not the one last given; `own` is the game's own option.
-void giveChoice(Giving& giving, int chosen, int own, const std::string& command, const std::string& label)
+// Gives option `chosen` through `command` when it is not the one last given; `own` is the game's own option, given
+// back by the native call instead when there is one (the command if that fails: a game left slowed is worse).
+void giveChoice(Giving& giving, int chosen, int own, const std::string& command, const std::string& label,
+                const xm::red3::NativeCall& ownCall = {})
 {
+    if (std::exchange(giving.asked, chosen) != chosen)
+        giving.retry = {};
     if (chosen == giving.set)
         return;
     if (chosen == own && !giving.away) {
@@ -130,7 +135,9 @@ void giveChoice(Giving& giving, int chosen, int own, const std::string& command,
     if (now < giving.retry)
         return;
     std::string out;
-    if (xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs)) {
+    const bool native = chosen == own && !ownCall.method.empty() &&
+                        xm::red3::objects::callNativeNamed(ownCall.method, ownCall.name, out);
+    if (native || xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs)) {
         giving.set = chosen;
         giving.away = chosen != own; // the own given back once: what the game holds is its again
     } else {
@@ -149,11 +156,11 @@ Giving g_speedGiving;                    // the worker's
 
 void applySpeed()
 {
-    const int speed = std::atomic_ref(g_speed).load();
+    const int speed = xm::modules::speedWanted(g_host, g_speed);
     if (g_manifest->speed.empty() || !xm::modules::isSpeed(speed))
         return;
     giveChoice(g_speedGiving, speed, xm::modules::kSpeedNormal,
-               xm::red3::fill(g_manifest->speed, {{"speed", xm::modules::kSpeedValues[speed]}}), "Game speed");
+               xm::red3::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}), "Game speed", g_manifest->speedOwn);
 }
 
 // ---- Factor lines: a choice of factors, each running the line's command with its value (the base times it).
@@ -210,6 +217,8 @@ struct Toggle {
     bool shown = false;    // the menu's: written by the menu's thread (read through atomic_ref)
     std::optional<bool> given; // what the game was last given, none yet (worker only)
     bool failing = false;  // its last command failed: said once, tried again (worker only)
+    // From then, the game's own state is read again (state=), or the switch's given again (+again) (worker only).
+    std::chrono::steady_clock::time_point look;
 };
 std::vector<std::unique_ptr<Toggle>> g_toggles;
 
@@ -254,6 +263,23 @@ int giveAgain(const PwPage* page = nullptr)
     return given;
 }
 
+// state=, +again: a load, or the game itself, changes what the switch set; a command may take a moment.
+constexpr auto kStateEvery = std::chrono::seconds(5);
+
+bool objectsReady();
+
+// Whether the game already is in the state the menu shows for a state= switch: its on/off command, run then, would undo it.
+// True too while it cannot be known, said when the player has just switched it: read again until it can.
+bool stateHeld(const Toggle& toggle, bool on)
+{
+    const auto held = objectsReady() ? xm::red3::objects::value(toggle.line->state, g_manifest->items) : std::nullopt;
+    if (!held && toggle.given != on) {
+        say(std::format("{}: {} could not be read, nothing sent yet", toggle.line->label, toggle.line->state));
+        xm::modules::sayRefused(g_host, toggle.line->label);
+    }
+    return !held || ((*held & toggle.line->mask) != 0) == on;
+}
+
 void applyToggles()
 {
     const auto now = std::chrono::steady_clock::now();
@@ -279,6 +305,19 @@ void applyToggles()
             toggle->given = on;
         if (settling) // the menu's own state not given back yet: nothing is sent before it is
             continue;
+        if (!toggle->line->state.empty()) {
+            if (toggle->given == on && now < toggle->look)
+                continue;
+            toggle->look = now + kStateEvery;
+            if (stateHeld(*toggle, on))
+                toggle->given = on;
+            else
+                toggle->given.reset();
+        }
+        if (toggle->line->again && on && now >= toggle->look) {
+            toggle->look = now + kStateEvery;
+            toggle->given.reset();
+        }
         if (toggle->given == on) { // matches what the game was last given: a later refusal is said again
             toggle->failing = false;
             continue;
@@ -712,14 +751,35 @@ std::optional<overlay::View> overlayView(std::string& error)
                          camera->fov * kRadiansPerDegree};
 }
 
+// The pins the player placed, whatever the range, at the camera's height (the map gives none); the line after the marks'.
+// Without an id: a pin taken off is nothing done, for the session's summary.
+bool placedPoints(const xm::red3::objects::View& view, std::vector<overlay::Point>& points, std::string& error)
+{
+    const xm::red3::MapPins& pins = *g_manifest->mapPins;
+    error = "the game's map could not be read";
+    const auto placed = xm::red3::objects::placedPins(pins.system, pins.placed[0], pins.placed[1], error);
+    if (!placed)
+        return false;
+    for (const xm::red3::objects::PlacedPin& pin : *placed) {
+        overlay::Point point{pin.x, pin.y, view.z};
+        point.line = g_manifest->marks.size();
+        point.color = overlay::kMapMarkerColor;
+        point.pinned = true;
+        points.push_back(std::move(point));
+    }
+    return true;
+}
+
 bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
 {
-    const xm::red3::MarkLine& mark = g_manifest->marks[line];
     const auto camera = xm::red3::objects::gameCamera(g_manifest->camera);
     if (!camera) {
         error = "the game's camera could not be read";
         return false;
     }
+    if (line == g_manifest->marks.size())
+        return placedPoints(camera->view, points, error);
+    const xm::red3::MarkLine& mark = g_manifest->marks[line];
     const xm::red3::objects::Near around{camera->view.x, camera->view.y, camera->view.z, static_cast<float>(range)};
     const auto found = mark.classes.empty()
                            ? xm::red3::objects::spots(mark.array)
@@ -752,6 +812,8 @@ void addOverlay(const PwHost* host)
     overlay::Source source;
     for (const xm::red3::MarkLine& mark : g_manifest->marks)
         source.marks.push_back({mark.label, mark.icon, false});
+    if (g_manifest->mapPins && !g_manifest->mapPins->placed.empty())
+        source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = [] { return g_objectsFound.load(); };

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -204,20 +205,43 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (rest.empty())
                 return bad(key + " needs a value");
             *single = rest;
+            if (const auto parts = key == "speed" ? syntax::onOff(rest) : std::nullopt) {
+                const auto& [slowed, own] = *parts;
+                const std::size_t open = own.find('(');
+                if (open == 0 || open == std::string::npos || !own.ends_with(')') || open + 2 >= own.size())
+                    return bad("speed <command with {speed}> [/ <Method>(<name>)]");
+                manifest.speed = slowed;
+                manifest.speedOwn = {own.substr(0, open), own.substr(open + 1, own.size() - open - 2)};
+            }
         } else if (key == "button" || key == "switch") {
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {key == "button" ? "pick" : ""}, {}, why);
+            const bool button = key == "button";
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {button ? "pick" : "state"}, {button ? "" : "again"}, why);
             if (!row)
-                return said(key + " [world] <label> " + (key == "button" ? "[pick=time|weather|season] " : "") + "<command>");
+                return said(key + " [world] <label> " + (button ? "[pick=time|weather|season]" : "[state=<path>&<hex bits>] [+again]") +
+                            " <command>");
             if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
                 return bad(syntax::kPickUsage);
             // An on / off line with one part left out: the trimmed line keeps only its " /" or "/ " (never a command).
             const std::string& command = row->payload;
-            if (key == "switch" && (command.ends_with(" /") || command.starts_with("/ ") || command == "/"))
+            if (!button && (command.ends_with(" /") || command.starts_with("/ ") || command == "/"))
                 return bad("switch [world] <label> <on command> / <off command>: both parts needed");
+            Line made{row->label, command, {}, row->option("pick")};
+            made.again = row->flags.contains("again");
+            if (made.again && !setsState(command))
+                return bad("switch +again: a command that sets a state ({on}, or \" / \"), given again while on");
+            if (const std::string state = row->option("state"); !state.empty()) {
+                const std::size_t bits = state.find('&');
+                const char* end = state.data() + state.size();
+                if (bits == 0 || bits == std::string::npos || setsState(command) ||
+                    std::from_chars(state.data() + bits + 1, end, made.mask, 16) != std::from_chars_result{end, std::errc{}} || !made.mask)
+                    return bad("switch state=<path>&<hex bits>: where the game holds what its own on/off command flips "
+                               "(no {on}, no \" / \")");
+                made.state = state.substr(0, bits);
+            }
             const bool world = row->page == syntax::Page::World;
-            auto& lines = key == "button" ? (world ? manifest.worldCalls : manifest.calls)
-                                          : (world ? manifest.worldToggles : manifest.toggles);
-            lines.push_back({row->label, command, {}, row->option("pick")});
+            auto& lines = button ? (world ? manifest.worldCalls : manifest.calls)
+                                 : (world ? manifest.worldToggles : manifest.toggles);
+            lines.push_back(std::move(made));
         } else if (key == "show") {
             const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
             if (!row)
@@ -396,10 +420,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const std::string aspect = setting && !setting->words.empty() ? setting->words[0] : "";
             if (aspect == "pins") {
                 MapPins pins;
-                pins.known = syntax::listed(*setting, "known"), pins.done = syntax::listed(*setting, "done");
-                if (setting->words.size() != 1 || !setting->flags.empty() || setting->options.size() != 3 || !setting->options.contains("system") ||
-                    pins.known.empty() || pins.done.empty() || manifest.worldMaps.empty() || manifest.mapPins)
-                    return bad("map pins system=<getter> known=<method>[,<method>...] done=<method>[,<method>...], once, after the worldmap lines");
+                pins.known = syntax::listed(*setting, "known");
+                pins.done = syntax::listed(*setting, "done");
+                pins.placed = syntax::listed(*setting, "placed");
+                const bool placed = setting->options.contains("placed");
+                if (setting->words.size() != 1 || !setting->flags.empty() || setting->options.size() != (placed ? 4u : 3u) ||
+                    !setting->options.contains("system") || (placed && pins.placed.size() != 2) || pins.known.empty() ||
+                    pins.done.empty() || manifest.worldMaps.empty() || manifest.mapPins)
+                    return bad("map pins system=<getter> known=<method>[,<method>...] done=<method>[,<method>...] "
+                               "[placed=<count getter>,<area getter>], once, after the worldmap lines");
                 pins.system = setting->options.at("system");
                 manifest.mapPins = std::move(pins);
             } else if (aspect == "pin") {

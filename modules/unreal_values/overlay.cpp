@@ -56,7 +56,6 @@ std::atomic<std::uint8_t> g_cursorMask = 0;
 std::unordered_set<std::uintptr_t> g_missing; // the holder's thread only
 constexpr unsigned long long kRecipesMs = 30000; // the recipes asked again after this
 constexpr unsigned long long kRecipesRetryMs = 5000; // or after this when they could not be asked yet
-constexpr std::uint32_t kMarkerColor = 0xFFFFFFFF;
 // The rarities' colors (0xAABBGGRR), from junk to mythic.
 constexpr std::uint32_t kQuestColor = 0xFF30E8FF; // yellow: a quest item, whatever its rarity's place
 constexpr std::array<std::uint32_t, 7> kRarityColors{0xFF9A9A9A, 0xFFF0F0F0, 0xFF5AD25A, 0xFFFFA04A, 0xFFF060C8, 0xFF30A0FF, 0xFF4040FF};
@@ -269,12 +268,13 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
     const auto& [actor, at] = *there;
     if (metres(std::hypot(at[0] - here[0], at[1] - here[1], at[2] - here[2])) > asked.range || objects::isDefault(ue, object)) // a name is slow to read: the near ones only
         return std::nullopt;
-    // The first line it passes; a line switched off keeps it from the next ones (rare equipment is no plain item).
+    // The first line it passes; a line switched off keeps it from the next ones (rare equipment is no plain item),
+    // an enemy excepted: a boss is one of the enemies while its own line is off.
     std::size_t index = g_lines.size();
     for (const std::size_t l : *candidate.lines)
         // Without the game's list of enemies (no hostiles line), a hostile line's conditions alone say who is one; a line
         // without any marks no one (the player's own character would pass).
-        if (passes(ue, object, g_lines[l]) &&
+        if ((asked.lines[l] || !g_lines[l].hostile) && passes(ue, object, g_lines[l]) &&
             (!g_lines[l].hostile || (g_sources.hostile ? hostile && hostile(actor) : !g_lines[l].conditions.empty()))) {
             index = l;
             break;
@@ -433,8 +433,8 @@ std::optional<Point> markerPoint(const xm::unreal::Reader& ue, std::uintptr_t pa
     if (!marker)
         return std::nullopt;
     const auto& [x, y, z] = *marker;
-    return Point{.x = metres(x), .y = metres(y), .z = metres((z == 0 ? here[2] : z) + kLiftCm), .title = xm::tr("Map marker"),
-                 .line = g_lines.size(), .color = kMarkerColor, .pinned = true};
+    return Point{.x = metres(x), .y = metres(y), .z = metres((z == 0 ? here[2] : z) + kLiftCm), .title = xm::tr(overlay::kMapMarker),
+                 .line = g_lines.size(), .color = overlay::kMapMarkerColor, .pinned = true};
 }
 
 // What the mark lines name around the player, now; only where the character is, without asked.points; none while it is
@@ -706,13 +706,36 @@ std::optional<objects::FieldAt> lineField(const xm::unreal::Reader& ue, std::uin
 
 constexpr std::uintptr_t kArrayCountAt = 8; // a TArray: the elements' pointer (8 bytes), then their count (int32)
 
+// Whether one of the names (separated by '|') is the one name the field holds (a gameplay tag), or in its array of names.
+bool taggedAny(const xm::unreal::Reader& ue, const objects::FieldAt& field, std::string_view names)
+{
+    std::uint32_t single[2]{}; // an FName: its index, then its number
+    const bool alone = field.field.size == sizeof(single);
+    if (alone && !readGame(field.address, single, sizeof(single)))
+        return false;
+    const std::string held = alone ? ue.name(single[0], single[1]) : std::string{};
+    return std::ranges::any_of(std::views::split(names, '|'), [&](const auto part) {
+        const std::string name{std::string_view(part)};
+        return alone ? held == name : objects::namesHold(ue, *g_host, field.address, name);
+    });
+}
+
+// Whether the field at `at`, reached by `path` from the object, differs from its class's default. Its first bytes tell: an
+// object, a name, a text's data (shared with the default while unset).
+bool ownValue(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t at, std::string_view path)
+{
+    const auto usual = objects::fieldAt(ue, *g_host, objects::defaultOf(ue, *g_host, ue.classOf(object)), path);
+    std::uint64_t value = 0, unset = 0;
+    return usual && readGame(at, &value, sizeof(value)) && readGame(usual->address, &unset, sizeof(unset)) && value != unset;
+}
+
 bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line, bool states)
 {
     if (states && line.held)
         if (const auto text = xm::numberedText(line.titlePath); text && !heldNumber(object, *text))
             return false; // emptied
     for (const xm::ManifestDetect::Condition& condition : line.conditions) {
-        if (!states && condition.tag.empty() && condition.name.empty())
+        if (!states && condition.tag.empty() && condition.name.empty() && !condition.own)
             continue; // a state: whether used up, not what it is
         if (const auto text = xm::numberedText(condition.path)) {
             if (!numberedOneOf(object, *text, condition.name))
@@ -723,8 +746,11 @@ bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
         const std::uintptr_t at = field ? field->address : 0;
         if (!at)
             return false;
-        if (!condition.tag.empty()) {
-            if (!objects::namesHold(ue, *g_host, at, condition.tag))
+        if (condition.own) {
+            if (!ownValue(ue, object, at, condition.path))
+                return false;
+        } else if (!condition.tag.empty()) {
+            if (!taggedAny(ue, *field, condition.tag))
                 return false;
         } else if (condition.name.empty() && field->field.type == "ArrayProperty") {
             // An array state tests how many elements it holds: a looted container is empty (its items array at 0).
@@ -861,8 +887,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         source.marks.push_back({line.label, line.icon, true, descriptions::of(line.label, "Marked when it is near.")});
     source.minimumAtFirst = 0;
     if (g_sources.marker)
-        source.extras.push_back({"Map marker", "The marker set on the game's map: its distance, and an arrow toward it when out of view.",
-                                 &g_marker});
+        source.extras.push_back({overlay::kMapMarker, overlay::kMapMarkerLine, &g_marker});
     if (g_sources.missing)
         source.extras.push_back({"Herbalist", "The plants and items your known recipes lack are circled in gold.", &g_herbalist});
     source.view = viewNow;

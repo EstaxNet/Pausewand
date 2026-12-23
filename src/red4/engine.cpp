@@ -1802,7 +1802,7 @@ static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent,
 
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error)
 {
-    const auto& [query, range, classes, unless, health] = search;
+    const auto& [query, range, classes, only, unless, health] = search;
     return readAtTick(error, [&](std::uintptr_t rtti) {
         std::uintptr_t klass = 0;
         const std::uintptr_t system = rtti ? systemNamed(rtti, "gametargetingTargetingSystem", klass) : 0;
@@ -1839,7 +1839,21 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         std::uintptr_t poolsClass = 0; // the stat pools system, looked up once for every health bar asked
         const std::uintptr_t pools = health ? systemNamed(rtti, "gameStatPoolsSystem", poolsClass) : 0;
         const std::uintptr_t getPool = pools ? classFunction(poolsClass, nameHash("GetStatPoolValue")) : 0;
-        bool unlessAsked = false, unlessAnswered = false; // the `unless` getter: asked of an entity, answered by one
+        struct Condition {
+            const std::string& getter;
+            bool left;                          // its answer that leaves the entity out
+            bool asked = false, answered = false; // of an entity, by one
+        } conditions[] = {{only, false}, {unless, true}};
+        // Whether an entity's answer leaves it out: not a boss, a container emptied. One without the getter is no boss.
+        const auto leaves = [&](Condition& condition, std::uintptr_t object) {
+            if (condition.getter.empty())
+                return false;
+            Bytes answer{};
+            const bool answered = callBare(rtti, object, condition.getter.c_str(), answer);
+            condition.asked = true;
+            condition.answered = condition.answered || answered;
+            return (answered && answer[0]) == condition.left;
+        };
         for (std::uint32_t i = 0; entries && i < count; ++i) {
             const std::uintptr_t object = entityOf(rtti, component, entries + i * partSize, partSize);
             Bytes place{};
@@ -1849,14 +1863,8 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
                 continue; // another of its parts (a character has several): one mark per entity
             if (!wanted->empty() && std::ranges::none_of(*wanted, [&](std::uintptr_t c) { return derivesFrom(classOf(object), c); }))
                 continue;
-            if (!unless.empty()) {
-                Bytes answer{};
-                const bool answered = callBare(rtti, object, unless.c_str(), answer);
-                unlessAsked = true;
-                unlessAnswered = unlessAnswered || answered;
-                if (answered && answer[0])
-                    continue; // its getter says to leave it out (a container emptied)
-            }
+            if (std::ranges::any_of(conditions, [&](Condition& condition) { return leaves(condition, object); }))
+                continue;
             if (!callBare(rtti, object, "GetWorldPosition", place))
                 continue;
             Target target;
@@ -1869,10 +1877,11 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
         }
         callVirtual(arrayType, kTypeDestruct, array); // freed either way
         dropQuery();
-        if (listed && unlessAsked && !unlessAnswered) { // a mistaken getter name: said, not every entity kept silently
-            error = std::format("no {}() without arguments on what {} finds", unless, query);
-            return false;
-        }
+        for (const Condition& condition : conditions)
+            if (listed && condition.asked && !condition.answered) { // a mistaken getter name: said, not every entity kept silently
+                error = std::format("no {}() without arguments on what {} finds", condition.getter, query);
+                return false;
+            }
         return listed;
     });
 }

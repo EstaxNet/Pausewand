@@ -1918,6 +1918,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     detect.conditions.push_back(std::move(condition));
                 } else if (word == "tagged" && parts >> condition.path >> condition.tag) {
                     detect.conditions.push_back(std::move(condition));
+                } else if (word == "own" && parts >> condition.path) {
+                    condition.own = true;
+                    detect.conditions.push_back(std::move(condition));
                 } else if (word == "quest") {
                     good = static_cast<bool>(parts >> detect.rarityQuest) && byte(detect.rarityQuest);
                 } else if (word == "lowest") {
@@ -1942,7 +1945,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     good = false; // names only are compared there
             if (!good)
                 return bad("mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
-                                    "[tagged <path> <name>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]");
+                                    "[tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]");
             manifest.detects.push_back(std::move(detect));
         } else if (key == "recipes") {
             std::istringstream parts(rest);
@@ -2434,7 +2437,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " +held";
         text += " " + detect.objectClass;
         for (const ManifestDetect::Condition& condition : detect.conditions)
-            text += !condition.tag.empty()   ? std::format(" tagged {} {}", condition.path, condition.tag)
+            text += condition.own            ? std::format(" own {}", condition.path)
+                    : !condition.tag.empty() ? std::format(" tagged {} {}", condition.path, condition.tag)
                     : condition.name.empty() ? std::format(" state {} {}-{}", condition.path, condition.min, condition.max)
                                              : std::format(" named {} {}", condition.path, condition.name);
         if (!detect.lootPath.empty())

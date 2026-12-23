@@ -285,15 +285,22 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage);
             manifest.timerHolds.push_back(std::move(hold));
         } else if (key == "choice") {
-            // choice <label> factors=<factors> <key>|/<key>...: the engine's RPG parameters multiplied.
-            constexpr const char* usage = "choice <label> factors=<1,2,...> <key>|/<key>...";
+            // choice <label> factors=<factors> <key>|/<key>...: the engine's RPG parameters multiplied; +lua, a Lua run.
+            constexpr const char* usage = "choice <label> factors=<1,2,...> <key>|/<key>...  or  ... +lua <Lua with {factor}>";
             std::string optionError;
             const auto row = syntax::row(rest, syntax::Pages::Player, optionError);
-            if (!row || !syntax::onlyKnown(*row, {"factors"}, {}, optionError))
+            if (!row || !syntax::onlyKnown(*row, {"factors"}, {"lua"}, optionError))
                 return bad(usage);
             ParamMultiplier multiplier{.label = row->label};
             if (const auto factors = syntax::factorsDownToZero(row->option("factors")))
                 multiplier.factors = *factors;
+            if (row->flags.contains("lua")) {
+                multiplier.lua = row->payload;
+                if (multiplier.factors.empty() || !multiplier.lua.contains("{factor}"))
+                    return bad(usage);
+                manifest.paramMultipliers.push_back(std::move(multiplier));
+                continue;
+            }
             std::istringstream words(row->payload);
             for (std::string word; words >> word;) {
                 const bool divided = word.starts_with('/');

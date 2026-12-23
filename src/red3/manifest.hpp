@@ -12,7 +12,8 @@
 //
 //     button [world] <label> <command>  a button on the Player page, or the World page (several commands: separated by
 //                                       "; ", one frame)
-//     switch [world] <label> <command>  a switch on the Player page, or the World page; the command runs at each change: a game's own
+//     switch [world] <label> [state=<path>&<hex bits>] [+again] <command>
+//                                       a switch on the Player page, or the World page; the command runs at each change: a game's own
 //                                       on/off command ("god()"), one given {on} as true or false ("ShowAllFT({on})"),
 //                                       or a command for on and one for off, split at the last " / " ("addfact('x') /
 //                                       removefact('x')"), each maybe several separated by "; "; the last two given the
@@ -58,7 +59,9 @@
 //     bindings <path>                   the player's own keys, the file under their Documents folder ("My Game/
 //                                       input.settings"): the free camera moves with them (else keys by position)
 //     gold <command>                    adds {count} money: the Player page's Gold to add ("addmoney({count})")
-//     speed <command>                   sets the game's speed to {speed}: the World page's Game speed ("slow({speed})")
+//     speed <command>                   sets the game's speed to {speed}: the World page's Game speed ("slow({speed})"),
+//                                       then maybe " / <Method>(<name>)": the native method run instead for the game's
+//                                       own speed, taking that name's scale off (one left at 1 can hide the game's own)
 //     summoner <command>                brings {count} of the creature {alias}: the Summon page ("spawn('{alias}',{count})")
 //     summon <group> <name key> [picture=<texture>] <alias>     a creature the Summon page offers, its name in the
 //                                       game's texts (with texts), its picture in the texture cache (with pictures:
@@ -98,8 +101,9 @@
 //         [pins=<bundle>:<file> travel=<kind>,... names=<key prefix>]
 //                                       a layer of the Map tab (see WorldMap), the cache and bundle from the
 //                                       executable's folder; the pins its places, gone to by the teleport line
-//     map pins system=<getter> known=<method>,... done=<method>,...
-//                                       after the worldmap lines: where the game keeps its pins' state (see MapPins)
+//     map pins system=<getter> known=<method>,... done=<method>,... [placed=<count getter>,<area getter>]
+//                                       after the worldmap lines: where the game keeps its pins' state (see MapPins);
+//                                       placed: the pins the player placed, on the overlay ("Map marker")
 //     map pin <label> types=<kind>,... icon=<icon> [+done]
 //                                       after it: the pins of those kinds, on every layer, as one kind of place;
 //                                       +done: they end once done, then leave the map and count in its progress
@@ -123,11 +127,19 @@
 
 namespace xm::red3 {
 
+// A native method of the game's object, given one name; none without a method.
+struct NativeCall {
+    std::string method, name;
+};
+
 struct Line {
     std::string label;
     std::string command;
     std::string amount; // an amount line's default
     std::string pick;   // a button's pick= (syntax::knownPick): one option of that choice row rather than a row
+    std::string state;  // a switch's state= path: where the game holds what its own on/off command flips
+    unsigned mask = 0;  // and the bits of it that are on; 0 without
+    bool again = false; // a switch's +again: its on command given again every few seconds, the game may undo it
 };
 
 // A creature the Summon page offers: its group there, the key of its name in the game's texts, its resource alias.
@@ -226,6 +238,7 @@ struct MapPins {
     using Kind = syntax::PinKind;
     std::string system;
     std::vector<std::string> known, done; // a pin known when in one of the sets, the same for done
+    std::vector<std::string> placed;      // the getters of the player's own pins, their count and the area's; none: not on the overlay
     std::vector<Kind> kinds;
 };
 
@@ -233,6 +246,7 @@ struct Manifest {
     std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
     std::optional<MapPins> mapPins;  // the map pins line and its map pin lines
     std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;
+    NativeCall speedOwn; // the speed line's, for the game's own speed
     std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;
     std::string texts, give, remove;

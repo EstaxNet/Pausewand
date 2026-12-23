@@ -21,7 +21,15 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: an each line's argument may be a number kept natively in the character (`{pawn>+0x650>+0x220}`: the item worn).
 - Unreal kit: the overlay names an item the engine does not describe, by its number in the game's own table of texts (`title +0x2B8>...@0x1234560/32`), and `+held` leaves out the chests that hold nothing; `named` takes such a path too, with several names (`Ann|Bob`).
 - Unreal kit: a choice of factors in a table of the executable may go through lists (`...0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32`), and multiply ints.
-- Unreal games: Pause while the menu is open, a switch of the World page (off at first): the world stopped as Freeze the world stops it, for as long as the menu is open.
+- Every kit with a game speed: Pause while the menu is open, a switch of the World page (off at first): the game stopped for as long as the menu is open.
+- Overlay: what two lines find is marked once, by the first of them (a boss among the enemies).
+- REDengine 3 kit: the marker the player placed on the game's map, on the overlay with its distance (`map pins ... placed=`), and a switch that follows the game's own state (`switch ... state=<path>&<bits>`): a command that flips is no longer sent when the save already holds it.
+- Unreal kit: a mark may keep only what has a value of its own in a field (`mark ... own ChiefName`): bosses apart from the enemies.
+- Unreal kit: a mark's `tagged` also reads a single name (a gameplay tag), and takes several names separated by `|`.
+- REDengine 3 kit: the game's own speed is given back by taking the menu's time scale off (`speed ... / <Method>(<name>)`), no longer by one of 1 left over the game's slow motion.
+- REDengine 3 kit: a switch may give its on command again every few seconds (`switch ... +again`), for a state the game itself undoes.
+- REDengine 4 kit: a mark may keep only what a getter tells (`mark ... if IsBoss`).
+- CryEngine kit: a choice of factors may run a Lua with the factor (`choice ... +lua`), for what no parameter of the game tells.
 - Unreal kit: the map's marker may be one of the map's own places, found by the ids of the player's (`map marker <class> at=0x2A0[/16].0x4=0x240[/64].0x8>0x8:0x20`), and Go to the map marker waits for a ground not loaded yet instead of leaving the character under it.
 - Unreal kit: a button may write a number once in named entries of a table kept out of reflection (`button "Unlock travel" StoryManager 0xD8[NorthGuide,SouthGuide/32].0xC:i8 1`).
 - Unreal kit: a choice on a table of the executable may take some of its entries only (`exe 0x1234560[35,84-149/24]...`): the player's weapons, not the others'.

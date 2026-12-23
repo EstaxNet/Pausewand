@@ -346,16 +346,22 @@ void applyCrosshairs(const xm::cry::Manifest& manifest)
     g_crosshairShown = shown;
 }
 
+// The factor chosen on that choice line, any thread.
+float chosenFactor(std::size_t line)
+{
+    return g_multiplierRows[line].factor(std::atomic_ref(g_multiplierChosen[line]).load());
+}
+
 // Each parammultiplier line given the factor chosen, once it changed: the parameters found as a paramswitch line's
-// are, their own values read before the first change.
+// are, their own values read before the first change. A +lua line has no parameter: hold() runs it.
 void applyParamMultipliers(const xm::cry::Manifest& manifest)
 {
     static std::vector<std::string> lastError(manifest.paramMultipliers.size());
     static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.paramMultipliers.size());
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
-        const float factor = g_multiplierRows[i].factor(std::atomic_ref(g_multiplierChosen[i]).load());
-        if (factor == g_multiplierSet[i] || std::chrono::steady_clock::now() < nextTry[i])
+        const float factor = chosenFactor(i);
+        if (!line.lua.empty() || factor == g_multiplierSet[i] || std::chrono::steady_clock::now() < nextTry[i])
             continue;
         const std::vector<float*> where = rpgParams(line.keys, line.label, lastError[i], nextTry[i]);
         if (where.empty())
@@ -527,7 +533,7 @@ bool g_speedGiven = false;               // a speed was given once: x1 is then g
 void applySpeed(const xm::cry::Manifest& manifest)
 {
     static std::string lastError;
-    const int speed = std::atomic_ref(g_speed).load();
+    const int speed = xm::modules::speedWanted(g_host, g_speed);
     if (manifest.speed.empty() || speed == g_speedSet || !xm::modules::isSpeed(speed))
         return;
     if (speed == xm::modules::kSpeedNormal && !g_speedGiven) {
@@ -535,7 +541,7 @@ void applySpeed(const xm::cry::Manifest& manifest)
         return;
     }
     std::string out;
-    if (lua(xm::cry::fill(manifest.speed, {{"speed", xm::modules::kSpeedValues[speed]}}), out)) {
+    if (lua(xm::cry::fill(manifest.speed, {{"speed", xm::modules::speedValue(speed)}}), out)) {
         g_speedSet = speed;
         g_speedGiven = true;
         sayChanged(lastError, "");
@@ -1470,15 +1476,23 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
     return ready;
 }
 
-// Each hold line on its own: one failing (after a game update) leaves the others held. Its error is said when it
-// changes only: four times a second otherwise.
+// Each hold line on, and each choice +lua away from 1, on its own: one failing (after a game update) leaves the others
+// held. Its error is said when it changes only: four times a second otherwise.
 void hold(const xm::cry::Manifest& manifest)
 {
-    static std::vector<std::string> lastError(manifest.holds.size());
-    std::string out;
+    const auto run = [](const std::string& line, const std::string& script, std::string& lastError) {
+        if (std::string out; !lua(script, out) && out != lastError)
+            say(line + ": " + (lastError = out));
+    };
+    static std::vector<std::string> holdErrors(manifest.holds.size()), choiceErrors(manifest.paramMultipliers.size());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i)
-        if (std::atomic_ref(g_holding[i]).load() && !lua(manifest.holds[i].lua, out) && out != lastError[i])
-            say("hold " + manifest.holds[i].label + ": " + (lastError[i] = out));
+        if (std::atomic_ref(g_holding[i]).load())
+            run("hold " + manifest.holds[i].label, manifest.holds[i].lua, holdErrors[i]);
+    for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
+        const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
+        if (const float factor = chosenFactor(i); !line.lua.empty() && factor != 1.0f)
+            run("choice " + line.label, xm::cry::fill(line.lua, {{"factor", std::format("{}", factor)}}), choiceErrors[i]);
+    }
 }
 
 void readShown(const xm::cry::Manifest& manifest)

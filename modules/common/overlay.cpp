@@ -19,7 +19,9 @@
 #include <cmath>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace overlay {
@@ -164,16 +166,24 @@ void take(const Asked& asked, Look look)
     g_pointsAt = nowMs(); // last: a fresh time never shows the last world's
 }
 
-// Every line asked, one after the other (Source::points).
+// Every line asked, one after the other (Source::points). A thing an earlier line marks is left to it (a boss among the
+// enemies).
 Look lookByLine(const Asked& asked, std::vector<std::string>& lastError)
 {
     Look look;
     look.read.resize(g_source.marks.size());
+    std::unordered_set<std::string> marked;
     for (std::size_t i = 0; i < g_source.marks.size(); ++i) {
         if (!asked.lines[i])
             continue;
         std::string error;
+        const auto before = static_cast<std::ptrdiff_t>(look.points.size());
         look.read[i] = g_source.points(i, asked.range, asked.minimum, look.points, error);
+        const auto again = std::ranges::remove_if(look.points.begin() + before, look.points.end(),
+                                                  [&](const Point& point) { return !point.id.empty() && marked.contains(point.id); });
+        look.points.erase(again.begin(), again.end());
+        for (auto point = look.points.begin() + before; point != look.points.end(); ++point)
+            marked.insert(point->id);
         sayChanged(lastError[i], look.read[i] ? "" : "mark " + g_source.marks[i].label + ": " + error);
     }
     return look;

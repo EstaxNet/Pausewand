@@ -35,6 +35,11 @@ struct Mark {
     std::string description = "Marked when it is near.";
 };
 
+// The switch of the map's marker, a kit's extra or a mark line of its own.
+inline constexpr const char* kMapMarker = "Map marker";
+inline constexpr const char* kMapMarkerLine = "The marker set on the game's map: its distance, and an arrow toward it when out of view.";
+inline constexpr std::uint32_t kMapMarkerColor = 0xFFFFFFFF;
+
 // What a look is asked: the points of the `lines` switched on, within `range` metres, worth `minimum` or more; or,
 // without `points`, only where the character is (a route guided to with every display off).
 struct Asked {

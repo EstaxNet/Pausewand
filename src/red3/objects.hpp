@@ -43,6 +43,8 @@ std::optional<Place> place(std::string_view position, std::string_view world);
 // Calls the game's object's native script method `method`, whose one parameter is a bool ("EnableFreeCamera"), with
 // `on`, on the game's thread at the engine's next tick. False, `why` saying why, when it is not found or no tick took it.
 bool callNative(std::string_view method, bool on, std::string& why);
+// The same, for a native method whose one parameter is a name ("RemoveScale" of "Slowed").
+bool callNativeNamed(std::string_view method, std::string_view name, std::string& why);
 
 // The engine's free camera, CGame's (its getter "GetFreeCameraPosition" names the member holding it): where it is and
 // where it looks, angles in degrees (yaw 0 looking along +y, growing to the left). Read and written in place, any thread.
@@ -72,6 +74,12 @@ std::optional<std::string> classThrough(std::string_view chain, std::string* why
 // The names in the sets that one of the game's systems (its native getter `system`, "GetCommonMapManager") looks up in
 // its native `methods` ("IsEntityMapPinKnown"), all together. Nothing when one is not found (then `why`), or no system now.
 std::optional<std::unordered_set<std::string>> systemNames(std::string_view system, const std::vector<std::string>& methods, std::string& why);
+// The pins the player placed on the map of the area they are in: the game's system (as systemNames'), its native getters of
+// how many there are ("GetPinCount") and of the area ("GetAreaName"). Nothing as systemNames.
+struct PlacedPin {
+    float x = 0, y = 0;
+};
+std::optional<std::vector<PlacedPin>> placedPins(std::string_view system, const std::string& count, const std::string& area, std::string& why);
 bool placeFreeCamera(std::string_view getter, const View& view);
 
 // The game's camera, as it shows the world now: where it is and looks (View's angles), its field of view in degrees;

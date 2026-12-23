@@ -8,6 +8,7 @@
 namespace {
 
 constexpr std::ptrdiff_t kRegistrationBytes = 0x40; // from the stub's address to the name, in a registration
+constexpr int kPointerBytes = sizeof(void*);
 constexpr std::ptrdiff_t kStubBytes = 0x80;         // a native stub's parameter reading, before its call
 
 } // namespace
@@ -101,17 +102,17 @@ void** vtableOf(const Image& image, std::string_view mangled)
 
 namespace {
 
-// The 32-bit operand right after the first `opcode` in a stub's first kStubBytes that `accept` takes; nothing if none.
-template <class Accept>
-std::optional<std::int32_t> stubOperand(const std::uint8_t* stub, std::initializer_list<std::uint8_t> opcode, Accept accept)
+// The offset right after the first `opcode` in a stub's first kStubBytes that is one: not negative, a multiple of `step`
+// (the size of what is there). Nothing if none.
+std::optional<std::uint32_t> stubOffset(const std::uint8_t* stub, std::initializer_list<std::uint8_t> opcode, std::int32_t step)
 {
     for (const std::uint8_t* p = stub; p && p + opcode.size() + 4 <= stub + kStubBytes; ++p) {
         if (!std::equal(opcode.begin(), opcode.end(), p))
             continue;
         std::int32_t operand;
         std::memcpy(&operand, p + opcode.size(), 4);
-        if (accept(operand))
-            return operand;
+        if (operand >= 0 && operand % step == 0)
+            return static_cast<std::uint32_t>(operand);
     }
     return std::nullopt;
 }
@@ -143,8 +144,8 @@ const std::uint8_t* nativeStub(const Image& image, std::string_view name)
 std::optional<int> nativeSlot(const Image& image, std::string_view name)
 {
     // The stub: its parameters read, then the object's virtual function called ("call [rax+disp32]").
-    const auto offset = stubOperand(nativeStub(image, name), {0xFF, 0x90}, [](std::int32_t at) { return at >= 0 && at % 8 == 0; });
-    return offset ? std::optional<int>(*offset / 8) : std::nullopt;
+    const auto offset = stubOffset(nativeStub(image, name), {0xFF, 0x90}, kPointerBytes);
+    return offset ? std::optional(static_cast<int>(*offset) / kPointerBytes) : std::nullopt;
 }
 
 std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view name)
@@ -171,19 +172,38 @@ std::optional<std::uint32_t> nativeMember(const Image& image, std::string_view n
 
 std::optional<SystemPlace> nativeSystem(const Image& image, std::string_view name)
 {
-    const auto offset = [](std::int32_t at) { return at >= 0 && at % 8 == 0; };
     const std::uint8_t* stub = nativeStub(image, name);
-    const auto array = stubOperand(stub, {0x48, 0x8B, 0x81}, offset);  // mov rax, [rcx+disp32]
-    const auto item = stubOperand(stub, {0x48, 0x8B, 0x88}, offset); // mov rcx, [rax+disp32]
+    const auto array = stubOffset(stub, {0x48, 0x8B, 0x81}, kPointerBytes); // mov rax, [rcx+disp32]
+    const auto item = stubOffset(stub, {0x48, 0x8B, 0x88}, kPointerBytes);  // mov rcx, [rax+disp32]
     if (!array || !item)
         return std::nullopt;
-    return SystemPlace{static_cast<std::uint32_t>(*array), static_cast<std::uint32_t>(*item)};
+    return SystemPlace{*array, *item};
 }
 
 std::optional<std::uint32_t> nativeNameSet(const Image& image, std::string_view name)
 {
-    const auto root = stubOperand(nativeStub(image, name), {0x48, 0x8B, 0x8F}, [](std::int32_t at) { return at >= 0 && at % 8 == 0; });
-    return root ? std::optional(static_cast<std::uint32_t>(*root)) : std::nullopt;
+    return stubOffset(nativeStub(image, name), {0x48, 0x8B, 0x8F}, kPointerBytes);
+}
+
+std::optional<std::uint32_t> nativeNumber(const Image& image, std::string_view name)
+{
+    return stubOffset(nativeStub(image, name), {0x8B, 0x81}, sizeof(std::uint32_t));
+}
+
+const std::uint8_t* nativeOfName(const Image& image, std::string_view name)
+{
+    constexpr std::uint8_t kCall[] = {0x48, 0x8B, 0xCF, 0xE8}; // mov rcx, rdi; call rel32
+    constexpr std::size_t kBytes = sizeof kCall + sizeof(std::int32_t);
+    const std::uint8_t* stub = nativeStub(image, name);
+    for (const std::uint8_t* p = stub; p && p + kBytes <= stub + kStubBytes; ++p) {
+        if (!std::equal(std::begin(kCall), std::end(kCall), p))
+            continue;
+        std::int32_t rel;
+        std::memcpy(&rel, p + sizeof kCall, sizeof rel);
+        const std::uint8_t* function = p + kBytes + rel;
+        return inCode(image, function) ? function : nullptr;
+    }
+    return nullptr;
 }
 
 } // namespace xm::red3

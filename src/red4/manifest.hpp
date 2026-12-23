@@ -107,7 +107,7 @@
 //     describe <row text> <line>             an explanation under that row
 //     section <title> <row text>...  those rows under a heading the player opens and closes, on the page they
 //                                    are on (a title again adds rows; rows no section names: under "Other")
-//     mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...] [unless <Getter>]   one switch of the
+//     mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...] [if <Getter>] [unless <Getter>]   one switch of the
 //                                            Overlay page: what the targeting system's search query (a TSQ_
 //                                            function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) finds around the character,
 //                                            seen or not, maybe only the entities of those classes or their children,
@@ -164,7 +164,8 @@ struct MarkLine {
     std::string label, icon;
     std::string query;                // a TSQ_ function giving the targeting system's search query
     std::vector<std::string> classes; // only entities of these classes (or their children); none: all
-    std::string unless;               // a Bool getter without arguments ("IsEmpty"): an entity answering true is left out
+    std::string only, unless;         // Bool getters without arguments: only the entities answering true to `only`
+                                      // ("IsBoss"), those answering true to `unless` left out ("IsEmpty")
     bool hostile = false, treasure = false;
 };
 

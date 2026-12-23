@@ -647,7 +647,7 @@ literal "Easy parry" CombatModule_C KismetSystemLibrary.K2_SetTimer Time 0.3 wit
 
 ```
 mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]...
-     [tagged <path> <name>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
+     [tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
      [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]
 ```
 
@@ -660,8 +660,12 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   not used up; a rarity). When the path ends on an array, its number of elements is tested instead: a container is
   marked only while it still holds something (`state Inventory/Items 1-255`), so a looted one drops off the map.
 - `named`: the object such a path leads to, by name (a chest's loot table).
-- `tagged`: an array of names (FName) such a path leads to holds that name: a character's own list of whom it fights
-  (`tagged Stats/FoeTags Player`).
+- `tagged`: the name (a gameplay tag) or the array of names such a path leads to is or holds that name, or one of several
+  separated by `|`: a character's own list of whom it fights (`tagged Stats/FoeTags Player`), its rank
+  (`tagged Sheet/Rank Rank.Chief|Rank.Lord`).
+- `own`: the field such a path leads to (an object, a name, a text) has a value of its own, not its class's default: the
+  name only a boss is given (`own ChiefName`). A line of bosses goes before the enemies', on the same class: a thing is
+  marked by the first line it passes (a `+hostile` line switched off leaves it to the next ones).
 - `value`: a number reached the same way (an item's price), for the page's minimum value.
 - `+treasure`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
 - `+map`: the Map tab shows these as places of their own kind (the line's label and icon), each met in the world

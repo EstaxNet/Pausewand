@@ -147,12 +147,12 @@ unsigned g_speedStalls = 0;                 // the stalls seen when it was given
 
 void applySpeed()
 {
-    const int speed = std::atomic_ref(g_speed).load();
+    const int speed = xm::modules::speedWanted(g_host, g_speed);
     const unsigned stalls = xm::red4::stalls();
     if (g_manifest->speed.empty() || !xm::modules::isSpeed(speed) ||
         (speed == g_speedSet && (speed == xm::modules::kSpeedNormal || stalls == g_speedStalls)))
         return;
-    if (callsRun(xm::red4::fill(g_manifest->speed, {{"speed", xm::modules::kSpeedValues[speed]}}), g_speedSet == -1 ? "" : "Game speed")) {
+    if (callsRun(xm::red4::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}), g_speedSet == -1 ? "" : "Game speed")) {
         g_speedSet = speed;
         g_speedStalls = stalls;
     } else {
@@ -664,7 +664,7 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
 {
     const xm::red4::MarkLine& mark = g_manifest->marks[line];
     std::vector<xm::red4::Target> targets;
-    if (!xm::red4::readTargets({mark.query, static_cast<float>(range), mark.classes, mark.unless, mark.hostile}, targets, error))
+    if (!xm::red4::readTargets({mark.query, static_cast<float>(range), mark.classes, mark.only, mark.unless, mark.hostile}, targets, error))
         return false;
     for (const xm::red4::Target& target : targets) {
         overlay::Point point{target.x, target.y, target.z};

@@ -63,4 +63,12 @@ std::optional<SystemPlace> nativeSystem(const Image& image, std::string_view nam
 // object ("mov rcx, [rdi+disp32]", after its parameter is read). Nothing when not found.
 std::optional<std::uint32_t> nativeNameSet(const Image& image, std::string_view name);
 
+// The 32-bit member a native getter returns ("GetPinCount" a count, "GetAreaName" a name's index), as its offset
+// in the object ("mov eax, [rcx+disp32]"). Nothing when not found.
+std::optional<std::uint32_t> nativeNumber(const Image& image, std::string_view name);
+
+// The engine's function a native method hands its object and its one name to, by address ("mov rcx, rdi", then
+// "call rel32", its parameter read before). Null when not found.
+const std::uint8_t* nativeOfName(const Image& image, std::string_view name);
+
 } // namespace xm::red3

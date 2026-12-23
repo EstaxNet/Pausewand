@@ -146,6 +146,17 @@ bool named(std::uint32_t index, std::string_view name)
     return true;
 }
 
+// The index of a name, looked for once in the whole pool (a fraction of a second); nothing while the pool has none.
+std::optional<std::uint32_t> indexOf(std::string_view name)
+{
+    if (const auto known = g_indices.find(name); known != g_indices.end())
+        return known->second;
+    const std::optional<Array> entries = arrayAt(g_namesAt, kMostNames);
+    for (std::uint32_t i = 0; entries && i < entries->count; ++i)
+        if (textAt(pointerAt(pointerAt(entries->items + 8 * std::uintptr_t{i})), name.size()) == name)
+            return g_indices.emplace(std::string(name), i).first->second;
+    return std::nullopt;
+}
 
 // Whether a name's text is there: letters, digits and underscores, then its zero (names of the engine's start are in
 // the executable, the others just after their entry: only the text is checked).
@@ -448,6 +459,30 @@ bool callNative(std::string_view method, bool on, std::string& why)
                      kNativeWaitMs);
 }
 
+bool callNativeNamed(std::string_view method, std::string_view name, std::string& why)
+{
+    static std::mutex once;
+    static std::map<std::string, const std::uint8_t*, std::less<>> functions;
+    const std::uint8_t* function = [&] { // before g_lock, as slotOf
+        std::lock_guard guard(once);
+        return foundOnce(functions, method, [&] { return nativeOfName(game(), method); });
+    }();
+    std::uintptr_t object = 0;
+    std::optional<std::uint32_t> index;
+    {
+        std::lock_guard lock(g_lock);
+        object = installed() ? pointerAt(g_rootAt) : 0;
+        index = object ? indexOf(name) : std::nullopt;
+    }
+    if (!function || !index) {
+        why = std::format("{}({}) was not found in the game", method, name);
+        return false;
+    }
+    using Method = void (*)(void*, const std::uint32_t*);
+    return runNative([object, function, index] { reinterpret_cast<Method>(function)(reinterpret_cast<void*>(object), &*index); }, why,
+                     kNativeWaitMs);
+}
+
 namespace {
 
 // The free camera object (CGame's, read by the getter's member): its place at +0x10 (x, y, z, w) and its angles at +0x20
@@ -664,48 +699,89 @@ std::optional<std::string> classThrough(std::string_view chain, std::string* why
     return className;
 }
 
-std::optional<std::unordered_set<std::string>> systemNames(std::string_view system, const std::vector<std::string>& methods, std::string& why)
+// Where one of the game's systems is (its native getter `system`), and the members of it that its native `methods` read, as
+// `member` finds them (nativeNameSet, nativeNumber). Found before g_lock, each once: the first look reads the executable for
+// seconds. Nothing when one is not found (then `why`).
+struct SystemMembers {
+    SystemPlace place;
+    std::vector<std::uint32_t> members;
+};
+std::optional<SystemMembers> systemMembers(std::string_view system, const std::vector<std::string>& methods,
+                                           std::optional<std::uint32_t> (*member)(const Image&, std::string_view), std::string& why)
 {
-    // Found before g_lock, each once: the first look reads the executable for seconds.
     static std::mutex lock;
     static std::map<std::string, std::optional<SystemPlace>, std::less<>> systems;
-    static std::map<std::string, std::optional<std::uint32_t>, std::less<>> sets;
-    std::optional<SystemPlace> place;
-    std::vector<std::uint32_t> roots;
-    {
-        std::lock_guard guard(lock);
-        place = foundOnce(systems, system, [&] { return nativeSystem(game(), system); });
-        if (!place) {
-            why = std::string(system) + " was not found in the game's code";
+    static std::map<std::string, std::optional<std::uint32_t>, std::less<>> found; // a method is always asked of the same `member`
+    std::lock_guard guard(lock);
+    const auto place = foundOnce(systems, system, [&] { return nativeSystem(game(), system); });
+    if (!place) {
+        why = std::string(system) + " was not found in the game's code";
+        return std::nullopt;
+    }
+    SystemMembers all{*place, {}};
+    for (const std::string& method : methods) {
+        const auto at = foundOnce(found, method, [&] { return member(game(), method); });
+        if (!at) {
+            why = method + " was not found in the game's code";
             return std::nullopt;
         }
-        for (const std::string& method : methods) {
-            const auto root = foundOnce(sets, method, [&] { return nativeNameSet(game(), method); });
-            if (!root) {
-                why = method + " was not found in the game's code";
-                return std::nullopt;
-            }
-            roots.push_back(*root);
-        }
+        all.members.push_back(*at);
     }
+    return all;
+}
+
+// The system itself now, 0 when there is none; under g_lock.
+std::uintptr_t systemAt(const SystemPlace& place)
+{
+    constexpr std::uint32_t kMostSystems = 1000;
+    const std::uintptr_t object = installed() ? pointerAt(g_rootAt) : 0;
+    const std::optional<Array> all = object ? arrayAt(object + place.array, kMostSystems) : std::nullopt;
+    const std::uintptr_t system = all && place.item / sizeof(std::uintptr_t) < all->count ? pointerAt(all->items + place.item) : 0;
+    // Its handle in it names it back: anything else is not one.
+    return system && pointerAt(pointerAt(system + kHandleObjectAt) + kHandleObjectAt) == system ? system : 0;
+}
+
+std::optional<std::vector<PlacedPin>> placedPins(std::string_view system, const std::string& count, const std::string& area, std::string& why)
+{
+    struct Pin { // the engine's, as its native getter of one reads it
+        std::uint32_t id, area;
+        float x, y;
+        std::int32_t type;
+    };
+    constexpr std::uint32_t kMostPins = 1000;
+    const auto members = systemMembers(system, {count, area}, nativeNumber, why);
+    if (!members)
+        return std::nullopt;
+    std::lock_guard guard(g_lock);
+    const std::uintptr_t manager = systemAt(members->place);
+    std::uint32_t here = 0;
+    const auto pins = manager ? arrayAt(manager + members->members[0] - kArrayCountAt, kMostPins) : std::nullopt;
+    if (!pins || !readAt(manager + members->members[1], here))
+        return std::nullopt;
+    std::vector<PlacedPin> placed;
+    for (std::uint32_t i = 0; i < pins->count; ++i)
+        if (Pin pin; readAt(pins->items + i * sizeof(Pin), pin) && pin.area == here)
+            placed.push_back({pin.x, pin.y});
+    return placed;
+}
+
+std::optional<std::unordered_set<std::string>> systemNames(std::string_view system, const std::vector<std::string>& methods, std::string& why)
+{
+    const auto roots = systemMembers(system, methods, nativeNameSet, why);
+    if (!roots)
+        return std::nullopt;
     // A set is a tree: each node its name's index, then the nodes of the lower and the higher names.
     struct Node {
         std::uint32_t name, unused;
         std::uintptr_t lower, higher;
     };
     constexpr std::size_t kMostNodes = 100'000; // a tree changed while read could send it round
-    constexpr std::uint32_t kMostSystems = 1000;
     std::lock_guard guard(g_lock);
-    if (!installed())
-        return std::nullopt;
-    const std::uintptr_t object = pointerAt(g_rootAt);
-    const std::optional<Array> all = object ? arrayAt(object + place->array, kMostSystems) : std::nullopt;
-    const std::uintptr_t manager = all && place->item / 8 < all->count ? pointerAt(all->items + place->item) : 0;
-    // The system itself, its handle in it, which names it back: anything else is not one.
-    if (!manager || pointerAt(pointerAt(manager + kHandleObjectAt) + kHandleObjectAt) != manager)
+    const std::uintptr_t manager = systemAt(roots->place);
+    if (!manager)
         return std::nullopt;
     std::unordered_set<std::string> names;
-    for (const std::uint32_t root : roots) {
+    for (const std::uint32_t root : roots->members) {
         std::vector<std::uintptr_t> left{pointerAt(manager + root)};
         for (std::size_t seen = 0; !left.empty() && seen < kMostNodes; ++seen) {
             const std::uintptr_t at = left.back();

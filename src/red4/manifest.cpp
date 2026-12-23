@@ -172,32 +172,35 @@ std::string trimmed(std::string_view text)
     return std::string(text.substr(first, text.find_last_not_of(" \t") - first + 1));
 }
 
-// A mark line's target, after its label and options: "<TSQ_ query> [<Class>,...] [unless <Getter>]", read word by
-// word into `mark`; false when it is not that. The getter's "()" may be written or not (REDengine 3's lines write none).
+// A mark line's target, after its label and options: "<TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>]", read
+// word by word into `mark`; false when it is not that. A getter's "()" may be written or not (REDengine 3's lines write none).
 bool markTarget(std::string_view payload, MarkLine& mark)
 {
     constexpr std::string_view kCall = "()"; // after the getter's name
     std::istringstream words{std::string(payload)};
     std::string word, classes;
-    if (!(words >> mark.query) || !mark.query.starts_with("TSQ_") || !identifier(mark.query))
-        return false;
-    if (words >> word && word != "unless") {
-        classes = word;
+    const auto next = [&] { // "" at the end
         if (!(words >> word))
             word.clear();
+    };
+    if (!(words >> mark.query) || !mark.query.starts_with("TSQ_") || !identifier(mark.query))
+        return false;
+    next();
+    if (word != "if" && word != "unless") {
+        classes = word;
+        next();
     }
-    if (word == "unless") {
-        std::string getter;
-        if (!(words >> getter))
+    for (const auto& [condition, kept] : {std::pair{"if", &mark.only}, std::pair{"unless", &mark.unless}}) {
+        if (word != condition)
+            continue;
+        next();
+        *kept = word.ends_with(kCall) ? word.substr(0, word.size() - kCall.size()) : word;
+        if (!identifier(*kept))
             return false;
-        mark.unless = getter.ends_with(kCall) ? getter.substr(0, getter.size() - kCall.size()) : getter;
-        if (!identifier(mark.unless))
-            return false;
-    } else if (!word.empty()) {
-        return false; // a word after the classes that is no condition (a space in the classes)
+        next();
     }
-    if (words >> word)
-        return false; // anything after the condition
+    if (!word.empty())
+        return false; // a word that is no condition (a space in the classes), or anything after them
     for (std::size_t from = 0; !classes.empty() && from <= classes.size();) {
         const std::size_t comma = std::min(classes.find(',', from), classes.size());
         const std::string name = classes.substr(from, comma - from);
@@ -391,7 +394,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return said("summon <group> <label> <calls>");
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "mark") {
-            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [unless <Getter>]";
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>]";
             const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "treasure"}, why);
             if (!row || row->option("icon").empty())
                 return said(usage);

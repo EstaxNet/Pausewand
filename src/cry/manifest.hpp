@@ -29,6 +29,8 @@
 //     parammultiplier <label> <factors> <key>|/<key>...   a choice (factors "1,2,3,5,10", the first 1) multiplying
 //                                       the engine's RPG parameters (a "/" key divided) by the one chosen: the game's
 //                                       own values times it; 1 gives them back; 0 (not with a "/" key) sets them to 0
+//     choice <label> factors=<factors> +lua <Lua>   the same choice, for what no parameter tells: the Lua runs with
+//                                       {factor} four times a second, as a hold line's, while the factor is not 1
 //     levels <most> <page title>        a page of its own for the level lines, their sliders from 0 to <most>
 //     level <label> <Lua>               a slider on that page: the Lua runs with {level} nil to read, a number to set
 //                                       it, and answers the level after, "<level>" or "<level>\t<title>" (the row's
@@ -157,6 +159,7 @@ struct ParamMultiplier {
     std::string label;
     std::vector<float> factors;
     std::vector<std::pair<std::string, bool>> keys; // key, divided
+    std::string lua; // +lua: no key, this run with {factor} four times a second while the factor is not 1
 };
 
 // A Player page switch keeping native timed effects from running out (KCD2's potions): from a static pointer in a

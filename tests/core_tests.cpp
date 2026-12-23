@@ -2307,6 +2307,14 @@ static void detectLines()
     CHECK(again && again->detects.size() == 2 && again->detects[0].treasure && again->detects[0].conditions[1].path == "Loot/Table" &&
           again->detects[1].conditions[1].max == 7 && again->detects[1].valuePath == "Item/Price");
 
+    const auto ranks = parseManifest("mark Chiefs +hostile BaseCharacter tagged Sheet/Rank Rank.Chief|Rank.Lord\n", error);
+    CHECK(ranks && ranks->detects[0].conditions[0].tag == "Rank.Chief|Rank.Lord" && toText(*ranks) == toText(*reparsed(*ranks)));
+    // A field of its own (a boss's name): neither a state nor a name.
+    const auto chief = parseManifest("mark Chiefs icon=sword +hostile BaseCharacter own ChiefName bar Stats/Health Stats/MaxHealth\n", error);
+    CHECK(chief && chief->detects[0].conditions.size() == 1 && chief->detects[0].conditions[0].own &&
+          chief->detects[0].conditions[0].path == "ChiefName");
+    CHECK(toText(*chief).contains(" own ChiefName") && toText(*chief) == toText(*reparsed(*chief)));
+
     // Paths that name and color a point.
     const auto paths = parseManifest("mark Items PickupComponent title Item rarity Item/Rarity stolen bStolen locked Lock.bOn\n", error);
     CHECK(paths && paths->detects[0].titlePath == "Item" && paths->detects[0].rarityPath == "Item/Rarity" &&
@@ -3657,6 +3665,9 @@ static void red4Manifest()
           unless->marks[1].unless == "IsDead" && unless->marks[1].classes.empty());
     CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL gameLootContainerBase unless Is.Empty\n")); // not a getter's name
     CHECK(!red4Lines("mark Chests icon=chest TSQ_ALL unless\n"));
+    const auto both = red4Lines("mark Chiefs icon=sword TSQ_EnemyNPC if IsChief unless IsDead()\n");
+    CHECK(both && both->marks[0].only == "IsChief" && both->marks[0].unless == "IsDead" && both->marks[0].classes.empty());
+    CHECK(!red4Lines("mark Chiefs icon=sword TSQ_EnemyNPC if\n") && !red4Lines("mark Chiefs icon=sword TSQ_EnemyNPC unless IsDead if IsChief\n"));
     const auto summoning = red4Lines("summoner $q = player.GetQuickSlotsManager(); $q.SummonVehicle(true, {type}, {key}, false)\n");
     CHECK(summoning && summoning->summon.ends_with("SummonVehicle(true, {type}, {key}, false)"));
     const auto mixed = red4Lines("switch B S.On(player) / S.Off(player)\nhold A S.Fill(player)\n"); // shown B, then A
@@ -4647,7 +4658,18 @@ static void red3Manifest()
           kinds->mapPins->kinds.size() == 2 && kinds->mapPins->kinds[0].label == "Hidden treasure" && kinds->mapPins->kinds[0].ends &&
           (kinds->mapPins->kinds[0].types == std::vector<std::string>{"Hunt", "Chest"}) && !kinds->mapPins->kinds[1].ends &&
           kinds->mapPins->kinds[1].icon == "scroll");
+    const auto again = red3Lines("switch Mending +again give('Mend') / take('Mend')\n");
+    CHECK(again && again->toggles[0].again && again->toggles[0].command == "give('Mend') / take('Mend')");
+    CHECK(!red3Lines("switch Mending +again shield()\n") && error.contains("+again"));
+    const auto stated = red3Lines("switch Untouchable state=player.guard&800000 shield()\n");
+    CHECK(stated && stated->toggles[0].state == "player.guard" && stated->toggles[0].mask == 0x800000 && stated->toggles[0].command == "shield()");
+    for (const char* wrong : {"state=player.guard shield()", "state=player.guard&0 shield()", "state=player.guard&zz shield()", "state=&80 shield()", "state=player.guard&80 a() / b()"})
+        CHECK(!red3Lines(std::string("switch Untouchable ") + wrong + "\n") && error.contains("state="));
     CHECK(!red3Lines(pinsLine) && error.contains("map pins"));                     // no worldmap before
+    const auto placed = red3Lines(mapHead + "map pins system=G known=A done=B placed=CountPins,HereNow\n");
+    CHECK(kinds->mapPins->placed.empty() && placed && (placed->mapPins->placed == std::vector<std::string>{"CountPins", "HereNow"}));
+    CHECK(!red3Lines(mapHead + "map pins system=G known=A done=B placed=CountPins\n") && error.contains("placed="));
+    CHECK(!red3Lines(mapHead + "map pins system=G known=A done=B paced=A,B\n") && error.contains("placed="));
     CHECK(!red3Lines(mapHead + pinsLine + pinsLine) && error.contains("once"));
     CHECK(!red3Lines(mapHead + "map pins system=G known=A\n") && error.contains("done="));
     CHECK(!red3Lines(mapHead + "map pin A types=B icon=chest\n") && error.contains("after the map pins"));
@@ -4723,7 +4745,11 @@ static void red3Manifest()
     CHECK(manifest->game == "Some Game" && manifest->exe == "Game.exe" && manifest->supportVersion == "1.0.0");
     CHECK(manifest->calls.size() == 1 && manifest->calls[0].label == "Restore vitality" && manifest->calls[0].command == "healme()");
     CHECK(manifest->descriptions.at("Restore vitality") == "Vitality back to its maximum.");
-    CHECK(manifest->gold == "addmoney({count})" && manifest->speed == "slow({speed})");
+    CHECK(manifest->gold == "addmoney({count})" && manifest->speed == "slow({speed})" && manifest->speedOwn.method.empty());
+    const auto unscaled = red3Lines("speed slow({speed}) / DropScale(Slowed)\n");
+    CHECK(unscaled && unscaled->speed == "slow({speed})" && unscaled->speedOwn.method == "DropScale" && unscaled->speedOwn.name == "Slowed");
+    for (const char* wrong : {"slow({speed}) / DropScale", "slow({speed}) / DropScale()", "slow({speed}) / (Slowed)"})
+        CHECK(!red3Lines(std::string("speed ") + wrong + "\n") && error.contains("speed <command"));
     CHECK(manifest->summon == "spawn('{alias}',{count})" && manifest->creatures.size() == 1 &&
           manifest->creatures[0].group == "Cursed ones" && manifest->creatures[0].nameKey == "werewolf" &&
           manifest->creatures[0].alias == "werewolf_lvl2");
@@ -5213,6 +5239,9 @@ static void cryManifest()
           multiplied->paramMultipliers[0].keys[1].first == "RunningXPAwardDistance" &&
           multiplied->paramMultipliers[0].keys[1].second);
     CHECK(!cryLines("parammultiplier X 1,2 SkillXPTest\n")); // the older form: gone
+    const auto byLua = cryLines("choice \"Blows\" factors=1,2 +lua hit({factor})\n");
+    CHECK(byLua && byLua->paramMultipliers[0].lua == "hit({factor})" && byLua->paramMultipliers[0].keys.empty());
+    CHECK(!cryLines("choice \"Blows\" factors=1,2 +lua hit()\n")); // the factor read nowhere
     const auto toNothing = cryLines("choice \"Gear wear\" factors=1,0.5,0 DamageToWearStatus\n"); // ×0: never wears
     CHECK(toNothing && (toNothing->paramMultipliers[0].factors == std::vector<float>{1, 0.5f, 0}));
     for (const char* line : {"choice X factors=2,3 Key\n", "choice X factors=1,2\n", "choice X factors=1,2 /\n",
@@ -5522,6 +5551,14 @@ void overlayRules()
     const std::optional<std::vector<std::size_t>> told{{0, 0}};
     session.next({{}, read, {103, 0, 0}, 30, 0, 7000, told});
     CHECK((session.done()[0] == 3)); // what the game's objects tell counts
+
+    overlay::Session lines;
+    const std::vector<bool> both{true, true};
+    lines.next({{overlay::Point{.x = 5, .id = "chief", .line = 1}}, both, {0, 0, 0}, 50, 0, 1000, fromIds});
+    lines.next({{overlay::Point{.x = 5, .id = "chief", .line = 0}}, both, {0, 0, 0}, 50, 0, 1500, fromIds});
+    CHECK((lines.done() == std::vector<int>{0, 0})); // marked by another line now: still there
+    lines.next({{}, both, {0, 0, 0}, 50, 0, 2000, fromIds});
+    CHECK((lines.done() == std::vector<int>{1, 0}));
 }
 
 // An action choice (modules/common/action_choice.hpp): only the option it stays on is done, never one gone past, never a
