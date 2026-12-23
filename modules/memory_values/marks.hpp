@@ -16,8 +16,9 @@ struct PwPage;
 
 namespace marks {
 
-// The page, its points read once `ready` says a save is in.
-void start(const PwHost* host, std::function<bool()> ready);
+// The page, its points read once `ready` says a save is in; `markers` the places, in the overlay's axes, of those the
+// player set on the game's map (the map marker line).
+void start(const PwHost* host, std::function<bool()> ready, std::function<std::vector<std::array<double, 3>>()> markers);
 
 // A point of the game's axes in the overlay's (z up, right-handed); needs the camera line.
 std::array<double, 3> onPage(const std::array<float, 3>& game);

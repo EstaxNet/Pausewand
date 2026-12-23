@@ -383,12 +383,33 @@ void addSwitch(const PwHost* host, PwPage* page, std::size_t i)
     host->describe(page, describedOr(g_manifest->switches[i].label, "Given to the game when switched, and again after each load."));
 }
 
-// A call line's button: its Lua run when pressed.
+// A +place button: to where its Lua says, as to a saved position. No place now: said.
+void goToPlace(const xm::cry::Line& line)
+{
+    onWorker([&line] {
+        std::string out;
+        ensureDefined(g_manifest->define);
+        const auto place = lua(line.lua, out) ? xm::cry::parsePlace(out) : std::nullopt;
+        if (!place) {
+            say(std::format("{}: no place: {}", line.label, out));
+            xm::modules::sayRefused(g_host, line.label);
+            return;
+        }
+        xm::modules::positions::teleport({place->map, place->x, place->y, place->z}, line.label);
+    });
+}
+
+// The call lines' buttons: each its Lua run when pressed.
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>& calls)
 {
     xm::modules::addActions(host, page, calls,
                             [](const std::string& label) { return describedOr(label, "Through the game's own function: its interface and saves follow."); },
-                            [](const xm::cry::Line& line) { runAction(line.lua, line.label, xm::tr(line.label.c_str())); });
+                            [](const xm::cry::Line& line) {
+        if (line.place)
+            goToPlace(line);
+        else
+            runAction(line.lua, line.label, xm::tr(line.label.c_str()));
+    });
 }
 
 // ---- The levels page (the manifest's levels and level lines): a slider per level, the game's as last read. One the

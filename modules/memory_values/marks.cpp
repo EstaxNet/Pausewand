@@ -218,6 +218,7 @@ struct Asset {
     Point3 local{};        // in that map's frame
     std::uintptr_t id = 0;
     std::uintptr_t data = 0; // a +table mark's row: its data
+    std::string name = {};   // a +gather mark's: what it gives, in the game's language
 };
 std::mutex g_assetsLock;
 std::vector<std::vector<Asset>> g_assets;           // under g_assetsLock: by mark line (empty for a characters' mark)
@@ -420,10 +421,82 @@ std::unordered_map<std::uintptr_t, std::uintptr_t> treasuresLeft(std::uint32_t m
     return left;
 }
 
-// Whether the object's name starts with one of the mark's prefixes.
+// Whether the object's model's name starts with one of the mark's prefixes.
 bool named(const xm::memory::MarkLine& mark, const std::string& name)
 {
-    return std::ranges::any_of(mark.assets, [&](const std::string& prefix) { return name.starts_with(prefix); });
+    const std::string_view model = xm::memory::modelName(name);
+    return std::ranges::any_of(mark.assets, [&](const std::string& prefix) { return model.starts_with(prefix); });
+}
+
+// A text category's texts (the messages line's table), kept once the game has them; any thread (a kept one never
+// changes nor moves).
+const Texts& keptTexts(int category)
+{
+    static std::mutex lock;
+    static std::unordered_map<int, Texts> kept;
+    const std::lock_guard guard(lock);
+    if (const auto found = kept.find(category); found != kept.end())
+        return found->second;
+    Texts read = categoryTexts(category);
+    static const Texts kNone;
+    if (read.empty())
+        return kNone; // not loaded yet: asked again next time
+    return kept.emplace(category, std::move(read)).first->second;
+}
+
+// A lot's first item: its id, its kind's text category and its name there (the treasures line's names=); left unnamed
+// when not. An item the texts lack under its id is looked for without its upgrade level (the id rounded down to 100),
+// then its affinity (10000): a weapon's lot gives a variant.
+void nameLot(std::uintptr_t row, TreasureMark& mark)
+{
+    const xm::memory::Treasures& line = *g_manifest->treasures;
+    const auto id = line.itemAt ? readAs<std::int32_t>(row + *line.itemAt) : std::nullopt;
+    const auto kind = line.itemAt ? readAs<std::uint8_t>(row + line.itemKindAt) : std::nullopt;
+    const auto category = kind ? std::ranges::find(line.itemTexts, std::uint32_t{*kind}, &std::pair<std::uint32_t, int>::first) : line.itemTexts.end();
+    if (!id || *id <= 0 || category == line.itemTexts.end())
+        return;
+    mark.itemCategory = category->second;
+    mark.itemId = *id;
+    const Texts& texts = keptTexts(category->second);
+    for (const std::int32_t tried : itemIdsTried(*id))
+        if (const auto found = texts.find(tried); found != texts.end() && !xm::memory::unnamed(found->second)) {
+            mark.name = utf8(found->second);
+            return;
+        }
+}
+
+// What each model of the objects' table gives when gathered (the assets line's gather=), named, by its row; empty until
+// the game has the tables and texts. The game's models giving an unnamed item: none is placed for the player.
+std::unordered_map<std::uint64_t, std::string> g_gatherings; // under g_assetsLock
+
+// They are read, unless they were (under g_assetsLock): asked once a reading of the objects, it goes through whole tables.
+void readGatherings()
+{
+    if (!g_gatherings.empty() || !lotsRead())
+        return;
+    const auto rows = tableRows(g_manifest->assets->gatherTable);
+    for (const auto& [id, data] : rows ? *rows : ParamRows{}) {
+        const auto lot = readAs<std::int32_t>(data + g_manifest->assets->gatherLot);
+        const auto row = lot && *lot > 0 ? g_lots.find(static_cast<std::uint64_t>(*lot)) : g_lots.end();
+        TreasureMark given;
+        if (row != g_lots.end())
+            nameLot(row->second, given);
+        if (!given.name.empty())
+            g_gatherings.emplace(id, std::move(given.name));
+    }
+}
+
+// What `object`, so named, gives when gathered; "" when it gives nothing, or no more.
+std::string gatheringOf(const std::string& name, std::uintptr_t object)
+{
+    if (g_gatherings.empty())
+        return {}; // no +gather mark, or not read yet
+    const auto model = xm::memory::modelRow(name);
+    const auto found = model ? g_gatherings.find(*model) : g_gatherings.end();
+    if (found == g_gatherings.end())
+        return {};
+    const auto state = readAs<std::uint8_t>(object + g_manifest->assets->gatheredAt);
+    return state && (*state & g_manifest->assets->gatheredBit) == 0 ? found->second : std::string{};
 }
 
 // One map's objects, each one an asset mark asks for added to its line's list, and each treasure not taken to the
@@ -445,18 +518,23 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
         if (name.empty())
             continue;
         const auto treasure = left.find(*part); // its lot's row when it is a treasure not taken
-        bool given = false; // a treasure goes to one mark only
+        const std::string gathering = gatheringOf(name, *object);
+        bool given = false; // a treasure goes to one mark only, a thing to gather too
         for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
             const xm::memory::MarkLine& mark = g_manifest->marks[i];
             // An asset mark takes every object of its names; a treasure mark a treasure not given yet, of its names or
-            // (none written) of any, whose lot's row holds the mark's filters.
-            const bool assetOfMark = !mark.treasure && named(mark, name);
-            const bool treasureOfMark = mark.treasure && treasure != left.end() && !given &&
-                                        (mark.assets.empty() || named(mark, name)) && kept(treasure->second, mark);
-            if (!assetOfMark && !treasureOfMark)
+            // (none written) of any, whose lot's row holds the mark's filters; a gather mark a thing to gather the same way.
+            const bool once = mark.treasure || mark.gather;
+            if (once ? given || !(mark.assets.empty() || named(mark, name)) : !named(mark, name))
                 continue;
-            given = given || mark.treasure;
+            if (mark.treasure && (treasure == left.end() || !kept(treasure->second, mark)))
+                continue;
+            if (mark.gather && gathering.empty())
+                continue;
+            given = given || once;
             Asset asset{map, {}, *object};
+            if (mark.gather)
+                asset.name = gathering;
             if (readBytes(*part + line.position, asset.local.data(), sizeof(asset.local)))
                 out[i].push_back(asset);
         }
@@ -497,6 +575,8 @@ std::vector<std::vector<Asset>> readAssets()
             readTablePlaces(i, out[i]);
     if (!g_manifest->assets)
         return out;
+    if (std::ranges::any_of(g_manifest->marks, &xm::memory::MarkLine::gather))
+        readGatherings();
     const auto tree = addressOf(g_manifest->assets->tree);
     const auto head = tree ? readPointer(*tree) : std::nullopt;
     const auto root = head && *head ? readPointer(*head + kNodeParent) : std::nullopt;
@@ -583,14 +663,27 @@ bool assetPoints(std::size_t line, double range, const double* eye, std::vector<
             place[i] = moved[i] + ((*at)[i] - own[i]);
         if (auto point = pointWithin(place, eye, range, line, asset.id)) {
             point->bar = -1.0f;
+            point->title = asset.name;
             found.push_back(std::move(*point));
         }
     }
     return true;
 }
 
+std::function<std::vector<std::array<double, 3>>()> g_markers; // the map's markers (start)
+
 bool points(std::size_t line, double range, int, std::vector<overlay::Point>& found, std::string& error)
 {
+    if (line == g_manifest->marks.size()) { // the map's markers, whatever the range; no id: one taken off is nothing done
+        for (const auto& [x, y, z] : g_markers()) {
+            overlay::Point point{x, y, z};
+            point.line = line;
+            point.color = overlay::kMapMarkerColor;
+            point.pinned = true;
+            found.push_back(std::move(point));
+        }
+        return true;
+    }
     const xm::memory::MarkLine& mark = g_manifest->marks[line];
     const auto camera = readCamera();
     if (!camera) {
@@ -666,40 +759,6 @@ std::optional<bool> flagSet(std::uint32_t flag)
     return g_manifest->eventFlags ? eventFlag(flag) : std::nullopt;
 }
 
-// A text category's texts (the messages line's table), kept once the game has them; the caller's thread only.
-const Texts& keptTexts(int category)
-{
-    static std::unordered_map<int, Texts> kept; // tablePlaces's: the map's own thread
-    if (const auto found = kept.find(category); found != kept.end())
-        return found->second;
-    Texts read = categoryTexts(category);
-    static const Texts kNone;
-    if (read.empty())
-        return kNone; // not loaded yet: asked again next time
-    return kept.emplace(category, std::move(read)).first->second;
-}
-
-// A lot's first item: its id, its kind's text category and its name there (the treasures line's names=); left unnamed
-// when not. An item the texts lack under its id is looked for without its upgrade level (the id rounded down to 100),
-// then its affinity (10000): a weapon's lot gives a variant.
-void nameLot(std::uintptr_t row, TreasureMark& mark)
-{
-    const xm::memory::Treasures& line = *g_manifest->treasures;
-    const auto id = line.itemAt ? readAs<std::int32_t>(row + *line.itemAt) : std::nullopt;
-    const auto kind = line.itemAt ? readAs<std::uint8_t>(row + line.itemKindAt) : std::nullopt;
-    const auto category = kind ? std::ranges::find(line.itemTexts, std::uint32_t{*kind}, &std::pair<std::uint32_t, int>::first) : line.itemTexts.end();
-    if (!id || *id <= 0 || category == line.itemTexts.end())
-        return;
-    mark.itemCategory = category->second;
-    mark.itemId = *id;
-    const Texts& texts = keptTexts(category->second);
-    for (const std::int32_t tried : itemIdsTried(*id))
-        if (const auto found = texts.find(tried); found != texts.end() && !xm::memory::unnamed(found->second)) {
-            mark.name = utf8(found->second);
-            return;
-        }
-}
-
 std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t lot)
 {
     if (!g_manifest->treasures)
@@ -772,11 +831,14 @@ void addKill(const PwHost* host, PwPage* page)
     host->describe(page, xm::tr("Every enemy within 40 m dies, through the game's own death."));
 }
 
-void start(const PwHost* host, std::function<bool()> ready)
+void start(const PwHost* host, std::function<bool()> ready, std::function<std::vector<std::array<double, 3>>()> markers)
 {
+    g_markers = std::move(markers);
     overlay::Source source;
     for (const xm::memory::MarkLine& mark : g_manifest->marks)
         source.marks.push_back({mark.label, mark.icon, false});
+    if (g_manifest->mapMarker)
+        source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
     source.view = view;
     source.points = points;
     source.ready = std::move(ready);

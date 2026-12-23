@@ -31,6 +31,7 @@ namespace xm::modules::positions {
 struct Place {
     std::string map;
     double x = 0, y = 0, z = 0;
+    bool operator==(const Place&) const = default;
 };
 
 // A place's x, y and z as a teleport line's {x}, {y} and {z}: a millimetre's precision.

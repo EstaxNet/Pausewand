@@ -75,6 +75,7 @@ std::vector<std::optional<Point>> g_player;                         // by layer:
 std::optional<std::size_t> g_playerLayer;                           // the layer it is on
 bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
 std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
+bool g_placesRead = false; // under g_lock: every map file's treasures are among g_places
 bool g_started = false;
 std::map<std::uint32_t, std::uint32_t> g_foeRows; // the map's thread: each character row met in the map files, its AI's
 std::vector<Foe> g_foes;                           // named, under g_lock
@@ -540,6 +541,10 @@ void run()
             if (conversions.empty())
                 conversions = readConversions();
             readPieces(conversions);
+            if (treasureFile == treasureNames.size()) {
+                const std::lock_guard lock(g_lock);
+                g_placesRead = true;
+            }
         }
         if (!g_maps.empty() && now - characterRead >= mappage::followEvery()) {
             characterRead = now;
@@ -641,6 +646,23 @@ std::vector<Foe> foes(bool& complete)
     startOnce(); // without a Map tab too: the thread then reads the map files' foes alone
     complete = g_foesNamed;
     return g_foes;
+}
+
+std::optional<Nearest> nearestPlace(double x, double z)
+{
+    const std::lock_guard lock(g_lock);
+    startOnce();
+    if (!g_placesRead || g_places.empty()) // some thirty seconds of map files: the nearest is not known before
+        return std::nullopt;
+    const mappage::Place* best = nullptr;
+    const auto metres = [&](const mappage::Place& place) { return std::hypot(place.x - x, place.z - z); };
+    for (const mappage::Place& place : g_places.front())
+        if (place.direct && (!best || metres(place) < metres(*best)))
+            best = &place;
+    if (!best)
+        return std::nullopt;
+    return Nearest{{g_maps.front()->line->area << kMapShift, best->x, best->y, best->z},
+                   xm::trf("{} ({} m from the marker)", best->name, std::format("{:.0f}", metres(*best)))};
 }
 
 void add(const PwHost* host, PwPage* parent, Character character)

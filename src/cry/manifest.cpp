@@ -139,6 +139,8 @@ std::string crossLineError(const Manifest& manifest)
         return "level lines need a levels line";
     if (manifest.position.empty() != manifest.teleport.empty())
         return "position and teleport lines come together";
+    if (manifest.position.empty() && std::ranges::any_of(manifest.worldCalls, &Line::place))
+        return "a button +place needs the position and teleport lines";
     const int inventory = !manifest.carried.empty() + !manifest.catalog.empty() + !manifest.give.empty() + !manifest.remove.empty();
     if (inventory != 0 && inventory != 4)
         return "the inventory needs carried, catalog, give and remove lines";
@@ -179,18 +181,23 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return said(key + " <label> <Lua>");
             rows->push_back({row->label, row->quoted, row->payload, false});
         } else if (key == "button") {
-            // +console: one of the game's console commands rather than Lua, on the World page.
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"pick"}, {"console"}, why);
+            // +console: one of the game's console commands rather than Lua, on the World page; +place: its Lua gives where
+            // the character goes.
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"pick"}, {"console", "place"}, why);
             if (!row)
-                return said("button [world] [+console] [pick=time|weather|season] <label> <Lua or console command>");
+                return said("button [world] [+console | +place] [pick=time|weather|season] <label> <Lua or console command>");
             if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
                 return bad(syntax::kPickUsage);
             const bool world = row->page == syntax::Page::World, console = row->flags.contains("console");
             if (console && !world)
                 return bad("button +console: on the World page only (button world <label> +console ...)");
+            const bool place = row->flags.contains("place");
+            if (place && (!world || console || !row->option("pick").empty()))
+                return bad("button +place: a World page button of its own, in Lua (button world <label> +place <Lua>)");
             auto& list = console ? manifest.commands : world ? manifest.worldCalls : manifest.calls;
             list.push_back({row->label, row->quoted, row->payload, false});
             list.back().pick = row->option("pick");
+            list.back().place = place;
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {}, {"console", "object"}, why);
             if (!row)

@@ -22,6 +22,7 @@
 #include "red3/files.hpp"
 #include "red3/bindings.hpp"
 #include "red3/manifest.hpp"
+#include "memory/landing.hpp"
 #include "memory/manifest.hpp"
 #include "memory/texts.hpp"
 #include "memory/timeact.hpp"
@@ -3908,6 +3909,36 @@ static void memoryTexts()
     CHECK(xm::memory::parseTexts(std::span<const std::uint8_t>(file.data(), 8), kLoadedAt).empty()); // no header
 }
 
+// A character sent far: lifted as it falls, let go once held, walking off, or after a minute without a ground.
+static void landing()
+{
+    using namespace std::chrono_literals;
+    using xm::memory::Landing;
+    const std::chrono::steady_clock::time_point start{};
+    xm::memory::Lander lander(start);
+    CHECK(lander.look(start + 16ms, 0.1, 0) == Landing::Wait);
+    CHECK(lander.look(start + 900ms, 0.6, 0) == Landing::Lift && lander.look(start + 1800ms, -1.4, 0) == Landing::Wait); // counted from the lift
+    CHECK(!lander.gone(start + 1850ms) && xm::memory::Lander(start).gone(start + 60s)); // back at the title screen: given up
+    CHECK(lander.look(start + 2700ms, -1.1, 0) == Landing::Wait && lander.look(start + 2900ms, -1.1, 0) == Landing::Done);
+    xm::memory::Lander walking(start);
+    for (const auto early : {4ms, 8ms, 12ms, 16ms})
+        CHECK(walking.look(start + early, 40, 500) == Landing::Wait); // still where it was
+    CHECK(walking.look(start + 20ms, 0, 0) == Landing::Wait && walking.look(start + 24ms, 3, 256) == Landing::Wait && // one look aside: not yet
+          walking.look(start + 32ms, 3, 0) == Landing::Lift);
+    CHECK(walking.look(start + 48ms, 1, 3) == Landing::Wait && walking.look(start + 64ms, 1, 3) == Landing::Wait &&
+          walking.look(start + 80ms, 1, 3) == Landing::Done);
+    xm::memory::Lander groundless(start);
+    CHECK(groundless.look(start + 59s, 1, 0) == Landing::Lift && groundless.look(start + 60s, 1, 0) == Landing::Done);
+    // The ground 1.3 m under the place (saved while riding): lifted once, then left to stand there.
+    xm::memory::Lander above(start);
+    CHECK(above.look(start + 300ms, 0.6, 0) == Landing::Lift && above.look(start + 600ms, -0.5, 0) == Landing::Wait);
+    CHECK(above.look(start + 1100ms, 1.3, 0) == Landing::Wait && above.look(start + 1500ms, 1.3, 0) == Landing::Wait && // held from 1100 ms
+          above.look(start + 2100ms, 1.3, 0) == Landing::Done);
+    xm::memory::Lander falling(start);
+    CHECK(falling.look(start + 300ms, 0.6, 0) == Landing::Lift && falling.look(start + 1300ms, 1.9, 0) == Landing::Wait && // still sinking
+          falling.look(start + 1350ms, 2.1, 0) == Landing::Lift);
+}
+
 // The Add items page's lines: texts, tables, groups and the function giving them, and the catalog's naming rules.
 static void memoryCatalog()
 {
@@ -3993,6 +4024,21 @@ static void memoryCatalog()
     // Asset marks: objects placed on the maps, with the assets line and the map frames.
     const std::string assetsHead = namesHead + "position World 1A4C0 120 48 50\narea tile=256 World 1A4C0 5B0\nlocated World 1A4C0 5A0\n"
                                                "base Geom 4C 39 3D ?? ?? ?? ??\nassets Geom 20 list=290 part=48 position=20\n";
+    std::string mountHead = assetsHead;
+    mountHead.replace(mountHead.find("World 1A4C0 120 48 50\n"), 22, "World 1A4C0 120 48 50 mount=World,1CD10,20\n");
+    const std::string twoMarks = "mark Enemies icon=swords +hostile byte@6C=6\nmark Chests icon=chest +asset OBJ012_630\n";
+    const auto mounted = memoryLines(mountHead + twoMarks);
+    CHECK(mounted && mounted->mount && mounted->mount->base == "World" && mounted->mount->hops == std::vector<std::uint32_t>({0x1CD10, 0x20}) &&
+          mounted->position->hops.size() == 4);
+    std::string saveHead = mountHead;
+    saveHead.replace(saveHead.find("mount=World,1CD10,20"), 20, "nosave=World,A4:2");
+    const auto unsaved = memoryLines(saveHead + twoMarks);
+    CHECK(unsaved && !unsaved->mount && unsaved->noSave && unsaved->noSave->base == "World" &&
+          unsaved->noSave->hops == std::vector<std::uint32_t>({0xA4}) && unsaved->noSaveBit == 4);
+    saveHead.replace(saveHead.find("nosave=World,A4:2"), 17, "nosave=World,A4:9"); // no such bit
+    CHECK(!memoryLines(saveHead + twoMarks) && error.contains("[nosave=<base>,<hex>,...:<bit>]"));
+    mountHead.replace(mountHead.find("mount=World,1CD10,20"), 20, "mount=World");
+    CHECK(!memoryLines(mountHead + twoMarks) && error.contains("[mount=<base>,<hex>,...]"));
     const auto chests = memoryLines(assetsHead + "mark Enemies icon=swords +hostile byte@6C=6\nmark Chests icon=chest +asset OBJ012_630 OBJ100_10\n");
     CHECK(chests && chests->assets && chests->assets->list == 0x290 && chests->assets->part == 0x48 && chests->assets->position == 0x20 &&
           chests->marks.size() == 2 && chests->marks[1].assets == std::vector<std::string>({"OBJ012_630", "OBJ100_10"}));
@@ -4041,6 +4087,23 @@ static void memoryCatalog()
                                        "LotTable_map@80\nmark Items icon=bag +treasure *\n";
     noTexts.erase(noTexts.find("messages Texts 8 0\n"), std::string_view("messages Texts 8 0\n").size());
     CHECK(!memoryLines(noTexts) && error.contains("names="));
+    // Gather marks: the objects whose model gives a lot, not gathered yet.
+    std::string gatherHead = treasuresHead;
+    gatherHead.replace(gatherHead.find("list=290 part=48 position=20"), 28, "list=290 part=48 position=20 gather=ObjectTable@B8 gathered=26B:4");
+    gatherHead.replace(gatherHead.find("LotTable_map@80"), 15, "position=20 names=0@20:1=10 LotTable_map@80");
+    const std::string gatherMarks = "mark Stones icon=stone +gather OBJ012_86 OBJ012_87\nmark Herbs icon=leaf +gather *\nmark Items icon=bag +treasure *\n";
+    const auto gathers = memoryLines(gatherHead + gatherMarks);
+    CHECK(gathers && gathers->assets->gatherTable == "ObjectTable" && gathers->assets->gatherLot == 0xB8 && gathers->assets->gatheredAt == 0x26B &&
+          gathers->assets->gatheredBit == 0x10 && gathers->marks[0].gather && gathers->marks[0].assets.size() == 2 && gathers->marks[1].gather &&
+          gathers->marks[1].assets.empty() && gathers->marks[1].objects() && !gathers->marks[2].gather);
+    CHECK(!memoryLines(treasuresHead + gatherMarks) && error.contains("mark +gather: needs the assets line's gather="));
+    CHECK(!memoryLines(gatherHead + "mark Herbs icon=leaf +gather * OBJ012_86\n") && !memoryLines(gatherHead + "mark Herbs +gather *\n"));
+    std::string halfGather = gatherHead;
+    halfGather.replace(halfGather.find(" gathered=26B:4"), 15, "");
+    CHECK(!memoryLines(halfGather + gatherMarks) && error.contains("[gather=<Table>@<hex> gathered=<hex>:<bit>]"));
+    CHECK(xm::memory::modelRow("OBJ012_630_9004") == 12630u && xm::memory::modelRow("m60_43_40_00-OBJ004_853_1007") == 4853u &&
+          xm::memory::modelName("m60_43_40_00-OBJ004_853_1007") == "OBJ004_853_1007" && xm::memory::modelName("OBJ012_630") == "OBJ012_630" &&
+          !xm::memory::modelRow("OBJ012") && !xm::memory::modelRow("") && !xm::memory::modelRow("c1000_9000"));
     // A map page: its tiles in the archives, the pieces of the map obtained by their event flags.
     const std::string mapHead = treasuresHead + "mark Items icon=bag +treasure *\narchives Data0 Data1\n";
     const std::string mapLine = "worldmap \"Far Lands\" area=3C world=8000,7000,0.25 tiles=/menu/t.tpfbhd,/menu/t.tpfbdt "
@@ -4069,6 +4132,13 @@ static void memoryCatalog()
           layered->worldMaps[0].only.empty() && layered->mapFrames && layered->mapFrames->table == "FrameTable" &&
           layered->mapFrames->from == 4 && layered->mapFrames->fromPosition == 8 && layered->mapFrames->to == 0x14 &&
           layered->mapFrames->toPosition == 0x18);
+    const auto beacons = memoryLines(mapHead + mapLine + "map marker Flags at=68,118 count=10 layer=100 world=7040,16512.5\n");
+    CHECK(beacons && beacons->mapMarker && beacons->mapMarker->list.base == "Flags" && beacons->mapMarker->list.hops == std::vector<std::uint32_t>({0x68, 0x118}) &&
+          beacons->mapMarker->count == 10 && beacons->mapMarker->layer == 0x100 && beacons->mapMarker->x == 7040 && beacons->mapMarker->z == 16512.5);
+    for (const char* wrong : {"Flags at=68 count=0 layer=100 world=1,2", "Flags at=68 count=10 layer=100 world=1", "Flags at=68 count=10 world=1,2",
+                              "at=68 count=10 layer=100 world=1,2", "Flags 68 count=10 layer=100 world=1,2", "Flags at=68 count=10 layer=100 world=1,2 size=4"})
+        CHECK(!memoryLines(mapHead + mapLine + "map marker " + wrong + "\n") && error.contains("map marker <base>"));
+    CHECK(!memoryLines(mapHead + "map marker Flags at=68 count=10 layer=100 world=1,2\n") && error.contains("map marker goes with worldmap"));
     CHECK(!memoryLines(mapHead + mapLine + "map frames T from=4 to=14:18\n") && error.contains("map frames <Table>"));
     CHECK(!memoryLines(mapHead + "map frames T from=4:8 to=14:18\n") && error.contains("map frames goes with worldmap"));
     CHECK(!memoryLines(mapHead + mapLine + "mapframes T from=4:8 to=14:18\n") && error.contains("unknown line kind")); // the older kind: gone
@@ -5183,6 +5253,13 @@ static void cryManifest()
     const auto commands = cryLines("button world \"Unlock fast travel\" +console wh_test_showPlaces fasttravel\n");
     CHECK(commands && commands->commands.size() == 1 && commands->commands[0].label == "Unlock fast travel" &&
           commands->commands[0].lua == "wh_test_showPlaces fasttravel");
+    // A button +place: on the World page, in Lua, with the position and teleport lines.
+    const std::string there = "position return here()\nteleport go({x}, {y}, {z})\n";
+    const auto placed = cryLines((there + "button world \"To the flag\" +place return flag()\n").c_str());
+    CHECK(placed && placed->worldCalls.size() == 1 && placed->worldCalls[0].place && placed->worldCalls[0].lua == "return flag()");
+    CHECK(!cryLines("button world Flag +place return flag()\n"));
+    for (const char* line : {"button Flag +place return flag()\n", "button world Flag +place +console flag\n"})
+        CHECK(!cryLines((there + line).c_str()));
     CHECK(!cryLines("levels 0 Skills\n"));
     const auto plain = cry::parseLevel("14"), named = cry::parseLevel("14\tÉpée");
     CHECK(plain && plain->first == 14 && plain->second.empty());
@@ -5727,6 +5804,7 @@ int main()
     red3Manifest();
     memoryManifest();
     memoryMapFiles();
+    landing();
     memoryCatalog();
     memoryTexts();
     memoryArchives();

@@ -278,6 +278,11 @@ bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const st
 std::string pictureName(const std::string& pattern, std::uint32_t icon);
 // A worldmap line's picture name for a tile: {level}, {x} and {y} (two digits) and {mask} (eight hex digits) put in.
 std::string mapTileName(const std::string& pattern, std::size_t level, std::uint32_t x, std::uint32_t y, std::uint32_t mask);
+// A placed object's name from its model's on: "<part>-OBJ012_630_1" is OBJ012_630_1.
+std::string_view modelName(std::string_view name);
+// The row a placed object's model has in the objects' table, from its name: "OBJ012_630_9004" (or "<part>-OBJ012_630_1") is
+// 12630, its first number a thousand times and its second; none for another name.
+std::optional<std::uint32_t> modelRow(std::string_view name);
 // Whether a name ends " +<digits>" (a better copy of another item).
 bool leveled(std::u16string_view name);
 // Whether the game names nothing: no text, a placeholder ("[ERROR]..."), or only spaces.
@@ -459,6 +464,7 @@ struct MarkLine {
     std::vector<ItemFilter> filters; // byte@ / u16@ of the character (of a +treasure mark: of the lot's row)
     enum class Named { Any, Named, Unnamed } named = Named::Any; // +named / +unnamed: by the characters line's name=
     std::vector<std::string> assets; // +asset: the assets line's objects whose name starts with one of them, not characters
+    bool gather = false;             // +gather: the assets line's objects to gather, by `assets` (none, written *: the rest)
     bool treasure = false;           // +treasure: the treasures not taken, by `assets` (none, written *: those no earlier mark takes)
     // +table: the rows of a params table, each a place on the maps: its map (three bytes at `map`: the map, the tile's
     // column and row) and its position there (three floats at `position`); `filters` on the row (sites of grace);
@@ -473,7 +479,7 @@ struct MarkLine {
         int regionCategory = 0;
     };
     std::optional<Table> table;
-    bool objects() const { return !assets.empty() || treasure || table; } // the maps' objects or places, not characters
+    bool objects() const { return !assets.empty() || gather || treasure || table; } // the maps' objects or places, not characters
 };
 
 // The eventflags line: where the game's event flags are read.
@@ -537,6 +543,11 @@ struct FoeSummon {
 struct Assets {
     Place tree;                                 // holds the tree's head node pointer
     std::uint32_t list = 0, part = 0, position = 0; // in a map's value, an object, its part
+    // gather= and gathered=, for +gather marks: the objects' table (modelRow) and where its rows hold the lot a model gives
+    // when gathered; the object's byte and the mask of its bit set once it is.
+    std::string gatherTable;
+    std::uint32_t gatherLot = 0, gatheredAt = 0;
+    std::uint8_t gatheredBit = 0;
 };
 
 inline constexpr std::size_t kMostTalkNumbers = 8; // a talk line's numbers, at most: the game's events take a few
@@ -553,6 +564,9 @@ struct Manifest {
     std::vector<Multiplier> multipliers;
     std::vector<Raise> raises;           // raise lines: with params
     std::optional<Place> position, area; // position and area lines: both or neither
+    std::optional<Place> mount;          // the position line's mount=: the mount's place, which its rider's follows
+    std::optional<Place> noSave;         // the position line's nosave=: the byte whose bit forbids the game to save
+    std::uint8_t noSaveBit = 0;          // that bit, as a mask
     std::optional<Place> located;        // the located line: with position
     std::optional<Place> title;          // the title line: with position
     std::uint32_t tile = 0;              // the area line's tile size, 0 without
@@ -596,6 +610,14 @@ struct Manifest {
         std::uint32_t from = 0, fromPosition = 0, to = 0, toPosition = 0; // offsets in a row
     };
     std::optional<MapFrames> mapFrames;
+    // The map marker line: the list of the markers the player set on the game's map (16 bytes each: its
+    // number, -1 none, x, y down, the layer it was set on).
+    struct MapMarker {
+        Place list;
+        std::uint32_t count = 0, layer = 0; // the list's length; the first worldmap line's layer, as an entry says it
+        double x = 0, z = 0;                // world=: a marker lies at x + its own, z - its own, from the map's corner
+    };
+    std::optional<MapMarker> mapMarker; // with the first worldmap line
     std::optional<Camera> camera;         // camera line: with characters and mark lines
     std::optional<FreeCamera> freeCamera; // freecamera lines: with the camera line
     std::optional<Characters> characters; // characters line

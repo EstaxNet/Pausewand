@@ -53,6 +53,8 @@
 //     switch [world] <label> +object <class> <hex>=<n>   a switch holding a number (64 bits) at that offset of the one
 //                                       object of that class (its RTTI name, "C_Table@module@game") the engine's library
 //                                       keeps: a table's count of rows at 0, the table empty; its own given back when off
+//     button world <label> +place <Lua>  a button moving the character to the place its Lua returns, "x y z map" as the
+//                                       position line does (nothing: none now), as to a saved position
 //     button world <label> +console <console command>   a button running one of the game's console commands,
 //                                       cheat-protected ones too (the engine's dev mode on while it runs)
 //
@@ -127,6 +129,7 @@ struct Line {
     bool whole = false; // the label was quoted: the row's whole text
     std::string lua;
     bool onPlayerPage = false; // a switch line without world: on the Player page
+    bool place = false; // a button +place: its Lua returns where the character goes, as the position line does
     std::string pick; // a button's pick= (time, weather, season): one option of that action choice rather than a row
     bool console = false;      // a switch +console: `lua` and `off` are console commands, run with the dev mode on
     std::string off;           // a switch +console's command when switched off

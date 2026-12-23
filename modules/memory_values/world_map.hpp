@@ -48,6 +48,14 @@ struct Foe {
 // if the Map tab did not yet. Any thread.
 std::vector<Foe> foes(bool& complete);
 
+// The place of the first worldmap line's map the character can be moved to (a site to travel to, a treasure) nearest to x
+// and z there, its name with how far it is; none until the map's thread, started if it was not, has read them. Any thread.
+struct Nearest {
+    Where where;
+    std::string name;
+};
+std::optional<Nearest> nearestPlace(double x, double z);
+
 // A drawing page under `parent` (the menu's root: a tab of its own), each worldmap line one of its layers: the map, the
 // character and the +table marks' places on it, those in a dungeon through the mapframes line; a place clicked is
 // picked, clicked again the character goes there (on the layer's own map).

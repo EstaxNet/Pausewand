@@ -83,11 +83,27 @@ std::optional<std::pair<Kind, std::uint32_t>> heldValue(std::string_view text)
     return std::pair{*kind, static_cast<std::uint32_t>(*value)};
 }
 
+// Two words apart at `separator` ("a,b"), none without it or with an empty side.
+std::optional<std::pair<std::string, std::string>> splitAt(const std::string& text, char separator)
+{
+    const std::size_t at = text.find(separator);
+    if (at == std::string::npos || at == 0 || at + 1 == text.size())
+        return std::nullopt;
+    return std::pair(text.substr(0, at), text.substr(at + 1));
+}
+
 // A bit's number, 0 to 7; none past a byte's.
 std::optional<std::uint8_t> bitNumber(std::string_view digits)
 {
     const auto n = wholeNumber<std::uint32_t>(digits);
     return n && *n < kBitsInByte ? std::optional(static_cast<std::uint8_t>(*n)) : std::nullopt;
+}
+
+// The same as a byte's mask.
+std::optional<std::uint8_t> bitMask(std::string_view digits)
+{
+    const auto bit = bitNumber(digits);
+    return bit ? std::optional(static_cast<std::uint8_t>(1u << *bit)) : std::nullopt;
 }
 
 // A "bit:<n>" word's bit; none for another word, or a bit past a byte's.
@@ -305,6 +321,26 @@ bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const st
     return true;
 }
 
+std::string_view modelName(std::string_view name)
+{
+    return name.substr(name.rfind('-') + 1); // none: npos + 1, the whole name
+}
+
+std::optional<std::uint32_t> modelRow(std::string_view name)
+{
+    constexpr std::uint32_t kKinds = 1000; // a kind's models
+    name = modelName(name);
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    name.remove_prefix(static_cast<std::size_t>(std::ranges::find_if(name, digit) - name.begin()));
+    const std::size_t second = name.find('_');
+    if (second == std::string_view::npos)
+        return std::nullopt;
+    const auto kind = wholeNumber<std::uint32_t>(name.substr(0, second));
+    name.remove_prefix(second + 1);
+    const auto model = wholeNumber<std::uint32_t>(name.substr(0, name.find('_')));
+    return kind && model && *kind < kKinds && *model < kKinds ? std::optional(*kind * kKinds + *model) : std::nullopt;
+}
+
 std::string mapTileName(const std::string& pattern, std::size_t level, std::uint32_t x, std::uint32_t y, std::uint32_t mask)
 {
     std::string name = pattern;
@@ -491,15 +527,14 @@ std::optional<std::vector<TableField>> tableFieldsOf(const std::vector<std::stri
 std::optional<TableField> raisedFieldOf(std::string_view word)
 {
     const std::size_t equal = word.find('=');
-    constexpr std::string_view kBit = "bit:";
-    if (equal != std::string_view::npos && word.starts_with(kBit)) { // bit:<n>@<hex>=<0|1>: one bit of a byte
+    if (equal != std::string_view::npos && word.starts_with(kBitValue)) { // bit:<n>@<hex>=<0|1>: one bit of a byte
         const std::size_t at = word.find('@');
-        const auto bit = at < equal ? wholeNumber<std::uint32_t>(word.substr(kBit.size(), at - kBit.size())) : std::nullopt;
-        const auto offset = bit ? wholeNumber<std::uint32_t>(word.substr(at + 1, equal - at - 1), 16) : std::nullopt;
+        const auto mask = at < equal ? bitMask(word.substr(kBitValue.size(), at - kBitValue.size())) : std::nullopt;
+        const auto offset = mask ? wholeNumber<std::uint32_t>(word.substr(at + 1, equal - at - 1), 16) : std::nullopt;
         const auto value = wholeNumber<std::uint32_t>(word.substr(equal + 1));
-        if (!offset || *bit > 7 || !value || *value > 1)
+        if (!offset || !value || *value > 1)
             return std::nullopt;
-        return TableField{TableField::Width::Byte, *offset, *value, static_cast<std::uint8_t>(1u << *bit)};
+        return TableField{TableField::Width::Byte, *offset, *value, *mask};
     }
     auto field = equal == std::string_view::npos ? std::nullopt : tableFieldOf(word.substr(0, equal));
     if (!field)
@@ -694,6 +729,9 @@ std::string overlayError(const Manifest& manifest)
         return "treasures: needs a params line (the lots' table)";
     if (manifest.treasures && manifest.treasures->itemAt && !manifest.messages)
         return "treasures names=: needs a messages line (the game's texts naming the lots' items)";
+    if (std::ranges::any_of(manifest.marks, &MarkLine::gather) &&
+        !(manifest.assets && !manifest.assets->gatherTable.empty() && manifest.treasures && manifest.treasures->itemAt))
+        return "mark +gather: needs the assets line's gather= and the treasures line's names= (what each gives)";
     if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table.has_value(); }) &&
         !(manifest.params && manifest.tile && manifest.located && manifest.position))
         return "mark +table: needs params, position, area with tile= and located lines (each row's map turned into the character's)";
@@ -976,10 +1014,23 @@ std::optional<std::uint32_t> takeHex(std::vector<std::string>& words, std::strin
 std::optional<Assets> assetsOf(std::vector<std::string> words)
 {
     const auto list = takeHex(words, "list"), part = takeHex(words, "part"), position = takeHex(words, "position");
+    const auto gatherText = takeOption(words, "gather"), gatheredText = takeOption(words, "gathered");
+    Assets assets;
+    if (gatherText || gatheredText) { // "<table>@<hex>" and "<hex>:<bit>", together
+        const auto gather = gatherText ? splitAt(*gatherText, '@') : std::nullopt;
+        const auto gathered = gatheredText ? splitAt(*gatheredText, ':') : std::nullopt;
+        const auto lot = gather ? wholeNumber<std::uint32_t>(gather->second, 16) : std::nullopt;
+        const auto at = gathered ? wholeNumber<std::uint32_t>(gathered->first, 16) : std::nullopt;
+        const auto mask = gathered ? bitMask(gathered->second) : std::nullopt;
+        if (!lot || !at || !mask)
+            return std::nullopt;
+        assets.gatherTable = gather->first, assets.gatherLot = *lot, assets.gatheredAt = *at, assets.gatheredBit = *mask;
+    }
     const auto tree = list && part && position ? placeOf(words) : std::nullopt;
     if (!tree)
         return std::nullopt;
-    return Assets{*tree, *list, *part, *position};
+    assets.tree = *tree, assets.list = *list, assets.part = *part, assets.position = *position;
+    return assets;
 }
 
 // An eventflags line, "<place> divisor=<hex> size=<hex> blocks=<hex> tree=<hex>"; none when it does not read.
@@ -1141,7 +1192,7 @@ std::optional<TreasureFiles> treasureFilesOf(const std::vector<std::string>& wor
     return files;
 }
 
-constexpr std::string_view kEveryTreasure = "*"; // a +treasure mark's word for every treasure no earlier mark takes
+constexpr std::string_view kTheRest = "*"; // a +treasure or +gather mark's word for all no earlier mark takes
 
 // A mark's filter, on one of a row's fields (byte@ or u16@); none for another word.
 std::optional<ItemFilter> rowFilter(const std::string& word)
@@ -1152,11 +1203,19 @@ std::optional<ItemFilter> rowFilter(const std::string& word)
     return filter;
 }
 
+// A mark's prefixes, or * alone for the rest: none kept then. Whether they read: a * among others does not.
+bool takeRest(std::vector<std::string>& prefixes)
+{
+    if (prefixes == std::vector<std::string>{std::string(kTheRest)})
+        prefixes.clear();
+    return !std::ranges::contains(prefixes, kTheRest);
+}
+
 // A mark line's switch; none with `why` when it does not read.
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "map", "position", "name", "region"},
-                                 {"hostile", "named", "unnamed", "asset", "treasure", "table"}, why);
+                                 {"hostile", "named", "unnamed", "asset", "gather", "treasure", "table"}, why);
     if (!row)
         return std::nullopt;
     MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
@@ -1171,9 +1230,9 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
             const std::string text = row->option(option);
             if (text.empty())
                 return true;
-            const std::size_t colon = text.find(':');
-            at = colon != std::string::npos ? wholeNumber<std::uint32_t>(std::string_view(text).substr(0, colon), 16) : std::nullopt;
-            const auto number = colon != std::string::npos ? wholeNumber<int>(std::string_view(text).substr(colon + 1)) : std::nullopt;
+            const auto parts = splitAt(text, ':');
+            at = parts ? wholeNumber<std::uint32_t>(parts->first, 16) : std::nullopt;
+            const auto number = parts ? wholeNumber<int>(parts->second) : std::nullopt;
             category = number.value_or(-1);
             return at && category >= 0;
         };
@@ -1206,6 +1265,15 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
         }
         return mark;
     }
+    if (row->flags.contains("gather")) { // the objects to gather: their names' prefixes, or * for the rest
+        mark.gather = true;
+        mark.assets = wordsOf(row->payload);
+        if (row->flags.size() != 1 || mark.icon.empty() || !takeRest(mark.assets)) {
+            why = "+gather <prefix>...|* with an icon, and no other flag";
+            return std::nullopt;
+        }
+        return mark;
+    }
     if (row->flags.contains("treasure")) { // the treasures not taken: their objects' names' prefixes, or * for the rest
         mark.treasure = true;
         const std::string usage = "+treasure <prefix>...|* [byte@<hex>=<n>,...|u16@<hex>=<n>,...] with an icon, and no other flag";
@@ -1221,9 +1289,7 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
             }
             mark.filters.push_back(*filter);
         }
-        if (mark.assets == std::vector<std::string>{std::string(kEveryTreasure)})
-            mark.assets.clear();
-        if (row->flags.size() != 1 || mark.icon.empty() || std::ranges::contains(mark.assets, kEveryTreasure)) {
+        if (row->flags.size() != 1 || mark.icon.empty() || !takeRest(mark.assets)) {
             why = usage;
             return std::nullopt;
         }
@@ -1280,15 +1346,6 @@ std::optional<std::vector<std::uint32_t>> numbersOf(std::string_view text, std::
 
 constexpr std::string_view kWorldMapUsage = "worldmap <label> area=<hex> world=<x>,<z>,<scale> tiles=<index>,<data> "
                                             "masks=<path>:<n> levels=<f>[:<du>:<dv>],... pieces=<Table>:<ids> flag=<hex> <name with {level} {x} {y} {mask}>";
-
-// Two words apart at `separator` ("a,b"), none without it or with an empty side.
-std::optional<std::pair<std::string, std::string>> splitAt(const std::string& text, char separator)
-{
-    const std::size_t at = text.find(separator);
-    if (at == std::string::npos || at == 0 || at + 1 == text.size())
-        return std::nullopt;
-    return std::pair(text.substr(0, at), text.substr(at + 1));
-}
 
 std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::string& why)
 {
@@ -1388,6 +1445,25 @@ std::optional<Manifest::MapFrames> mapFramesOf(const std::string& rest, std::str
     return Manifest::MapFrames{words[0], from->first, from->second, to->first, to->second};
 }
 
+constexpr std::string_view kMapMarkerUsage = "map marker <base> at=<hex>[,<hex>]... count=<n> layer=<hex> world=<x>,<z>";
+
+std::optional<Manifest::MapMarker> mapMarkerOf(const std::vector<std::string>& words, std::string& why)
+{
+    constexpr std::uint32_t kMostMarkers = 256;
+    auto [options, flags, rest] = optionsOf(words);
+    const auto count = wholeNumber<std::uint32_t>(options["count"]), layer = wholeNumber<std::uint32_t>(options["layer"], 16);
+    const auto world = splitAt(options["world"], ',');
+    const auto x = world ? wholeNumber<double>(world->first) : std::nullopt, z = world ? wholeNumber<double>(world->second) : std::nullopt;
+    auto list = hopsOf(options["at"]);
+    constexpr std::size_t kOptions = 4; // each asked for above
+    if (rest.size() != 1 || !flags.empty() || options.size() != kOptions || !list || !count || *count == 0 || *count > kMostMarkers || !layer || !x || !z) {
+        why = std::string(kMapMarkerUsage);
+        return std::nullopt;
+    }
+    list->base = rest.front();
+    return Manifest::MapMarker{.list = *list, .count = *count, .layer = *layer, .x = *x, .z = *z};
+}
+
 // What the lines say together that no single one does: every base named exists, each page's lines are all there, the
 // functions are code; "" when the manifest holds.
 std::string crossLineError(const Manifest& manifest, const std::vector<std::pair<int, std::string>>& placeBases)
@@ -1445,6 +1521,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "worldmap needs the archives, params and eventflags lines, and an area line with tile=";
     if (manifest.mapFrames && manifest.worldMaps.empty())
         return "map frames goes with worldmap lines";
+    if (manifest.mapMarker && (manifest.worldMaps.empty() || !manifest.position || !manifest.characters))
+        return "map marker goes with worldmap lines, a position line and the Overlay page's";
     if (manifest.pictures && (manifest.archives.empty() || !manifest.catalog()))
         return "pictures needs an archives line and the Add items page's lines";
     if (manifest.freeCamera && (manifest.freeCamera->view.base.empty() || manifest.freeCamera->move.base.empty() || !manifest.camera))
@@ -1470,7 +1548,7 @@ constexpr Aspects kAspects[] = {
     {"freecamera", "freecamera", {{{"move", "freecameramove"}, {"actions", "freecameraactions"}, {"hold", "freecamerahold"}}}},
     {"summoner", "summon", {{{"keep", "summonkeep"}, {"remove", "unsummon"}, {}}}},
     {"foes", "foes", {{{"summon", "foesummon"}, {"pictures", "foepictures"}, {}}}},
-    {"map", "", {{{"frames", "mapframes"}, {}, {}}}},
+    {"map", "", {{{"frames", "mapframes"}, {"marker", "mapmarker"}, {}}}},
 };
 
 // A line's kind and rest as the code below reads them: an aspect's line turned into its inner kind's; false, with why,
@@ -1687,6 +1765,26 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 manifest.tile = *size;
                 words.erase(words.begin());
             }
+            const auto optionPlace = [&](const std::string& text) { // "<base>,<hop>,<hop>..."
+                const auto path = splitAt(text, ',');
+                auto place = path ? hopsOf(path->second) : std::nullopt;
+                if (place) {
+                    place->base = path->first;
+                    placeBases.emplace_back(line.number, path->first);
+                }
+                return place;
+            };
+            const auto mount = key == "position" ? takeOption(words, "mount") : std::nullopt;
+            const auto noSave = key == "position" ? takeOption(words, "nosave") : std::nullopt; // "<base>,<hop>...:<bit>"
+            if (mount)
+                manifest.mount = optionPlace(*mount);
+            if (const auto parts = noSave ? splitAt(*noSave, ':') : std::nullopt)
+                if (const auto mask = bitMask(parts->second)) {
+                    manifest.noSave = optionPlace(parts->first);
+                    manifest.noSaveBit = *mask;
+                }
+            if ((mount && !manifest.mount) || (noSave && !manifest.noSave))
+                return bad(std::format("position {} [mount=<base>,<hex>,...] [nosave=<base>,<hex>,...:<bit>]", kPlaceUsage));
             const auto place = placed(words);
             if (!place)
                 return bad(std::format("{} {}", key, kPlaceUsage));
@@ -1757,7 +1855,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "assets") {
             auto assets = assetsOf(wordsOf(rest));
             if (!assets)
-                return bad(std::format("assets {} list=<hex> part=<hex> position=<hex>", kPlaceUsage));
+                return bad(std::format("assets {} list=<hex> part=<hex> position=<hex> [gather=<Table>@<hex> gathered=<hex>:<bit>]", kPlaceUsage));
             placeBases.emplace_back(line.number, assets->tree.base);
             manifest.assets = std::move(*assets);
         } else if (key == "eventflags") {
@@ -1934,6 +2032,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!frames)
                 return bad(why);
             manifest.mapFrames = std::move(*frames);
+        } else if (key == "mapmarker") {
+            auto marker = mapMarkerOf(wordsOf(rest), why);
+            if (!marker)
+                return bad(why);
+            placeBases.emplace_back(line.number, marker->list.base);
+            manifest.mapMarker = std::move(*marker);
         } else if (key == "pictures") {
             const std::vector<std::string> words = wordsOf(rest);
             if (words.size() != 3 || words[2].find(kIconField) == std::string::npos)

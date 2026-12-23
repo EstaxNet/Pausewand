@@ -4,6 +4,7 @@
 
 #include "core/detour.hpp"
 #include "core/i18n.hpp"
+#include "memory/landing.hpp"
 #include "memory/manifest.hpp"
 #include "memory/timeact.hpp"
 #include "pack/pack.hpp"
@@ -29,9 +30,11 @@
 #include <bit>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <deque>
 #include <format>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -627,17 +630,157 @@ std::optional<Coordinates> positionOf(const xm::modules::positions::Place& place
     return xyz;
 }
 
-// The character set at `place` (positionOf).
+// The mount moved as its rider will be, from `from` to `to`: ridden, it is what holds the rider's place. Only when the
+// character is on it: right under it.
+void moveMount(const Coordinates& from, const Coordinates& to)
+{
+    constexpr float kAside = 1, kUnder = 3; // metres
+    const auto at = g_manifest->mount ? addressOf(*g_manifest->mount) : std::nullopt;
+    auto mount = at ? coordinatesAt(*g_manifest->mount) : std::nullopt;
+    if (!mount || std::abs((*mount)[0] - from[0]) > kAside || std::abs((*mount)[1] - from[1]) > kUnder || std::abs((*mount)[2] - from[2]) > kAside)
+        return;
+    for (std::size_t i = 0; i < kCoordinates; ++i)
+        (*mount)[i] += to[i] - from[i];
+    writeBytes(*at, mount->data(), sizeof(*mount));
+}
+
+// The character's position line set to `to`, its mount with it.
+bool setCharacter(const Coordinates& to)
+{
+    const auto from = coordinatesAt(*g_manifest->position);
+    const auto at = addressOf(*g_manifest->position);
+    if (!from || !at)
+        return false;
+    moveMount(*from, to);
+    return writeBytes(*at, to.data(), sizeof(to));
+}
+
+std::atomic<unsigned> g_moves = 0; // counted: the landing of a move stops at the next one
+
+// The game kept from saving while a character moved lands (the nosave= place): until it stands, a save has its new place in
+// the map it left, and the game never finishes loading that. Given back by the last move alone. A bit the game set itself
+// is left to it.
+void holdSaves(bool hold, unsigned move)
+{
+    static std::mutex mutex; // the worker's and the landings' threads
+    static bool held = false;
+    const std::scoped_lock lock(mutex);
+    if (g_moves != move)
+        return;
+    const auto at = held != hold && g_manifest->noSave ? addressOf(*g_manifest->noSave) : std::nullopt;
+    std::uint8_t flags = 0;
+    if (!at || !readBytes(*at, &flags, sizeof(flags)) || (hold && flags & g_manifest->noSaveBit))
+        return;
+    flags = static_cast<std::uint8_t>(hold ? flags | g_manifest->noSaveBit : flags & ~g_manifest->noSaveBit);
+    if (writeBytes(*at, &flags, sizeof(flags)))
+        held = hold;
+}
+
+// Until the ground of `place` is in, the character sent there from `from` by move `move` is lifted back as it falls
+// (memory/landing); the game kept running meanwhile, the menu's pause aside: still, it would seem held. On a thread of its
+// own: a look at each frame, for a few seconds.
+void land(const xm::modules::positions::Place& place, xm::modules::positions::Place from, unsigned move)
+{
+    constexpr auto kLook = std::chrono::milliseconds(16);
+    constexpr auto kTaken = std::chrono::seconds(1); // the game has taken a position written, even one that changes nothing
+    auto written = std::chrono::steady_clock::now();
+    xm::memory::Lander lander(written);
+    while (g_moves == move) {
+        askGame();
+        std::this_thread::sleep_for(kLook);
+        const auto now = std::chrono::steady_clock::now();
+        const auto here = characterPlace();
+        // Its place in the area's frame is the old one until the game's next frame: counted from it, a lift would be done twice.
+        const bool old = here == from && now - written < kTaken;
+        if (!here || old) {
+            if (lander.gone(now))
+                break;
+            continue;
+        }
+        const auto next = lander.look(now, place.y - here->y, std::hypot(place.x - here->x, place.z - here->z));
+        if (next == xm::memory::Landing::Done)
+            break;
+        if (next != xm::memory::Landing::Lift)
+            continue;
+        from = *here, written = now;
+        if (const auto lifted = positionOf({place.map, place.x, place.y + xm::memory::kLandingLift, place.z}))
+            setCharacter(*lifted);
+    }
+    holdSaves(false, move);
+}
+
+// The character set at `place` (positionOf), then held there until it stands.
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
+    const auto from = characterPlace();
     const auto xyz = positionOf(place);
-    const auto at = addressOf(*g_manifest->position);
-    if (xyz && at && writeBytes(*at, xyz->data(), sizeof(*xyz))) {
-        askGame(); // its place in the area's frame follows only once the game runs: the next move counts from it
-        return true;
+    if (from && xyz) {
+        const unsigned move = ++g_moves;
+        holdSaves(true, move);
+        if (setCharacter(*xyz)) {
+            askGame(); // its place in the area's frame follows only once the game runs: the next move counts from it
+            std::thread(land, place, *from, move).detach();
+            return true;
+        }
+        holdSaves(false, move);
     }
     why = "the character is not there yet";
     return false;
+}
+
+// The markers the player set on the game's map (the map marker line), the last one set first, each in the first worldmap
+// line's map, at the character's height (the map gives none).
+std::vector<xm::modules::positions::Place> mapMarkers()
+{
+    struct Entry {
+        std::int32_t number;
+        float x, y;
+        std::uint32_t layer;
+    };
+    const auto& line = g_manifest->mapMarker;
+    const auto at = line ? addressOf(line->list) : std::nullopt;
+    const auto here = at ? characterPlace() : std::nullopt;
+    std::vector<Entry> entries(here ? line->count : 0);
+    if (entries.empty() || !readBytes(*at, entries.data(), entries.size() * sizeof(Entry)))
+        return {};
+    std::erase_if(entries, [&](const Entry& entry) { return entry.number < 0 || entry.layer != line->layer; });
+    std::ranges::sort(entries, std::greater{}, &Entry::number);
+    std::vector<xm::modules::positions::Place> places;
+    for (const Entry& entry : entries)
+        places.push_back({mapName(g_manifest->worldMaps.front().area << kMapShift), line->x + entry.x, here->y, line->z - entry.y});
+    return places;
+}
+
+// A place of the Map tab's as a saved position's.
+xm::modules::positions::Place placeAt(const worldmap::Where& where)
+{
+    return {mapName(where.area), where.x, where.y, where.z};
+}
+
+// Where the overlay sees `place`; none on another map than the character's.
+std::optional<std::array<double, 3>> seenAt(const xm::modules::positions::Place& place)
+{
+    const auto here = characterPlace();
+    const auto xyz = here && here->map == place.map ? positionOf(place) : std::nullopt;
+    return xyz && g_manifest->camera ? std::optional(marks::onPage(*xyz)) : std::nullopt;
+}
+
+// To the last marker set: the known place nearest to it, for the ground there.
+void goToMarker(void*)
+{
+    later([] {
+        const auto markers = mapMarkers();
+        if (markers.empty()) {
+            g_host->notify(xm::tr("No marker on the map"));
+            return;
+        }
+        const auto nearest = worldmap::nearestPlace(markers.front().x, markers.front().z);
+        if (!nearest) {
+            g_host->notify(xm::tr("The map is being read: try again in a moment"));
+            return;
+        }
+        xm::modules::positions::teleport(placeAt(nearest->where), nearest->name);
+    });
 }
 
 // A save is in: the character stands somewhere (without a position line, as soon as the game runs).
@@ -1019,6 +1162,10 @@ void addPages(const PwHost* host)
     if (manifest.position)
         xm::modules::positions::add(*host, world, xm::modules::gameFile("teleport", manifest.exe),
                                     {characterPlace, moveCharacter, later});
+    if (manifest.mapMarker) {
+        host->action(world, "Go to the map marker", goToMarker, nullptr);
+        host->describe(world, xm::tr("To the known place nearest the marker set on the game's map: a travel point, a treasure. The toast says how far."));
+    }
 }
 
 } // namespace
@@ -1037,7 +1184,13 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addGameThreadButtons<xm::memory::Manifest::TalkButton, runTalk>(host, g_manifest->talkButtons);
     catalog::addPages(host, saveLoaded);
     if (g_manifest->characters) // the Overlay page; a camera line alone serves the free camera
-        marks::start(host, saveLoaded);
+        marks::start(host, saveLoaded, [] {
+            std::vector<std::array<double, 3>> seen;
+            for (const auto& marker : mapMarkers())
+                if (const auto at = seenAt(marker))
+                    seen.push_back(*at);
+            return seen;
+        });
     worldmap::add(host, host->root, // a tab of its own, below the Overlay's
                   {[]() -> std::optional<worldmap::Where> {
                        const auto xyz = coordinatesAt(g_manifest->located ? *g_manifest->located : *g_manifest->position);
@@ -1049,13 +1202,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        return xyz ? std::optional(marks::onPage(*xyz)) : std::nullopt;
                    },
                    [](const worldmap::Where& where, std::string& why) {
-                       return moveCharacter({mapName(where.area), where.x, where.y, where.z}, why);
+                       return moveCharacter(placeAt(where), why);
                    },
                    [](const worldmap::Where& where) -> std::optional<std::array<double, 3>> {
-                       const std::string map = mapName(where.area);
-                       const auto here = characterPlace();
-                       const auto xyz = here && here->map == map ? positionOf({map, where.x, where.y, where.z}) : std::nullopt;
-                       return xyz && g_manifest->camera ? std::optional(marks::onPage(*xyz)) : std::nullopt; // another map: no way to it
+                       return seenAt(placeAt(where)); // another map: no way to it
                    },
                    later});
     freecamera::start(host);

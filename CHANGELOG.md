@@ -11,6 +11,9 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Memory kit: going to a place on the map or a saved position takes the mount ridden along (`position ... mount=`), and the character sent far is held at the place's height until the ground there is loaded, the game kept from saving meanwhile (`nosave=`).
+- Memory kit: the things to gather around the player (plants, ores: `mark ... +gather`), on the overlay, each named by what it gives.
+- Memory kit: the markers the player set on the game's map (`map marker`), on the overlay, and Go to the map marker: to the known place nearest it.
 - Every game: the radar and the minimap may also sit at the middle of the screen's left or right side (Position, on the Overlay page).
 - Unreal kit: a held value may be behind a native pointer (`+0x650>+0x148`), and on the character itself (owner `-`).
 - Unreal kit: listed items named by localization keys (`title=<namespace>:<key>`), their pictures given by path
@@ -29,6 +32,7 @@ date; until then, everything is under "Unreleased".
 - REDengine 3 kit: the game's own speed is given back by taking the menu's time scale off (`speed ... / <Method>(<name>)`), no longer by one of 1 left over the game's slow motion.
 - REDengine 3 kit: a switch may give its on command again every few seconds (`switch ... +again`), for a state the game itself undoes.
 - REDengine 4 kit: a mark may keep only what a getter tells (`mark ... if IsBoss`).
+- CryEngine kit: a button that takes the character to a place its Lua gives (`button world ... +place`); Back to the last point returns.
 - CryEngine kit: a choice of factors may run a Lua with the factor (`choice ... +lua`), for what no parameter of the game tells.
 - Unreal kit: the map's marker may be one of the map's own places, found by the ids of the player's (`map marker <class> at=0x2A0[/16].0x4=0x240[/64].0x8>0x8:0x20`), and Go to the map marker waits for a ground not loaded yet instead of leaving the character under it.
 - Unreal kit: a button may write a number once in named entries of a table kept out of reflection (`button "Unlock travel" StoryManager 0xD8[NorthGuide,SouthGuide/32].0xC:i8 1`).
