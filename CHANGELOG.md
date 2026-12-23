@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-24
+
 ### Added
 
 - Every game: a multiplier takes any number. Left and Right go through its steps as before; Enter (or a click on its value) types your own, `1.33` or `1,33`, between the least and the most of the steps. The last ten you typed stay among the steps, from one launch to the next. The sliders (damage, a level) take a typed number too, and Game speed is one of these rows.
