@@ -8,6 +8,7 @@
 #include "eaches.hpp"
 #include "sets.hpp"
 #include "factor_rows.hpp"
+#include "../common/clock.hpp"
 #include "../common/factor_choice.hpp"
 #include "tables.hpp"
 #include "weights.hpp"
@@ -323,6 +324,7 @@ std::string resultOf(const xm::unreal::Reader& ue, std::uintptr_t object, const 
 
 constexpr std::string_view kRows = "{rows:"; // a call argument: once per row of a table
 constexpr std::string_view kEach = "{each:"; // a call argument: once per element of an array a function returns
+constexpr std::string_view kHostiles = "hostiles"; // "{each:hostiles}": once per enemy the hostiles line lists
 
 // Parameter n of function f (the return value not counted), if it has one.
 std::optional<xm::unreal::Field> parameterOf(const xm::unreal::Reader& ue, std::uintptr_t f, std::size_t n)
@@ -439,9 +441,18 @@ std::variant<GivenValues, std::string> valuesOfEach(const xm::unreal::Reader& ue
     return given;
 }
 
-// A call line with a "{rows:<table path>[:<field>]}" or "{each:<Function>}" argument (at `at`): its function called on
-// `object` once per value that argument gives (a table's rows, the elements of an array), all in one pass of the game
-// thread. After it, "unless <Function>" skips the values that function of the object says true for (a creature already
+// The values "{each:hostiles}" gives: the enemies the hostiles line lists now.
+GivenValues valuesOfHostiles(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    GivenValues given{.type = {.type = "ObjectProperty", .name = "the enemies", .size = sizeof(std::uintptr_t)}, .from = kHostiles.data()};
+    for (const std::uintptr_t enemy : enemies::listed(ue, pawn))
+        given.values.push_back(std::format("{:X}", enemy));
+    return given;
+}
+
+// A call line with a "{rows:<table path>[:<field>]}", "{each:<Function>}" or "{each:hostiles}" argument (at `at`): its
+// function called on `object` once per value that argument gives (a table's rows, the elements of an array, the enemies
+// around), all in one pass of the game thread. After it, "unless <Function>" skips the values that function of the object says true for (a creature already
 // in the codex: not registered again). "" when the calls went through, else the failure.
 std::string runPerValue(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::uintptr_t object, std::uintptr_t function,
                         std::size_t at, std::uintptr_t pawn)
@@ -449,7 +460,7 @@ std::string runPerValue(const xm::unreal::Reader& ue, const xm::ManifestCommand&
     const std::string& word = command.args[at];
     const std::string_view prefix = word.starts_with(kRows) ? kRows : kEach;
     if (!word.ends_with('}') || word.size() == prefix.size() + 1)
-        return word + ": expected {rows:<table path>[:<field>][@<row name start>]} or {each:<Function>}";
+        return word + ": expected {rows:<table path>[:<field>][@<row name start>]}, {each:<Function>} or {each:hostiles}";
     const std::string spec = word.substr(prefix.size(), word.size() - prefix.size() - 1);
     std::vector<std::string> args;
     std::string unless;
@@ -472,7 +483,7 @@ std::string runPerValue(const xm::unreal::Reader& ue, const xm::ManifestCommand&
     const std::uintptr_t skip = unless.empty() ? 0 : calls::findFunction(ue, ue.classOf(object), unless);
     if (!unless.empty() && (!skip || !sameType(parameterOf(ue, skip, 0), *parameter)))
         return std::format("{}.{}: {}", command.objectClass, unless, skip ? "its parameter is not a " + parameter->type : "not found");
-    auto found = prefix == kRows ? valuesOfRows(ue, spec) : valuesOfEach(ue, object, spec);
+    auto found = prefix == kRows ? valuesOfRows(ue, spec) : spec == kHostiles ? valuesOfHostiles(ue, pawn) : valuesOfEach(ue, object, spec);
     if (auto* failed = std::get_if<std::string>(&found))
         return std::move(*failed);
     const GivenValues& given = std::get<0>(found);
@@ -812,10 +823,10 @@ std::optional<std::unordered_set<std::uintptr_t>> missingIngredients(const xm::u
 // The call lines of a button from `from` (an index in g_manifest->calls), on the holder's thread: every line with its
 // label, in the manifest's order (one button for a game function called on several places); the first that fails
 // stops the others. A wait line hands the rest to a thread that runs them that much later (the holder's thread, the
-// game's calls with it, never waits).
-void runCallsFrom(const xm::ManifestCommand* command, std::size_t from)
+// game's calls with it, never waits). `again`: given again by itself, nothing said on screen.
+void runCallsFrom(const xm::ManifestCommand* command, std::size_t from, bool again)
 {
-    g_holder->run([command, from](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+    g_holder->run([command, from, again](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         const stops::Lift lift; // a button may need what a switch stops: the next phase while the clock is frozen
         const std::vector<xm::ManifestCommand>& calls = g_manifest->calls;
         for (std::size_t i = from; i < calls.size(); ++i) {
@@ -823,26 +834,51 @@ void runCallsFrom(const xm::ManifestCommand* command, std::size_t from)
             if (line.label != command->label)
                 continue;
             if (line.waits()) {
-                std::thread([command, next = i + 1, wait = std::chrono::milliseconds(std::stoi(line.function))] {
+                std::thread([command, again, next = i + 1, wait = std::chrono::milliseconds(std::stoi(line.function))] {
                     std::this_thread::sleep_for(wait);
-                    runCallsFrom(command, next);
+                    runCallsFrom(command, next, again);
                 }).detach();
                 return;
             }
             if (const std::string failed = runCommand(ue, line, nullptr, pawn); !failed.empty()) {
                 say("character: " + line.label + ": " + failed);
-                g_host->notify(xm::trf("Could not do it: {}", xm::tr(line.label.c_str())).c_str());
+                if (!again)
+                    g_host->notify(xm::trf("Could not do it: {}", xm::tr(line.label.c_str())).c_str());
                 return;
             }
         }
-        g_host->notify(xm::tr(command->label.c_str()));
+        if (!again)
+            g_host->notify(xm::tr(command->label.c_str()));
     });
+}
+
+void runPicked(void* user, bool again)
+{
+    runCallsFrom(static_cast<const xm::ManifestCommand*>(user), 0, again);
+    readShown(); // after the call, in the holder's order
 }
 
 void runCharacterCall(void* user)
 {
-    runCallsFrom(static_cast<const xm::ManifestCommand*>(user), 0);
-    readShown(); // after the call, in the holder's order
+    runPicked(user, false);
+}
+
+// The world the player is in, as the holder last saw it: its character, by address and name (a new one may take the
+// address of the last). Asked of the holder at most once a second, the answer coming for the next look.
+std::uint64_t worldNow()
+{
+    static std::atomic<std::uint64_t> world = 0;
+    static std::atomic<bool> asked = false;
+    static long long nextAsk = 0; // the choice row's thread only
+    constexpr long long kAskEveryMs = 1000;
+    if (const long long now = xm::modules::nowMs(); now >= nextAsk && !asked.exchange(true)) {
+        nextAsk = now + kAskEveryMs;
+        g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            world = std::hash<std::string>{}(std::format("{:X} {}", pawn, ue.nameOf(pawn)));
+            asked = false;
+        });
+    }
+    return world;
 }
 
 // The module's own switches, by label: one greyed out by an unavailable line is also turned off.
@@ -1516,7 +1552,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     access.loadClass = [](const xm::unreal::Reader& ue, const std::string& path) { return objects::loadAsset(ue, *g_host, path, true); };
     g_holder = new xm::unreal::Holder(std::move(access));
     const PwHost* gathering = rows::recorder(host); // the Player page's rows, shown in order below
-    rows::picks(manifest->picks);
+    rows::picks(manifest->picks, runPicked, worldNow);
     PwPage* page = addPlayerPage(gathering, *manifest);
     if (manifest->enemies)
         enemies::start(gathering, *g_holder, *manifest->enemies, manifest->hostiles,

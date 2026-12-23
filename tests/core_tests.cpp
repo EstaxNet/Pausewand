@@ -5868,6 +5868,28 @@ void actionChoices()
     CHECK(settle.look(6, false, 9500 + 2 * kSettle) == 6); // changed and the menu closed between two looks: still chosen
     CHECK(!settle.look(1, false, 9600 + 2 * kSettle));     // changed with the menu closed at both looks: restored
     CHECK((xm::syntax::knownPick("weather") && !xm::syntax::knownPick("rain")));
+    // What a load gives back to the game: given again some time after the player is in a world, twice, once per world.
+    using xm::modules::ChoiceAgain;
+    constexpr long long kFirst = ChoiceAgain::kAfterMs[0], kLast = ChoiceAgain::kAfterMs[1];
+    ChoiceAgain again;
+    CHECK(!again.look(0, 90000)); // no world yet
+    CHECK(!again.look(1, 100000));
+    CHECK(!again.look(1, 100000 + kFirst - 1));
+    CHECK(again.look(1, 100000 + kFirst));
+    CHECK(!again.look(1, 100000 + kFirst + 100));
+    CHECK(again.look(1, 100000 + kLast));
+    CHECK(!again.look(1, 100000 + 10 * kLast));
+    CHECK(!again.look(0, 300000)); // a travel: the character gone, then back
+    CHECK(!again.look(1, 301000));
+    CHECK(!again.look(2, 302000)); // another load before it was given: counted from the last
+    CHECK(!again.look(2, 301000 + kFirst));
+    CHECK(again.look(2, 302000 + kFirst));
+    again.enter(3, 400000); // the menu open in another world, a choice made there: only the next world gives it again
+    again.chosen();
+    CHECK(!again.look(3, 400000 + kFirst));
+    CHECK(!again.look(3, 400000 + kLast));
+    CHECK(!again.look(4, 500000));
+    CHECK(again.look(4, 500000 + kFirst));
 }
 
 // What every kit's pages share (modules/common/page_rows, positions, stored, work_queue), with a host standing for the

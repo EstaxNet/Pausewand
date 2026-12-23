@@ -131,21 +131,24 @@ void onWorker(std::function<void()> work)
 
 constexpr int kActionWaitMs = 3000; // what a console command line waits for the game's script update, as lua() does
 
-// A line run for an action, on the worker; its outcome said on screen (and in the menu's activity): `done` (in the
-// player's language) once it worked, else the game's refusal. With `devMode`, the engine's dev mode is on while it runs
-// (a console command line).
+// A line run for an action, on the worker; its outcome said on screen (sayOutcome). With `devMode`, the engine's dev
+// mode is on while it runs (a console command line).
 void runAction(const std::string& chunk, const std::string& what, const std::string& done, bool devMode = false)
 {
     onWorker([chunk, what, done, devMode] {
         std::string out;
         ensureDefined(g_manifest->define); // a save loaded since may have a Lua state of its own
-        if (!(devMode ? xm::cry::run(chunk, out, kActionWaitMs, true) : lua(chunk, out))) {
+        const bool worked = devMode ? xm::cry::run(chunk, out, kActionWaitMs, true) : lua(chunk, out);
+        if (!worked)
             say(what + ": " + out);
-            xm::modules::sayRefused(g_host, what);
-            return;
-        }
-        g_host->notify(done.c_str());
+        xm::modules::sayOutcome(g_host, what, done, worked);
     });
+}
+
+// The world the player is in (ChoiceAgain): the same number each time, none while a save loads.
+std::uint64_t worldNow()
+{
+    return g_ready && g_playing ? 1 : 0;
 }
 
 // ---- Player page
@@ -395,13 +398,13 @@ void goToPlace(const xm::cry::Line& line)
 // The call lines' buttons: each its Lua run when pressed.
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>& calls)
 {
-    xm::modules::addActions(host, page, calls,
+    xm::modules::addActions(host, page, calls, worldNow,
                             [](const std::string& label) { return describedOr(label, "Through the game's own function: its interface and saves follow."); },
-                            [](const xm::cry::Line& line) {
+                            [](const xm::cry::Line& line, bool again) {
         if (line.place)
             goToPlace(line);
         else
-            runAction(line.lua, line.label, xm::tr(line.label.c_str()));
+            runAction(line.lua, line.label, xm::modules::doneText(line.label, again));
     });
 }
 
@@ -644,9 +647,11 @@ bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 // A command line's button: its console command run with the engine's dev mode on.
 void addCommands(const PwHost* host, PwPage* page, const std::vector<xm::cry::Line>& commands)
 {
-    xm::modules::addActions(host, page, commands,
+    xm::modules::addActions(host, page, commands, worldNow,
                             [](const std::string& label) { return describedOr(label, "Through the game's own console command."); },
-                            [](const xm::cry::Line& line) { runAction(consoleChunk(line.lua), line.label, xm::tr(line.label.c_str()), true); });
+                            [](const xm::cry::Line& line, bool again) {
+        runAction(consoleChunk(line.lua), line.label, xm::modules::doneText(line.label, again), true);
+    });
 }
 
 // ---- Free camera (the freecamera line): the view put where the module drives it, from its own thread about 60 times a

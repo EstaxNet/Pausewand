@@ -116,8 +116,8 @@ what to look for again. The rest of this page lists every line.
   their field of the same row; a field that is an array, where the parameter takes one of its elements, calls the
   function once per element (a bell's map, its layer, then each of its masks; one such field per line).
   `{each:<Function>}` calls it once per element of the array that function of the object returns (the ids of the
-  weapons carried). The parameter must be of the
-  values' type (the field's, the array's elements'), checked; the other arguments are the same each time. `unless
+  weapons carried), `{each:hostiles}` once per enemy the `hostiles` line's function lists (made friendly). The
+  parameter must be of the values' type (the field's, the array's elements'), checked; the other arguments are the same each time. `unless
   <Function>` at the end skips the values that function of the object says true for (`IsFoeKnown`: a creature
   already met is not registered again). Parameters not given are zero.
 - Blueprint names with spaces are written with underscores (`Put_Item_In_Backpack`). A field of a structure made in the
@@ -301,7 +301,7 @@ one returned. Button lines with the same label make one button, which calls them
 `button <label> wait <milliseconds>` among them (1 to 10000) runs the next ones that much later, for a game function
 that finishes its work after it returns (a save gathered, then written to a slot). A field of named entries in the
 function's place (`button world "Unlock travel" StoryManager 0xD8[NorthGuide,SouthGuide/32].0xC:i8 1`, the form of a
-[choice's](#a-choice-of-values)) is no call: the number is written there, once and for good, when every entry is found. With `pick=time`, `pick=weather` or `pick=season` after its label, the button is one option of a choice row instead ("Time of day", "Weather", "Season", the options in the order of their lines): the option is done once the choice has stayed on it a moment or the menu closes, so going past options does none of them, and a choice the menu restores from the player's settings is never done. `unavailable`
+[choice's](#a-choice-of-values)) is no call: the number is written there, once and for good, when every entry is found. With `pick=time`, `pick=weather` or `pick=season` after its label, the button is one option of a choice row instead ("Time of day", "Weather", "Season", the options in the order of their lines): the option is done once the choice has stayed on it a moment or the menu closes, so going past options does none of them, and a choice the menu restores from the player's settings is not done. The weather's first option is always Natural weather, the game's own (what the button of that label does, else nothing: the game changes it back by itself); any other is given again after each load, travel and start of the game. `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
 `unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
 

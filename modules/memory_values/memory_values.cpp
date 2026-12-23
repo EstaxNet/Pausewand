@@ -821,11 +821,12 @@ void tellTitle()
 
 // ---- Write buttons (write lines): the line's numbers written at its place once, by the worker.
 
-void writeNow(const xm::memory::Write& line)
+void writeNow(const xm::memory::Write& line, bool again)
 {
     const auto place = addressOf(line.place);
     if (!place || !saveLoaded()) {
-        g_host->notify(xm::tr("Load a save first"));
+        if (!again)
+            g_host->notify(xm::tr("Load a save first"));
         return;
     }
     for (const xm::memory::SummonField& field : line.fields)
@@ -841,8 +842,10 @@ void addWrites(const PwHost* host, PwPage* page, bool world)
     for (const xm::memory::Write& line : g_manifest->writes)
         if (line.world == world)
             here.push_back(line);
-    xm::modules::addActions(host, page, here, [](const std::string& label) { return describedOr(label, "Done once, now."); },
-                            [](const xm::memory::Write& line) { later([&line] { writeNow(line); }); });
+    // The world the player is in: no character while a save, a travel or a death loads.
+    const auto inWorld = [] { return std::uint64_t{saveLoaded()}; };
+    xm::modules::addActions(host, page, here, inWorld, [](const std::string& label) { return describedOr(label, "Done once, now."); },
+                            [](const xm::memory::Write& line, bool again) { later([&line, again] { writeNow(line, again); }); });
 }
 
 // ---- Flag buttons (flags lines): the game's function setting each event flag listed, on its thread.

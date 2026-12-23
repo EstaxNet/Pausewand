@@ -1564,15 +1564,10 @@ void work()
     }
 }
 
-// A row's calls run one after the other; `done` (in the player's language) said once they worked, else the refusal.
+// A row's calls run one after the other; the outcome said on screen (sayOutcome).
 void runCalls(const std::string& text, const std::string& what, const std::string& done)
 {
-    later([text, what, done] {
-        if (callsRun(text, what))
-            g_host->notify(done.c_str());
-        else
-            xm::modules::sayRefused(g_host, what);
-    });
+    later([text, what, done] { xm::modules::sayOutcome(g_host, what, done, callsRun(text, what)); });
 }
 
 // ---- Saved positions (common/positions): the character's place from the position line, set by its teleport line.
@@ -1650,14 +1645,15 @@ void runForItems(const xm::red4::Line& line)
 
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& calls)
 {
-    xm::modules::addActions(host, page, calls, [](const std::string& label) { return describedOr(label, kThroughGame); },
-                            [](const xm::red4::Line& line) {
+    const auto world = [] { return overlayReady() ? std::uint64_t{1} + worldNow() : 0; };
+    xm::modules::addActions(host, page, calls, world, [](const std::string& label) { return describedOr(label, kThroughGame); },
+                            [](const xm::red4::Line& line, bool again) {
         if (line.place)
             goToPlace(line);
         else if (!line.items.empty())
             runForItems(line);
         else
-            runCalls(line.call, line.label, xm::tr(line.label.c_str()));
+            runCalls(line.call, line.label, xm::modules::doneText(line.label, again));
     });
 }
 

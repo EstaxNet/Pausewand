@@ -50,6 +50,25 @@ inline void sayRefused(const PwHost* host, const std::string& label)
     host->notify(xm::trf("{}: the game refused it", xm::tr(label.c_str())).c_str());
 }
 
+// What a button says once done, for sayOutcome: its label, or nothing when given `again` by itself (ChoiceAction: a
+// weather after a load).
+inline std::string doneText(const std::string& label, bool again)
+{
+    return again ? std::string{} : std::string(xm::tr(label.c_str()));
+}
+
+// How a row's action went, said on screen: `done` (in the player's language) once it worked, else the game's refusal.
+// Nothing with an empty `done`.
+inline void sayOutcome(const PwHost* host, const std::string& label, const std::string& done, bool worked)
+{
+    if (done.empty())
+        return;
+    if (worked)
+        host->notify(done.c_str());
+    else
+        sayRefused(host, label);
+}
+
 // Under a switch that holds a value, when the manifest says nothing.
 inline constexpr const char* kHeldLine = "Kept while on, after each load too; the game's own given back when off.";
 

@@ -138,15 +138,17 @@ Field* fieldNamed(Manifest& manifest, const std::pair<std::string_view, Field Ma
 }
 
 // A button's pick= value: the action choice row it is one option of, rather than a row of its own
-// (modules/common/action_choice.hpp makes the row): its row's label and description (the menu's own texts).
+// (modules/common/action_choice.hpp makes the row): its row's label and description (the menu's own texts). `own`: the
+// option that leaves it to the game, for what a load gives back to it: the others are given again after each load.
 struct Pick {
     std::string_view name;
     const char* label;
     const char* description;
+    const char* own = nullptr;
 };
 inline constexpr Pick kPicks[] = {
     {"time", "Time of day", "The clock goes to the time chosen, once the choice stays on it a moment or the menu closes."},
-    {"weather", "Weather", "The weather changes to the one chosen, once the choice stays on it a moment or the menu closes."},
+    {"weather", "Weather", "The weather changes to the one chosen and stays after each load, until Natural weather.", "Natural weather"},
     {"season", "Season", "The season changes to the one chosen, once the choice stays on it a moment or the menu closes."},
 };
 inline const Pick* pickNamed(std::string_view name)

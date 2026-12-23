@@ -38,6 +38,8 @@ std::vector<Row> g_rows;
 std::vector<Row> g_world; // the ones the manifest's world lines send to the World page, in the same order
 std::unordered_set<std::string> g_switchChoices; // the choices that go with the switches (asSwitch)
 std::map<std::string, std::string> g_picks;       // a button label -> its pick (picks())
+void (*g_runPicked)(void*, bool) = nullptr;       // a pick's button, done
+std::uint64_t (*g_worldNow)() = nullptr;          // the world the player is in
 // A pick's options as the buttons came, and the labels of those buttons (where the row goes: the World page if they do).
 struct Picked {
     std::vector<xm::modules::ChoiceAction> actions;
@@ -74,11 +76,11 @@ const PwHost* recorder(const PwHost* real)
             if (!group && pick) { // its row, where its first button is
                 group = std::make_shared<Picked>();
                 g_rows.push_back({kOnce, pick->label, [group, pick = *pick](const PwHost& h, PwPage* p) {
-                                      xm::modules::addActionChoice(&h, p, pick.label, pick.description, group->actions);
+                                      xm::modules::addActionChoice(&h, p, pick, group->actions, g_worldNow);
                                   }});
             }
             if (group) {
-                group->actions.push_back({label, [run, user] { run(user); }});
+                group->actions.push_back({label, [user](bool again) { g_runPicked(user, again); }});
                 group->labels.push_back(label);
             }
             g_rowsAtPick = g_rows.size();
@@ -117,9 +119,11 @@ const PwHost* recorder(const PwHost* real)
     return &g_recorder;
 }
 
-void picks(const std::map<std::string, std::string>& byLabel)
+void picks(const std::map<std::string, std::string>& byLabel, void (*run)(void* user, bool again), std::uint64_t (*world)())
 {
     g_picks = byLabel;
+    g_runPicked = run;
+    g_worldNow = world;
 }
 
 void asSwitch(const std::string& label)

@@ -87,18 +87,15 @@ void later(std::function<void()> work)
 
 constexpr int kCommandWaitMs = 3000; // the engine ticks many times a second; paused for longer, the command is dropped
 
-// A command run for an action; its outcome said on screen (and in the menu's activity): `done` (in the player's language)
-// once it worked, else the console's refusal.
+// A command run for an action; its outcome said on screen (sayOutcome).
 void runCommand(const std::string& command, const std::string& what, const std::string& done)
 {
     later([command, what, done] {
         std::string out;
-        if (!xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs)) { // "a(); b()": one after the other, one frame
+        const bool worked = xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs); // "a(); b()": one after the other, one frame
+        if (!worked)
             say(std::format("{}: {} refused{}", what, command, out.empty() ? "" : ": " + out));
-            xm::modules::sayRefused(g_host, what);
-            return;
-        }
-        g_host->notify(done.c_str());
+        xm::modules::sayOutcome(g_host, what, done, worked);
     });
 }
 
@@ -825,8 +822,11 @@ void addOverlay(const PwHost* host)
 
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red3::Line>& calls)
 {
-    xm::modules::addActions(host, page, calls, [](const std::string& label) { return describedOr(label, kThroughConsole); },
-                            [](const xm::red3::Line& line) { runCommand(line.command, line.label, xm::tr(line.label.c_str())); });
+    // The world the player is in: another after each stall of the engine (a load), none before the first save's.
+    xm::modules::addActions(host, page, calls, xm::red3::stalls, [](const std::string& label) { return describedOr(label, kThroughConsole); },
+                            [](const xm::red3::Line& line, bool again) {
+        runCommand(line.command, line.label, xm::modules::doneText(line.label, again));
+    });
 }
 
 void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red3::Line>& lines)

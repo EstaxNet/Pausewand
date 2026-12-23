@@ -12,8 +12,10 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - Every game: a multiplier takes any number. Left and Right go through its steps as before; Enter (or a click on its value) types your own, `1.33` or `1,33`, between the least and the most of the steps. The last ten you typed stay among the steps, from one launch to the next. The sliders (damage, a level) take a typed number too, and Game speed is one of these rows.
+- Every game with a weather choice: the weather chosen stays after a fast travel, a death, a load and a restart of the game, until Natural weather, the first option now (a weather left as it was before is not taken for a choice).
 - Quitting a game with the menu open (Alt+F4) closes the menu first: a game the menu paused could stay running without a window.
 - Unreal kit: a mark line's `posture <path> <max path>`, a thinner bar under an enemy's health on the overlay: what is left before it staggers.
+- Unreal kit: a button calls a function once per enemy around, `{each:hostiles}` (those the `hostiles` line lists).
 - Unreal kit: a mark line's `+held` goes with a `loot` too (only what holds a weapon...), and its paths from the object take several fields, `a|b`: the first it has.
 - Unreal kit: a mark line's `named` takes classes, one of several (a spawner by whom it made), and a `+map` line without a state marks what stays: remembered once met, no progress.
 - SDK 1.11: `factor`, a multiplier's row bound to a float.

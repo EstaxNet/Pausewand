@@ -450,4 +450,12 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
     }).detach();
 }
 
+std::vector<std::uintptr_t> listed(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    if (!g_hostiles || !g_hostiles->equals.empty())
+        return {};
+    const auto found = hostileObjects(ue, pawn);
+    return {found.begin(), found.end()};
+}
+
 } // namespace enemies

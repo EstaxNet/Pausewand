@@ -45,8 +45,6 @@ public:
     // Called on the holder's thread after a game is loaded, with the labels it could not find on the character (a
     // value, or the call that removes an effect) when they differ from the last call: what a game update broke.
     void onMissing(std::function<void(const std::vector<std::string>& labels)> report) { onMissing_ = std::move(report); }
-    // Holds the game's speed (Unreal's global time dilation, through GameplayStatics.SetGlobalTimeDilation) at what
-    // `factor` gives, read at each pass: 1 is normal. Set again after each load, which brings the world back to 1.
     // Runs `job` on the holder's thread at its next pass, once a character is there and ProcessEvent detoured: game
     // functions may be called from it (never from the render thread, which the game thread may be waiting for).
     // Any thread.
@@ -67,6 +65,8 @@ public:
         std::uintptr_t maxTimes = 0; // a max field "A*B": B's field, the max being A times B; 0 for none
     };
     std::vector<Where> where() const;
+    // Holds the game's speed (Unreal's global time dilation, through GameplayStatics.SetGlobalTimeDilation) at what
+    // `factor` gives, read at each pass: 1 is normal. Set again after each load, which brings the world back to 1.
     void holdSpeed(std::function<float()> factor)
     {
         const std::lock_guard guard(lock_);

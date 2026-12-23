@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 struct PwHost;
 struct PwPage;
@@ -35,5 +36,9 @@ std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character)
 // Whether a character is one the game lists as the player's enemies now (the hostiles line's function, called once
 // here): a test for the characters of this moment. Always false without a hostiles line. The holder's thread.
 std::function<bool(std::uintptr_t character)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+
+// The enemies the hostiles line's function lists now, as it gives them (characters, or what stands for them); none
+// without such a line, or when it asks about each character instead. The holder's thread.
+std::vector<std::uintptr_t> listed(const xm::unreal::Reader& ue, std::uintptr_t pawn);
 
 } // namespace enemies
