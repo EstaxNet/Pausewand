@@ -1955,10 +1955,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 } else if (word == "highest") {
                     good = static_cast<bool>(parts >> detect.rarityHighest) && byte(detect.rarityHighest);
                 } else if (word == "bar" && parts >> detect.barPath >> detect.barMaxPath) {
+                } else if (word == "posture" && parts >> detect.posturePath >> detect.postureMaxPath) {
                 } else {
                     good = false;
                 }
             }
+            if (!detect.posturePath.empty() && detect.barPath.empty()) // drawn under the bar
+                good = false;
             // the overlay's drawings: another name (a typo) would silently show a ring
             if (!detect.icon.empty() && !knownIcon(detect.icon))
                 good = false;
@@ -1972,7 +1975,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                     good = false; // names only are compared there
             if (!good)
                 return bad("mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
-                                    "[tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]");
+                                    "[tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path> [posture <path> <max path>]]");
             manifest.detects.push_back(std::move(detect));
         } else if (key == "recipes") {
             std::istringstream parts(rest);
@@ -2491,6 +2494,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += std::format(" highest {}", detect.rarityHighest);
         if (!detect.barPath.empty())
             text += std::format(" bar {} {}", detect.barPath, detect.barMaxPath);
+        if (!detect.posturePath.empty())
+            text += std::format(" posture {} {}", detect.posturePath, detect.postureMaxPath);
         text += "\n";
     }
     if (manifest.recipes)

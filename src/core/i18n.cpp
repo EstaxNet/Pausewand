@@ -474,6 +474,7 @@ const Entry kTable[] = {
     {"Could not go to {}", {nullptr, "Impossible d'aller à {}", "{} konnte nicht erreicht werden", "No se pudo ir a {}", "Impossibile andare a {}", "Nie można przejść do {}", "Не удалось перейти: {}", "{}へ移動できませんでした", "{}(으)로 이동할 수 없습니다", "无法前往 {}"}},
     {"Teleported: {}", {nullptr, "Téléporté : {}", "Teleportiert: {}", "Teletransportado: {}", "Teletrasportato: {}", "Teleportowano: {}", "Телепортация: {}", "テレポート: {}", "순간이동: {}", "已传送：{}"}},
     {"Things to find", {nullptr, "Choses à trouver", "Zu finden", "Por encontrar", "Da trovare", "Do znalezienia", "Что найти", "見つかるもの", "찾을 것", "可寻之物"}},
+    {"Points of interest", {nullptr, "Points d'intérêt", "Sehenswürdigkeiten", "Puntos de interés", "Punti d'interesse", "Miejsca warte uwagi", "Интересные места", "注目地点", "관심 지점", "兴趣点"}},
     {"Filters", {nullptr, "Filtres", "Filter", "Filtros", "Filtri", "Filtry", "Фильтры", "フィルター", "필터", "筛选"}},
     {"Filters ({} hidden)", {nullptr, "Filtres ({} masqués)", "Filter ({} ausgeblendet)", "Filtros ({} ocultos)", "Filtri ({} nascosti)", "Filtry ({} ukryte)", "Фильтры (скрыто: {})", "フィルター（{} 件非表示）", "필터 ({}개 숨김)", "筛选（已隐藏 {} 项）"}},
     {"None", {nullptr, "Rien", "Nichts", "Nada", "Niente", "Nic", "Ничего", "なし", "없음", "无"}},

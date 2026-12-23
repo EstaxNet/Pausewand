@@ -329,6 +329,9 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
             return std::nullopt; // dead
         point.bar = most > 0 ? std::clamp(now / most, 0.0f, 1.0f) : 1.0f;
     }
+    if (!line.posturePath.empty())
+        if (const float most = numberAt(ue, object, line.postureMaxPath); most > 0)
+            point.posture = std::clamp(numberAt(ue, object, line.posturePath) / most, 0.0f, 1.0f);
     return Found{std::move(point), object, candidate.index};
 }
 
@@ -348,8 +351,8 @@ void askRecipes(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool settled)
 }
 
 // The lines of what the last look had and this one (`points`) has not, still alive: used up before the player, or
-// killed, if it no longer passes its line (its state changed) or its bar is empty; anything else (out of range, an
-// enemy no longer listed) is no event. Without `followed` (the last look long ago), nothing is compared.
+// killed, if its state changed (still what its line names) or its bar is empty; anything else (out of range, an enemy
+// no longer listed, a spawner whose character left) is no event. Without `followed` (the last look long ago), nothing is compared.
 std::vector<std::size_t> usedUp(const xm::unreal::Reader& ue, const std::vector<Found>& points, const overlay::Asked& asked, bool followed)
 {
     struct Seen {
@@ -369,7 +372,7 @@ std::vector<std::size_t> usedUp(const xm::unreal::Reader& ue, const std::vector<
         if (std::ranges::contains(now, Seen{object, objectIndex, l}) || !asked.lines[l] || !shown(ue, object, objectIndex))
             continue; // still there, switched off, or freed (another object may be at its address)
         const xm::ManifestDetect& line = g_lines[l];
-        if (!passes(ue, object, line) || (!line.barPath.empty() && numberAt(ue, object, line.barPath) <= 0))
+        if ((passes(ue, object, line, false) && !passes(ue, object, line)) || (!line.barPath.empty() && numberAt(ue, object, line.barPath) <= 0))
             done.push_back(l);
     }
     before = std::move(now);
@@ -763,7 +766,7 @@ bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
                 return false; // used up, another rarity...
         } else {
             std::uintptr_t named = 0;
-            if (!readGame(at, &named, 8) || !named || ue.nameOf(named) != condition.name)
+            if (!readGame(at, &named, 8) || !named || (ue.nameOf(named) != condition.name && !isAny(ue, named, condition.name)))
                 return false;
         }
     }

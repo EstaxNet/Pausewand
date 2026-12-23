@@ -533,14 +533,15 @@ struct ManifestStop {
 // without a hostiles line, the line's conditions alone say who is an enemy (for the threat alert);
 // "icon": what the marker shows (chest, gem, sword, swords, leaf, bag; a ring without);
 // "bar": a value and its maximum (attributes of the Gameplay Ability System, or numbers), drawn as a bar, and the point
-// left out when the value is 0 (dead). An object goes to the first line it passes.
+// left out when the value is 0 (dead); "posture": the same, a thinner bar under it (what is left before an enemy
+// staggers), none while its maximum is 0. An object goes to the first line it passes.
 //     mark Caches +treasure ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot
 //     mark Items PickupComponent state State 4-4 value Item/Price
 struct ManifestDetect {
     struct Condition {
         std::string path;
         int min = 0, max = 255; // state
-        std::string name;       // named: not empty; several separated by '|' at a NumberedText path
+        std::string name;       // named: not empty; an object's name, or its class (several, '|'); several at a NumberedText path
         std::string tag;        // tagged: the name or array of names at the path is or holds it (or one of several, '|')
         bool own = false;       // own: the field's value is not its class's default (a boss's name)
     };
@@ -561,6 +562,7 @@ struct ManifestDetect {
     int rarityQuest = -1; // quest: the rarity's value for quest items, their own color; -1 none
     int rarityHighest = -1; // highest: the scale's top; a value above it (a kind, not a rarity) colors nothing; -1 none
     std::string barPath, barMaxPath;
+    std::string posturePath, postureMaxPath;
     std::string icon;
     bool treasure = false;
     bool hostile = false;

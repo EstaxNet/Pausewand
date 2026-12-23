@@ -669,7 +669,7 @@ The functions a blueprint calls and the constants it passes: `ue bp` and `ue bpa
 ```
 mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]...
      [tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
-     [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path>]
+     [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path> [posture <path> <max path>]]
 ```
 
 The Overlay page (a page of its own, menu closed, SDK 1.2) marks the live objects of the class within its range that
@@ -680,7 +680,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `state`: a byte reached by a path of fields from the object, and the values it must have (an interaction available,
   not used up; a rarity). When the path ends on an array, its number of elements is tested instead: a container is
   marked only while it still holds something (`state Inventory/Items 1-255`), so a looted one drops off the map.
-- `named`: the object such a path leads to, by name (a chest's loot table).
+- `named`: the object such a path leads to, by name (a chest's loot table), or of that class, or one of several separated by
+  `|`: a spawner by whom it made (`named MadeActor Smith_C|Tailor_C`).
 - `tagged`: the name (a gameplay tag) or the array of names such a path leads to is or holds that name, or one of several
   separated by `|`: a character's own list of whom it fights (`tagged Stats/FoeTags Player`), its rank
   (`tagged Sheet/Rank Rank.Chief|Rank.Lord`).
@@ -691,7 +692,9 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `+treasure`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
 - `+map`: the Map tab shows these as places of their own kind (the line's label and icon), each met in the world
   remembered with its place and title, and whether it is used up (its `state` conditions no longer hold: a chest
-  opened, an item picked up), counted in the kind's progress.
+  opened, an item picked up), counted in the kind's progress. A line without `state` nor `+held` marks what stays: remembered
+  once met, never used up, no progress. An actor made while playing has another name each session, and is not remembered:
+  mark what made it.
 - `title`: the item definition a path leads to; its title in the inventory's catalog names the point (with its value,
   when the line has one), for the near points and the closest of each line.
 - `loot <path> <table>` with one or more `lootitem <path>`: when `title` names nothing, what the object holds names it:
@@ -716,6 +719,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `stolen`, `locked`: a bool that, set, marks the point as theft (red) or locked (a padlock).
 - `bar`: a value and its maximum (attributes of the Gameplay Ability System, or numbers) drawn as a bar over the
   point; a point whose value is 0 (dead) is left out.
+- `posture`, after a `bar`: a second value and its maximum, a thinner bar under it: what is left before an enemy
+  staggers. None for a point whose maximum is 0.
 - `+hostile`: the line's points are enemies. With a `hostiles` line (read with an `enemies` line), only the characters
   the game lists as the player's enemies, the object's actor tested; without one, the line's own conditions say who is an enemy (a `tagged` line).
   With such a line, the page has a Threat alert switch: an enemy within 20 m sets off two low beeps and a red warning

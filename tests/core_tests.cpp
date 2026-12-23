@@ -2506,6 +2506,12 @@ static void detectLines()
     // An enemy's bar, among the game's enemies only.
     const auto enemy = parseManifest("mark Enemies +hostile HealthSet bar Health MaxHealth\n", error);
     CHECK(enemy && enemy->detects[0].hostile && enemy->detects[0].barPath == "Health" && enemy->detects[0].barMaxPath == "MaxHealth");
+    const std::string stance = "HealthSet bar Health MaxHealth posture Stance MaxStance\n";
+    const auto poised = parseManifest("mark Enemies +hostile " + stance, error);
+    CHECK(poised && poised->detects[0].posturePath == "Stance" && poised->detects[0].postureMaxPath == "MaxStance");
+    CHECK(poised && toText(*poised).contains(stance));
+    CHECK(!parseManifest("mark Enemies +hostile HealthSet posture Stance MaxStance\n", error)); // under a bar only
+    CHECK(!parseManifest("mark Enemies +hostile HealthSet bar Health MaxHealth posture Stance\n", error));
     const auto enemyAgain = reparsed(*enemy);
     CHECK(enemyAgain && enemyAgain->detects[0].hostile && enemyAgain->detects[0].barMaxPath == "MaxHealth");
 

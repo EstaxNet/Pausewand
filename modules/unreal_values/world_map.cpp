@@ -1769,6 +1769,13 @@ std::string oneLine(std::string title)
     return title;
 }
 
+// Whether a +map line's things get used up: it says how (a state, what is held). Else they stay (a merchant met, gone
+// elsewhere for a while), and count no progress.
+bool usedUpSometimes(const xm::ManifestDetect& mark)
+{
+    return mark.held || std::ranges::any_of(mark.conditions, [](const auto& c) { return c.name.empty() && c.tag.empty() && !c.own; });
+}
+
 // The layer's things seen this session, near the character and not in `now` (the last pass's) for long enough: picked up.
 // `unplaced`: the pass could place none, and says nothing of them. Under g_lock.
 void markGone(Layer& layer, const std::set<std::string>& now, const std::array<double, 3>& here, unsigned walks, bool unplaced)
@@ -1778,6 +1785,8 @@ void markGone(Layer& layer, const std::set<std::string>& now, const std::array<d
     // makes new objects, met only as the walk reaches them).
     constexpr unsigned kGoneWalks = 2;
     for (auto& [id, known] : layer.things) {
+        if (!usedUpSometimes(g_marks[known.line]))
+            continue;
         const bool near = std::hypot(known.at[0] - here[0], known.at[1] - here[1], known.at[2] - here[2]) < kGoneCm;
         if (now.contains(id) || !known.seenNow || known.usedUp || !near) {
             known.missedSince.reset();
@@ -1921,7 +1930,9 @@ std::vector<mappage::Kind> kindsOf(const std::vector<xm::ManifestWorldMap>& line
     for (std::size_t l = 0; l < marks.size(); ++l)
         if (marks[l].onMap) {
             g_thingKinds[l] = kinds.size();
-            kinds.push_back({marks[l].label, screen::lineColor(l), false, marks[l].icon, "", true});
+            // What stays in a family of its own: among the things to find, theirs would no longer count its progress.
+            const bool progress = usedUpSometimes(marks[l]);
+            kinds.push_back({marks[l].label, screen::lineColor(l), false, marks[l].icon, progress ? "" : "Points of interest", progress});
         }
     for (const xm::ManifestWorldMap& line : lines) {
         // A layer showing the same kinds as the one before (a building in the same world): theirs, one line in the filters.
