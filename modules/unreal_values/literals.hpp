@@ -1,6 +1,6 @@
 #pragma once
 
-// The manifest's literal lines: one switch per label, on the Player page.
+// The manifest's literal lines: one switch (or choice of factors) per label, on the Player page.
 
 #include "core/manifest.hpp"
 #include "unreal/holder.hpp"
@@ -12,7 +12,7 @@ struct PwPage;
 
 namespace literals {
 
-// Adds a switch per label to `page` and keeps the blueprints' constants changed through `holder`, which outlives the
+// Adds a row per label to `page` and keeps the blueprints' constants changed through `holder`, which outlives the
 // module.
 void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestLiteral>& lines, PwPage* page);
 

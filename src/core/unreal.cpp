@@ -277,6 +277,16 @@ std::string Reader::nameOf(std::uintptr_t object) const
     return object ? name(get<std::uint32_t>(object + kName), get<std::uint32_t>(object + kName + 4)) : std::string{};
 }
 
+std::pair<std::uint32_t, std::uint32_t> Reader::rawNameOf(std::uintptr_t object) const
+{
+    return {get<std::uint32_t>(object + kName), get<std::uint32_t>(object + kName + 4)};
+}
+
+std::string Reader::propertyName(std::uintptr_t property) const
+{
+    return fieldName_ && property ? name(get<std::uint32_t>(property + fieldName_)) : std::string{};
+}
+
 void Reader::findFieldLayout(std::uintptr_t structure) const
 {
     // A field is a property: its class (FField::ClassPrivate at 8) named "...Property", its name readable. The class's
@@ -522,32 +532,29 @@ std::size_t simpleExpression(const std::vector<std::uint8_t>& script, std::size_
     switch (script[at]) {
     case 0x00: case 0x01: case 0x02: case 0x48: // a variable: local, member, default, local out; its property's pointer
         return 9;
-    case 0x1D: case 0x1E: // int, float
-        return 5;
+    case kExIntConst: case kExFloatConst:
+        return kExOpcodeBytes + kExNumberBytes;
     case 0x24: case 0x2C: // byte, int as a byte
         return 2;
     case 0x35: case 0x36: case 0x37: // int64, uint64, double
         return 9;
-    case 0x17: case 0x25: case 0x26: case 0x27: case 0x28: case 0x2A: // self, 0, 1, true, false, no object
+    case 0x17: case 0x25: case 0x26: case kExTrue: case kExFalse: case 0x2A: // self, 0, 1, a bool, no object
         return 1;
     default:
         return 0;
     }
 }
 
-} // namespace
-
-namespace {
-
-// The first constant of a call's arguments from `start` (a bool's, or a float's), followed by `following` simple
-// arguments and the end of the call; none if there is none so.
-std::optional<std::size_t> constantArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following, bool isFloat)
+// The first constant of a call's arguments from `start` (a bool's, or a number's by its opcode), followed by `following`
+// simple arguments and the end of the call; none if there is none so.
+std::optional<std::size_t> constantArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following,
+                                            std::optional<std::uint8_t> number)
 {
     constexpr std::size_t kReach = 256; // a call's arguments, at most
     for (std::size_t at = start; at < script.size() && at < start + kReach; ++at) {
-        if (isFloat ? script[at] != kExFloatConst : script[at] != kExTrue && script[at] != kExFalse)
+        if (number ? script[at] != *number : !isBoolConstant(script[at]))
             continue;
-        std::size_t next = at + kExOpcodeBytes + (isFloat ? kExFloatBytes : 0);
+        std::size_t next = at + kExOpcodeBytes + (number ? kExNumberBytes : 0);
         int read = 0;
         for (std::size_t size = 0; read < following && (size = simpleExpression(script, next)) != 0; ++read)
             next += size;
@@ -561,12 +568,50 @@ std::optional<std::size_t> constantArgument(const std::vector<std::uint8_t>& scr
 
 std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following)
 {
-    return constantArgument(script, start, following, false);
+    return constantArgument(script, start, following, std::nullopt);
 }
 
-std::optional<std::size_t> floatArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following)
+std::optional<std::size_t> numberArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following, std::uint8_t opcode)
 {
-    return constantArgument(script, start, following, true);
+    return constantArgument(script, start, following, opcode);
+}
+
+std::vector<std::size_t> callsByName(const std::vector<std::uint8_t>& script, std::pair<std::uint32_t, std::uint32_t> name)
+{
+    std::vector<std::size_t> out;
+    for (std::size_t at = 0; at + kExOpcodeBytes + kExNameBytes <= script.size(); ++at) {
+        if (script[at] != kExVirtualFunction && script[at] != kExLocalVirtualFunction)
+            continue;
+        std::uint32_t words[kExNameBytes / sizeof(std::uint32_t)];
+        std::memcpy(words, script.data() + at + kExOpcodeBytes, sizeof(words));
+        if (words[0] == name.first && words[2] == name.second)
+            out.push_back(at + kExOpcodeBytes + kExNameBytes);
+    }
+    return out;
+}
+
+std::vector<LetConstant> letConstants(const std::vector<std::uint8_t>& script)
+{
+    constexpr std::size_t kPointer = sizeof(std::uintptr_t), kVariableBytes = kExOpcodeBytes + kPointer;
+    const auto propertyAt = [&](std::size_t at) {
+        std::uintptr_t property = 0;
+        std::memcpy(&property, script.data() + at, kPointer);
+        return property;
+    };
+    std::vector<LetConstant> out;
+    for (std::size_t at = 0; at + kExOpcodeBytes + kVariableBytes < script.size(); ++at) {
+        const bool number = script[at] == kExLet; // its property first, then as a bool's: the variable, the value
+        const std::size_t variable = at + kExOpcodeBytes + (number ? kPointer : 0), constant = variable + kVariableBytes;
+        if ((!number && script[at] != kExLetBool) || constant >= script.size() || simpleExpression(script, variable) != kVariableBytes)
+            continue;
+        const std::uint8_t opcode = script[constant];
+        const bool fits = number ? isNumberConstant(opcode) && constant + kExOpcodeBytes + kExNumberBytes <= script.size()
+                                 : isBoolConstant(opcode);
+        const std::uintptr_t property = propertyAt(variable + kExOpcodeBytes);
+        if (fits && property && (!number || property == propertyAt(at + kExOpcodeBytes)))
+            out.push_back({property, constant});
+    }
+    return out;
 }
 
 std::vector<std::uint8_t> Reader::script(std::uintptr_t function) const

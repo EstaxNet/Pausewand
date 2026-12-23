@@ -77,6 +77,11 @@ std::uintptr_t classNamed(const xm::unreal::Reader& ue, const PwHost& host, cons
     return found.structure;
 }
 
+bool spells(std::string_view word, std::string_view name)
+{
+    return std::ranges::equal(name, word, [](char a, char b) { return a == b || (b == '_' && a == ' '); });
+}
+
 std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uintptr_t structure, std::string_view name)
 {
     // shortcut: a structure freed and another made at its address would get its fields; classes stay while a game runs.
@@ -84,17 +89,12 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
     auto& ofStructure = known[structure];
     if (const auto found = ofStructure.find(std::string(name)); found != ofStructure.end())
         return found->second;
-    // A blueprint's field may have spaces in its name ("Item ID"), which a manifest's path cannot hold: a '_' there
-    // matches a space too, after the exact name.
-    const auto spaced = [&](std::string_view field) {
-        return field.size() == name.size() && std::ranges::equal(field, name, [](char a, char b) { return a == b || (b == '_' && a == ' '); });
-    };
     std::optional<xm::unreal::Field> result;
-    for (const bool exact : {true, false}) {
+    for (const bool exact : {true, false}) { // the exact name first
         std::uintptr_t c = structure;
         for (int depth = 0; c && !result && depth < xm::unreal::kMaxClassDepth; ++depth, c = ue.superOf(c)) // a damaged chain ends
             for (const auto& field : ue.fields(c))
-                if (exact ? field.name == name : spaced(field.name)) {
+                if (exact ? field.name == name : spells(name, field.name)) {
                     result = field;
                     break;
                 }

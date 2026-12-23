@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Unreal kit: a `literal` line may change whole numbers, the calls a blueprint makes by name, those of one of its functions only (`Class.Function`), the constants given to a variable (`let`), and by a choice of factors (`factors=`).
+- Unreal kit: a choice of factors may name the classes' default objects (`Effect_C:Default__**`), for what is read once as an object is made: an effect's duration.
 - Memory kit: going to a place on the map or a saved position takes the mount ridden along (`position ... mount=`), and the character sent far is held at the place's height until the ground there is loaded, the game kept from saving meanwhile (`nosave=`).
 - Memory kit: the things to gather around the player (plants, ores: `mark ... +gather`), on the overlay, each named by what it gives.
 - Memory kit: the markers the player set on the game's map (`map marker`), on the overlay, and Go to the map marker: to the known place nearest it.

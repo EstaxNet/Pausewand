@@ -49,6 +49,10 @@ bool settled(const PwHost& host, std::uintptr_t pawn);
 // A class by name (Reader::findClass, a walk of the object table), kept per name and thread while it lives. 0 if none.
 std::uintptr_t classNamed(const xm::unreal::Reader& ue, const PwHost& host, const std::string& name);
 
+// Whether a manifest's `word` is `name`: a blueprint's name may have spaces ("Item ID"), which a word cannot hold: a '_'
+// there matches a space too.
+bool spells(std::string_view word, std::string_view name);
+
 // A field by name, in the structure or its parents; kept per structure and name, per thread (reading a class's fields
 // is many reads).
 std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uintptr_t structure, std::string_view name);

@@ -155,9 +155,18 @@ bool takeWhere(std::string_view& remaining, ManifestSet& set)
     return true;
 }
 
-// A literal line's value into it: true, false, or a finite number that fits a float (one out of range is refused, not 0).
+// What a choice or a literal line's factors come after, in the place of its value.
+constexpr std::string_view kFactorsPrefix = "factors=";
+
+// A literal line's value into it: true, false, a finite number that fits a float (one out of range is refused, not 0), or
+// factors=<factors>.
 bool literalValue(const std::string& value, ManifestLiteral& literal)
 {
+    if (value.starts_with(kFactorsPrefix)) {
+        const auto factors = syntax::factorsDownToZero(std::string_view(value).substr(kFactorsPrefix.size()));
+        literal.factors = factors.value_or(std::vector<float>{});
+        return factors.has_value();
+    }
     literal.value = value == "true";
     float given = 0;
     if (readNumber(value, given) && std::isfinite(given)) {
@@ -1525,6 +1534,18 @@ bool readMapLine(const std::string& key, const std::string& rest, Manifest& mani
     return true;
 }
 
+// Lines of one label make one row: all of the factors= form with the same factors, or none of it. The label of lines that
+// do not agree, "" when all do.
+template <typename Lines, typename LabelOf>
+std::string labelOfUnlikeFactors(const Lines& lines, LabelOf labelOf)
+{
+    for (const auto& a : lines)
+        for (const auto& b : lines)
+            if (labelOf(a) == labelOf(b) && a.factors != b.factors)
+                return labelOf(a);
+    return {};
+}
+
 // What lines say together that they cannot: "" when nothing.
 std::string crossLineError(const Manifest& manifest)
 {
@@ -1543,11 +1564,11 @@ std::string crossLineError(const Manifest& manifest)
             if (a.table == b.table && a.field == b.field)
                 return std::format("tablescale {}: a second line for {} {}", a.label, a.table, a.field);
         }
-    // Choice lines of one label make one row: all of the times form with the same factors, or none of it.
-    for (const ManifestChoice& a : manifest.choices)
-        for (const ManifestChoice& b : manifest.choices)
-            if (a.set.label == b.set.label && a.factors != b.factors)
-                return std::format("choice {}: its lines give different factors, or some are factors= lines and others not", a.set.label);
+    constexpr std::string_view kUnlikeFactors = "its lines give different factors, or some are factors= lines and others not";
+    if (const auto label = labelOfUnlikeFactors(manifest.choices, [](const ManifestChoice& c) { return c.set.label; }); !label.empty())
+        return std::format("choice {}: {}", label, kUnlikeFactors);
+    if (const auto label = labelOfUnlikeFactors(manifest.literals, [](const ManifestLiteral& l) { return l.label; }); !label.empty())
+        return std::format("literal {}: {}", label, kUnlikeFactors);
     // An address in the executable holds for one build of the game.
     if (manifest.build.empty() && std::ranges::any_of(manifest.choices, [](const ManifestChoice& c) { return c.set.inExe(); }))
         return "choice lines in the executable (exe) need a build line";
@@ -1998,10 +2019,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::istringstream parts = afterLabel(rest, literal.label);
             std::string value, word, extra;
             bool parsed = static_cast<bool>(parts >> literal.blueprintClass >> literal.callee >> literal.parameter >> value);
+            if (const std::size_t dot = literal.blueprintClass.find('.'); dot != std::string::npos) { // one function of it
+                literal.function = literal.blueprintClass.substr(dot + 1);
+                literal.blueprintClass.resize(dot);
+                parsed = parsed && !literal.function.empty() && !literal.blueprintClass.empty();
+            }
             if (parts >> word) // with <text>
-                parsed = parsed && word == "with" && parts >> literal.with;
-            if (!parsed || !literalValue(value, literal) || !literal.callee.contains('.') || parts >> extra)
-                return bad("literal <label> <blueprint class> <Class.Function> <parameter> <true, false or a number> [with <text>]");
+                parsed = parsed && word == "with" && !literal.lets() && parts >> literal.with;
+            if (!parsed || !literalValue(value, literal) || !(literal.lets() || literal.callee.contains('.')) || parts >> extra)
+                return bad("literal <label> <blueprint class>[.<function>] <Class.Function> <parameter>, or let <variable>, "
+                           "<true, false, a number or factors=<factors>> [with <text>]");
             manifest.literals.push_back(std::move(literal));
         } else if (key == "weights") {
             auto weights = parseWeights(rest, number, error);
@@ -2049,9 +2076,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             ManifestChoice choice;
             std::string extra;
             bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option);
-            const bool byFactors = parsed && choice.option.starts_with("factors=");
+            const bool byFactors = parsed && choice.option.starts_with(kFactorsPrefix);
             if (byFactors) {
-                choice.option.erase(0, std::string_view("factors=").size());
+                choice.option.erase(0, kFactorsPrefix.size());
                 choice.set.value = kTimesChoice;
             }
             parsed = parsed && takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
@@ -2478,8 +2505,12 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestStop& stop : manifest.stops)
         text += std::format("stop \"{}\" {} 0x{:X}\n", stop.label, stop.objectClass, stop.offset);
     for (const ManifestLiteral& literal : manifest.literals)
-        text += std::format("literal \"{}\" {} {} {} {}{}\n", literal.label, literal.blueprintClass, literal.callee, literal.parameter,
-                            literal.number ? std::format("{}", *literal.number) : literal.value ? "true" : "false",
+        text += std::format("literal \"{}\" {}{}{} {} {} {}{}\n", literal.label, literal.blueprintClass, literal.function.empty() ? "" : ".",
+                            literal.function, literal.callee, literal.parameter,
+                            !literal.factors.empty() ? "factors=" + syntax::factorsText(literal.factors)
+                            : literal.number         ? std::format("{}", *literal.number)
+                            : literal.value          ? "true"
+                                                     : "false",
                             literal.with.empty() ? "" : " with " + literal.with);
     for (const std::string& label : manifest.order)
         text += std::format("order {}\n", labelWord(label));

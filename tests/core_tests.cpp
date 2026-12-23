@@ -2619,6 +2619,19 @@ static void literalLines()
     CHECK(!parseManifest("literal Parry Combat_C Lib.K2_SetTimer Time 0.3 within ParryOff\n", error));
     CHECK(!parseManifest("literal Parry Combat_C Lib.K2_SetTimer Time 0.3x\n", error));
     CHECK(!parseManifest("literal Parry Combat_C Lib.K2_SetTimer Time 1e40\n", error)); // past a float: not 0
+    // One function of the class, a variable's constants, a choice of factors.
+    const std::string hit = "literal \"Damage taken\" Combat_C.TakeHit let Factor factors=1,0.5,0\n";
+    const auto taken = parseManifest(hit, error);
+    CHECK(taken && taken->literals[0].blueprintClass == "Combat_C" && taken->literals[0].function == "TakeHit" && taken->literals[0].lets() &&
+          (taken->literals[0].factors == std::vector<float>{1, 0.5f, 0}) && !taken->literals[0].number);
+    CHECK(taken && toText(*taken).contains(hit));
+    CHECK(parseManifest(hit + "literal \"Damage taken\" Combat_C.TakeFall Lib.Pick A factors=1,0.5,0\n", error));
+    CHECK(!parseManifest(hit + "literal \"Damage taken\" Combat_C.TakeFall Lib.Pick A factors=1,0.5\n", error)); // other factors
+    CHECK(!parseManifest(hit + "literal \"Damage taken\" Combat_C.TakeFall Lib.Pick A 0\n", error));             // a value among them
+    CHECK(!parseManifest("literal Hits Combat_C.TakeHit let Factor factors=0.5,1\n", error));                    // the first is 1
+    CHECK(parseManifest("literal Hits Combat_C.TakeHit let Lost false\n", error));
+    CHECK(!parseManifest("literal Hits Combat_C.TakeHit let Factor 0 with Text\n", error));                      // nor a call's text
+    CHECK(!parseManifest("literal Hits Combat_C. let Factor 0\n", error));                                       // no function named
 }
 
 static void boolArguments()
@@ -2634,8 +2647,27 @@ static void boolArguments()
     // A timer's time, as a game's bytecode had it: the name, 0.1, then bLooping false and two float delays.
     const std::vector<std::uint8_t> timer{0x17, 0x1F, 'O', 'f', 'f', 0x00, 0x1E, 0xCD, 0xCC, 0xCC, 0x3D, 0x28,
                                           0x1E, 0, 0, 0, 0, 0x1E, 0, 0, 0, 0, 0x16};
-    CHECK(xm::unreal::floatArgument(timer, 0, 3) == 6u);
-    CHECK(xm::unreal::floatArgument(timer, 0, 1) == 12u); // by its place: the first delay, one argument before the end
+    using xm::unreal::kExFloatConst, xm::unreal::kExIntConst, xm::unreal::numberArgument;
+    CHECK(numberArgument(timer, 0, 3, kExFloatConst) == 6u);
+    CHECK(numberArgument(timer, 0, 1, kExFloatConst) == 12u); // by its place: the first delay, one argument before the end
+    CHECK(!numberArgument(timer, 0, 3, kExIntConst));
+    CHECK(numberArgument(call, 0, 0, kExIntConst) == 10u);
+    // Calls by name: 0x45, the name (its index, the index shown, its number), then the arguments.
+    const std::vector<std::uint8_t> named{0x19, 0x45, 0x78, 0x3B, 0xD9, 0, 0x78, 0x3B, 0xD9, 0, 2, 0, 0, 0, 0x1D, 1, 0, 0, 0, 0x16};
+    CHECK((xm::unreal::callsByName(named, {0xD93B78, 2}) == std::vector<std::size_t>{14}));
+    CHECK(xm::unreal::callsByName(named, {0xD93B78, 0}).empty()); // another number: another name
+    CHECK(xm::unreal::callsByName({0x45, 0x78, 0x3B}, {0xD93B78, 2}).empty()); // cut short
+    // A variable given 1.5: 0x0F, its property, the variable (0x00, the property again), the float.
+    std::vector<std::uint8_t> let{0x0F, 0x10, 0x20, 0, 0, 0, 0, 0, 0, 0x00, 0x10, 0x20, 0, 0, 0, 0, 0, 0, 0x1E, 0, 0, 0xC0, 0x3F, 0x53};
+    const auto constants = xm::unreal::letConstants(let);
+    CHECK(constants.size() == 1 && constants[0].property == 0x2010 && constants[0].constant == 18);
+    let[10] = 0x11; // another variable: no such statement
+    CHECK(xm::unreal::letConstants(let).empty());
+    // A bool variable given false: 0x14, the variable, 0x28.
+    const std::vector<std::uint8_t> letBool{0x14, 0x00, 0x10, 0x20, 0, 0, 0, 0, 0, 0, 0x28, 0x53};
+    const auto bools = xm::unreal::letConstants(letBool);
+    CHECK(bools.size() == 1 && bools[0].property == 0x2010 && bools[0].constant == 10);
+    CHECK(xm::unreal::letConstants({0x14, 0x00, 0x10, 0x20, 0, 0, 0, 0, 0, 0}).empty()); // cut short
 }
 
 static void orderLines()

@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xm::unreal {
@@ -73,20 +74,36 @@ ObjectArray findObjectArray(const Read& read, std::uintptr_t begin, std::uintptr
 
 // Blueprint bytecode's opcodes (Unreal's EExprToken) that the readers of constants look for.
 inline constexpr std::uint8_t kExEndFunctionParms = 0x16; // the end of a call's arguments
+inline constexpr std::uint8_t kExLet = 0x0F;              // a variable set: its property, the variable, the value
+inline constexpr std::uint8_t kExLetBool = 0x14;          // a bool variable set: the variable, the value
+inline constexpr std::uint8_t kExVirtualFunction = 0x1B;  // a call by the function's name (its FName, as below), then its arguments
+inline constexpr std::uint8_t kExLocalVirtualFunction = 0x45; // the same, on the object itself
+inline constexpr std::uint8_t kExIntConst = 0x1D;         // an int constant, its 4 bytes after it
 inline constexpr std::uint8_t kExFloatConst = 0x1E;       // a float constant, its 4 bytes after it
 inline constexpr std::uint8_t kExStringConst = 0x1F;      // an ANSI string constant, its characters then a 0
 inline constexpr std::uint8_t kExTrue = 0x27;             // the constant true
 inline constexpr std::uint8_t kExFalse = 0x28;            // the constant false
 inline constexpr std::size_t kExOpcodeBytes = 1;          // an opcode's own size, before what it carries
-inline constexpr std::size_t kExFloatBytes = 4;           // what a float constant carries
+inline constexpr std::size_t kExNumberBytes = 4;          // what an int or a float constant carries
+inline constexpr std::size_t kExNameBytes = 12;           // a name there: its index, its index shown, its number (4 bytes each)
+inline constexpr bool isBoolConstant(std::uint8_t opcode) { return opcode == kExTrue || opcode == kExFalse; }
+inline constexpr bool isNumberConstant(std::uint8_t opcode) { return opcode == kExIntConst || opcode == kExFloatConst; }
 
 // In blueprint bytecode, the bool constant (0x27 true, 0x28 false) passed as a call's argument that `following` other
 // arguments follow, the call's arguments starting at `start` (right after the called function's pointer): its index in
 // `script`, or none. Found by its place before the end of the arguments: those after it must be constants or variables
 // whose size is known, then the end mark (0x16); the arguments before it are not read.
 std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following);
-// The same for a float constant (0x1E, then its 4 bytes): the index of its 0x1E.
-std::optional<std::size_t> floatArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following);
+// The same for a number's constant, by its opcode (kExFloatConst, kExIntConst; its 4 bytes follow): the opcode's index.
+std::optional<std::size_t> numberArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following, std::uint8_t opcode);
+// The arguments' start of each call by name to the function `name` (its FName: the index, then the number).
+std::vector<std::size_t> callsByName(const std::vector<std::uint8_t>& script, std::pair<std::uint32_t, std::uint32_t> name);
+// A variable given a constant (a float, an int, a bool): its property's address, and the index of the constant's opcode.
+struct LetConstant {
+    std::uintptr_t property = 0;
+    std::size_t constant = 0;
+};
+std::vector<LetConstant> letConstants(const std::vector<std::uint8_t>& script);
 
 class Reader {
 public:
@@ -116,6 +133,8 @@ public:
     std::uintptr_t classOf(std::uintptr_t object) const;
     std::uintptr_t outerOf(std::uintptr_t object) const;
     std::string nameOf(std::uintptr_t object) const;
+    std::pair<std::uint32_t, std::uint32_t> rawNameOf(std::uintptr_t object) const; // its FName: the index, then the number
+    std::string propertyName(std::uintptr_t property) const; // a property's, without its number ("Speed" for Speed_2)
     std::uintptr_t superOf(std::uintptr_t structure) const;
     // True if the class of `object`, or one of its parents, is named `className`.
     bool isA(std::uintptr_t object, std::string_view className) const;

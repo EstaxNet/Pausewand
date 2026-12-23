@@ -515,11 +515,15 @@ choice "Main quest deadline" 60 TaskSettings HoursToWait 60
 With `factors=`, the line is a choice of factors instead, comma-separated, the first 1 (`1,1.25,1.5,2,3`, shown
 ×1, ×1.25...): ×1 is the game's own, and another factor gives the field (an int, a float or a double, by name) of
 every object of the class (its default object left alone: objects made from it later would be multiplied twice) its
-own value times it, rounded for an int; each object gets its own value back at ×1. Every line of the label is of this form, with the same factors: one line per object or field the choice multiplies.
+own value times it, rounded for an int; each object gets its own value back at ×1. For objects that read the field
+once, as they are made (an effect's duration), name the default objects instead (`Effect_C:Default__**`: those of the
+class and of the classes deriving from it): what is made from them copies the product. Every line of the label is of
+this form, with the same factors: one line per object or field the choice multiplies.
 
 ```
 choice "Fast run" factors=1,1.25,1.5,2,3 MovementProfile:DA_Run_Profile WalkConfig.BaseSpeedScale
 choice "Easy parry" factors=1,1.5,2,3,5 CombatConfig "Perfect Window Frames"
+choice "Effects last longer" factors=1,2,3,5 Effect_C:Default__** Duration
 ```
 
 A factor may be 0 (`1,0.5,0.1,0`: down to nothing), but not on a field through containers (`[]`, `{}`).
@@ -621,7 +625,8 @@ Needs Pausewand 0.2.2 (`requires 0.2.2`).
 ## Changing a constant a blueprint passes
 
 ```
-literal <label> <blueprint class> <Class.Function> <parameter> <true or false>
+literal <label> <blueprint class>[.<function>] <Class.Function> <parameter> <true, false, a number or factors=<factors>> [with <text>]
+literal <label> <blueprint class>[.<function>] let <variable> <true, false, a number or factors=<factors>>
 ```
 
 While the switch is on, every call to that function in the blueprint class's functions passes the given bool for that
@@ -635,13 +640,27 @@ for every 5 s until it is loaded: a screen's blueprint may load the first time t
 literal "Free crafting" CraftingScreen_C WorkshopSystem.MakeItem bFree true
 ```
 
-The value may be a number instead, for a float constant: a timer's time. A function called from many places (the
+The value may be a number instead, for a float or an int constant: a timer's time, a quantity. A function called from
+many places (the
 engine's `K2_SetTimer`) is narrowed by `with <text>`: only the calls that also pass that text as a constant (the timer's
 function name) are changed:
 
 ```
 literal "Easy parry" CombatModule_C KismetSystemLibrary.K2_SetTimer Time 0.3 with ParryWindowOff
 ```
+
+The blueprint class may name one of its functions, whose calls alone are changed: do so when the blueprint also calls
+another class's function of the same name, as a call made by name does not say whose it is. With `let`, the constants
+changed are those a function gives a variable (`Factor`: `Factor_1` and the others too; a difficulty's factors, one of which it
+picks). In a function's, a parameter's or a variable's name, `_` stands for a space too. With `factors=`, the row is a
+choice of factors (the first 1, 0 allowed), each constant its own times the one chosen:
+
+```
+literal "Infinite potions" Belt_C.UsePotion Inventory_C.RemoveItem Quantity 0
+literal "Damage taken" CombatModule_C.TakeDamage let Factor factors=1,0.5,0.25,0
+```
+
+The functions a blueprint calls and the constants it passes: `ue bp` and `ue bpat`, in the discovery module.
 
 ## Marking what is around the player
 

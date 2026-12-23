@@ -49,6 +49,7 @@ const PwHost* g_host = nullptr;
 
 constexpr unsigned long long kEveryMs = 15000;     // a new walk while on: definitions load rarely
 constexpr unsigned long long kWatchEveryMs = 1000; // the same for a "watch" line: a menu's widgets, made at each opening
+constexpr std::string_view kDefault = "Default__"; // a class's default object is named so, then the class
 constexpr float kViewMin = 5, kViewMax = 170;      // degrees a camera's view may hold (a game's narrowest zoom, widest)
 
 // Where the field is in one class, and the bytes to write; size 0 when the class has no such field, or it cannot be set.
@@ -94,6 +95,8 @@ struct Original {
 struct Line {
     xm::ManifestSet set;
     std::string objectClass, objectName; // "Class:ObjectName": only the objects so named (xm::nameMatches)
+    // Factors for what objects are made from, named so by the line: the objects made since copy the product.
+    bool namesDefaults() const { return objectName.starts_with(kDefault); }
     bool adds = false;                   // a float field given its own value plus the group's degrees
     // A times choice's factor: an int, float or double field given its own value times it, its own read when first set.
     // shortcut: a value the game writes itself later is overwritten, and not given back; adopt it (as gameWrote does
@@ -698,6 +701,17 @@ void sayWalk(Group& group, long long ms)
                                             line.originals.size(), ms).c_str());
 }
 
+// A factor's line: a default object's own value, which reads `now`. That of a class loaded since its parent's was
+// multiplied copied the product: its own is the parent's, or it would be multiplied twice.
+std::uint64_t ownOfTemplate(Group& group, const Line& line, const xm::unreal::Reader& ue, std::uintptr_t structure, const Target& target,
+                            std::uint64_t now)
+{
+    for (std::uintptr_t parent = ue.superOf(structure); parent; parent = ue.superOf(parent))
+        if (const auto made = line.templates.find(parent); made != line.templates.end())
+            return now == bitsOf(target, valueOf(group, line, target, made->second)) ? made->second : now;
+    return now;
+}
+
 // One walk of the object table for all the lines; the objects already set looked at first.
 void work(Group& group, const xm::unreal::Reader& ue)
 {
@@ -733,10 +747,11 @@ void work(Group& group, const xm::unreal::Reader& ue)
             // Degrees go to live objects, not to a template (the class's default object, a blueprint's component
             // template): an object made from it would copy them, and get them twice.
             // Nor fields by their offset (a choice's): the default object holds none of what the game copies at start.
-            // Nor factors: an object loaded later from a multiplied default would be multiplied twice.
+            // Nor factors: an object loaded later from a multiplied default would be multiplied twice (a line that
+            // names the default objects sets them alone; one of a class loaded later: ownOfTemplate).
             const std::string name = ue.nameOf(object); // slow to read: once
-            const bool isTemplate = name.starts_with("Default__") || name.ends_with("_GEN_VARIABLE"); // what objects are made from
-            if ((line.adds || line.offset >= 0 || line.times || line.nested()) && isTemplate) {
+            const bool isTemplate = name.starts_with(kDefault) || name.ends_with("_GEN_VARIABLE"); // what objects are made from
+            if ((line.adds || line.offset >= 0 || (line.times && !line.namesDefaults()) || line.nested()) && isTemplate) {
                 line.templateOnly |= line.nested();
                 continue;
             }
@@ -758,10 +773,12 @@ void work(Group& group, const xm::unreal::Reader& ue)
                 return;
             }
             std::uint64_t own = bitsOf(target, *now);
-            if (isTemplate)
+            if (isTemplate) {
+                if (line.times)
+                    own = ownOfTemplate(group, line, ue, structure, target, own);
                 setTemplates.push_back({&line, structure, own});
-            else if (const auto made = line.templates.find(structure);
-                     made != line.templates.end() && own == bitsOf(target, valueOf(group, line, target, own)))
+            } else if (const auto made = line.templates.find(structure);
+                       made != line.templates.end() && own == bitsOf(target, valueOf(group, line, target, own)))
                 own = made->second; // made from a template set: its value is ours, the template's own is the object's
             Original& original = line.originals[object] = {own, objects::indexOf(*g_host, object)};
             ++line.setInWalk;

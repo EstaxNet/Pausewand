@@ -482,17 +482,28 @@ struct ManifestBlock {
 // blueprint class, each call to `callee` ("Class.Function") gets `value` for `parameter` instead of the constant
 // written there.
 //     literal "Free crafting" CraftingScreen_C WorkshopSystem.MakeItem bFree true
-// The value may be a number instead, for a float constant (a timer's time); `with <text>` keeps to the calls that also
-// pass that text constant (the timer's function name), among a function called from many places.
+// The value may be a number instead, for a float or int constant (a timer's time, a quantity); `with <text>` keeps to the
+// calls that also pass that text constant (the timer's function name), among a function called from many places.
 //     literal "Easy parry" Combat_C KismetSystemLibrary.K2_SetTimer Time 0.3 with ParryOff
+// The blueprint class may name one function ("Combat_C.TakeHit"): only its calls are changed. `let` in the function's
+// place names a variable instead of a parameter: the constants that function gives it (every variable of that name,
+// whatever its number: "Factor" for Factor_1 too). factors=<factors> in the value's place makes a choice of factors
+// rather than a switch: each constant is its own times the factor chosen.
+//     literal "Damage taken" Combat_C.TakeHit let Factor factors=1,0.5,0
 struct ManifestLiteral {
+    static constexpr std::string_view kLet = "let"; // in the callee's place: a variable's constants
     std::string label;
     std::string blueprintClass;
+    std::string function; // of that class; empty: all of them
     std::string callee;
     std::string parameter;
     bool value = true;
-    std::optional<float> number; // a float constant's value, in place of the bool
+    std::optional<float> number; // a number constant's value, in place of the bool
+    std::vector<float> factors;  // a choice of factors, in place of a value
     std::string with;            // empty: every call
+
+    bool lets() const { return callee == kLet; }
+    bool ofNumbers() const { return number || !factors.empty(); } // else of bools
 };
 
 // A switch that, while on, makes one of a class's own C++ functions do nothing (it returns at once, giving 0): the one
