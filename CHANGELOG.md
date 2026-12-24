@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-24
+
 ### Added
 
 - Unreal kit: the call after a button's `then` takes arguments of its own.
