@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The manifest's set lines, and the menu's own: one switch per label, on the page each is added to.

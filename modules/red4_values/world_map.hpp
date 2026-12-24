@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Map tab of a REDengine 4 game: the city drawn from above from the model of the game's own map screen, with its

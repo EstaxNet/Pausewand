@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // What the module's parts read the same way on any object: its index in the object table, a field by name, a path of

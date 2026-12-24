@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The memory_values module's access to the game: its memory (read and written through the process's own handle), the

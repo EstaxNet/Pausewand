@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #include "core/theme.hpp"
 
 #include "core/read_number.hpp"

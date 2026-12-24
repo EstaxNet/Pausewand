@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Calls of game functions through Unreal's UObject::ProcessEvent, on the game thread.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #include "core/anticheat.hpp"
 #include "core/mod_loader.hpp"
 #include "core/build.hpp"
@@ -1431,7 +1434,19 @@ static void unrealReflection()
     CHECK(reader.objectCount() == 10);
     CHECK(reader.object(4) == instance);
     CHECK(reader.nameOf(instance) == "Stats_0");
-    CHECK(reader.findClass("Stats") == statsClass);
+    // Several at a time: the same objects as one by one, none past the end.
+    const std::vector<std::uintptr_t> all = reader.objectsFrom(0);
+    CHECK(all.size() == 10 && reader.objectsFrom(10).empty());
+    for (std::size_t i = 0; i < all.size(); ++i)
+        CHECK(all[i] == reader.object(i));
+    CHECK(reader.firstObject([&](std::uintptr_t o) { return o == all.back(); }) == all.back());
+    CHECK(reader.firstOfClass("Actor", [](std::uintptr_t) { return true; }) == instance);
+    CHECK(reader.firstOfClass("Actor", [](std::uintptr_t) { return false; }) == 0);
+    int walked = 0, meanwhile = 0;
+    reader.eachObject([&](std::uintptr_t o) { walked += o != 0; });
+    CHECK(reader.firstInstance("Stats", [&] { ++meanwhile; }) == instance && meanwhile == 5 && reader.firstInstance("Nothing") == 0);
+    CHECK(walked == std::ranges::count_if(all, [](std::uintptr_t o) { return o != 0; }));
+    CHECK(reader.findClass("Stats") == statsClass && reader.findClass("Stat") == 0 && reader.findClass("Statz") == 0);
     CHECK(reader.isA(instance, "Actor") && !reader.isA(instance, "Pawn"));
     const auto fields = reader.fields(statsClass);
     CHECK(fields.size() == 2 && fields[1].name == "Stamina" && fields[1].offset == 0x80 && fields[1].type == "StructProperty");

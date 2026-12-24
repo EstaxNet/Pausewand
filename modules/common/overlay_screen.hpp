@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // What every engine's Overlay page shares: its rows (the switches and choices, one switch per mark line) and what it

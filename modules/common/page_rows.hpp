@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The pages and rows every kit has, the same in each: the Player and World pages' headings, the shown values, an amount typed, the game's speed, an item grid's

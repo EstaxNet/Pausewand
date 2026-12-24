@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The manifest's tablescale lines: a field of every row of a DataTable at the game's own value times a slider's factor,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Map tab of a CryEngine game: each layer's tiles read from the game's pak (split DDS: the header in the .dds, the
 // full level in the highest .dds.<k>), decoded on the map's own thread and handed to the menu as pixels; the level's
 // fast travel points, and the places the map pin lines show, read once from its files and named in the game's texts; the

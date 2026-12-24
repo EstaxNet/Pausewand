@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // Super damage: every 100 ms, on the holder's thread, each character other than the player that lost health is killed, by
 // the rule in unreal/enemies.hpp. What it applies to comes from the manifest's enemies line: where the characters keep
 // their health (a GAS attribute, a float, a map's entry), who is an enemy (the hostiles line, or a list of names each

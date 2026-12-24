@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // Layout found in a REDengine 3 game's memory (2026-12-06): an object holds its class at +0x18 and its scripts'
 // block at +0x20, its handle's data at +8 (whose +8 holds the object again); a class all its properties, its bases' too,
 // as a (pointer, count) array at +0xd8; a property its name index at +0x10 and at +0x20 its offset (low half) and flags

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // What a kit keeps for its Map tab when a place of the world is one point of its map by a rule: the places by layer and

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The player's movement keys in a REDengine 4 game, from its user settings file (UserSettings.json, its

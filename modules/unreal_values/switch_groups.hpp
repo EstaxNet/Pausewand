@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The lines of one label under one row: found again by its label, or made with its row. Kept in a deque: the menu points

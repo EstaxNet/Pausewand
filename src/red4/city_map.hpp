@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // REDengine 4 has no picture of its map: its map screen draws a model of the city, a few meshes (the terrain, the water,

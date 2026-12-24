@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Reads Unreal Engine 5 reflection from memory: object names, classes, their fields and offsets.
@@ -11,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -117,15 +121,48 @@ public:
     std::string name(std::uint32_t index, std::uint32_t number) const;
     std::size_t objectCount() const;
     std::uintptr_t object(std::size_t index) const; // 0 if empty or unreadable
+    // The objects of the table from index `from`, a few hundred at most, in one read (0: an empty entry): a walk of the
+    // table one object at a time takes seconds in a large game. Empty past its end.
+    std::vector<std::uintptr_t> objectsFrom(std::size_t from) const;
     // The first object of the table `is` takes, or 0: a walk of the whole table when there is none.
     template <class Is>
     std::uintptr_t firstObject(Is is) const
     {
-        for (std::size_t i = 0, count = objectCount(); i < count; ++i)
-            if (const std::uintptr_t candidate = object(i); candidate && is(candidate))
-                return candidate;
+        std::size_t from = 0;
+        for (std::vector<std::uintptr_t> some; !(some = objectsFrom(from)).empty(); from += some.size())
+            for (const std::uintptr_t candidate : some)
+                if (candidate && is(candidate))
+                    return candidate;
         return 0;
     }
+    // Every object of the table, given to `each`.
+    template <class Each>
+    void eachObject(Each each) const
+    {
+        firstObject([&](std::uintptr_t object) { each(object); return false; });
+    }
+    // isA(object, className) for a walk's many objects: each class is asked for once (comparing every object's chain of
+    // classes by name took 13 s in a large game).
+    auto ofClass(std::string className) const
+    {
+        return [this, className = std::move(className), known = std::unordered_map<std::uintptr_t, bool>{}](std::uintptr_t object) mutable {
+            const auto [kind, added] = known.try_emplace(classOf(object));
+            if (added)
+                kind->second = isA(object, className);
+            return kind->second;
+        };
+    }
+    // The first object of class `className`, or of a subclass, `is` takes, or 0.
+    template <class Is>
+    std::uintptr_t firstOfClass(std::string_view className, Is is) const
+    {
+        return firstObject([&, of = ofClass(std::string(className))](std::uintptr_t candidate) mutable { return of(candidate) && is(candidate); });
+    }
+    // The first live instance of a class, or its default object when there is none (a function library), or 0. A template
+    // (a Blueprint's component archetype, "..._GEN_VARIABLE", whose Outer is a class) is not a live instance either: it
+    // comes first in the table, and a call on it changes nothing in the game (seen with an RPG's gold). `meanwhile`:
+    // called before each object, for a thread with something else to keep up.
+    std::uintptr_t firstInstance(const std::string& className, const std::function<void()>& meanwhile = {}) const;
     // The object's entry in the object table (FUObjectItem), or 0: an object not in the table is not alive.
     std::uintptr_t itemOf(std::uintptr_t object) const;
     // Where the object's internal flags are in its entry, or 0.
@@ -188,6 +225,8 @@ private:
         return read_(address, &value, sizeof(value)) ? value : T{};
     }
     std::uintptr_t itemAt(std::size_t index) const; // an index's item in the object table; 0 without its chunk
+    // nameOf(object) == text, its text read only when its length is the right one.
+    bool isNamed(std::uintptr_t object, std::string_view text) const;
     void findFieldLayout(std::uintptr_t structure) const;
     void findSizeOffset() const;
     void ensureLayout(std::uintptr_t structure) const;

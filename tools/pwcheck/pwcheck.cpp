@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // pwcheck: a game's manifest read as its kit reads it, and its translations file beside it, without the game.
 //
 //     pwcheck <manifest>...

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A manifest's section lines given to the menu (PwHost::section, SDK 1.7) for one of the module's pages: each page takes

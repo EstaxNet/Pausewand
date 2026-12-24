@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Detours of a game's own functions: the start of a function made a jump elsewhere, the instructions it covered moved

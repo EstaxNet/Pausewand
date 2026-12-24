@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #include "overlay_alerts.hpp"
 
 #include "overlay_rules.hpp"

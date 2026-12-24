@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Pausewand is for single-player play only: a game whose process loads an anti-cheat is one that can be online, and

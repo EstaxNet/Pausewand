@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Manifest: what discovery found in a game, by name rather than by address, so that it holds across launches.

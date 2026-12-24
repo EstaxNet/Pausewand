@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A menu theme: colors, shapes and type, read from a text file a module hands to the menu (one per game). No

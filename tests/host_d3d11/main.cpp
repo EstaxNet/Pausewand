@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // D3D11 test program: a game-like D3D11 swapchain, for the menu drawn by the ASI.
 //
 //   host_d3d11 Pausewand.asi shot.bmp [WIDTHxHEIGHT]

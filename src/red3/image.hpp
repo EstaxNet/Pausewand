@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // REDengine 3: the game's executable as it is loaded, read in place: its sections, texts and virtual tables.
 #pragma once
 

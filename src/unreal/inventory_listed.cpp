@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The inventory's listed model: a game that keeps its items out of reflection (in a database). The manifest lists their
 // ids by kind; a static function of the game (or the engine's text of a localization key) gives their names, a DataTable
 // (or an asset path) their pictures, another function how many of each are carried.

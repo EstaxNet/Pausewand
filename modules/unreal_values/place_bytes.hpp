@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A place as the game's FVector: its bytes, 12 (floats, Unreal 4) or 24 (doubles, Unreal 5), and their text in the

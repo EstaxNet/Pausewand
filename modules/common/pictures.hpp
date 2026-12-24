@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The pictures of a player module's tiles (items, creatures), decoded on its worker from the game's files and handed to

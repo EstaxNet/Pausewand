@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The memory_values module's Add items and Inventory pages (messages, params, items, give, inventory, archives and

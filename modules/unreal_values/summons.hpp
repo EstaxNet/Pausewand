@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Summon page, for a manifest with a summoner line and summon lines: creatures made in front of the player through

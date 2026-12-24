@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // REDengine 3: the console's executor, found from its own text, called from the game engine's Tick (its virtual table slot
 // replaced), so that a command runs on the game's thread between two frames, as one typed in the debug console does.
 //

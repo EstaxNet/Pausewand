@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // REDengine 3: the player's own movement keys, read from the game's bindings file (its input.settings:
 // "[section]" lines, then "IK_E=(Action=GI_AxisLeftY,State=Axis,Value=1)" ones), for what the module moves itself.
 #pragma once

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A player module's manifest, found in Pausewand.pak: the running game's, among the sealed packs (*.pwpack) then the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Map tab of an Unreal game, a layer per worldmap line: each tile a texture loaded through the engine (objects::loadAsset, as the artwork
 // line's; one already loaded comes back at once), kept from garbage collection, followed down to its Direct3D texture
 // and handed to the menu; the character's place read once a second. With map places, the places of a DataTable's rows,
@@ -1149,23 +1152,22 @@ bool readOutlines(const xm::unreal::Reader& ue, Layer& layer)
         return true;
     std::vector<xm::unreal::Outline> outlines;
     std::vector<std::string> keys;
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
-        const std::uintptr_t actor = ue.object(i);
+    ue.eachObject([&](std::uintptr_t actor) {
         std::array<std::uint8_t, objects::kFStringBytes> text{};
         std::uintptr_t spline = 0, data = 0;
         std::int32_t made = 0;
-        if (!actor || ue.classOf(actor) != actorClass || !g_host->read(actor + static_cast<std::uintptr_t>(root->offset), &spline, sizeof spline) || !spline ||
+        if (ue.classOf(actor) != actorClass || !g_host->read(actor + static_cast<std::uintptr_t>(root->offset), &spline, sizeof spline) || !spline ||
             !g_host->read(actor + static_cast<std::uintptr_t>(name->offset), text.data(), text.size()))
-            continue;
+            return;
         const std::uintptr_t array = spline + static_cast<std::uintptr_t>(curves->offset + position->offset + points->offset);
         constexpr std::int32_t kMostPoints = 4096; // more: not an outline
         const auto attachment = objects::attachmentOf(ue, *g_host, spline); // shortcut: an actor attached to another is not looked through
         if (!attachment || !g_host->read(array, &data, sizeof data) || !g_host->read(array + sizeof data, &made, sizeof made) || made < 3 || made > kMostPoints)
-            continue;
+            return;
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(made) * static_cast<std::size_t>(points->elementSize));
         const std::string called = textIn(text.data());
         if (called.empty() || !ascii(called) || !g_host->read(data, bytes.data(), bytes.size()))
-            continue;
+            return;
         xm::unreal::Outline outline;
         for (std::int32_t p = 0; p < made; ++p) {
             const std::uint8_t* at = bytes.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(points->elementSize) + value->offset;
@@ -1173,7 +1175,7 @@ bool readOutlines(const xm::unreal::Reader& ue, Layer& layer)
             outline.points.push_back({world[0], world[1]});
         }
         outlines.push_back(std::move(outline)), keys.push_back(called);
-    }
+    });
     bool known = false;
     const auto names = textsOf(ue, layer.line.regionNamesClass, layer.line.regionNamesFunction, keys, known);
     if (!names)

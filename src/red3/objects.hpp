@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // REDengine 3: values the game's objects hold, read through its own reflection. Each object knows its class, each class
 // its properties by name, offset and kind (native, or kept by the scripts in a block of their own); a name is an index
 // in the engine's name pool. Read only, and never a fault: one, even caught, froze a REDengine 3 game (its own handler sees

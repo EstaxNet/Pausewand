@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The player's inventory in an Unreal game, described by the manifest's inventory lines: the catalog of every item

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // "Game values" module for CryEngine games: infinite health, stamina..., money and the inventory, from a manifest whose
 // lines are Lua the game's own script system runs (cry/script, cry/manifest). The counterpart of unreal_values.
 

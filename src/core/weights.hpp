@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Chances by rank (a loot table's rarities, Common first) weighed toward the higher ranks, and ranks a table leaves at 0

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Where an object sits in a function's parameters, given by hand when no parameter names it (inside a structure, or

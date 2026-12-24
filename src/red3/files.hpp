@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // REDengine 3's own files, read where the game keeps them: its bundles (the packed files of content/), its texts

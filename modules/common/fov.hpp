@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Pausewand page's Field of view for a player module that reads and sets the game's view in degrees: a choice of

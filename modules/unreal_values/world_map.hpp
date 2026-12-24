@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Map tab of an Unreal game (its worldmap lines, a layer each): its map pictures, game textures loaded through the

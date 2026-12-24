@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The jobs a kit's other threads give its worker (a button's call, a teleport), run in their order. Header only.

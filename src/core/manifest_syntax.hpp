@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The grammar every engine's manifest shares (Unreal, CryEngine, REDengine 3): its lines, and the parts of a row line.

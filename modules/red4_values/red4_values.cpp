@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // "Game values" module for REDengine 4 games: the Player and World pages from a manifest whose lines are calls of the
 // game's own functions (red4/engine, red4/manifest). The counterpart of red3_values.
 

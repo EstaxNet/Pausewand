@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // What the Overlay page (common/overlay) shows in an Unreal game: the objects the manifest's detect lines name around the

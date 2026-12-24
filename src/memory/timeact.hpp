@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A game's animation events file (TAE, version 0x1000D) as loaded in memory: its offsets made pointers, and its events'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The manifest of a REDengine 4 game: what its menu holds, written as calls of the game's own functions, found through

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // Menu rendering in a D3D12 or D3D11 game.
 //
 // Method taken from Trinity (MIT, github.com/XeTrinityz/Trinity), which validated it on

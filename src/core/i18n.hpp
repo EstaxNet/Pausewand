@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The menu's languages: the English text is the key, and tr() gives it in the language chosen. Texts with values are

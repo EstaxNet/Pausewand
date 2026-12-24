@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 // A regeneration's choice of rates, the same in every kit: Off first, then each rate as "<n>% a second".
 

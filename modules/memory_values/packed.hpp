@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The game's packed files, read from its folder (memory/archives for their layouts): archives whose indexes its RSA

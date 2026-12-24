@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The manifest of a CryEngine game: what its menu holds, written as Lua the game's own script system runs (cry/script).

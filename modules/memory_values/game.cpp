@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // "Game values" module for games read through their memory (memory/manifest): values found from the executable's own
 // code by signatures, then followed through pointers. The counterpart of the other engines' modules, for an engine
 // with no names to read.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // What the common Overlay page shows in an Unreal game: once a second, on the holder's thread, the live objects the mark
 // lines name, within range, become points (a place, a title, a color, a bar); the camera is read at each frame.
 

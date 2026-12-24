@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #include "host/modules.hpp"
 #include "host/d3d12_overlay.hpp"
 #include "host/files.hpp"

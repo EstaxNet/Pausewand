@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The map files of a game read through the memory kit's archives (FromSoftware's MSB): the treasures each one places,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Player page's rows, from every part of the module (values, calls, sets, blocks, enemies), given to the menu in one
 // order: the character's values, then what is done once (buttons, an amount to type), then the switches and factors;
 // within each, as the manifest's order lines say, the rows they do not name after in the order they came.

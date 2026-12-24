@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The manifest's set lines, its choice lines, and the menu's own. While a switch is on, a field of every object of a class (or deriving
 // from it) holds the line's value, the objects loaded since too; when it goes off, each object gets back the value it
 // had. Objects freed meanwhile are left alone: their memory may hold something else by then. Only memory is read and
@@ -236,10 +239,11 @@ void refresh(const ChoiceRow& row, const xm::unreal::Reader& ue, xm::unreal::Hol
     for (const xm::ManifestRefresh& line : row.refreshes) {
         const std::uintptr_t wanted = objects::classNamed(ue, *g_host, line.objectClass);
         std::vector<std::pair<std::uintptr_t, std::int32_t>> found; // each object and its index in the object table
-        for (std::size_t i = 0; wanted && i < ue.objectCount(); ++i)
-            if (const std::uintptr_t object = ue.object(i);
-                object && ue.classOf(object) == wanted && !objects::isDefault(ue, object))
-                found.emplace_back(object, objects::indexOf(*g_host, object));
+        if (wanted)
+            ue.eachObject([&](std::uintptr_t object) {
+                if (ue.classOf(object) == wanted && !objects::isDefault(ue, object))
+                    found.emplace_back(object, objects::indexOf(*g_host, object));
+            });
         holder.run([line, wanted, found, label = row.label](const xm::unreal::Reader& ue, std::uintptr_t) {
             const std::uintptr_t function = found.empty() ? 0 : calls::findFunction(ue, wanted, line.function); // one class
             for (const auto& [object, index] : found) {

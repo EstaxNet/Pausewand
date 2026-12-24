@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The game picture of the right panel: the manifest's texture, found among the loaded objects or loaded through the
 // engine (objects::loadAsset), kept from garbage collection, then followed down to
 // its Direct3D texture, which the render thread creates a little after the load.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The grammar every engine's manifest shares (manifest_syntax.hpp).
 
 #include "core/manifest_syntax.hpp"

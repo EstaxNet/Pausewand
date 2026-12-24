@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The manifest's weights lines: chances kept in maps of ranked keys (a loot table's rarities) reweighed while their

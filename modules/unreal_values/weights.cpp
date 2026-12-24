@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The manifest's weights lines. Every second, on the holder's thread (memory only, a few hundred rows), the chances each
 // group reaches are written from the game's own values, kept the first time each is seen: reweighed while a factor is
 // off ×1 or a switch on, given back once when neither is.

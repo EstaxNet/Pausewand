@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // One request waiting at most on the holder's thread, which may be busy for seconds. The holder keeps it through a load or

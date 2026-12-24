@@ -1,4 +1,7 @@
-﻿// D3D12 test program: shows the menu without a game.
+﻿// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
+// D3D12 test program: shows the menu without a game.
 //
 //   host_d3d12                                     interactive window
 //   host_d3d12 --size 5120x1440 --script dds --shot menu.bmp

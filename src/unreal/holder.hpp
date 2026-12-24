@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Keeps manifest values and effects held on the player of an Unreal game: "infinite health", "infinite movement".

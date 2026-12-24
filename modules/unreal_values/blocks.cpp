@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The manifest's block and answer lines. Each block line names a function by name and the object parameter that, holding the player's
 // character (or the object a path of fields leads to from it), makes a call of it dropped while the switch is on
 // (calls::block, in the ProcessEvent detour). Nothing of the game's state changes: the calls about the player just
@@ -53,13 +56,10 @@ void registerFunctions(const xm::unreal::Reader& ue)
     for (const Group& group : g_groups)
         for (const Line& line : group.lines)
             names.insert(line.block.function);
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
-        const std::uintptr_t object = ue.object(i);
-        if (!object)
-            continue;
+    ue.eachObject([&](std::uintptr_t object) {
         const std::string name = ue.nameOf(object);
         if (!names.contains(name) || !ue.isA(object, "Function"))
-            continue;
+            return;
         for (Group& group : g_groups)
             for (Line& line : group.lines) {
                 if (line.block.function != name || line.functions.contains(object))
@@ -88,7 +88,7 @@ void registerFunctions(const xm::unreal::Reader& ue)
                                                     name).c_str());
                 }
             }
-    }
+    });
 }
 
 } // namespace

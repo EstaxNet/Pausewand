@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The manifest's each lines. While a switch is on, every object of the line's class (that class exactly) gets the
 // line's call, again every 2 s: the objects that appear later too, and the ones the game set back meanwhile (an AI
 // controller starting after the call). When it goes off, the objects still there get the call after "/". On the

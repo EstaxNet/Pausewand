@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // REDengine 4: the game's own functions, found through the engine's registry and run on the game's thread.
 #pragma once
 

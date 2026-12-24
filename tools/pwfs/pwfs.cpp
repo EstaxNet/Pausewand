@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // pwfs: installs files into Pausewand.pak, the compressed store next to the ASI, and takes them out.
 //
 //   pwfs list    <Pausewand.pak> [prefix]                 what it holds, with sizes

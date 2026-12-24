@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // REDengine 3's bundles, texts and item definitions. Formats, read for interoperability (2026-12-05):
 //
 // A bundle: "POTATO70", its size, a dummy, the length of its table (u32 each), then from 0x20 the table, one entry of

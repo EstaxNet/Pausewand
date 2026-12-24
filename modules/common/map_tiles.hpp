@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Map tab's tiles read from a game's own files: each asked by the page on the render thread, read and decoded on a

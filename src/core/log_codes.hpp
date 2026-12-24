@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A player's log, told without what a sealed manifest keeps: a game's own names (classes, fields, functions) are written

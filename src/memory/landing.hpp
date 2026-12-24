@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A character moved far: the ground there comes a few seconds later, and until then it falls. Kept near the place it was

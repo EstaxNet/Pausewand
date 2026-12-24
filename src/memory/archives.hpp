@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A game's packed files, read where it keeps them: big archives (an index, BHD5, whose blocks were encrypted with an RSA

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A game started through me3 (ModEngine 3), the mod loader of FromSoftware's games: what it was told to load, read in the

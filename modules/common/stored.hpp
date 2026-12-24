@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The files of Pausewand.pak a module reads, through its host (the player's own copy first, as the host reads them).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Overlay page: the mark lines' points around the player, where the camera sees them (overlay.hpp). Its rows and
 // drawing are every engine's (overlay_screen); the points and the view are read here, through the engine's Source.
 

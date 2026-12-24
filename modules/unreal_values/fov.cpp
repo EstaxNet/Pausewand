@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The field of view. Every frame, the engine lets each camera modifier of the player's camera manager change the view
 // it computed (APlayerCameraManager::ApplyCameraModifiers); the base modifier asks its blueprint event,
 // BlueprintModifyCamera, through ProcessEvent. One of the engine's own base modifiers is added to the camera manager

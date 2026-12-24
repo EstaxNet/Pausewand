@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Map tab of a REDengine 4 game (world_map.hpp): its tiles drawn on the shared loader's thread by red4/city_map, the
 // points of interest read once on the map's thread, the character's place asked of the module's worker a few times a second.
 

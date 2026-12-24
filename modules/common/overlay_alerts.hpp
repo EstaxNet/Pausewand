@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // What the Overlay pages of every engine share besides their icons: the radar at the screen's left, the threat alert at

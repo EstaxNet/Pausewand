@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // CryEngine's Lua, reached from a module: a chunk of Lua runs inside the game's own script system, on the game's main

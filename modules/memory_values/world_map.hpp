@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The memory_values module's Map pages (worldmap lines): the game's own map drawn from its tiles in the archives, the

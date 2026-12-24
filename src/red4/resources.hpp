@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // REDengine 4's own files, read from the game's archives without the engine: its icon atlases and their textures, for

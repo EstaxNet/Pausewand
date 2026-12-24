@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The host's files: the shipped Pausewand.pak next to the ASI (modules, packs, fonts, images), never written, under the

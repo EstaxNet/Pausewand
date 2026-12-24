@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // What is shipped and what the player made, kept apart: the shipped Pausewand.pak, which an update replaces and the menu

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Pausewand page's field of view, in every Unreal game: degrees added to the view the camera manager gives, or to

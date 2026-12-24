@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A CryEngine game's own files, read from its paks (zip archives) without the engine: item pictures (DDS files) for the

@@ -1,4 +1,7 @@
-﻿// "Game values" module, for players: infinite health, stamina..., and the inventory, in Unreal games.
+﻿// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
+// "Game values" module, for players: infinite health, stamina..., and the inventory, in Unreal games.
 // A manifest next to this DLL (<anything>.manifest, whose "exe" line names the game) lists the values by
 // name; they are found by reflection after each game load, so nothing depends on addresses.
 
@@ -154,31 +157,12 @@ std::uintptr_t commandObject(const xm::unreal::Reader& ue, const std::string& cl
         known != g_commandObjects.end() && known->second.first == pawn && ue.itemOf(known->second.second) &&
         ue.isA(known->second.second, className)) // still in the table: a reload can leave the pawn at its old address
         return known->second.second;
-    std::uintptr_t fallback = 0;
-    // Whether an object is of that class depends on its class only: answered once per class met (a game of many objects
-    // took 13 s comparing each one's class chain by name).
-    std::unordered_map<std::uintptr_t, bool> isOfClass;
-    const auto of = [&](std::uintptr_t object) {
-        const auto [known, added] = isOfClass.try_emplace(ue.classOf(object), false);
-        if (added)
-            known->second = ue.isA(object, className);
-        return known->second;
-    };
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
-        if (i % objects::kHoldEvery == 0)
+    const std::uintptr_t object = ue.firstInstance(className, [&ue, seen = std::size_t{0}]() mutable {
+        if (seen++ % objects::kHoldEvery == 0)
             g_holder->holdMeanwhile(ue);
-        if (const std::uintptr_t object = ue.object(i); object && of(object)) {
-            const bool isDefault = objects::isDefault(ue, object);
-            if (!isDefault && !ue.isClass(ue.outerOf(object))) {
-                g_commandObjects[className] = {pawn, object};
-                return object;
-            }
-            if (isDefault && !fallback)
-                fallback = object;
-        }
-    }
-    g_commandObjects[className] = {pawn, fallback};
-    return fallback;
+    });
+    g_commandObjects[className] = {pawn, object};
+    return object;
 }
 
 // An object field of the character, or a chain of them ("{AvatarActor}" in a call's arguments), as the hex address
@@ -1398,21 +1382,16 @@ void tellGameVersion(const PwHost* host)
     if (!PW_HAS(host, gameVersion))
         return;
     g_holder->run([](const xm::unreal::Reader& ue, std::uintptr_t) {
-        for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
-            const std::uintptr_t settings = ue.object(i);
-            if (!settings || ue.nameOf(settings) != "Default__GeneralProjectSettings")
-                continue;
-            const std::int32_t at = ue.offsetOf(ue.classOf(settings), "ProjectVersion");
-            std::uint8_t text[objects::kFStringBytes] = {};
-            constexpr std::int32_t kLongest = 63;
-            const std::string version = at >= 0 && g_host->read(settings + static_cast<std::uintptr_t>(at), text, sizeof(text))
-                                            ? objects::stringOf(*g_host, text, kLongest)
-                                            : std::string{};
-            if (!version.empty()) {
-                g_host->gameVersion(version.c_str());
-                say("game version " + version);
-            }
-            return;
+        const std::uintptr_t settings = ue.defaultObject("GeneralProjectSettings");
+        const std::int32_t at = settings ? ue.offsetOf(ue.classOf(settings), "ProjectVersion") : -1;
+        std::uint8_t text[objects::kFStringBytes] = {};
+        constexpr std::int32_t kLongest = 63;
+        const std::string version = at >= 0 && g_host->read(settings + static_cast<std::uintptr_t>(at), text, sizeof(text))
+                                        ? objects::stringOf(*g_host, text, kLongest)
+                                        : std::string{};
+        if (!version.empty()) {
+            g_host->gameVersion(version.c_str());
+            say("game version " + version);
         }
     });
 }
@@ -1468,27 +1447,20 @@ void tellShownVersion(const PwHost* host, const std::pair<std::string, std::stri
             if (waiting->exchange(true))
                 continue;
             g_holder->run([=](const xm::unreal::Reader& ue, std::uintptr_t) {
-                std::unordered_map<std::uintptr_t, bool> ofClass; // the class test once per class, as the set lines do
-                for (std::size_t i = 0, count = ue.objectCount(); i < count && !*told; ++i) {
-                    const std::uintptr_t object = ue.object(i);
-                    if (!object)
-                        continue;
-                    const std::uintptr_t structure = ue.classOf(object);
-                    auto kind = ofClass.find(structure);
-                    if (kind == ofClass.end())
-                        kind = ofClass.emplace(structure, ue.isA(object, objectClass)).first;
+                ue.firstOfClass(objectClass, [&](std::uintptr_t object) {
                     // Not a default object, nor a widget blueprint's template (its widget tree's outer: the class).
-                    if (!kind->second || objects::isDefault(ue, object) ||
-                        (!objectName.empty() && ue.nameOf(object) != objectName) || ue.isClass(ue.outerOf(ue.outerOf(object))))
-                        continue;
-                    const std::string shown = textField(ue, object, structure, field);
+                    if (*told || objects::isDefault(ue, object) || (!objectName.empty() && ue.nameOf(object) != objectName) ||
+                        ue.isClass(ue.outerOf(ue.outerOf(object))))
+                        return false;
+                    const std::string shown = textField(ue, object, ue.classOf(object), field);
                     const std::string version = versionIn(shown);
                     if (version.empty())
-                        continue;
+                        return false;
                     g_host->gameVersion(version.c_str());
                     say(std::format("game version {} (shown: {})", version, shown));
                     *told = true;
-                }
+                    return true;
+                });
                 *waiting = false;
             });
         }

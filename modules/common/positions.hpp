@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Saved positions for a player module whose engine reads and sets the character's place as x, y, z on a map: the World

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // Teleport: positions of the character, kept per game with their map, through the engine's own functions.
 
 #include "../common/positions.hpp"
@@ -378,14 +381,11 @@ std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, s
         system = 0; // freed
     if (!system && GetTickCount64() - g_markerWalkedAt > kMarkerWalkMs) {
         g_markerWalkedAt = GetTickCount64();
-        for (std::size_t i = 0, count = ue.objectCount(); i < count && !system; ++i)
-            if (const std::uintptr_t object = ue.object(i);
-                // Not a default object, nor a component's template (outer: its class), whose fields stay empty.
-                object && ue.isA(object, g_marker->objectClass) && !objects::isDefault(ue, object) &&
-                !ue.isClass(ue.outerOf(object))) {
-                system = object;
-                index = static_cast<std::int32_t>(i);
-            }
+        // Not a default object, nor a component's template (outer: its class), whose fields stay empty.
+        system = ue.firstOfClass(g_marker->objectClass, [&](std::uintptr_t object) {
+            return !objects::isDefault(ue, object) && !ue.isClass(ue.outerOf(object));
+        });
+        index = objects::indexOf(*g_host, system);
     }
     if (!system)
         return std::nullopt;

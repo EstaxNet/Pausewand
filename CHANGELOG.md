@@ -9,6 +9,10 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Changed
+
+- Unreal kit: the item pages are ready sooner after a load (16 s in place of 26 in a large game, 10 of them a wait on purpose), and open with their first pictures already there. Finding an object of the game reads its table in blocks and asks each class once; the results are the same.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

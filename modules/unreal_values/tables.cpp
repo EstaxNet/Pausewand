@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The manifest's tablescale lines. Every second, on the holder's thread (memory only, a few rows per table), each row's
 // field is written from the game's own value, kept the first time it is seen: times the factor chosen while it is
 // off ×1, given back once when it comes back to ×1.

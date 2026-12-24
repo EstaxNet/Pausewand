@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A free camera's controls, the same in every kit that drives one: the player's own movement keys (forward, back, left,

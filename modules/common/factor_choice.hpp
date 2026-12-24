@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A multiplier's row on a player module's page: the factor the player chose among its steps or typed, kept for as long as

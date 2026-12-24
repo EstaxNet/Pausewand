@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Pausewand.pak: one compressed file next to the ASI holding what players are not meant to edit (modules, packs, fonts,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // REDengine 3: the game's own console commands (its scripts' exec functions), run on the game's thread.
 #pragma once
 

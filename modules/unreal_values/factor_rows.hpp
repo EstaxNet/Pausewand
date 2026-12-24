@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The rows of the manifest's factors (scale, tablescale and tilt lines): a multiplier whose steps go from the lowest to the

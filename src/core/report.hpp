@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The bug report's text: what a player joins to a ticket on Pausewand's public bug page, and the ticket itself, filled

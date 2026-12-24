@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Regions of a map as the game outlines them: closed lines on the ground, one per region, smaller ones inside.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The manifest's stop lines. While a switch is on, a C++ function of the game (a class's virtual function, at its place
 // in the class's table) returns at once, doing nothing: its first bytes are "xor eax, eax; ret". When the switch goes
 // off, its own bytes are written back. The class's table is read from a live object of it, once one exists.
@@ -41,15 +44,13 @@ std::deque<Group> g_groups;
 // The function at the line's place in its class's table of virtual functions; 0 if no object of the class lives yet.
 std::uintptr_t codeOf(const xm::unreal::Reader& ue, const xm::ManifestStop& line)
 {
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
-        const std::uintptr_t object = ue.object(i);
-        if (!object || ue.nameOf(ue.classOf(object)) != line.objectClass)
-            continue;
-        std::uintptr_t table = 0, code = 0;
-        if (g_host->read(object, &table, 8) && table && g_host->read(table + static_cast<std::uintptr_t>(line.offset), &code, 8))
-            return code;
-    }
-    return 0;
+    std::uintptr_t code = 0;
+    ue.firstObject([&](std::uintptr_t object) {
+        std::uintptr_t table = 0;
+        return ue.nameOf(ue.classOf(object)) == line.objectClass && g_host->read(object, &table, 8) && table &&
+               g_host->read(table + static_cast<std::uintptr_t>(line.offset), &code, 8);
+    });
+    return code;
 }
 
 void restore(const Stopped& stop)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #include "unreal/inventory.hpp"
 
 #include "core/i18n.hpp"
@@ -19,6 +22,7 @@
 #include <tuple>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <regex>
 #include <unordered_set>
 #include <thread>
@@ -110,24 +114,6 @@ std::string tableName(const Reader& ue, std::uintptr_t table)
     constexpr std::string_view kPrefix = "DT_";
     const std::string name = ue.nameOf(table);
     return name.starts_with(kPrefix) ? name.substr(kPrefix.size()) : name;
-}
-
-// First live instance of a class, or its default object when there is none (a function library), or 0. A template
-// (a Blueprint's component archetype, "..._GEN_VARIABLE", whose Outer is a class) is not a live instance either: it
-// comes first in the table, and a call on it changes nothing in the game (seen with an RPG's gold).
-// Walks the whole object table.
-std::uintptr_t firstInstance(const Reader& ue, const std::string& className)
-{
-    std::uintptr_t fallback = 0;
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, className)) {
-            const bool isDefault = ue.isDefault(object);
-            if (!isDefault && !ue.isClass(ue.outerOf(object)))
-                return object;
-            if (isDefault && !fallback)
-                fallback = object;
-        }
-    return fallback;
 }
 
 // An id within its catalog (0 the main one, else a section's number): two catalogs may hold the same id.
@@ -229,13 +215,13 @@ bool Inventory::excluded(const std::string& tag, const std::string& title, const
            std::ranges::any_of(manifest_.excluded, [&](const std::string& rule) { return title == rule || category == rule; });
 }
 
-// firstInstance, remembered: a walk of the object table takes seconds, and these objects (a subsystem, the game
+// Reader::firstInstance, remembered: a walk of the object table is slow, and these objects (a subsystem, the game
 // state's components, a library's default object) live as long as the game, or the world, does.
 std::uintptr_t Inventory::instance(Reader& ue, const std::string& className)
 {
     if (const auto known = instances_.find(className); known != instances_.end() && ue.isA(known->second, className))
         return known->second;
-    const std::uintptr_t found = firstInstance(ue, className);
+    const std::uintptr_t found = ue.firstInstance(className);
     if (found)
         instances_[className] = found;
     return found;
@@ -383,9 +369,10 @@ void Inventory::buildCatalog(Reader& ue)
     }
 
     std::vector<std::uintptr_t> definitions;
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i)
-        if (const std::uintptr_t object = ue.object(i); object && ue.isA(object, manifest_.catalogClass) && !ue.isDefault(object))
+    ue.eachObject([&, of = ue.ofClass(manifest_.catalogClass)](std::uintptr_t object) mutable {
+        if (of(object) && !ue.isDefault(object))
             definitions.push_back(object);
+    });
 
     std::vector<CatalogItem> items;
     std::vector<std::pair<std::uintptr_t, std::string>> titles;
@@ -575,16 +562,15 @@ Inventory::RowTables Inventory::findRowTables(Reader& ue, const std::string& row
     RowTables found;
     const std::uintptr_t tableClass = ue.findClass("DataTable");
     const std::int32_t rowStructOffset = tableClass ? ue.offsetOf(tableClass, "RowStruct") : -1;
-    for (std::size_t i = 0, count = ue.objectCount(); i < count && rowStructOffset >= 0; ++i) {
-        const std::uintptr_t object = ue.object(i);
-        if (!object)
-            continue;
+    if (rowStructOffset < 0)
+        return found;
+    ue.eachObject([&, of = ue.ofClass("DataTable")](std::uintptr_t object) mutable {
         if (ue.isDefault(object)) {
             found.defaults.emplace(ue.classOf(object), object);
-            continue;
+            return;
         }
-        if (!ue.isA(object, "DataTable"))
-            continue;
+        if (!of(object))
+            return;
         std::uintptr_t structure = 0;
         access_.read(object + static_cast<std::uintptr_t>(rowStructOffset), &structure, 8);
         if (structure && ue.nameOf(structure) == rowStructure) {
@@ -592,7 +578,7 @@ Inventory::RowTables Inventory::findRowTables(Reader& ue, const std::string& row
             // RowMap is not reflected: a TMap<FName, uint8*> right after RowStruct.
             found.tables.emplace_back(object, object + static_cast<std::uintptr_t>(rowStructOffset) + 8);
         }
-    }
+    });
     return found;
 }
 
@@ -954,19 +940,20 @@ void Inventory::readNames(Reader& ue, std::uintptr_t inventory)
     const std::int32_t countAt = carriedClass ? ue.offsetOf(carriedClass, manifest_.carriedCount) : -1;
     carriedIdOffset_ = idAt;
     std::vector<CarriedItem> list;
-    for (std::size_t i = 0, count = idAt >= 0 && countAt >= 0 ? ue.objectCount() : 0; i < count; ++i) {
-        const std::uintptr_t object = ue.object(i);
-        if (!object || ue.classOf(object) != carriedClass || ue.outerOf(object) != inventory)
-            continue;
+    const auto look = [&](std::uintptr_t object) {
+        if (ue.classOf(object) != carriedClass || ue.outerOf(object) != inventory)
+            return;
         std::uint32_t name[2] = {};
         std::int32_t quantity = 0;
         access_.read(object + static_cast<std::uintptr_t>(idAt), name, 8);
         access_.read(object + static_cast<std::uintptr_t>(countAt), &quantity, 4);
         const auto* known = rowOf(0, name[0] ? ue.name(name[0], name[1]) : "");
         if (quantity <= 0 || !known)
-            continue; // not in the catalog: a key its tables do not list
+            return; // not in the catalog: a key its tables do not list
         list.push_back({object, known->first, known->second, quantity, excludedDefinitions_.contains(known->first)});
-    }
+    };
+    if (idAt >= 0 && countAt >= 0)
+        ue.eachObject(look);
     askSections(ue, inventory, rowOf);
     std::ranges::copy(sectionCarried_, std::back_inserter(list));
     publishCarried(std::move(list));
@@ -1074,11 +1061,10 @@ void Inventory::readCarried(Reader& ue)
     const auto titles = titlesCopy();
     const std::uintptr_t definitionClass = ue.findClass(manifest_.catalogClass);
     const std::int32_t tagOffset = definitionClass ? ue.offsetOf(definitionClass, manifest_.tagField) : -1;
-    for (std::size_t i = 0, total = ue.objectCount(); i < total; ++i) {
-        const std::uintptr_t object = ue.object(i);
-        const auto found = object ? items.find(ue.outerOf(object)) : items.end();
+    ue.eachObject([&](std::uintptr_t object) {
+        const auto found = items.find(ue.outerOf(object));
         if (found == items.end())
-            continue;
+            return;
         CarriedItem& item = found->second;
         if (ue.isA(object, manifest_.definitionClass)) {
             const std::int32_t offset = ue.offsetOf(ue.classOf(object), manifest_.definitionField);
@@ -1100,7 +1086,7 @@ void Inventory::readCarried(Reader& ue)
             if (offset >= 0 && access_.read(object + static_cast<std::uintptr_t>(offset) + kAttributeCurrentValue, &value, 4))
                 item.count = static_cast<int>(value + 0.5f);
         }
-    }
+    });
     std::vector<CarriedItem> list;
     for (const std::uintptr_t item : order)
         list.push_back(items[item]);
@@ -1345,6 +1331,12 @@ void Inventory::loadNext(Reader& ue, bool open)
             continue;
         }
         if (!iconSoft_ || job.looks >= kLooks) {
+            // Asked ahead, no page open: the game may still be streaming its world. Once, back for its page to ask again.
+            if (iconSoft_ && !open && job.tries++ == 0) {
+                job.looks = 0;
+                iconQueue_.push_front(std::move(job));
+                continue;
+            }
             access_.log(std::format("inventory: no picture loaded for {}", hex(job.definition)));
             iconDone(job.definition);
             continue;
@@ -1435,6 +1427,14 @@ void Inventory::loadIcons(Reader& ue)
         }
         iconsToLoad_ = pictures;
         access_.log(std::format("inventory: {} pictures, loaded as they are shown", iconQueue_.size()));
+        // But those the item pages open on, a screen of each: ahead, not to open on tiles without a picture.
+        constexpr std::size_t kFirstPictures = 30;
+        std::vector<std::uintptr_t> first;
+        for (const CarriedItem& item : carried() | std::views::take(kFirstPictures))
+            first.push_back(item.definition);
+        for (const CatalogItem& item : items | std::views::take(kFirstPictures))
+            first.push_back(item.definition);
+        wantIcons(first, false);
     }
     takeAskedIcons();
     bool open = false;

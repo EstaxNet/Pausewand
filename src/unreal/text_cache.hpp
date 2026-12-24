@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The texts read from the game, kept as a file: a first line with the format, then one line per text, "key<TAB>text",

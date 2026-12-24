@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // A game's text file (FMG, version 2) as loaded in memory: its texts by id. Pure: the bytes are read by the caller.

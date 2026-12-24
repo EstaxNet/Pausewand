@@ -102,7 +102,8 @@ What changes from version to version is in the [changelog](CHANGELOG.md).
 The runtime and the engine kits are under the [Mozilla Public License 2.0](LICENSE): changes to these files are
 published under the same license, while modules, in files of their own, may use any license, closed ones included. The
 SDK (`sdk/`) and the examples (`examples/`) are under the [MIT License](sdk/LICENSE), so they can go into a module of
-any license.
+any license. Each file's first line says its license. The code is copyright (c) 2026 The Pausewand authors: EstaxNet,
+and anyone who contributes.
 
 The support of a game, shipped as a sealed pack (`.pwpack`), is a separate work and not covered by these licenses: it
 belongs to its author, all rights reserved unless they say otherwise. Please do not extract, modify or redistribute one

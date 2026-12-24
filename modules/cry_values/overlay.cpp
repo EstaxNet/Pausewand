@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Overlay page of a CryEngine game (common/overlay), read through its Lua: the camera line, the mark lines' points
 // ("x y z", then by tabs its title, flags and id), the overlayhide line.
 

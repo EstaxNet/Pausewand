@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Map tab every kit shares: a drawing page (SDK canvasPage) showing a game's map in layers, each a pyramid of tiles

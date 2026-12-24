@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #include "core/unreal.hpp"
 
 #include <algorithm>
@@ -239,6 +242,25 @@ std::uintptr_t Reader::object(std::size_t index) const
     return item ? get<std::uint64_t>(item + objects_.object) : 0;
 }
 
+std::vector<std::uintptr_t> Reader::objectsFrom(std::size_t from) const
+{
+    constexpr std::size_t kAtOnce = 256;
+    const std::size_t count = objectCount();
+    if (from >= count)
+        return {};
+    std::vector<std::uintptr_t> found(std::min({kAtOnce, count - from, kChunkSize - from % kChunkSize}));
+    const std::uintptr_t items = itemAt(from);
+    std::vector<std::uint8_t> bytes(found.size() * objects_.stride);
+    if (items && read_(items, bytes.data(), bytes.size())) {
+        for (std::size_t i = 0; i < found.size(); ++i)
+            std::memcpy(&found[i], bytes.data() + i * objects_.stride + objects_.object, sizeof(found[i]));
+    } else {
+        for (std::size_t i = 0; items && i < found.size(); ++i) // not readable whole: what can be, one by one
+            found[i] = object(from + i);
+    }
+    return found;
+}
+
 std::uintptr_t Reader::itemOf(std::uintptr_t object) const
 {
     const auto index = object ? get<std::int32_t>(object + kInternalIndex) : -1;
@@ -275,6 +297,16 @@ std::string Reader::name(std::uint32_t index, std::uint32_t number) const
 std::string Reader::nameOf(std::uintptr_t object) const
 {
     return object ? name(get<std::uint32_t>(object + kName), get<std::uint32_t>(object + kName + 4)) : std::string{};
+}
+
+bool Reader::isNamed(std::uintptr_t object, std::string_view text) const
+{
+    const auto id = object ? get<std::uint64_t>(object + kName) : 0; // the name's index, then its number
+    const auto index = static_cast<std::uint32_t>(id);
+    const auto block = get<std::uint64_t>(names_ + kBlocks + (index >> 16) * 8);
+    const auto header = block ? get<std::uint16_t>(block + (index & 0xFFFF) * 2) : std::uint16_t{0};
+    // A number or a wide text: the text's length is not the entry's.
+    return (id >> 32 || entryWide(header) || entryLength(header) == text.size()) && nameOf(object) == text;
 }
 
 std::pair<std::uint32_t, std::uint32_t> Reader::rawNameOf(std::uintptr_t object) const
@@ -388,12 +420,12 @@ bool Reader::isDefault(std::uintptr_t object) const
 std::uintptr_t Reader::defaultObject(std::string_view className) const
 {
     const std::string wanted = std::string(kDefaultPrefix).append(className);
-    return firstObject([&](std::uintptr_t candidate) { return nameOf(candidate) == wanted; });
+    return firstObject([&](std::uintptr_t candidate) { return isNamed(candidate, wanted); });
 }
 
 std::uintptr_t Reader::findClass(std::string_view className) const
 {
-    return firstObject([&](std::uintptr_t candidate) { return nameOf(candidate) == className && isClass(candidate); });
+    return firstObject([&](std::uintptr_t candidate) { return isNamed(candidate, className) && isClass(candidate); });
 }
 
 std::vector<Field> Reader::fields(std::uintptr_t structure) const
@@ -482,7 +514,7 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
 
 std::uintptr_t Reader::findStruct(std::string_view structName) const
 {
-    return firstObject([&](std::uintptr_t candidate) { return nameOf(candidate) == structName && nameOf(classOf(candidate)) == "ScriptStruct"; });
+    return firstObject([&](std::uintptr_t candidate) { return isNamed(candidate, structName) && nameOf(classOf(candidate)) == "ScriptStruct"; });
 }
 
 std::int32_t Reader::structSize(std::uintptr_t structure) const
@@ -668,9 +700,26 @@ std::uintptr_t Reader::pawnOf(std::uintptr_t controller) const
     return controller && pawnOffset_ >= 0 ? get<std::uint64_t>(controller + static_cast<std::uintptr_t>(pawnOffset_)) : 0;
 }
 
+std::uintptr_t Reader::firstInstance(const std::string& className, const std::function<void()>& meanwhile) const
+{
+    std::uintptr_t fallback = 0;
+    const std::uintptr_t live = firstObject([&, of = ofClass(className)](std::uintptr_t object) mutable {
+        if (meanwhile)
+            meanwhile();
+        if (!of(object))
+            return false;
+        if (!isDefault(object))
+            return !isClass(outerOf(object));
+        if (!fallback)
+            fallback = object;
+        return false;
+    });
+    return live ? live : fallback;
+}
+
 std::uintptr_t Reader::playerController() const
 {
-    return firstObject([&](std::uintptr_t candidate) { return isA(candidate, "PlayerController") && !isDefault(candidate) && pawnOf(candidate); });
+    return firstOfClass("PlayerController", [&](std::uintptr_t candidate) { return !isDefault(candidate) && pawnOf(candidate); });
 }
 
 std::uintptr_t Reader::playerPawn() const
@@ -680,7 +729,7 @@ std::uintptr_t Reader::playerPawn() const
 
 std::uintptr_t Reader::ownedBy(std::uintptr_t outer, std::string_view className) const
 {
-    return outer ? firstObject([&](std::uintptr_t candidate) { return outerOf(candidate) == outer && isA(candidate, className); }) : 0;
+    return outer ? firstOfClass(className, [&](std::uintptr_t candidate) { return outerOf(candidate) == outer; }) : 0;
 }
 
 std::uintptr_t Reader::follow(std::uintptr_t start, std::string_view path, std::uintptr_t* parent) const
@@ -711,7 +760,7 @@ std::uintptr_t Reader::pointedBy(std::uintptr_t object, std::string_view field) 
 std::uintptr_t Reader::viewportWorld() const
 {
     if (!engine_ || !itemOf(engine_))
-        engine_ = firstObject([&](std::uintptr_t candidate) { return isA(candidate, "GameEngine") && !isDefault(candidate); });
+        engine_ = firstOfClass("GameEngine", [&](std::uintptr_t candidate) { return !isDefault(candidate); });
     return pointedBy(pointedBy(engine_, "GameViewport"), "World");
 }
 

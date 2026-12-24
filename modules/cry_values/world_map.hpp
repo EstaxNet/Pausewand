@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Map tab of a CryEngine game (worldmap lines): its map tiles read from the game's paks, the character and the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // An image file (a theme's picture) decoded by Windows Imaging Component into an ImGui texture.
 
 #include "view/menu_view.hpp"

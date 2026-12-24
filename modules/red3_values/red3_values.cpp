@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // "Game values" module for REDengine 3 games: the Player and World pages from a manifest whose lines are the game's own
 // console commands (red3/console, red3/manifest). The counterpart of unreal_values and cry_values.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // The Map tab of a REDengine 3 game (worldmap lines): each world's map tiles read from the texture cache, the

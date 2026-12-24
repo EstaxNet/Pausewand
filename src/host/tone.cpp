@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // Tones for the modules (a detector's beep): XAudio2, the audio engine every Windows 10 has, with a voice per tone
 // playing a buffer made here. Voices done are freed at the next tone.
 

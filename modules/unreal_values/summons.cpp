@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Summon page: creatures made in front of the player through the game's own function (the summoner line), as the
 // game makes its own: their definition loaded through the engine, then the call, then Activate on what it returns (an
 // asynchronous action). The creature appears a moment later; the module takes the new characters that appear near
@@ -197,17 +200,16 @@ std::vector<std::uintptr_t> lookAtCharacters(const xm::unreal::Reader& ue)
 {
     std::unordered_map<std::uintptr_t, std::int32_t> now;
     std::vector<std::uintptr_t> fresh;
-    for (std::size_t i = 0, count = ue.objectCount(); i < count; ++i) {
-        if (i % objects::kHoldEvery == 0)
+    ue.eachObject([&, seen = std::size_t{0}](std::uintptr_t object) mutable {
+        if (seen++ % objects::kHoldEvery == 0)
             g_holder->holdMeanwhile(ue);
-        const std::uintptr_t object = ue.object(i);
-        if (!object || !isCharacter(ue, object) || objects::isDefault(ue, object))
-            continue;
+        if (!isCharacter(ue, object) || objects::isDefault(ue, object))
+            return;
         const std::int32_t index = objects::indexOf(*g_host, object);
         now.emplace(object, index);
         if (const auto known = g_known.find(object); known == g_known.end() || known->second != index)
             fresh.push_back(object);
-    }
+    });
     g_known.swap(now);
     return fresh;
 }

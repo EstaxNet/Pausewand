@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // Sealed packs: a game's manifest and theme, encrypted (AES-256-GCM) and signed (ECDSA P-256 over SHA-256), so that a

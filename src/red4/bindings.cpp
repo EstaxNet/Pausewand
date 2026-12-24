@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #include "red4/bindings.hpp"
 
 #include "red3/bindings.hpp" // the engine's key names, the same in REDengine 3 and 4

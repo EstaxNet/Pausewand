@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The manifest's literal lines. While a switch is on, the constant (a bool, a float, an int) a blueprint passes to a
 // function, or gives a variable, is the line's; under a choice of factors, its own times the factor. When it goes off,
 // each gets back the one written there. The blueprint class is looked for until it is loaded (a screen's class may load

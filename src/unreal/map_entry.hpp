@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // An entry of a TMap whose keys are a byte or an int ("Stats[6]": a stats component's map of floats), as the value

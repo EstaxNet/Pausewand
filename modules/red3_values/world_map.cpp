@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 // The Map tab of a REDengine 3 game: each layer's tiles (<prefix>level<L>\tile<x>x<y>.jpg, 2^L each way, y up) read
 // from the texture cache by the shared loader; the character's place asked of the module's worker a few times a second,
 // placed on the world's square (its size centred on the origin); the places of each world's map pins (its fast travel

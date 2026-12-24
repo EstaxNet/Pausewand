@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 The Pausewand authors
+
 #pragma once
 
 // An Unreal game's own files, read from its containers without the engine: a .pak's file by its path (index version 11,
