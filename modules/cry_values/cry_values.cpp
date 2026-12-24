@@ -1670,7 +1670,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addWorldPage(host);
     addFieldOfView(host);
     // The overlay waits for the loading's end: a first drawing before it leaves the menu invisible in one game.
-    cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say,
+    cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say, worldmap::pointsLeft,
                                           g_manifest->crosshairs.empty() ? std::function<bool()>() : [] { return g_crosshairShown.load(); },
                                           g_manifest->crosshairs.empty() ? std::function<bool()>() : crosshairSwitchOn});
     if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's

@@ -9,6 +9,7 @@
 #include "world_map.hpp"
 
 #include "../common/kept_map.hpp"
+#include "../common/overlay_rules.hpp"
 #include "cry/manifest.hpp"
 #include "cry/pak.hpp"
 #include "core/i18n.hpp"
@@ -25,6 +26,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstring>
+#include <format>
 #include <iterator>
 #include <mutex>
 #include <ranges>
@@ -258,9 +260,21 @@ std::vector<mappage::Place> readPlaces(const Line& line)
     return places;
 }
 
-// Whether the player knows each of the running level's places (the map states line), each told by where it stands. None
-// found in the game's list (another build): all known, rather than a map that hides everything.
-void readStates(std::vector<mappage::Place>& places)
+// The places of every layer, read once by the first of the map's and the overlay's threads to ask.
+const std::vector<std::vector<mappage::Place>>& allPlaces()
+{
+    static const auto read = [] {
+        std::vector<std::vector<mappage::Place>> places;
+        for (const Line& line : *g_lines)
+            places.push_back(readPlaces(line));
+        return places;
+    }();
+    return read;
+}
+
+// What the game says of the running level's places (the map states line): `told` called for each of `places` found in its
+// list, by where it stands, with its state. False when none is (another build).
+bool eachState(std::vector<mappage::Place>& places, const std::function<void(mappage::Place&, std::int32_t)>& told)
 {
     constexpr std::uint32_t kMostPlaces = 10000; // more: no list of places
     constexpr int kMostState = 8;                // more: no state
@@ -274,7 +288,7 @@ void readStates(std::vector<mappage::Place>& places)
     const std::uintptr_t root = module ? pointerAt(module + line.offset) : 0;
     const std::uintptr_t manager = root ? pointerAt(root + line.manager) : 0;
     const std::uintptr_t head = manager ? pointerAt(manager + line.list) : 0;
-    std::size_t told = 0;
+    bool any = false;
     std::uintptr_t node = pointerAt(head);
     for (std::uint32_t seen = 0; node && node != head && seen < kMostPlaces; ++seen, node = pointerAt(node)) {
         const std::uintptr_t item = pointerAt(node + line.item);
@@ -286,9 +300,16 @@ void readStates(std::vector<mappage::Place>& places)
             continue;
         for (mappage::Place& place : places)
             if (std::abs(place.x - xyz[0]) < kSame && std::abs(place.y - xyz[1]) < kSame)
-                place.uncovered = state > 0, ++told;
+                told(place, state), any = true;
     }
-    if (told)
+    return any;
+}
+
+// Whether the player knows each of the running level's places. None found in the game's list: all known, rather than a
+// map that hides everything.
+void readStates(std::vector<mappage::Place>& places)
+{
+    if (eachState(places, [](mappage::Place& place, std::int32_t state) { place.uncovered = state > 0; }))
         return;
     for (mappage::Place& place : places)
         place.uncovered = true;
@@ -332,9 +353,7 @@ std::vector<mappage::Place> readThings(std::size_t layer, std::size_t kind)
 // while the map is shown.
 void run()
 {
-    std::vector<std::vector<mappage::Place>> places;
-    for (const Line& line : *g_lines)
-        places.push_back(readPlaces(line));
+    std::vector<std::vector<mappage::Place>> places = allPlaces();
     {
         const std::lock_guard lock(g_map.lock);
         g_map.places = places;
@@ -392,6 +411,37 @@ void go(std::size_t layer, const mappage::Place& place)
 }
 
 } // namespace
+
+bool pointsLeft(const std::vector<std::string>& pins, double range, std::vector<overlay::Point>& points, std::string& error)
+{
+    constexpr std::int32_t kDiscovered = 2; // the map states line's: below, unknown or only shown on the map
+    const auto where = g_character.here();
+    if (!where) {
+        error = "the character's place could not be read";
+        return false;
+    }
+    const auto layer = static_cast<std::size_t>(std::ranges::find(*g_lines, where->level, &Line::level) - g_lines->begin());
+    if (layer == g_lines->size())
+        return true; // a level without a map
+    std::vector<mappage::Place> around;
+    for (const mappage::Place& place : allPlaces()[layer])
+        if (place.kind > 0 && std::ranges::contains(pins, g_pins->kinds[place.kind - 1].label) && // 0: the travel points'
+            overlay::metresFrom({where->x, where->y, where->z}, {place.x, place.y, place.z}) <= range)
+            around.push_back(place);
+    if (around.empty())
+        return true;
+    const bool told = eachState(around, [&](const mappage::Place& place, std::int32_t state) {
+        if (state >= kDiscovered)
+            return;
+        overlay::Point point{place.x, place.y, place.z};
+        point.title = xm::tr(place.name.c_str());
+        point.id = std::format("pin{:.0f},{:.0f}", place.x, place.y);
+        points.push_back(std::move(point));
+    });
+    if (!told)
+        error = "map states: none of the places found in the game (another build?)";
+    return told;
+}
 
 void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::cry::WorldMap>& lines, const xm::cry::MapPins* pins,
          const std::vector<xm::cry::MapThings>& things)

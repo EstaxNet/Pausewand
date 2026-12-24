@@ -123,6 +123,11 @@ std::string crossLineError(const Manifest& manifest)
         return "no exe line";
     if (!manifest.marks.empty() && manifest.camera.empty())
         return "mark lines need a camera line";
+    for (const Mark& mark : manifest.marks)
+        for (const std::string& pin : mark.pins)
+            if (!manifest.mapPins || !manifest.mapPins->states || manifest.position.empty() ||
+                !std::ranges::contains(manifest.mapPins->kinds, pin, &syntax::PinKind::label))
+                return "mark ... pins " + pin + ": needs the map states and position lines, and a map pin line of that label";
     if (!manifest.crosshairs.empty() && manifest.marks.empty())
         return "crosshair lines need mark lines: the Overlay page draws them";
     // A camera line answers the view: one with no return (its last part read as another line's) gives none.
@@ -222,8 +227,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "mark") {
             const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {}, why);
             if (!row || row->option("icon").empty())
-                return said("mark <label> icon=<icon> <Lua>");
-            manifest.marks.push_back({row->label, row->quoted, row->option("icon"), row->payload});
+                return said("mark <label> icon=<icon> <Lua>, or pins <map pin label>,...");
+            constexpr std::string_view kPins = "pins ";
+            Mark mark{row->label, row->quoted, row->option("icon"), row->payload, {}};
+            if (row->payload.starts_with(kPins)) {
+                mark.lua.clear();
+                std::istringstream labels(row->payload.substr(kPins.size()));
+                for (std::string label; std::getline(labels, label, ',');)
+                    mark.pins.push_back(label);
+            }
+            manifest.marks.push_back(std::move(mark));
         } else if (key == "paramswitch") {
             // paramswitch <label> <key>=<value>...: its words are all name=value, so not read as a row's options.
             ParamSwitch param;

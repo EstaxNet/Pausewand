@@ -70,6 +70,14 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
     };
     source.points = [&manifest, shared](std::size_t line, double range, int minimum, std::vector<overlay::Point>& points,
                                          std::string& error) {
+        if (const auto& pins = manifest.marks[line].pins; !pins.empty()) {
+            const std::size_t before = points.size();
+            if (!shared->pins(pins, range, points, error))
+                return false;
+            for (std::size_t i = before; i < points.size(); ++i)
+                points[i].line = line;
+            return true;
+        }
         std::string out;
         const std::string lua = xm::cry::fill(manifest.marks[line].lua, {{"range", std::format("{}", range)},
                                                                           {"minimum", std::format("{}", minimum)}});

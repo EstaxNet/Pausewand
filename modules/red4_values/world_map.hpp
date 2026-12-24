@@ -10,10 +10,15 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace xm::red4 {
 class Archives;
 struct Manifest;
+}
+
+namespace overlay {
+struct Point;
 }
 
 struct PwHost;
@@ -37,5 +42,9 @@ struct Character {
 
 // The tab under `root` when `manifest` (alive as long as the game) has a worldmap line.
 void add(const PwHost* host, PwPage* root, Character character, const xm::red4::Manifest& manifest);
+
+// The map's points of the kinds that end (+done) not done yet, within `range` metres of `from`, added to `points`: a
+// `mark ... pins` line's. The overlay's thread only, a save in; the archives read the first time. False and why if not.
+bool pointsLeft(const Where& from, double range, std::vector<overlay::Point>& points, std::string& error);
 
 } // namespace worldmap

@@ -691,9 +691,25 @@ std::optional<overlay::View> overlayView(std::string& error)
     return view;
 }
 
+// A `mark ... pins` line's points: the map's, not done yet.
+bool pinPoints(std::size_t line, double range, std::vector<overlay::Point>& points, std::string& error)
+{
+    xm::red4::Camera camera;
+    const std::size_t before = points.size();
+    if (!xm::red4::readCamera(camera, error) || !worldmap::pointsLeft({camera.place[0], camera.place[1], camera.place[2]}, range, points, error))
+        return false;
+    for (std::size_t i = before; i < points.size(); ++i) {
+        points[i].line = line;
+        points[i].treasure = g_manifest->marks[line].treasure;
+    }
+    return true;
+}
+
 bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
 {
     const xm::red4::MarkLine& mark = g_manifest->marks[line];
+    if (mark.pins)
+        return pinPoints(line, range, points, error);
     std::vector<xm::red4::Target> targets;
     if (!xm::red4::readTargets({mark.query, static_cast<float>(range), mark.classes, mark.only, mark.unless, mark.hostile}, targets, error))
         return false;

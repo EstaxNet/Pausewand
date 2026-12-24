@@ -544,8 +544,12 @@ void addHeldEaches(const PwHost* host, PwPage* page)
 // the game's own back once.
 
 struct MultiplierState {
-    std::vector<std::optional<std::uint32_t>> own; // per path, the game's own value, read before the first write (the worker's)
-    xm::modules::FactorChoice row;                 // the factor chosen
+    struct Kept {
+        std::optional<std::uint32_t> own;     // the game's own value (red3::ownValue)
+        std::optional<std::uint32_t> written; // what was last written there
+    };
+    std::vector<Kept> kept;        // per path, the worker's
+    xm::modules::FactorChoice row; // the factor chosen
 };
 std::unique_ptr<MultiplierState[]> g_multipliers;
 
@@ -560,17 +564,20 @@ void applyMultipliers()
             const std::optional<std::uint32_t> now = xm::red3::objects::value(line.paths[k], kFloatSize);
             if (!now)
                 continue; // no game object yet (a load): written once it is there
-            std::optional<std::uint32_t>& own = state.own[k];
+            auto& [own, written] = state.kept[k];
+            if (factor == xm::modules::kOwnFactor && !own)
+                continue;
+            own = xm::red3::ownValue(line.paths[k], own, written, *now);
             if (factor == xm::modules::kOwnFactor) {
-                if (own && (*now == *own || xm::red3::objects::setValue(line.paths[k], *own, kFloatSize)))
+                if (*now == *own || xm::red3::objects::setValue(line.paths[k], *own, kFloatSize)) {
                     own.reset(); // read again at the next choice: an older one would undo the game's own since
+                    written.reset();
+                }
                 continue;
             }
-            if (!own)
-                own = now;
-            const float wanted = std::bit_cast<float>(*own) * factor;
-            if (*now != std::bit_cast<std::uint32_t>(wanted))
-                xm::red3::objects::setValue(line.paths[k], std::bit_cast<std::uint32_t>(wanted), kFloatSize);
+            const auto wanted = std::bit_cast<std::uint32_t>(std::bit_cast<float>(*own) * factor);
+            if (*now == wanted || xm::red3::objects::setValue(line.paths[k], wanted, kFloatSize))
+                written = wanted;
         }
     }
 }
@@ -581,7 +588,7 @@ void addMultipliers(const PwHost* host, PwPage* page)
     for (std::size_t i = 0; i < g_manifest->multipliers.size(); ++i) {
         const xm::red3::MultiplierLine& line = g_manifest->multipliers[i];
         MultiplierState& state = g_multipliers[i];
-        state.own.resize(line.paths.size());
+        state.kept.resize(line.paths.size());
         state.row.add(host, page, line.label, line.factors);
         host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
@@ -765,6 +772,33 @@ bool placedPoints(const xm::red3::objects::View& view, std::vector<overlay::Poin
     return true;
 }
 
+std::vector<std::string> definitionFiles(const xm::red3::Manifest& manifest); // below
+
+// The items having that tag, from the item definitions files, read once on the worker; null while they are read.
+std::shared_ptr<const std::unordered_set<std::string>> taggedItems(const std::string& tag)
+{
+    static std::mutex lock;
+    static std::map<std::string, std::shared_ptr<const std::unordered_set<std::string>>> known;
+    std::lock_guard guard(lock);
+    const auto [entry, asked] = known.try_emplace(tag);
+    if (asked)
+        later([tag] {
+            std::unordered_set<std::string> names;
+            try {
+                for (const std::string& xml : definitionFiles(*g_manifest))
+                    for (const xm::red3::ItemDefinition& item : xm::red3::itemDefinitions(xml))
+                        if (std::ranges::contains(item.tags, tag))
+                            names.insert(item.name);
+            } catch (const std::exception& error) {
+                say(std::format("items tagged {}: not read ({})", tag, error.what()));
+            }
+            say(std::format("items tagged {}: {}", tag, names.size()));
+            std::lock_guard guard(lock);
+            known[tag] = std::make_shared<const std::unordered_set<std::string>>(std::move(names));
+        });
+    return entry->second;
+}
+
 bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
 {
     const auto camera = xm::red3::objects::gameCamera(g_manifest->camera);
@@ -775,10 +809,15 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
     if (line == g_manifest->marks.size())
         return placedPoints(camera->view, points, error);
     const xm::red3::MarkLine& mark = g_manifest->marks[line];
+    const auto tagged = mark.tag.empty() ? nullptr : taggedItems(mark.tag);
+    if (!tagged && !mark.tag.empty()) {
+        error = "the item definitions are being read"; // an "unless" line would mark every container meanwhile
+        return false;
+    }
     const xm::red3::objects::Near around{camera->view.x, camera->view.y, camera->view.z, static_cast<float>(range)};
     const auto found = mark.classes.empty()
                            ? xm::red3::objects::spots(mark.array)
-                           : xm::red3::objects::stored(g_manifest->storage, mark.classes, {mark.condition, mark.unless},
+                           : xm::red3::objects::stored(g_manifest->storage, mark.classes, {mark.condition, mark.holds, mark.unless, tagged},
                                                        g_manifest->items, around);
     if (!found) {
         error = mark.classes.empty() ? mark.array + " could not be read" : "the game's storage could not be read";

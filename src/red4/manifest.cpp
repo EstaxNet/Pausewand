@@ -180,10 +180,12 @@ std::string trimmed(std::string_view text)
     return std::string(text.substr(first, text.find_last_not_of(" \t") - first + 1));
 }
 
-// A mark line's target, after its label and options: "<TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>]", read
+// A mark line's target, after its label and options: "pins", or "<TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>]", read
 // word by word into `mark`; false when it is not that. A getter's "()" may be written or not (REDengine 3's lines write none).
 bool markTarget(std::string_view payload, MarkLine& mark)
 {
+    if (payload == "pins")
+        return mark.pins = true;
     constexpr std::string_view kCall = "()"; // after the getter's name
     std::istringstream words{std::string(payload)};
     std::string word, classes;
@@ -310,6 +312,9 @@ std::string crossLineError(const Manifest& manifest)
             return std::string(why);
     if (manifest.give.empty() != manifest.groups.empty() || (manifest.give.empty() && !manifest.remove.empty()))
         return "the Add items page needs give and group lines together, and the Inventory's remove needs them too";
+    if (std::ranges::any_of(manifest.marks, &MarkLine::pins) &&
+        (!manifest.mapPins || std::ranges::none_of(manifest.mapPins->kinds, &syntax::PinKind::ends)))
+        return "mark ... pins needs the map pins line and a map pin line with +done";
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine4" || manifest.addresses.empty())
         return "a REDengine 4 manifest needs game, exe, engine redengine4 and addresses";
     return {};
@@ -411,7 +416,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return said("summon <group> <label> <calls>");
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "mark") {
-            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>]";
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>], or pins";
             const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "treasure"}, why);
             if (!row || row->option("icon").empty())
                 return said(usage);

@@ -205,15 +205,25 @@ struct FactorLine {
     bool divide = false, world = false;
 };
 
+inline constexpr std::string_view kAbilityPath = "ability:"; // a path's beginning: what an ability's definition gives
+inline constexpr std::string_view kComponent = "component("; // a path's last name: "component(<class>):<hex>"
+
+// The game's own value of a multiplied property (a choice's `path`): the first one seen (`own`), or what the game has
+// written since (`now` not the `written` of the menu's) where no save holds the property. Elsewhere a load may give back
+// a multiplied value: taken for the game's own, it would add up.
+std::uint32_t ownValue(std::string_view path, std::optional<std::uint32_t> own, std::optional<std::uint32_t> written, std::uint32_t now);
+
 // One switch of the Overlay page: its label, icon, whether its things are enemies (+hostile: red, the threat alert) or
 // treasures (+treasure: the detector), and what it marks: an array's
 // things (a path, "player.hostileEnemies"), or the stored entities of classes (comma-separated), maybe only those
-// meeting a condition ("if inv#*", "unless isEmpty").
+// meeting a condition ("if inv#*", "if inv#tag:relic", "unless isEmpty").
 struct MarkLine {
     std::string label, icon, array;
     bool hostile = false, treasure = false;
     std::vector<std::string> classes;
-    std::string condition;
+    std::string condition;  // a bool property, or with `holds` an inventory's path; empty: all of them
+    bool holds = false;     // "#*" or "#tag:<tag>": the inventory holds something, or an item having `tag`
+    std::string tag;
     bool unless = false;
 };
 

@@ -106,6 +106,21 @@ bool hexWords(std::istringstream& words, std::initializer_list<unsigned*> number
     return !(words >> word);
 }
 
+// A mark's condition, "<bool property>", "<inventory>#*" or "<inventory>#tag:<tag>", into `mark`; false when it is none.
+bool parseCondition(const std::string& text, MarkLine& mark)
+{
+    constexpr std::string_view kAnything = "#*", kTagged = "#tag:"; // after an inventory's path
+    const std::size_t hash = std::min(text.find('#'), text.size());
+    mark.condition = text.substr(0, hash);
+    mark.holds = hash < text.size();
+    if (!mark.holds)
+        return true;
+    const std::string_view what = std::string_view(text).substr(hash);
+    if (what.starts_with(kTagged))
+        mark.tag = what.substr(kTagged.size());
+    return !mark.condition.empty() && (what == kAnything || !mark.tag.empty());
+}
+
 // A mark row's payload: an array's path, or classes (comma-separated) maybe with a condition.
 bool parseTarget(const std::string& payload, MarkLine& mark)
 {
@@ -114,7 +129,8 @@ bool parseTarget(const std::string& payload, MarkLine& mark)
     bool read = static_cast<bool>(words >> target);
     if (read && words >> word) { // a condition: stored entities only
         mark.unless = word == "unless";
-        read = (word == "if" || word == "unless") && (words >> mark.condition) && !(words >> more);
+        std::string condition;
+        read = (word == "if" || word == "unless") && (words >> condition) && !(words >> more) && parseCondition(condition, mark);
     }
     if (target.find('.') != std::string::npos) { // a path: an array's things, no condition
         mark.array = target;
@@ -167,8 +183,10 @@ std::string crossLineError(const Manifest& manifest)
         return "mark lines need the root and camera lines";
     if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.classes.empty(); }) && manifest.storage.size == 0)
         return "mark lines of classes need the storage line";
-    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.condition.ends_with("#*"); }) && manifest.items.size == 0)
+    if (std::ranges::any_of(manifest.marks, &MarkLine::holds) && manifest.items.size == 0)
         return "mark lines of an inventory's condition (#*) need the items line";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.tag.empty(); }) && !manifest.catalog())
+        return "mark lines of an item's tag (#tag:) need the Add items lines (the item definitions)";
     if (!manifest.shows.empty() && manifest.root.empty())
         return "show lines need the root line: the game's object their paths start from";
     // The texts alone serve the Summon page too.
@@ -176,6 +194,12 @@ std::string crossLineError(const Manifest& manifest)
     if (anyCatalog && !manifest.catalog())
         return "the Add items page needs itembundle, itemfiles, texts and give together";
     return {};
+}
+
+std::uint32_t ownValue(std::string_view path, std::optional<std::uint32_t> own, std::optional<std::uint32_t> written, std::uint32_t now)
+{
+    const bool neverSaved = path.starts_with(kAbilityPath) || path.find(kComponent) != std::string_view::npos;
+    return own && (!neverSaved || now == written) ? *own : now;
 }
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)

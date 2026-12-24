@@ -17,6 +17,10 @@ struct MapPins;
 struct MapThings;
 }
 
+namespace overlay {
+struct Point;
+}
+
 struct PwHost;
 struct PwPage;
 
@@ -43,5 +47,9 @@ struct Character {
 // map things lines, as long-lived.
 void add(const PwHost* host, PwPage* root, Character character, const std::vector<xm::cry::WorldMap>& lines, const xm::cry::MapPins* pins,
          const std::vector<xm::cry::MapThings>& things);
+
+// The places of the map pin lines of these labels that the player has not discovered yet, within `range` metres of the
+// character, added to `points`: a `mark ... pins` line's. The overlay's thread, a save playing. False and why if not.
+bool pointsLeft(const std::vector<std::string>& pins, double range, std::vector<overlay::Point>& points, std::string& error);
 
 } // namespace worldmap

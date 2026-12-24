@@ -7,6 +7,7 @@
 #include "world_map.hpp"
 
 #include "../common/kept_map.hpp"
+#include "../common/overlay_rules.hpp"
 #include "core/i18n.hpp"
 #include "red4/city_map.hpp"
 #include "red4/engine.hpp"
@@ -22,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <mutex>
 #include <thread>
 
@@ -69,49 +71,67 @@ std::vector<std::uint8_t> drawTile(std::size_t level, std::uint32_t x, std::uint
     return map->draw(line.x + x * side, line.y + y * side, side, line.tile);
 }
 
-// The points of interest the map pin lines show; `entries`: each one's journal entry.
-std::vector<mappage::Place> readPlaces(std::vector<std::uint32_t>& entries)
-{
+// The points of interest the map pin lines show, and each one's journal entry.
+struct Points {
     std::vector<mappage::Place> places;
+    std::vector<std::uint32_t> entries;
+};
+
+// The map pin line that shows a point of interest.
+const xm::syntax::PinKind& lineOf(const mappage::Place& point)
+{
+    return g_manifest->mapPins->kinds[point.kind - 1]; // after the travel points'
+}
+
+Points readPoints()
+{
+    Points read;
     const auto& pins = g_manifest->mapPins;
     const xm::red4::Archives* archives = pins ? g_character.archives() : nullptr;
     if (!archives)
-        return places;
+        return read;
     std::string error;
     for (const xm::red4::PointOfInterest& point : xm::red4::readPoints(*archives, *pins, error)) {
         const auto kind = std::ranges::find_if(pins->kinds, [&](const auto& k) { return std::ranges::contains(k.types, point.type); });
         if (kind == pins->kinds.end())
             continue;
         mappage::Place place{pointOf(point.x, point.y), point.x, point.y, point.z + kAboveGround, true, kind->label};
-        place.kind = 1 + static_cast<std::size_t>(kind - pins->kinds.begin()); // after the travel points'
+        place.kind = 1 + static_cast<std::size_t>(kind - pins->kinds.begin()); // see lineOf
         place.uncovered = false; // until the journal tells
-        places.push_back(std::move(place));
-        entries.push_back(point.entry);
+        read.places.push_back(std::move(place));
+        read.entries.push_back(point.entry);
     }
     if (!error.empty())
         g_character.say("map pins: " + error);
-    return places;
+    return read;
 }
 
-// The travel points the player knows and what the journal says of the points of interest (`points`, their `entries`), read
-// on the worker; what could not be read stays as it was.
-void readStates(std::vector<mappage::Place> points, const std::vector<std::uint32_t>& entries)
+// Read from the archives once, by the first of the map's and the overlay's threads to ask.
+const Points& allPoints()
+{
+    static const Points points = readPoints();
+    return points;
+}
+
+// The travel points the player knows and what the journal says of the points of interest, read on the worker; what could
+// not be read stays as it was.
+void readStates()
 {
     static std::string said; // an error said once
     std::string error;
     std::vector<xm::red4::TravelPoint> travel;
     std::vector<xm::red4::EntryState> states;
-    if (!xm::red4::readTravelPoints(travel, error) || !xm::red4::readEntryStates(entries, states, error)) {
+    if (!xm::red4::readTravelPoints(travel, error) || !xm::red4::readEntryStates(allPoints().entries, states, error)) {
         if (error != said)
             g_character.say("map: " + (said = error));
         return;
     }
-    std::vector<mappage::Place> places;
+    std::vector<mappage::Place> places, points = allPoints().places;
     for (const xm::red4::TravelPoint& point : travel)
         places.push_back({pointOf(point.x, point.y), point.x, point.y, point.z + kAboveGround, true, point.name});
     for (std::size_t i = 0; i < points.size(); ++i) {
         points[i].uncovered = states[i] != xm::red4::EntryState::Unknown;
-        points[i].taken = states[i] == xm::red4::EntryState::Done && g_manifest->mapPins->kinds[points[i].kind - 1].ends;
+        points[i].taken = states[i] == xm::red4::EntryState::Done && lineOf(points[i]).ends;
         places.push_back(std::move(points[i]));
     }
     const std::lock_guard lock(g_map.lock);
@@ -120,19 +140,18 @@ void readStates(std::vector<mappage::Place> points, const std::vector<std::uint3
 
 void run()
 {
-    static std::vector<std::uint32_t> entries; // kept: the worker's jobs read it
-    const std::vector<mappage::Place> points = readPlaces(entries);
     {
+        const Points& points = allPoints(); // read before the lock: the page's thread takes it
         const std::lock_guard lock(g_map.lock);
-        g_map.places.front() = points;
+        g_map.places.front() = points.places;
     }
     std::chrono::steady_clock::time_point statesAt;
     for (;; std::this_thread::sleep_for(kCharacterEvery)) {
         const auto now = std::chrono::steady_clock::now();
         if (now - statesAt >= kStatesEvery && mappage::shownNow() && !g_askedStates.exchange(true)) {
             statesAt = now;
-            g_character.onWorker([points] {
-                readStates(points, entries);
+            g_character.onWorker([] {
+                readStates();
                 g_askedStates = false;
             });
         }
@@ -152,6 +171,34 @@ void go(std::size_t, const mappage::Place& place)
 }
 
 } // namespace
+
+bool pointsLeft(const Where& from, double range, std::vector<overlay::Point>& points, std::string& error)
+{
+    if (!g_manifest) {
+        error = "the map is not there yet";
+        return false;
+    }
+    const auto& [places, entries] = allPoints();
+    std::vector<overlay::Point> near;
+    std::vector<std::uint32_t> nearEntries;
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        const mappage::Place& place = places[i];
+        overlay::Point point{place.x, place.y, place.z};
+        if (!lineOf(place).ends || overlay::metresFrom({from.x, from.y, from.z}, point) > range)
+            continue;
+        point.title = xm::tr(place.name.c_str());
+        point.id = std::format("pin{:x}", entries[i]);
+        near.push_back(std::move(point));
+        nearEntries.push_back(entries[i]);
+    }
+    std::vector<xm::red4::EntryState> states;
+    if (!near.empty() && !xm::red4::readEntryStates(nearEntries, states, error))
+        return false;
+    for (std::size_t i = 0; i < near.size(); ++i)
+        if (states[i] != xm::red4::EntryState::Done)
+            points.push_back(std::move(near[i]));
+    return true;
+}
 
 void add(const PwHost* host, PwPage* root, Character character, const xm::red4::Manifest& manifest)
 {

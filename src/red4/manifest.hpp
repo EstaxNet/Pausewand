@@ -175,6 +175,7 @@ struct MarkLine {
     std::string only, unless;         // Bool getters without arguments, or properties: only the entities true to `only`
                                       // ("IsBoss"), those true to `unless` left out ("IsEmpty")
     bool hostile = false, treasure = false;
+    bool pins = false; // instead of a query: the map pin lines' points not done yet (their +done kinds)
 };
 
 // The Map tab's one layer: the city drawn from above from the model of the game's own map screen (red4/city_map), a

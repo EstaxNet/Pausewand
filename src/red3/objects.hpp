@@ -9,6 +9,7 @@
 
 #include "red3/manifest.hpp"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -107,8 +108,10 @@ std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout);
 // The gameplay entities of these classes the game object's storage holds (the storage line's layout) within
 // `around.range` metres of `around`'s place, that meet the condition (empty: all), each where it stands.
 struct StoredCondition {
-    std::string path;    // a bool property ("isEmpty"), or an inventory's path then "#*" (it holds something)
+    std::string path;    // a bool property ("isEmpty"), or with `holds` an inventory's path
+    bool holds = false;  // the inventory holds something, one of `names` when given
     bool negate = false; // an "unless" line's: the entity is kept when the condition does not hold
+    std::shared_ptr<const std::unordered_set<std::string>> names; // the items wanted; null: any
 };
 struct Near {
     float x = 0, y = 0, z = 0, range = 0;

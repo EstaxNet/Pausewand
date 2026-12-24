@@ -41,6 +41,12 @@ constexpr std::size_t kLongestFileName = 260;
 constexpr std::size_t kLongestName = 256, kNamePiece = 16, kPage = 4096;
 constexpr std::size_t kLongestCheckedName = 64;
 constexpr std::uint32_t kMostProperties = 10000, kMostItems = 100000, kMostStats = 64;
+// The abilities' definitions: the object the game's getter gives, its table (record count, then the records), a record's
+// name and its attributes' array, an attribute's name and its two bounds (floats: the value is drawn between them).
+constexpr std::string_view kDefinitionsGetter = "GetDefinitionsManager";
+constexpr std::uintptr_t kDefinitionsTableAt = 0x58, kRecordCountAt = 0x64, kRecordsAt = 0x68, kRecordSize = 0x70;
+constexpr std::uintptr_t kAttributesAt = 8, kAttributeSize = 0x18, kAttributeMinAt = 0xC, kAttributeMaxAt = 0x10;
+constexpr std::uintptr_t kComponentsAt = 0xF0;        // an entity's components, an array of plain pointers
 constexpr std::uint32_t kFewestNames = 1000, kMostNames = 50'000'000;
 
 // `size` bytes at `at` into `out`, all of them; false for an address below kLowestAddress or one that cannot be read.
@@ -235,10 +241,29 @@ std::optional<std::uint32_t> hexOf(std::string_view text)
     return readNumber(text, value, 16) ? std::optional(value) : std::nullopt;
 }
 
-// Where an object's property lies; with "name:<hex>", that offset in the (non-empty) array it holds (its items' size
-// is not known here: the offset is the manifest's, made for it); with "name@<size>[<at>=<n>]:<hex>", that offset in the
-// array's item (of that size) whose int at <at> is n, the first one (a stat by its type, wherever it lies). 0 when
-// missing.
+// Whether the CName kept at `at` is `name`.
+bool nameIs(std::uintptr_t at, std::string_view name)
+{
+    std::uint32_t index = 0;
+    return readAt(at, index) && named(index, name);
+}
+
+// Where that offset lies in an entity's first component of that very class; 0 without one.
+std::uintptr_t componentAt(std::uintptr_t entity, std::string_view className, std::uint32_t offset)
+{
+    const std::optional<Array> components = arrayAt(entity + kComponentsAt, kMostItems);
+    for (std::uint32_t i = 0; components && i < components->count; ++i) {
+        const std::uintptr_t component = pointerAt(components->items + sizeof(std::uintptr_t) * i);
+        if (nameIs(pointerAt(component + kClassAt) + kClassNameAt, className))
+            return component + offset;
+    }
+    return 0;
+}
+
+// Where an object's property lies; with "component(<class>):<hex>", that offset in its component (componentAt); with
+// "name:<hex>", that offset in the (non-empty) array it holds (its items' size is not known here: the offset is the
+// manifest's, made for it); with "name@<size>[<at>=<n>]:<hex>", that offset in the array's item (of that size) whose int
+// at <at> is n, the first one (a stat by its type, wherever it lies). 0 when missing.
 std::uintptr_t valueAt(std::uintptr_t object, std::string_view name)
 {
     const std::size_t colon = name.find(':');
@@ -246,6 +271,8 @@ std::uintptr_t valueAt(std::uintptr_t object, std::string_view name)
         return propertyAt(object, name);
     const auto offset = hexOf(name.substr(colon + 1));
     name = name.substr(0, colon);
+    if (name.starts_with(kComponent) && name.ends_with(')'))
+        return offset ? componentAt(object, name.substr(kComponent.size(), name.size() - kComponent.size() - 1), *offset) : 0;
     std::optional<std::uint32_t> size, field, wanted; // the item's size and the field naming it, when picked by a field
     if (const std::size_t atSign = name.find('@'); atSign != std::string_view::npos) {
         const std::string_view pick = name.substr(atSign + 1); // <size>[<at>=<n>]
@@ -277,9 +304,49 @@ std::uintptr_t valueAt(std::uintptr_t object, std::string_view name)
     return 0;
 }
 
-// Where the last property of a path from the game's object is kept ("player.isGameplayVisible"); 0 if not found.
+std::uintptr_t memberAt(std::string_view getter); // below
+
+// An ability's record in the game's definitions; 0 when not found.
+std::uintptr_t abilityRecord(std::string_view ability)
+{
+    const std::uintptr_t table = pointerAt(pointerAt(memberAt(kDefinitionsGetter)) + kDefinitionsTableAt);
+    const std::uintptr_t records = pointerAt(table + kRecordsAt);
+    std::uint32_t count = 0;
+    if (!records || !readAt(table + kRecordCountAt, count) || count > kMostItems)
+        return 0;
+    static std::map<std::string, std::uint32_t, std::less<>> places; // each ability's record, checked before it is used
+    if (const auto known = places.find(ability);
+        known != places.end() && known->second < count && nameIs(records + known->second * kRecordSize, ability))
+        return records + known->second * kRecordSize;
+    for (std::uint32_t place = 0; place < count; ++place)
+        if (nameIs(records + place * kRecordSize, ability)) {
+            places.insert_or_assign(std::string(ability), place);
+            return records + place * kRecordSize;
+        }
+    return 0;
+}
+
+// Where a bound of an ability's attribute is defined, "<ability>.<attribute>.min" or ".max" (what follows "ability:");
+// 0 when not found. The definitions are the game's data, read from its files at each start: never in a save.
+std::uintptr_t definedAt(std::string_view path)
+{
+    const std::vector<std::string_view> names = split(path, ".");
+    if (names.size() != 3 || (names[2] != "min" && names[2] != "max"))
+        return 0;
+    const std::uintptr_t record = abilityRecord(names[0]);
+    const std::optional<Array> attributes = record ? arrayAt(record + kAttributesAt, kMostItems) : std::nullopt;
+    for (std::uint32_t i = 0; attributes && i < attributes->count; ++i)
+        if (const std::uintptr_t at = attributes->items + i * kAttributeSize; nameIs(at, names[1]))
+            return at + (names[2] == "min" ? kAttributeMinAt : kAttributeMaxAt);
+    return 0;
+}
+
+// Where the last property of a path from the game's object is kept ("player.isGameplayVisible"), or what an ability's
+// definition says ("ability:Base_Ability.speed.min"); 0 if not found.
 std::uintptr_t propertyAtPath(std::string_view path)
 {
+    if (path.starts_with(kAbilityPath))
+        return definedAt(path.substr(kAbilityPath.size()));
     const std::vector<std::string_view> names = split(path, ".");
     const std::uintptr_t object = walk(names, names.size() - 1);
     return object ? valueAt(object, names.back()) : 0;
@@ -492,7 +559,6 @@ namespace {
 // (roll, pitch, yaw, degrees), each again at +0x30 and +0x40 (MoveFreeCamera writes both: measured 2026-12-06).
 constexpr std::uintptr_t kViewPlaceAt = 0x10, kViewAnglesAt = 0x20, kViewCopyAfter = 0x20;
 
-// Where the game's object keeps what that native getter reads; 0 when not found.
 // The offset a native getter reads in its object, looked for once; its own lock, never g_lock: the first look reads the
 // executable for seconds, which the threads waiting on g_lock (the free camera's) need not wait for.
 std::optional<std::uint32_t> memberOffset(std::string_view getter)
@@ -503,6 +569,14 @@ std::optional<std::uint32_t> memberOffset(std::string_view getter)
     return foundOnce(members, getter, [&] { return nativeMember(game(), getter); });
 }
 
+// The first look of what that path needs, before g_lock (memberOffset).
+void prepare(std::string_view path)
+{
+    if (path.starts_with(kAbilityPath))
+        memberOffset(kDefinitionsGetter);
+}
+
+// Where the game's object keeps what that native getter reads; 0 when not found.
 std::uintptr_t memberAt(std::string_view getter)
 {
     const std::optional<std::uint32_t> member = memberOffset(getter);
@@ -530,6 +604,7 @@ std::optional<View> freeCamera(std::string_view getter)
 
 std::optional<std::uint32_t> value(std::string_view path, std::uint8_t size)
 {
+    prepare(path);
     std::lock_guard lock(g_lock);
     if (!installed() || size > sizeof(std::uint32_t))
         return std::nullopt;
@@ -555,6 +630,7 @@ bool setValue(std::string_view path, std::uint32_t value, std::uint8_t size)
     bool written = false;
     std::string out;
     const std::string where(path);
+    prepare(path);
     const bool ran = runNative([&written, &where, value, size] {
         std::lock_guard lock(g_lock);
         if (!installed())
@@ -876,17 +952,17 @@ std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout)
 
 namespace {
 
-// Whether an entity meets a stored line's condition: a bool property ("isEmpty"), or with "#*" the inventory component
-// at that path holding something ("inv#*"); `negate` for an "unless" line.
+// Whether an entity meets a stored line's condition (StoredCondition).
 bool meets(std::uintptr_t entity, const StoredCondition& condition, const ItemLayout& items)
 {
     if (condition.path.empty())
         return true;
     bool holds = false;
-    if (condition.path.ends_with("#*")) {
-        const std::string_view path = std::string_view(condition.path).substr(0, condition.path.size() - 2);
-        const std::uintptr_t inventory = objectOf(pointerAt(propertyAt(entity, path)));
-        eachItem(inventory, items, [&](std::uint32_t, std::int32_t quantity) { holds = holds || quantity > 0; });
+    if (condition.holds) {
+        const std::uintptr_t inventory = objectOf(pointerAt(propertyAt(entity, condition.path)));
+        eachItem(inventory, items, [&](std::uint32_t index, std::int32_t quantity) {
+            holds = holds || (quantity > 0 && (!condition.names || condition.names->contains(textOf(index))));
+        });
     } else {
         std::uint8_t flag = 0;
         const std::uintptr_t at = propertyAt(entity, condition.path);

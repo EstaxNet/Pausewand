@@ -150,6 +150,7 @@ struct Mark {
     std::string label;
     bool whole = false;
     std::string icon, lua;
+    std::vector<std::string> pins; // instead of a Lua: the map pin lines (their labels) whose places not discovered yet are marked
 };
 
 // A Player page switch that gives the engine's RPG parameters (its rpg_param table's keys) values of its own while on,
@@ -225,7 +226,7 @@ struct MapPins {
     // Where the game keeps the places it runs and whether the player knows each (map states), for the build it was found
     // on: the pointer at `module` + `offset`, then at `manager` in it, then at `list` in that one: a circular list, each
     // node its next one first, then at `item` the place's object; in it at `shape` a pointer to its coordinates (three
-    // floats, at `place`), and at `state` a whole number: 0 unknown, more known.
+    // floats, at `place`), and at `state` a whole number: 0 unknown, 1 shown on the map, 2 discovered.
     struct States {
         std::string module;
         std::uint32_t offset = 0, manager = 0, list = 0, item = 0, shape = 0, place = 0, state = 0;

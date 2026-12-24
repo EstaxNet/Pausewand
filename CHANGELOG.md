@@ -9,6 +9,14 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- REDengine 3 kit: a `choice` of factors can multiply what an ability's definition gives to an attribute (`ability:<ability>.<attribute>.min`), for every character having it at once.
+- REDengine 3 kit: a `mark` can keep the containers holding an item with a given tag (`if inv#tag:<tag>`).
+- REDengine 3 kit: a path can name a float in an entity's component (`component(<class>):<hex>`).
+- REDengine 4 kit: a `mark` can show the map's points not done yet on the overlay (`mark <label> icon=<icon> pins`).
+- CryEngine kit: a `mark` can show the map's places not discovered yet on the overlay (`mark <label> icon=<icon> pins <map pin label>,...`).
+
 ### Changed
 
 - Unreal kit: the item pages are ready sooner after a load (16 s in place of 26 in a large game, 10 of them a wait on purpose), and open with their first pictures already there. Finding an object of the game reads its table in blocks and asks each class once; the results are the same.

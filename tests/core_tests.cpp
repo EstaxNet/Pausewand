@@ -3874,6 +3874,11 @@ static void red4Manifest()
     CHECK(marks && marks->marks.size() == 2 && marks->marks[0].hostile && marks->marks[0].query == "TSQ_EnemyNPC" &&
           marks->marks[0].classes.empty() && marks->marks[1].label == "Loot containers" && marks->marks[1].treasure &&
           marks->marks[1].classes == lootClasses);
+    const std::string aMap = "worldmap City from=-8,-8 size=16 detail=2 levels=1 tile=32\nmap pins a.poi journal=b.journal\n";
+    const auto left = red4Lines("mark Places icon=flame pins\n" + aMap + "map pin Races types=Racing icon=leaf +done\n");
+    CHECK(left && left->marks[0].pins && left->marks[0].query.empty() && !marks->marks[0].pins);
+    CHECK(!red4Lines("mark Places icon=flame pins\n"));                                                    // no map pins
+    CHECK(!red4Lines("mark Places icon=flame pins\n" + aMap + "map pin Shop types=Shop icon=scales\n"));    // none that ends
     CHECK(!red4Lines("mark Enemies TSQ_EnemyNPC\n"));                              // no icon
     CHECK(!red4Lines("mark Enemies icon=swords player.GetHostiles()\n"));          // not a TSQ_ query
     CHECK(!red4Lines("mark Enemies icon=swords TSQ_ALL gameNPC, gameDevice\n"));   // a space in the classes
@@ -5097,13 +5102,24 @@ static void red3Manifest()
     CHECK(stored && stored->storage.member == 0x10040 && stored->storage.elements == 0x18 && stored->storage.count == 0x14 &&
           stored->storage.size == 0x20 && stored->marks.size() == 2);
     CHECK(stored && (stored->marks[0].classes == std::vector<std::string>{"W3AnimatedContainer", "W3Container"}) &&
-          stored->marks[0].condition == "inv#*" && !stored->marks[0].unless && stored->marks[0].array.empty() &&
+          stored->marks[0].condition == "inv" && stored->marks[0].holds && stored->marks[0].tag.empty() && !stored->marks[0].unless && stored->marks[0].array.empty() &&
           (stored->marks[1].classes == std::vector<std::string>{"W3Herb"}) && stored->marks[1].unless);
     CHECK(!red3Lines("root R\ncamera w g 70 80 a0\nmark Herbs icon=leaf W3Herb\n") &&
           error.find("need the storage line") != std::string::npos);
     CHECK(!red3Lines("root R\ncamera w g 70 80 a0\nstorage 1 2 3 4\n"
                                    "mark Chests icon=chest +treasure W3Container if inv#*\n") &&
           error.find("need the items line") != std::string::npos);
+    // What an inventory holds: anything, or an item having a tag.
+    const auto holding = [&](const char* condition) {
+        return red3Lines(std::format("root R\ncamera w g 70 80 a0\nitems 1 2 3 4\nstorage 1 2 3 4\nmark X icon=chest W3Container if {}\n"
+                                     "itembundle b\nitemfiles f\ntexts t\ngive additem('{{key}}',{{count}})\n", condition));
+    };
+    const auto relics = holding("inv#tag:relic");
+    CHECK(relics && relics->marks[0].condition == "inv" && relics->marks[0].holds && relics->marks[0].tag == "relic");
+    CHECK(!red3Lines("root R\ncamera w g 70 80 a0\nitems 1 2 3 4\nstorage 1 2 3 4\nmark X icon=chest W3Container if inv#tag:relic\n") &&
+          error.find("need the Add items lines") != std::string::npos);
+    for (const char* condition : {"inv#", "inv#relic", "inv#tag:", "#*", "#tag:relic"})
+        CHECK(!holding(condition) && error.find("mark <label>") != std::string::npos);
     CHECK(!red3Lines("mark Foes icon=swords +hostile player.hostileEnemies if alive\n") &&
           error.find("mark <label>") != std::string::npos); // an array's path takes no condition
     CHECK(!red3Lines("mark Herbs icon=leaf W3Herb when isEmpty\n") &&
@@ -5153,6 +5169,15 @@ static void red3Manifest()
                              "root R\nchoice X factors=1,2 a a\n", "root R\nchoice X factors=1,2 a\nchoice Y factors=1,3 a\n"})
         CHECK(!red3Lines(line) && error.find("choice <label>") != std::string::npos);
     CHECK(!red3Lines("choice X factors=1,2 a\n") && error.find("need the root line") != std::string::npos);
+    // What an ability's definition says is a path like another.
+    const auto defined = red3Lines("root R\nchoice X factors=1,2 ability:Base.speed.min ability:Base.speed.max\n");
+    CHECK(defined && defined->multipliers.size() == 1 && defined->multipliers[0].paths.size() == 2);
+    // The game's own value: the first seen, or the game's since (not the menu's) where no save holds it.
+    for (const char* path : {"ability:Base.speed.min", "player.component(CMoving):40"}) {
+        CHECK(xm::red3::ownValue(path, {}, {}, 7) == 7 && xm::red3::ownValue(path, 7, 14, 14) == 7);
+        CHECK(xm::red3::ownValue(path, 7, 14, 10) == 10);
+    }
+    CHECK(xm::red3::ownValue("player.expA", 7, 14, 10) == 7 && xm::red3::ownValue("player.expA", {}, {}, 10) == 10);
     // A choice with base=: factors running a command with {value}, the base times the factor (or divided by it).
     const auto flowing = red3Lines("choice world \"Time flow\" factors=1,0.5,0.333 base=0.25 settime({value})\n"
                                    "choice Range factors=1,1.5,2 base=1 +divide setzoom({value}); refresh()\n");
@@ -5373,6 +5398,17 @@ static void cryManifest()
            withKeys->freeCamera == "place() / back()"));
     CHECK(!cryLines("camera return view()\nfreecamera keys=Data/G.pak:k.xml place() / back()\n")); // keys without saved
     // A button picked into an action choice; another pick refused.
+    // The overlay's marks of the map's places not discovered yet: map pin lines named by their labels.
+    const std::string markedMap = "camera return view()\nposition return where()\nteleport go({x}, {y}, {z})\n"
+                                "worldmap City level=city tiles=a.pak:t_{n}.dds grid=1x1 tile=512 affine=1,0,0,0,1,0\n"
+                                "map pins types=t.pak:p.xml names=ui_\n";
+    const std::string markedStates = "map states Game.dll+10 list=8,10 item=8 place=8,8 state=8\n";
+    const std::string markedKinds = "map pin \"Old site\" types=site icon=stone\nmap pin Grave types=grave icon=spirit\n";
+    const auto sites = cryLines(markedMap + markedStates + markedKinds + "mark Places icon=flame pins Old site,Grave\nmark Foes icon=swords return foes()\n");
+    CHECK(sites && sites->marks[0].pins == (std::vector<std::string>{"Old site", "Grave"}) && sites->marks[0].lua.empty() &&
+          sites->marks[1].pins.empty() && sites->marks[1].lua == "return foes()");
+    CHECK(!cryLines(markedMap + markedStates + markedKinds + "mark Places icon=flame pins Old site,Shop\n")); // no such map pin line
+    CHECK(!cryLines(markedMap + markedKinds + "mark Places icon=flame pins Grave\n"));                    // no map states
     const auto picked = cryLines("button world Night pick=time set_hour(23)\n");
     CHECK((picked && picked->worldCalls.size() == 1 && picked->worldCalls[0].pick == "time" && picked->worldCalls[0].lua == "set_hour(23)"));
     CHECK(!cryLines("button world Night pick=mood set_hour(23)\n"));
