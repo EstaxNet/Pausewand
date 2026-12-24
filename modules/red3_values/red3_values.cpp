@@ -49,6 +49,7 @@
 #include <fstream>
 #include <format>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -384,6 +385,7 @@ void applyFreeCamera(); // the free camera's, below
 void applyHeldFlags();  // the hold lines', below
 void applyMultipliers(); // the multiplier lines', below
 void applyHeldEaches();  // the holdeach lines', below
+void applyCallEaches();  // the holdeach lines' with methods, below
 xm::modules::TitleState g_title; // the title screen (the title line) told to the menu, for its logo (the worker's)
 
 // A flag of the game's object: a native getter's ("IsActive()", the member it reads) or a bool property's path; nothing
@@ -444,12 +446,13 @@ void work()
         applyHeldFlags();
         applyMultipliers();
         applyHeldEaches();
+        applyCallEaches();
         if (!g_manifest->titleConditions.empty())
             if (const std::optional<bool> title = g_objectsFound || objectsReady() ? atTitle() : std::nullopt)
                 g_title.tell(g_host, *title);
         // The overlay, the held flags and the multipliers wait on them, whatever else reads them.
         if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty() || !g_manifest->multipliers.empty() ||
-             !g_manifest->heldEaches.empty()) &&
+             !g_manifest->heldEaches.empty() || !g_manifest->callEaches.empty()) &&
             !g_objectsFound)
             objectsReady();
     }
@@ -799,6 +802,104 @@ std::shared_ptr<const std::unordered_set<std::string>> taggedItems(const std::st
     return entry->second;
 }
 
+// The things a mark or a holdeach line names, an array's or the stored entities of classes, within `around`. Nothing, `error`
+// saying why, while they cannot be read.
+std::optional<std::vector<xm::red3::objects::Spot>> thingsOf(const xm::red3::MarkLine& line, const xm::red3::objects::Near& around, std::string& error)
+{
+    const auto tagged = line.tag.empty() ? nullptr : taggedItems(line.tag);
+    if (!tagged && !line.tag.empty()) {
+        error = "the item definitions are being read"; // an "unless" line would take every container meanwhile
+        return std::nullopt;
+    }
+    auto found = line.classes.empty()
+                     ? xm::red3::objects::spots(line.array)
+                     : xm::red3::objects::stored(g_manifest->storage, line.classes, {line.condition, line.holds, line.unless, tagged},
+                                                 g_manifest->items, around);
+    if (!found)
+        error = line.classes.empty() ? line.array + " could not be read" : "the game's storage could not be read";
+    else if (line.classes.empty()) // stored() keeps to the range itself
+        std::erase_if(*found, [&](const auto& spot) { return std::hypot(spot.x - around.x, spot.y - around.y, spot.z - around.z) > around.range; });
+    return found;
+}
+
+// ---- Calls on each (holdeach lines with methods): while on, the methods called once on each thing newly there; one that
+// left (emptied, too far, no longer hostile) is new again when it is back.
+
+struct CallEachState {
+    bool on = false;          // the menu's switch, on its label's first line (read through atomic_ref)
+    std::size_t switchAt = 0; // that first line
+    std::unordered_set<std::uintptr_t> there; // the last look's things, called already (the worker's)
+    bool failing = false;     // the last calls failed: said once (the worker's)
+};
+std::unique_ptr<CallEachState[]> g_callEaches;
+
+// Where a line looks: around the character, or everywhere without near=. Nothing while there is no character.
+std::optional<xm::red3::objects::Near> lookedAt(const xm::red3::CallEach& line)
+{
+    if (line.within <= 0)
+        return xm::red3::objects::Near{.range = std::numeric_limits<float>::infinity()};
+    const auto place = xm::red3::objects::place(g_manifest->position, g_manifest->world);
+    if (!place)
+        return std::nullopt;
+    return xm::red3::objects::Near{place->x, place->y, place->z, line.within};
+}
+
+// One look of a line that is on: its methods called on the things newly there.
+void applyCallEach(const xm::red3::CallEach& line, CallEachState& state)
+{
+    std::string why;
+    const auto around = lookedAt(line);
+    const auto found = around ? thingsOf(line.things, *around, why) : std::nullopt;
+    if (!found) { // no character yet (a load): the next world's things may lie at the same addresses
+        state.there.clear();
+        return;
+    }
+    std::unordered_set<std::uintptr_t> there;
+    std::vector<std::uintptr_t> fresh;
+    for (const xm::red3::objects::Spot& spot : *found) {
+        there.insert(spot.object);
+        if (!state.there.contains(spot.object))
+            fresh.push_back(spot.object);
+    }
+    if (fresh.empty() || xm::red3::objects::callEach(fresh, line.calls, why))
+        state.there = std::move(there);
+    if (fresh.empty())
+        return;
+    if (!std::exchange(state.failing, !why.empty()) && state.failing)
+        say(std::format("{}: {}", line.things.label, why));
+}
+
+void applyCallEaches()
+{
+    constexpr auto kLookEvery = std::chrono::milliseconds(500); // each look walks the game's stored entities
+    static std::chrono::steady_clock::time_point look;
+    const auto now = std::chrono::steady_clock::now();
+    if (g_manifest->callEaches.empty() || !g_objectsFound || now < look)
+        return;
+    look = now + kLookEvery;
+    for (std::size_t i = 0; i < g_manifest->callEaches.size(); ++i) {
+        CallEachState& state = g_callEaches[i];
+        if (std::atomic_ref(g_callEaches[state.switchAt].on).load())
+            applyCallEach(g_manifest->callEaches[i], state);
+        else
+            state.there.clear();
+    }
+}
+
+void addCallEaches(const PwHost* host, PwPage* page)
+{
+    g_callEaches = std::make_unique<CallEachState[]>(g_manifest->callEaches.size());
+    for (std::size_t i = 0; i < g_manifest->callEaches.size(); ++i) {
+        const std::string& label = g_manifest->callEaches[i].things.label;
+        const auto same = std::ranges::find(g_manifest->callEaches, label, [](const xm::red3::CallEach& each) { return each.things.label; });
+        g_callEaches[i].switchAt = static_cast<std::size_t>(same - g_manifest->callEaches.begin());
+        if (g_callEaches[i].switchAt != i)
+            continue;
+        host->toggle(page, label.c_str(), &g_callEaches[i].on);
+        host->describe(page, describedOr(label, xm::modules::kHeldLine));
+    }
+}
+
 bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
 {
     const auto camera = xm::red3::objects::gameCamera(g_manifest->camera);
@@ -809,23 +910,10 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
     if (line == g_manifest->marks.size())
         return placedPoints(camera->view, points, error);
     const xm::red3::MarkLine& mark = g_manifest->marks[line];
-    const auto tagged = mark.tag.empty() ? nullptr : taggedItems(mark.tag);
-    if (!tagged && !mark.tag.empty()) {
-        error = "the item definitions are being read"; // an "unless" line would mark every container meanwhile
+    const auto found = thingsOf(mark, {camera->view.x, camera->view.y, camera->view.z, static_cast<float>(range)}, error);
+    if (!found)
         return false;
-    }
-    const xm::red3::objects::Near around{camera->view.x, camera->view.y, camera->view.z, static_cast<float>(range)};
-    const auto found = mark.classes.empty()
-                           ? xm::red3::objects::spots(mark.array)
-                           : xm::red3::objects::stored(g_manifest->storage, mark.classes, {mark.condition, mark.holds, mark.unless, tagged},
-                                                       g_manifest->items, around);
-    if (!found) {
-        error = mark.classes.empty() ? mark.array + " could not be read" : "the game's storage could not be read";
-        return false;
-    }
     for (const xm::red3::objects::Spot& spot : *found) {
-        if (std::hypot(spot.x - camera->view.x, spot.y - camera->view.y, spot.z - camera->view.z) > range)
-            continue;
         overlay::Point point{spot.x, spot.y, spot.z};
         point.id = std::format("{:x}", spot.object);
         point.line = line;
@@ -1269,6 +1357,7 @@ void addPages(const PwHost* host)
     addToggles(host, player, manifest.toggles);
     addHeldFlags(host, player);
     addHeldEaches(host, player);
+    addCallEaches(host, player);
     addMultipliers(host, player);
     g_factors = std::make_unique<FactorState[]>(manifest.factorLines.size());
     addFactors(host, player, false);

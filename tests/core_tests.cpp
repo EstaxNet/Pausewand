@@ -2435,6 +2435,12 @@ static void eachLines()
     CHECK(loot && loot->eaches[0].nearMetres == 4 && loot->eaches[0].onArgs.empty() &&
           loot->eaches[0].condition == "Not_Has_AnyValidItem" && loot->eaches[0].conditionNot);
     CHECK(toText(*loot).contains("each \"Auto loot\" BP_Debris_C Pickup near 4 unless Not_Has_AnyValidItem\n"));
+    // "Class+": every class deriving from it too.
+    const auto derived = parseManifest("each \"Auto loot\" Pickup_Base_C+ Take {pawn} near 3 unless bOwned\n", error);
+    CHECK(derived && derived->eaches[0].derived() && derived->eaches[0].className() == "Pickup_Base_C" && !loot->eaches[0].derived() &&
+          loot->eaches[0].className() == "BP_Debris_C" && toText(*derived).contains("Pickup_Base_C+ Take {pawn} near 3 unless bOwned\n"));
+    for (const char* badClass : {"+", "+Pickup_C", "Pickup_C+>Part"})
+        CHECK(!parseManifest(std::string("each \"Auto loot\" ") + badClass + " Take\n", error) && error.contains("the + last"));
     CHECK(!parseManifest("each L C F near\n", error) && error.find("near") != std::string::npos);
     CHECK(!parseManifest("each L C F near 0\n", error));
     CHECK(!parseManifest("each L C F near 4 extra\n", error));
@@ -4927,6 +4933,23 @@ static void red3Manifest()
               first.field == "timeLeft" && first.from == "duration" && eachesParsed->heldEaches.at(1).when.empty());
     }
     CHECK(!red3Lines("root CR4Game\nholdeach Potions player.effectManager.effects timeLeft\n") && error.contains("holdeach"));
+    // With methods: called on each thing of an array, or of classes near the character.
+    const std::string around = "root CR4Game\nstorage 40 18 14 20\nposition player.transform\nworld activeWorld\nteleport tptopos({x},{y},{z})\n";
+    const auto called = red3Lines(around + "holdeach Plants near=5 MyPlant,MyBush unless isEmpty Gather(); OnGathered( 2, MyKind )\n"
+                                           "holdeach Calm player.enemies Forgive()\n");
+    CHECK(called && called->callEaches.size() == 2 && called->heldEaches.empty());
+    if (called && called->callEaches.size() == 2) {
+        const auto& plants = called->callEaches[0];
+        CHECK(plants.things.label == "Plants" && plants.within == 5 && plants.things.unless && plants.things.condition == "isEmpty" &&
+              (plants.things.classes == std::vector<std::string>{"MyPlant", "MyBush"}) && plants.calls.size() == 2 &&
+              plants.calls[0].method == "Gather" && plants.calls[0].arguments.empty() &&
+              (plants.calls[1].arguments == std::vector<std::string>{"2", "MyKind"}));
+        CHECK(called->callEaches[1].things.array == "player.enemies" && called->callEaches[1].within == 0);
+    }
+    for (const char* wrong : {"MyPlant Gather()", "near=0 MyPlant Gather()", "near=5 Gather()", "near=5 MyPlant Gather(", "near=5 MyPlant Gather(1,)x",
+                              "near=5 MyPlant if Gather()", "near=5 player.effects timeLeft=duration"})
+        CHECK(!red3Lines(around + "holdeach Plants " + wrong + "\n") && error.contains("holdeach"));
+    CHECK(!red3Lines("root CR4Game\nstorage 40 18 14 20\nholdeach Plants near=5 MyPlant Gather()\n") && error.contains("position"));
     const auto mapped = red3Lines("worldmap Vale world=northland size=8625 levels=2-4 tile=1024 ../../content/content0/texture.cache gui_new\\maps\\northland\\\n");
     CHECK(mapped && mapped->worldMaps.size() == 1 && mapped->worldMaps[0].world == "northland" && mapped->worldMaps[0].size == 8625 &&
           mapped->worldMaps[0].lowest == 2 && mapped->worldMaps[0].highest == 4 && mapped->worldMaps[0].tile == 1024 &&

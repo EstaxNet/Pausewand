@@ -145,6 +145,26 @@ bool parseTarget(const std::string& payload, MarkLine& mark)
     return read;
 }
 
+// "Method(arg, arg); Method()" into `calls`; false when a part is no such call (quotes and nested parentheses are not read).
+bool parseCalls(const std::string& text, std::vector<ScriptCall>& calls)
+{
+    for (const std::string& part : commands(text)) {
+        const std::size_t open = part.find('(');
+        if (open == 0 || open == std::string::npos || part.find(')') != part.size() - 1 || part.find_first_of(" '\"") < open)
+            return false;
+        ScriptCall call{part.substr(0, open), {}};
+        std::istringstream arguments(part.substr(open + 1, part.size() - open - 2));
+        for (std::string argument; std::getline(arguments, argument, ',');) {
+            const std::size_t from = argument.find_first_not_of(' ');
+            if (from == std::string::npos)
+                return false;
+            call.arguments.push_back(argument.substr(from, argument.find_last_not_of(' ') - from + 1));
+        }
+        calls.push_back(std::move(call));
+    }
+    return !calls.empty();
+}
+
 // A finite number above 0 ("0.25"), the whole text, into `number`.
 bool positiveNumber(const std::string& text, float& number)
 {
@@ -153,6 +173,28 @@ bool positiveNumber(const std::string& text, float& number)
         return false;
     number = *parsed;
     return true;
+}
+
+// A holdeach row's things and the methods called on each, `open` its first "(" and `near` its option; false when it is none.
+bool parseCallEach(const std::string& payload, std::size_t open, const std::string& near, CallEach& each)
+{
+    const std::size_t from = payload.rfind(' ', open);
+    if (from == std::string::npos || !parseTarget(payload.substr(0, from), each.things) || !parseCalls(payload.substr(from + 1), each.calls))
+        return false;
+    return near.empty() ? each.things.classes.empty() // every stored entity of the world: never meant
+                        : positiveNumber(near, each.within);
+}
+
+// What the lines naming things (`key`: mark, holdeach) need of the others; "" when it is all there.
+std::string missingFor(const Manifest& manifest, const MarkLine& things, const std::string& key)
+{
+    if (!things.classes.empty() && manifest.storage.size == 0)
+        return key + " lines of classes need the storage line";
+    if (things.holds && manifest.items.size == 0)
+        return key + " lines of an inventory's condition (#*) need the items line";
+    if (!things.tag.empty() && !manifest.catalog())
+        return key + " lines of an item's tag (#tag:) need the Add items lines (the item definitions)";
+    return {};
 }
 
 } // namespace
@@ -166,8 +208,15 @@ std::string crossLineError(const Manifest& manifest)
     if (placeLines != 0 && (placeLines != 3 || manifest.root.empty()))
         return "saved positions need position, world and teleport together, and the root line";
     // Lines that would show nothing without others: said here rather than a page or a value left out without a word.
-    if ((!manifest.heldFlags.empty() || !manifest.multipliers.empty() || !manifest.heldEaches.empty()) && manifest.root.empty())
+    if ((!manifest.heldFlags.empty() || !manifest.multipliers.empty() || !manifest.heldEaches.empty() || !manifest.callEaches.empty()) &&
+        manifest.root.empty())
         return "hold, holdeach and multiplier lines need the root line: the game's object their paths start from";
+    for (const CallEach& each : manifest.callEaches) {
+        if (each.within > 0 && manifest.position.empty())
+            return "holdeach near= needs the position line: where the character stands";
+        if (std::string missing = missingFor(manifest, each.things, "holdeach"); !missing.empty())
+            return missing;
+    }
     if (!manifest.remove.empty() && manifest.inventory.empty())
         return "the remove line needs the inventory line: it acts on the Inventory page";
     if (!manifest.inventory.empty() && (manifest.root.empty() || manifest.items.size == 0 || !manifest.catalog()))
@@ -181,12 +230,9 @@ std::string crossLineError(const Manifest& manifest)
         return "freecamera <method> <place getter> <state getter>, with the root line: the game's object holding the camera";
     if (!manifest.marks.empty() && (manifest.root.empty() || manifest.camera.world.empty()))
         return "mark lines need the root and camera lines";
-    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.classes.empty(); }) && manifest.storage.size == 0)
-        return "mark lines of classes need the storage line";
-    if (std::ranges::any_of(manifest.marks, &MarkLine::holds) && manifest.items.size == 0)
-        return "mark lines of an inventory's condition (#*) need the items line";
-    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return !mark.tag.empty(); }) && !manifest.catalog())
-        return "mark lines of an item's tag (#tag:) need the Add items lines (the item definitions)";
+    for (const MarkLine& mark : manifest.marks)
+        if (std::string missing = missingFor(manifest, mark, "mark"); !missing.empty())
+            return missing;
     if (!manifest.shows.empty() && manifest.root.empty())
         return "show lines need the root line: the game's object their paths start from";
     // The texts alone serve the Summon page too.
@@ -301,10 +347,21 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 manifest.heldFlags.push_back(std::move(*held));
             } while (!pairs.empty());
         } else if (key == "holdeach") {
-            constexpr const char* usage = "holdeach <label> <array> [if <bool property>] <float property>=<float property>";
-            const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+            constexpr const char* usage = "holdeach <label> <array> [if <bool property>] <float property>=<float property>, or "
+                                          "holdeach <label> [near=<metres>] <array, or classes [if|unless <condition>]> <Method>([arguments])[; ...]";
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"near"}, {}, why);
             if (!row)
                 return said(usage);
+            const std::string near = row->option("near");
+            if (const std::size_t open = row->payload.find('('); open != std::string::npos) { // methods called
+                CallEach each{.things = {.label = row->label}};
+                if (!parseCallEach(row->payload, open, near, each))
+                    return bad(usage);
+                manifest.callEaches.push_back(std::move(each));
+                continue;
+            }
+            if (!near.empty())
+                return bad(usage);
             std::istringstream words(row->payload);
             std::vector<std::string> parts;
             for (std::string word; words >> word;)

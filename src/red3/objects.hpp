@@ -69,6 +69,12 @@ bool setValue(std::string_view path, std::uint32_t value, std::uint8_t size);
 // and how many the array holds, or nothing (no array: no character yet).
 std::optional<std::pair<int, int>> copyEach(std::string_view array, std::string_view when, std::string_view field, std::string_view from);
 
+// Calls these script methods on each object (Spot::object), on the game's thread at its next tick: found by name in its class
+// and those it derives from, their arguments read from text as the console reads its own, one not given at zero. An object gone
+// meanwhile is passed over. False when none was called (the engine's call not found, no tick): to ask again. `why` says what
+// failed, true or not (a method not there, for one of the objects: the others are called), "" when nothing did.
+bool callEach(const std::vector<std::uintptr_t>& objects, const std::vector<ScriptCall>& calls, std::string& why);
+
 // The bool a native getter of the game's object reads ("IsFreeCameraEnabled"), read in place; nothing if not found.
 std::optional<bool> nativeFlag(std::string_view getter);
 // The class of the object a chain of native getters from the game's object reaches ("GetGuiManager().GetRootMenu()":
@@ -108,7 +114,7 @@ std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout);
 // The gameplay entities of these classes the game object's storage holds (the storage line's layout) within
 // `around.range` metres of `around`'s place, that meet the condition (empty: all), each where it stands.
 struct StoredCondition {
-    std::string path;    // a bool property ("isEmpty"), or with `holds` an inventory's path
+    std::string path;    // a bool property ("isEmpty"), an object's ("owner": there is one), or with `holds` an inventory's path
     bool holds = false;  // the inventory holds something, one of `names` when given
     bool negate = false; // an "unless" line's: the entity is kept when the condition does not hold
     std::shared_ptr<const std::unordered_set<std::string>> names; // the items wanted; null: any

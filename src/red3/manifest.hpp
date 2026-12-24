@@ -49,7 +49,11 @@
 //                                       while on; several pairs: each property, one switch
 //                                       (written again a few times a second: a load remakes it); the game's own given
 //                                       back when off ("player.isGameplayVisible 0"; with root)
-//     multiplier <label> <factors> <path>...   a choice on the Player page (factors "1,2,3,5,10", the first 1)
+//     holdeach <label> <array> [if <bool property>] <field>=<field>   a switch on the Player page keeping, in each object
+//                                       of an array, a float property at another of its own (with root)
+//     holdeach <label> [near=<metres>] <array, or classes [if|unless <condition>]> <Method>([arguments])[; ...]
+//                                       the same, calling script methods on each thing newly there (a mark line's things)
+//     choice <label> factors=<factors> <path>...   a choice on the Player page (factors "1,2,3,5,10", the first 1)
 //                                       multiplying float properties by the one chosen: the game's own values times
 //                                       it, given again after a load; 1 gives them back (with root)
 //     title <condition>...              the game's title screen: every condition true (a native getter of the game's
@@ -70,7 +74,7 @@
 //                                       game's texts (with texts), its picture in the texture cache (with pictures:
 //                                       "textures\journal\...")
 //     amount <label> default=<amount> <command>   an amount typed on the Player page, run with {count} at each Enter
-//     factor [world] <label> base=<number> [+divide] <factors> <command>   a choice on the Player page, or the World
+//     choice [world] <label> factors=<factors> base=<number> [+divide] <command>   a choice on the Player page, or the World
 //                                       page, among factors ("1,0.5,0.333", the first 1, each above 0) running the command
 //                                       with {value}: the base (the game's own, above 0) times the factor chosen, or divided
 //                                       by it with +divide ("TM({value})"); given when chosen and again after the engine
@@ -227,6 +231,20 @@ struct MarkLine {
     bool unless = false;
 };
 
+// A script method called on an object: its name and its arguments' texts, as the console takes them ("Shield(MyKind, 5)").
+struct ScriptCall {
+    std::string method;
+    std::vector<std::string> arguments;
+};
+
+// A switch calling script methods, one after the other, on each of the things it names (as a mark line's: an array's, or
+// the stored entities of classes) within `within` metres of the character, once each time one is newly there.
+struct CallEach {
+    MarkLine things; // its label the switch's; lines with the same one share it
+    float within = 0; // 0: any distance (an array's things only)
+    std::vector<ScriptCall> calls;
+};
+
 // An inventory's items, in the component's C++ part (no property names them): offsets, in bytes.
 struct ItemLayout {
     unsigned array = 0, size = 0, name = 0, quantity = 0;
@@ -274,6 +292,7 @@ struct Manifest {
     std::vector<std::string> titleConditions; // the title line's: each "Getter()" or a path, "!" to negate
     std::vector<HeldFlag> heldFlags;
     std::vector<HeldEach> heldEaches;
+    std::vector<CallEach> callEaches;
     std::vector<MultiplierLine> multipliers;
     std::vector<FactorLine> factorLines;
     std::vector<MarkLine> marks;

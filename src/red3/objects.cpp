@@ -22,6 +22,7 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace xm::red3::objects {
@@ -85,6 +86,16 @@ std::optional<Array> arrayAt(std::uintptr_t at, std::uint32_t most)
     return array;
 }
 
+// An array of pointers' item, and a virtual function of an object by its slot; 0 when unreadable.
+std::uintptr_t pointerIn(const Array& array, std::size_t index)
+{
+    return pointerAt(array.items + sizeof(std::uintptr_t) * index);
+}
+std::uintptr_t virtualOf(std::uintptr_t object, std::size_t slot)
+{
+    return pointerAt(pointerAt(object) + sizeof(std::uintptr_t) * slot);
+}
+
 // What `find` gives for that name, looked for once (reading the executable each time would take a while): kept in `found`.
 template <class Value, class Find>
 Value foundOnce(std::map<std::string, Value, std::less<>>& found, std::string_view name, Find find)
@@ -141,7 +152,7 @@ const std::string& textOf(std::uint32_t index)
     const std::optional<Array> entries = arrayAt(g_namesAt, kMostNames);
     if (!entries || index >= entries->count)
         return unread;
-    std::string text = textAt(pointerAt(pointerAt(entries->items + 8 * std::uintptr_t{index})), kLongestName);
+    std::string text = textAt(pointerAt(pointerIn(*entries, index)), kLongestName);
     return text.empty() ? unread : texts.emplace(index, std::move(text)).first->second;
 }
 
@@ -162,7 +173,7 @@ std::optional<std::uint32_t> indexOf(std::string_view name)
         return known->second;
     const std::optional<Array> entries = arrayAt(g_namesAt, kMostNames);
     for (std::uint32_t i = 0; entries && i < entries->count; ++i)
-        if (textAt(pointerAt(pointerAt(entries->items + 8 * std::uintptr_t{i})), name.size()) == name)
+        if (textAt(pointerAt(pointerIn(*entries, i)), name.size()) == name)
             return g_indices.emplace(std::string(name), i).first->second;
     return std::nullopt;
 }
@@ -179,7 +190,7 @@ bool isName(std::uintptr_t text)
 bool isNamePool(std::uintptr_t entries)
 {
     for (std::uintptr_t k = 1; k <= kNamesChecked; ++k)
-        if (!isName(pointerAt(pointerAt(entries + 8 * k))))
+        if (!isName(pointerAt(pointerAt(entries + sizeof(std::uintptr_t) * k))))
             return false;
     return true;
 }
@@ -192,7 +203,7 @@ std::uintptr_t propertyAt(std::uintptr_t object, std::string_view name)
     if (!properties)
         return 0;
     for (std::uint32_t i = 0; i < properties->count; ++i) {
-        const std::uintptr_t property = pointerAt(properties->items + 8 * std::uintptr_t{i});
+        const std::uintptr_t property = pointerIn(*properties, i);
         std::uint32_t index = 0;
         std::uint64_t place = 0;
         if (!readAt(property + kPropertyNameAt, index) || !named(index, name) || !readAt(property + kPropertyPlaceAt, place))
@@ -253,7 +264,7 @@ std::uintptr_t componentAt(std::uintptr_t entity, std::string_view className, st
 {
     const std::optional<Array> components = arrayAt(entity + kComponentsAt, kMostItems);
     for (std::uint32_t i = 0; components && i < components->count; ++i) {
-        const std::uintptr_t component = pointerAt(components->items + sizeof(std::uintptr_t) * i);
+        const std::uintptr_t component = pointerIn(*components, i);
         if (nameIs(pointerAt(component + kClassAt) + kClassNameAt, className))
             return component + offset;
     }
@@ -362,8 +373,7 @@ std::uintptr_t objectAt(std::string_view path)
 // An array of handles' object, by its place in it (measured: two enemies at +0 and +8); 0 for an empty handle.
 std::uintptr_t listedObject(const Array& list, std::uint32_t index)
 {
-    constexpr std::uintptr_t kHandle = 8;
-    return objectOf(pointerAt(list.items + kHandle * index));
+    return objectOf(pointerIn(list, index));
 }
 
 // Each item of the inventory component `object`, its name's index and its quantity; false if its array cannot be read.
@@ -518,7 +528,7 @@ bool callNative(std::string_view method, bool on, std::string& why)
             return false;
         }
         object = pointerAt(g_rootAt);
-        function = slot ? pointerAt(pointerAt(object) + sizeof(std::uintptr_t) * std::uintptr_t(*slot)) : 0;
+        function = slot ? virtualOf(object, static_cast<std::size_t>(*slot)) : 0;
     }
     if (!function || !inCode(game(), reinterpret_cast<const std::uint8_t*>(function))) {
         why = std::string(method) + " was not found in the game's code";
@@ -551,6 +561,180 @@ bool callNativeNamed(std::string_view method, std::string_view name, std::string
     using Method = void (*)(void*, const std::uint32_t*);
     return runNative([object, function, index] { reinterpret_cast<Method>(function)(reinterpret_cast<void*>(object), &*index); }, why,
                      kNativeWaitMs);
+}
+
+namespace {
+
+// A script function as the engine keeps it (read in the console's executor, 2026-12-24): its name, what it returns (a
+// property), its parameters, the properties to destroy after a call, its parameters' block; a type's virtual slots.
+constexpr std::uintptr_t kBaseClassAt = 0x10, kFunctionsAt = 0x48, kFunctionNameAt = 0x10, kReturnAt = 0x20, kParametersAt = 0x28, kDestroyedAt = 0x40, kBlockSizeAt = 0x58;
+constexpr std::uintptr_t kCodeAt = 0x88, kCodeSizeAt = 0x90; // its bytecode: a native method has none
+constexpr std::uintptr_t kPropertyTypeAt = 8;
+constexpr std::size_t kTypeSizeSlot = 2, kConstructSlot = 11, kDestroySlot = 12, kReleaseSlot = 15, kParseSlot = 18;
+constexpr std::uint32_t kMostFunctions = 10000, kMostParameters = 64, kLargestBlock = 0x10000;
+constexpr int kMostBases = 64;
+constexpr std::size_t kSpare = 16; // bytes after a block handed to the engine: never empty, nor written past its end
+
+using Call = bool (*)(std::uintptr_t function, std::uintptr_t object, void* parameters, void* result);
+
+// The engine's call of a script function, where the console's executor makes its own with nothing returned: "xor r9d, r9d;
+// mov r8, rsi; xor edx, edx; mov rcx, rbx; call". Null unless there is one such place alone.
+Call scriptCall()
+{
+    static const Call found = []() -> Call {
+        constexpr std::string_view kCalled("\x45\x33\xC9\x4C\x8B\xC6\x33\xD2\x48\x8B\xCB\xE8", 12);
+        const Image image = game();
+        const std::uint8_t* target = nullptr;
+        for (const Span& span : sections(image, IMAGE_SCN_MEM_EXECUTE)) {
+            const std::string_view code(reinterpret_cast<const char*>(span.from), span.size);
+            for (std::size_t at = code.find(kCalled); at != std::string_view::npos; at = code.find(kCalled, at + 1)) {
+                if (target || at + kCalled.size() + 4 > code.size())
+                    return nullptr;
+                std::int32_t rel;
+                std::memcpy(&rel, span.from + at + kCalled.size(), 4);
+                target = span.from + at + kCalled.size() + 4 + rel;
+            }
+        }
+        return target && inCode(image, target) ? reinterpret_cast<Call>(const_cast<std::uint8_t*>(target)) : nullptr;
+    }();
+    return found;
+}
+
+// The script function of that name an object of class `cls` answers with: its class's own, else its nearest base's.
+std::uintptr_t functionOf(std::uintptr_t cls, std::string_view name)
+{
+    for (int bases = 0; cls && bases < kMostBases; ++bases, cls = pointerAt(cls + kBaseClassAt)) {
+        const std::optional<Array> functions = arrayAt(cls + kFunctionsAt, kMostFunctions);
+        for (std::uint32_t i = 0; functions && i < functions->count; ++i) {
+            const std::uintptr_t function = pointerIn(*functions, i);
+            std::uint32_t index = 0;
+            if (function && readAt(function + kFunctionNameAt, index) && named(index, name))
+                return function;
+        }
+    }
+    return 0;
+}
+
+template <class Result, class... Arguments>
+Result typeCall(std::uintptr_t property, std::size_t slot, Arguments... arguments)
+{
+    const std::uintptr_t type = pointerAt(property + kPropertyTypeAt);
+    return reinterpret_cast<Result (*)(std::uintptr_t, Arguments...)>(virtualOf(type, slot))(type, arguments...);
+}
+
+// A property's place in the parameters' block; null when it is out of it, or kept elsewhere (a script object's).
+std::uint8_t* placeIn(std::vector<std::uint8_t>& block, std::uintptr_t property)
+{
+    std::uint64_t place = 0;
+    return property && pointerAt(property + kPropertyTypeAt) && readAt(property + kPropertyPlaceAt, place) &&
+                   !((place >> 32) & kScriptProperty) && static_cast<std::uint32_t>(place) < block.size()
+               ? block.data() + static_cast<std::uint32_t>(place)
+               : nullptr;
+}
+
+// The properties of an array, each with its place in the block; nothing when one has none.
+using Placed = std::vector<std::pair<std::uintptr_t, std::uint8_t*>>;
+std::optional<Placed> placedIn(std::vector<std::uint8_t>& block, const Array& properties)
+{
+    Placed placed;
+    for (std::uint32_t i = 0; i < properties.count; ++i) {
+        const std::uintptr_t property = pointerIn(properties, i);
+        std::uint8_t* const at = placeIn(block, property);
+        if (!at)
+            return std::nullopt;
+        placed.emplace_back(property, at);
+    }
+    return placed;
+}
+
+// One call of `function` (functionOf's for the line, 0: none), on the game's thread, as the console's executor makes its own;
+// "" when made, else why not.
+std::string callOne(Call call, std::uintptr_t function, std::uintptr_t object, const ScriptCall& line)
+{
+#pragma pack(push, 4)
+    struct Text { // the engine's string: its characters, their count with the final zero
+        const char* data;
+        std::uint32_t size;
+    };
+#pragma pack(pop)
+    std::uint32_t size = 0, code = 0;
+    if (!function || !readAt(function + kBlockSizeAt, size) || size > kLargestBlock)
+        return line.method + ": no such method";
+    if (!pointerAt(function + kCodeAt) || !readAt(function + kCodeSizeAt, code) || !code)
+        return line.method + ": a native method, not a script's";
+    const std::optional<Array> parameters = arrayAt(function + kParametersAt, kMostParameters);
+    const std::optional<Array> destroyed = arrayAt(function + kDestroyedAt, kMostFunctions);
+    if (!parameters || !destroyed || line.arguments.size() > parameters->count)
+        return line.method + ": fewer parameters than given";
+    std::vector<std::uint8_t> block(size + kSpare), result; // zero, as the engine's own
+    const std::optional<Placed> placed = placedIn(block, *parameters), released = placedIn(block, *destroyed);
+    if (!placed || !released) // before anything is made in the block
+        return line.method + ": its parameters are kept in a way not known";
+    for (std::size_t i = 0; i < placed->size(); ++i) {
+        const auto& [property, at] = (*placed)[i];
+        typeCall<void>(property, kConstructSlot, at);
+        if (i < line.arguments.size()) {
+            const Text text{line.arguments[i].c_str(), static_cast<std::uint32_t>(line.arguments[i].size() + 1)};
+            typeCall<bool>(property, kParseSlot, at, &text);
+        }
+    }
+    const std::uintptr_t returned = pointerAt(function + kReturnAt);
+    if (returned) {
+        result.resize(std::min(typeCall<std::uint32_t>(returned, kTypeSizeSlot), kLargestBlock) + kSpare);
+        typeCall<void>(returned, kConstructSlot, result.data());
+    }
+    call(function, object, block.data(), returned ? result.data() : nullptr);
+    if (returned)
+        typeCall<void>(returned, kDestroySlot, result.data());
+    for (const auto& [property, at] : *released)
+        typeCall<void>(property, kReleaseSlot, at);
+    return {};
+}
+
+} // namespace
+
+bool callEach(const std::vector<std::uintptr_t>& objects, const std::vector<ScriptCall>& calls, std::string& why)
+{
+    const Call call = scriptCall(); // its first look reads the executable, before g_lock
+    if (!call) {
+        why = "the engine's script call was not found in the game's code";
+        return false;
+    }
+    struct Target {
+        std::uintptr_t object = 0, cls = 0, handle = 0; // its class and its handle's data now: still the same at the tick, or passed over
+        std::vector<std::uintptr_t> functions;          // one per call: found here, the game's thread never waits on g_lock
+        bool there() const { return cls && handle && pointerAt(object + kClassAt) == cls && handleOf(object) == handle; }
+        static std::uintptr_t handleOf(std::uintptr_t object)
+        {
+            const std::uintptr_t handle = pointerAt(object + kHandleObjectAt);
+            return handle && pointerAt(handle + kHandleObjectAt) == object ? handle : 0;
+        }
+    };
+    std::vector<Target> targets;
+    {
+        std::lock_guard lock(g_lock); // the names' caches
+        for (const std::uintptr_t object : objects) {
+            Target& target = targets.emplace_back(object, pointerAt(object + kClassAt), Target::handleOf(object));
+            for (const ScriptCall& line : calls)
+                target.functions.push_back(functionOf(target.cls, line.method));
+        }
+    }
+    bool started = false; // a fault in a call ends the job, not run again either
+    std::string failed;   // the first failure; the other objects are called all the same
+    const bool ran = runNative([&] {
+        started = true;
+        for (const Target& target : targets)
+            for (std::size_t c = 0; c < calls.size() && target.there(); ++c) { // seen again before each: the one before may have ended it
+                if (const std::string error = callOne(call, target.functions[c], target.object, calls[c]); !error.empty()) {
+                    if (failed.empty())
+                        failed = error;
+                    break;
+                }
+            }
+    }, why, kNativeWaitMs);
+    if (ran)
+        why = failed;
+    return started;
 }
 
 namespace {
@@ -758,7 +942,7 @@ std::optional<std::string> classThrough(std::string_view chain, std::string* why
     for (std::size_t i = 0; i < steps.size() && object; ++i) {
         std::optional<std::uint32_t> member = steps[i].member;
         if (!member) {
-            const std::uintptr_t function = pointerAt(pointerAt(object) + static_cast<std::uintptr_t>(*steps[i].slot) * sizeof(std::uintptr_t));
+            const std::uintptr_t function = virtualOf(object, static_cast<std::size_t>(*steps[i].slot));
             member = virtualMember(function);
             if (!member)
                 return failed(std::format("{}: its virtual function at {:#x} reads no member", getters[i], function));
@@ -966,7 +1150,9 @@ bool meets(std::uintptr_t entity, const StoredCondition& condition, const ItemLa
     } else {
         std::uint8_t flag = 0;
         const std::uintptr_t at = propertyAt(entity, condition.path);
-        holds = at && readAt(at, flag) && flag != 0;
+        // A handle's: whether it still names an object (its first byte alone may be 0; a bool's says 1).
+        const std::uintptr_t handle = at ? pointerAt(at) : 0;
+        holds = at && ((readAt(at, flag) && flag == 1) || (handle && objectOf(handle) != handle));
     }
     return holds != condition.negate;
 }
@@ -986,11 +1172,26 @@ std::optional<std::vector<Spot>> stored(const StorageLayout& storage, const std:
     if (!elements || !readAt(pool + storage.count, count) || count > kMostStored)
         return std::nullopt;
     std::vector<Spot> found;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const std::uintptr_t entity = pointerAt(elements + std::uintptr_t{i} * storage.size);
+    // Tens of thousands of entities under g_lock, twice a second: each class's name asked once in a walk.
+    std::unordered_map<std::uintptr_t, bool> wanted;
+    const auto isWanted = [&](std::uintptr_t cls) {
+        const auto [known, fresh] = wanted.try_emplace(cls);
         std::uint32_t name = 0;
-        if (!entity || !readAt(pointerAt(entity + kClassAt) + kClassNameAt, name) ||
-            std::ranges::none_of(classes, [&](const std::string& cls) { return named(name, cls); }))
+        if (fresh && readAt(cls + kClassNameAt, name))
+            known->second = std::ranges::any_of(classes, [&](const std::string& each) { return named(name, each); });
+        return known->second;
+    };
+    constexpr std::uint32_t kBlock = 1024; // elements read at once
+    std::vector<std::uint8_t> block;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (i % kBlock == 0) {
+            block.assign(std::size_t{std::min(kBlock, count - i)} * storage.size, 0);
+            if (!readBytes(elements + std::uintptr_t{i} * storage.size, block.data(), block.size()))
+                return std::nullopt; // the storage moved meanwhile: the next look
+        }
+        std::uintptr_t entity = 0;
+        std::memcpy(&entity, block.data() + std::size_t{i % kBlock} * storage.size, std::min<std::size_t>(storage.size, sizeof entity));
+        if (!entity || !isWanted(pointerAt(entity + kClassAt)))
             continue;
         const std::uintptr_t transform = pointerAt(propertyAt(entity, kTransform));
         float xyz[3];

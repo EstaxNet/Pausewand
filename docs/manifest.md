@@ -296,7 +296,7 @@ unavailable "<label>" "<reason>" <class> <function or field>
 
 `show` displays what a function without arguments returns, or a field (the level, the experience);
 `<function>.<field>` displays a field of what the function gives back (`GetPlan.HoursLeft`). `button` makes a
-button, on the World page with `world`; `then <function>` after its arguments calls a function of the object the first
+button, on the World page with `world`; `then <function> [arguments]` after its arguments calls a function of the object the first
 one returned. Button lines with the same label make one button, which calls them in order (the first that fails stops the others);
 `button <label> wait <milliseconds>` among them (1 to 10000) runs the next ones that much later, for a game function
 that finishes its work after it returns (a save gathered, then written to a slot). A field of named entries in the
@@ -324,7 +324,8 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 each <label> <class> <function> [arguments] [/ arguments] [off=<function>] [near <metres>] [if|unless <function> [arguments] [<number]]
 ```
 
-While the switch is on, the function is called once on every object of that class (that class exactly), and on the
+While the switch is on, the function is called once on every object of that class (that class exactly, or with a last
+`+`, `Pickup_Base_C+`, every class deriving from it too, the closest named by a line of the label deciding), and on the
 ones that appear later; lines of one label may name several classes (two kinds of bell), under one switch and one
 walk; the first line of a class gives the condition for its objects (on one object, `Class>`, each line asks its own).
 After `/`, the arguments of a call made when the switch goes off; `off=` names another function for it (one stops what

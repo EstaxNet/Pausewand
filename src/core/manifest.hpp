@@ -443,7 +443,9 @@ std::optional<DrawnValue> parseDrawn(std::string_view text);
 //     each Invisibility GuardAIAgent SetSensesEnabled false / true if HasPawn
 struct ManifestEach {
     std::string label;
-    std::string objectClass;
+    std::string objectClass; // with a last "+": every class deriving from it too
+    bool derived() const { return objectClass.ends_with('+'); }
+    std::string className() const { return derived() ? objectClass.substr(0, objectClass.size() - 1) : objectClass; }
     std::string function;
     std::vector<std::string> onArgs, offArgs;
     bool restores = false; // the line has "/" or off=: something to call when the switch goes off

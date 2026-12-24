@@ -623,8 +623,8 @@ std::string writeEntries(const xm::unreal::Reader& ue, const xm::ManifestCommand
 }
 
 // Calls a command's function; its return value as text in `result`. "" on success, else what failed. Arguments after
-// "then" name a function called next on the object the first one returned (a turn-based RPG's experience: a functor made, then
-// Activate). `pawn` is the character the player controls.
+// "then" name a function called next on the object the first one returned, with its own arguments (a turn-based RPG's
+// experience: a functor made, then Activate). `pawn` is the character the player controls.
 std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& command, std::string* result, std::uintptr_t pawn)
 {
     const std::uintptr_t object = commandObject(ue, command.objectClass, pawn);
@@ -652,21 +652,18 @@ std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         many != command.args.end())
         return result ? *many + " calls a function per value: not for a show line"
                       : runPerValue(ue, command, object, function, static_cast<std::size_t>(many - command.args.begin()), pawn);
-    std::vector<std::string> args;
+    std::vector<std::string> args, thenArgs;
     std::string then;
     for (std::size_t i = 0; i < command.args.size(); ++i) {
-        if (command.args[i] == "then" && i + 1 < command.args.size()) {
-            then = command.args[i + 1];
-            break;
-        }
-        if (command.args[i].starts_with("{=")) { // what another function of the object gives
-            std::string value;
-            if (std::string failed = resultOf(ue, object, command.args[i], value); !failed.empty())
-                return failed;
-            args.push_back(value);
+        if (then.empty() && command.args[i] == "then" && i + 1 < command.args.size()) {
+            then = command.args[++i];
             continue;
         }
-        args.push_back(argumentOf(ue, command.args[i], pawn));
+        std::string& value = (then.empty() ? args : thenArgs).emplace_back();
+        if (!command.args[i].starts_with("{="))
+            value = argumentOf(ue, command.args[i], pawn);
+        else if (std::string failed = resultOf(ue, object, command.args[i], value); !failed.empty()) // another function's of the object
+            return failed;
     }
     std::vector<std::uint8_t> params;
     if (std::string failed = objects::callFilled(ue, *g_host, object, function, args, params); !failed.empty())
@@ -679,7 +676,7 @@ std::string runCommand(const xm::unreal::Reader& ue, const xm::ManifestCommand& 
         const std::uintptr_t next = made ? calls::findFunction(ue, ue.classOf(made), then) : 0;
         if (!next)
             return command.function + " gave nothing to call " + then + " on";
-        return objects::callBare(ue, *g_host, made, next);
+        return objects::callFilled(ue, *g_host, made, next, thenArgs, params);
     }
     if (result)
         showReturn(ue, function, params, *result);

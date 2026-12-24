@@ -1748,6 +1748,8 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
     // "when" was this line's condition word: read as an argument now, it would call the game with it.
     if (std::ranges::contains(args, std::string("when")))
         return "each ... if|unless <function of the object>: \"when\" is no longer read";
+    if (const std::size_t plus = each.objectClass.find('+'); plus != std::string::npos && (plus == 0 || plus + 1 != each.objectClass.size()))
+        return "each <label> <class>+: the + last, for every class deriving from it";
     if (std::ranges::any_of(args, [](const std::string& w) { return w.starts_with(ManifestEach::kPawnPath) && !pawnPath(w); }))
         return "each ...: a number of the character's is written {pawn>+0x650>+0x678>+0x220}";
     if (std::string why = takeNear(args, each); !why.empty())

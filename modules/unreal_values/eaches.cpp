@@ -82,15 +82,43 @@ struct Group {
     bool one = false;                        // its lines name one object (">"), not a class to walk
     bool owed = false; // ">": acted on before a load; what a command changed may outlive the world, so still to undo once off
 
+    std::unordered_map<std::uintptr_t, std::uintptr_t> lineClassOf; // with a "Class+" line: an object's class, then the line's it derives from (0: none)
+    bool derived = false;                    // one of its lines is "Class+"
+
+    // Whether line i takes a class for its own: the object's `itself`, or with a "+" one it derives from.
+    bool takes(std::size_t i, std::uintptr_t cls, bool itself) const { return lineClasses[i] == cls && (itself || lines[i].derived()); }
     // Whether line i acts on an object of that class.
-    bool acts(std::size_t i, std::uintptr_t objectClass) const { return one || (i < lineClasses.size() && lineClasses[i] == objectClass); }
-    // The first line acting on objects of that class (its `when` decides for them), or none.
-    const xm::ManifestEach* lineFor(std::uintptr_t objectClass) const
+    bool acts(std::size_t i, std::uintptr_t objectClass) const
     {
+        if (one)
+            return true;
+        if (i >= lineClasses.size() || !lineClasses[i])
+            return false;
+        const auto parent = lineClassOf.find(objectClass);
+        const std::uintptr_t named = parent != lineClassOf.end() ? parent->second : objectClass;
+        return takes(i, named, named == objectClass);
+    }
+    // The first line acting on objects of that class (its `when` decides for them), or none.
+    const xm::ManifestEach* lineFor(const xm::unreal::Reader& ue, std::uintptr_t objectClass)
+    {
+        if (derived && !lineClassOf.contains(objectClass))
+            lineClassOf[objectClass] = lineClass(ue, objectClass);
         for (std::size_t i = 0; i < lines.size(); ++i)
             if (acts(i, objectClass))
                 return &lines[i];
         return nullptr;
+    }
+    // The class of the lines an object of that class falls under: its own, else the closest it derives from that a
+    // "Class+" line names; 0 without one.
+    std::uintptr_t lineClass(const xm::unreal::Reader& ue, std::uintptr_t objectClass) const
+    {
+        constexpr int kMostParents = 64; // more: no class
+        std::uintptr_t parent = objectClass;
+        for (int depth = 0; parent && depth < kMostParents; ++depth, parent = ue.superOf(parent))
+            for (std::size_t i = 0; i < lineClasses.size(); ++i)
+                if (takes(i, parent, parent == objectClass))
+                    return parent;
+        return 0;
     }
     // ">": its object not found then, or a call failed (each look walks a table, the objects' or the names')
     std::chrono::steady_clock::time_point missedAt;
@@ -361,7 +389,7 @@ void startLook(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, 
     // Gone from the world, or no longer wanted (a character despawned): left, and acted on again if it comes
     // back.
     std::erase_if(group.applied, [&](std::uintptr_t object) {
-        const auto* line = ue.itemOf(object) ? group.lineFor(ue.classOf(object)) : nullptr;
+        const auto* line = ue.itemOf(object) ? group.lineFor(ue, ue.classOf(object)) : nullptr;
         // One object (">"): kept while it is there, each line's own condition asked when it acts or is undone.
         return !line || !objectStillWanted(group, ue, object, *line);
     });
@@ -375,16 +403,17 @@ void startLook(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, 
                 group.missedAt = now;
         }
     } else {
+        group.lineClassOf.clear(); // a class of the lines' loaded since, or one freed
         group.lineClasses.resize(group.lines.size());
         for (std::size_t l = 0; l < group.lines.size(); ++l)
             if (!group.lineClasses[l])
-                group.lineClasses[l] = ue.findClass(group.lines[l].objectClass);
+                group.lineClasses[l] = ue.findClass(group.lines[l].className());
         group.scanAt = std::ranges::any_of(group.lineClasses, [](std::uintptr_t c) { return c != 0; }) ? 1 : 0; // index + 1: 0, no walk
     }
 }
 
-// A slice of the walk under way: the objects found queued. That class exactly: the player's own object may be of a class
-// deriving from it. The object table is walked on the thread that holds the values, so in slices like the calls (710 ms
+// A slice of the walk under way: the objects found queued. That class exactly, but for a "Class+" line: the player's own object
+// may be of a class deriving from it. The object table is walked on the thread that holds the values, so in slices like the calls (710 ms
 // at once during a load): one address compared per object, names read only for the few that match (the default object,
 // and "None" for one being destroyed, whose calls fault).
 void walkSlice(Group& group, const xm::unreal::Reader& ue, std::chrono::steady_clock::time_point now)
@@ -395,7 +424,7 @@ void walkSlice(Group& group, const xm::unreal::Reader& ue, std::chrono::steady_c
     for (const std::size_t count = ue.objectCount(); i < count; ++i) {
         if ((i & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
             break;
-        if (const std::uintptr_t object = ue.object(i); object && group.lineFor(ue.classOf(object)))
+        if (const std::uintptr_t object = ue.object(i); object && group.lineFor(ue, ue.classOf(object)))
             if (const std::string name = ue.nameOf(object); name != "None" && !name.starts_with("Default__")) {
                 group.pending.push_back(object);
                 group.walkFound.push_back(object);
@@ -423,7 +452,7 @@ void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t paw
         const std::uintptr_t object = group.pending.front();
         group.pending.pop_front();
         const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
-        const auto* first = group.lineFor(objectClass);
+        const auto* first = group.lineFor(ue, objectClass);
         if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, first->nearMetres) || !objectWanted(group, ue, object, *first))
             continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
         // Each call may wait seconds for the game thread: the rest not made once the switch is off or a load took the
@@ -447,7 +476,7 @@ void undoSome(Group& group, const xm::unreal::Reader& ue)
         const std::uintptr_t object = *group.applied.begin();
         group.applied.erase(group.applied.begin());
         const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
-        const auto* first = group.lineFor(objectClass);
+        const auto* first = group.lineFor(ue, objectClass);
         if (!first || unsettled(ue, object) || !objectStillWanted(group, ue, object, *first))
             continue;
         bool undone = true;
@@ -485,7 +514,7 @@ void requeueKnown(Group& group, const xm::unreal::Reader& ue, std::chrono::stead
         return;
     group.knownAt = now;
     for (const std::uintptr_t object : group.known)
-        if (ue.itemOf(object) && group.lineFor(ue.classOf(object))) // not another object at its address
+        if (ue.itemOf(object) && group.lineFor(ue, ue.classOf(object))) // not another object at its address
             group.pending.push_front(object);
 }
 
@@ -574,6 +603,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     for (const xm::ManifestEach& line : lines) {
         Group& group = rowNamed(g_groups, line.label, [&](Group& made) { addRow(host, page, line, made); });
         group.lines.push_back(line);
+        group.derived |= line.derived();
         if (line.nearMetres > 0)
             group.recheck = kRecheckNear;
     }

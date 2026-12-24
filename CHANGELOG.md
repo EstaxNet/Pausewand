@@ -11,9 +11,13 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Unreal kit: the call after a button's `then` takes arguments of its own.
+- Unreal kit: an `each` line can act on every class deriving from its own (`Pickup_Base_C+`).
 - REDengine 3 kit: a `choice` of factors can multiply what an ability's definition gives to an attribute (`ability:<ability>.<attribute>.min`), for every character having it at once.
 - REDengine 3 kit: a `mark` can keep the containers holding an item with a given tag (`if inv#tag:<tag>`).
 - REDengine 3 kit: a path can name a float in an entity's component (`component(<class>):<hex>`).
+- REDengine 3 kit: a `holdeach` line can call the game's own script methods on each thing around the character (`near=5 MyPlant unless isEmpty Gather()`).
+- REDengine 3 kit: an `if` condition can name an object the entity holds: true while there is one.
 - REDengine 4 kit: a `mark` can show the map's points not done yet on the overlay (`mark <label> icon=<icon> pins`).
 - CryEngine kit: a `mark` can show the map's places not discovered yet on the overlay (`mark <label> icon=<icon> pins <map pin label>,...`).
 
