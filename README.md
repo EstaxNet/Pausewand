@@ -7,7 +7,7 @@ the game's own frames, and hosts **modules**: small DLLs that add pages of switc
 for one game, or for every game of an engine.
 
 The runtime handles everything a module would otherwise rebuild: injection, drawing in Direct3D 11 and 12 (HDR10,
-any resolution, with frame generation on), input capture, navigation with keyboard, mouse and gamepad, ten languages,
+any resolution, with frame generation on), input capture, navigation with keyboard, mouse and gamepad, twenty languages,
 themes, saved settings, key shortcuts and notifications. A module only describes its pages and talks to the game.
 
 For Unreal Engine 4.27 and 5 games, the generic module `unreal_values` needs no code at all: a text **manifest**

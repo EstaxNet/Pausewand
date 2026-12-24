@@ -16,6 +16,7 @@
 #include "core/pixels.hpp"
 #include "core/report.hpp"
 #include "core/scan.hpp"
+#include "core/scripts.hpp"
 #include "core/theme.hpp"
 #include "pack/pack.hpp"
 #include "core/unreal.hpp"
@@ -1106,10 +1107,30 @@ static void keptSettings()
     CHECK(again.applySettings("Player/Infinite health\tmaybe\n") == 0 && god2);
 }
 
+static void writings()
+{
+    CHECK(upperCase("Ennemis blessés à 50 %", "fr") == "ENNEMIS BLESSÉS À 50 %" && upperCase("Nepřátelé", "cs") == "NEPŘÁTELÉ");
+    CHECK(upperCase("izin ışık", "tr") == "İZİN IŞIK" && upperCase("izin", "en") == "IZIN" && upperCase("Враги", "ru") == "ВРАГИ");
+    CHECK(folded("Řeka ŁÓDŹ Đ") == "reka lodz d" && folded("Işık") == "isik" && folded("Vũ khí") == "vu khi" && folded("ВРАГ") == folded("враг"));
+    CHECK(folded("İksir") == "iksir" && folded("\uFEA3\uFEA0\uFEAE") == "حجر"); // a text already in its joined forms is found too
+    CHECK(initialOf("Česká") == "C" && initialOf("Łódź") == "L" && initialOf("İksir") == "I");
+
+    // Arabic: joined forms, from right to left; numbers and Latin words in their own order; lines apart.
+    CHECK(!hasArabic("Žlutý กข 物") && visualOrder("Žlutý (1)") == "Žlutý (1)");
+    CHECK(!hasArabic("\u2764\uFE0F \uFE30") && hasArabic("\uFEFB")); // an emoji's variation sign, a Chinese one: near its joined forms
+    CHECK(visualOrder("سلام") == "\uFEE1\uFEFC\uFEB3"); // seen starting, lam and alef one sign joined to it, meem alone
+    CHECK(visualOrder("دَرْ") == "\uFEAD\uFEA9");        // vowel marks left out; dal does not join what follows
+    CHECK(visualOrder("در F8 (50%)") == "F8 (50%) \uFEAD\uFEA9" && visualOrder("در (50%)") == "(50%) \uFEAD\uFEA9");
+    CHECK(visualOrder("در 1.5 / 20") == "20 / 1.5 \uFEAD\uFEA9");
+    CHECK(visualOrder("Map: در 12") == "12 \uFEAD\uFEA9 :Map" && visualOrder("Enter در") == "\uFEAD\uFEA9 Enter"); // whatever its first word
+    CHECK(visualOrder("در\nدر") == "\uFEAD\uFEA9\n\uFEAD\uFEA9");
+    CHECK(visualOrder("در \U0001F600") == "\U0001F600 \uFEAD\uFEA9"); // two units of one character
+}
+
 static void languagesAndTranslations()
 {
     CHECK(checkTranslations().empty());
-    CHECK(languages().size() == 10 && std::string_view(languages()[0].code) == "en");
+    CHECK(languages().size() == 20 && std::string_view(languages()[0].code) == "en");
 
     setLanguage("fr-FR");
     CHECK(std::string_view(language()) == "fr" && std::string_view(tr("Add items")) == "Ajouter des objets");
@@ -1129,6 +1150,13 @@ static void languagesAndTranslations()
     CHECK(std::string_view(tr("Enter")) == "Enter");
     setLanguage("xx");
     CHECK(std::string_view(language()) == "en");
+    // One Portuguese and one Spanish for every country; two Chinese writings.
+    for (const auto& [tag, code] : {std::pair{"pt-BR", "pt"}, {"pt-PT", "pt"}, {"es-MX", "es"}, {"sr-Cyrl-RS", "sr"}, {"zh-Hans-CN", "zh"}, {"zh-SG", "zh"},
+                                    {"zh-TW", "zh-Hant"}, {"zh-HK", "zh-Hant"}, {"zh-Hant-TW", "zh-Hant"}}) {
+        setLanguage(tag);
+        CHECK(std::string_view(language()) == code);
+    }
+    setLanguage("en");
 
     // A text made with later() follows a change of language: translated when shown, its values too when they can be.
     const std::string keeps = later("Keeps {} at its maximum.", "Health");
@@ -1977,7 +2005,7 @@ static void manifestParsing()
     const auto byId = parseManifest(listedLines, error);
     CHECK(byId && byId->inventory->listed() && byId->inventory->titled.function == "Translate" && byId->inventory->describeSuffix == "_desc");
     CHECK(byId && byId->inventory->kinds.size() == 1 && byId->inventory->kinds[0].category == "Healing potions");
-    const std::vector<std::pair<std::string, std::string>> listedItems{{"Potion_1", "Potion_1"}, {"Potion_2", "BigPotion"}};
+    const std::vector<ManifestListed> listedItems{{"Potion_1", "Potion_1", ""}, {"Potion_2", "BigPotion", ""}};
     CHECK(byId && byId->inventory->kinds[0].items == listedItems);
     CHECK(byId && byId->inventory->counted.function == "GetCount" && byId->inventory->counted.args.size() == 2);
     const auto byIdAgain = byId ? parseManifest(toText(*byId), error) : std::nullopt;
@@ -1987,16 +2015,19 @@ static void manifestParsing()
     CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=UIManager.Translate\ncatalog +kind Potions =Row\n", error)); // no id
     // Listed items named by localization keys ({} the id), their pictures by path, added only (no remove line).
     const std::string keyedLines = "inventory Console\ncatalog - - title=ST_Game:txt_goods_{}_title describe=txt_goods_{}_desc "
-                                   "pictures=/Game/Icons/\ncatalog +kind Food Bread=Food/T_bread,Vodka\n"
+                                   "pictures=/Game/Icons/\ncatalog +kind Food Bread=Food/T_bread,Vodka,Cola:pack_Cola=Food/T_cola\n"
                                    "carried Mediator Count {pawn} text:{id}\nicon - 0x110 0x10\ngive Create text:{id} 0 {count} 1\n";
     const auto keyed = parseManifest(keyedLines, error);
     CHECK(keyed && keyed->inventory && keyed->inventory->listed() && keyed->inventory->titled.function.empty());
     CHECK(keyed && keyed->inventory->titleSpace == "ST_Game" && keyed->inventory->titleKey == "txt_goods_{}_title" &&
           keyed->inventory->describeSuffix == "txt_goods_{}_desc" && keyed->inventory->picturesPath == "/Game/Icons/");
-    const std::vector<std::pair<std::string, std::string>> keyedItems{{"Bread", "Food/T_bread"}, {"Vodka", "Vodka"}};
+    const std::vector<ManifestListed> keyedItems{{"Bread", "Food/T_bread", ""}, {"Vodka", "Vodka", ""}, {"Cola", "Food/T_cola", "pack_Cola"}};
     CHECK(keyed && keyed->inventory->kinds[0].items == keyedItems && keyed->inventory->remove.function.empty());
     const auto keyedAgain = keyed ? parseManifest(toText(*keyed), error) : std::nullopt;
-    CHECK(keyedAgain && toText(*keyedAgain) == toText(*keyed) && keyedAgain->inventory->picturesPath == "/Game/Icons/");
+    CHECK(keyedAgain && toText(*keyedAgain) == toText(*keyed) && keyedAgain->inventory->picturesPath == "/Game/Icons/" &&
+          keyedAgain->inventory->kinds[0].items == keyedItems);
+    for (const char* wrong : {":pack_Cola", "Cola:", "Cola:pack:Cola"}) // no id, no texts' id, two of them
+        CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=UIManager.Translate\ncatalog +kind Food " + std::string(wrong) + "\n", error));
     const auto keyedCatalog = [&error](const std::string& line) { return parseManifest("inventory Console\n" + line + "\n", error).has_value(); };
     CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_goods_{}_title"));                                  // pictures by row of nothing
     CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_goods_title pictures=/Game/"));                     // no {} for the id
@@ -6239,6 +6270,7 @@ int main()
     themeParsing();
     sealedPacks();
     keptSettings();
+    writings();
     languagesAndTranslations();
     itemGrid();
     reviewedMenuCases();

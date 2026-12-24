@@ -343,9 +343,15 @@ struct ManifestDetail {
 };
 
 // Items a catalog lists by their ids (listed model), under the kind they are shown in.
+struct ManifestListed {
+    std::string id;
+    std::string picture;  // the row of its picture (the id itself, or "id=Row")
+    std::string textsOf;  // whose texts it takes when it has none of its own ("id:Other"); empty: its picture's row's
+    bool operator==(const ManifestListed&) const = default;
+};
 struct ManifestKind {
     std::string category;
-    std::vector<std::pair<std::string, std::string>> items; // id, the row of its picture (the id itself, or "id=Row")
+    std::vector<ManifestListed> items;
 };
 
 struct ManifestInventory {

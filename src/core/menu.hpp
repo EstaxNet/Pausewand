@@ -423,11 +423,6 @@ Frame frameFor(float screenWidth, float screenHeight, float zoom = 1.0f);
 // First row to show so the selection stays visible.
 std::size_t firstVisible(std::size_t selected, std::size_t count, std::size_t capacity);
 
-// The letter a long list is indexed under: the first letter of a UTF-8 title, in capitals, accents dropped
-// for French ("Écaille": "E"); "#" for anything else (digits, punctuation, other alphabets).
-std::string initialOf(std::string_view title);
-// For search: ASCII in small letters, French accented letters as their plain letter.
-std::string folded(std::string_view text);
 // A name from game data shown to players: words split at underscores and capitals, the first one capitalized, the
 // others in small letters but acronyms ("CraftingIngredients": "Crafting ingredients", "Junk_NPC": "Junk NPC").
 std::string displayName(std::string_view name);

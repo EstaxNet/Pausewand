@@ -425,7 +425,8 @@ std::pair<std::size_t, bool> inventoryWords(const std::string& key, bool ofSecti
     return {2, true};
 }
 
-// The listed model's ids: what follows "catalog +kind": <kind> <id>[=<picture's row>],... Lines of one kind add up.
+// The listed model's ids: what follows "catalog +kind": <kind> <id>[:<texts' id>][=<picture's row>],... Lines of one kind
+// add up.
 bool parseKind(std::string_view remaining, int number, ManifestInventory& inventory, std::string& error)
 {
     ManifestKind kind;
@@ -434,11 +435,16 @@ bool parseKind(std::string_view remaining, int number, ManifestInventory& invent
     for (const auto part : std::views::split(list, ',')) {
         const auto item = nameAndPicture(std::string(std::string_view(part)));
         good = good && item.has_value();
-        if (good)
-            kind.items.emplace_back(item->first, item->second.empty() ? item->first : item->second);
+        if (!good)
+            break;
+        const std::size_t colon = item->first.find(':');
+        const std::string id = item->first.substr(0, colon);
+        const std::string textsOf = colon == std::string::npos ? "" : item->first.substr(colon + 1);
+        good = !id.empty() && (colon == std::string::npos || !textsOf.empty()) && !textsOf.contains(':');
+        kind.items.push_back({id, item->second.empty() ? id : item->second, textsOf});
     }
     if (!good) {
-        error = std::format("line {}: catalog +kind <kind> <id>[=<picture's row>],..., after a catalog line with title=", number);
+        error = std::format("line {}: catalog +kind <kind> <id>[:<texts' id>][=<picture's row>],..., after a catalog line with title=", number);
         return false;
     }
     inventory.kinds.push_back(std::move(kind));
@@ -2417,8 +2423,8 @@ std::string inventoryLines(const ManifestInventory& i)
                                             c.picturesPath.empty() ? "" : " pictures=" + c.picturesPath);
             for (const ManifestKind& kind : c.kinds) {
                 lines += "catalog +kind " + labelWord(kind.category);
-                for (char before = ' '; const auto& [id, row] : kind.items)
-                    lines += std::exchange(before, ',') + (row == id ? id : id + "=" + row);
+                for (char before = ' '; const auto& [id, picture, textsOf] : kind.items)
+                    lines += std::exchange(before, ',') + id + (textsOf.empty() ? "" : ":" + textsOf) + (picture == id ? "" : "=" + picture);
                 lines += "\n";
             }
             return lines;

@@ -149,9 +149,9 @@ reads them so; the menu itself never meets this line (it refuses it).
 The menu translates its own words (Add items, Enemies, Chests and containers). What only one game says (its
 currency, its weapons' kinds, a switch named after its powers) goes in the game's translations file: each English
 text alone on a line, as the manifest or the game's data says it, then its translations indented, a language code
-first (`en fr de es it pl ru ja ko zh`); `\n` for a line break, `#` starts a comment. The menu's own translation of a
-text comes first; a translation whose `{}` places differ from its English text's, or with a brace outside a `{}` pair,
-is left out (the log says so).
+first (`en fr de es it pl ru ja ko zh pt cs hu uk sr tr ar th vi zh-Hant`); `\n` for a line break, `#` starts a
+comment. The menu's own translation of a text comes first; a translation whose `{}` places differ from its English
+text's, or with a brace outside a `{}` pair, is left out (the log says so).
 
 ```
 # MyGame.lang
@@ -1053,7 +1053,7 @@ remove <function> [arguments]
 ```
 inventory <owner>
 catalog <row structure of the pictures> - title=<class>.<function> [describe=<suffix>]
-catalog +kind <kind> <id>[=<picture's row>],...                              (repeatable: lines of one kind add up)
+catalog +kind <kind> <id>[:<texts' id>][=<picture's row>],...                (repeatable: lines of one kind add up)
 detail <label> <id>=<number>,...                                             (optional; lines of one label add up)
 icon <row icon field> <hex offsets>
 carried <class> <function> <arguments>
@@ -1062,9 +1062,9 @@ remove <function> <arguments>
 ```
 
 `title=` names a static function giving the text of a key in the game's language: an item's id gives its name, the id and
-`describe=`'s suffix its description; an id without a text takes the one of its picture's row
-(a recipe named after what it makes), and is left out without either. An item's picture is the row of its id in the
-DataTables of that structure, or the row after `=`. `carried` is the function telling how many are carried (an int).
+`describe=`'s suffix its description; an id without a text takes the one of the id after its `:`, for a game that keeps an
+item's texts under another name (`Cola:pack_Cola`), else of its picture's row (a recipe named after what it makes), and is
+left out without either. An item's picture is the row of its id in the DataTables of that structure, or the row after `=`. `carried` is the function telling how many are carried (an int).
 Arguments may use `{tag}` (the id as a name), `text:{id}` (as a string), `{count}` and `-{count}` (the quantity taken
 away, for a function that adds a negative one). All the items are asked in a few passes of the game's thread. Such items
 have no definition to read numbers from: a `detail` line gives them, item by item (`detail Weight Bread=0.2,Medkit=0.1`),
@@ -1083,8 +1083,8 @@ remove AddItem text:{id} -{count}
 A game that names its items by localization keys gives `title=<namespace>:<key>` instead, `{}` standing for the id: the
 engine's text of that key, in the player's language (`title=ST_Game:txt_goods_{}_title describe=txt_goods_{}_desc`).
 A game without a table of pictures gives `-` for the row structure and `pictures=<path>`: each item's `=` then names its
-texture's path after it (`Food/T_bread`, its object's name added when left out). A listed catalog may have no `remove`
-line: its items are then only added.
+texture's path after it (`Food/T_bread`, its object's name added when left out; a whole path when it starts with
+`/`). A listed catalog may have no `remove` line: its items are then only added.
 
 ```
 inventory Console

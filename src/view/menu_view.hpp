@@ -54,10 +54,17 @@ struct Chrome {
     std::string menuKey;
 };
 
+// Windows' own interface font, where the menu loads it from.
+inline constexpr const char* kWindowsRegular = "C:\\Windows\\Fonts\\segoeui.ttf";
+inline constexpr const char* kWindowsSemibold = "C:\\Windows\\Fonts\\seguisb.ttf";
+inline constexpr const char* kWindowsBold = "C:\\Windows\\Fonts\\segoeuib.ttf";
+
 // A font file loaded into ImGui's atlas, with Windows' own fonts merged behind it for what it lacks: Segoe UI (Latin,
 // Cyrillic), then the Chinese, Japanese and Korean UI fonts, the current language's first (its own forms of the shared
-// ideographs). nullptr if the file does not load. Between frames only.
-ImFont* loadFont(const std::string& path, const std::optional<std::string>& bytes = std::nullopt);
+// ideographs), and the Thai one. `windowsFace` is loaded instead of a font without Vietnamese's letters, in that
+// language. nullptr if the file does not load. Between frames only.
+ImFont* loadFont(const std::string& path, const std::optional<std::string>& bytes = std::nullopt,
+                 const char* windowsFace = kWindowsBold);
 
 // The fonts a theme names, loaded into ImGui's atlas, relative to `folder` (UTF-8); those it does not name, or that do
 // not load, stay as in `fonts`. Returns what could not be loaded, "" when all did. Between frames only.

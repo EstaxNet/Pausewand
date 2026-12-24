@@ -8,6 +8,7 @@
 
 #include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
+#include "core/scripts.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,7 @@
 #include <format>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 
@@ -71,23 +73,6 @@ float aspectOf(const ImTextureData& picture)
     return static_cast<float>(picture.Width) / static_cast<float>(picture.Height);
 }
 
-// Capitals for display titles: ASCII and the Latin-1 letters French uses ("é": "É").
-std::string upper(std::string text)
-{
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        if (c < 0x80)
-            text[i] = static_cast<char>(std::toupper(c));
-        else if (c == 0xC3 && i + 1 < text.size()) {
-            const auto next = static_cast<unsigned char>(text[i + 1]);
-            if (next >= 0xA0 && next <= 0xBE && next != 0xB7)
-                text[i + 1] = static_cast<char>(next - 0x20);
-            ++i;
-        }
-    }
-    return text;
-}
-
 struct Pen {
     ImDrawList& draw;
     ImFont* font;
@@ -101,8 +86,16 @@ struct Pen {
     {
     }
 
-    std::string shown(const std::string& text) const { return display && th().displayUpper ? upper(text) : text; }
-    float tracking() const { return display ? th().displayTracking * size : 0.0f; }
+    std::string shown(const std::string& text) const
+    {
+        return visualOrder(display && th().displayUpper ? upperCase(text, language()) : text);
+    }
+    // A title's letter spacing; none in the writings whose signs are joined or stand on each other.
+    float tracking() const
+    {
+        const std::string_view written = language();
+        return display && written != "ar" && written != "th" ? th().displayTracking * size : 0.0f;
+    }
     // Each glyph of UTF-8 text, for letter spacing.
     template <class F>
     static void glyphs(const std::string& text, F each)
@@ -160,8 +153,44 @@ struct Pen {
     // Wrapped in `wrap` pixels; returns the height used.
     float paragraph(float x, float y, float wrap, ImU32 color, const std::string& text) const
     {
+        if (hasArabic(text))
+            return arabicParagraph(x, y, wrap, color, text);
         draw.AddText(font, size, {x, y}, color, text.c_str(), nullptr, wrap);
-        return font->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str()).y;
+        return paragraphHeight(wrap, text);
+    }
+    float paragraphHeight(float wrap, const std::string& text) const
+    {
+        return hasArabic(text) ? size * static_cast<float>(arabicLines(wrap, text).size()) : font->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str()).y;
+    }
+
+private:
+    // The lines of a wrapped text, cut in the order it is read (each is put in the order it is drawn after).
+    std::vector<std::string> arabicLines(float wrap, const std::string& text) const
+    {
+        std::vector<std::string> lines;
+        for (const auto part : std::views::split(text, '\n')) {
+            std::string line;
+            for (const auto each : std::views::split(part, ' ')) {
+                const std::string word{std::string_view(each)};
+                if (const std::string longer = line.empty() ? word : line + " " + word; line.empty() || width(longer) <= wrap) {
+                    line = longer;
+                } else {
+                    lines.push_back(std::move(line));
+                    line = word;
+                }
+            }
+            lines.push_back(std::move(line));
+        }
+        return lines;
+    }
+    float arabicParagraph(float x, float y, float wrap, ImU32 color, const std::string& text) const
+    {
+        const float top = y;
+        for (const std::string& line : arabicLines(wrap, text)) {
+            right(x + wrap, y, size, color, line);
+            y += size;
+        }
+        return y - top;
     }
 };
 
@@ -654,7 +683,7 @@ void header(ImDrawList& draw, const Fonts& fonts, const Box& box, const Chrome& 
         brand.at(x, mid - 24.0f * s, th().title, "PAUSE");
         brand.at(x + brand.width("PAUSE"), mid - 24.0f * s, th().accent, "WAND");
     }
-    const std::string tagline = th().name.empty() ? tr("MODS FOR SOLO GAMES") : upper(tr(th().name.c_str()));
+    const std::string tagline = th().name.empty() ? tr("MODS FOR SOLO GAMES") : upperCase(tr(th().name.c_str()), language());
     tag.at(x, mid + 6.0f * s, th().muted, tagline);
     x += std::max(brand.width("PAUSEWAND"), tag.width(tagline)) + 28.0f * s;
 
@@ -1655,7 +1684,7 @@ float tileCommands(ImDrawList& draw, const Pen& button, const Pen& small, const 
     const bool two = !page.alternateVerb().empty();
     // Each button by its own verb: one this game version lacks shows its bare name.
     const auto label = [&](const std::string& verb, const std::string* unavailable) {
-        const std::string name = upper(verb);
+        const std::string name = upperCase(verb, language());
         if (unavailable)
             return name;
         // A unique item carried already says so; any other locked tile is the game's keeping.
@@ -1817,7 +1846,7 @@ void tileSide(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
 } // namespace
 
 // A font from a file, or from `bytes` when given (the atlas keeps its own copy), with Windows' fonts merged behind it.
-ImFont* loadFont(const std::string& path, const std::optional<std::string>& bytes)
+ImFont* loadFont(const std::string& path, const std::optional<std::string>& bytes, const char* windowsFace)
 {
     ImFontAtlas& atlas = *ImGui::GetIO().Fonts;
     ImFont* font = nullptr;
@@ -1830,20 +1859,29 @@ ImFont* loadFont(const std::string& path, const std::optional<std::string>& byte
     }
     if (!font)
         return nullptr;
+    // A theme's face may lack Vietnamese's letters: Windows' own then, rather than a word in two faces.
+    if (constexpr ImWchar kVietnamese = 0x1EA1; language() == std::string_view("vi") && !font->IsGlyphInFont(kVietnamese)) {
+        atlas.RemoveFont(font);
+        return loadFont(windowsFace);
+    }
     // Glyphs load on demand (ImGui 1.92+): the merged fonts cost nothing until a character needs them.
     const std::string_view language = xm::language();
     std::vector<const char*> behind;
     if (path.find("segoeui") == std::string::npos)
-        behind.push_back("C:\\Windows\\Fonts\\segoeui.ttf");
+        behind.push_back(kWindowsRegular);
     const char* chinese = "C:\\Windows\\Fonts\\msyh.ttc";
     const char* japanese = "C:\\Windows\\Fonts\\YuGothM.ttc";
     const char* korean = "C:\\Windows\\Fonts\\malgun.ttf";
+    const char* traditional = "C:\\Windows\\Fonts\\msjh.ttc";
     if (language == "ja")
         behind.insert(behind.end(), {japanese, chinese, korean});
     else if (language == "ko")
         behind.insert(behind.end(), {korean, chinese, japanese});
+    else if (language == "zh-Hant")
+        behind.insert(behind.end(), {traditional, chinese, japanese, korean});
     else
         behind.insert(behind.end(), {chinese, japanese, korean});
+    behind.push_back("C:\\Windows\\Fonts\\LeelawUI.ttf"); // Thai
     for (const char* file : behind) {
         std::error_code missing;
         if (!std::filesystem::exists(file, missing))
@@ -1859,22 +1897,22 @@ std::string loadThemeFonts(const Theme& theme, const std::string& folder, Fonts&
                            const std::function<std::optional<std::string>(const std::string& name)>& stored)
 {
     std::string failed;
-    const auto load = [&](const std::string& file) -> ImFont* {
+    const auto load = [&](const std::string& file, const char* windowsFace) -> ImFont* {
         if (file.empty())
             return nullptr;
         const std::string path = folder.empty() ? file : folder + "\\" + file;
         std::string name = folder.empty() ? file : folder + "/" + file; // in the store, '/' between folders
         std::ranges::replace(name, '\\', '/');
-        ImFont* font = loadFont(path, stored ? stored(name) : std::nullopt);
+        ImFont* font = loadFont(path, stored ? stored(name) : std::nullopt, windowsFace);
         if (!font)
             failed += (failed.empty() ? "" : ", ") + path;
         return font;
     };
-    if (ImFont* body = load(theme.bodyFont))
+    if (ImFont* body = load(theme.bodyFont, kWindowsRegular))
         fonts.regular = body;
-    if (ImFont* strong = load(theme.strongFont))
+    if (ImFont* strong = load(theme.strongFont, kWindowsBold))
         fonts.semibold = fonts.bold = strong;
-    if (ImFont* display = load(theme.displayFont))
+    if (ImFont* display = load(theme.displayFont, kWindowsBold))
         fonts.display = display;
     return failed;
 }
@@ -1901,7 +1939,7 @@ static void tileTip(ImDrawList& draw, const Fonts& fonts, const Menu& menu, std:
     const float s = scale, pad = 14.0f * s, wrap = 420.0f * s;
     const Pen title{draw, fonts.semibold ? fonts.semibold : fonts.regular, 17.0f * s};
     const Pen body{draw, fonts.regular, 15.0f * s};
-    const float textHeight = body.font->CalcTextSizeA(body.size, FLT_MAX, wrap, tile.description.c_str()).y;
+    const float textHeight = body.paragraphHeight(wrap, tile.description);
     const float w = wrap + pad * 2.0f, h = pad * 2.0f + 26.0f * s + textHeight;
     // Beside the pointer, kept on screen: to its left, or above it, near the right or bottom edge.
     const ImVec2 screen = draw.GetClipRectMax();

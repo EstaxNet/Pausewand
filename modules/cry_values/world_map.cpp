@@ -132,7 +132,8 @@ std::string languageName()
 {
     static const std::unordered_map<std::string, std::string> kNames = {
         {"en", "English"}, {"fr", "French"},   {"de", "German"},  {"es", "Spanish"}, {"it", "Italian"},
-        {"pl", "Polish"},  {"ru", "Russian"},  {"ja", "Japanese"}, {"ko", "Korean"}, {"zh", "Chineses"}};
+        {"pl", "Polish"},  {"ru", "Russian"},  {"ja", "Japanese"}, {"ko", "Korean"}, {"zh", "Chineses"},
+        {"pt", "Portuguese"}, {"cs", "Czech"}, {"uk", "Ukrainian"}, {"tr", "Turkish"}, {"vi", "Vietnamese"}, {"zh-Hant", "Chineset"}};
     const char* code = g_host->language ? g_host->language() : "en";
     const auto found = kNames.find(code ? code : "en");
     return found != kNames.end() ? found->second : "English";

@@ -7,6 +7,7 @@
 #include "core/lower_case.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
+#include "core/scripts.hpp"
 #include "core/utf8_text.hpp"
 
 #include <algorithm>
@@ -328,7 +329,10 @@ void Page::sortVisible(bool recent)
     if (recent) {
         std::ranges::stable_sort(visible_, {}, [&](std::size_t i) { return recentRank(tiles_[i]); });
     } else if (sort_ == 1) {
-        std::ranges::stable_sort(visible_, {}, [&](std::size_t i) { return folded(tiles_[i].title); });
+        std::vector<std::string> titles(tiles_.size());
+        for (const std::size_t i : visible_)
+            titles[i] = folded(tiles_[i].title);
+        std::ranges::stable_sort(visible_, {}, [&](std::size_t i) -> const std::string& { return titles[i]; });
     } else if (sort_ == 2) { // the number in the note, largest first; tiles without one after
         const auto count = [&](std::size_t i) {
             const std::string& note = tiles_[i].note;
@@ -1382,53 +1386,6 @@ std::string displayName(std::string_view name)
         text += (text.empty() ? "" : " ") + word;
     }
     return text;
-}
-
-std::string folded(std::string_view text)
-{
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        if (c < 0x80) {
-            out += static_cast<char>(std::tolower(c));
-            continue;
-        }
-        if (c == 0xC3 && i + 1 < text.size())
-            if (const std::string base = initialOf(text.substr(i, 2)); base != "#") {
-                out += static_cast<char>(std::tolower(static_cast<unsigned char>(base[0])));
-                ++i;
-                continue;
-            }
-        out += static_cast<char>(c);
-    }
-    return out;
-}
-
-std::string initialOf(std::string_view title)
-{
-    if (title.empty())
-        return "#";
-    const auto first = static_cast<unsigned char>(title[0]);
-    if (first < 0x80)
-        return std::isalpha(first) ? std::string(1, static_cast<char>(std::toupper(first))) : "#";
-    // Two-byte UTF-8 letters of Latin-1 (C3 xx): the accented capitals and small letters French uses.
-    if (first == 0xC3 && title.size() > 1) {
-        const auto second = static_cast<unsigned char>(title[1]) & 0x1F; // same for capitals (0x80..) and small (0xA0..)
-        if (second <= 0x05)
-            return "A";
-        if (second == 0x07)
-            return "C";
-        if (second >= 0x08 && second <= 0x0B)
-            return "E";
-        if (second >= 0x0C && second <= 0x0F)
-            return "I";
-        if (second >= 0x12 && second <= 0x16)
-            return "O";
-        if (second >= 0x19 && second <= 0x1C)
-            return "U";
-    }
-    return "#";
 }
 
 namespace {

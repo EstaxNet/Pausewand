@@ -17,7 +17,7 @@ namespace xm::unreal {
 // write one ("fr", "de", ...). Empty for no number.
 inline std::string detailText(const std::vector<double>& values, std::string_view language)
 {
-    static constexpr std::string_view kCommas[] = {"fr", "de", "es", "it", "pl", "ru"};
+    static constexpr std::string_view kCommas[] = {"fr", "de", "es", "it", "pl", "ru", "pt", "cs", "hu", "uk", "sr", "tr", "vi"};
     const bool comma = std::ranges::find(kCommas, language) != std::end(kCommas);
     const auto number = [comma](double value) {
         std::string text = std::format("{:.2f}", value);

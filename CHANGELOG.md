@@ -9,6 +9,16 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Unreal kit: a listed item can take the name and description of another id (`catalog +kind Food Cola:pack_Cola=...`).
+- Ten more languages: Portuguese, Czech, Hungarian, Ukrainian, Serbian, Turkish, Arabic, Thai, Vietnamese and traditional Chinese. "Auto" follows Windows' language, for these too. Arabic texts read from right to left; the menu's layout stays the same.
+
+### Changed
+
+- Search and sorting ignore accents and capitals in every language ("reka" finds "Řeka").
+- Titles in capitals keep their accents in every language.
+
 ## [0.10.1] - 2026-12-24
 
 ### Added

@@ -5,6 +5,7 @@
 
 #include "clock.hpp"
 #include "core/i18n.hpp"
+#include "core/scripts.hpp"
 #include "core/utf8_text.hpp"
 #include "overlay_icons.hpp"
 #include "overlay_rules.hpp"
@@ -13,7 +14,6 @@
 #include <pausewand.h>
 
 #include <algorithm>
-#include <cctype>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -27,6 +27,7 @@
 #include <set>
 #include <optional>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace mappage {
@@ -895,6 +896,16 @@ void drawPlayer(PwCanvas* canvas, const Screen& screen, const Point& player, std
 
 std::string g_search;           // typed so far
 std::size_t g_searchChoice = 0; // the line chosen in the list (the arrows move it)
+// A name as the search compares it, kept: every place's is asked at every frame while typing.
+const std::string& foldedName(const std::string& name)
+{
+    static std::unordered_map<std::string, std::string> kept;
+    const auto [found, made] = kept.try_emplace(name);
+    if (made)
+        found->second = xm::folded(name);
+    return found->second;
+}
+
 struct Found {
     std::string name, region;
     std::size_t count = 0;
@@ -902,34 +913,16 @@ struct Found {
 };
 std::vector<Found> g_found; // the last frame's list, for the keys
 
-// A text compared without case or accents (Latin letters; others as they are).
-std::string folded(const std::string& text)
-{
-    static constexpr char kLatin[] = "aaaaaaaceeeeiiiidnooooo/ouuuuyps"; // U+00C0..U+00DF (and U+00E0..U+00FF) without accents
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        if (c == 0xC3 && i + 1 < text.size()) { // U+00C0..U+00FF
-            const unsigned low = static_cast<unsigned char>(text[++i]) & 0x3F; // within either half: 0..31 upper, 32..63 lower
-            out += kLatin[low % 32];
-        } else {
-            out += static_cast<char>(c < 0x80 ? std::tolower(c) : c);
-        }
-    }
-    return out;
-}
-
 // The names of the layer's places shown (shownPlaces: not taken, nor hidden by the filters or the spoiler-free one)
 // holding what is typed: those starting with it first, then the others, each by its place nearest `middle`; at most
 // `most`.
 std::vector<Found> search(const std::vector<const Place*>& shown, const Point& middle, std::size_t most)
 {
-    const std::string wanted = folded(g_search);
+    const std::string wanted = xm::folded(g_search);
     std::map<std::string, Found> byName;
     for (const Place* each : shown) {
         const Place& place = *each;
-        if (place.name.empty() || folded(place.name).find(wanted) == std::string::npos)
+        if (place.name.empty() || foldedName(place.name).find(wanted) == std::string::npos)
             continue;
         auto [found, made] = byName.try_emplace(place.name, Found{place.name, place.region, 0, place});
         ++found->second.count;
@@ -941,7 +934,7 @@ std::vector<Found> search(const std::vector<const Place*>& shown, const Point& m
     for (auto& [name, each] : byName)
         found.push_back(std::move(each));
     std::ranges::sort(found, [&](const Found& a, const Found& b) {
-        const bool aStarts = folded(a.name).starts_with(wanted), bStarts = folded(b.name).starts_with(wanted);
+        const bool aStarts = foldedName(a.name).starts_with(wanted), bStarts = foldedName(b.name).starts_with(wanted);
         if (aStarts != bStarts)
             return aStarts;
         return std::hypot(a.nearest.at.u - middle.u, a.nearest.at.v - middle.v) < std::hypot(b.nearest.at.u - middle.u, b.nearest.at.v - middle.v);

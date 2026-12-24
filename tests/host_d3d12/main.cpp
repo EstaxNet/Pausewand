@@ -478,11 +478,11 @@ int main(int argc, char** argv)
     xm::setLanguage(options.language); // before the fonts: their order follows the language
     xm::Fonts font;
     {
-        font.regular = xm::loadFont(R"(C:\Windows\Fonts\segoeui.ttf)");
+        font.regular = xm::loadFont(xm::kWindowsRegular);
         if (!font.regular)
             font.regular = ImGui::GetIO().Fonts->AddFontDefault();
-        font.semibold = xm::loadFont(R"(C:\Windows\Fonts\seguisb.ttf)");
-        font.bold = xm::loadFont(R"(C:\Windows\Fonts\segoeuib.ttf)");
+        font.semibold = xm::loadFont(xm::kWindowsSemibold);
+        font.bold = xm::loadFont(xm::kWindowsBold);
     }
     if (!options.theme.empty()) {
         std::string error;

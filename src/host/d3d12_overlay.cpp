@@ -22,6 +22,7 @@
 #include "core/i18n.hpp"
 #include "core/game_window.hpp"
 #include "core/pixels.hpp"
+#include "core/scripts.hpp"
 #include "core/theme.hpp"
 
 #include <imgui.h>
@@ -473,11 +474,11 @@ void initImGui()
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     // Every script the menu's languages and the games' item names use: Windows' CJK fonts merged behind Segoe UI.
-    g.fonts.regular = loadFont("C:\\Windows\\Fonts\\segoeui.ttf");
+    g.fonts.regular = loadFont(kWindowsRegular);
     if (!g.fonts.regular)
         g.fonts.regular = io.Fonts->AddFontDefault();
-    g.fonts.semibold = loadFont("C:\\Windows\\Fonts\\seguisb.ttf");
-    g.fonts.bold = loadFont("C:\\Windows\\Fonts\\segoeuib.ttf");
+    g.fonts.semibold = loadFont(kWindowsSemibold);
+    g.fonts.bold = loadFont(kWindowsBold);
 }
 
 bool init(IDXGISwapChain3* swapChain)
@@ -2336,6 +2337,8 @@ void canvasText(PwCanvas* canvas, float x, float y, const char* text, std::uint3
     ImFont* font = g.fonts.semibold ? g.fonts.semibold : g.fonts.regular;
     if (!font || !text || !*text)
         return;
+    const std::string shown = visualOrder(text);
+    text = shown.c_str();
     const float width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
     const float left = align == 1 ? x - width / 2.0f : align == 2 ? x - width : x;
     const ImU32 outline = IM_COL32(0, 0, 0, (color >> 24) * 3 / 4); // readable over snow and night alike

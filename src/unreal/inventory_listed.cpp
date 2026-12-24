@@ -73,12 +73,6 @@ std::string copyOf(const void* at)
     return std::format("copy:0x{:X}", reinterpret_cast<std::uintptr_t>(at));
 }
 
-// A name as the engine compares it: without its case (it spells a name as it first met it).
-std::string folded(std::string_view name)
-{
-    return lowered(name);
-}
-
 // An asset's path names its object after a dot: the texture's own name when the manifest leaves it out
 // (/Game/Food/T_bread is /Game/Food/T_bread.T_bread).
 std::string assetPath(std::string path)
@@ -183,7 +177,7 @@ std::vector<std::uintptr_t> Inventory::picturesByPath(Reader& ue, const std::vec
     std::string failed = pathAt < 0 || softAt < 0 ? "no MakeSoftObjectPath or Conv_SoftObjPathToSoftObjRef" : "";
     std::vector<std::vector<std::string>> making;
     for (const std::string& path : paths)
-        making.push_back({"text:" + assetPath(manifest_.picturesPath + path)});
+        making.push_back({"text:" + assetPath(path.starts_with('/') ? path : manifest_.picturesPath + path)});
     std::vector<std::vector<std::uint8_t>> made;
     if (failed.empty())
         failed = askEach(ue, library, make, making, made);
@@ -231,7 +225,7 @@ std::unordered_map<std::string, std::uintptr_t> Inventory::listedPictures(Reader
         for (const auto& [table, rowMap] : tables)
             for (const auto& [name, row] : rowsOf(rowMap))
                 if (name[0] && row)
-                    pictures.emplace(folded(ue.name(name[0], name[1])), row + static_cast<std::uintptr_t>(picture->offset));
+                    pictures.emplace(lowered(ue.name(name[0], name[1])), row + static_cast<std::uintptr_t>(picture->offset));
     return pictures;
 }
 
@@ -279,20 +273,20 @@ void Inventory::buildListed(Reader& ue)
 {
     std::vector<std::string> ids;
     std::vector<std::pair<std::string, std::string>> filed; // kind, the row of its picture
-    for (const ManifestKind& kind : manifest_.kinds)
-        for (const auto& [id, row] : kind.items)
-            ids.push_back(id), filed.emplace_back(kind.category, row);
-    setStatus(trf("Reading the catalog: {}", ids.size()));
-    // An item without a text of its own takes its picture's row's (a recipe shown as what it makes); a picture given by
-    // path has no row to take a text from.
+    // An item without a text of its own takes the one of the id its line names, else its picture's row's (a recipe shown as
+    // what it makes); a picture given by path has no row to take a text from.
     const bool byPath = !manifest_.picturesPath.empty();
-    std::vector<std::string> rows;
-    for (std::size_t i = 0; i < filed.size(); ++i)
-        rows.push_back(byPath ? ids[i] : filed[i].second);
+    std::vector<std::string> others;
+    for (const ManifestKind& kind : manifest_.kinds)
+        for (const auto& [id, picture, textsOf] : kind.items) {
+            ids.push_back(id), filed.emplace_back(kind.category, picture);
+            others.push_back(!textsOf.empty() ? textsOf : byPath ? id : picture);
+        }
+    setStatus(trf("Reading the catalog: {}", ids.size()));
     bool allNamed = false, allDescribed = false; // a description missing is no reason to do without the catalog
-    const std::vector<std::string> titles = translatedOr(ue, ids, rows, manifest_.titleKey, allNamed);
+    const std::vector<std::string> titles = translatedOr(ue, ids, others, manifest_.titleKey, allNamed);
     const std::vector<std::string> texts =
-        manifest_.describeSuffix.empty() ? std::vector<std::string>(ids.size()) : translatedOr(ue, ids, rows, manifest_.describeSuffix, allDescribed);
+        manifest_.describeSuffix.empty() ? std::vector<std::string>(ids.size()) : translatedOr(ue, ids, others, manifest_.describeSuffix, allDescribed);
     // Each id as the game's own name, made by the engine: looked for in its table of names, each would be a walk of it.
     const Answers names = askTexts(ue, {"KismetStringLibrary", "Conv_StringToName", {}}, ids);
     if (!allNamed || names.blocks.empty() || std::ranges::all_of(titles, &std::string::empty)) {
@@ -324,7 +318,7 @@ void Inventory::buildListed(Reader& ue)
         const std::uintptr_t definition = reinterpret_cast<std::uintptr_t>(listedNames_[i].data());
         items.push_back({ids[i], titles[i], filed[i].first, definition, definition});
         items.back().details = listedDetails(ids[i]);
-        if (const auto picture = pictures.find(folded(filed[i].second)); picture != pictures.end())
+        if (const auto picture = pictures.find(lowered(filed[i].second)); picture != pictures.end())
             items.back().iconSource = picture->second;
         else if (pathPictures[i])
             items.back().iconSource = pathPictures[i];
