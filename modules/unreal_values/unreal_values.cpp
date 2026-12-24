@@ -1242,8 +1242,12 @@ void addPictureRows(const PwHost* host, const std::vector<xm::ManifestSet>& fovs
     fov::start(host, *g_holder, fovs, switchOf(host, own, bars, "")); // the row the lines above made
 }
 
-// The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
-// manifest names (show and call lines). Switches the character lacks are greyed out, and given back once found.
+// Whether the game running is the build its manifest was made on: its addresses in the executable hold for that one only.
+bool onItsBuild(const xm::Manifest& manifest)
+{
+    return xm::exeBuild(xm::modules::executablePath()) == manifest.build;
+}
+
 // The values that can be held: one with a maximum or a number. A scale's or a chosen rate's points to its factor, one per
 // label: 1 (the game's own) or Off at first.
 std::vector<xm::ManifestValue> heldValues(const xm::Manifest& manifest)
@@ -1251,9 +1255,15 @@ std::vector<xm::ManifestValue> heldValues(const xm::Manifest& manifest)
     static std::deque<float> factors; // the values point to them
     std::unordered_map<std::string, float*> factorOf;
     std::vector<xm::ManifestValue> values;
+    const bool itsBuild = std::ranges::none_of(manifest.values, &xm::ManifestValue::inExe) || onItsBuild(manifest);
+    int leftOut = 0;
     for (const xm::ManifestValue& value : manifest.values) {
         if (value.maxField.empty() && !value.constant)
             continue;
+        if (value.inExe() && !itsBuild) { // its address would lead to something else
+            ++leftOut;
+            continue;
+        }
         values.push_back(value);
         if (!value.scale && value.regen.size() <= 1)
             continue;
@@ -1262,6 +1272,8 @@ std::vector<xm::ManifestValue> heldValues(const xm::Manifest& manifest)
             at->second = &factors.emplace_back(value.scale ? 1.0f : 0.0f);
         values.back().source = at->second;
     }
+    if (leftOut)
+        say(std::format("{} hold lines left out, their addresses in the executable made on another build", leftOut));
     return values;
 }
 
@@ -1310,6 +1322,8 @@ void greyOutMissing(const std::vector<std::string>& labels)
     }
 }
 
+// The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
+// manifest names (show and call lines). Switches the character lacks are greyed out, and given back once found.
 PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
 {
     const std::vector<xm::ManifestValue> values = heldValues(manifest);
@@ -1517,12 +1531,6 @@ bool tellBuild(const PwHost* host, const xm::Manifest& manifest)
         return false;
     host->gameVersion(manifest.buildVersion.c_str());
     return true;
-}
-
-// Whether the game running is the build its manifest was made on: its addresses in the executable hold for that one only.
-bool onItsBuild(const xm::Manifest& manifest)
-{
-    return xm::exeBuild(xm::modules::executablePath()) == manifest.build;
 }
 
 // The manifest's mark lines; made on another build of the game, a title read through a table of the executable is left out,

@@ -90,6 +90,9 @@ enum class ValueKind { Float, Int32, Gas, Flag }; // Flag: bits of 4 bytes, the 
 
 constexpr std::string_view kRegenAmount = "{amount}"; // a regen's `by` call: where the health due goes
 
+// In the place of a class or an owner: the executable itself, the field an address from its base (exePath(), exeField()).
+constexpr std::string_view kInExecutable = "exe";
+
 struct ManifestValue {
     std::string label;
     std::string owner;
@@ -109,6 +112,10 @@ struct ManifestValue {
     // `hold <label> +clear ... =<number>`: a state of the character (bleeding, radiation), not a setting of the game's:
     // what it was before the switch went on is not given back when it goes off.
     bool clear = false;
+    // `hold <label> off=<number> ... float =<number>`: what is written when it goes off, whatever the field held before: a
+    // field the game saves can hold the switch's own number since the last session.
+    std::optional<float> off;
+    bool inExe() const { return owner == kInExecutable; }
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
     // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step (or a list of
     // factors, "1,1.5,2,3,5", in place of the three), plus offset (a damage amplification is the factor less 1), or with
@@ -459,7 +466,7 @@ struct ManifestEach {
     std::optional<double> conditionBelow;
     std::optional<double> conditionAbove; // "m<n": and above m (0<120: only what is carried); never without conditionBelow
     static constexpr std::string_view kPawn = "{pawn}"; // among any arguments: the player's character
-    // "{pawn>+0x650>+0x678>+0x220}", among any arguments: the whole number (4 bytes) kept natively there, each step but
+    // "{pawn>+0x230>+0x90>+0x44}", among any arguments: the whole number (4 bytes) kept natively there, each step but
     // the last a pointer followed (the number of the item worn). None (-1, or a step unread): the call is not made.
     static constexpr std::string_view kPawnPath = "{pawn>";
     // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
@@ -667,8 +674,7 @@ struct ManifestSet {
     bool nested() const { return field.find(kEachElement) != std::string::npos || field.find(kEachValue) != std::string::npos; }
 
     // Whether a choice's field is in a table of the game's executable (exeField()), the word `exe` in the class's place.
-    static constexpr std::string_view kExeClass = "exe";
-    bool inExe() const { return objectClass == kExeClass; }
+    bool inExe() const { return objectClass == kInExecutable; }
 };
 
 // choice <label> <option> <class> <field> <value>: one option of a choice row, the set line its option gives while
@@ -731,6 +737,13 @@ struct ExeField {
     bool takes(std::int32_t entry) const { return among(entries, entry); }
 };
 std::optional<ExeField> exeField(std::string_view field);
+
+// The offsets of "+0x230>+0x90>+0x44", first to last; nullopt when not so written.
+std::optional<std::vector<std::int32_t>> offsetSteps(std::string_view word);
+
+// A hold line's field whose owner is `exe`: "+0x1234560>+0x40>+0x10>+0x8", from the executable's base a pointer followed
+// at each step but the last, the place itself. For one build of the game, as an ExeField. nullopt when not so written.
+std::optional<std::vector<std::int32_t>> exePath(std::string_view field);
 
 // refresh <label> <class> <function>: after a choice row's option changes, the function (no arguments) is called on every
 // live object of the class (that class exactly): a widget the game drew once from the value (a HUD's segment bar).

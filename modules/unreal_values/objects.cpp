@@ -154,7 +154,7 @@ std::uintptr_t fieldAddress(const xm::unreal::Reader& ue, const PwHost& host, st
 namespace {
 
 // A path's last step that the engine does not describe, a float by its offset: "+0x1A4" on the object, or behind a native
-// pointer of the object's, "+0x650>+0x148" (a model the engine does not describe).
+// pointer of the object's, "+0x230>+0x5C" (a model the engine does not describe).
 std::optional<FieldAt> nativeFloat(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t structure,
                                    std::string_view name)
 {
@@ -186,7 +186,7 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
         const std::size_t end = std::min(path.find_first_of("/.", start), path.size());
         std::string_view name = path.substr(start, end - start);
         // The last step may be a float kept out of reflection, by its offset: "+0x1A4", or behind a native pointer of the
-        // object's: "+0x650>+0x148" (a model the engine does not describe).
+        // object's: "+0x230>+0x5C" (a model the engine does not describe).
         if (name.starts_with("+0x"))
             return end == path.size() ? nativeFloat(ue, host, object, structure, name) : std::nullopt;
         // The last step may name an entry of a map whose keys are a byte or an int: "Stats[1]".

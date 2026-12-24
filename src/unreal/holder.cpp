@@ -78,8 +78,11 @@ struct Holder::Item {
     int takeBackFailures = 0;
     // value in a map ("Stats[6]"): where the map keeps its elements, and their address when found. The game may build
     // the map again (a save loaded after the character exists): the elements then move, and are looked for again. The
-    // same for a value behind a native pointer ("+0x650>+0x148"): where the pointer is, and what it pointed to.
-    std::uintptr_t mapField = 0, mapData = 0;
+    // same for a value behind native pointers ("+0x230>+0x5C"): where each pointer is, and what it pointed to.
+    struct Watched {
+        std::uintptr_t field = 0, data = 0;
+    };
+    std::vector<Watched> watched; // in the order they are followed: a pointer is compared before those behind it
     std::vector<std::uint8_t> params;
     std::string lastReport; // logged only when it changes: an effect's lookup is retried every 2 s
     std::uintptr_t loadTriedFor = 0; // effect by path: the character its load failed for, not tried again until another
@@ -237,33 +240,51 @@ void Holder::resolve(const Reader& ue, std::uintptr_t pawn, Item& item)
         resolveEffect(ue, pawn, item);
 }
 
+// Where the steps lead from `from`, a pointer followed at each but the last; 0 when one is null. Each pointer is watched
+// from now on, even null: the game may free what it points to and make another.
+std::uintptr_t Holder::followed(Item& item, std::uintptr_t from, const std::vector<std::int32_t>& steps)
+{
+    for (std::size_t i = 0; from && i + 1 < steps.size(); ++i) {
+        const std::uintptr_t field = from + static_cast<std::uintptr_t>(steps[i]);
+        from = 0;
+        access_.read(field, &from, sizeof from);
+        item.watched.push_back({field, from});
+    }
+    return from ? from + static_cast<std::uintptr_t>(steps.back()) : 0;
+}
+
+// A value in what the executable's own pointers lead to: no owner, no character.
+void Holder::resolveInExe(Item& item)
+{
+    const ManifestValue& value = *item.value;
+    const auto steps = exePath(value.field); // checked by the manifest's reader
+    item.address = steps ? followed(item, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)), *steps) : 0;
+    report(access_, item.lastReport, std::format("{} {} in the executable ({})", value.label, item.address ? "found" : "not found", value.field));
+}
+
 // A value: its field on the owner the manifest names, and the field (or map entry) of its maximum.
 void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
 {
     const ManifestValue& value = *item.value;
-    item.mapField = item.mapData = 0; // nothing watched until found again (the owner may be gone)
+    item.watched.clear(); // nothing watched until found again (the owner may be gone)
+    if (value.inExe()) {
+        resolveInExe(item);
+        return;
+    }
     item.owner = ownerOf(ue, pawn, value.owner, &item.parent);
     const std::uintptr_t structure = ue.classOf(item.owner);
     // A field, an entry of a map field ("Stats[6]"), or a place the engine does not describe: "+0x1A4" on the owner,
-    // "MaxHealth+0x54" in a field (an open-world game keeps its health out of reflection), "+0x650>+0x148" behind a
+    // "MaxHealth+0x54" in a field (an open-world game keeps its health out of reflection), "+0x230>+0x5C" behind a
     // native pointer of the owner's. An update moves those: the manifest's build line tells it.
-    // shortcut: one pointer (or map) is watched per item, its max field's last; a value and a max behind two different
-    // pointers need both watched.
     const auto address = [&](const std::string& name) -> std::uintptr_t {
         if (!item.owner || name.empty())
             return 0;
         if (name.contains('>')) {
-            const auto at = parseLocation(name);
+            const auto steps = offsetSteps(name);
             // Past the owner's end, another object's memory: the character ("-") may be of a class without that place.
-            const auto pointer = at ? pointerAt(access_.read, item.owner, ue.structSize(structure), at->offset) : std::nullopt;
-            if (!pointer)
+            if (!steps || !pointerAt(access_.read, item.owner, ue.structSize(structure), steps->front()))
                 return 0;
-            const std::uintptr_t field = item.owner + static_cast<std::uintptr_t>(at->offset);
-            const std::uintptr_t pointed = *pointer;
-            // Watched from now on, even null: the game may free what it points to and make another.
-            item.mapField = field;
-            item.mapData = pointed;
-            return pointed ? pointed + static_cast<std::uintptr_t>(at->inner) : 0;
+            return followed(item, item.owner, *steps);
         }
         if (const auto plus = name.find("+0x"); plus != std::string::npos)
             return offsetPlace(ue, item.owner, structure, name, plus);
@@ -282,8 +303,7 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
         std::uintptr_t data = 0;
         const std::uintptr_t entry = xm::unreal::mapEntry(access_.read, field, key, data);
         // Watched from now on, even empty: a map built again moves its elements.
-        item.mapField = field;
-        item.mapData = data;
+        item.watched.push_back({field, data});
         return entry;
     };
     item.address = address(value.field);
@@ -491,23 +511,47 @@ void Holder::raise(const Reader& ue, Item& item)
     writeNumber(access_, item.address, value.kind, std::min(max, have + max * rate));
 }
 
+// Whether the item's float reads `value`.
+bool Holder::reads(const Item& item, float value) const
+{
+    float now = 0;
+    return access_.read(item.address, &now, 4) && std::abs(now - value) < kSameFloat * std::max(1.0f, std::abs(value));
+}
+
 // A scale with own=: its field held at the game's own number times the factor while on, written only while the field
 // reads the game's number or the last one written (the game may set others for a moment: a plunge's gravity).
 void Holder::holdAroundOwn(Item& item)
 {
-    const auto reads = [this, &item](float value) {
-        float now = 0;
-        return access_.read(item.address, &now, 4) && std::abs(now - value) < kSameFloat * std::max(1.0f, std::abs(value));
-    };
     const float own = *item.value->scale->own;
     if (!item.ready())
         return;
     const float held = item.isOn() ? own * chosen(item.value->source) : own;
-    if (reads(own) || (item.held != 0 && reads(item.held))) {
+    if (reads(item, own) || (item.held != 0 && reads(item, item.held))) {
         if (held != own || item.held != 0)
             access_.write(item.address, &held, 4);
         item.held = held != own ? held : 0;
     }
+}
+
+// What the field of a value with a number holds before the switch writes it: another character, or a field found again.
+void Holder::keepOwn(Item& item)
+{
+    const ManifestValue& value = *item.value;
+    item.savedAt = item.address;
+    access_.read(item.address + keptFrom(value.kind), item.saved, keptSize(value.kind));
+    if (value.off) // what it holds may be this switch's own number, out of a save
+        std::memcpy(item.saved, &*value.off, sizeof *value.off);
+}
+
+// A value with a number while its switch is off: its own given back once, and its off= number written whenever the field
+// holds the switch's (a save made with it on, loaded with it off).
+void Holder::leaveOff(Item& item)
+{
+    const ManifestValue& value = *item.value;
+    if (item.savedAt)
+        giveBack(item);
+    else if (value.off && item.ready() && reads(item, static_cast<float>(*value.constant)))
+        access_.write(item.address, &*value.off, sizeof *value.off);
 }
 
 // A value with a number switched off: its field given what it held before (a multiplier, a speed).
@@ -551,11 +595,12 @@ void Holder::writeHeld(const Item& item)
 // A value behind a map the game rebuilt, or a native pointer that changed: found again.
 void Holder::followMoved(const Reader& ue, std::uintptr_t pawn, Item& item)
 {
-    if (!item.mapField)
-        return;
-    std::uintptr_t data = 0;
-    access_.read(item.mapField, &data, 8);
-    if (data == item.mapData)
+    const auto moved = [this](const Item::Watched& pointer) {
+        std::uintptr_t data = 0;
+        access_.read(pointer.field, &data, sizeof data);
+        return data != pointer.data;
+    };
+    if (std::ranges::none_of(item.watched, moved))
         return;
     item.lastReport.clear(); // say where it is found again
     resolve(ue, pawn, item);
@@ -573,8 +618,8 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
             holdAroundOwn(*item);
             continue;
         }
-        if (item->value && item->value->constant && !item->isOn() && item->savedAt)
-            giveBack(*item);
+        if (item->value && item->value->constant && !item->isOn())
+            leaveOff(*item);
         if (!item->value || !item->isOn()) {
             item->regenAt = {}; // a regen switched on again starts from then, owing nothing
             item->regenOwed = 0;
@@ -583,10 +628,8 @@ void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
         if (!item->ready())
             continue;
         const ManifestValue& value = *item->value;
-        if (value.constant && !value.clear && item->savedAt != item->address) {
-            item->savedAt = item->address; // another character, or a field found again: its own value is kept
-            access_.read(item->address + keptFrom(value.kind), item->saved, keptSize(value.kind));
-        }
+        if (value.constant && !value.clear && item->savedAt != item->address)
+            keepOwn(*item);
         if (!value.regen.empty()) {
             raise(ue, *item);
             continue;
@@ -786,9 +829,10 @@ void Holder::loop()
         };
         // Idle when nothing is on, once every item was found: one reported missing (a title screen's character has none)
         // is looked for again at each new character, so that it is given back. A speed other than 1 keeps watching loads.
-        // Not idle after a replace either: its items are looked for first.
+        // Not idle after a replace either: its items are looked for first. Nor with an off= line: any load may bring its
+        // switch's number back.
         if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && jobs.empty() &&
-            std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->grantedOn; }) &&
+            std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->grantedOn || (item->value && item->value->off); }) &&
             std::ranges::none_of(retired_, [](const auto& item) { return item->grantedOn != 0; }))
             continue;
         if (!ue) {

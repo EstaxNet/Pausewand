@@ -89,6 +89,8 @@ private:
     void findItems(const Reader& ue, std::uintptr_t pawn);
     void resolve(const Reader& ue, std::uintptr_t pawn, Item& item);
     void resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item);
+    void resolveInExe(Item& item);
+    std::uintptr_t followed(Item& item, std::uintptr_t from, const std::vector<std::int32_t>& steps);
     void resolveEffect(const Reader& ue, std::uintptr_t pawn, Item& item);
     bool hook(const Reader& ue); // ProcessEvent detoured once, for the speed, the effects' removal and the jobs
     void setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
@@ -96,7 +98,10 @@ private:
     void holdValues(const Reader& ue, std::uintptr_t pawn);
     void writeHeld(const Item& item); // a value switched on
     void followMoved(const Reader& ue, std::uintptr_t pawn, Item& item);
-    void giveBack(Item& item); // a value with a number, switched off
+    void keepOwn(Item& item);  // a value with a number, about to be written
+    void leaveOff(Item& item); // the same, its switch off
+    void giveBack(Item& item);
+    bool reads(const Item& item, float value) const;
     void holdAroundOwn(Item& item); // a scale line with own=
     void raise(const Reader& ue, Item& item); // a regen value's pass
     void giveOwed(const Reader& ue, Item& item); // what it owes, by the game's function

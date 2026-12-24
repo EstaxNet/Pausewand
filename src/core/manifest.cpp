@@ -823,6 +823,23 @@ void listRange(ManifestValue::Scale& scale)
             scale.step = std::min(scale.step, static_cast<double>(std::abs(factor - 1.0f)));
 }
 
+// A held value's options beside regen=, and where it is held: "" once taken, else the form the line should have.
+std::string_view takeHeldOptions(const std::optional<syntax::Row>& row, ManifestValue& value)
+{
+    if (value.inExe() && (value.scale || !value.constant || !exePath(value.field)))
+        return "hold <label> exe +0xTABLE>+0xSTEP...>+0xPLACE <kind> =<number>";
+    if (!row)
+        return {};
+    value.clear = row->flags.contains("clear");
+    if (value.clear && !value.constant)
+        return "hold <label> +clear <owner> <field> <kind> =<number>";
+    if (!row->options.contains("off"))
+        return {};
+    if (value.kind != ValueKind::Float || !value.constant || value.clear || !readNumber(row->option("off"), value.off.emplace()))
+        return "hold <label> off=<number> <owner> <field> float =<number>";
+    return {};
+}
+
 // scale <label> <owner> <field> <kind> <lowest> <highest> <step> | <factors> [offset]: a value held at a factor chosen.
 std::optional<ManifestValue> parseScale(const std::string& rest, int number, std::string& error)
 {
@@ -1045,9 +1062,6 @@ std::optional<RawField> rawField(std::string_view field)
     return RawField{.offset = offset[0], .size = bytes};
 }
 
-namespace {
-
-// The offsets of "+0x650>+0x678>+0x220", first to last; nullopt when not so written.
 std::optional<std::vector<std::int32_t>> offsetSteps(std::string_view word)
 {
     std::vector<std::string> steps;
@@ -1061,7 +1075,18 @@ std::optional<std::vector<std::int32_t>> offsetSteps(std::string_view word)
     return !steps.empty() && parseOffsets(steps, 0, offsets) ? std::optional(offsets) : std::nullopt;
 }
 
-} // namespace
+std::optional<std::vector<std::int32_t>> exePath(std::string_view field)
+{
+    const std::size_t arrow = field.find('>');
+    std::int32_t base = 0;
+    if (arrow == std::string_view::npos || !field.starts_with("+0x") || !readNumber(field.substr(3, arrow - 3), base, 16) || base <= 0 ||
+        base % kPointer)
+        return std::nullopt;
+    auto steps = offsetSteps(field.substr(arrow + 1));
+    if (steps)
+        steps->insert(steps->begin(), base);
+    return steps;
+}
 
 std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
 {
@@ -1603,6 +1628,8 @@ std::string crossLineError(const Manifest& manifest)
     // An address in the executable holds for one build of the game.
     if (manifest.build.empty() && std::ranges::any_of(manifest.choices, [](const ManifestChoice& c) { return c.set.inExe(); }))
         return "choice lines in the executable (exe) need a build line";
+    if (manifest.build.empty() && std::ranges::any_of(manifest.values, &ManifestValue::inExe))
+        return "hold lines in the executable (exe) need a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.detects, needsExe))
         return "mark lines reading a table of the executable (@0x...) need a build line";
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
@@ -1753,7 +1780,7 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
     if (const std::size_t plus = each.objectClass.find('+'); plus != std::string::npos && (plus == 0 || plus + 1 != each.objectClass.size()))
         return "each <label> <class>+: the + last, for every class deriving from it";
     if (std::ranges::any_of(args, [](const std::string& w) { return w.starts_with(ManifestEach::kPawnPath) && !pawnPath(w); }))
-        return "each ...: a number of the character's is written {pawn>+0x650>+0x678>+0x220}";
+        return "each ...: a number of the character's is written {pawn>+0x230>+0x90>+0x44}";
     if (std::string why = takeNear(args, each); !why.empty())
         return why;
     if (std::string why = takeCondition(args, each); !why.empty())
@@ -1828,7 +1855,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         std::optional<syntax::Row> row;
         if (key == "button" || key == "hold" || key == "mark") {
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
-            if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen"}, {"effect", "grant", "clear"}, error)
+            if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen", "off"}, {"effect", "grant", "clear"}, error)
                          : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map", "held"}, error)
                                          : syntax::onlyKnown(*row, {"pick", "drawn"}, {}, error)))
                 row.reset();
@@ -2294,9 +2321,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                                        : parseScale(rest, number, error);
             if (!value)
                 return std::nullopt;
-            value->clear = row && row->flags.contains("clear");
-            if (value->clear && !value->constant)
-                return bad("hold <label> +clear <owner> <field> <kind> =<number>");
+            if (const std::string_view usage = takeHeldOptions(row, *value); !usage.empty())
+                return bad(std::string(usage));
             manifest.values.push_back(std::move(*value));
         } else if (inventoryKey(key)) {
             if (!parseInventoryLine(key, rest, number, manifest.inventory ? *manifest.inventory : manifest.inventory.emplace(), error))
@@ -2338,7 +2364,7 @@ static std::string scaleUse(const ManifestValue::Scale& scale)
 
 std::string toLine(const ManifestValue& value)
 {
-    std::string regen = value.clear ? " +clear" : "";
+    std::string regen = value.clear ? " +clear" : value.off ? std::format(" off={}", *value.off) : "";
     for (const double percent : value.regen)
         regen += std::format("{}{}", regen.empty() ? " regen=" : ",", percent);
     std::string line = std::format("{} {}{} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,

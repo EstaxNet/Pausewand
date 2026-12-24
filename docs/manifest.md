@@ -168,7 +168,7 @@ menu version that reads it tells the player to update instead.
 ## Values and effects
 
 ```
-hold <label> [regen=<percent>,...] [+clear] <owner> <field> <kind> <hold> [by <function> <arguments>]
+hold <label> [regen=<percent>,...] [+clear] [off=<number>] <owner> <field> <kind> <hold> [by <function> <arguments>]
 hold <label> +effect <owner> <gameplay effect class>
 hold <label> +grant <owner> <gameplay effect class>
 ```
@@ -196,12 +196,31 @@ state of the character (bleeding, radiation), which would otherwise come back wi
 hold "No bleeding" +clear StatusAttributeSet Bleeding gas =0
 ```
 
-A field the game keeps out of reflection is given by its offset: `+0x1A4` on the owner, `MaxHealth+0x54` in a field, or
-`+0x650>+0x148`, the place 0x148 in what the owner's native pointer at 0x650 points to. The owner may be `-`, the
-character itself. Offsets move with the game's updates: the `build` line tells the player.
+With `off=<number>` (a `float` held at a number), that number is written instead: for a field the game keeps in its
+saves, which may hold the switch's own number since the last session. It is written too when such a save is loaded with
+the switch off.
 
 ```
-hold Health - +0x650>+0x148 float +0x650>+0x14C
+hold "Unlimited carry weight" off=-1 - +0x230>+0x74 float =100000
+```
+
+A field the game keeps out of reflection is given by its offset: `+0x1A4` on the owner, `MaxHealth+0x54` in a field, or
+`+0x230>+0x5C`, the place 0x5C in what the owner's native pointer at 0x230 points to. The owner may be `-`, the
+character itself; several pointers may be followed (`+0x230>+0x98>+0x40>+0x24`). Offsets move with the game's updates:
+the `build` line tells the player.
+
+```
+hold Health - +0x230>+0x5C float +0x230>+0x60
+```
+
+With `exe` for the owner, the place is reached from the executable's base, a pointer followed at each step but the last:
+for a number the game keeps in its own tables, the same for everybody. It is held at a number, needs the manifest's
+`build` line, and is left out on another build. Lines of one switch are written in their order, in one pass: here the
+steps the load is compared with before the limit whose change makes the game compare again.
+
+```
+hold "Unlimited carry weight" exe +0x1234560>+0x40>+0x10>+0x8 float =100000
+hold "Unlimited carry weight" off=-1 - +0x230>+0x74 float =100000
 ```
 
 Better, when the game has its own function that heals: `by <function> <arguments>` calls it on the owner once a
@@ -336,7 +355,7 @@ name a Bool field of the object instead of a function (a flag no function tells)
 within that many metres of the character, the others once it comes close: items picked up as the character walks by. A
 condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a last word `<number` makes
 it a count: the function returns a number, held while below that one (`0<120`: and above 0, so that only the kinds
-carried are topped up). `{pawn}`, among any arguments, is the player's character; `{pawn>+0x650>+0x678>+0x220}`, the whole number kept out of
+carried are topped up). `{pawn}`, among any arguments, is the player's character; `{pawn>+0x230>+0x90>+0x44}`, the whole number kept out of
 reflection there, each step but the last a pointer followed (the number of the item worn; -1 is none, and the call is not made). So a stock is kept topped up, one added every 2 s while fewer are carried:
 
 ```

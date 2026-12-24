@@ -18,6 +18,8 @@ date; until then, everything is under "Unreleased".
 - REDengine 3 kit: a path can name a float in an entity's component (`component(<class>):<hex>`).
 - REDengine 3 kit: a `holdeach` line can call the game's own script methods on each thing around the character (`near=5 MyPlant unless isEmpty Gather()`).
 - REDengine 3 kit: an `if` condition can name an object the entity holds: true while there is one.
+- Unreal kit: a `hold` line can hold a number the game keeps in its own tables (`exe +0x...>+0x...`).
+- Unreal kit: a `hold` line can say the number written when it goes off (`off=-1`), for a field the game keeps in its saves.
 - Free camera and Fly, Unreal games: the player's keys are read again each time they start, so a key changed in the game's settings counts at once.
 - Field of view, Unreal games: the view no longer trembles, and the degrees chosen are the degrees added. They were added once for each of the game's own camera effects.
 - Remove black bars, Unreal games: also in cutscenes that ask for their bars again at each frame. A cutscene that is a video keeps the bars of its picture.
@@ -53,13 +55,13 @@ date; until then, everything is under "Unreleased".
 - Memory kit: the things to gather around the player (plants, ores: `mark ... +gather`), on the overlay, each named by what it gives.
 - Memory kit: the markers the player set on the game's map (`map marker`), on the overlay, and Go to the map marker: to the known place nearest it.
 - Every game: the radar and the minimap may also sit at the middle of the screen's left or right side (Position, on the Overlay page).
-- Unreal kit: a held value may be behind a native pointer (`+0x650>+0x148`), and on the character itself (owner `-`).
+- Unreal kit: a held value may be behind a native pointer (`+0x230>+0x5C`), and on the character itself (owner `-`).
 - Unreal kit: listed items named by localization keys (`title=<namespace>:<key>`), their pictures given by path
   (`pictures=`), and a listed catalog that only adds (no `remove` line).
 - Unreal kit: a map from a virtual texture whose tiles are not packed (Unreal 5), read from its file as they are.
 - Unreal kit: an each line's condition may ask another object (`Class>Function`) for a count, held while below a number (`<10`), with `{pawn}` the player's character: a stock kept topped up; `0<120` tops up only what is carried.
 - Unreal kit: a map place of the manifest's own, clicked twice, sets the character down on the floor under it once the ground is in, rather than letting it fall from the data's altitude (a shelter's is its volume's middle).
-- Unreal kit: an each line's argument may be a number kept natively in the character (`{pawn>+0x650>+0x220}`: the item worn).
+- Unreal kit: an each line's argument may be a number kept natively in the character (`{pawn>+0x230>+0x44}`: the item worn).
 - Unreal kit: the overlay names an item the engine does not describe, by its number in the game's own table of texts (`title +0x2B8>...@0x1234560/32`), and `+held` leaves out the chests that hold nothing; `named` takes such a path too, with several names (`Ann|Bob`).
 - Unreal kit: a choice of factors in a table of the executable may go through lists (`...0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32`), and multiply ints.
 - Every kit with a game speed: Pause while the menu is open, a switch of the World page (off at first): the game stopped for as long as the menu is open.

@@ -106,7 +106,7 @@ std::optional<Health> healthOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 }
 
 // The character a health object belongs to: its owner (an attribute set, a stats component), or the object itself when
-// the enemies line names the characters' own class (their health kept on them: "+0x650>+0x148").
+// the enemies line names the characters' own class (their health kept on them: "+0x230>+0x5C").
 // Asked of each object rather than once of the line's class by its name: two classes may share a name.
 std::uintptr_t characterOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 {

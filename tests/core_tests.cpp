@@ -1656,15 +1656,33 @@ static void manifestParsing()
     CHECK(regen && regen->values.size() == 1 && (regen->values[0].regen == std::vector<double>{2.5}) &&
           xm::toLine(regen->values[0]) == "hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth");
     // A flag: only its bits held, a whole number of them.
-    const std::string bit = "hold \"Infinite ammo\" - +0x650>+0x13C flag =4";
+    const std::string bit = "hold \"Infinite ammo\" - +0x230>+0x3C flag =4";
     const auto flagged = parseManifest(bit + "\n", error);
     CHECK(flagged && flagged->values[0].kind == ValueKind::Flag && flagged->values[0].constant == 4.0 && xm::toLine(flagged->values[0]) == bit);
     for (const char* wrong : {"", " Most", " =0", " =1.5", " =-4"})
-        CHECK(!parseManifest(std::format("hold Ammo - +0x13C flag{}\n", wrong), error) && error.contains("flag =<whole number>"));
+        CHECK(!parseManifest(std::format("hold Ammo - +0x3C flag{}\n", wrong), error) && error.contains("flag =<whole number>"));
     // A state cleared, its old value not given back: with a number only.
-    const auto cleared = parseManifest("hold \"No bleeding\" +clear - +0x650>+0x158 float =0\n", error);
+    const auto cleared = parseManifest("hold \"No bleeding\" +clear - +0x230>+0x68 float =0\n", error);
     CHECK(cleared && cleared->values.size() == 1 && cleared->values[0].clear && cleared->values[0].owner == "-" &&
-          xm::toLine(cleared->values[0]) == "hold \"No bleeding\" +clear - +0x650>+0x158 float =0");
+          xm::toLine(cleared->values[0]) == "hold \"No bleeding\" +clear - +0x230>+0x68 float =0");
+    // A place the executable's own pointers lead to: a number held there, on its build only.
+    const std::string inExe = "hold \"Carry\" exe +0x1234560>+0x40>+0x10>+0x8 float =500";
+    const auto placed = parseManifest("build 1-2\n" + inExe + "\n", error);
+    CHECK(placed && placed->values.size() == 1 && xm::toLine(placed->values[0]) == inExe &&
+          (*xm::exePath(placed->values[0].field) == std::vector<std::int32_t>{0x1234560, 0x40, 0x10, 0x8}));
+    CHECK(!parseManifest(inExe + "\n", error) && error.contains("build line"));
+    for (const char* wrong : {"+0x1234560 float =1", "+0x1234561>+0x8 float =1", "+0x0>+0x8 float =1", "0x1234560>+0x8 float =1",
+                              "+0x1234560>0x8 float =1", "+0x1234560> float =1", "+0x1234560>+0x8 float Max", "Field float =1"})
+        CHECK(!parseManifest(std::format("build 1-2\nhold Carry exe {}\n", wrong), error) && error.contains("hold <label> exe"));
+    CHECK(!parseManifest("build 1-2\nscale Carry exe +0x1234560>+0x8 float 1 3 0.5\n", error) && error.contains("hold <label> exe"));
+    CHECK(*xm::offsetSteps("+0x230>+0x98>+0x40>+0x24") == (std::vector<std::int32_t>{0x230, 0x98, 0x40, 0x24}) &&
+          !xm::offsetSteps("+0x230>0x8") && !xm::offsetSteps("+0x230>") && !xm::offsetSteps(""));
+    // A number written when it goes off: a float held at a number only.
+    const std::string forced = "hold \"Carry\" off=-1 - +0x230>+0x74 float =500";
+    const auto off = parseManifest(forced + "\n", error);
+    CHECK(off && off->values.size() == 1 && off->values[0].off == -1.0 && xm::toLine(off->values[0]) == forced);
+    for (const char* wrong : {"off=x - +0x8 float =1", "off=1 - +0x8 float Max", "off=1 - +0x8 int32 =1", "off=1 +clear - +0x8 float =1"})
+        CHECK(!parseManifest(std::format("hold Carry {}\n", wrong), error) && error.contains("off=<number>"));
     CHECK(!parseManifest("hold H +clear A Health gas Max\n", error) && error.contains("+clear"));
     CHECK(!parseManifest("hold H +clear +effect Owner Effect_C\n", error) && error.contains("+clear"));
     // Several rates: the player's choice, rising only.
@@ -2401,13 +2419,13 @@ static void eachLines()
     CHECK(argument && !argument->eaches[0].conditionBelow && argument->eaches[0].conditionArgs.size() == 1);
     CHECK(!parseManifest("each Stock Console> AddItem 1 if Library> <5\n", error) && error.contains("a class and a function"));
     // A number kept natively in the character, among the arguments.
-    CHECK((pawnPath("{pawn>+0x650>+0x678>+0x220}") == std::vector<std::int32_t>{0x650, 0x678, 0x220}) && pawnPath("{pawn>+0x8}")->size() == 1);
+    CHECK((pawnPath("{pawn>+0x230>+0x90>+0x44}") == std::vector<std::int32_t>{0x230, 0x90, 0x44}) && pawnPath("{pawn>+0x8}")->size() == 1);
     for (const char* wrong : {"{pawn}", "{pawn>}", "{pawn>0x8}", "{pawn>+8}", "{pawn>+0x8>}", "{pawn>+0x8", "{pawn>+0x20000}", "+0x8"})
         CHECK(!pawnPath(wrong));
-    const std::string mend = "each \"No wear\" Console> Mend {pawn>+0x650>+0x220} -1000\n";
+    const std::string mend = "each \"No wear\" Console> Mend {pawn>+0x230>+0x44} -1000\n";
     const auto mended = parseManifest(mend, error);
     CHECK(mended && mended->eaches[0].onArgs.size() == 2 && toText(*mended).contains(mend));
-    CHECK(!parseManifest("each \"No wear\" Console> Mend {pawn>0x650}\n", error) && error.contains("{pawn>+0x650"));
+    CHECK(!parseManifest("each \"No wear\" Console> Mend {pawn>0x230}\n", error) && error.contains("{pawn>+0x230"));
     CHECK(!parseManifest("each A Console> Mend if Has {pawn>x}\n", error));
     // A tag line: loose gameplay tags on each object of the class while on, round-tripping as written.
     const auto tagged = parseManifest("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n", error);
