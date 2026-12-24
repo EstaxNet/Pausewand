@@ -647,6 +647,20 @@ std::optional<Placed> placedIn(std::vector<std::uint8_t>& block, const Array& pr
     return placed;
 }
 
+// `function` called with its parameters in `block`, its result made for it and dropped.
+void callWith(Call call, std::uintptr_t function, std::uintptr_t object, std::vector<std::uint8_t>& block)
+{
+    const std::uintptr_t returned = pointerAt(function + kReturnAt);
+    if (!returned) {
+        call(function, object, block.data(), nullptr);
+        return;
+    }
+    std::vector<std::uint8_t> result(std::min(typeCall<std::uint32_t>(returned, kTypeSizeSlot), kLargestBlock) + kSpare);
+    typeCall<void>(returned, kConstructSlot, result.data());
+    call(function, object, block.data(), result.data());
+    typeCall<void>(returned, kDestroySlot, result.data());
+}
+
 // One call of `function` (functionOf's for the line, 0: none), on the game's thread, as the console's executor makes its own;
 // "" when made, else why not.
 std::string callOne(Call call, std::uintptr_t function, std::uintptr_t object, const ScriptCall& line)
@@ -666,29 +680,25 @@ std::string callOne(Call call, std::uintptr_t function, std::uintptr_t object, c
     const std::optional<Array> destroyed = arrayAt(function + kDestroyedAt, kMostFunctions);
     if (!parameters || !destroyed || line.arguments.size() > parameters->count)
         return line.method + ": fewer parameters than given";
-    std::vector<std::uint8_t> block(size + kSpare), result; // zero, as the engine's own
+    std::vector<std::uint8_t> block(size + kSpare); // zero, as the engine's own
     const std::optional<Placed> placed = placedIn(block, *parameters), released = placedIn(block, *destroyed);
     if (!placed || !released) // before anything is made in the block
         return line.method + ": its parameters are kept in a way not known";
+    std::string unread; // an argument the engine could not read: the call is not made with a zero in its place
     for (std::size_t i = 0; i < placed->size(); ++i) {
         const auto& [property, at] = (*placed)[i];
         typeCall<void>(property, kConstructSlot, at);
         if (i < line.arguments.size()) {
             const Text text{line.arguments[i].c_str(), static_cast<std::uint32_t>(line.arguments[i].size() + 1)};
-            typeCall<bool>(property, kParseSlot, at, &text);
+            if (!typeCall<bool>(property, kParseSlot, at, &text) && unread.empty())
+                unread = std::format("{}: {} is not a value of its parameter {}", line.method, line.arguments[i], i + 1);
         }
     }
-    const std::uintptr_t returned = pointerAt(function + kReturnAt);
-    if (returned) {
-        result.resize(std::min(typeCall<std::uint32_t>(returned, kTypeSizeSlot), kLargestBlock) + kSpare);
-        typeCall<void>(returned, kConstructSlot, result.data());
-    }
-    call(function, object, block.data(), returned ? result.data() : nullptr);
-    if (returned)
-        typeCall<void>(returned, kDestroySlot, result.data());
+    if (unread.empty())
+        callWith(call, function, object, block);
     for (const auto& [property, at] : *released)
         typeCall<void>(property, kReleaseSlot, at);
-    return {};
+    return unread;
 }
 
 } // namespace

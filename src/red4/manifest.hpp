@@ -50,6 +50,9 @@
 //                                            what they set is kept; its off calls (after " / ", if any) once
 //                                            at its turning off
 //                                            ("Infinite health": the health pool set to its most)
+//     hold [world] <label> near=<metres> [every=<ms>] [each=<words>] <query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls>   its calls
+//                                            run for each thing found that close to the character, named as a mark line's:
+//                                            $each in them; nothing kept from one run to the next, no off calls
 //     choice [world] <label> <options> <on calls> / <off calls>   a choice on the Player page, or the World page, among
 //                                            factors ("1,1.5,2,3": shown ×1, ×1.5..., the first 1) or amounts added
 //                                            ("+0,50,100": shown +0, +50..., the first 0). The first is the game's own:
@@ -145,6 +148,21 @@
 
 namespace xm::red4 {
 
+// What a mark, or a hold with near=, names around the character.
+struct Things {
+    std::string query;                // a TSQ_ function giving the targeting system's search query
+    std::vector<std::string> classes; // only entities of these classes (or their children); none: all
+    std::string only, unless;         // Bool getters without arguments, or properties: only the entities true to `only`
+                                      // ("IsBoss"), those true to `unless` left out ("IsEmpty")
+};
+
+// A mark line: one switch of the Overlay page.
+struct MarkLine : Things {
+    std::string label, icon;
+    bool hostile = false, treasure = false;
+    bool pins = false; // instead of a query: the map pin lines' points not done yet (their +done kinds)
+};
+
 struct Line {
     std::string label;
     std::string call;
@@ -159,24 +177,17 @@ struct Line {
     std::string items;  // a button's items=: a group of the Add items page, its calls run for each of its records ({key})
     std::string pick;   // a button's pick= (syntax::knownPick): one option of that choice row rather than a row
     bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
+    float within = 0;   // a hold's near=, in metres: its calls run for each of `things` within it, kEachThing the thing; 0 none
+    Things things;
 };
+
+inline constexpr std::string_view kEachThing = "$each"; // in a hold's calls with near=: the thing they run for
 
 // A choice's on calls for its option of that value, its {factor}, {bonus}, {inverse} and {inverse100}, or {amount}, filled
 // in.
 std::string choiceCalls(const Line& choice, float value);
 // A choice's option as the menu shows it: "×1.5", "+50".
 std::string choiceName(const Line& choice, float value);
-
-// A mark line: one switch of the Overlay page.
-struct MarkLine {
-    std::string label, icon;
-    std::string query;                // a TSQ_ function giving the targeting system's search query
-    std::vector<std::string> classes; // only entities of these classes (or their children); none: all
-    std::string only, unless;         // Bool getters without arguments, or properties: only the entities true to `only`
-                                      // ("IsBoss"), those true to `unless` left out ("IsEmpty")
-    bool hostile = false, treasure = false;
-    bool pins = false; // instead of a query: the map pin lines' points not done yet (their +done kinds)
-};
 
 // The Map tab's one layer: the city drawn from above from the model of the game's own map screen (red4/city_map), a
 // square of the world cut in tiles, each level half as detailed as the one before.

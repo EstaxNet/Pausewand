@@ -96,16 +96,27 @@ void later(std::function<void()> work)
 
 constexpr int kCallWaitMs = 3000; // the game ticks many times a second; paused for longer, the call is dropped
 
+// A row's calls refused, said in the log ("" for `what`: said already); false.
+bool refused(const std::string& what, const std::string& why)
+{
+    if (!what.empty())
+        say(std::format("{}: refused{}", what, why.empty() ? "" : ": " + why));
+    return false;
+}
+
 // The calls of a row, one after the other at one tick (with what the row keeps between its runs, if any); false at the
 // first refused, said in the log.
 bool callsRun(const std::string& text, const std::string& what, xm::red4::Kept* kept = nullptr)
 {
     std::string out;
-    if (xm::red4::run(xm::red4::calls(text), out, kCallWaitMs, kept))
-        return true;
-    if (!what.empty()) // "": refused already said
-        say(std::format("{}: refused{}", what, out.empty() ? "" : ": " + out));
-    return false;
+    return xm::red4::run(xm::red4::calls(text), out, kCallWaitMs, kept) || refused(what, out);
+}
+
+// A hold's calls with near=, run for each of its things around the character.
+bool eachRun(const xm::red4::Line& line, const std::string& what)
+{
+    std::string out;
+    return xm::red4::runEach({line.things, line.within}, xm::red4::calls(line.call), out) || refused(what, out);
 }
 
 // ---- Switches: the host flips each bool; the worker runs the row's on or off calls when it differs from what it last
@@ -275,10 +286,14 @@ void applyHold(Toggle& toggle, float wanted, bool paused)
     toggle.ran = true;
     toggle.due = now + (toggle.line->every ? std::chrono::milliseconds(toggle.line->every) : kTogglesEvery);
     // Said once when its calls start being refused, not at every pass.
-    const bool ran = callsRun(onCalls(toggle, wanted), toggle.given ? "" : toggle.line->label, &toggle.kept);
+    const std::string what = toggle.given ? "" : toggle.line->label;
+    const bool around = toggle.line->within > 0; // near=
+    const bool ran = around ? eachRun(*toggle.line, what) : callsRun(onCalls(toggle, wanted), what, &toggle.kept);
     if (!ran && !toggle.given)
         xm::modules::sayRefused(g_host, toggle.line->label);
-    toggle.given = !ran; // here: refused already said
+    // Here: refused already said. With near=, said until turned off: the things around change at every step, and one refused
+    // would be said again each time it is met.
+    toggle.given = !ran || (toggle.given && around);
 }
 
 // A switch or a choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls (a choice's with that
@@ -711,7 +726,7 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
     if (mark.pins)
         return pinPoints(line, range, points, error);
     std::vector<xm::red4::Target> targets;
-    if (!xm::red4::readTargets({mark.query, static_cast<float>(range), mark.classes, mark.only, mark.unless, mark.hostile}, targets, error))
+    if (!xm::red4::readTargets({mark, static_cast<float>(range), mark.hostile}, targets, error))
         return false;
     for (const xm::red4::Target& target : targets) {
         overlay::Point point{target.x, target.y, target.z};

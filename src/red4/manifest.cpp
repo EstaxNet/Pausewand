@@ -59,6 +59,7 @@ constexpr std::string_view kFactor = "factor", kBonus = "bonus", kInverse = "inv
 constexpr std::string_view kOfAFactor[] = {kFactor, kBonus, kInverse, kInverse100};
 constexpr std::string_view kHeld = "hold"; // a choice's flag: its on calls run at every pass, as a hold's
 constexpr std::string_view kEach = "each"; // an option of a hold or a held choice, and its placeholder: its calls for each word
+constexpr std::string_view kNear = "near"; // an option of a hold: its calls for each thing that close to the character
 constexpr std::string_view kItems = "items"; // a button's option: its calls run for each record of that group, {key} each one's
 constexpr std::string_view kKey = "key";
 constexpr std::string_view kPlace = "place"; // a button's flag: its last call gives where the character goes
@@ -172,6 +173,13 @@ bool onOffRead(const std::string& calls, const std::string& off, bool keptBetwee
     return callsRead(calls, why, known) && (off.empty() || callsRead(off, why, known));
 }
 
+// The calls of a hold with near=: $each is the thing, the rest kept in their order, as a button's; no off calls.
+bool eachRead(const std::string& calls, const std::string& off, std::string& why)
+{
+    std::set<std::string> known{std::string(kEachThing)};
+    return callsRead(calls, why, known) && off.empty();
+}
+
 std::string trimmed(std::string_view text)
 {
     const std::size_t first = text.find_first_not_of(" \t");
@@ -180,12 +188,17 @@ std::string trimmed(std::string_view text)
     return std::string(text.substr(first, text.find_last_not_of(" \t") - first + 1));
 }
 
-// A mark line's target, after its label and options: "pins", or "<TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>]", read
-// word by word into `mark`; false when it is not that. A getter's "()" may be written or not (REDengine 3's lines write none).
-bool markTarget(std::string_view payload, MarkLine& mark)
+// Names separated by commas, or one: letters, digits, _ and commas only.
+bool listOfNames(std::string_view word)
 {
-    if (payload == "pins")
-        return mark.pins = true;
+    return std::ranges::all_of(word, [](unsigned char c) { return std::isalnum(c) || c == '_' || c == ','; });
+}
+
+// The things a mark or a hold with near= names, "<TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>]", read word by word
+// into `things`, what follows them in `after`; false when it is not that. A getter's "()" may be written or not (REDengine 3's
+// lines write none).
+bool thingsNamed(std::string_view payload, Things& things, std::string& after)
+{
     constexpr std::string_view kCall = "()"; // after the getter's name
     std::istringstream words{std::string(payload)};
     std::string word, classes;
@@ -193,14 +206,14 @@ bool markTarget(std::string_view payload, MarkLine& mark)
         if (!(words >> word))
             word.clear();
     };
-    if (!(words >> mark.query) || !mark.query.starts_with("TSQ_") || !identifier(mark.query))
+    if (!(words >> things.query) || !things.query.starts_with("TSQ_") || !identifier(things.query))
         return false;
     next();
-    if (word != "if" && word != "unless") {
+    if (word != "if" && word != "unless" && listOfNames(word)) {
         classes = word;
         next();
     }
-    for (const auto& [condition, kept] : {std::pair{"if", &mark.only}, std::pair{"unless", &mark.unless}}) {
+    for (const auto& [condition, kept] : {std::pair{"if", &things.only}, std::pair{"unless", &things.unless}}) {
         if (word != condition)
             continue;
         next();
@@ -209,16 +222,37 @@ bool markTarget(std::string_view payload, MarkLine& mark)
             return false;
         next();
     }
-    if (!word.empty())
-        return false; // a word that is no condition (a space in the classes), or anything after them
+    if (std::getline(words, after, '\0'); !word.empty()) // to the end: calls may go on on continuation lines
+        after = word + after;
     for (std::size_t from = 0; !classes.empty() && from <= classes.size();) {
         const std::size_t comma = std::min(classes.find(',', from), classes.size());
         const std::string name = classes.substr(from, comma - from);
         if (!identifier(name))
             return false;
-        mark.classes.push_back(name);
+        things.classes.push_back(name);
         from = comma + 1;
     }
+    return true;
+}
+
+// A mark line's target, after its label and options: "pins", or things with nothing after them (a space in the classes).
+bool markTarget(std::string_view payload, MarkLine& mark)
+{
+    if (payload == "pins")
+        return mark.pins = true;
+    std::string after;
+    return thingsNamed(payload, mark, after) && after.empty();
+}
+
+// A hold's near= (none: true, nothing changed): the metres, then in its payload the things its calls run for, `calls` those left.
+bool nearRead(const std::string& metres, std::string& calls, Line& hold)
+{
+    if (metres.empty())
+        return true;
+    std::string after;
+    if (!readNumber(metres, hold.within) || !std::isfinite(hold.within) || hold.within <= 0 || !thingsNamed(calls, hold.things, after))
+        return false;
+    calls = after;
     return true;
 }
 
@@ -229,8 +263,9 @@ bool uses(const std::string& calls, std::string_view name)
 }
 
 // A hold's or a held choice's each= ("WeaponRight,WeaponLeft"): its calls written once for each of those words, {each} the
-// word, what they keep kept apart ("$id", then "$id_2"). False when there is {each} without words, or words without it.
-bool repeated(const std::string& given, std::string& on, std::string& off)
+// word, what they keep kept apart ("$id", then "$id_2"), but `shared` (near='s $each), the same for all. False when there is
+// {each} without words, or words without it.
+bool repeated(const std::string& given, std::string& on, std::string& off, std::string_view shared = {})
 {
     if (given.empty())
         return !uses(on, kEach) && !uses(off, kEach);
@@ -246,8 +281,10 @@ bool repeated(const std::string& given, std::string& on, std::string& off)
             std::string one = fill(*calls, {{std::string(kEach), words[n]}});
             const auto named = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
             for (std::size_t at = one.find('$'); n && at != std::string::npos; at = one.find('$', at)) {
+                const std::size_t from = at;
                 at = static_cast<std::size_t>(std::find_if_not(one.begin() + static_cast<std::ptrdiff_t>(at) + 1, one.end(), named) - one.begin());
-                one.insert(at, std::format("_{}", n + 1));
+                if (one.substr(from, at - from) != shared)
+                    one.insert(at, std::format("_{}", n + 1));
             }
             all += (n ? "; " : "") + one;
         }
@@ -363,15 +400,20 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const bool periodRead = !row || periodOf(row->option("every"), every);
             // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
             auto [calls, off] = row && hold ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
-            if (!row || !syntax::onlyKnown(*row, {hold ? "every" : "pick", hold ? kEach : kItems}, {hold ? "" : kPlace}, why) ||
-                !periodRead || !repeated(row->option(std::string(kEach)), calls, off) || !onOffRead(calls, off, hold, why))
-                return said(hold ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>]"
+            Line made;
+            if (!row || !syntax::onlyKnown(*row, {hold ? "every" : "pick", hold ? kEach : kItems, hold ? kNear : ""}, {hold ? "" : kPlace}, why) ||
+                !periodRead || !nearRead(row->option(std::string(kNear)), calls, made) ||
+                !repeated(row->option(std::string(kEach)), calls, off, made.within > 0 ? kEachThing : "") ||
+                !(made.within > 0 ? eachRead(calls, off, why) : onOffRead(calls, off, hold, why)))
+                return said(hold ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>], or "
+                                   "hold [world] <label> near=<metres> [every=<ms>] [each=<words>] <TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls, with $each>"
                                  : "button [world] <label> [+place] [items=<group>] [pick=time|weather|season] <calls>");
             if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
                 return bad(syntax::kPickUsage);
             auto& lines = hold ? onPage(*row, manifest.holds, manifest.worldHolds) : onPage(*row, manifest.calls, manifest.worldCalls);
             lines.push_back({.label = row->label, .call = calls, .off = off, .every = every, .order = order,
-                             .place = row->flags.contains(std::string(kPlace)), .items = row->option(std::string(kItems)), .pick = row->option("pick")});
+                             .place = row->flags.contains(std::string(kPlace)), .items = row->option(std::string(kItems)), .pick = row->option("pick"),
+                             .within = made.within, .things = std::move(made.things)});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();
@@ -420,8 +462,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "treasure"}, why);
             if (!row || row->option("icon").empty())
                 return said(usage);
-            MarkLine mark{.label = row->label, .icon = row->option("icon"), .hostile = row->flags.contains("hostile"),
-                          .treasure = row->flags.contains("treasure")};
+            MarkLine mark;
+            mark.label = row->label;
+            mark.icon = row->option("icon");
+            mark.hostile = row->flags.contains("hostile");
+            mark.treasure = row->flags.contains("treasure");
             if (!markTarget(row->payload, mark))
                 return bad(usage);
             manifest.marks.push_back(std::move(mark));

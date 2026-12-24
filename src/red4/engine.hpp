@@ -4,6 +4,8 @@
 // REDengine 4: the game's own functions, found through the engine's registry and run on the game's thread.
 #pragma once
 
+#include "red4/manifest.hpp"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -126,23 +128,26 @@ bool readCarried(std::vector<Carried>& carried, std::string& error);
 struct Target {
     float x = 0, y = 0, z = 0;
     std::uintptr_t object = 0; // its entity, for telling one from another (an id, not to be followed)
+    Bytes handle{};            // its entity's handle, without a reference: good on the game's thread, at that tick only
     std::string name;          // its GetDisplayName in the game's language, "" when it has none
     std::uint64_t record = 0;  // an item lying on the ground: its record's TweakDBID (named by the catalog); 0 otherwise
     float health = -1;         // its health, 0 to 1, when asked (TargetSearch::health); -1 when it has none
 };
-// What to look for: a search query's finds (`query`, a TSQ_ function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) within `range`
-// metres of the character, seen or not; only those of `classes` (or their children) when some are given, and not those
-// whose Bool getter, or property, `unless` ("IsEmpty") is true; `health`: their health read too (a character's).
+// What to look for: the things a manifest line names within `range` metres of the character, seen or not; `health`: their
+// health read too (a character's).
 struct TargetSearch {
-    std::string query;
+    Things things;
     float range = 0;
-    std::vector<std::string> classes;
-    std::string only, unless; // MarkLine's
     bool health = false;
 };
 // What `search` finds, at the game's next tick; false and `error` when the game did not answer, has no targeting
 // system, or none of the entities found has one of the getters asked.
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error);
+
+// Runs these calls (as run) for each thing `search` finds, at the game's next tick, kEachThing the thing in them; what they
+// keep is each one's own, given back after it. One refused stops its thing's calls, not the others'. False, `out` saying the
+// first refused, or why there was no search.
+bool runEach(const TargetSearch& search, const std::vector<std::string>& calls, std::string& out);
 
 // A fast travel point the player knows: its name in the game's language, where its pin stands on the game's map.
 struct TravelPoint {

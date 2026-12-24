@@ -3768,6 +3768,25 @@ static void red4Manifest()
                             "choice A +held 1,2 S.Set({factor}) / S.Off()\n",           // an unknown flag
                             "choice A +hold 1,2 S.Set({factor})\n"})                    // no off calls
         CHECK(!red4Lines(bad) && error.find("choice") != std::string::npos);
+    // near=: a hold's calls for each thing around the character, named as a mark line's, $each the thing.
+    const auto around = red4Lines("hold \"Auto loot\" near=4.5 every=300 TSQ_ALL gameBag,gameDrop if IsFull unless IsQuest() $t = S.Of($each); S.Take($t, player) if $each.IsDead() == 0\n"
+                                  "hold world Open near=2 TSQ_ALL $each.Open()\nhold Plain S.On(player)\n");
+    CHECK(around && around->holds.size() == 2 && around->worldHolds.size() == 1);
+    if (around && around->holds.size() == 2 && around->worldHolds.size() == 1) {
+        const auto& loot = around->holds[0];
+        CHECK(near(loot.within, 4.5f) && loot.every == 300 && loot.things.query == "TSQ_ALL" && loot.things.only == "IsFull" && loot.things.unless == "IsQuest" &&
+              loot.things.classes == std::vector<std::string>({"gameBag", "gameDrop"}) && loot.call.starts_with("$t = S.Of($each)") && loot.off.empty());
+        CHECK(around->worldHolds[0].call == "$each.Open()" && around->worldHolds[0].things.classes.empty() && around->holds[1].within == 0);
+    }
+    // Its calls on continuation lines all kept; with each=, $each the same thing for every word, the rest kept apart.
+    const auto more = red4Lines("hold A near=4 TSQ_ALL\n  $a = S.Of($each)\n  S.Take($a, player)\n"
+                                "hold B near=4 each=Left,Right TSQ_ALL $t = S.Of($each, {each}); S.Take($t)\n");
+    CHECK(more && more->holds.size() == 2 && xm::red4::calls(more->holds[0].call).size() == 2 &&
+          more->holds[1].call == "$t = S.Of($each, Left); S.Take($t); $t_2 = S.Of($each, Right); S.Take($t_2)");
+    for (const char* bad : {"hold A near=0 TSQ_ALL S.Take($each)\n", "hold A near=x TSQ_ALL S.Take($each)\n", "hold A near=4 S.Take($each)\n",
+                            "hold A near=4 TSQ_ALL gameBag\n", "hold A near=4 TSQ_ALL S.Take($other)\n", "hold A S.Take($each)\n",
+                            "hold A near=4 TSQ_ALL S.Take($each) / S.Off()\n", "hold A near=4 TSQ_ALL if S.Take($each)\n", "button A near=4 TSQ_ALL S.Take($each)\n"})
+        CHECK(!red4Lines(bad) && !error.empty());
     // {inverse}: 1 / the factor (a time where smaller is faster), printed as the float reads back.
     const auto inverse = red4Lines("choice Reload 1,2,3 $m = S.Make(ReloadTime, Multiplier, {inverse}) / ?S.Remove(playerid, $m)\n");
     CHECK(inverse && !inverse->choices[0].held && xm::red4::choiceCalls(inverse->choices[0], 2) == "$m = S.Make(ReloadTime, Multiplier, 0.5)" &&

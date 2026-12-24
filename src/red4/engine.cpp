@@ -5,7 +5,6 @@
 
 #include "core/path_text.hpp"
 #include "core/read_number.hpp"
-#include "red4/manifest.hpp"
 
 #include <windows.h>
 
@@ -1804,8 +1803,8 @@ static float healthOf(std::uintptr_t rtti, std::uintptr_t system, std::uintptr_t
 }
 
 // A target part's entity (gametargetingTargetPartInfo.GetComponent, then its GetEntity), the part's `size` bytes at
-// `part`; 0 when none.
-static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent, std::uintptr_t part, std::uint64_t size)
+// `part`: its handle, all zeros when none.
+static Bytes entityOf(std::uintptr_t rtti, std::uintptr_t getComponent, std::uintptr_t part, std::uint64_t size)
 {
     std::vector<Value> self(1);
     std::memcpy(self[0].data(), reinterpret_cast<const void*>(part), size);
@@ -1813,93 +1812,100 @@ static std::uintptr_t entityOf(std::uintptr_t rtti, std::uintptr_t getComponent,
     std::string ignored;
     if (!invoke(rtti, getComponent, 0, self, component, ignored) || !objectOf(component) ||
         !callBare(rtti, objectOf(component), "GetEntity", entity))
-        return 0;
-    return objectOf(entity);
+        return {};
+    return entity;
+}
+
+// What `search` finds, on the game's thread; false and `error` as readTargets.
+static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vector<Target>& targets, std::string& error)
+{
+    const auto& [things, range, health] = search;
+    const auto& [query, classes, only, unless] = things;
+    std::uintptr_t klass = 0;
+    const std::uintptr_t system = rtti ? systemNamed(rtti, "gametargetingTargetingSystem", klass) : 0;
+    const std::uintptr_t parts = system ? classFunction(klass, nameHash("GetTargetParts")) : 0;
+    const std::uintptr_t partClass = rtti ? classNamed(rtti, "gametargetingTargetPartInfo") : 0;
+    const std::uintptr_t component = partClass ? classFunction(partClass, nameHash("GetComponent")) : 0;
+    const std::optional<Bytes> player = parts ? playerHandle(rtti, error) : std::nullopt;
+    if (!parts || !component || !player || half(parts + kFuncParamCount) != 3 || half(component + kFuncParamCount) != 1) {
+        if (error.empty())
+            error = "no gametargetingTargetingSystem.GetTargetParts or gametargetingTargetPartInfo.GetComponent";
+        return false;
+    }
+    const std::optional<std::vector<std::uintptr_t>> wanted = wantedClasses(rtti, classes, error);
+    std::vector<Value> values(3);
+    std::uintptr_t queryType = 0;
+    if (!wanted || !targetQuery(rtti, query, range, values[1], queryType, error))
+        return false;
+    const auto dropQuery = [&] { callVirtual(queryType, kTypeDestruct, reinterpret_cast<std::uint64_t>(values[1].data())); };
+    std::memcpy(values[0].data(), player->data(), player->size());
+    const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[2].data());
+    const std::uintptr_t arrayType = word(pointers(word(parts + kFuncParams), 3)[2]);
+    const std::uintptr_t partType = word(pointers(word(component + kFuncParams), 1)[0]);
+    const std::uint64_t partSize = callVirtual(partType, kTypeGetSize, 0);
+    if (partSize == 0 || partSize > kValueSize) {
+        dropQuery();
+        error = "gametargetingTargetPartInfo is larger than an argument's room";
+        return false;
+    }
+    Bytes unused{};
+    const bool listed = invoke(rtti, parts, system, values, unused, error) && error.empty();
+    const std::uintptr_t entries = listed ? word(array) : 0;
+    const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
+    targets.clear();
+    std::uintptr_t poolsClass = 0; // the stat pools system, looked up once for every health bar asked
+    const std::uintptr_t pools = health ? systemNamed(rtti, "gameStatPoolsSystem", poolsClass) : 0;
+    const std::uintptr_t getPool = pools ? classFunction(poolsClass, nameHash("GetStatPoolValue")) : 0;
+    struct Condition {
+        const std::string& getter;
+        bool left;                          // its answer that leaves the entity out
+        bool asked = false, answered = false; // of an entity, by one
+    } conditions[] = {{only, false}, {unless, true}};
+    // Whether an entity's answer leaves it out: not a boss, a container emptied. One without the getter is no boss.
+    const auto leaves = [&](Condition& condition, std::uintptr_t object) {
+        if (condition.getter.empty())
+            return false;
+        const std::optional<bool> answer = truthOf(rtti, object, condition.getter);
+        condition.asked = true;
+        condition.answered = condition.answered || answer;
+        return answer.value_or(false) == condition.left;
+    };
+    for (std::uint32_t i = 0; entries && i < count; ++i) {
+        const Bytes entity = entityOf(rtti, component, entries + i * partSize, partSize);
+        const std::uintptr_t object = objectOf(entity);
+        Bytes place{};
+        if (!object || object == objectOf(*player))
+            continue; // the character itself, in every query
+        if (std::ranges::any_of(targets, [&](const Target& t) { return t.object == object; }))
+            continue; // another of its parts (a character has several): one mark per entity
+        if (!wanted->empty() && std::ranges::none_of(*wanted, [&](std::uintptr_t c) { return derivesFrom(classOf(object), c); }))
+            continue;
+        if (std::ranges::any_of(conditions, [&](Condition& condition) { return leaves(condition, object); }))
+            continue;
+        if (!callBare(rtti, object, "GetWorldPosition", place))
+            continue;
+        Target target;
+        std::memcpy(&target.x, place.data(), 3 * sizeof(float));
+        target.object = object;
+        target.handle = entity;
+        nameTarget(rtti, object, target);
+        if (health)
+            target.health = healthOf(rtti, pools, getPool, object);
+        targets.push_back(target);
+    }
+    callVirtual(arrayType, kTypeDestruct, array); // freed either way
+    dropQuery();
+    for (const Condition& condition : conditions)
+        if (listed && condition.asked && !condition.answered) { // a mistaken getter name: said, not every entity kept silently
+            error = std::format("no {}() without arguments nor such a property on what {} finds", condition.getter, query);
+            return false;
+        }
+    return listed;
 }
 
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error)
 {
-    const auto& [query, range, classes, only, unless, health] = search;
-    return readAtTick(error, [&](std::uintptr_t rtti) {
-        std::uintptr_t klass = 0;
-        const std::uintptr_t system = rtti ? systemNamed(rtti, "gametargetingTargetingSystem", klass) : 0;
-        const std::uintptr_t parts = system ? classFunction(klass, nameHash("GetTargetParts")) : 0;
-        const std::uintptr_t partClass = rtti ? classNamed(rtti, "gametargetingTargetPartInfo") : 0;
-        const std::uintptr_t component = partClass ? classFunction(partClass, nameHash("GetComponent")) : 0;
-        const std::optional<Bytes> player = parts ? playerHandle(rtti, error) : std::nullopt;
-        if (!parts || !component || !player || half(parts + kFuncParamCount) != 3 || half(component + kFuncParamCount) != 1) {
-            if (error.empty())
-                error = "no gametargetingTargetingSystem.GetTargetParts or gametargetingTargetPartInfo.GetComponent";
-            return false;
-        }
-        const std::optional<std::vector<std::uintptr_t>> wanted = wantedClasses(rtti, classes, error);
-        std::vector<Value> values(3);
-        std::uintptr_t queryType = 0;
-        if (!wanted || !targetQuery(rtti, query, range, values[1], queryType, error))
-            return false;
-        const auto dropQuery = [&] { callVirtual(queryType, kTypeDestruct, reinterpret_cast<std::uint64_t>(values[1].data())); };
-        std::memcpy(values[0].data(), player->data(), player->size());
-        const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[2].data());
-        const std::uintptr_t arrayType = word(pointers(word(parts + kFuncParams), 3)[2]);
-        const std::uintptr_t partType = word(pointers(word(component + kFuncParams), 1)[0]);
-        const std::uint64_t partSize = callVirtual(partType, kTypeGetSize, 0);
-        if (partSize == 0 || partSize > kValueSize) {
-            dropQuery();
-            error = "gametargetingTargetPartInfo is larger than an argument's room";
-            return false;
-        }
-        Bytes unused{};
-        const bool listed = invoke(rtti, parts, system, values, unused, error) && error.empty();
-        const std::uintptr_t entries = listed ? word(array) : 0;
-        const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
-        targets.clear();
-        std::uintptr_t poolsClass = 0; // the stat pools system, looked up once for every health bar asked
-        const std::uintptr_t pools = health ? systemNamed(rtti, "gameStatPoolsSystem", poolsClass) : 0;
-        const std::uintptr_t getPool = pools ? classFunction(poolsClass, nameHash("GetStatPoolValue")) : 0;
-        struct Condition {
-            const std::string& getter;
-            bool left;                          // its answer that leaves the entity out
-            bool asked = false, answered = false; // of an entity, by one
-        } conditions[] = {{only, false}, {unless, true}};
-        // Whether an entity's answer leaves it out: not a boss, a container emptied. One without the getter is no boss.
-        const auto leaves = [&](Condition& condition, std::uintptr_t object) {
-            if (condition.getter.empty())
-                return false;
-            const std::optional<bool> answer = truthOf(rtti, object, condition.getter);
-            condition.asked = true;
-            condition.answered = condition.answered || answer;
-            return answer.value_or(false) == condition.left;
-        };
-        for (std::uint32_t i = 0; entries && i < count; ++i) {
-            const std::uintptr_t object = entityOf(rtti, component, entries + i * partSize, partSize);
-            Bytes place{};
-            if (!object || object == objectOf(*player))
-                continue; // the character itself, in every query
-            if (std::ranges::any_of(targets, [&](const Target& t) { return t.object == object; }))
-                continue; // another of its parts (a character has several): one mark per entity
-            if (!wanted->empty() && std::ranges::none_of(*wanted, [&](std::uintptr_t c) { return derivesFrom(classOf(object), c); }))
-                continue;
-            if (std::ranges::any_of(conditions, [&](Condition& condition) { return leaves(condition, object); }))
-                continue;
-            if (!callBare(rtti, object, "GetWorldPosition", place))
-                continue;
-            Target target;
-            std::memcpy(&target.x, place.data(), 3 * sizeof(float));
-            target.object = object;
-            nameTarget(rtti, object, target);
-            if (health)
-                target.health = healthOf(rtti, pools, getPool, object);
-            targets.push_back(target);
-        }
-        callVirtual(arrayType, kTypeDestruct, array); // freed either way
-        dropQuery();
-        for (const Condition& condition : conditions)
-            if (listed && condition.asked && !condition.answered) { // a mistaken getter name: said, not every entity kept silently
-                error = std::format("no {}() without arguments nor such a property on what {} finds", condition.getter, query);
-                return false;
-            }
-        return listed;
-    });
+    return readAtTick(error, [&](std::uintptr_t rtti) { return targetsNow(rtti, search, targets, error); });
 }
 
 bool readCamera(Camera& camera, std::string& error)
@@ -2185,16 +2191,49 @@ unsigned stalls()
     return g_stalls.load();
 }
 
-bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs, Kept* kept, std::optional<double>* last,
-         Bytes* lastBytes)
+// A row's calls read; none, `error` saying why, when one is no call.
+static std::optional<std::vector<Guarded>> guardedCalls(const std::vector<std::string>& texts, std::string& error)
 {
     std::vector<Guarded> calls;
     for (const std::string& text : texts) {
-        std::optional<Guarded> call = parseGuarded(text, out);
+        std::optional<Guarded> call = parseGuarded(text, error);
         if (!call)
-            return false;
+            return std::nullopt;
         calls.push_back(std::move(*call));
     }
+    return calls;
+}
+
+bool runEach(const TargetSearch& search, const std::vector<std::string>& texts, std::string& out)
+{
+    const auto calls = guardedCalls(texts, out);
+    return calls && readAtTick(out, [&](std::uintptr_t rtti) {
+        std::vector<Target> targets;
+        if (!targetsNow(rtti, search, targets, out))
+            return false;
+        for (const Target& target : targets) {
+            // Its handle's bytes without a reference (type 0: nothing given back): the world holds the thing during the tick.
+            Variables variables{{std::string(kEachThing), {target.handle, 0, false}}};
+            std::string error;
+            for (std::size_t i = 0; i < calls->size(); ++i)
+                if (!performGuarded((*calls)[i], error, variables)) {
+                    if (out.empty()) // the first refused, the other things' calls made all the same
+                        out = texts[i] + ": " + error;
+                    break;
+                }
+            giveBackAll(variables);
+        }
+        return out.empty();
+    });
+}
+
+bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs, Kept* kept, std::optional<double>* last,
+         Bytes* lastBytes)
+{
+    const auto read = guardedCalls(texts, out);
+    if (!read)
+        return false;
+    const std::vector<Guarded>& calls = *read;
     if (!g_tick) {
         out = "not installed";
         return false;
