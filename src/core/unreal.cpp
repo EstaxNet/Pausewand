@@ -9,10 +9,9 @@
 namespace xm::unreal {
 namespace {
 
-// UObjectBase (its InternalIndex, kInternalIndex, is in the header)
+// UObjectBase (its InternalIndex and OuterPrivate, kInternalIndex and kOuter, are in the header)
 constexpr std::size_t kClass = 0x10;
 constexpr std::size_t kName = 0x18;
-constexpr std::size_t kOuter = 0x20;
 // FUObjectArray::ObjObjects, its fields relative to the chunk table's: max elements, elements, max chunks, chunks; and
 // in an item, the object and its flags.
 struct ArrayLayout {

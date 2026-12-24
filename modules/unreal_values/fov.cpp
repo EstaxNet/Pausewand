@@ -6,16 +6,20 @@
 // BlueprintModifyCamera, through ProcessEvent. One of the engine's own base modifiers is added to the camera manager
 // (again after each load, which makes a new one), and the ProcessEvent detour adds the chosen degrees to the FOV that
 // event gives back (calls::addAfter). The game's code is untouched and its own changes of view (aiming, sprinting) are
-// kept, the degrees added on top. Cutscenes go through the same camera manager, and get them too. A game whose view
-// moves each frame part of the way from the one of the frame before (two seen, a third of the way) would pile the
-// degrees up (165 seen): there only that part is added, measured once (probe). A game whose camera system of its own
-// never asks the modifiers, or whose view does not settle so, gets the choice greyed out.
+// kept, the degrees added on top. Cutscenes go through the same camera manager, and get them too. A game's own modifiers
+// go through the same event in the same frame (four of them seen, 2026-12-24): the degrees are added at ours alone, else
+// they pile up. A game whose camera system of its own never asks the modifiers gets the choice greyed out.
+//
+// The black bars are taken away there too: a cutscene can write its camera's bConstrainAspectRatio at each frame (seen
+// 2026-12-24), faster than any set line. The view has just been computed from it when the event is called: the bit is
+// cleared in that view, not in the camera.
 
 #include "fov.hpp"
 
 #include "descriptions.hpp"
 #include "objects.hpp"
 #include "sets.hpp"
+#include "switch_groups.hpp"
 #include "unreal/calls.hpp"
 #include "../common/fov.hpp"
 
@@ -23,8 +27,9 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <cmath>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <format>
 #include <iterator>
 #include <string>
@@ -35,7 +40,6 @@ namespace {
 
 const PwHost* g_host = nullptr;
 
-using xm::modules::fov::kDegrees;
 int g_choice = xm::modules::fov::kNone; // written by the menu
 float g_degrees = 0;                    // read by the detour at each frame
 
@@ -44,19 +48,31 @@ std::atomic<bool> g_queued = false; // one request waiting at most: the holder k
 // The base modifier's class, and the one added to the camera manager of now (with its index in the object table, to
 // tell it from another object made at its address later).
 std::uintptr_t g_modifierClass = 0;
-std::uintptr_t g_manager = 0, g_modifier = 0;
+std::atomic<std::uintptr_t> g_manager = 0;
+std::atomic<std::uintptr_t> g_modifier = 0;
 std::int32_t g_modifierIndex = -1;
-bool g_told = false;
+
+// The black bars' switch, and where that manager's views (the one shown, the one it blends to) say that they keep their
+// aspect ratio: the byte, 0 when not found, and the bit in it.
+bool* g_noBars = nullptr;
+struct BarsBit {
+    std::atomic<std::uintptr_t> byte = 0;
+    std::atomic<std::uint8_t> mask = 0;
+};
+std::array<BarsBit, 2> g_barsBits;
+constexpr std::array kViews{"ViewTarget.POV.bConstrainAspectRatio", "PendingViewTarget.POV.bConstrainAspectRatio"};
+
 // Per camera manager (a main menu has its own): when a modifier was found or added on it, its effect looked at from
-// then; whether the game starts each frame from the view of the one before was looked at; the checks in a row whose
-// view was not the one the event gave back (-1 once one was, kMisses once greyed out for good).
+// then; the checks in a row whose view was not the one the event gave back (kSettled once one was or none can be
+// told, kMisses once greyed out for good).
 std::atomic<unsigned long long> g_fittedAt = 0;
-std::atomic<bool> g_probed = false;
 std::atomic<int> g_misses = 0;
 
 constexpr unsigned long long kAwaitMs = 3000; // a camera manager asks its modifiers every frame
-constexpr unsigned long long kProbeMs = 1000; // a game starting from the frame before piles the degrees up meanwhile
 constexpr int kMisses = 3;                    // one may fall during a zoom's change, three in three seconds do not
+constexpr int kSettled = -1;
+constexpr float kSameView = 0.5f;             // degrees: the view kept is the one given
+constexpr std::int32_t kMostModifiers = 64;   // of a camera manager: more is not a list read right
 constexpr unsigned long long kEveryMs = 1000;      // the choice read, the camera manager looked at
 constexpr unsigned long long kFieldsEveryMs = 200; // the choice read for the set lines' walk, which writes a change at once
 
@@ -70,6 +86,30 @@ T readAt(std::uintptr_t address)
 
 void say(const std::string& text) { g_host->log(g_host, ("field of view: " + text).c_str()); }
 
+// On the game's thread, once our modifier's event was called: the manager it was made in is alive, its view just computed.
+// After a load, until fit runs again, another modifier may be at that address: the kept bytes are the old manager's, freed.
+void clearBars(std::uintptr_t modifier)
+{
+    if (!switchedOn(g_noBars) || readAt<std::uintptr_t>(modifier + xm::unreal::kOuter) != g_manager)
+        return;
+    for (const BarsBit& bit : g_barsBits)
+        if (const std::uintptr_t byte = bit.byte)
+            *reinterpret_cast<std::uint8_t*>(byte) &= static_cast<std::uint8_t>(~bit.mask);
+}
+
+// Where the manager's views keep that bit, before its modifier is known (the event does nothing until then).
+void findBarsBits(const xm::unreal::Reader& ue, std::uintptr_t manager)
+{
+    for (std::size_t i = 0; i < g_barsBits.size(); ++i) {
+        const auto found = objects::fieldAt(ue, *g_host, manager, kViews[i]);
+        const bool usable = found && found->field.boolMask;
+        g_barsBits[i].mask = usable ? found->field.boolMask : 0;
+        g_barsBits[i].byte = usable ? found->address + static_cast<std::uintptr_t>(found->field.boolByte) : 0;
+        if (!usable)
+            say(std::format("no {} in {}: the black bars left to the cameras' own fields", kViews[i], ue.nameOf(manager)));
+    }
+}
+
 // Once: the detour told where the FOV the base modifier's event gives back is.
 bool hook(const xm::unreal::Reader& ue)
 {
@@ -78,18 +118,38 @@ bool hook(const xm::unreal::Reader& ue)
     const std::uintptr_t modifierClass = ue.findClass("CameraModifier");
     const std::uintptr_t function = modifierClass ? calls::findFunction(ue, modifierClass, "BlueprintModifyCamera") : 0;
     const auto fields = function ? ue.fields(function) : decltype(ue.fields(function)){};
-    const auto seconds = std::ranges::find(fields, std::string("DeltaTime"), &xm::unreal::Field::name);
-    const auto oldFov = std::ranges::find(fields, std::string("FOV"), &xm::unreal::Field::name);
     const auto newFov = std::ranges::find(fields, std::string("NewFOV"), &xm::unreal::Field::name);
-    const auto isFloat = [&](auto field) { return field != fields.end() && field->type == "FloatProperty"; };
-    if (!isFloat(seconds) || !isFloat(oldFov) || !isFloat(newFov)) {
-        if (!std::exchange(g_told, true))
-            say("no CameraModifier.BlueprintModifyCamera with a DeltaTime, a FOV and a NewFOV in this game");
+    if (newFov == fields.end() || newFov->type != "FloatProperty") {
+        static bool told = false; // said once
+        if (!std::exchange(told, true))
+            say("no CameraModifier.BlueprintModifyCamera with a NewFOV in this game");
         return false;
     }
-    calls::addAfter(function, seconds->offset, oldFov->offset, newFov->offset, &g_degrees);
+    calls::addAfter(function, g_modifier, newFov->offset, &g_degrees, clearBars);
     g_modifierClass = modifierClass;
     return true;
+}
+
+// The base modifier of that camera manager: one already in its list (ours, from before a module reload), else one added;
+// 0 when the game gives none.
+std::uintptr_t modifierIn(const xm::unreal::Reader& ue, std::uintptr_t manager)
+{
+    if (const std::int32_t listAt = ue.offsetOf(ue.classOf(manager), "ModifierList"); listAt >= 0) {
+        const auto data = readAt<std::uintptr_t>(manager + listAt);
+        const auto count = std::min(readAt<std::int32_t>(manager + listAt + 8), kMostModifiers);
+        for (std::int32_t i = 0; data && i < count; ++i)
+            if (const auto modifier = readAt<std::uintptr_t>(data + 8 * i); modifier && ue.classOf(modifier) == g_modifierClass)
+                return modifier;
+    }
+    const std::uintptr_t add = calls::findFunction(ue, ue.classOf(manager), "AddNewCameraModifier");
+    struct {
+        std::uintptr_t modifierClass;
+        std::uintptr_t returned;
+    } params{g_modifierClass, 0};
+    const std::string error = add ? calls::call(manager, add, &params) : "no AddNewCameraModifier";
+    const std::uintptr_t added = error.empty() ? params.returned : 0;
+    say(added ? std::format("a modifier added to {}", ue.nameOf(manager)) : "none added: " + (error.empty() ? "none returned" : error));
+    return added;
 }
 
 // The player's camera manager holds one of our base modifiers: the one of a manager made at a load is added again.
@@ -103,48 +163,32 @@ void fit(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     if (!manager || (manager == g_manager && objects::alive(ue, *g_host, g_modifier, g_modifierIndex)))
         return;
     g_fittedAt = GetTickCount64();
-    g_probed = false;
     if (g_misses != kMisses)
         g_misses = 0;
-    // A base modifier already in its list (ours, from before a module reload) is taken as it is.
-    g_manager = manager;
     g_modifier = 0;
-    if (const std::int32_t listAt = ue.offsetOf(ue.classOf(manager), "ModifierList"); listAt >= 0) {
-        const auto data = readAt<std::uintptr_t>(manager + listAt);
-        const auto count = std::min(readAt<std::int32_t>(manager + listAt + 8), 64);
-        for (std::int32_t i = 0; data && i < count && !g_modifier; ++i)
-            if (const auto modifier = readAt<std::uintptr_t>(data + 8 * i); modifier && ue.classOf(modifier) == g_modifierClass)
-                g_modifier = modifier;
-    }
-    if (!g_modifier) {
-        const std::uintptr_t add = calls::findFunction(ue, ue.classOf(manager), "AddNewCameraModifier");
-        struct {
-            std::uintptr_t modifierClass;
-            std::uintptr_t returned;
-        } params{g_modifierClass, 0};
-        const std::string error = add ? calls::call(manager, add, &params) : "no AddNewCameraModifier";
-        g_modifier = error.empty() ? params.returned : 0;
-        say(g_modifier ? std::format("a modifier added to {}", ue.nameOf(manager)) : "none added: " + (error.empty() ? "none returned" : error));
-    }
-    g_modifierIndex = g_modifier ? objects::indexOf(*g_host, g_modifier) : -1;
+    findBarsBits(ue, manager);
+    g_manager = manager; // after its bytes: the event compares it before it writes them
+    const std::uintptr_t held = modifierIn(ue, manager);
+    g_modifierIndex = held ? objects::indexOf(*g_host, held) : -1;
+    g_modifier = held;
 }
 
 // Whether the view the camera manager keeps (GetFOVAngle) is the one the event last gave back, a while after the first
 // modifier was given, once a second until it is (then never again) or kMisses times it was not: the choice greyed out.
 void check(const xm::unreal::Reader& ue)
 {
-    if (g_misses < 0 || g_misses >= kMisses || !g_fittedAt || GetTickCount64() - g_fittedAt < kAwaitMs || !g_manager)
+    if (g_misses == kSettled || g_misses >= kMisses || !g_fittedAt || GetTickCount64() - g_fittedAt < kAwaitMs || !g_manager)
         return;
     const std::uintptr_t get = calls::findFunction(ue, ue.classOf(g_manager), "GetFOVAngle");
     float kept = 0; // its parameters: the return value alone
     if (const std::string error = get ? calls::call(g_manager, get, &kept) : "no GetFOVAngle"; !error.empty()) {
-        g_misses = -1; // cannot tell: left as it is
+        g_misses = kSettled; // cannot tell: left as it is
         say("not checked: " + error);
         return;
     }
     const float given = calls::addedLast();
-    if (calls::addedCalls() && std::abs(kept - given) < 0.5f) {
-        g_misses = -1;
+    if (calls::addedCalls() && std::abs(kept - given) < kSameView) {
+        g_misses = kSettled;
         say(std::format("the camera keeps the {:.1f} degrees given", kept));
         return;
     }
@@ -155,110 +199,37 @@ void check(const xm::unreal::Reader& ue)
     }
 }
 
-// What the detour last saw, averaged over a few frames: the view the game gives the modifiers, the one given back, and
-// the frame time.
-struct Seen {
-    float in = 0, out = 0, seconds = 0;
-};
-Seen seen()
-{
-    Seen sum;
-    for (int i = 0; i < 10; ++i, Sleep(30)) {
-        sum.in += calls::addedLastIn();
-        sum.out += calls::addedLast();
-        sum.seconds += calls::addedLastSeconds();
-    }
-    return {sum.in / 10, sum.out / 10, sum.seconds / 10};
-}
-
-// Once per camera manager, a while after its modifier was given: the degrees taken away for a moment. A game that
-// computes its view anew gives the same view; one whose view moves each frame part of the way from the one of the frame
-// before (an interpolation) follows them away, and would pile them up: there, only that part of them is added each
-// frame (rate × frame time), so that the view settles at the game's plus the degrees, which is checked; greyed out if
-// it does not.
-float g_rate = 0; // the follow rate found, kept for the camera managers of later loads (fov thread)
-
-void probe()
-{
-    const float degrees = std::atomic_ref(g_degrees).load();
-    // A rate found before (a load since): checked as it is, without the degrees piling up meanwhile.
-    if (g_rate > 0) {
-        calls::setAdding(false);
-        Sleep(400);
-        const Seen without = seen();
-        calls::setAdding(true);
-        Sleep(600);
-        if (const Seen followed = seen(); std::abs(followed.out - (without.in + degrees)) < std::max(1.0f, std::abs(degrees) / 5)) {
-            say(std::format("the rate found before still holds: {:.1f} degrees, {:.1f} with them", without.in, followed.out));
-            return;
-        }
-        g_rate = 0;
-    }
-    calls::setFollow(0);
-    const Seen with = seen();
-    calls::setAdding(false);
-    Sleep(400);
-    const Seen without = seen();
-    if ((with.in - without.in) * degrees < degrees * degrees / 2) {
-        calls::setAdding(true);
-        say(std::format("the game's view stays {:.1f} degrees without them: added", without.in));
-        return;
-    }
-    // Settled with the degrees: in = (1 - part) x (in + degrees) + part x game's, so part = degrees / (in - game's + degrees).
-    const float part = degrees / (with.in - without.in + degrees);
-    float rate = with.seconds > 0 ? part / with.seconds : 0;
-    calls::setFollow(rate);
-    calls::setAdding(true);
-    Sleep(600);
-    Seen followed = seen();
-    // The model is close, not exact (the frame time varies): the rate corrected once by how far the view settled.
-    if (const float reached = (followed.out - without.in) / degrees; rate > 0 && reached > 0.5f && reached < 2) {
-        rate /= reached;
-        calls::setFollow(rate);
-        Sleep(600);
-        followed = seen();
-    }
-    if (rate > 0 && std::abs(followed.out - (without.in + degrees)) < std::max(1.0f, std::abs(degrees) / 5)) {
-        g_rate = rate;
-        say(std::format("the game's view moves {:.2f} of the way each frame ({:.1f} ms) from the one before: {:.1f} degrees, "
-                        "{:.1f} with them",
-                        part, with.seconds * 1000, without.in, followed.out));
-        return;
-    }
-    calls::setAdding(false);
-    g_misses = kMisses; // no other check
-    g_host->unavailable("Field of view", "Not available in this game");
-    say(std::format("the game's view does not settle: {:.1f} degrees, {:.1f} with them where {:.1f} was wanted; greyed out",
-                    without.in, followed.out, without.in + degrees));
-}
-
 } // namespace
 
-void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestSet>& fields)
+void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestSet>& fields, bool* noBars)
 {
     g_host = host;
+    g_noBars = noBars;
     xm::modules::fov::addRow(host, &g_choice, descriptions::of("Field of view", xm::modules::fov::kRowLine));
     // A game naming its camera modes' own view (fov lines): the degrees go there, the set lines' walk keeping them.
     const bool inFields = !fields.empty();
     sets::addDegrees(host, fields, &g_degrees);
-    // Each second while not +0: the degrees for the detour, and the camera manager looked at (a new one after a load).
+    calls::setAdding(!inFields);
+    // Each second while not +0, or while the black bars are taken away: the degrees for the detour, and the camera
+    // manager looked at (a new one after a load).
     std::thread([&holder, inFields] {
+        bool wasAdding = false;
         for (;; Sleep(inFields ? kFieldsEveryMs : kEveryMs)) {
-            const int choice = std::atomic_ref(g_choice).load();
-            const float degrees = choice >= 0 && choice < static_cast<int>(std::size(kDegrees)) ? static_cast<float>(kDegrees[choice]) : 0;
+            const float degrees = static_cast<float>(xm::modules::fov::degreesOf(std::atomic_ref(g_choice).load()));
             std::atomic_ref(g_degrees).store(degrees);
-            if (inFields || degrees == 0 || g_queued.exchange(true))
+            const bool adding = !inFields && degrees != 0;
+            // The modifier may have been there for the bars alone: its effect on the view is measured from now.
+            if (adding && !wasAdding && g_fittedAt)
+                g_fittedAt = GetTickCount64();
+            wasAdding = adding;
+            if ((!adding && !switchedOn(g_noBars)) || g_queued.exchange(true))
                 continue;
-            holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            holder.run([adding](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 fit(ue, pawn);
-                check(ue);
+                if (adding)
+                    check(ue);
                 g_queued = false;
             });
-            if (const unsigned long long fittedAt = g_fittedAt;
-                g_misses != kMisses && !g_probed && fittedAt && GetTickCount64() - fittedAt > kProbeMs && calls::addedCalls()) {
-                g_probed = true;
-                probe();
-            }
         }
     }).detach();
 }

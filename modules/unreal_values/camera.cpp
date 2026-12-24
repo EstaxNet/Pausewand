@@ -147,6 +147,7 @@ void writeVec(Call& call, const char* name, Vec v)
 struct Key {
     int vk = 0;     // a key the same on every layout
     UINT scan = 0;  // or a letter's place
+    std::string name{}; // the engine's, for the log
 };
 
 struct Bindings {
@@ -166,9 +167,9 @@ Key keyOf(const std::string& name, bool letterByPlace)
 {
     if (name.size() == 1 && std::isalpha(static_cast<unsigned char>(name[0]))) {
         const int letter = std::toupper(static_cast<unsigned char>(name[0]));
-        return letterByPlace ? Key{0, kLetterScan[letter - 'A']} : Key{letter, 0};
+        return letterByPlace ? Key{0, kLetterScan[letter - 'A'], name} : Key{letter, 0, name};
     }
-    return {virtualKey(name), 0};
+    return {virtualKey(name), 0, name};
 }
 
 // The other keys: the same virtual-key code on every layout; 0 when not on the keyboard.
@@ -276,8 +277,8 @@ Bindings readLegacyBindings(const Reader& ue, bool lettersByPlace)
     return out;
 }
 
-// One game's single movement action, its four ways told by its Swizzle and Negate modifiers (lowered; not its lean,
-// walk... siblings).
+// One game's single movement action (lowered; not its lean, walk... siblings): forward is its first axis, sideways the
+// swizzled one, the other way round from the other games' (read in its mappings, 2026-12-24).
 constexpr std::string_view kLocomotionAction = "ia_locomotionforward";
 
 bool g_lettersByPlace = false;    // and a letter there is a place on the keyboard (its `+byplace`)
@@ -347,10 +348,30 @@ Bindings readBindings(const Reader& ue, std::uintptr_t controller)
             keys->push_back(key);
         } else if (name.ends_with("_move") || name == "move" || name == kLocomotionAction) {
             const auto [swizzle, negate] = modifiersOf(ue, entry + static_cast<std::uintptr_t>(modifiersAt));
-            (swizzle ? (negate ? out.back : out.forward) : (negate ? out.left : out.right)).push_back(key);
+            switch (xm::unreal::wayOf(swizzle, negate, name == kLocomotionAction)) {
+            case xm::unreal::Way::Forward: out.forward.push_back(key); break;
+            case xm::unreal::Way::Back: out.back.push_back(key); break;
+            case xm::unreal::Way::Left: out.left.push_back(key); break;
+            case xm::unreal::Way::Right: out.right.push_back(key); break;
+            }
         }
     }
     return out;
+}
+
+// The keys said in the log, way by way ("forward E, back D..."; "-": none read).
+std::string textOf(const Bindings& keys)
+{
+    std::string text;
+    for (const auto& [way, list] : {std::pair{"forward", &keys.forward}, {"back", &keys.back}, {"left", &keys.left}, {"right", &keys.right},
+                                    {"up", &keys.up}, {"down", &keys.down}, {"faster", &keys.fast}}) {
+        text += (text.empty() ? "" : ", ") + std::string(way);
+        for (const Key& key : *list)
+            text += " " + key.name;
+        if (list->empty())
+            text += " -";
+    }
+    return text;
 }
 
 class FreeCamera {
@@ -385,6 +406,7 @@ public:
                 continue;
             }
             if (wantCamera && !camera_) {
+                readKeys();
                 open();
                 if (camera_)
                     takeInput();
@@ -464,14 +486,23 @@ private:
         controller_ = 0;
     }
 
+    // The player's keys, read at each new character and each time the camera or the flight starts: they may have been
+    // changed since. Those known are kept when the game has none applied at that moment.
+    void readKeys()
+    {
+        Bindings now = readBindings(*ue_, controller_);
+        if (!now.found())
+            return;
+        bindings_ = std::move(now);
+        if (std::string keys = textOf(bindings_); keys != keysTold_)
+            log_("camera: the game's movement keys used: " + (keysTold_ = std::move(keys)));
+    }
+
     // The player's controller, its character and its keys; false while there is no character.
     bool findCharacter()
     {
         controller_ = ue_->playerController();
-        bindings_ = readBindings(*ue_, controller_);
-        static bool told = false; // said once: without a character it is asked again twice a second
-        if (bindings_.found() && !std::exchange(told, true))
-            log_(std::format("camera: the game's movement keys used ({} forward, {} up)", bindings_.forward.size(), bindings_.up.size()));
+        readKeys();
         pawn_ = ue_->pawnOf(controller_);
         if (!pawn_)
             controller_ = 0;
@@ -672,6 +703,7 @@ private:
         if (now - lastFlyTry_ < std::chrono::seconds(3))
             return;
         lastFlyTry_ = now;
+        readKeys();
         movement_ = pointerAt(pawn_, ue_->offsetOf(ue_->classOf(pawn_), "CharacterMovement"));
         modeCall_ = prepare(*ue_, movement_, "SetMovementMode");
         placeCall_ = prepare(*ue_, pawn_, "K2_SetActorLocation");
@@ -857,6 +889,7 @@ private:
     bool flying_ = false;
     bool hadCamera_ = false; // the free camera's switch at the last pass: tells which of the two was just turned on
     Bindings bindings_;
+    std::string keysTold_; // said again only when they change
     std::uintptr_t movement_ = 0;
     std::optional<Call> modeCall_, placeCall_, whereCall_;
     Vec flyAt_;

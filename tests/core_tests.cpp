@@ -2849,6 +2849,11 @@ static void boolArguments()
     std::vector<std::uint8_t> let{0x0F, 0x10, 0x20, 0, 0, 0, 0, 0, 0, 0x00, 0x10, 0x20, 0, 0, 0, 0, 0, 0, 0x1E, 0, 0, 0xC0, 0x3F, 0x53};
     const auto constants = xm::unreal::letConstants(let);
     CHECK(constants.size() == 1 && constants[0].property == 0x2010 && constants[0].constant == 18);
+    // A move action's keys: forward on the second axis (E, D swizzled), or on the first (sideways swizzled).
+    using enum xm::unreal::Way;
+    using xm::unreal::wayOf;
+    CHECK(wayOf(true, false, false) == Forward && wayOf(true, true, false) == Back && wayOf(false, true, false) == Left && wayOf(false, false, false) == Right);
+    CHECK(wayOf(false, false, true) == Forward && wayOf(false, true, true) == Back && wayOf(true, true, true) == Left && wayOf(true, false, true) == Right);
     std::vector<std::uint8_t> named12(let.begin(), let.begin() + 18); // the same variable given a name: 0x21, its 12 bytes
     named12.insert(named12.end(), {0x21, 0x78, 0x3B, 0xD9, 0, 0x78, 0x3B, 0xD9, 0, 0, 0, 0, 0});
     CHECK(xm::unreal::letConstants(named12).size() == 1 && xm::unreal::letConstants(named12)[0].constant == 18);

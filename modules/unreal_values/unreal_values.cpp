@@ -10,6 +10,7 @@
 #include "descriptions.hpp"
 #include "eaches.hpp"
 #include "sets.hpp"
+#include "switch_groups.hpp"
 #include "factor_rows.hpp"
 #include "../common/clock.hpp"
 #include "../common/factor_choice.hpp"
@@ -1238,7 +1239,7 @@ void addPictureRows(const PwHost* host, const std::vector<xm::ManifestSet>& fovs
                {bars, "LocalPlayer", "AspectRatioAxisConstraint", "0", true}},
               own);
     host->describe(own, descriptions::of(bars, "For a wide screen: the picture fills it, in game and in cutscenes; the view widens instead of being cut."));
-    fov::start(host, *g_holder, fovs);
+    fov::start(host, *g_holder, fovs, switchOf(host, own, bars, "")); // the row the lines above made
 }
 
 // The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the

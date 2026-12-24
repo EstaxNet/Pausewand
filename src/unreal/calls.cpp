@@ -74,13 +74,15 @@ Block g_blocks[kMaxBlocks];
 std::atomic<int> g_blockCount{0};
 std::mutex g_blocking;
 
-// addAfter's one function: its parameters' offsets and the delta, set before the function that makes them seen. The
+// addAfter's one function: its parameter's offset, the object, the delta and what follows, set before the function that makes them seen. The
 // rest is written by the thread making the calls (the game's), read by any.
-std::int32_t g_addSeconds = 0, g_addIn = 0, g_addOut = 0;
+std::int32_t g_addOut = 0;
+const std::atomic<std::uintptr_t>* g_addObject = nullptr;
 const float* g_addDelta = nullptr;
+void (*g_addThen)(std::uintptr_t object) = nullptr;
 std::atomic<std::uintptr_t> g_addFunction{0};
 std::atomic<std::uint64_t> g_addCalls{0};
-std::atomic<float> g_addLast{0}, g_addLastIn{0}, g_addLastSeconds{0}, g_addRate{0};
+std::atomic<float> g_addLast{0};
 std::atomic<bool> g_adding{true};
 
 // The loads askSoft asked which the engine said done, by their ids: it calls this function of the world with the id.
@@ -270,18 +272,15 @@ void __fastcall detour(void* object, void* function, void* params)
         }
     g_original(object, function, params);
     if (params && reinterpret_cast<std::uintptr_t>(function) == g_addFunction.load(std::memory_order_acquire)) {
-        const float in = *reinterpret_cast<const float*>(static_cast<std::uint8_t*>(params) + g_addIn);
         float& out = *reinterpret_cast<float*>(static_cast<std::uint8_t*>(params) + g_addOut);
-        const float seconds = *reinterpret_cast<const float*>(static_cast<std::uint8_t*>(params) + g_addSeconds);
-        g_addCalls.fetch_add(1, std::memory_order_relaxed);
-        g_addLastIn.store(in, std::memory_order_relaxed);
-        g_addLastSeconds.store(seconds, std::memory_order_relaxed);
-        if (g_adding.load(std::memory_order_relaxed)) {
-            const float rate = g_addRate.load(std::memory_order_relaxed);
-            const float part = rate > 0 ? std::clamp(rate * seconds, 0.0f, 1.0f) : 1.0f;
-            out += part * std::atomic_ref(*const_cast<float*>(g_addDelta)).load(std::memory_order_relaxed);
-        }
+        const bool ours = reinterpret_cast<std::uintptr_t>(object) == g_addObject->load(std::memory_order_relaxed);
+        if (ours && g_adding.load(std::memory_order_relaxed))
+            out += std::atomic_ref(*const_cast<float*>(g_addDelta)).load(std::memory_order_relaxed);
         g_addLast.store(out, std::memory_order_relaxed);
+        if (ours) {
+            g_addCalls.fetch_add(1, std::memory_order_relaxed);
+            g_addThen(reinterpret_cast<std::uintptr_t>(object));
+        }
     }
 }
 
@@ -525,18 +524,16 @@ const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Loc
 
 std::uint64_t addedCalls() { return g_addCalls.load(std::memory_order_relaxed); }
 float addedLast() { return g_addLast.load(std::memory_order_relaxed); }
-float addedLastIn() { return g_addLastIn.load(std::memory_order_relaxed); }
-float addedLastSeconds() { return g_addLastSeconds.load(std::memory_order_relaxed); }
 void setAdding(bool on) { g_adding.store(on, std::memory_order_relaxed); }
-void setFollow(float rate) { g_addRate.store(rate, std::memory_order_relaxed); }
 
-void addAfter(std::uintptr_t function, std::int32_t seconds, std::int32_t in, std::int32_t out, const float* delta)
+void addAfter(std::uintptr_t function, const std::atomic<std::uintptr_t>& object, std::int32_t out, const float* delta,
+              void (*then)(std::uintptr_t object))
 {
     g_addFunction.store(0, std::memory_order_release); // the detour stops using the old ones before they change
-    g_addSeconds = seconds;
-    g_addIn = in;
+    g_addObject = &object;
     g_addOut = out;
     g_addDelta = delta;
+    g_addThen = then;
     g_addFunction.store(function, std::memory_order_release);
 }
 

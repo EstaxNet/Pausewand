@@ -18,6 +18,9 @@ date; until then, everything is under "Unreleased".
 - REDengine 3 kit: a path can name a float in an entity's component (`component(<class>):<hex>`).
 - REDengine 3 kit: a `holdeach` line can call the game's own script methods on each thing around the character (`near=5 MyPlant unless isEmpty Gather()`).
 - REDengine 3 kit: an `if` condition can name an object the entity holds: true while there is one.
+- Free camera and Fly, Unreal games: the player's keys are read again each time they start, so a key changed in the game's settings counts at once.
+- Field of view, Unreal games: the view no longer trembles, and the degrees chosen are the degrees added. They were added once for each of the game's own camera effects.
+- Remove black bars, Unreal games: also in cutscenes that ask for their bars again at each frame. A cutscene that is a video keeps the bars of its picture.
 - Unreal kit: a `literal` line can take a name away from a variable (`let Tag none with Hero`), and lines of different kinds (`literal`, `each`, `set`, `block`, `stop`) with one label share one switch.
 - CryEngine kit: a `mark` can give each enemy's health and what is left before it staggers, drawn as bars.
 - REDengine 4 kit: a `hold` can run its calls for each thing around the character (`near=<metres>`, `$each` the thing).

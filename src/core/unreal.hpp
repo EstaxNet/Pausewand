@@ -56,6 +56,8 @@ constexpr int kMaxClassDepth = 64;
 // UObjectBase::InternalIndex, after the vtable and the object flags: the object's place in the object table. A new
 // object made at a freed one's address gets another index, so the pair tells "the same object" apart.
 constexpr std::size_t kInternalIndex = 0x0C;
+// UObjectBase::OuterPrivate: the object it was made in.
+constexpr std::size_t kOuter = 0x20;
 
 // FGameplayAttributeData (the Gameplay Ability System's attribute): a vtable, then two floats.
 constexpr std::uintptr_t kAttributeBaseValue = 8;
@@ -108,6 +110,17 @@ std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script,
 std::optional<std::size_t> numberArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following, std::uint8_t opcode);
 // The arguments' start of each call by name to the function `name` (its FName: the index, then the number).
 std::vector<std::size_t> callsByName(const std::vector<std::uint8_t>& script, std::pair<std::uint32_t, std::uint32_t> name);
+
+// Which way a key of a 2D move action goes, by its mapping's modifiers. An axis swizzle puts the key on the second axis, a
+// negate reverses it. Most games have forward on that second axis (the engine's template); some, on the first.
+enum class Way { Forward, Back, Left, Right };
+inline constexpr Way wayOf(bool swizzled, bool negated, bool forwardFirst)
+{
+    if (swizzled != forwardFirst)
+        return negated ? Way::Back : Way::Forward;
+    return negated ? Way::Left : Way::Right;
+}
+
 // A variable given a constant (a float, an int, a name, a bool): its property's address, and the index of the constant's
 // opcode.
 struct LetConstant {

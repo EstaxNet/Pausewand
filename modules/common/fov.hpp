@@ -21,6 +21,8 @@ namespace xm::modules::fov {
 inline constexpr const char* kNames[] = {"-10°", "-5°", "+0°", "+5°", "+10°", "+15°", "+20°", "+25°", "+30°"};
 inline constexpr double kDegrees[] = {-10, -5, 0, 5, 10, 15, 20, 25, 30};
 inline constexpr int kNone = 2;               // +0°
+// The degrees of a choice; none for one outside the list (settings of another version).
+inline constexpr double degreesOf(int choice) { return choice >= 0 && choice < static_cast<int>(std::size(kDegrees)) ? kDegrees[choice] : 0; }
 inline constexpr double kSame = 0.01;         // degrees: a view read back as written
 inline constexpr double kLeast = 0, kMost = 180; // degrees: a view outside (both excluded) is not one the game has made
 
@@ -44,7 +46,7 @@ public:
     std::string hold(int choice, const std::function<std::optional<double>(std::string& error)>& read,
                      const std::function<bool(double degrees, std::string& error)>& write)
     {
-        const double degrees = choice >= 0 && choice < static_cast<int>(std::size(kDegrees)) ? kDegrees[choice] : 0;
+        const double degrees = degreesOf(choice);
         if (degrees == 0 && !written_)
             return {};
         std::string error;

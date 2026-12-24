@@ -104,21 +104,19 @@ std::string answer(const xm::unreal::Reader& ue, std::uintptr_t function, const 
 const std::atomic<std::uint64_t>* block(std::uintptr_t function, xm::unreal::Location at, const bool* active,
                                         const std::atomic<std::uintptr_t>* value);
 
-// After each call of `function` through the detour, `*delta` (read then, written by anyone) is added to the float at
-// `out` of its parameters: an out parameter the call just wrote (a camera modifier's NewFOV), next to an input one at
-// `in` (its FOV) and the frame's time at `seconds`, kept to be measured. While adding (setAdding), on from the start.
-// With a rate (setFollow), only the part rate × frame time of it (at most all): for a game whose value of a frame
-// moves that part of the way from the one of the frame before (an interpolation), so that it settles at its own value
-// plus the delta. One function only: the latest given replaces it. `delta` must live as long as the game.
-void addAfter(std::uintptr_t function, std::int32_t seconds, std::int32_t in, std::int32_t out, const float* delta);
+// After each call of `function` on `object` (0: none yet) through the detour, `*delta` (read then, written by anyone) is
+// added to the float at `out` of its parameters: an out parameter the call just wrote (a camera modifier's NewFOV). The
+// same function called on another object is left alone: a game's own modifiers make the same call in the same frame.
+// While adding (setAdding), on from the start. `then` is called after each of those calls with the object they
+// were made on (another made at its address since, maybe), on the game's thread. One function only: the latest given
+// replaces it. `object` and `delta` must live as long as the game.
+void addAfter(std::uintptr_t function, const std::atomic<std::uintptr_t>& object, std::int32_t out, const float* delta,
+              void (*then)(std::uintptr_t object));
 void setAdding(bool on);
-void setFollow(float rate); // per second; 0: all of the delta at each call
-// The calls of addAfter's function seen so far (none in a game whose code never makes it), the float it last gave back,
-// its last input and frame time.
+// Those calls seen so far (none in a game whose code never makes them), and the float the function's last call gave back,
+// whatever its object: a game's own modifier called after ours changes it again.
 std::uint64_t addedCalls();
 float addedLast();
-float addedLastIn();
-float addedLastSeconds();
 
 // For creator tools: while tracing, every call through the detour is counted per function, and
 // separately when one of `watched` (the player's character, controller, AI stub...) is in its parameters: in one of the
