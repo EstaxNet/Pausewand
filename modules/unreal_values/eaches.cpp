@@ -60,7 +60,7 @@ struct Group {
     std::string label;
     std::vector<xm::ManifestEach> lines;
     std::chrono::milliseconds recheck = kRecheck; // kRecheckNear when a line acts near the character
-    bool on = false; // the switch, written by the menu
+    bool* on = nullptr; // the switch, written by the menu; none for a choice
     int chosen = 0;  // a choice of amounts' instead, written by the menu: 0 the game's own, off
     std::vector<const char*> names; // its options' texts, kept for the menu
     bool multiplies = false;          // amounts that multiply (the first 1): `factor` instead
@@ -72,7 +72,7 @@ struct Group {
         const float wanted = multiplies ? factor.factor() : static_cast<float>(std::atomic_ref(chosen).load());
         return wanted == (multiplies ? xm::modules::kOwnFactor : 0.0f) ? std::nullopt : std::optional(wanted);
     }
-    bool isOn() { return option() || std::atomic_ref(on).load(); }
+    bool isOn() { return option() || switchedOn(on); }
     // The holder's thread only.
     std::optional<float> acted; // the option last acted with
     std::unordered_set<std::uintptr_t> applied;
@@ -572,9 +572,14 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
 // A label's row, made with its first line: a switch, or a choice of the line's amounts.
 void addRow(const PwHost* host, PwPage* page, const xm::ManifestEach& line, Group& made)
 {
+    // One object (">"): no default, only the manifest's own description.
+    made.one = line.objectClass.find('>') != std::string::npos;
+    const char* text = made.one || !line.tags.empty() ? "" : "Every character the game has, the ones that appear later too.";
     if (line.amounts.empty()) {
-        host->toggle(page, line.label.c_str(), &made.on);
-    } else if (line.multiplies()) {
+        made.on = switchOf(host, page, line.label, text);
+        return;
+    }
+    if (line.multiplies()) {
         made.multiplies = true;
         std::vector<float> steps;
         for (const std::string& amount : line.amounts)
@@ -587,9 +592,7 @@ void addRow(const PwHost* host, PwPage* page, const xm::ManifestEach& line, Grou
             made.names.push_back(texts.emplace_back("+" + amount).c_str());
         host->choice(page, line.label.c_str(), &made.chosen, made.names.data(), static_cast<int>(made.names.size()));
     }
-    // One object (">"): no default, only the manifest's own description.
-    made.one = line.objectClass.find('>') != std::string::npos;
-    host->describe(page, descriptions::of(line.label, made.one || !line.tags.empty() ? "" : "Every character the game has, the ones that appear later too."));
+    host->describe(page, descriptions::of(line.label, text));
 }
 
 } // namespace

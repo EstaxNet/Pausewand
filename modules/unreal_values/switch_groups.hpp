@@ -3,15 +3,18 @@
 
 #pragma once
 
-// The lines of one label under one row: found again by its label, or made with its row. Kept in a deque: the menu points
-// into them.
+// The lines of one label under one row: a kind's group, found again by its label or made with it (kept in a deque: the menu
+// points into them), and the switch every kind's groups of that label share.
 
 #include "descriptions.hpp"
 
 #include <pausewand.h>
 
 #include <algorithm>
+#include <atomic>
+#include <map>
 #include <string>
+#include <utility>
 
 // The element of `rows` with that label; `made` is given a new one, its label set, when there is none yet.
 template <typename Rows, typename Made>
@@ -25,12 +28,27 @@ typename Rows::value_type& rowNamed(Rows& rows, const std::string& label, Made m
     return row;
 }
 
-// The same for a switch the game keeps something for: its row is on `page`, bound to the group's `on`.
+// The switch of a label on a page: its row made with the first line that asks for it, whatever its kind (`text` describes it
+// when the manifest does not), then shared by the others' groups. Lives as long as the process: the menu points to it.
+inline bool* switchOf(const PwHost* host, PwPage* page, const std::string& label, const char* text)
+{
+    static std::map<std::pair<PwPage*, std::string>, bool> switches;
+    const auto [at, made] = switches.try_emplace({page, label}, false);
+    if (made) {
+        host->toggle(page, label.c_str(), &at->second);
+        host->describe(page, descriptions::of(label, text));
+    }
+    return &at->second;
+}
+
+// Whether a group's switch is on, as the menu's thread wrote it; never for a group without one (a choice).
+inline bool switchedOn(bool* on) { return on && std::atomic_ref(*on).load(); }
+
+// rowNamed for a switch the game keeps something for: the group's `on` is its label's.
 template <typename Groups>
 typename Groups::value_type& switchNamed(Groups& groups, const PwHost* host, PwPage* page, const std::string& label)
 {
     return rowNamed(groups, label, [&](auto& group) {
-        host->toggle(page, label.c_str(), &group.on);
-        host->describe(page, descriptions::of(label, "The game keeps this while it is on."));
+        group.on = switchOf(host, page, label, "The game keeps this while it is on.");
     });
 }

@@ -446,6 +446,19 @@ std::optional<std::pair<int, std::string>> parseLevel(std::string_view text)
     return std::pair{level, number.size() < text.size() ? std::string(text.substr(number.size() + 1)) : std::string()};
 }
 
+std::array<std::string, kMarkFields> markFields(std::string_view row)
+{
+    std::array<std::string, kMarkFields> fields;
+    for (std::string& field : fields) {
+        const std::size_t tab = row.find('\t');
+        field = row.substr(0, tab);
+        if (tab == std::string_view::npos)
+            break;
+        row.remove_prefix(tab + 1);
+    }
+    return fields;
+}
+
 std::optional<Place> parsePlace(std::string_view text)
 {
     std::istringstream words{std::string(text)};

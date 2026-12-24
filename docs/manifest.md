@@ -634,6 +634,7 @@ Needs Pausewand 0.2.2 (`requires 0.2.2`).
 ```
 literal <label> <blueprint class>[.<function>] <Class.Function> <parameter> <true, false, a number or factors=<factors>> [with <text>]
 literal <label> <blueprint class>[.<function>] let <variable> <true, false, a number or factors=<factors>>
+literal <label> <blueprint class>[.<function>] let <variable> none with <name>
 ```
 
 While the switch is on, every call to that function in the blueprint class's functions passes the given bool for that
@@ -666,6 +667,17 @@ choice of factors (the first 1, 0 allowed), each constant its own times the one 
 literal "Infinite potions" Belt_C.UsePotion Inventory_C.RemoveItem Quantity 0
 literal "Damage taken" CombatModule_C.TakeDamage let Factor factors=1,0.5,0.25,0
 ```
+
+`none with <name>` takes a name away: where the function gives the variable that name, it is given none, so that a tag it
+looks for in a list is never found. A character who looks for the hero's tag among its enemies no longer sees one:
+
+```
+literal "Make friendly" CombatModule_C.SeeSomeone let Tag none with Hero
+each "Make friendly" CombatModule_C ForgetEnemy {pawn}
+```
+
+`literal`, `each`, `set`, `block` and `stop` lines of one label share one switch, as here: the name for those met from
+now on, the call for those already fighting.
 
 The functions a blueprint calls and the constants it passes: `ue bp` and `ue bpat`, in the discovery module.
 

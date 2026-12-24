@@ -507,7 +507,10 @@ struct ManifestBlock {
 // whatever its number: "Factor" for Factor_1 too). factors=<factors> in the value's place makes a choice of factors
 // rather than a switch: each constant is its own times the factor chosen.
 //     literal "Damage taken" Combat_C.TakeHit let Factor factors=1,0.5,0
+// `none with <name>` for a variable: where it is given that name, it is given no name (a tag looked for is never found).
+//     literal "Make friendly" Combat_C.SeeSomeone let Tag none with Hero
 struct ManifestLiteral {
+    static constexpr std::string_view kNone = "none"; // in the value's place: the name `with` gives, taken away
     static constexpr std::string_view kLet = "let"; // in the callee's place: a variable's constants
     std::string label;
     std::string blueprintClass;
@@ -517,7 +520,8 @@ struct ManifestLiteral {
     bool value = true;
     std::optional<float> number; // a number constant's value, in place of the bool
     std::vector<float> factors;  // a choice of factors, in place of a value
-    std::string with;            // empty: every call
+    bool unnames = false;        // none, in place of a value
+    std::string with;            // empty: every call; with none, the name taken away
 
     bool lets() const { return callee == kLet; }
     bool ofNumbers() const { return number || !factors.empty(); } // else of bools

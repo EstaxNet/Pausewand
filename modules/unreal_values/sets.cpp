@@ -138,7 +138,7 @@ bool same(const xm::unreal::Reader& ue, const Line& line, std::uintptr_t object,
 
 struct Group {
     std::string label;
-    bool on = false;        // the switch, written by the menu
+    bool* on = nullptr;     // the switch, written by the menu
     std::deque<Line> lines;
     unsigned long long lastRun = 0;
     bool applied = false; // some object holds the value: there is something to give back
@@ -163,7 +163,7 @@ bool isOn(Group& group)
 {
     if (group.choice) // the row's index as this thread read it, its own copy
         return *group.choice == group.option;
-    return group.degrees ? degreesOf(group) != 0 : std::atomic_ref(group.on).load();
+    return group.degrees ? degreesOf(group) != 0 : switchedOn(group.on);
 }
 
 // A float field's value and its bytes.

@@ -90,7 +90,8 @@
 //                                       {minimum} or more, when named: the page's Minimum value), one per line,
 //                                       "x y z", then by tabs its title, its flags (s: theft, l: locked, h: an enemy,
 //                                       in red and for the threat alert, t: a treasure, for the detector) and the
-//                                       thing's own id (with it, the session summary counts a point gone while near);
+//                                       thing's own id (with it, the session summary counts a point gone while near),
+//                                       then an enemy's bars, 0 to 1: its health, and what is left before it staggers;
 //                                       icon: chest, gem, sword, swords, leaf, bag, scales, or another word for a ring
 //
 // Inventory (all four, or none):
@@ -281,6 +282,10 @@ std::optional<std::pair<int, std::string>> parseLevel(std::string_view text);
 
 // nullopt with `error` ("line 4: ...") when the text is not a CryEngine manifest this menu can use.
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
+
+// A mark line's answer, one row of it: "x y z", title, flags, id, bars, split by tabs; empty for those missing.
+inline constexpr std::size_t kMarkFields = 5;
+std::array<std::string, kMarkFields> markFields(std::string_view row);
 
 // Where a position line says the character stands: "x y z map" (the map a word); nullopt for anything else.
 struct Place {

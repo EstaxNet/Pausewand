@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 The Pausewand authors
 
-// The manifest's literal lines. While a switch is on, the constant (a bool, a float, an int) a blueprint passes to a
+// The manifest's literal lines. While a switch is on, the constant (a bool, a float, an int, a name) a blueprint passes to a
 // function, or gives a variable, is the line's; under a choice of factors, its own times the factor. When it goes off,
 // each gets back the one written there. The blueprint class is looked for until it is loaded (a screen's class may load
 // when the screen first opens); a function freed meanwhile is left alone.
@@ -17,6 +17,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -35,7 +36,7 @@ const PwHost* g_host = nullptr;
 // object table, so that one freed and another made at its address is not written into).
 struct Changed {
     std::uintptr_t address = 0;
-    std::uint32_t original = 0; // its bytes: 1 for a bool, 4 for a number's value
+    std::array<std::uint8_t, xm::unreal::kExNameBytes> original{}; // its first `size` bytes: a bool's opcode, a number, a name
     std::size_t size = 1;
     std::uintptr_t function = 0;
     std::int32_t index = -1;
@@ -43,7 +44,7 @@ struct Changed {
 
 struct Group {
     std::string label;
-    bool on = false;  // the switch, written by the menu
+    bool* on = nullptr; // the switch, written by the menu; none for a choice of factors
     float factor = 1; // a choice of factors': the one chosen, written by its row
     std::vector<xm::ManifestLiteral> lines;
     std::vector<Changed> changed;
@@ -55,7 +56,7 @@ struct Group {
 std::deque<Group> g_groups;
 
 float factorOf(Group& group) { return std::atomic_ref(group.factor).load(); }
-bool isOn(Group& group) { return std::atomic_ref(group.on).load() || factorOf(group) != 1; }
+bool isOn(Group& group) { return switchedOn(group.on) || factorOf(group) != 1; }
 
 bool alive(const xm::unreal::Reader& ue, const Changed& change)
 {
@@ -108,7 +109,7 @@ void giveBack(Group& group, const xm::unreal::Reader& ue)
 {
     for (const Changed& change : group.changed)
         if (alive(ue, change))
-            g_host->write(change.address, &change.original, change.size);
+            g_host->write(change.address, change.original.data(), change.size);
     if (!group.changed.empty())
         g_host->log(g_host, std::format("{}: {} constant(s) given back", group.label, group.changed.size()).c_str());
     group.changed.clear();
@@ -124,6 +125,8 @@ std::uint32_t numberBytes(const xm::ManifestLiteral& line, float factor, bool wh
 
 std::string textOf(std::uint8_t opcode, std::uint32_t bytes)
 {
+    if (opcode == xm::unreal::kExNameConst)
+        return "no name";
     if (opcode == xm::unreal::kExIntConst)
         return std::format("{}", std::bit_cast<std::int32_t>(bytes));
     if (opcode == xm::unreal::kExFloatConst)
@@ -131,29 +134,40 @@ std::string textOf(std::uint8_t opcode, std::uint32_t bytes)
     return bytes == xm::unreal::kExTrue ? "true" : "false";
 }
 
+// The first bytes a line writes for a constant whose own are `original`. A name's are 0, the engine's None.
+std::uint32_t wantedBytes(const xm::ManifestLiteral& line, float factor, std::uint8_t opcode, std::uint32_t original)
+{
+    if (xm::unreal::isNumberConstant(opcode))
+        return numberBytes(line, factor, opcode == xm::unreal::kExIntConst, original);
+    if (opcode == xm::unreal::kExNameConst)
+        return 0;
+    return line.value ? xm::unreal::kExTrue : xm::unreal::kExFalse;
+}
+
 // The constant whose opcode is at `constant` in the function's bytecode, changed as the line says (and its own kept, once).
 void change(Group& group, const xm::ManifestLiteral& line, const xm::unreal::Reader& ue, std::uintptr_t function,
             const std::vector<std::uint8_t>& script, std::size_t constant)
 {
     const std::uint8_t opcode = script[constant];
-    const bool number = xm::unreal::isNumberConstant(opcode);
-    const std::size_t place = constant + (number ? xm::unreal::kExOpcodeBytes : 0); // a bool is its opcode itself
-    const std::size_t size = number ? xm::unreal::kExNumberBytes : xm::unreal::kExOpcodeBytes;
+    const std::size_t carried = xm::unreal::constantBytes(opcode);
+    const std::size_t place = constant + (carried ? xm::unreal::kExOpcodeBytes : 0); // a bool is its opcode itself
+    const std::size_t size = carried ? carried : xm::unreal::kExOpcodeBytes;
     const std::uintptr_t address = ue.scriptAddress(function) + place;
-    std::uint32_t now = 0;
-    std::memcpy(&now, script.data() + place, size);
+    decltype(Changed::original) now{}, given{};
+    std::memcpy(now.data(), script.data() + place, size);
     auto known = std::ranges::find(group.changed, address, &Changed::address);
     const bool first = known == group.changed.end();
     if (first)
         known = group.changed.insert(known, {address, now, size, function, objects::indexOf(*g_host, function)});
-    const std::uint32_t wanted = number       ? numberBytes(line, group.applied, opcode == xm::unreal::kExIntConst, known->original)
-                                 : line.value ? xm::unreal::kExTrue
-                                              : xm::unreal::kExFalse;
+    std::uint32_t own = 0;
+    std::memcpy(&own, known->original.data(), sizeof(own));
+    const std::uint32_t wanted = wantedBytes(line, group.applied, opcode, own);
+    std::memcpy(given.data(), &wanted, sizeof(wanted));
     if (first)
         g_host->log(g_host, std::format("{}: {} {} in {} is {}", group.label, line.callee, line.parameter, ue.nameOf(function),
                                         textOf(opcode, wanted)).c_str());
-    if (now != wanted)
-        g_host->write(address, &wanted, size);
+    if (now != given)
+        g_host->write(address, given.data(), size);
 }
 
 // The arguments' start of each call to `callee` in the bytecode: by its pointer, or by its name.
@@ -190,13 +204,24 @@ void changeCalls(Group& group, const xm::ManifestLiteral& line, const xm::unreal
     }
 }
 
-// The constants one blueprint function gives the line's variable, of the line's kind (numbers, or bools).
+// Whether the constant whose opcode is at `at` is of the line's kind: a number, a bool, or the name it takes away.
+bool ofItsKind(const xm::ManifestLiteral& line, const xm::unreal::Reader& ue, const std::vector<std::uint8_t>& script, std::size_t at)
+{
+    if (!line.unnames)
+        return line.ofNumbers() ? xm::unreal::isNumberConstant(script[at]) : xm::unreal::isBoolConstant(script[at]);
+    if (script[at] != xm::unreal::kExNameConst)
+        return false;
+    std::uint32_t words[xm::unreal::kExNameBytes / sizeof(std::uint32_t)]; // the index, the index shown, the number
+    std::memcpy(words, script.data() + at + xm::unreal::kExOpcodeBytes, sizeof(words));
+    return ue.name(words[0], words[2]) == line.with;
+}
+
+// The constants one blueprint function gives the line's variable, of the line's kind.
 void changeLets(Group& group, const xm::ManifestLiteral& line, const xm::unreal::Reader& ue, std::uintptr_t function)
 {
     const auto script = ue.script(function);
     for (const auto& [property, constant] : xm::unreal::letConstants(script))
-        if (line.ofNumbers() == xm::unreal::isNumberConstant(script[constant]) &&
-            objects::spells(line.parameter, ue.propertyName(property)))
+        if (ofItsKind(line, ue, script, constant) && objects::spells(line.parameter, ue.propertyName(property)))
             change(group, line, ue, function, script, constant);
 }
 

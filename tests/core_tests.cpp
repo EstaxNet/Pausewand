@@ -2812,6 +2812,13 @@ static void literalLines()
     CHECK(!parseManifest("literal Hits Combat_C.TakeHit let Factor factors=0.5,1\n", error));                    // the first is 1
     CHECK(parseManifest("literal Hits Combat_C.TakeHit let Lost false\n", error));
     CHECK(!parseManifest("literal Hits Combat_C.TakeHit let Factor 0 with Text\n", error));                      // nor a call's text
+    // A variable's name taken away: which one is said, and only a variable's.
+    const auto unnamed = parseManifest("literal Friends Combat_C.SeeSomeone let Tag none with Hero\n", error);
+    CHECK(unnamed && unnamed->literals[0].unnames && unnamed->literals[0].with == "Hero" && !unnamed->literals[0].ofNumbers());
+    const auto unnamedAgain = parseManifest(unnamed ? toText(*unnamed) : "", error);
+    CHECK(unnamedAgain && unnamedAgain->literals[0].unnames && unnamedAgain->literals[0].with == "Hero");
+    CHECK(!parseManifest("literal Friends Combat_C.SeeSomeone let Tag none\n", error));
+    CHECK(!parseManifest("literal Friends Combat_C.SeeSomeone Lib.Has Tag none with Hero\n", error));
     CHECK(!parseManifest("literal Hits Combat_C. let Factor 0\n", error));                                       // no function named
 }
 
@@ -2842,6 +2849,11 @@ static void boolArguments()
     std::vector<std::uint8_t> let{0x0F, 0x10, 0x20, 0, 0, 0, 0, 0, 0, 0x00, 0x10, 0x20, 0, 0, 0, 0, 0, 0, 0x1E, 0, 0, 0xC0, 0x3F, 0x53};
     const auto constants = xm::unreal::letConstants(let);
     CHECK(constants.size() == 1 && constants[0].property == 0x2010 && constants[0].constant == 18);
+    std::vector<std::uint8_t> named12(let.begin(), let.begin() + 18); // the same variable given a name: 0x21, its 12 bytes
+    named12.insert(named12.end(), {0x21, 0x78, 0x3B, 0xD9, 0, 0x78, 0x3B, 0xD9, 0, 0, 0, 0, 0});
+    CHECK(xm::unreal::letConstants(named12).size() == 1 && xm::unreal::letConstants(named12)[0].constant == 18);
+    named12.pop_back(); // cut short
+    CHECK(xm::unreal::letConstants(named12).empty());
     let[10] = 0x11; // another variable: no such statement
     CHECK(xm::unreal::letConstants(let).empty());
     // A bool variable given false: 0x14, the variable, 0x28.
@@ -5531,6 +5543,9 @@ static void cryManifest()
     CHECK(marks && marks->marks.size() == 2 && marks->marks[0].label == "Chests" && marks->marks[0].icon == "chest" &&
           marks->marks[0].lua == "return chests({range})" && marks->marks[1].whole && marks->marks[1].icon == "gem");
     CHECK(!cryLines("mark Chests icon=chest return chests()\n") && error.find("camera") != std::string::npos);
+    const auto fields = xm::cry::markFields("1 2 3\tWolf\th\t0x12\t0.8 0.35");
+    CHECK(fields[0] == "1 2 3" && fields[1] == "Wolf" && fields[2] == "h" && fields[3] == "0x12" && fields[4] == "0.8 0.35");
+    CHECK(xm::cry::markFields("1 2 3\t\th")[2] == "h" && xm::cry::markFields("1 2 3\t\th")[4].empty());
     const auto playing = cryLines("ready return ok()\nplaying return not paused()\n");
     CHECK(playing && playing->ready == "return ok()" && playing->playing == "return not paused()");
     const auto switches = cryLines("switch world \"Hide the interface\" hud({on})\n");

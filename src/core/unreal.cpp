@@ -632,15 +632,15 @@ std::vector<LetConstant> letConstants(const std::vector<std::uint8_t>& script)
     };
     std::vector<LetConstant> out;
     for (std::size_t at = 0; at + kExOpcodeBytes + kVariableBytes < script.size(); ++at) {
-        const bool number = script[at] == kExLet; // its property first, then as a bool's: the variable, the value
-        const std::size_t variable = at + kExOpcodeBytes + (number ? kPointer : 0), constant = variable + kVariableBytes;
-        if ((!number && script[at] != kExLetBool) || constant >= script.size() || simpleExpression(script, variable) != kVariableBytes)
+        const bool valued = script[at] == kExLet; // its property first, then as a bool's: the variable, the value
+        const std::size_t variable = at + kExOpcodeBytes + (valued ? kPointer : 0), constant = variable + kVariableBytes;
+        if ((!valued && script[at] != kExLetBool) || constant >= script.size() || simpleExpression(script, variable) != kVariableBytes)
             continue;
         const std::uint8_t opcode = script[constant];
-        const bool fits = number ? isNumberConstant(opcode) && constant + kExOpcodeBytes + kExNumberBytes <= script.size()
-                                 : isBoolConstant(opcode);
+        const std::size_t bytes = constantBytes(opcode);
+        const bool fits = valued ? bytes && constant + kExOpcodeBytes + bytes <= script.size() : isBoolConstant(opcode);
         const std::uintptr_t property = propertyAt(variable + kExOpcodeBytes);
-        if (fits && property && (!number || property == propertyAt(at + kExOpcodeBytes)))
+        if (fits && property && (!valued || property == propertyAt(at + kExOpcodeBytes)))
             out.push_back({property, constant});
     }
     return out;

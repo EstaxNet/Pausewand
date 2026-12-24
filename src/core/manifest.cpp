@@ -161,8 +161,8 @@ bool takeWhere(std::string_view& remaining, ManifestSet& set)
 // What a choice or a literal line's factors come after, in the place of its value.
 constexpr std::string_view kFactorsPrefix = "factors=";
 
-// A literal line's value into it: true, false, a finite number that fits a float (one out of range is refused, not 0), or
-// factors=<factors>.
+// A literal line's value into it, its other words read: none (a variable's name, `with` saying which), true, false, a
+// finite number that fits a float (one out of range is refused, not 0), or factors=<factors>.
 bool literalValue(const std::string& value, ManifestLiteral& literal)
 {
     if (value.starts_with(kFactorsPrefix)) {
@@ -170,6 +170,8 @@ bool literalValue(const std::string& value, ManifestLiteral& literal)
         literal.factors = factors.value_or(std::vector<float>{});
         return factors.has_value();
     }
+    if ((literal.unnames = value == ManifestLiteral::kNone))
+        return literal.lets() && !literal.with.empty();
     literal.value = value == "true";
     float given = 0;
     if (readNumber(value, given) && std::isfinite(given)) {
@@ -2064,10 +2066,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 parsed = parsed && !literal.function.empty() && !literal.blueprintClass.empty();
             }
             if (parts >> word) // with <text>
-                parsed = parsed && word == "with" && !literal.lets() && parts >> literal.with;
+                parsed = parsed && word == "with" && literal.lets() == (value == ManifestLiteral::kNone) && parts >> literal.with;
             if (!parsed || !literalValue(value, literal) || !(literal.lets() || literal.callee.contains('.')) || parts >> extra)
                 return bad("literal <label> <blueprint class>[.<function>] <Class.Function> <parameter>, or let <variable>, "
-                           "<true, false, a number or factors=<factors>> [with <text>]");
+                           "<true, false, a number or factors=<factors>> [with <text>], or let <variable> none with <name>");
             manifest.literals.push_back(std::move(literal));
         } else if (key == "weights") {
             auto weights = parseWeights(rest, number, error);
@@ -2549,6 +2551,7 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("literal \"{}\" {}{}{} {} {} {}{}\n", literal.label, literal.blueprintClass, literal.function.empty() ? "" : ".",
                             literal.function, literal.callee, literal.parameter,
                             !literal.factors.empty() ? "factors=" + syntax::factorsText(literal.factors)
+                            : literal.unnames        ? std::string(ManifestLiteral::kNone)
                             : literal.number         ? std::format("{}", *literal.number)
                             : literal.value          ? "true"
                                                      : "false",

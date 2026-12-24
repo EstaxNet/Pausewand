@@ -18,6 +18,8 @@ date; until then, everything is under "Unreleased".
 - REDengine 3 kit: a path can name a float in an entity's component (`component(<class>):<hex>`).
 - REDengine 3 kit: a `holdeach` line can call the game's own script methods on each thing around the character (`near=5 MyPlant unless isEmpty Gather()`).
 - REDengine 3 kit: an `if` condition can name an object the entity holds: true while there is one.
+- Unreal kit: a `literal` line can take a name away from a variable (`let Tag none with Hero`), and lines of different kinds (`literal`, `each`, `set`, `block`, `stop`) with one label share one switch.
+- CryEngine kit: a `mark` can give each enemy's health and what is left before it staggers, drawn as bars.
 - REDengine 4 kit: a `hold` can run its calls for each thing around the character (`near=<metres>`, `$each` the thing).
 - REDengine 4 kit: a `mark` can show the map's points not done yet on the overlay (`mark <label> icon=<icon> pins`).
 - CryEngine kit: a `mark` can show the map's places not discovered yet on the overlay (`mark <label> icon=<icon> pins <map pin label>,...`).

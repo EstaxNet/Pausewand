@@ -85,6 +85,7 @@ inline constexpr std::uint8_t kExLocalVirtualFunction = 0x45; // the same, on th
 inline constexpr std::uint8_t kExIntConst = 0x1D;         // an int constant, its 4 bytes after it
 inline constexpr std::uint8_t kExFloatConst = 0x1E;       // a float constant, its 4 bytes after it
 inline constexpr std::uint8_t kExStringConst = 0x1F;      // an ANSI string constant, its characters then a 0
+inline constexpr std::uint8_t kExNameConst = 0x21;        // a name constant, its 12 bytes after it (kExNameBytes)
 inline constexpr std::uint8_t kExTrue = 0x27;             // the constant true
 inline constexpr std::uint8_t kExFalse = 0x28;            // the constant false
 inline constexpr std::size_t kExOpcodeBytes = 1;          // an opcode's own size, before what it carries
@@ -92,6 +93,11 @@ inline constexpr std::size_t kExNumberBytes = 4;          // what an int or a fl
 inline constexpr std::size_t kExNameBytes = 12;           // a name there: its index, its index shown, its number (4 bytes each)
 inline constexpr bool isBoolConstant(std::uint8_t opcode) { return opcode == kExTrue || opcode == kExFalse; }
 inline constexpr bool isNumberConstant(std::uint8_t opcode) { return opcode == kExIntConst || opcode == kExFloatConst; }
+// What a number's or a name's constant carries after its opcode; 0 for any other (a bool is its opcode itself).
+inline constexpr std::size_t constantBytes(std::uint8_t opcode)
+{
+    return isNumberConstant(opcode) ? kExNumberBytes : opcode == kExNameConst ? kExNameBytes : 0;
+}
 
 // In blueprint bytecode, the bool constant (0x27 true, 0x28 false) passed as a call's argument that `following` other
 // arguments follow, the call's arguments starting at `start` (right after the called function's pointer): its index in
@@ -102,7 +108,8 @@ std::optional<std::size_t> boolArgument(const std::vector<std::uint8_t>& script,
 std::optional<std::size_t> numberArgument(const std::vector<std::uint8_t>& script, std::size_t start, int following, std::uint8_t opcode);
 // The arguments' start of each call by name to the function `name` (its FName: the index, then the number).
 std::vector<std::size_t> callsByName(const std::vector<std::uint8_t>& script, std::pair<std::uint32_t, std::uint32_t> name);
-// A variable given a constant (a float, an int, a bool): its property's address, and the index of the constant's opcode.
+// A variable given a constant (a float, an int, a name, a bool): its property's address, and the index of the constant's
+// opcode.
 struct LetConstant {
     std::uintptr_t property = 0;
     std::size_t constant = 0;

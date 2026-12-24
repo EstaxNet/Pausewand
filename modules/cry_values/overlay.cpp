@@ -2,12 +2,13 @@
 // Copyright (c) 2026 The Pausewand authors
 
 // The Overlay page of a CryEngine game (common/overlay), read through its Lua: the camera line, the mark lines' points
-// ("x y z", then by tabs its title, flags and id), the overlayhide line.
+// ("x y z", then by tabs its title, flags, id and bars), the overlayhide line.
 
 #include "overlay.hpp"
 
 #include "../common/overlay.hpp"
 
+#include <algorithm>
 #include <format>
 #include <memory>
 #include <sstream>
@@ -17,23 +18,22 @@
 namespace cryoverlay {
 namespace {
 
-// A mark line's answer: one point per line, "x y z", then by tabs its title, its flags and its id.
+// A mark line's answer: one point per line, "x y z", then by tabs its title, its flags, its id and its bars.
 void parsePoints(const std::string& text, std::size_t line, std::vector<overlay::Point>& points)
 {
     std::istringstream lines(text);
     for (std::string row; std::getline(lines, row);) {
-        const auto a = row.find('\t'), b = a == std::string::npos ? std::string::npos : row.find('\t', a + 1);
+        const auto [where, title, flags, id, shares] = xm::cry::markFields(row);
         overlay::Point point;
-        std::istringstream place(row.substr(0, a));
+        std::istringstream place(where), bars(shares);
         if (!(place >> point.x >> point.y >> point.z))
             continue;
         point.line = line;
-        if (a != std::string::npos)
-            point.title = row.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1);
-        const auto c = b == std::string::npos ? std::string::npos : row.find('\t', b + 1);
-        const std::string flags = b == std::string::npos ? "" : row.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1);
-        if (c != std::string::npos)
-            point.id = row.substr(c + 1);
+        point.title = title;
+        point.id = id;
+        for (float* const bar : {&point.bar, &point.posture})
+            if (float share = 0; bars >> share)
+                *bar = std::clamp(share, 0.0f, 1.0f);
         point.stolen = flags.find('s') != std::string::npos;
         point.locked = flags.find('l') != std::string::npos;
         point.hostile = flags.find('h') != std::string::npos;

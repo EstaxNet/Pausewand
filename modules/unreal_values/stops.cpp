@@ -34,7 +34,7 @@ struct Stopped {
 
 struct Group {
     std::string label;
-    bool on = false; // the switch, written by the menu
+    bool* on = nullptr; // the switch, written by the menu
     std::vector<xm::ManifestStop> lines;
     std::vector<Stopped> stopped; // read and written on the holder's thread only
     std::atomic<bool> queued = false;
@@ -60,7 +60,7 @@ void restore(const Stopped& stop)
 
 void apply(Group& group, const xm::unreal::Reader& ue)
 {
-    const bool on = std::atomic_ref(group.on).load();
+    const bool on = switchedOn(group.on);
     if (!on) {
         for (const Stopped& stop : group.stopped)
             restore(stop);
@@ -119,10 +119,10 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         for (;; Sleep(500))
             for (Group& group : g_groups) {
                 if (!playing) {
-                    std::atomic_ref(group.on).store(false);
+                    std::atomic_ref(*group.on).store(false);
                     continue;
                 }
-                const bool on = std::atomic_ref(group.on).load();
+                const bool on = switchedOn(group.on);
                 if (group.queued || on == (group.stopped.size() == group.lines.size()))
                     continue;
                 group.queued = true;

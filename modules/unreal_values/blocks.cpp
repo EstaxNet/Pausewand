@@ -41,7 +41,7 @@ struct Line {
 
 struct Group {
     std::string label;
-    bool on = false;        // the switch, written by the menu, read by the detour
+    bool* on = nullptr;     // the switch, written by the menu, read by the detour
     std::deque<Line> lines; // stable addresses: the detour points into them
 };
 std::deque<Group> g_groups;
@@ -66,7 +66,7 @@ void registerFunctions(const xm::unreal::Reader& ue)
                     continue;
                 if (!line.block.answer.empty()) {
                     line.functions.insert(object);
-                    const std::string failed = calls::answer(ue, object, line.block.answer, &group.on);
+                    const std::string failed = calls::answer(ue, object, line.block.answer, group.on);
                     g_host->log(g_host, std::format("{}: {}.{} {}", group.label, ue.nameOf(ue.outerOf(object)), name,
                                                     failed.empty() ? "answers " + line.block.answer : "not answered: " + failed).c_str());
                     continue;
@@ -79,7 +79,7 @@ void registerFunctions(const xm::unreal::Reader& ue)
                 if (!at)
                     continue;
                 line.functions.insert(object);
-                if (const auto* counter = calls::block(object, *at, &group.on, &line.value)) {
+                if (const auto* counter = calls::block(object, *at, group.on, &line.value)) {
                     line.dropped.push_back(counter);
                     g_host->log(g_host, std::format("{}: {}.{} at {}", group.label, ue.nameOf(ue.outerOf(object)), name,
                                                     line.block.parameter).c_str());
