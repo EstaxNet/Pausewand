@@ -1791,24 +1791,40 @@ static void nameTarget(std::uintptr_t rtti, std::uintptr_t object, Target& targe
         target.record = Carried{id}.record();
 }
 
-// A character's health, 0 to 1 (`pool`: gameStatPoolsSystem's GetStatPoolValue, called on `system`, of its Health
-// pool, in percent); -1 when it cannot be read (no system or function, no GetEntityID). An entity without a Health
-// pool reads 0: an empty bar.
-static float healthOf(std::uintptr_t rtti, std::uintptr_t system, std::uintptr_t pool, std::uintptr_t object)
+// What blows take from a character until it staggers.
+constexpr const char* kPoise = "Poise";
+
+// gameStatPoolsSystem and what it answers of a character's pools; zeros when the game has none.
+struct StatPools {
+    std::uintptr_t system = 0, value = 0, added = 0; // GetStatPoolValue, IsStatPoolAdded
+};
+
+// One of them asked about the pool named `name` of `object`; `percent`: GetStatPoolValue's third argument. False when it
+// could not be.
+static bool askPool(std::uintptr_t rtti, std::uintptr_t system, std::uintptr_t function, std::uintptr_t object, const char* name,
+                    bool percent, Bytes& answer)
 {
-    constexpr float kPercent = 100;
-    constexpr std::uint32_t kPoolParams = 3; // its stats id, its pool type, in percent
-    Bytes id{}, value{};
-    if (!system || !pool || half(pool + kFuncParamCount) != kPoolParams || !callBare(rtti, object, "GetEntityID", id))
-        return -1;
-    const std::vector<std::uintptr_t> params = pointers(word(pool + kFuncParams), kPoolParams);
-    std::vector<Value> values(kPoolParams);
+    const std::uint32_t count = percent ? 3 : 2; // its stats id, its pool type, in percent
+    Bytes id{};
+    if (!system || !function || half(function + kFuncParamCount) != count || !callBare(rtti, object, "GetEntityID", id))
+        return false;
+    const std::vector<std::uintptr_t> params = pointers(word(function + kFuncParams), count);
+    std::vector<Value> values(count);
     std::string error;
     std::memcpy(values[0].data(), id.data(), sizeof(std::uint64_t));
-    if (!argumentValue(rtti, word(params[1]), "Health", values[1], std::nullopt, error) ||
-        !argumentValue(rtti, word(params[2]), "true", values[2], std::nullopt, error)) // in percent
-        return -1;
-    if (!invoke(rtti, pool, system, values, value, error) || !error.empty())
+    if (!argumentValue(rtti, word(params[1]), name, values[1], std::nullopt, error) ||
+        (percent && !argumentValue(rtti, word(params[2]), "true", values[2], std::nullopt, error)))
+        return false;
+    return invoke(rtti, function, system, values, answer, error) && error.empty();
+}
+
+// What is left of a character's pool, 0 to 1; -1 when it cannot be read (no system or function, no GetEntityID). An
+// entity without that pool reads 0: an empty bar.
+static float poolOf(std::uintptr_t rtti, const StatPools& pools, std::uintptr_t object, const char* name)
+{
+    constexpr float kPercent = 100;
+    Bytes value{};
+    if (!askPool(rtti, pools.system, pools.value, object, name, true, value))
         return -1;
     float percent = 0;
     std::memcpy(&percent, value.data(), sizeof(percent));
@@ -1867,8 +1883,11 @@ static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vec
     const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
     targets.clear();
     std::uintptr_t poolsClass = 0; // the stat pools system, looked up once for every health bar asked
-    const std::uintptr_t pools = health ? systemNamed(rtti, "gameStatPoolsSystem", poolsClass) : 0;
-    const std::uintptr_t getPool = pools ? classFunction(poolsClass, nameHash("GetStatPoolValue")) : 0;
+    StatPools pools{health ? systemNamed(rtti, "gameStatPoolsSystem", poolsClass) : 0};
+    if (pools.system) {
+        pools.value = classFunction(poolsClass, nameHash("GetStatPoolValue"));
+        pools.added = classFunction(poolsClass, nameHash("IsStatPoolAdded"));
+    }
     struct Condition {
         const std::string& getter;
         bool left;                          // its answer that leaves the entity out
@@ -1902,8 +1921,11 @@ static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vec
         target.object = object;
         target.handle = entity;
         nameTarget(rtti, object, target);
-        if (health)
-            target.health = healthOf(rtti, pools, getPool, object);
+        if (health) {
+            target.health = poolOf(rtti, pools, object, "Health");
+            if (Bytes added{}; askPool(rtti, pools.system, pools.added, object, kPoise, false, added) && added[0])
+                target.poise = poolOf(rtti, pools, object, kPoise);
+        }
         targets.push_back(target);
     }
     callVirtual(arrayType, kTypeDestruct, array); // freed either way

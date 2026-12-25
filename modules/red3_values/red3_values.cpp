@@ -875,6 +875,7 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
             point.bar = xm::red3::objects::health(spot.object, g_manifest->health).value_or(-1.0f);
             if (point.bar == 0)
                 continue;
+            point.posture = xm::red3::objects::posture(spot.object, g_manifest->health).value_or(-1.0f);
         }
         point.treasure = mark.treasure;
         points.push_back(std::move(point));

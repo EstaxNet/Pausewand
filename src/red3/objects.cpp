@@ -1117,31 +1117,49 @@ std::optional<std::vector<Spot>> spots(std::string_view array)
     return found;
 }
 
-std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout)
+// An actor's stat, now and at its most (g_lock held); none when it has none of that kind. `kind` none: its health's.
+struct StatNow {
+    float current = 0, most = 0;
+};
+static std::optional<StatNow> statOf(std::uintptr_t actor, const HealthLayout& layout, std::optional<std::int32_t> kind)
 {
-    std::lock_guard lock(g_lock);
     const std::uintptr_t manager = installed() && actor ? objectOf(pointerAt(propertyAt(actor, layout.manager))) : 0;
-    std::int32_t kind = -1;
-    if (!manager || !readAt(propertyAt(manager, layout.kind), kind))
+    std::int32_t wanted = kind.value_or(-1);
+    if (!manager || (!kind && !readAt(propertyAt(manager, layout.kind), wanted)))
         return std::nullopt;
     const std::uintptr_t statsAt = propertyAt(manager, layout.stats);
     const std::optional<Array> stats = statsAt ? arrayAt(statsAt, kMostStats) : std::nullopt;
     for (std::uint32_t i = 0; stats && i < stats->count; ++i) {
         const std::uintptr_t stat = stats->items + std::uintptr_t{i} * layout.size;
         std::int32_t statKind = -1;
-        float current = 0, most = 0;
-        if (!readAt(stat + layout.kindAt, statKind) || statKind != kind)
+        StatNow now;
+        if (!readAt(stat + layout.kindAt, statKind) || statKind != wanted)
             continue;
-        if (!readAt(stat + layout.current, current) || !readAt(stat + layout.most, most) || !std::isfinite(current) ||
-            !std::isfinite(most))
+        if (!readAt(stat + layout.current, now.current) || !readAt(stat + layout.most, now.most) || !std::isfinite(now.current) ||
+            !std::isfinite(now.most))
             return std::nullopt;
-        if (current <= 0)
-            return 0.0f; // dead, whatever its most (as the Unreal module's bars)
-        if (most <= 0)
-            return std::nullopt;
-        return std::clamp(current / most, 0.0f, 1.0f);
+        return now;
     }
     return std::nullopt;
+}
+
+std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout)
+{
+    std::lock_guard lock(g_lock);
+    const std::optional<StatNow> now = statOf(actor, layout, std::nullopt);
+    if (now && now->current <= 0)
+        return 0.0f; // dead, whatever its most (as the Unreal module's bars)
+    return now && now->most > 0 ? std::optional(std::min(now->current / now->most, 1.0f)) : std::nullopt;
+}
+
+std::optional<float> posture(std::uintptr_t actor, const HealthLayout& layout)
+{
+    std::lock_guard lock(g_lock);
+    std::int32_t drawn = 0;
+    if (layout.posture < 0 || !installed() || !actor || !readAt(propertyAt(actor, layout.postureIf), drawn) || drawn != 1)
+        return std::nullopt;
+    const std::optional<StatNow> now = statOf(actor, layout, layout.posture);
+    return now && now->most > 0 ? std::optional(std::clamp(now->current / now->most, 0.0f, 1.0f)) : std::nullopt;
 }
 
 namespace {

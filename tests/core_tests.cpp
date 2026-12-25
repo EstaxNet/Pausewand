@@ -5069,6 +5069,13 @@ static void red3Manifest()
               first.field == "timeLeft" && first.from == "duration" && eachesParsed->heldEaches.at(1).when.empty());
     }
     CHECK(!red3Lines("root CR4Game\nholdeach Potions player.effectManager.effects timeLeft\n") && error.contains("holdeach"));
+    // The enemies' bars: their health, and another stat of theirs under it.
+    const auto bars = red3Lines("health manager stats healthKind 0c 0 4 8 posture=7@isPerson\n");
+    CHECK(bars && bars->health.size == 0x0c && bars->health.kindAt == 8 && bars->health.posture == 7 && bars->health.postureIf == "isPerson");
+    CHECK(red3Lines("health manager stats healthKind 0c 0 4 8\n")->health.posture == -1);
+    for (const char* wrong : {"0c 0 4 8 posture=", "0c 0 4 8 posture=7", "0c 0 4 8 posture=7@", "0c 0 4 8 posture=-1@a", "0c 0 4 8 posture=7@a b", "0c 0 4 8 posture=x@a",
+                              "0c 0 4 posture=7@a", "0c 0 4 8 stance=7@a"})
+        CHECK(!red3Lines(std::format("health manager stats healthKind {}\n", wrong)) && error.contains("health"));
     // With methods: called on each thing of an array, or of classes near the character.
     const std::string around = "root CR4Game\nstorage 40 18 14 20\nposition player.transform\nworld activeWorld\nteleport tptopos({x},{y},{z})\n";
     const auto called = red3Lines(around + "holdeach Plants near=5 MyPlant,MyBush unless isEmpty Gather(); OnGathered( 2, MyKind )\n"

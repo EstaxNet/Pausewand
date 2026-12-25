@@ -41,9 +41,11 @@
 //                                       (with storage), maybe only those meeting it: a bool property ("isEmpty"), or
 //                                       an inventory's path then "#*" (it holds something: "inv#*", with items)
 //     storage <member> <elements> <count> <size>   the game object's storage of gameplay entities (hexadecimal)
-//     health <manager> <stats> <kind> <size> <current> <most> <kind at>   the enemies' health bars over their markers
+//     health <manager> <stats> <kind> <size> <current> <most> <kind at> [posture=<kind>@<property>]   the enemies' health bars over their markers
 //                                       (the +hostile lines' things): their manager's path, its array of stats and the property
-//                                       naming the health's kind; the stats' size and offsets, in hexadecimal
+//                                       naming the health's kind; the stats' size and offsets, in hexadecimal;
+//                                       posture= another stat's kind, a thinner bar under it,
+//                                       for those whose int property of that name is 1 only (people, not beasts)
 //     hold <label> <path> <0|1|int:<n>|float:<x>> [<path> <value>]...   a switch on the Player page keeping a bool
 //                                       property (one byte written), or an int or float one (four), at that value
 //                                       while on; several pairs: each property, one switch
@@ -174,6 +176,8 @@ struct StorageLayout {
 struct HealthLayout {
     std::string manager, stats, kind;
     unsigned size = 0, current = 0, most = 0, kindAt = 0;
+    std::int32_t posture = -1;   // the kind of the stat drawn under the health (what is left before they give way); -1 none
+    std::string postureIf;       // the int property at 1 on those it is drawn for
 };
 
 // A switch keeping a property of the game's objects at a value while on (written again at each pass: a load remakes

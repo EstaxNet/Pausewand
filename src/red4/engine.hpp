@@ -132,9 +132,10 @@ struct Target {
     std::string name;          // its GetDisplayName in the game's language, "" when it has none
     std::uint64_t record = 0;  // an item lying on the ground: its record's TweakDBID (named by the catalog); 0 otherwise
     float health = -1;         // its health, 0 to 1, when asked (TargetSearch::health); -1 when it has none
+    float poise = -1;          // the same: what is left before it staggers
 };
 // What to look for: the things a manifest line names within `range` metres of the character, seen or not; `health`: their
-// health read too (a character's).
+// health and poise read too (a character's).
 struct TargetSearch {
     Things things;
     float range = 0;

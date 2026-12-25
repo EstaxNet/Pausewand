@@ -552,11 +552,21 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!hexWords(words, {&storage.member, &storage.elements, &storage.count, &storage.size}) || storage.size == 0)
                 return bad("storage <member> <elements> <count> <size>, in hexadecimal");
         } else if (key == "health") {
-            std::istringstream words(rest);
+            constexpr std::string_view kPosture = " posture="; // the last word
             HealthLayout& health = manifest.health;
+            const std::size_t posture = rest.find(kPosture);
+            if (posture != std::string::npos) { // "<kind>@<property>"
+                const std::string_view word = std::string_view(rest).substr(posture + kPosture.size());
+                const std::size_t at = std::min(word.find('@'), word.size());
+                health.postureIf = word.substr(std::min(at + 1, word.size()));
+                if (!readNumber(word.substr(0, at), health.posture) || health.posture < 0 || health.postureIf.empty() ||
+                    health.postureIf.find(' ') != std::string::npos)
+                    return bad("health ... posture=<kind>@<property>: the stat enemies lose before they give way, and the int property at 1 on those who have one");
+            }
+            std::istringstream words(rest.substr(0, posture));
             if (!(words >> health.manager >> health.stats >> health.kind) ||
                 !hexWords(words, {&health.size, &health.current, &health.most, &health.kindAt}) || health.size == 0)
-                return bad("health <manager> <stats> <kind> <size> <current> <most> <kind at>, the last four in "
+                return bad("health <manager> <stats> <kind> <size> <current> <most> <kind at> [posture=<kind>@<property>], the four before it in "
                            "hexadecimal");
         } else if (key == "items") {
             // Four hexadecimal numbers, each whole: the array's offset, an item's size, its name's and quantity's offsets.

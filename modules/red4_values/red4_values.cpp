@@ -705,6 +705,7 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         point.id = std::format("{:x}", target.object);
         point.title = target.name;
         point.bar = target.health; // an enemy's health bar; -1 none
+        point.posture = target.poise;
         if (point.title.empty() && target.record) { // an item on the ground: named as the catalog names its record
             const std::lock_guard lock(g_catalogLock);
             if (const auto named = g_named.find(target.record); named != g_named.end())
