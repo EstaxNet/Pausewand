@@ -1704,7 +1704,16 @@ static void manifestParsing()
     for (const char* wrong : {"+0x1234560 float =1", "+0x1234561>+0x8 float =1", "+0x0>+0x8 float =1", "0x1234560>+0x8 float =1",
                               "+0x1234560>0x8 float =1", "+0x1234560> float =1", "+0x1234560>+0x8 float Max", "Field float =1"})
         CHECK(!parseManifest(std::format("build 1-2\nhold Carry exe {}\n", wrong), error) && error.contains("hold <label> exe"));
-    CHECK(!parseManifest("build 1-2\nscale Carry exe +0x1234560>+0x8 float 1 3 0.5\n", error) && error.contains("hold <label> exe"));
+    // A factor chosen there too: a float only, and as a hold's its number, its row on the World page.
+    const std::string pace = "scale world \"Day pace\" exe +0x1234560>+0x8 float 1,0.5,2 times own=1\n";
+    const std::string stopped = "hold world \"Day stopped\" off=1 exe +0x1234560>+0x8 float =0\n";
+    const auto paced = parseManifest("build 1-2\n" + stopped + pace, error);
+    CHECK(paced && paced->values.size() == 2 && paced->values[1].inExe() && paced->values[1].scale->own == 1.0f && paced->values[0].off == 1.0f &&
+          (paced->world == std::vector<std::string>{"Day stopped", "Day pace"}) && toText(*paced).contains(pace) && toText(*paced).contains(stopped));
+    CHECK(!parseManifest(pace, error) && error.contains("build line"));
+    CHECK(!parseManifest("hold world Health - Health float MaxHealth\n", error) && error.contains("quoted")); // shown as "Infinite Health"
+    for (const char* wrong : {"+0x1234560>+0x8 gas 1,2", "+0x1234560 float 1,2", "Field float 1,2"})
+        CHECK(!parseManifest(std::format("build 1-2\nscale Carry exe {}\n", wrong), error) && error.contains("scale <label> exe"));
     CHECK(*xm::offsetSteps("+0x230>+0x98>+0x40>+0x24") == (std::vector<std::int32_t>{0x230, 0x98, 0x40, 0x24}) &&
           !xm::offsetSteps("+0x230>0x8") && !xm::offsetSteps("+0x230>") && !xm::offsetSteps(""));
     // A number written when it goes off: a float held at a number only.
@@ -3095,9 +3104,15 @@ static void setLines()
                             "0x1234560[/24].0x18>0x80:half", "0x1234560[/4].0x0>0x80:half", "0x1234564[/24].0x8>0x80:half", "1234560[/24].0x8>0x80:half",
                             "0x1234560[A/24].0x8>0x80:half", "0x1234560[/24]0x8>0x80:half", "0x1234560[/24].0x8:half", "0x1234560[/24].0x8>0x80:halfx", ""})
         CHECK(!exeField(bad));
+    const auto real = exeField("0x1234560[/24].0x8>0x64:float"), divisor = exeField("0x1234560[/24].0x8>0x64:1/float");
+    CHECK(real && real->number == ExeField::Number::Float && divisor && divisor->number == ExeField::Number::Divisor && divisor->inner == 0x64);
+    CHECK(!exeField("0x1234560[/24].0x8>0x62:float") && !exeField("0x1234560[/24].0x8>0x64:1/half")); // a float's place: every 4 bytes
+    // The table's place and its entries' size, at their limits.
+    CHECK(exeField("0x8[/8].0x0>0x80:half") && exeField("0x1234560[/1024].0x8>0x80:half"));
+    CHECK(!exeField("0x0[/24].0x8>0x80:half") && !exeField("0x1234560[/1025].0x8>0x80:half"));
     // Through lists: each its place, which of its elements (an int of theirs), their size.
     const auto listed = exeField("0x1234560[/24].0x8>0x18[0x4=1,5-6/96].0x8[/48].0x4:i32");
-    CHECK(listed && listed->whole && listed->inner == 4 && listed->lists.size() == 2 && !inExe->whole && inExe->lists.empty());
+    CHECK(listed && listed->number == ExeField::Number::Int && listed->inner == 4 && listed->lists.size() == 2 && inExe->number == ExeField::Number::Half && inExe->lists.empty());
     CHECK(listed && listed->lists[0].at == 0x18 && listed->lists[0].stride == 96 && listed->lists[0].kindAt == 4 && listed->lists[0].takes(5) && !listed->lists[0].takes(2));
     CHECK(listed && listed->lists[1].at == 8 && listed->lists[1].stride == 48 && listed->lists[1].takes(2)); // no list of kinds: every one
     for (const char* bad : {"0x18[0x4=/96].0x4:i32", "0x18[4=1/96].0x4:i32", "0x18[0x4=1/96]0x4:i32", "0x18[0x5=1/96].0x4:i32", "0x18[0x60=1/96].0x4:i32", "0x18[/96].0x60:i32",

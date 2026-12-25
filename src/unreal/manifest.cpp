@@ -813,8 +813,8 @@ void listRange(ManifestValue::Scale& scale)
 // A held value's options beside regen=, and where it is held: "" once taken, else the form the line should have.
 std::string_view takeHeldOptions(const std::optional<syntax::Row>& row, ManifestValue& value)
 {
-    if (value.inExe() && (value.scale || !value.constant || !exePath(value.field)))
-        return "hold <label> exe +0xTABLE>+0xSTEP...>+0xPLACE <kind> =<number>";
+    if (value.inExe() && (!value.constant || !exePath(value.field) || (value.scale && value.kind != ValueKind::Float)))
+        return "hold <label> exe +0xTABLE>+0xSTEP...>+0xPLACE <kind> =<number>, or scale <label> exe +0xTABLE>...>+0xPLACE float <factors>";
     if (!row)
         return {};
     value.clear = row->flags.contains("clear");
@@ -1192,9 +1192,14 @@ std::optional<ExeField> exeField(std::string_view field)
         found.lists.push_back(std::move(*list));
     }
     found.inner = takeNumber(field, ":", true);
-    found.whole = field == "i32";
-    const std::int32_t size = found.whole ? kInt : kHalf;
-    if ((!found.whole && field != "half") || found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry ||
+    static constexpr std::pair<std::string_view, ExeField::Number> kNumbers[] = {
+        {"half", ExeField::Number::Half}, {"i32", ExeField::Number::Int}, {"float", ExeField::Number::Float}, {"1/float", ExeField::Number::Divisor}};
+    const auto* const named = std::ranges::find(kNumbers, field, &std::pair<std::string_view, ExeField::Number>::first);
+    if (named == std::end(kNumbers))
+        return std::nullopt;
+    found.number = named->second;
+    const std::int32_t size = found.number == ExeField::Number::Half ? kHalf : kInt; // a float is as long as an int
+    if (found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry ||
         !fits(found.pointer, kPointer, found.stride) || !fits(found.inner, size, within))
         return std::nullopt;
     return found;
@@ -1336,7 +1341,7 @@ std::optional<std::pair<std::string, std::string>> olderMapLine(std::string_view
 }
 
 // The rows that may go on the World page with "world" after their kind (a button reads it itself: syntax::row).
-const std::set<std::string, std::less<>> kPageableKinds = {"set",    "each", "choice",  "scale", "show",    "block",
+const std::set<std::string, std::less<>> kPageableKinds = {"set",    "each", "choice",  "scale", "show",    "block", "hold",
                                                            "answer", "tag",  "literal", "stop",  "weights", "tablescale"};
 
 // A map line that the inner line's code refused: its usage, with the line it follows.
@@ -1597,7 +1602,7 @@ std::string crossLineError(const Manifest& manifest)
     if (manifest.build.empty() && std::ranges::any_of(manifest.choices, [](const ManifestChoice& c) { return c.set.inExe(); }))
         return "choice lines in the executable (exe) need a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.values, &ManifestValue::inExe))
-        return "hold lines in the executable (exe) need a build line";
+        return "hold and scale lines in the executable (exe) need a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.eaches, &ManifestEach::native))
         return "each lines calling the executable (exe:0x...) need a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.detects, needsExe))
@@ -1838,6 +1843,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         std::string worldLabel;
         if (kPageableKinds.contains(key) && rest.starts_with("world ")) {
             rest.erase(0, std::string_view("world ").size());
+            // Its row is named by its text: "Infinite <label>" for a bare one, which the page's list would not find.
+            if (key == "hold" && !rest.starts_with('"'))
+                return bad("hold world \"<label>\" ...: the label quoted, the switch's whole text");
             std::string after;
             syntax::firstWord(rest, worldLabel, after);
         }
@@ -2132,7 +2140,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (times) {
                 const auto factors = syntax::factorsDownToZero(choice.option);
                 if (!factors || (choice.set.inExe() ? !exeField(choice.set.field) : choice.set.field.starts_with("0x")))
-                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half (or :i32)");
+                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half (or :i32, :float, :1/float)");
                 if (choice.set.nested() && std::ranges::contains(*factors, 0.0f))
                     return bad("choice: a factor of 0 is not for a field through containers");
                 choice.factors = *factors;

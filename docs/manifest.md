@@ -215,8 +215,8 @@ hold Health - +0x230>+0x5C float +0x230>+0x60
 ```
 
 With `exe` for the owner, the place is reached from the executable's base, a pointer followed at each step but the last:
-for a number the game keeps in its own tables, the same for everybody. It is held at a number, needs the manifest's
-`build` line, and is left out on another build. Lines of one switch are written in their order, in one pass: here the
+for a number the game keeps in its own tables, the same for everybody. It is held at a number (or, a `float`, at a factor
+chosen: a `scale` line), needs the manifest's `build` line, and is left out on another build. Lines of one switch are written in their order, in one pass: here the
 steps the load is compared with before the limit whose change makes the game compare again.
 
 ```
@@ -451,7 +451,7 @@ set world "Travel from anywhere" AtlasWidget QuickTravelOn true
 ```
 
 A row whose lines say `world` right after their kind shows on the World page instead (`set`, `each`, `choice`,
-`scale`, `show`, `block`, `answer`, `tag`, `literal`, `stop`, `weights`, `tablescale`, and `button world`): the values
+`scale`, `show`, `block`, `answer`, `tag`, `literal`, `stop`, `weights`, `tablescale`, `hold` with a quoted label, and `button world`): the values
 shown at its top, the others after its buttons
 (positions, the map's marker) and before its switches, in the order the order lines give them. For what concerns the world rather than the character, such as
 revealing the map.
@@ -580,7 +580,8 @@ nothing is written either where the values are no factors (0 to 1000).
 choice "Shop prices" factors=1,0.5,0.1,0 exe 0x1234560[/24].0x8>0x80:half
 ```
 
-`:i32` is an int instead. Lists may lead to the number, past the pointer: in `0x1234560[/24].0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32`,
+`:i32` is an int instead, `:float` a float, and `:1/float` a float the game divides by, so that the factor multiplies what
+comes of it: a kick that is a distance's inverse is halved by doubling that distance. Lists may lead to the number, past the pointer: in `0x1234560[/24].0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32`,
 the list (its data pointer, then its count) at `0x18`, the elements of 96 bytes whose int at `0x4` is 1 or 5 (`[/96]`: every
 one), the list at `0x8` in each, and the int its elements of 48 bytes start with.
 

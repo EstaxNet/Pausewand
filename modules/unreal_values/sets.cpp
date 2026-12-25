@@ -176,6 +176,10 @@ std::uint64_t valueOf(Group& group, const Line& line, const Target& target, std:
 {
     if (line.times) {
         const float times = *line.times;
+        if (line.exe && line.exe->number == xm::ExeField::Number::Divisor) {
+            constexpr float kLeast = 1e-4f; // x0: next to nothing, and no infinite number given to the game
+            return bitsOfFloat(floatOf(original) / std::max(times, kLeast));
+        }
         if (target.half)
             return XMConvertFloatToHalf(XMConvertHalfToFloat(static_cast<HALF>(original)) * times);
         if (target.wide)
@@ -542,10 +546,11 @@ std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
     const auto ours = [&](std::uintptr_t address, std::uint64_t bits) {
         return kept != line.spots.end() && std::ranges::any_of(kept->second, [&](const Line::Spotted& spot) { return spot.address == address && spot.written == bits; });
     };
-    const Target target = line.exe->whole ? Target{.offset = 0, .size = sizeof(std::int32_t), .whole = true}
-                                          : Target{.offset = 0, .size = sizeof(HALF), .half = true};
+    using Number = xm::ExeField::Number;
+    const Number number = line.exe->number;
+    const Target target{.offset = 0, .size = number == Number::Half ? sizeof(HALF) : sizeof(float), .whole = number == Number::Int, .half = number == Number::Half};
     const auto factorIn = [&](std::uint64_t bits) {
-        return target.whole ? static_cast<float>(static_cast<std::int32_t>(bits)) : XMConvertHalfToFloat(static_cast<HALF>(bits));
+        return target.whole ? static_cast<float>(static_cast<std::int32_t>(bits)) : target.half ? XMConvertHalfToFloat(static_cast<HALF>(bits)) : floatOf(bits);
     };
     std::vector<Spot> found;
     for (const std::uintptr_t place : exePlaces(*line.exe, executable)) {
