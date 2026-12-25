@@ -25,16 +25,15 @@
 #include "../common/map_page.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
+#include "../common/given_choice.hpp"
+#include "../common/module.hpp"
 #include "../common/overlay.hpp"
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
-#include "../common/work_queue.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
-#include <timeapi.h>
-#pragma comment(lib, "winmm.lib") // timeBeginPeriod
 
 #include <algorithm>
 #include <array>
@@ -60,39 +59,17 @@
 
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
+using xm::modules::sayChanged;
+using xm::modules::g_work;
+using xm::modules::later;
+using xm::modules::describedOr;
 const xm::red4::Manifest* g_manifest = nullptr; // lives as long as the game: rows point into it
 
-void say(const std::string& text)
-{
-    g_host->log(g_host, text.c_str());
-}
-
-// A retried read's error said in the log once, not at each try: `last`, the caller's (one thread's), the last one said.
-void sayChanged(std::string& last, const std::string& text)
-{
-    if (text != last)
-        say(text);
-    last = text;
-}
-
 constexpr const char* kThroughGame = "Done through the game's own functions.";
-constexpr const char* kAddsAmount = "Enter, then Enter again, adds this amount; another one typed is kept.";   // Gold to add
-constexpr const char* kGivesAmount = "Enter, then Enter again, gives this amount; another one typed is kept."; // amount rows
-
-const char* describedOr(const std::string& row, const char* fallback)
-{
-    return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
-}
 
 // ---- Calls: run by the worker (red4::run waits for the game's next tick), never from the menu's thread.
-
-xm::modules::WorkQueue g_work;
-
-void later(std::function<void()> work)
-{
-    g_work.push(std::move(work));
-}
 
 constexpr int kCallWaitMs = 3000; // the game ticks many times a second; paused for longer, the call is dropped
 
@@ -157,24 +134,28 @@ void readShown()
 // ---- The game's speed (the speed line): the same choice, texts and values as the other engines' World page.
 
 float g_speed = xm::modules::kSpeedNormal;    // the menu's (read through atomic_ref), kept between sessions
-float g_speedSet = xm::modules::kSpeedNormal; // the speed last given to the game (worker only); x1 never given before another
-unsigned g_speedStalls = 0;                   // the stalls seen when it was given: a load undoes it (worker only)
+xm::modules::GivenChoice g_speedGiven;        // the worker's
+unsigned g_speedWorld = 0;                    // the world it was given in: a load undoes it (worker only)
+
+// Which world the game is in: it changes at a load, seen as a stall of the game's ticks (it ticks on while paused) or as
+// another character's object (the same address may come back, hence both).
+unsigned worldNow()
+{
+    return xm::red4::worlds() + xm::red4::stalls();
+}
 
 void applySpeed()
 {
-    const float speed = xm::modules::speedWanted(g_host, g_speed);
-    const unsigned stalls = xm::red4::stalls();
-    if (g_manifest->speed.empty() ||
-        (speed == g_speedSet && (speed == xm::modules::kSpeedNormal || stalls == g_speedStalls)))
+    if (g_manifest->speed.empty())
         return;
-    if (callsRun(xm::red4::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}), g_speedSet == -1 ? "" : "Game speed")) {
-        g_speedSet = speed;
-        g_speedStalls = stalls;
-    } else {
-        if (g_speedSet != -1)
-            xm::modules::sayRefused(g_host, "Game speed");
-        g_speedSet = -1; // refused: said once, tried again at the next passes
-    }
+    if (const unsigned world = worldNow(); std::exchange(g_speedWorld, world) != world)
+        g_speedGiven.again();
+    const float speed = xm::modules::speedWanted(g_host, g_speed);
+    if (!g_speedGiven.give(speed, xm::modules::kSpeedNormal, [&] {
+            return callsRun(xm::syntax::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}),
+                            g_speedGiven.refused() ? "" : "Game speed");
+        }))
+        xm::modules::sayRefused(g_host, "Game speed");
 }
 
 struct Toggle {
@@ -182,10 +163,11 @@ struct Toggle {
     bool held = false;    // a hold row or a held choice: its calls run at every pass while on (or every line->every ms), none when off
     std::chrono::steady_clock::time_point due; // a hold's next run (worker only)
     xm::red4::Kept kept;  // what its calls keep between runs, released when it is turned off (worker only)
-    unsigned world = 0;   // the world its kept results belong to (xm::red4::worlds) (worker only)
+    unsigned world = 0;   // the world its kept results belong to (worldNow) (worker only)
+    unsigned character = 0; // and the character (xm::red4::worlds) (worker only)
     bool shown = false;   // the menu's (read through atomic_ref)
     bool given = false;   // the state last given to the game (worker only)
-    unsigned stalls = 0;  // the stalls seen when it was given (worker only)
+    unsigned givenWorld = 0; // the world it was given in (worldNow) (worker only)
     bool ran = false;     // a hold: it ran since it was turned on, its off calls due (worker only)
     float givenOption = 0; // the option last given to the game: a choice's, a switch's 1 on, 0 off (worker only)
     // A choice row: the factor chosen, or the amount's index among its options and their texts, kept for the host.
@@ -198,21 +180,19 @@ struct Toggle {
 std::vector<std::unique_ptr<Toggle>> g_toggles;
 std::chrono::milliseconds g_pass = kTogglesEvery; // the worker's pass: the shortest hold's every, if shorter
 
-// Which world the game is in: it changes at a load, seen as a stall of the game's ticks (it ticks on while paused) or as
-// another character's object (the same address may come back, hence both).
-unsigned worldNow()
-{
-    return xm::red4::worlds() + xm::red4::stalls();
-}
-
-// Another save loaded: what the rows kept belongs to the old world ("Freeze time of day"'s time): given back.
+// Another save loaded: what the rows kept belongs to the old world ("Freeze time of day"'s time): given back. The same
+// character after a stall may still be in the same world: a row's off calls run first with what it kept, or the bonus
+// they take off would stay, and the on calls add a second one.
 void releaseOldWorld()
 {
-    const unsigned world = worldNow();
+    const unsigned world = worldNow(), character = xm::red4::worlds();
     for (const auto& toggle : g_toggles)
         if (toggle->world != world) {
+            if (!toggle->kept.empty() && toggle->character == character && !toggle->line->off.empty())
+                callsRun(toggle->line->off, "", &toggle->kept);
             xm::red4::release(toggle->kept, kCallWaitMs);
             toggle->world = world;
+            toggle->character = character;
         }
 }
 
@@ -297,24 +277,24 @@ void applyHold(Toggle& toggle, float wanted, bool paused)
 }
 
 // A switch or a choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls (a choice's with that
-// option) or its off calls when it differs from what it gave, its on calls again after a stall; refused, the row shows
+// option) or its off calls when it differs from what it gave, its on calls again in another world; refused, the row shows
 // the game's state again.
-void applySwitch(Toggle& toggle, float wanted, unsigned stalls)
+void applySwitch(Toggle& toggle, float wanted, unsigned world)
 {
     const bool on = wanted != ownOption(toggle);
-    if (wanted == toggle.givenOption && (!on || stalls == toggle.stalls))
+    if (wanted == toggle.givenOption && (!on || world == toggle.givenWorld))
         return;
     if (callsRun(on ? onCalls(toggle, wanted) : toggle.line->off, toggle.line->label, &toggle.kept)) {
         toggle.given = on;
         toggle.givenOption = wanted;
-        toggle.stalls = stalls;
+        toggle.givenWorld = world;
         if (!on)
             xm::red4::release(toggle.kept, kCallWaitMs);
     } else if (wanted != toggle.givenOption) {
         showOption(toggle, toggle.givenOption); // refused: the row shows what the game has
         xm::modules::sayRefused(g_host, toggle.line->label);
     } else {
-        toggle.stalls = stalls; // given again after a load and refused: not tried at every pass
+        toggle.givenWorld = world; // given again after a load and refused: not tried at every pass
     }
 }
 
@@ -323,7 +303,7 @@ void applyToggles(bool ready)
     // Nothing given before the game has its character (its menus, a load): the switches wait, as they show.
     if (!ready)
         return;
-    const unsigned stalls = xm::red4::stalls();
+    const unsigned world = worldNow();
     releaseOldWorld();
     // Holds wait while the game is paused (the menu open over it): what they check is only updated as it runs, and they
     // would give it again and again meanwhile (a status effect stacked a hundred times, 2026-12-07).
@@ -335,7 +315,7 @@ void applyToggles(bool ready)
             applyHold(*toggle, wanted, paused);
             continue;
         }
-        applySwitch(*toggle, wanted, stalls);
+        applySwitch(*toggle, wanted, world);
     }
 }
 
@@ -353,7 +333,6 @@ bool resultFloats(const std::string& text, float* out, std::size_t count, std::s
 // ---- The Pausewand page's Field of view (the manifest's fov and setfov lines, common/fov): degrees added to the game's
 // own view.
 
-int g_fovChoice = xm::modules::fov::kNone; // the menu's (read through atomic_ref)
 int g_fovHeld = xm::modules::fov::kNone;   // the choice last held (worker only): back at +0°, one more pass gives the view back
 
 // On the worker, at each pass where the character is there.
@@ -361,7 +340,7 @@ void holdFieldOfView()
 {
     static xm::modules::fov::Holder holder;
     static std::string lastError; // worker only
-    const int choice = std::atomic_ref(g_fovChoice).load();
+    const int choice = xm::modules::fov::chosen();
     const std::string error = holder.hold(
         choice,
         [](std::string& why) -> std::optional<double> {
@@ -369,7 +348,7 @@ void holdFieldOfView()
             return resultFloats(g_manifest->fov, &degrees, 1, why) ? std::optional<double>(degrees) : std::nullopt;
         },
         [](double degrees, std::string& why) {
-            return xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->setFov, {{"degrees", std::format("{:.4f}", degrees)}})), why,
+            return xm::red4::run(xm::red4::calls(xm::syntax::fill(g_manifest->setFov, {{"degrees", std::format("{:.4f}", degrees)}})), why,
                                  kCallWaitMs);
         });
     if (error.empty()) {
@@ -384,14 +363,7 @@ void holdFieldOfView()
 bool fieldOfViewWanted()
 {
     namespace fov = xm::modules::fov;
-    return !g_manifest->fov.empty() && (std::atomic_ref(g_fovChoice).load() != fov::kNone || g_fovHeld != fov::kNone);
-}
-
-void addFieldOfView(const PwHost* host)
-{
-    if (g_manifest->fov.empty())
-        return;
-    xm::modules::fov::addRow(host, &g_fovChoice, describedOr("Field of view", xm::modules::fov::kRowLine));
+    return !g_manifest->fov.empty() && (xm::modules::fov::chosen() != fov::kNone || g_fovHeld != fov::kNone);
 }
 
 // ---- Add items and Inventory (the manifest's give, remove and group lines): TweakDB's item records, named and described
@@ -792,7 +764,6 @@ void startOverlay(const PwHost* host)
     source.points = overlayPoints;
     source.ready = overlayReady;
     source.hides = [] { return xm::red4::gamePaused(kCallWaitMs) || gameMenuShown(); }; // its menus: nothing over them
-    source.say = say;
     source.minimap = g_manifest->worldMap.has_value();
     overlay::start(host, std::move(source));
 }
@@ -979,7 +950,7 @@ void fillCarried(PwPage* page, void*)
 // The give line with an item's record, `n` of it.
 void giveItem(const std::string& key, const std::string& title, int n)
 {
-    runCalls(xm::red4::fill(g_manifest->give, {{"key", key}, {"count", std::to_string(n)}}), "Add items",
+    runCalls(xm::syntax::fill(g_manifest->give, {{"key", key}, {"count", std::to_string(n)}}), "Add items",
              xm::trf("Added {}", xm::modules::counted(title, n)));
 }
 
@@ -1007,7 +978,7 @@ void removeItems(void*, const size_t* tiles, size_t count, int quantity)
 {
     xm::modules::eachPicked(tiles, count, g_carriedShown, [&](const CarriedItem& item) {
         const int n = std::clamp(quantity, 1, item.quantity);
-        runCalls(xm::red4::fill(g_manifest->remove, {{"item", item.id}, {"count", std::to_string(n)}}), "Inventory",
+        runCalls(xm::syntax::fill(g_manifest->remove, {{"item", item.id}, {"count", std::to_string(n)}}), "Inventory",
                  xm::trf("Removed {}", xm::modules::counted(item.title, n)));
     });
     g_carriedWanted = nowMs();
@@ -1027,7 +998,6 @@ constexpr int kCharacter = -1;                 // a tile's type: a character, br
 constexpr int kOwnRow = -2;                    // a tile's type: a summonrow line's, its index in the key
 constexpr int kBike = 0;                       // gamedataVehicleType's Bike: filed as a motorcycle, any other as a car
 constexpr const char* kCharactersGroup = "Characters"; // the group of a character with no faction (the menu's word)
-constexpr int kMostSummonedAtOnce = 10;        // characters per tile and press
 // Metres behind the character: the game's spawner (the police's) brings no one where the camera looks, so in front
 // they came only once the player looked away; behind, at once.
 constexpr float kSummonBehind = 3;
@@ -1178,7 +1148,7 @@ void summonCharacter(const SummonTile& tile, int n)
             auto at = placeValues(place[0] - ahead[0] * kSummonBehind + right[0] * side,
                                   place[1] - ahead[1] * kSummonBehind + right[1] * side, place[2]);
             at["key"] = tile.key;
-            if (!callsRun(xm::red4::fill(g_manifest->summonCharacter, at), "Summon")) {
+            if (!callsRun(xm::syntax::fill(g_manifest->summonCharacter, at), "Summon")) {
                 xm::modules::sayRefused(g_host, "Summon");
                 return;
             }
@@ -1190,7 +1160,7 @@ void summonCharacter(const SummonTile& tile, int n)
 // A vehicle of the garage, by the summon line: it comes from the nearest road.
 void summonVehicle(const SummonTile& tile)
 {
-    runCalls(xm::red4::fill(g_manifest->summon, {{"key", tile.key}, {"type", std::to_string(tile.type)}}), "Summon",
+    runCalls(xm::syntax::fill(g_manifest->summon, {{"key", tile.key}, {"type", std::to_string(tile.type)}}), "Summon",
              xm::trf("Summoned: {}", tile.title));
 }
 
@@ -1204,7 +1174,7 @@ void summonTiles(void*, const size_t* tiles, size_t count, int quantity)
             if (tile.type == kOwnRow)
                 runCalls(ownRow(tile).call, ownRow(tile).label, xm::trf("Summoned: {}", xm::tr(ownRow(tile).label.c_str())));
             else if (tile.type == kCharacter)
-                summonCharacter(tile, std::clamp(quantity, 1, kMostSummonedAtOnce));
+                summonCharacter(tile, std::clamp(quantity, 1, xm::modules::kMostSummonedAtOnce));
             else
                 summonVehicle(tile);
         }
@@ -1314,8 +1284,7 @@ void releaseFreeCamera(bool putBack = true)
     const std::lock_guard place(g_placeLock);
     if (!g_cameraActive.exchange(false))
         return;
-    g_host->holdInput(false);
-    timeEndPeriod(1);
+    freecam::giveInputBack(*g_host);
     std::string why;
     if (putBack && !placeCamera(g_cameraHome, why))
         say("free camera: not put back: " + why);
@@ -1360,8 +1329,7 @@ void takeFreeCamera(unsigned world)
     g_cameraWorld = world;
     g_cameraCharacter = xm::red4::worlds();
     readBindings(); // each time: the player may have changed them since
-    timeBeginPeriod(1); // the driver's 16 ms sleeps, not Windows' 15.6 ms ticks rounded up
-    g_host->holdInput(true);
+    freecam::takeInput(*g_host);
     g_cameraActive = true;
 }
 
@@ -1434,7 +1402,7 @@ constexpr float kLeastGroundFacing = 0.01f; // a facing shorter on the ground: s
 // The character put at `place` by the fly line's move, which keeps its orientation in the same tick.
 bool flyTo(const float place[3], std::string& why)
 {
-    return xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->fly, placeValues(place[0], place[1], place[2]))), why,
+    return xm::red4::run(xm::red4::calls(xm::syntax::fill(g_manifest->fly, placeValues(place[0], place[1], place[2]))), why,
                          kCallWaitMs);
 }
 
@@ -1510,13 +1478,10 @@ void driveFly()
         if (groundAxes(facing, ahead, right) < kLeastGroundFacing)
             continue; // looking straight up or down: no way along the ground
         const freecam::Motion motion = heldKeys(window);
-        const float step = (motion.fast ? freecam::kFastSpeed : freecam::kSpeed) * seconds;
         float place[3];
         {
             const std::lock_guard lock(g_flyLock);
-            g_flyPlace[0] += (motion.forward * ahead[0] + motion.side * right[0]) * step;
-            g_flyPlace[1] += (motion.forward * ahead[1] + motion.side * right[1]) * step;
-            g_flyPlace[2] += motion.up * step;
+            freecam::flyBy(g_flyPlace, motion, ahead, right, seconds);
             std::copy(std::begin(g_flyPlace), std::end(g_flyPlace), place);
         }
         // Held there even without a key: gravity would take it down between two frames otherwise.
@@ -1617,7 +1582,7 @@ std::optional<xm::modules::positions::Place> characterPlace()
 
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
-    if (!xm::red4::run(xm::red4::calls(xm::red4::fill(g_manifest->teleport, xm::modules::positions::coordinates(place))), why,
+    if (!xm::red4::run(xm::red4::calls(xm::syntax::fill(g_manifest->teleport, xm::modules::positions::coordinates(place))), why,
                        kCallWaitMs))
         return false;
     // Flying: held at the new place, else Fly's next move takes the character back.
@@ -1665,7 +1630,7 @@ void runForItems(const xm::red4::Line& line)
         for (std::size_t from = 0; done && from < keys.size(); from += kAtATick) {
             std::string text;
             for (std::size_t i = from; i < std::min(from + kAtATick, keys.size()); ++i)
-                text += xm::red4::fill(line.call, {{"key", keys[i]}}) + "; ";
+                text += xm::syntax::fill(line.call, {{"key", keys[i]}}) + "; ";
             done = callsRun(text, line.label);
         }
         if (!done)
@@ -1732,9 +1697,8 @@ void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::L
 // An amount typed on a page, run with {count} at each Enter.
 void addAmount(const PwHost* host, PwPage* page, const xm::red4::Line& line, const char* fallback)
 {
-    xm::modules::addAmountRow(host, page, line.label.c_str(), xm::modules::amountFile(g_manifest->exe, line.label), line.amount,
-                              describedOr(line.label, fallback), [&line](int count) {
-        runCalls(xm::red4::fill(line.call, {{"count", std::to_string(count)}}), line.label,
+    xm::modules::addAmount(host, page, line.label, line.amount, fallback, [&line](int count) {
+        runCalls(xm::syntax::fill(line.call, {{"count", std::to_string(count)}}), line.label,
                  std::format("{} {}", xm::tr(line.label.c_str()), count));
     });
 }
@@ -1742,17 +1706,18 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red4::Line& line, con
 void addPages(const PwHost* host)
 {
     const xm::red4::Manifest& manifest = *g_manifest;
-    addFieldOfView(host);
+    if (!g_manifest->fov.empty())
+        xm::modules::fov::addRow(host);
     PwPage* player = xm::modules::playerPage(host, manifest.game, manifest.sections);
     g_shown.add(host, player, manifest.shows);
     addCalls(host, player, manifest.calls);
     static xm::red4::Line gold;
     if (!manifest.gold.empty()) {
         gold = {"Gold to add", manifest.gold, xm::modules::kFirstAmount};
-        addAmount(host, player, gold, kAddsAmount);
+        addAmount(host, player, gold, xm::modules::kAddsAmount);
     }
     for (const xm::red4::Line& amount : manifest.amounts)
-        addAmount(host, player, amount, kGivesAmount);
+        addAmount(host, player, amount, xm::modules::kGivesAmount);
     addSwitches(host, player, manifest.holds, manifest.toggles, manifest.choices);
     addItemPages(host);
     addSummonPage(host);
@@ -1781,7 +1746,7 @@ void addPages(const PwHost* host)
     }
     addCalls(host, world, manifest.worldCalls);
     for (const xm::red4::Line& amount : manifest.worldAmounts)
-        addAmount(host, world, amount, kGivesAmount);
+        addAmount(host, world, amount, xm::modules::kGivesAmount);
     addSwitches(host, world, manifest.worldHolds, manifest.worldToggles, manifest.worldChoices);
 }
 
@@ -1789,7 +1754,7 @@ void addPages(const PwHost* host)
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
 {
-    g_manifest = xm::modules::startModule(host, g_host, "REDengine 4 ", xm::red4::parseManifest, xm::modules::engineIs("engine redengine4"));
+    g_manifest = xm::modules::startModule(host, "REDengine 4 ", xm::red4::parseManifest, xm::modules::engineIs("engine redengine4"));
     if (!g_manifest)
         return false;
     const std::filesystem::path exe = xm::modules::executablePath();
@@ -1813,8 +1778,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                                say(std::string("the archives are not read: ") + error.what());
                                return nullptr;
                            }
-                       },
-                       say},
+                       }},
                       *g_manifest);
     // The address file (150 MB) read on the worker: the game's start is not held up; calls wait for it there.
     std::thread([addresses = exe.parent_path() / g_manifest->addresses] {

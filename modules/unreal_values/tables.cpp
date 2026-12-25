@@ -9,6 +9,7 @@
 
 #include "factor_rows.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/module.hpp"
 #include "objects.hpp"
 
 #include <pausewand.h>
@@ -27,7 +28,7 @@
 namespace tables {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
 constexpr std::size_t kFieldSize = 4;         // an IntProperty's or a FloatProperty's bytes
 
 // One line: its table and field, and the factor it follows (shared by the lines of its label).
@@ -48,7 +49,7 @@ std::deque<float> g_factors; // the factors chosen (factor_rows writes them)
 void say(Table& table, std::string text)
 {
     if (text != table.told)
-        g_host->log(g_host, (table.told = std::move(text)).c_str());
+        xm::modules::say(table.told = std::move(text));
 }
 
 // The table, loaded once and kept while it lives (a collected one's memory may still show its index); 0 if it cannot be (said in the log).
@@ -117,7 +118,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
 {
     if (lines.empty())
         return;
-    g_host = host;
     std::unordered_map<std::string, float*> factors; // by label: lines of one label share it
     for (const xm::ManifestTableScale& line : lines) {
         auto [factor, added] = factors.try_emplace(line.label, nullptr);

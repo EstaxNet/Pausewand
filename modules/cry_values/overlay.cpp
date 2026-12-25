@@ -6,6 +6,7 @@
 
 #include "overlay.hpp"
 
+#include "../common/module.hpp"
 #include "../common/overlay.hpp"
 
 #include <algorithm>
@@ -79,7 +80,7 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
             return true;
         }
         std::string out;
-        const std::string lua = xm::cry::fill(manifest.marks[line].lua, {{"range", std::format("{}", range)},
+        const std::string lua = xm::syntax::fill(manifest.marks[line].lua, {{"range", std::format("{}", range)},
                                                                           {"minimum", std::format("{}", minimum)}});
         if (!shared->lua(lua, out)) {
             error = out;
@@ -94,13 +95,9 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
             static std::string lastError; // an error said when it changes, not at each read
             std::string hide;
             const bool answered = shared->lua(manifest.overlayHide, hide);
-            const std::string error = answered ? "" : "overlayhide line: " + hide;
-            if (error != lastError && !error.empty())
-                shared->say(error);
-            lastError = error;
+            xm::modules::sayChanged(lastError, answered ? "" : "overlayhide line: " + hide);
             return answered && hide == "true";
         };
-    source.say = shared->say;
     source.crosshair = shared->crosshair;
     source.crosshairOn = shared->crosshairOn;
     source.minimap = !manifest.worldMaps.empty();

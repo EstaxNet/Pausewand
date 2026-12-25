@@ -16,12 +16,12 @@
 
 #include "fov.hpp"
 
-#include "descriptions.hpp"
 #include "objects.hpp"
 #include "sets.hpp"
 #include "switch_groups.hpp"
 #include "unreal/calls.hpp"
 #include "../common/fov.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -38,9 +38,8 @@
 namespace fov {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
 
-int g_choice = xm::modules::fov::kNone; // written by the menu
 float g_degrees = 0;                    // read by the detour at each frame
 
 std::atomic<bool> g_queued = false; // one request waiting at most: the holder keeps them while no character is there
@@ -84,7 +83,7 @@ T readAt(std::uintptr_t address)
     return value;
 }
 
-void say(const std::string& text) { g_host->log(g_host, ("field of view: " + text).c_str()); }
+void say(const std::string& text) { xm::modules::say("field of view: " + text); }
 
 // On the game's thread, once our modifier's event was called: the manager it was made in is alive, its view just computed.
 // After a load, until fit runs again, another modifier may be at that address: the kept bytes are the old manager's, freed.
@@ -203,19 +202,18 @@ void check(const xm::unreal::Reader& ue)
 
 void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestSet>& fields, bool* noBars)
 {
-    g_host = host;
     g_noBars = noBars;
-    xm::modules::fov::addRow(host, &g_choice, descriptions::of("Field of view", xm::modules::fov::kRowLine));
+    xm::modules::fov::addRow(host);
     // A game naming its camera modes' own view (fov lines): the degrees go there, the set lines' walk keeping them.
     const bool inFields = !fields.empty();
-    sets::addDegrees(host, fields, &g_degrees);
+    sets::addDegrees(fields, &g_degrees);
     calls::setAdding(!inFields);
     // Each second while not +0, or while the black bars are taken away: the degrees for the detour, and the camera
     // manager looked at (a new one after a load).
     std::thread([&holder, inFields] {
         bool wasAdding = false;
         for (;; Sleep(inFields ? kFieldsEveryMs : kEveryMs)) {
-            const float degrees = static_cast<float>(xm::modules::fov::degreesOf(std::atomic_ref(g_choice).load()));
+            const float degrees = static_cast<float>(xm::modules::fov::degreesOf(xm::modules::fov::chosen()));
             std::atomic_ref(g_degrees).store(degrees);
             const bool adding = !inFields && degrees != 0;
             // The modifier may have been there for the bars alone: its effect on the view is measured from now.

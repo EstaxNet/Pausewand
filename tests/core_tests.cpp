@@ -6,7 +6,7 @@
 #include "core/build.hpp"
 #include "core/i18n.hpp"
 #include "core/log_codes.hpp"
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/weights.hpp"
 #include "core/menu.hpp"
@@ -18,8 +18,9 @@
 #include "core/scan.hpp"
 #include "core/scripts.hpp"
 #include "core/theme.hpp"
+#include "core/utf16_text.hpp"
 #include "pack/pack.hpp"
-#include "core/unreal.hpp"
+#include "unreal/reader.hpp"
 #include "cry/manifest.hpp"
 #include "cry/pak.hpp"
 #include "cry/script.hpp"
@@ -39,6 +40,7 @@
 #include "red4/resources.hpp"
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
+#include "../modules/common/given_choice.hpp"
 #include "../modules/common/overlay_rules.hpp"
 #include "../modules/common/action_choice.hpp"
 #include "core/lower_case.hpp"
@@ -1873,7 +1875,7 @@ static void manifestParsing()
           !parseManifest("fov CameraMode 0x10\n", error) && !parseManifest("fov CameraMode 0xZZ\n", error));
 
     // Written then read back: the same manifest (what the discovery tool exports, the player module reads).
-    Manifest written{"My Game", "MyGame-Win64-Shipping.exe", "unreal5", 76, {}, {}};
+    Manifest written{{"My Game", "MyGame-Win64-Shipping.exe", "unreal5"}, 76};
     written.values.push_back({"Health", "AvatarActor/VitalityAttributeSet", "WoundPoints", ValueKind::Gas, "", 0.0});
     written.values.push_back({"Stamina", "HeroAttributeSet", "Stamina", ValueKind::Gas, "MaxStamina", std::nullopt});
     written.values.push_back({"Gold", "Wallet", "Coins", ValueKind::Int32, "", 9999.0});
@@ -2220,6 +2222,20 @@ static void settingsOfAbsentModules()
     // Its own rows written as they are now (the shortcut taken away since is gone), the absent module's lines kept.
     CHECK(menu.settings(previous) == "Items/#quantity\t10\nPlayer/Infinite health\ton\n"
                                      "Survival/Infinite movement\ton\nSurvival/Infinite movement#pinned\ton\n");
+
+    // A label with a # of its own: its old line replaced too, not kept beside the new one.
+    bool slot = false;
+    Menu slots("Pausewand");
+    slots.page("Player").toggle("Slot #2", &slot);
+    CHECK(slots.settings("Player/Slot #2\ton\nPlayer/Slot #2#pinned\ton\n") == "Player/Slot #2\toff\n");
+}
+
+// Text to and from UTF-16: past ASCII, past 16 bits, and one that is not UTF-16.
+static void utf16()
+{
+    CHECK(xm::narrowed(std::u16string_view(u"\u00e9\u4e2d\U0001F600")) == "\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80");
+    CHECK(xm::widened("\xC3\xA9\xF0\x9F\x98\x80") == L"\u00e9\U0001F600" && xm::widened("").empty() && xm::narrowed(std::wstring_view()).empty());
+    CHECK(xm::narrowed(std::wstring_view(L"\xD83D", 1)) == "\xEF\xBF\xBD");
 }
 
 // Theme and manifest cases found by code review (2026-11-28).
@@ -2967,6 +2983,7 @@ static void markerLine()
     const auto support = parseManifest("version 1.2.0\nrequires 0.1\n", error);
     CHECK(support && support->supportVersion == "1.2.0" && support->requiredMenu == "0.1");
     CHECK(toText(*support).contains("version 1.2.0\nrequires 0.1\n"));
+    CHECK(!parseManifest("game\n", error) && error == "line 1: game needs a value"); // the same in every kit
     CHECK(!parseManifest("version 1.x\n", error) && error.starts_with("line 1: version"));
     CHECK(!parseManifest("requires 99.0.0\nunknownkey x\n", error) && error.starts_with("this game's support needs Pausewand 99.0.0"));
     CHECK(xm::versionNumbers("1.2.0") == (std::vector<int>{1, 2, 0}) && !xm::versionNumbers("1.2.3.4") && !xm::versionNumbers("1..2"));
@@ -3904,7 +3921,7 @@ static void red4Manifest()
     CHECK(!xm::red4::parseCall("Say(\"open)", error) && error.find("quote") != std::string::npos);
     CHECK(!xm::red4::parseCall("Say(\"a\" b)", error));
     CHECK(xm::red4::calls("A(\"x; y\"); B()\n  C()") == std::vector<std::string>({"A(\"x; y\")", "B()", "C()"}));
-    CHECK(xm::red4::fill("G({count})", {{"count", "5"}}) == "G(5)");
+    CHECK(xm::syntax::fill("G({count})", {{"count", "5"}}) == "G(5)");
     const auto guarded = xm::red4::parseGuarded("T.Give(player, Ammo.X, 999) if T.Count(player, Ammo.X) < 999", error);
     CHECK(guarded && guarded->call.function == "Give" && guarded->condition && guarded->condition->getter.function == "Count" &&
           guarded->condition->op == "<" && guarded->condition->value == 999 && guarded->condition->holds(998) &&
@@ -4284,12 +4301,12 @@ static void memoryCatalog()
         CHECK(!spirits.weight && catalog->items[1].weight && catalog->items[1].weight->width == xm::memory::TableField::Width::Float &&
               catalog->items[1].weight->at == 0x10 && catalog->items[1].value && catalog->items[1].value->at == 0x20);
         const auto [goodsByte, goodsWord] = row(8, 0);
-        CHECK(xm::memory::kept(spirits, 200000, goodsByte, goodsWord));
+        CHECK(xm::memory::holdsAll(spirits.filters, 200000, goodsByte, goodsWord));
         const auto [otherByte, otherWord] = row(1, 0);
-        CHECK(!xm::memory::kept(spirits, 200000, otherByte, otherWord));
+        CHECK(!xm::memory::holdsAll(spirits.filters, 200000, otherByte, otherWord));
         const auto [dagByte, dagWord] = row(0, 1);
-        CHECK(xm::memory::kept(catalog->items[1], 1010000, dagByte, dagWord) && !xm::memory::kept(catalog->items[1], 1010100, dagByte, dagWord));
-        CHECK(xm::memory::kept(catalog->items[2], 40000, dagByte, dagWord) && !xm::memory::kept(catalog->items[2], 40100, dagByte, dagWord));
+        CHECK(xm::memory::holdsAll(catalog->items[1].filters, 1010000, dagByte, dagWord) && !xm::memory::holdsAll(catalog->items[1].filters, 1010100, dagByte, dagWord));
+        CHECK(xm::memory::holdsAll(catalog->items[2].filters, 40000, dagByte, dagWord) && !xm::memory::holdsAll(catalog->items[2].filters, 40100, dagByte, dagWord));
     }
     const auto expanded = memoryLines(catalogHead + "items Swords names=11,310 captions=25,312 kind=0 Weapons\n");
     // mapicon=: a drawn icon for the Map tab, another name refused.
@@ -4442,6 +4459,8 @@ static void memoryCatalog()
     CHECK(!memoryLines(mapHead + badLevel) && error.contains("worldmap <label>"));
     const auto layered = memoryLines(mapHead + mapLine + "worldmap Under area=3C world=1,2,1 tiles=a,b masks=c:1 levels=1 pieces=T:100-105 flag=4 "
                                                           "only=0C,0D M01_{level}_{x}_{y}_{mask}\nmap frames FrameTable from=4:8 to=14:18\n");
+    // An underground listed by only= is drawn; a dungeon's map is not: no move there.
+    CHECK(layered && layered->drawsMap(layered->worldMaps[0].area) && layered->drawsMap(0x0D) && !layered->drawsMap(0x1F));
     CHECK(layered && layered->worldMaps.size() == 2 && layered->worldMaps[1].only == std::vector<std::uint32_t>({0x0C, 0x0D}) &&
           layered->worldMaps[0].only.empty() && layered->mapFrames && layered->mapFrames->table == "FrameTable" &&
           layered->mapFrames->from == 4 && layered->mapFrames->fromPosition == 8 && layered->mapFrames->to == 0x14 &&
@@ -5366,8 +5385,8 @@ static void red3Manifest()
     CHECK(manifest->toggles.size() == 1 && manifest->toggles[0].label == "Invincible" && manifest->toggles[0].command == "god()");
     CHECK(manifest->worldCalls.size() == 1 && manifest->worldCalls[0].command == "changeweather('WT_Fog')");
     CHECK(manifest->worldToggles.size() == 1 && manifest->worldToggles[0].label == "Fast travel");
-    CHECK(xm::red3::fill(manifest->worldToggles[0].command, {{"on", "true"}}) == "AllowFT(true)");
-    CHECK(xm::red3::fill("addmoney({count}) {count}", {{"count", "5"}}) == "addmoney(5) 5");
+    CHECK(xm::syntax::fill(manifest->worldToggles[0].command, {{"on", "true"}}) == "AllowFT(true)");
+    CHECK(xm::syntax::fill("addmoney({count}) {count}", {{"count", "5"}}) == "addmoney(5) 5");
     // A switch's command for on and for off; one given {on}; a game's own on/off command, run as it is either way.
     CHECK(xm::red3::toggleCommand("addfact('x') / removefact('x')", true) == "addfact('x')");
     CHECK(xm::red3::toggleCommand("addfact('x') / removefact('x')", false) == "removefact('x')");
@@ -5537,7 +5556,7 @@ static void cryManifest()
     CHECK(cry::keyScanCode("w") == 0x11 && cry::keyScanCode("a") == 0x1E && cry::keyScanCode("z") == 0x2C); // QWERTY places
     CHECK(cry::keyScanCode("space") == 0x39 && cry::keyScanCode("lshift") == 0x2A && cry::keyScanCode("0") == 0x0B);
     CHECK(cry::keyScanCode("up") == 0 && cry::keyScanCode("mouse1") == 0); // the arrows turn; no mouse buttons
-    CHECK(cry::fill(manifest->give, {{"key", "abc"}, {"count", "5"}}) == "add('abc', 5)");
+    CHECK(xm::syntax::fill(manifest->give, {{"key", "abc"}, {"count", "5"}}) == "add('abc', 5)");
 
     // Half an inventory, an unknown key, a continuation with nothing before it, another engine: refused, said why.
     CHECK(!cryLines("carried return list()\n") && error.find("inventory") != std::string::npos);
@@ -6104,9 +6123,43 @@ PwHost pagesHost()
     return host;
 }
 
+// A speed or a factor given through a command: when, and how often it is tried.
+void givenChoices()
+{
+    using xm::modules::GivenChoice;
+    GivenChoice speed;
+    int runs = 0;
+    bool takes = true;
+    auto now = GivenChoice::Clock::now();
+    const auto give = [&](float chosen) { return speed.give(chosen, 1, [&] { return ++runs, takes; }, now); };
+
+    CHECK(give(1) && runs == 0);  // the game's own, nothing else given before: left alone
+    CHECK(give(2) && runs == 1);
+    CHECK(give(2) && runs == 1);  // once
+    speed.again();                // a load
+    CHECK(give(2) && runs == 2);
+    CHECK(give(1) && runs == 3);  // the game's own given back, once
+    speed.again();
+    CHECK(give(1) && runs == 3);  // and not again after a load
+
+    takes = false;
+    CHECK(!give(3) && runs == 4 && speed.refused());
+    CHECK(give(3) && runs == 4);  // waits before another try
+    now += std::chrono::minutes(1);
+    CHECK(give(3) && runs == 5);  // refused again: said once
+    CHECK(give(4) && runs == 6);  // another option: tried at once
+    takes = true;
+    now += std::chrono::minutes(1);
+    CHECK(give(4) && runs == 7 && !speed.refused());
+
+    // A value naming itself, or another mark filled already, is left as it is.
+    CHECK(xm::syntax::fill("{a} {b} {a}", {{"a", "x{a}"}, {"b", "2"}}) == "x{a} 2 x{a}");
+}
+
 void sharedPageRows()
 {
     static const PwHost host = pagesHost();
+    xm::modules::g_host = &host;
     using namespace xm::modules;
     namespace saved = xm::modules::positions;
 
@@ -6193,6 +6246,8 @@ void sharedPageRows()
 
 int main()
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // a failed check is seen even if a later one crashes
+    givenChoices();
     sharedPageRows();
     codedLog();
     fieldOfViewBlend();
@@ -6276,6 +6331,7 @@ int main()
     reviewedMenuCases();
     reviewedFileCases();
     settingsOfAbsentModules();
+    utf16();
     reviewedStoreCases();
     gameBuilds();
     visibleRowWindow();

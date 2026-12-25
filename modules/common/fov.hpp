@@ -7,9 +7,12 @@
 // degrees added to the game's own view; a view the game changes itself (a zoom, its own setting) becomes the one they
 // are added to. Header only.
 
+#include "module.hpp"
+
 #include <pausewand.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <iterator>
@@ -28,13 +31,17 @@ inline constexpr double kLeast = 0, kMost = 180; // degrees: a view outside (bot
 
 inline constexpr const char* kRowLine = "Degrees added to the game's own view; its zooms (aiming, sprinting) are kept.";
 
-// The choice on the menu's own page (Pausewand, made before the modules start), bound to `chosen` (the menu keeps the
-// player's).
-inline void addRow(const PwHost* host, int* chosen, const char* description)
+inline int g_chosen = kNone; // the menu's, which keeps the player's
+
+// The choice made in the menu. Any thread.
+inline int chosen() { return std::atomic_ref(g_chosen).load(); }
+
+// The choice on the menu's own page (Pausewand, made before the modules start).
+inline void addRow(const PwHost* host)
 {
     PwPage* page = host->page(host->root, "Pausewand");
-    host->choice(page, "Field of view", chosen, kNames, static_cast<int>(std::size(kNames)));
-    host->describe(page, description);
+    host->choice(page, "Field of view", &g_chosen, kNames, static_cast<int>(std::size(kNames)));
+    host->describe(page, describedOr("Field of view", kRowLine));
 }
 
 // Keeps the game's view at its own plus the choice's degrees, called at each pass of the module's worker. Nothing is

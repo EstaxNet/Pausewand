@@ -326,9 +326,15 @@ bool nameFoes()
     if (!rows)
         return false;
     const std::unordered_map<std::uint64_t, std::uintptr_t> byId(rows->begin(), rows->end());
+    // A row's health as the game has it: the menu's own multiplier may be on it.
+    const float factor = g_character.factorOn(line.npcTable, line.lifeAt);
+    const auto lifeOf = [&](std::uintptr_t row, std::uint32_t otherwise) {
+        const auto life = readAs<std::uint32_t>(row + line.lifeAt);
+        return life ? static_cast<std::uint32_t>(std::lround(*life / static_cast<double>(factor))) : otherwise;
+    };
     std::uint64_t boss = line.boss; // the health a boss starts at: a mod that raises every health raises it as much
     if (const auto scale = byId.find(line.scaleRow); line.scaleLife && scale != byId.end())
-        boss = boss * readAs<std::uint32_t>(scale->second + line.lifeAt).value_or(line.scaleLife) / line.scaleLife;
+        boss = boss * lifeOf(scale->second, line.scaleLife) / line.scaleLife;
     struct Named {
         Foe foe;
         std::uint32_t most = 0, least = 0; // its rows' health
@@ -343,7 +349,7 @@ bool nameFoes()
         if (name.empty() || row == byId.end())
             continue;
         anyNamed = true;
-        const std::uint32_t health = readAs<std::uint32_t>(row->second + line.lifeAt).value_or(0);
+        const std::uint32_t health = lifeOf(row->second, 0);
         Named& kept = byName.try_emplace(name, Foe{name, false, npc, think}, health, health).first->second;
         if (health > kept.most)
             kept.foe = {name, false, npc, think}, kept.most = health;
@@ -389,12 +395,6 @@ void treasurePlaces(const std::vector<Conversion>& conversions, std::vector<std:
     }
 }
 
-// Whether `map` is one a layer draws (its own, or one its only= lists: an underground), not a dungeon's.
-bool layerMap(std::uint32_t map)
-{
-    return std::ranges::any_of(g_maps, [map](const auto& each) { return each->line->area == map || std::ranges::contains(each->line->only, map); });
-}
-
 // Each place's region: a row with its own (a site of grace, region=) keeps it; any other place gets the nearest one's
 // on its layer, in a dungeon (a map no layer owns) one of that same dungeon (map and block), in the open world one of it.
 void placeRegions(std::vector<std::vector<mappage::Place>>& places, const std::vector<std::vector<std::uint32_t>>& areas)
@@ -408,10 +408,10 @@ void placeRegions(std::vector<std::vector<mappage::Place>>& places, const std::v
             mappage::Place& place = places[i][k];
             if (!place.region.empty())
                 continue;
-            const bool dungeon = !layerMap(areas[i][k] >> kMapShift);
+            const bool dungeon = !g_manifest->drawsMap(areas[i][k] >> kMapShift);
             double best = std::numeric_limits<double>::max();
             for (const std::size_t n : regions) {
-                const bool sameWorld = dungeon ? dungeonOf(areas[i][n]) == dungeonOf(areas[i][k]) : layerMap(areas[i][n] >> kMapShift);
+                const bool sameWorld = dungeon ? dungeonOf(areas[i][n]) == dungeonOf(areas[i][k]) : g_manifest->drawsMap(areas[i][n] >> kMapShift);
                 const double distance = std::hypot(places[i][n].at.u - place.at.u, places[i][n].at.v - place.at.v);
                 if (sameWorld && distance < best)
                     best = distance, place.region = places[i][n].region;
@@ -482,7 +482,7 @@ void readCharacter(const std::vector<Conversion>& conversions)
     if (layer) // in a dungeon too: at its entrance on the open world's map
         player[*layer] = pixelOf(*g_maps[*layer]->line, there->x, there->z);
     std::optional<std::uint32_t> dungeon;
-    if (where && !layerMap(where->area >> kMapShift)) { // in a dungeon: its plan is the character's layer
+    if (where && !g_manifest->drawsMap(where->area >> kMapShift)) { // in a dungeon: its plan is the character's layer
         dungeon = where->area;
         const Framed plan = inDungeon(*where);
         player[dungeonLayer()] = Point{plan.x * kDungeonScale, plan.z * kDungeonScale};

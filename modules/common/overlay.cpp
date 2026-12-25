@@ -11,6 +11,7 @@
 #include "overlay_alerts.hpp"
 #include "title_state.hpp"
 #include "core/i18n.hpp"
+#include "module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -35,7 +36,8 @@ namespace {
 
 using namespace std::chrono_literals;
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::sayChanged;
 Source g_source;
 screen::Switches g_switches;
 
@@ -62,14 +64,6 @@ std::atomic<bool> g_guiding{false};    // a goal read: the overlay drawn for it,
 std::atomic<bool> g_looking{false};    // a look asked, not answered yet
 
 using xm::modules::nowMs;
-
-// A line's error said when it changes, not at each read; an empty text (the line worked) lets the next one be said.
-void sayChanged(std::string& last, const std::string& text)
-{
-    if (text != last && !text.empty())
-        g_source.say(text);
-    last = text;
-}
 
 // Whether the last read of the points is recent enough to say where things are.
 bool pointsFresh()
@@ -363,7 +357,6 @@ void start(const PwHost* host, Source source)
 {
     if (source.marks.empty() || !PW_HAS(host, overlay))
         return;
-    g_host = host;
     g_source = std::move(source);
     const bool sounds = PW_HAS(host, tone);
     screen::Page page;

@@ -3,7 +3,6 @@
 
 #include "red4/manifest.hpp"
 
-#include "core/manifest.hpp" // versionNumbers, newerMenuNeeded
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 
@@ -21,10 +20,7 @@ namespace xm::red4 {
 namespace {
 
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
-    {"game", &Manifest::game},       {"exe", &Manifest::exe},
-    {"engine", &Manifest::engine},   {"version", &Manifest::supportVersion},
-    {"theme", &Manifest::theme},     {"translations", &Manifest::translations},
-    {"build", &Manifest::build},     {"addresses", &Manifest::addresses},
+    {"addresses", &Manifest::addresses},
     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},
     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},
@@ -278,7 +274,7 @@ bool repeated(const std::string& given, std::string& on, std::string& off, std::
             continue;
         std::string all;
         for (std::size_t n = 0; n < words.size(); ++n) {
-            std::string one = fill(*calls, {{std::string(kEach), words[n]}});
+            std::string one = syntax::fill(*calls, {{std::string(kEach), words[n]}});
             const auto named = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
             for (std::size_t at = one.find('$'); n && at != std::string::npos; at = one.find('$', at)) {
                 const std::size_t from = at;
@@ -317,10 +313,10 @@ std::string choiceCalls(const Line& choice, float value)
 {
     const auto number = [](float v) { return std::format("{}", v); };
     if (choice.amounts)
-        return fill(choice.call, {{std::string(kAmount), number(value)}});
+        return syntax::fill(choice.call, {{std::string(kAmount), number(value)}});
     // {inverse}: a time where smaller is faster. {inverse100}: a price kept as a discount d in percent, which becomes the
     // factor f's with (d + 100/f - 100) x f. Neither divides by 0: factors are positive (syntax::factors).
-    return fill(choice.call, {{std::string(kFactor), number(value)}, {std::string(kBonus), number(value - 1)},
+    return syntax::fill(choice.call, {{std::string(kFactor), number(value)}, {std::string(kBonus), number(value - 1)},
                               {std::string(kInverse), number(1 / value)}, {std::string(kInverse100), number(100 / value)}});
 }
 
@@ -359,17 +355,12 @@ std::string crossLineError(const Manifest& manifest)
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
-    const auto read = syntax::lines(text, error);
+    Manifest manifest;
+    const auto read = syntax::linesAfterHeader(text, manifest, error);
     if (!read)
         return std::nullopt;
-    Manifest manifest;
     int order = 0;
     for (const syntax::Line& line : *read) {
-        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
-            if (!error.empty())
-                return std::nullopt;
-            continue;
-        }
         ++order;
         std::string key = line.kind;
         std::string rest = line.rest;
@@ -712,14 +703,6 @@ std::vector<std::string> calls(const std::string& text)
             out.push_back(std::move(one));
     }
     return out;
-}
-
-std::string fill(std::string text, const std::map<std::string, std::string>& values)
-{
-    for (const auto& [name, value] : values)
-        for (std::size_t at; (at = text.find("{" + name + "}")) != std::string::npos;)
-            text.replace(at, name.size() + 2, value);
-    return text;
 }
 
 std::uint64_t nameHash(std::string_view name)

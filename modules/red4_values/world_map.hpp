@@ -37,7 +37,6 @@ struct Character {
     std::function<bool(const Where& where, std::string& why)> go;
     std::function<void(std::function<void()>)> onWorker;
     std::function<const xm::red4::Archives*()> archives;
-    std::function<void(const std::string&)> say;
 };
 
 // The tab under `root` when `manifest` (alive as long as the game) has a worldmap line.

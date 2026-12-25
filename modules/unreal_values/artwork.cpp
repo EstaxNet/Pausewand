@@ -9,6 +9,7 @@
 
 #include "objects.hpp"
 #include "unreal/calls.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -21,7 +22,8 @@
 namespace artwork {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 xm::ManifestArtwork g_line;
 
 // "/Game/UI/T_Loading.T_Loading": the texture is named after the dot, and its package is what comes before.
@@ -52,7 +54,7 @@ void look(const xm::unreal::Reader& ue)
         if (!s.texture)
             s.texture = objects::loadAsset(ue, *g_host, g_line.path, false);
         if (!s.texture) {
-            g_host->log(g_host, ("artwork: cannot load " + g_line.path).c_str());
+            say("artwork: cannot load " + g_line.path);
             g_done = true;
             return;
         }
@@ -61,10 +63,10 @@ void look(const xm::unreal::Reader& ue)
     if (const std::uintptr_t native = objects::nativeOf(*g_host, s.texture, g_line.offsets)) {
         g_host->keep(reinterpret_cast<void*>(native));
         g_host->artwork(reinterpret_cast<void*>(native));
-        g_host->log(g_host, ("artwork: " + g_line.path).c_str());
+        say("artwork: " + g_line.path);
         g_done = true;
     } else if (++s.tries >= 30) {
-        g_host->log(g_host, "artwork: loaded, but no Direct3D texture at the manifest's offsets");
+        say("artwork: loaded, but no Direct3D texture at the manifest's offsets");
         g_done = true;
     }
 }
@@ -75,7 +77,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestArt
 {
     if (!PW_HAS(host, artwork))
         return;
-    g_host = host;
     g_line = line;
     // Once a second until shown, through the holder (game functions need its thread and a character in the world).
     std::thread([&holder] {

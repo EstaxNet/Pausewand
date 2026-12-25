@@ -24,6 +24,9 @@ struct NavFrame {
     Shortcut shortcut = 0;    // a key that can be a shortcut pressed this frame, with Ctrl, Shift and Alt held
 };
 
+// Whether a key types a character in some layout: digits, letters, the numeric keypad, punctuation (OEM keys).
+bool typesText(int key);
+
 // Polls the keyboard and gamepad, without relying on the game's messages.
 class NavInput {
 public:

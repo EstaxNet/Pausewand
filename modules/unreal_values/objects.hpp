@@ -6,10 +6,11 @@
 // What the module's parts read the same way on any object: its index in the object table, a field by name, a path of
 // fields, an actor's place.
 
-#include "core/manifest.hpp"
-#include "core/unreal.hpp"
+#include "unreal/manifest.hpp"
+#include "unreal/reader.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/holder.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 
@@ -91,10 +92,36 @@ struct Step {
 };
 Step stepOf(std::string_view text);
 
+// The game's memory, through the host: a Reader's.
+inline bool readGame(std::uintptr_t address, void* out, std::size_t size) { return xm::modules::g_host->read(address, out, size); }
+
+// What the module gives the parts that call the game's functions: a line's object by its class, and an argument's word
+// ("{pawn}", "object:<class>") as the call takes it.
+struct Calls {
+    std::function<std::uintptr_t(const xm::unreal::Reader&, const std::string& objectClass, std::uintptr_t pawn)> object;
+    std::function<std::string(const xm::unreal::Reader&, const std::string& word, std::uintptr_t pawn)> argument;
+};
+
 // Where the elements of the TArray at `at` are, each `elementSize` bytes; none if unreadable or misread.
 std::vector<std::uintptr_t> arrayElements(const PwHost& host, std::uintptr_t at, std::int32_t elementSize);
 // Where the elements of the TMap at `at` are (each `stride` bytes: its key, then its value), removed ones skipped.
 std::vector<std::uintptr_t> mapElements(const PwHost& host, std::uintptr_t at, std::int32_t stride);
+
+// Where a step that is not its path's last leads, `field` being its own at `fieldAt`: `visit` called with the place of
+// each structure (a map's value, an array's element, the one held) and, for a map's value, its element (else 0).
+template <typename Visit>
+void throughStep(const PwHost& host, const Step& step, const xm::unreal::Field& field, std::uintptr_t fieldAt, const Visit& visit)
+{
+    if (step.eachValue && field.type == "MapProperty" && field.elementStructure) {
+        for (const std::uintptr_t element : mapElements(host, fieldAt, field.mapStride))
+            visit(element + static_cast<std::uintptr_t>(field.valueOffset), field.elementStructure, element);
+    } else if (step.eachElement && field.type == "ArrayProperty" && field.elementStructure) {
+        for (const std::uintptr_t element : arrayElements(host, fieldAt, field.elementSize))
+            visit(element, field.elementStructure, std::uintptr_t{0});
+    } else if (!step.eachValue && !step.eachElement && field.type == "StructProperty" && field.structure) {
+        visit(fieldAt, field.structure, std::uintptr_t{0});
+    }
+}
 
 // The object a path of object fields ("AgentComponent/Agent", or its names one by one) leads to; 0 if a step is missing.
 std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);

@@ -28,6 +28,24 @@
 #include <utility>
 #include <vector>
 
+namespace xm {
+
+// A version's numbers ("1.2.0": 1, 2, 0), three at most; none if the text is not one.
+std::optional<std::vector<int>> versionNumbers(std::string_view text);
+
+// Why this menu cannot run a support that `requires` the menu version `wanted` ("this game's support needs Pausewand
+// 0.4.0 or later (this one is 0.3.0)"); empty when it can, or when `wanted` is not a version (the line's own check).
+std::string newerMenuNeeded(std::string_view wanted);
+
+// Whether `name` is one of the drawn icons of markers and map places (modules/common/overlay_icons): another name (a
+// typo) would silently show a ring.
+bool knownIcon(std::string_view name);
+
+// The menu's own version ("0.7.1"), "" in a build without it.
+std::string_view menuVersion();
+
+} // namespace xm
+
 namespace xm::syntax {
 
 // One line of a manifest, its continuation lines joined: its first word, the rest, and the number of its first line.
@@ -38,7 +56,8 @@ struct Line {
 };
 
 // The manifest's lines, comments and blank lines left out; none, with `error` naming the line, when a continuation
-// line has no line before it.
+// line has no line before it, or saying that its requires line wants a newer menu (said first, rather than a line this
+// menu does not know).
 std::optional<std::vector<Line>> lines(std::string_view text, std::string& error);
 
 enum class Page { Player, World };
@@ -121,14 +140,34 @@ inline constexpr std::string_view kSectionUsage = "section <title> <row text> [r
 // written); false when either is missing or the line empty.
 bool describeLine(std::string_view rest, std::string& row, std::string& line);
 
-// The lines that say the same in every kit reading them here: describe, section and requires.
-struct Common {
-    std::map<std::string, std::string>& descriptions;
-    std::vector<Section>& sections;
-    std::string& requiredMenu;
+// What every engine's manifest says the same way: the base each kit's Manifest derives from.
+struct ManifestHeader {
+    std::string game, exe, engine;
+    // This game's support (the manifest, its theme and pack), apart from the menu's version and the game's: "version
+    // 1.2.0", in the game's changelog and at the bottom right of the menu. And the menu's oldest version it works with
+    // ("requires 0.2.0"): an older menu refuses it, saying so, rather than stopping at a line it does not know.
+    std::string supportVersion, requiredMenu;
+    std::string theme;        // the menu's look for this game: a theme file next to the manifest, "" for none
+    std::string translations; // the game's own texts in the player's languages: a file next to the manifest, "" for none
+    std::string build;        // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
+    std::map<std::string, std::string> descriptions; // describe lines: a row's text -> its line
+    std::vector<Section> sections; // section lines: rows grouped under a title, on the page they are on
 };
-// Whether `line` is one of them: read into `into`, `error` then saying why it is refused, "" when it is not.
-bool commonLine(const Line& line, const Common& into, std::string& error);
+// Whether `line` is one of those (game, exe, engine, version, requires, theme, translations, build, describe, section):
+// read into `into`, `error` then saying why it is refused, "" when it is not.
+bool headerLine(const Line& line, ManifestHeader& into, std::string& error);
+// The manifest's lines but its header's, read into `into`; none, with `error`, when one is refused.
+std::optional<std::vector<Line>> linesAfterHeader(std::string_view text, ManifestHeader& into, std::string& error);
+
+// Whether a map picture's side in pixels can go with the map lines read before it: the menu's pictures from pixels are
+// 1024 at most each way (SDK picture), and the map's are one size.
+template <typename Map>
+bool tileFits(int tile, const std::vector<Map>& before)
+{
+    constexpr int kMostTile = 1024;
+    return tile <= kMostTile && (before.empty() || tile == before.front().tile);
+}
+inline constexpr std::string_view kTileUsage = "worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)";
 
 // The manifest's field that `keys` names `key` (a line whose rest is one value); null when none does.
 template <typename Manifest, typename Field, std::size_t kCount>
@@ -210,5 +249,8 @@ const char* goldHelp(std::string_view currency);              // the row's line,
 
 // An error said with its line: "line 12: <text>".
 std::string at(int number, std::string_view text);
+
+// `text` with each {name} replaced by its value (a key, a count, a speed); a value is never filled itself.
+std::string fill(std::string text, const std::map<std::string, std::string>& values);
 
 } // namespace xm::syntax

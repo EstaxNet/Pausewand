@@ -808,10 +808,7 @@ struct ManifestCondition {
     std::string function;    // a function returning a bool, or a field
 };
 
-struct Manifest {
-    std::string game;
-    std::string exe;
-    std::string engine;
+struct Manifest : syntax::ManifestHeader {
     int processEventSlot = -1; // -1: not given
     // movekeys inputsettings: the free camera and flying read the player's keys from the input settings' axis and
     // action mappings (Unreal 4's input), when the game has no Enhanced Input mappings. Without it: keys by position.
@@ -834,16 +831,9 @@ struct Manifest {
     // title <world>: the game's title screen is the world (map) of that name, the one the engine's game viewport shows
     // there ("MainMenu"): Pausewand's logo is shown meanwhile. Empty: the module never says it.
     std::string titleWorld;
-    // This game's support (the manifest, its theme and pack), apart from the menu's version and the game's: "version
-    // 1.2.0", in the game's changelog and at the bottom right of the menu. And the menu's oldest version it works with
-    // ("requires 0.2.0"): an older menu refuses it, saying so, rather than stopping at a line it does not know.
-    std::string supportVersion, requiredMenu;
     std::optional<ManifestInventory> inventory;
     std::string currency; // `currency <word>`: the money's name ("groschen"), "" for gold
-    std::string theme; // the menu's look for this game: a theme file next to the manifest, "" for none
-    std::string translations; // the game's own texts in the player's languages: a file next to the manifest, "" for none
-    std::string build; // the executable it was made on (exeBuild), "" if not recorded: a game updated since is told
-    // The version the game's publisher gives that build ("1.0000001" in its patch notes), after the build on its line:
+    // The version the game's publisher gives the build line's build ("1.0000001" in its patch notes), after the build on its line:
     // shown while that build runs, for a game whose executable and screens say no such version. "" if none.
     std::string buildVersion;
     std::vector<ManifestCommand> shows; // the Character page's values, then its buttons
@@ -879,7 +869,6 @@ struct Manifest {
         std::string name;    // its rows' text field
     };
     std::optional<SummonTable> summonTable;
-    std::map<std::string, std::string> descriptions; // describe lines: a row's text -> its line
     // order lines: the Player page's rows by their English text, in the order they are shown (within the values shown,
     // the buttons, then the switches; rows not named come after the named ones).
     std::vector<std::string> order;
@@ -888,8 +877,6 @@ struct Manifest {
     // A button label's pick= (syntax::knownPick): one option of that action choice row rather than a row of its own.
     std::map<std::string, std::string> picks;
     std::optional<DrawnValue> drawn; // a pick=weather button's drawn=, for all of them
-    // section lines: rows grouped under a title, on the page they are on.
-    std::vector<syntax::Section> sections;
     std::vector<ManifestBlock> blocks;
     std::vector<ManifestCondition> conditions;
     // speed pin: the game sets the world's time itself (its slow motions) and so undoes the menu's game speed at once;
@@ -900,19 +887,6 @@ struct Manifest {
 
 // nullopt and `error` set ("line 4: ...") if a line is malformed.
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
-// A version's numbers ("1.2.0": 1, 2, 0), three at most; none if the text is not one.
-std::optional<std::vector<int>> versionNumbers(std::string_view text);
-
-// Why this menu cannot run a support that `requires` the menu version `wanted` ("this game's support needs Pausewand
-// 0.4.0 or later (this one is 0.3.0)"); empty when it can, or when `wanted` is not a version (the line's own check).
-std::string newerMenuNeeded(std::string_view wanted);
-
-// Whether `name` is one of the drawn icons of markers and map places (modules/common/overlay_icons): another name (a
-// typo) would silently show a ring.
-bool knownIcon(std::string_view name);
-
-// The menu's own version ("0.7.1"), "" in a build without it.
-std::string_view menuVersion();
 // The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.
 std::string toText(const Manifest& manifest, const std::vector<std::string>& header = {});
 // One "hold" line (a value, or with +effect or +grant an effect), without its end of line.

@@ -8,7 +8,8 @@
 #include "core/i18n.hpp"
 #include "memory/manifest.hpp"
 #include "core/detour.hpp"
-#include "../common/work_queue.hpp"
+#include "core/utf16_text.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -33,15 +34,11 @@
 
 namespace game {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 const xm::memory::Manifest* g_manifest = nullptr;
 
 
-
-void say(const std::string& text)
-{
-    g_host->log(g_host, text.c_str());
-}
 
 
 // ---- The game's memory, read and written through the process's own handle: a page that is not there (an object
@@ -63,20 +60,6 @@ std::optional<std::uintptr_t> readPointer(std::uintptr_t address)
 {
     std::uintptr_t pointer = 0;
     return readBytes(address, &pointer, sizeof(pointer)) ? std::optional(pointer) : std::nullopt;
-}
-
-// ---- Jobs the menu gives the worker (the World page's saved positions), run at each of its passes.
-
-xm::modules::WorkQueue g_later;
-
-void later(std::function<void()> job)
-{
-    g_later.push(std::move(job));
-}
-
-void runLater()
-{
-    g_later.runAll();
 }
 
 // ---- The game's own thread (tick line): jobs run there, before the tick function the game calls often, once it is
@@ -153,14 +136,14 @@ bool gameAsked()
 }
 
 // Runs `job` on the game's own thread when the tick function is detoured, else on the worker.
-void onGameThread(std::function<void()> job)
+void onGameThread(std::function<void()> job, bool always)
 {
     if (!g_tickHooked.load()) {
         later(std::move(job));
         return;
     }
     const std::lock_guard lock(g_gameJobsLock);
-    g_gameJobs.push_back({std::move(job), std::chrono::steady_clock::now() + kGameJobLife});
+    g_gameJobs.push_back({std::move(job), always ? std::chrono::steady_clock::time_point::max() : std::chrono::steady_clock::now() + kGameJobLife});
     g_gameJobsWaiting.store(true, std::memory_order_release);
 }
 
@@ -205,7 +188,7 @@ void findAllBases(const std::function<void()>& meanwhile)
                     say("base " + g_manifest->bases[i].name + ": its signature is not in this game's executable (a game update?)");
             break;
         }
-        runLater(); // a click meanwhile answered now (the position not read yet), not minutes later
+        xm::modules::g_work.runAll(); // a click meanwhile answered now (the position not read yet), not minutes later
         meanwhile();
         std::this_thread::sleep_for(kBasesRetry);
     }
@@ -256,16 +239,6 @@ void hookTick()
 
 // ---- The game's tables (params line): found by name among its list, each row its id and where its data lies.
 
-std::string utf8(std::u16string_view text)
-{
-    const auto* wide = reinterpret_cast<const wchar_t*>(text.data());
-    const int size = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<std::size_t>(std::max(size, 0)), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
-    return out;
-}
-
-
 // The game's params: a list of entries, each its name (a short string) and its file, whose rows give each id and data.
 constexpr std::uintptr_t kParamNameAt = 0x18;       // an entry's name: the characters, or a pointer to them (long)
 constexpr std::uintptr_t kParamNameLengthAt = 0x28; // and its length
@@ -290,7 +263,7 @@ std::optional<std::uintptr_t> paramData(std::uintptr_t list, const std::string& 
             continue;
         const auto text = *length <= kShortName ? std::optional(*entry + kParamNameAt) : readPointer(*entry + kParamNameAt);
         std::u16string name(wanted.size(), u'\0'); // as long as the name looked for: a longer one is no match
-        if (!text || !readBytes(*text, name.data(), name.size() * sizeof(char16_t)) || utf8(name) != wanted)
+        if (!text || !readBytes(*text, name.data(), name.size() * sizeof(char16_t)) || xm::narrowed(name) != wanted)
             continue;
         const auto file = readPointer(*entry + kParamFileAt);
         return file ? readPointer(*file + kParamFileAt) : std::nullopt;

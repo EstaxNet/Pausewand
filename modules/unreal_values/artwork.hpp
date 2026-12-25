@@ -5,7 +5,7 @@
 
 // The game picture of the menu's right panel, for a manifest with an artwork line.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 struct PwHost;

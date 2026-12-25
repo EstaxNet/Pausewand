@@ -3,7 +3,7 @@
 
 #include "unreal/holder.hpp"
 
-#include "core/unreal.hpp"
+#include "unreal/reader.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/map_entry.hpp"
 
@@ -97,6 +97,8 @@ struct Holder::Item {
     std::uintptr_t regenFunction = 0;
 
     bool isOn() const { return std::atomic_ref(const_cast<bool&>(on)).load(std::memory_order_relaxed); }
+    // Something of ours is still in the game: a number written over its own, an effect applied.
+    bool toGiveBack() const { return savedAt || held != 0 || grantedOn; }
     bool ready() const { return value ? address && (max || value->constant) : !params.empty(); }
 };
 
@@ -530,6 +532,8 @@ void Holder::holdAroundOwn(Item& item)
         if (held != own || item.held != 0)
             access_.write(item.address, &held, 4);
         item.held = held != own ? held : 0;
+    } else if (!item.isOn()) {
+        item.held = 0; // the game wrote its own over it: nothing left to give back
     }
 }
 
@@ -592,15 +596,35 @@ void Holder::writeHeld(const Item& item)
     writeNumber(access_, item.address, value.kind, held);
 }
 
-// A value behind a map the game rebuilt, or a native pointer that changed: found again.
-void Holder::followMoved(const Reader& ue, std::uintptr_t pawn, Item& item)
+// Whether a map its field is in was rebuilt, or a native pointer on the way to it changed.
+bool Holder::moved(const Item& item) const
 {
-    const auto moved = [this](const Item::Watched& pointer) {
+    return std::ranges::any_of(item.watched, [this](const Item::Watched& pointer) {
         std::uintptr_t data = 0;
         access_.read(pointer.field, &data, sizeof data);
         return data != pointer.data;
-    };
-    if (std::ranges::none_of(item.watched, moved))
+    });
+}
+
+// The character the value was found on given its own number back before another is looked at (a form, a party member):
+// come back to, the number held there would be taken for its own, and multiplied again.
+void Holder::leaveOwner(const Reader& ue, Item& item)
+{
+    if (!item.value || !item.owner || !ue.itemOf(item.owner) || moved(item))
+        return;
+    if (item.savedAt)
+        giveBack(item);
+    if (item.held != 0 && reads(item, item.held)) {
+        const float own = *item.value->scale->own;
+        access_.write(item.address, &own, sizeof own);
+    }
+    item.held = 0;
+}
+
+// A value behind a map the game rebuilt, or a native pointer that changed: found again.
+void Holder::followMoved(const Reader& ue, std::uintptr_t pawn, Item& item)
+{
+    if (!moved(item))
         return;
     item.lastReport.clear(); // say where it is found again
     resolve(ue, pawn, item);
@@ -760,6 +784,8 @@ std::uintptr_t Holder::ownerOf(const Reader& ue, std::uintptr_t pawn, const std:
 
 void Holder::findItems(const Reader& ue, std::uintptr_t pawn)
 {
+    for (const auto& item : items_)
+        leaveOwner(ue, *item);
     owners_.clear();
     caching_ = true;
     for (const auto& item : items_)
@@ -791,11 +817,11 @@ void Holder::start()
 }
 
 // A load replaces the player: one read of the controller's Pawn field tells, and each owner must still belong to what it
-// was found on. All must still be in the object table: a freed controller's memory can still name the old pawn, which
-// kept every switch writing into the character that was unloaded.
+// was found on. All must still be in the object table (stillPlays): every switch kept writing into the character that was
+// unloaded.
 bool Holder::playerChanged(const Reader& ue) const
 {
-    return !pawn_ || !ue.itemOf(controller_) || !ue.itemOf(pawn_) || ue.pawnOf(controller_) != pawn_ ||
+    return !ue.stillPlays(controller_, pawn_) ||
            std::ranges::any_of(items_, [&ue](const auto& item) {
                return item->owner && (!ue.itemOf(item->owner) || ue.outerOf(item->owner) != item->parent);
            });
@@ -812,7 +838,8 @@ void Holder::loop()
     std::optional<Reader> ue;
     unsigned tick = 0;
     bool checked = false; // what the manifest names was looked for once, to report what this game version lacks
-    float appliedSpeed = 1.0f; // what the world runs at: 1 after each load
+    float appliedSpeed = 1.0f; // what the world was last set to
+    bool speedAgain = false;   // another character: maybe another world, at its own speed, or the same one, still at ours
     for (;; Sleep(kPassMs)) {
         const std::lock_guard guard(lock_);
         const float wantedSpeed = speed_ ? speed_() : 1.0f;
@@ -830,9 +857,9 @@ void Holder::loop()
         // Idle when nothing is on, once every item was found: one reported missing (a title screen's character has none)
         // is looked for again at each new character, so that it is given back. A speed other than 1 keeps watching loads.
         // Not idle after a replace either: its items are looked for first. Nor with an off= line: any load may bring its
-        // switch's number back.
+        // switch's number back. Nor before what the last switch turned off held is given back.
         if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && jobs.empty() &&
-            std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->grantedOn || (item->value && item->value->off); }) &&
+            std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->toGiveBack() || (item->value && item->value->off); }) &&
             std::ranges::none_of(retired_, [](const auto& item) { return item->grantedOn != 0; }))
             continue;
         if (!ue) {
@@ -853,7 +880,7 @@ void Holder::loop()
                 changed_ = true;
                 continue;
             }
-            appliedSpeed = 1.0f; // a new world
+            speedAgain = appliedSpeed != 1.0f;
             findItems(*ue, pawn_);
             checked = true;
         }
@@ -872,7 +899,7 @@ void Holder::loop()
         }
 
         // The game's speed: one call when it changes, and after a load; tried once, a failure is logged, not retried.
-        if (wantedSpeed != appliedSpeed) {
+        if (wantedSpeed != appliedSpeed || std::exchange(speedAgain, false)) {
             appliedSpeed = wantedSpeed;
             setSpeed(*ue, controller_, wantedSpeed);
         }

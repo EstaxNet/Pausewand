@@ -6,7 +6,8 @@
 // The Summon page, for a manifest with a summoner line and summon lines: creatures made in front of the player through
 // the game's own function, and taken away again.
 
-#include "core/manifest.hpp"
+#include "objects.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <functional>
@@ -20,9 +21,7 @@ namespace summons {
 
 // `object` and `argument` are the module's own: the object a command's class names, and a command's word as a call
 // takes it ({pawn}, {object:Class}).
-struct Calls {
-    std::function<std::uintptr_t(const xm::unreal::Reader&, const std::string& objectClass, std::uintptr_t pawn)> object;
-    std::function<std::string(const xm::unreal::Reader&, const std::string& word, std::uintptr_t pawn)> argument;
+struct Calls : objects::Calls {
     // Kills a creature through the game's own death; false when it cannot (no enemies line): Remove destroys it then.
     // `pawn`: the player's character, as the holder has it (looked for anew, it would be a walk of the object table).
     std::function<bool(const xm::unreal::Reader&, std::uintptr_t character, std::uintptr_t pawn)> kill;

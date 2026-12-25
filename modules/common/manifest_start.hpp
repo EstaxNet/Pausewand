@@ -8,6 +8,8 @@
 
 #include "executable_path.hpp"
 #include "manifest_search.hpp" // packFile
+#include "module.hpp"
+#include "page_rows.hpp"
 
 #include "core/build.hpp"
 #include "core/i18n.hpp"
@@ -17,7 +19,6 @@
 #include <filesystem>
 #include <format>
 #include <functional>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -75,24 +76,17 @@ inline void sayIfUpdated(const PwHost* host, const std::filesystem::path& code, 
     }
 }
 
-// A row's explanation: its describe line's, else `fallback`.
-inline const char* describedOr(const std::map<std::string, std::string>& descriptions, const std::string& row, const char* fallback)
-{
-    const auto found = descriptions.find(row);
-    return found != descriptions.end() ? found->second.c_str() : fallback;
-}
-
-// The module's start: `host` made the module's own (its log coded) and kept in `kept`, then this game's manifest found
+// The module's start: `host` made the module's own (its log coded) and kept for all its parts (module.hpp), then this game's manifest found
 // (`parse`, `claims`: findManifest's), its theme, translations and support version given to the menu. The manifest lives as
 // long as the game; null when the menu is too old or no manifest is this game's, said as "no <kind>manifest".
 template <typename Parse>
-auto startModule(const PwHost*& host, const PwHost*& kept, const char* kind, Parse parse, const std::function<bool(std::string_view)>& claims)
+auto startModule(const PwHost*& host, const char* kind, Parse parse, const std::function<bool(std::string_view)>& claims)
 {
     using Manifest = typename decltype(parse(std::string(), std::declval<std::string&>()))::value_type;
     const Manifest* none = nullptr;
     if (host->version >> 16 != PW_SDK_VERSION_MAJOR || !PW_HAS(host, factor))
         return none;
-    host = kept = codedHost(host);
+    host = g_host = codedHost(host);
     xm::setLanguageSource(host->language);
     std::string sealedTheme, sealedTranslations;
     auto found = findManifest(host, parse, claims, sealedTheme, sealedTranslations);
@@ -101,6 +95,7 @@ auto startModule(const PwHost*& host, const PwHost*& kept, const char* kind, Par
         return none;
     }
     const Manifest* manifest = new Manifest(std::move(*found));
+    g_header = manifest;
     giveTheme(host, sealedTheme, manifest->theme);
     giveTranslations(host, sealedTranslations, manifest->translations);
     if (!manifest->supportVersion.empty() && PW_HAS(host, supportVersion))
@@ -131,5 +126,14 @@ inline std::string amountFile(const std::string& exe, const std::string& label)
             c = '_';
     return std::format("amounts/{}/{}.txt", std::filesystem::path(exe).stem().string(), name);
 }
+
+// A line's amount typed on a page, `first` at first: `give` runs at each Enter.
+inline void addAmount(const PwHost* host, PwPage* page, const std::string& label, std::string_view first, const char* fallback,
+                      std::function<void(int)> give)
+{
+    addAmountRow(host, page, label.c_str(), amountFile(g_header->exe, label), first, describedOr(label, fallback), std::move(give));
+}
+inline constexpr const char* kAddsAmount = "Enter, then Enter again, adds this amount; another one typed is kept.";
+inline constexpr const char* kGivesAmount = "Enter, then Enter again, gives this amount; another one typed is kept.";
 
 } // namespace xm::modules

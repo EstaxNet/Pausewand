@@ -14,6 +14,7 @@
 #include "switch_groups.hpp"
 
 #include "unreal/calls.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -29,7 +30,8 @@
 namespace blocks {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 
 struct Line {
     xm::ManifestBlock block;
@@ -67,8 +69,8 @@ void registerFunctions(const xm::unreal::Reader& ue)
                 if (!line.block.answer.empty()) {
                     line.functions.insert(object);
                     const std::string failed = calls::answer(ue, object, line.block.answer, group.on);
-                    g_host->log(g_host, std::format("{}: {}.{} {}", group.label, ue.nameOf(ue.outerOf(object)), name,
-                                                    failed.empty() ? "answers " + line.block.answer : "not answered: " + failed).c_str());
+                    say(std::format("{}: {}.{} {}", group.label, ue.nameOf(ue.outerOf(object)), name,
+                                                    failed.empty() ? "answers " + line.block.answer : "not answered: " + failed));
                     continue;
                 }
                 // A location given by hand ("+0x8>+0x10"), or an object parameter by its name.
@@ -81,11 +83,11 @@ void registerFunctions(const xm::unreal::Reader& ue)
                 line.functions.insert(object);
                 if (const auto* counter = calls::block(object, *at, group.on, &line.value)) {
                     line.dropped.push_back(counter);
-                    g_host->log(g_host, std::format("{}: {}.{} at {}", group.label, ue.nameOf(ue.outerOf(object)), name,
-                                                    line.block.parameter).c_str());
+                    say(std::format("{}: {}.{} at {}", group.label, ue.nameOf(ue.outerOf(object)), name,
+                                                    line.block.parameter));
                 } else {
-                    g_host->log(g_host, std::format("{}: no room left in the detour for {}.{}", group.label, ue.nameOf(ue.outerOf(object)),
-                                                    name).c_str());
+                    say(std::format("{}: no room left in the detour for {}.{}", group.label, ue.nameOf(ue.outerOf(object)),
+                                                    name));
                 }
             }
     });
@@ -97,7 +99,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
 {
     if (lines.empty())
         return;
-    g_host = host;
     for (const xm::ManifestBlock& block : lines)
         switchNamed(g_groups, host, page, block.label).lines.emplace_back().block = block;
     // Twice a second, through the holder (it knows the character of now, after each load): the functions found once,
@@ -120,8 +121,8 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                             total += counter->load();
                         if (total >= line.told + 100 || (total && !line.told)) {
                             line.told = total;
-                            g_host->log(g_host, std::format("{}: {}: {} call(s) about the player dropped", group.label,
-                                                            line.block.function, total).c_str());
+                            say(std::format("{}: {}: {} call(s) about the player dropped", group.label,
+                                                            line.block.function, total));
                         }
                     }
                 request.done();

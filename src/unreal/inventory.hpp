@@ -9,7 +9,7 @@
 // A worker thread does the work: menu actions run on the render thread and must not wait for the game thread.
 
 #include "core/i18n.hpp"
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <array>
@@ -123,6 +123,7 @@ private:
     std::unordered_map<std::uintptr_t, std::string> titlesCopy() const;
     void publishCarried(std::vector<CarriedItem> list); // sorted by title, then shown
     std::uintptr_t owner(Reader& ue); // the inventory of the character controlled, or 0
+    bool sameOwner(Reader& ue) const; // owner_ still holds
     std::uintptr_t instance(Reader& ue, const std::string& className); // firstInstance, remembered
     void prepare(Reader& ue);                                           // finds ahead what the first action needs
     void loadIcons(Reader& ue);                                         // a few pictures per pass

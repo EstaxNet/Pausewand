@@ -109,6 +109,9 @@ private:
     std::vector<std::string> read_; // under lock_
 };
 
+// Creatures or characters brought by one press on a tile, at most, whatever the quantity: 999 would bring 999.
+inline constexpr int kMostSummonedAtOnce = 10;
+
 // ---- An amount typed: given at each Enter, the one typed kept in the player's files for the next times.
 
 // `label` and `description` outlive the module; `give` is called on the menu's thread, never with 0.

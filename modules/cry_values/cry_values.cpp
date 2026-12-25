@@ -28,10 +28,11 @@
 #include "../common/item_details.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
+#include "../common/given_choice.hpp"
+#include "../common/module.hpp"
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
-#include "../common/work_queue.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -59,13 +60,13 @@
 
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
+using xm::modules::sayChanged;
+using xm::modules::g_work;
+using xm::modules::later;
+using xm::modules::describedOr;
 const xm::cry::Manifest* g_manifest = nullptr; // lives as long as the game: rows point into it
-
-void say(const std::string& text)
-{
-    g_host->log(g_host, text.c_str());
-}
 
 // ---- Lua, from the worker and the overlay's threads (run() queues it for the game's main thread), never from the render
 // thread: its callbacks only queue work for the worker.
@@ -73,14 +74,6 @@ void say(const std::string& text)
 bool lua(const std::string& chunk, std::string& out)
 {
     return xm::cry::run(chunk, out);
-}
-
-// A line's error said when it changes, not at each pass; an empty text (the line worked) lets the next error be said.
-void sayChanged(std::string& last, const std::string& text)
-{
-    if (text != last && !text.empty())
-        say(text);
-    last = text;
 }
 
 // The manifest's define line, run when the game's Lua state lacks it (the first time, or a new state): on its own, so
@@ -108,13 +101,6 @@ void ensureDefined(const std::string& define)
         g_defined = true;
     else
         sayChanged(lastError, "define line: " + out);
-}
-
-xm::modules::WorkQueue g_work;
-
-void later(std::function<void()> work)
-{
-    g_work.push(std::move(work));
 }
 
 std::atomic<bool> g_ready = false; // a save is loaded (the ready line said so)
@@ -159,11 +145,6 @@ std::uint64_t worldNow()
 
 std::unique_ptr<bool[]> g_holding;              // one per hold line
 xm::modules::ShownValues g_shown;
-
-const char* describedOr(const std::string& row, const char* fallback)
-{
-    return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
-}
 
 // The switch lines: each given to the game when it changes, and again after each load while on (by the worker). One
 // never switched on is not given its "off": the game's own state is left alone.
@@ -453,7 +434,7 @@ std::string levelsChunk(const xm::cry::Manifest& manifest, const std::vector<flo
         const bool moved = g_levels[i].given && asked[i] != *g_levels[i].given;
         const std::string value = moved ? std::to_string(static_cast<int>(std::lround(asked[i]))) : "nil";
         chunk += std::format("do local ok, v = pcall(function() {}\nend) r[{}] = ok and tostring(v) or \"{}\" .. tostring(v) end\n",
-                             xm::cry::fill(manifest.levels[i].lua, {{"level", value}}), i + 1, kLevelError);
+                             xm::syntax::fill(manifest.levels[i].lua, {{"level", value}}), i + 1, kLevelError);
     }
     return chunk + "return table.concat(r, \"\\n\")";
 }
@@ -504,7 +485,7 @@ void addPlayerPage(const PwHost* host)
         static const std::string label = xm::syntax::goldLabel(manifest.currency);
         xm::modules::addAmountRow(host, page, label.c_str(), xm::modules::gameFile("gold", manifest.exe), xm::modules::kFirstAmount,
                                   xm::syntax::goldHelp(manifest.currency), [](int count) {
-            runAction(xm::cry::fill(g_manifest->gold, {{"count", std::to_string(count)}}), label,
+            runAction(xm::syntax::fill(g_manifest->gold, {{"count", std::to_string(count)}}), label,
                       xm::syntax::goldNotice(g_manifest->currency, count));
         });
     }
@@ -546,29 +527,17 @@ void addPlayerPage(const PwHost* host)
 // lines). The same rows, texts and file as an Unreal game's.
 
 float g_speed = xm::modules::kSpeedNormal; // the menu keeps the player's choice
-std::atomic<float> g_speedSet = -1.0f;     // the speed last given to the game; -1: give it again (a save loaded)
-bool g_speedGiven = false;               // a speed was given once: x1 is then given back too (worker only)
+xm::modules::GivenChoice g_speedGiven;     // the worker's
 
-// Given to the game when it changes, and again after each load: by the worker. x1 is not given while nothing else was:
-// the game's own time scale (a slowed scene) is left alone.
 void applySpeed(const xm::cry::Manifest& manifest)
 {
-    static std::string lastError;
+    if (manifest.speed.empty())
+        return;
     const float speed = xm::modules::speedWanted(g_host, g_speed);
-    if (manifest.speed.empty() || speed == g_speedSet)
-        return;
-    if (speed == xm::modules::kSpeedNormal && !g_speedGiven) {
-        g_speedSet = speed;
-        return;
-    }
     std::string out;
-    if (lua(xm::cry::fill(manifest.speed, {{"speed", xm::modules::speedValue(speed)}}), out)) {
-        g_speedSet = speed;
-        g_speedGiven = true;
-        sayChanged(lastError, "");
-    } else {
-        sayChanged(lastError, "speed line: " + out);
-    }
+    if (!g_speedGiven.give(speed, xm::modules::kSpeedNormal,
+                           [&] { return lua(xm::syntax::fill(manifest.speed, {{"speed", xm::modules::speedValue(speed)}}), out); }))
+        say("speed line: " + out);
 }
 
 // A console command's Lua (a command line's, a +console switch's), as the game's own console runs it.
@@ -600,7 +569,7 @@ void applySwitches(const xm::cry::Manifest& manifest)
             out = xm::cry::holdObject(line.object->name, line.object->offset, on ? std::optional(line.object->value) : std::nullopt);
         const bool given = line.object    ? out.empty()
                            : line.console ? xm::cry::run(consoleChunk(on ? line.lua : line.off), out, kActionWaitMs, true)
-                                          : lua(xm::cry::fill(line.lua, {{"on", on ? "true" : "false"}}), out);
+                                          : lua(xm::syntax::fill(line.lua, {{"on", on ? "true" : "false"}}), out);
         if (given) {
             g_switchesSet[i] = on;
             g_switchesAgain[i] = false;
@@ -616,7 +585,7 @@ void applySwitches(const xm::cry::Manifest& manifest)
 // After a load (or what may be one: no answer), what the game forgets is given again.
 void giveAgain()
 {
-    g_speedSet = -1;
+    g_speedGiven.again();
     for (std::size_t i = 0; i < g_switchesSet.size(); ++i)
         g_switchesAgain[i] = g_switchesSet[i] == 1;
 }
@@ -641,7 +610,7 @@ std::array<float, 3> g_flyPlace{};
 
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
-    if (!lua(xm::cry::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why))
+    if (!lua(xm::syntax::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why))
         return false;
     const std::lock_guard lock(g_flyLock);
     g_flyPlace = {static_cast<float>(place.x), static_cast<float>(place.y), static_cast<float>(place.z)};
@@ -756,7 +725,7 @@ void placeCamera(const CameraView& view, std::string& lastError)
     const freecam::Axes axes = freecam::axesOf(view.yaw, view.pitch);
     const auto number = [](float value) { return std::format("{}", value); };
     std::string out;
-    const bool placed = lua(xm::cry::fill(partOf(g_manifest->freeCamera, false), {{"x", number(view.x)}, {"y", number(view.y)}, {"z", number(view.z)},
+    const bool placed = lua(xm::syntax::fill(partOf(g_manifest->freeCamera, false), {{"x", number(view.x)}, {"y", number(view.y)}, {"z", number(view.z)},
                                                                     {"dx", number(axes.ahead[0])}, {"dy", number(axes.ahead[1])},
                                                                     {"dz", number(axes.ahead[2])}}),
                             out);
@@ -790,8 +759,7 @@ void driveFreeCamera()
         std::string out;
         if (!lua(partOf(g_manifest->freeCamera, true), out))
             say("freecamera line: " + out);
-        g_host->holdInput(false);
-        timeEndPeriod(1);
+        freecam::giveInputBack(*g_host);
         driven = false;
     };
     auto last = std::chrono::steady_clock::now();
@@ -817,8 +785,7 @@ void driveFreeCamera()
                 g_host->notify(xm::tr("Fly turned off: the free camera is on"));
             view = *start;
             keys = movementKeys(window);
-            timeBeginPeriod(1); // the 16 ms sleeps, not Windows' 15.6 ms ticks rounded up
-            g_host->holdInput(true);
+            freecam::takeInput(*g_host);
             driven = true;
             placeCamera(view, lastError);
             continue;
@@ -895,16 +862,13 @@ void driveFly()
         if (!view)
             continue;
         const freecam::Axes ground = freecam::axesOf(view->yaw, 0); // along the view across the ground, and its right
-        const float step = (motion.fast ? freecam::kFastSpeed : freecam::kSpeed) * seconds;
         std::array<float, 3> place;
         {
             const std::lock_guard lock(g_flyLock);
-            g_flyPlace[0] += (motion.forward * ground.ahead[0] + motion.side * ground.right[0]) * step;
-            g_flyPlace[1] += (motion.forward * ground.ahead[1] + motion.side * ground.right[1]) * step;
-            g_flyPlace[2] += motion.up * step;
+            freecam::flyBy(g_flyPlace, motion, ground.ahead, ground.right, seconds);
             place = g_flyPlace;
         }
-        run(xm::cry::fill(g_manifest->teleport, {{"x", std::format("{}", place[0])}, {"y", std::format("{}", place[1])},
+        run(xm::syntax::fill(g_manifest->teleport, {{"x", std::format("{}", place[0])}, {"y", std::format("{}", place[1])},
                                                   {"z", std::format("{}", place[2])}}));
     }
 }
@@ -941,7 +905,6 @@ void addWorldPage(const PwHost* host)
 // ---- The Pausewand page's Field of view (the manifest's fov and setfov lines, common/fov): degrees added to the game's
 // own view.
 
-int g_fovChoice = xm::modules::fov::kNone; // the menu keeps the player's choice
 
 // The fov line's answer, a view in degrees; nullopt for anything else (nil while the camera is not made yet).
 std::optional<double> viewDegrees(const std::string& text)
@@ -954,13 +917,6 @@ std::optional<double> viewDegrees(const std::string& text)
     return degrees;
 }
 
-void addFieldOfView(const PwHost* host)
-{
-    if (g_manifest->fov.empty())
-        return;
-    xm::modules::fov::addRow(host, &g_fovChoice, describedOr("Field of view", xm::modules::fov::kRowLine));
-}
-
 // On the worker, at each pass. Nothing is written while the choice is +0° and nothing was added before.
 void holdFieldOfView(const xm::cry::Manifest& manifest)
 {
@@ -969,7 +925,7 @@ void holdFieldOfView(const xm::cry::Manifest& manifest)
     if (manifest.fov.empty())
         return;
     const std::string error = holder.hold(
-        std::atomic_ref(g_fovChoice).load(),
+        xm::modules::fov::chosen(),
         [&](std::string& why) -> std::optional<double> {
             std::string out;
             if (!lua(manifest.fov, out)) {
@@ -983,7 +939,7 @@ void holdFieldOfView(const xm::cry::Manifest& manifest)
         },
         [&](double degrees, std::string& why) {
             std::string out;
-            const bool done = lua(xm::cry::fill(manifest.setFov, {{"degrees", std::format("{:.4f}", degrees)}}), out);
+            const bool done = lua(xm::syntax::fill(manifest.setFov, {{"degrees", std::format("{:.4f}", degrees)}}), out);
             if (!done)
                 why = "setfov line: " + out;
             return done;
@@ -1179,7 +1135,7 @@ void act(const std::vector<Item>& shown, const std::string& line, const char* wh
     // One chunk per item: one the game refuses leaves the others done.
     const int n = std::max(quantity, 1);
     xm::modules::eachPicked(tiles, count, shown, [&](const Item& item) {
-        runAction(xm::cry::fill(line, {{"key", item.key}, {"count", std::to_string(n)}}), what, xm::trf(done, xm::modules::counted(item.title, n)));
+        runAction(xm::syntax::fill(line, {{"key", item.key}, {"count", std::to_string(n)}}), what, xm::trf(done, xm::modules::counted(item.title, n)));
     });
     g_carriedWanted = nowMs();
 }
@@ -1192,7 +1148,6 @@ std::vector<std::vector<std::string>> g_summoned; // per creature line: the name
 std::unordered_map<std::string, std::uintptr_t> g_classes; // entity class name -> its class (worker only)
 constexpr float kSummonAhead = 8;   // metres ahead of the player
 constexpr float kSummonSpacing = 1.5; // metres between creatures made together
-constexpr int kMostSummonedAtOnce = 10; // per tile and press, as on an Unreal game's page: each waits for a game frame
 constexpr int kTurnTries = 10;              // the creatures made looked for this many times, kTurnWait apart, to face the player
 constexpr auto kTurnWait = std::chrono::milliseconds(100); // the engine makes them at its next frames
 std::vector<std::string> g_strayProbes;  // class probes whose removal got no answer, removed again later (worker only)
@@ -1415,7 +1370,7 @@ void addSummons(const PwHost* host)
     xm::modules::addGrid(host, "Summon", "Summon", "summon", fillSummons, [](void*, const size_t* tiles, size_t count, int quantity) {
         for (size_t i = 0; i < count; ++i)
             if (tiles[i] < g_manifest->summons.size())
-                onWorker([line = tiles[i], quantity] { summon(line, std::clamp(quantity, 1, kMostSummonedAtOnce)); });
+                onWorker([line = tiles[i], quantity] { summon(line, std::clamp(quantity, 1, xm::modules::kMostSummonedAtOnce)); });
     }, [](void*, const size_t* tiles, size_t count, int quantity) {
         for (size_t i = 0; i < count; ++i)
             if (tiles[i] < g_manifest->summons.size())
@@ -1490,6 +1445,9 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
             std::lock_guard lock(g_itemsLock);
             g_carriedRead = false;
             g_carried.clear();
+            const std::lock_guard levels(g_levelsLock);
+            for (std::size_t i = 0; i < manifest.levels.size(); ++i) // read again first: a slider moved meanwhile is not given to it
+                g_levels[i].known = false, g_levels[i].given.reset();
         }
     }
     if (!ready) {
@@ -1509,8 +1467,8 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
 void hold(const xm::cry::Manifest& manifest)
 {
     const auto run = [](const std::string& line, const std::string& script, std::string& lastError) {
-        if (std::string out; !lua(script, out) && out != lastError)
-            say(line + ": " + (lastError = out));
+        std::string out;
+        sayChanged(lastError, lua(script, out) ? "" : line + ": " + out);
     };
     static std::vector<std::string> holdErrors(manifest.holds.size()), choiceErrors(manifest.paramMultipliers.size());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i)
@@ -1519,7 +1477,7 @@ void hold(const xm::cry::Manifest& manifest)
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
         if (const float factor = g_multiplierRows[i].factor(); !line.lua.empty() && factor != xm::modules::kOwnFactor)
-            run("choice " + line.label, xm::cry::fill(line.lua, {{"factor", std::format("{}", factor)}}), choiceErrors[i]);
+            run("choice " + line.label, xm::syntax::fill(line.lua, {{"factor", std::format("{}", factor)}}), choiceErrors[i]);
     }
 }
 
@@ -1539,8 +1497,7 @@ void readCatalog(const xm::cry::Manifest& manifest)
     std::string out;
     ensureDefined(manifest.define);
     if (!lua(manifest.catalog, out)) {
-        if (out != lastError)
-            say("catalog line: " + (lastError = out));
+        sayChanged(lastError, "catalog line: " + out);
         return;
     }
     auto items = parseItems(out);
@@ -1562,10 +1519,10 @@ void readCarried(const xm::cry::Manifest& manifest)
     std::string out;
     ensureDefined(manifest.define);
     if (!lua(manifest.carried, out)) {
-        if (out != lastError)
-            say("carried line: " + (lastError = out));
+        sayChanged(lastError, "carried line: " + out);
         return;
     }
+    lastError.clear();
     auto items = parseItems(out);
     std::lock_guard lock(g_itemsLock);
     g_carried = std::move(items);
@@ -1653,7 +1610,7 @@ void makeStates(const xm::cry::Manifest& manifest)
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
 {
-    g_manifest = xm::modules::startModule(host, g_host, "CryEngine ", xm::cry::parseManifest, xm::modules::anyManifest);
+    g_manifest = xm::modules::startModule(host, "CryEngine ", xm::cry::parseManifest, xm::modules::anyManifest);
     if (!g_manifest)
         return false;
     // The game's code is in the script DLL: its build tells an update, not the small launcher executable.
@@ -1668,9 +1625,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     makeStates(*g_manifest);
     addPlayerPage(host);
     addWorldPage(host);
-    addFieldOfView(host);
+    if (!g_manifest->fov.empty())
+        xm::modules::fov::addRow(host);
     // The overlay waits for the loading's end: a first drawing before it leaves the menu invisible in one game.
-    cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, say, worldmap::pointsLeft,
+    cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, worldmap::pointsLeft,
                                           g_manifest->crosshairs.empty() ? std::function<bool()>() : [] { return g_crosshairShown.load(); },
                                           g_manifest->crosshairs.empty() ? std::function<bool()>() : crosshairSwitchOn});
     if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's

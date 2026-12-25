@@ -147,7 +147,7 @@ struct Renderer {
     std::unordered_map<void*, UINT64> pictures12; // D3D12: the GPU handle of a descriptor in srvHeap, 0 if not shown
     // D3D12: game textures waiting to be copied (any thread adds, under copyLock), then the menu's copies.
     std::mutex copyLock;
-    std::vector<std::pair<void*, Clock::time_point>> toCopy; // and when it was handed
+    std::vector<void*> toCopy;
     std::unordered_map<void*, ComPtr<ID3D12Resource>> copies;
     std::vector<ID3D12Resource*> copySources; // a reference on each source, never released: the copy may still run
     std::atomic<bool> failed = false; // the menu off for the session; set from a resize's thread too
@@ -1585,9 +1585,7 @@ void recordCopies(ID3D12GraphicsCommandList* list)
     std::vector<void*> pending;
     {
         const std::lock_guard lock(g.copyLock);
-        for (const auto& [texture, handed] : g.toCopy)
-            pending.push_back(texture);
-        g.toCopy.clear();
+        pending.swap(g.toCopy);
     }
     constexpr auto kReadable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     for (void* texture : pending) {
@@ -2258,7 +2256,7 @@ void keepTexture(void* texture)
     if (g.device11)
         return; // D3D11 draws the game's texture itself (picture11): nothing would ever empty the queue
     const std::lock_guard lock(g.copyLock);
-    g.toCopy.emplace_back(texture, Clock::now());
+    g.toCopy.push_back(texture);
 }
 
 // How long a notice stays: long enough to read it, a long one (a game updated since its menu was made) longer.

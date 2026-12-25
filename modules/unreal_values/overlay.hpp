@@ -6,7 +6,7 @@
 // What the Overlay page (common/overlay) shows in an Unreal game: the objects the manifest's detect lines name around the
 // player, the camera, the game's own cursor and the map's marker, read here; shown, hidden and heard there.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 #include "unreal/inventory.hpp"
 

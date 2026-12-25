@@ -24,7 +24,6 @@ namespace cryoverlay {
 struct Calls {
     std::function<bool(const std::string& chunk, std::string& out)> lua; // a chunk on the game's main thread
     std::function<bool()> ready;                                         // a save is in, its loading over, helpers defined
-    std::function<void(const std::string&)> say;                         // to the log
     // The places of those map pin lines not discovered yet within `range` metres; false and why if not (worldmap::pointsLeft).
     std::function<bool(const std::vector<std::string>& pins, double range, std::vector<overlay::Point>& points, std::string& error)> pins;
     std::function<bool()> crosshair;                                     // a crosshair wanted now; may be empty

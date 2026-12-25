@@ -9,6 +9,22 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Fixed
+
+- Unreal kit: a multiplier turned off last could stay in the game; one kept on while the character changed could be multiplied again.
+- Unreal kit: a switch that stops several of the game's functions gives them all back when only some were found.
+- Unreal kit: the speed chosen is given again when the character changes in the same world.
+- Unreal kit: after a load, objects of the world left are no longer taken for the new one's.
+- REDengine 4 kit: a bonus given just before a long pause of the game is no longer added twice.
+- CryEngine kit: a level's slider moved in the main menu is no longer given to the next save loaded.
+- CryEngine and REDengine 4 kits: the normal speed is given back once, then the game's own slow motion is left alone.
+- Memory kit: a move from the map is refused while in a dungeon, whose floor it unloaded.
+- Memory kit: a summoned foe's own data always goes back to its owner, after a load too.
+- Memory kit: the bosses' list is right with the health multiplier on; event lengths all go back to the game's own at ×1.
+- "Back to the last point" also comes back from a move made on the Map tab, in every kit.
+- A switch whose name holds a "#" keeps its state between sessions.
+- The bug report no longer fails on a Windows without its time zone data.
+
 ## [0.10.2] - 2026-12-25
 
 ### Added

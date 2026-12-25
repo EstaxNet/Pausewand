@@ -9,7 +9,7 @@
 // (pack_keys.inc, XM_PACK_KEYS) before this file, so that they stay in its own code.
 
 #include "core/log_codes.hpp"
-#include "core/manifest.hpp"
+#include "core/manifest_syntax.hpp" // menuVersion
 #include "pack/pack.hpp"
 #include "executable_path.hpp"
 #include "stored.hpp"

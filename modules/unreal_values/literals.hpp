@@ -5,7 +5,7 @@
 
 // The manifest's literal lines: one switch (or choice of factors) per label, on the Player page.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <vector>

@@ -7,14 +7,14 @@
 #include <xinput.h>
 
 namespace xm {
-namespace {
 
-// Keys that type a character in some layout: digits, letters, the numeric keypad, punctuation (OEM keys).
-bool types(int key)
+bool typesText(int key)
 {
     return (key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z') || (key >= VK_NUMPAD0 && key <= VK_DIVIDE) ||
            (key >= VK_OEM_1 && key <= VK_OEM_3) || (key >= VK_OEM_4 && key <= VK_OEM_8) || key == VK_OEM_102;
 }
+
+namespace {
 
 // The character a key gives in the layout of the window in front, shift, caps lock and AltGr included.
 std::string character(int key, HKL layout)
@@ -116,7 +116,7 @@ NavFrame NavInput::poll(double now, bool focused, bool typing)
     if (focused && !shortcut) {
         const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr));
         for (int code = 1; code < 256; ++code) {
-            if (!types(code) || !pressed(code))
+            if (!typesText(code) || !pressed(code))
                 continue;
             const std::string typed = character(code, layout);
             // Minus and plus (or equals, plus without shift on a QWERTY keyboard) set the quantity.

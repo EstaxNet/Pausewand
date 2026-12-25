@@ -8,7 +8,6 @@
 #include "core/read_number.hpp"
 
 #include "core/i18n.hpp"
-#include "core/manifest.hpp" // knownIcon, versionNumbers, newerMenuNeeded
 #include "core/menu.hpp" // kTitleSeparator
 
 #include <algorithm>
@@ -20,6 +19,52 @@
 #include <sstream>
 #include <utility>
 
+namespace xm {
+
+std::optional<std::vector<int>> versionNumbers(std::string_view text)
+{
+    std::vector<int> numbers;
+    for (std::size_t start = 0; start <= text.size();) {
+        const std::size_t dot = std::min(text.find('.', start), text.size());
+        int number = -1;
+        if (!readNumber(text.substr(start, dot - start), number) || number < 0 || numbers.size() == 3)
+            return std::nullopt;
+        numbers.push_back(number);
+        start = dot + 1;
+    }
+    return numbers;
+}
+
+std::string_view menuVersion()
+{
+#ifdef PAUSEWAND_MENU_VERSION
+    return PAUSEWAND_MENU_VERSION;
+#else
+    return {};
+#endif
+}
+
+bool knownIcon(std::string_view name)
+{
+    constexpr std::array<std::string_view, 17> kIcons = {"chest", "gem",  "sword", "swords", "leaf", "bag",    "scales", "flame",
+                                                         "pin",   "bottle", "drop", "stone", "rune", "key", "spirit", "scroll", "coin"};
+    return std::ranges::contains(kIcons, name);
+}
+
+std::string newerMenuNeeded(std::string_view wanted)
+{
+#ifdef PAUSEWAND_MENU_VERSION
+    const auto need = versionNumbers(wanted), have = versionNumbers(PAUSEWAND_MENU_VERSION);
+    if (need && have && *need > *have)
+        return std::format("this game's support needs Pausewand {} or later (this one is {})", wanted, PAUSEWAND_MENU_VERSION);
+#else
+    (void)wanted;
+#endif
+    return {};
+}
+
+} // namespace xm
+
 namespace xm::syntax {
 namespace {
 
@@ -27,6 +72,14 @@ constexpr std::string_view kSpace = " \t\n"; // between words, a continuation's 
 constexpr std::string_view kBlank = " \t";    // what a line of the file starts or ends with
 constexpr std::string_view kEndOptions = "::";
 constexpr std::array<std::pair<std::string_view, Page>, 2> kPages{{{"player", Page::Player}, {"world", Page::World}}};
+constexpr std::string_view kRequires = "requires";
+// The header lines that are one value, kept as written.
+constexpr std::pair<std::string_view, std::string ManifestHeader::*> kHeaderKeys[] = {
+    {"game", &ManifestHeader::game},   {"exe", &ManifestHeader::exe},
+    {"engine", &ManifestHeader::engine}, {"version", &ManifestHeader::supportVersion},
+    {"theme", &ManifestHeader::theme}, {"translations", &ManifestHeader::translations},
+    {"build", &ManifestHeader::build},
+};
 constexpr std::string_view kMenuPage = "pausewand"; // the menu's own page: no manifest row goes there
 
 std::string_view trimmed(std::string_view text)
@@ -91,6 +144,11 @@ std::optional<std::vector<Line>> lines(std::string_view text, std::string& error
         const auto [kind, rest] = nextWord(line);
         found.push_back({number, std::string(kind), std::string(rest)});
     }
+    for (const Line& line : found)
+        if (std::string needed = line.kind == kRequires ? newerMenuNeeded(line.rest) : ""; !needed.empty()) {
+            error = std::move(needed);
+            return std::nullopt;
+        }
     return found;
 }
 
@@ -156,7 +214,7 @@ std::optional<Section> section(std::string_view rest, std::string& error)
     return parsed;
 }
 
-bool commonLine(const Line& line, const Common& into, std::string& error)
+bool headerLine(const Line& line, ManifestHeader& into, std::string& error)
 {
     error.clear();
     if (line.kind == "describe") {
@@ -171,9 +229,16 @@ bool commonLine(const Line& line, const Common& into, std::string& error)
             into.sections.push_back(std::move(*read));
         else
             error = at(line.number, std::format("{}: {}", kSectionUsage, why));
-    } else if (line.kind == "requires") {
+    } else if (line.kind == kRequires) { // a version newer than this menu's: refused by lines()
         into.requiredMenu = line.rest;
-        error = versionNumbers(line.rest) ? newerMenuNeeded(line.rest) : at(line.number, "requires <menu version>");
+        if (!versionNumbers(line.rest))
+            error = at(line.number, "requires <menu version>");
+    } else if (std::string* const field = fieldNamed(into, kHeaderKeys, line.kind)) {
+        *field = line.rest;
+        if (line.rest.empty())
+            error = at(line.number, line.kind + " needs a value");
+        else if (field == &into.supportVersion && !versionNumbers(line.rest))
+            error = at(line.number, "version <major.minor.patch>");
     } else {
         return false;
     }
@@ -423,6 +488,31 @@ std::optional<PinKind> pinKind(const Setting& line)
         return std::nullopt;
     kind.label = line.words[1], kind.icon = line.options.at("icon");
     return kind;
+}
+
+std::optional<std::vector<Line>> linesAfterHeader(std::string_view text, ManifestHeader& into, std::string& error)
+{
+    auto read = lines(text, error);
+    if (!read)
+        return std::nullopt;
+    std::vector<Line> rest;
+    for (Line& line : *read) {
+        if (!headerLine(line, into, error))
+            rest.push_back(std::move(line));
+        else if (!error.empty())
+            return std::nullopt;
+    }
+    return rest;
+}
+
+std::string fill(std::string text, const std::map<std::string, std::string>& values)
+{
+    for (const auto& [name, value] : values) {
+        const std::string mark = "{" + name + "}";
+        for (std::size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at + value.size()))
+            text.replace(at, mark.size(), value);
+    }
+    return text;
 }
 
 } // namespace xm::syntax

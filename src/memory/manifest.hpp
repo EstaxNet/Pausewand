@@ -270,9 +270,6 @@ struct ItemGroup {
     std::optional<TableField> weight, value; // weight=, value=: shown beside the item's tile with its caption
 };
 
-// Whether a row (its id, and its data read by `byteAt`/`u16At`) passes every filter.
-bool kept(const ItemGroup& group, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
-          const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At);
 // Whether every filter holds: byte@ and u16@ read through `byteAt` and `u16At`, id% and digit on `id` (an items line's
 // rows, a mark line's characters).
 bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
@@ -555,8 +552,7 @@ struct Assets {
 
 inline constexpr std::size_t kMostTalkNumbers = 8; // a talk line's numbers, at most: the game's events take a few
 
-struct Manifest {
-    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu;
+struct Manifest : syntax::ManifestHeader {
     std::vector<Base> bases;
     std::vector<Hold> holds;
     std::vector<HoldMax> holdMaxes; // holdmax lines
@@ -606,6 +602,8 @@ struct Manifest {
         std::vector<std::uint32_t> only;      // only=: the map bytes drawn on it (through the map frames line); all others if empty
     };
     std::vector<WorldMap> worldMaps;      // worldmap lines: the layers of the Map page
+    // Whether a layer draws that map byte (its own, or one its only= lists: an underground); another is a dungeon's.
+    bool drawsMap(std::uint32_t map) const;
     // The map frames line: a table whose rows each tie a place of one map (its area int and position) to the same place
     // in another, the game's own conversions between frames (a dungeon's to the world's).
     struct MapFrames {
@@ -674,8 +672,6 @@ struct Manifest {
     std::optional<Inventory> inventory;   // inventory line
     std::optional<Place> inventoryCount;  // inventorycount line
     std::optional<Place> storage, storageCount; // storage and storagecount lines: both, with inventory
-    std::map<std::string, std::string> descriptions; // describe lines: row text -> its line
-    std::vector<syntax::Section> sections;
 };
 
 // The manifest, or none with `error` ("line 4: ..."): an unknown line, a row missing its parts, a signature that does

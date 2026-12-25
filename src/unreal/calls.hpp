@@ -8,7 +8,7 @@
 // queued by the pipe, then the game's own. Creator tool: the detour stays until the game exits.
 // Also what is done in-process to the game's objects outside a call: keeping one from garbage collection.
 
-#include "core/unreal.hpp"
+#include "unreal/reader.hpp"
 #include "unreal/location.hpp"
 
 #include <array>

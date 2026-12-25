@@ -12,6 +12,7 @@
 #include "objects.hpp"
 #include "switch_groups.hpp"
 #include "unreal/calls.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -30,7 +31,8 @@
 namespace literals {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 
 // A constant changed: where, what was written there, and the blueprint function holding it (with its index in the
 // object table, so that one freed and another made at its address is not written into).
@@ -111,7 +113,7 @@ void giveBack(Group& group, const xm::unreal::Reader& ue)
         if (alive(ue, change))
             g_host->write(change.address, change.original.data(), change.size);
     if (!group.changed.empty())
-        g_host->log(g_host, std::format("{}: {} constant(s) given back", group.label, group.changed.size()).c_str());
+        say(std::format("{}: {} constant(s) given back", group.label, group.changed.size()));
     group.changed.clear();
 }
 
@@ -164,8 +166,8 @@ void change(Group& group, const xm::ManifestLiteral& line, const xm::unreal::Rea
     const std::uint32_t wanted = wantedBytes(line, group.applied, opcode, own);
     std::memcpy(given.data(), &wanted, sizeof(wanted));
     if (first)
-        g_host->log(g_host, std::format("{}: {} {} in {} is {}", group.label, line.callee, line.parameter, ue.nameOf(function),
-                                        textOf(opcode, wanted)).c_str());
+        say(std::format("{}: {} {} in {} is {}", group.label, line.callee, line.parameter, ue.nameOf(function),
+                                        textOf(opcode, wanted)));
     if (now != given)
         g_host->write(address, given.data(), size);
 }
@@ -199,8 +201,8 @@ void changeCalls(Group& group, const xm::ManifestLiteral& line, const xm::unreal
         if (constant)
             change(group, line, ue, function, script, *constant);
         else if (line.with.empty())
-            g_host->log(g_host, std::format("{}: a call to {} in {} passes no constant there", line.label, line.callee,
-                                            ue.nameOf(function)).c_str());
+            say(std::format("{}: a call to {} in {} passes no constant there", line.label, line.callee,
+                                            ue.nameOf(function)));
     }
 }
 
@@ -253,7 +255,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
 {
     if (lines.empty())
         return;
-    g_host = host;
     for (const xm::ManifestLiteral& line : lines) {
         Group& group = line.factors.empty() ? switchNamed(g_groups, host, page, line.label)
                                             : rowNamed(g_groups, line.label, [&](Group& made) {
@@ -275,12 +276,8 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                 if (group.queued || nothingToGiveBack || ranLately)
                     continue;
                 group.ran = on;
-                group.queued = true;
                 group.lastRun = now;
-                holder.run([&group](const xm::unreal::Reader& ue, std::uintptr_t) {
-                    apply(group, ue);
-                    group.queued = false;
-                });
+                applyOnHolder(holder, group, apply);
             }
     }).detach();
 }

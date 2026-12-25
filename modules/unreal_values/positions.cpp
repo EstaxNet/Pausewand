@@ -3,6 +3,7 @@
 
 // Teleport: positions of the character, kept per game with their map, through the engine's own functions.
 
+#include "../common/module.hpp"
 #include "../common/positions.hpp"
 #include "place_bytes.hpp"
 #include "positions.hpp"
@@ -29,13 +30,9 @@
 namespace positions {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 xm::unreal::Holder* g_holder = nullptr;
-
-void say(const std::string& text)
-{
-    g_host->log(g_host, text.c_str());
-}
 
 namespace saved = xm::modules::positions;
 
@@ -475,7 +472,6 @@ std::string leaving(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std
 void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::string file, std::optional<xm::ManifestMarker> marker,
          MarkerSet isSet)
 {
-    g_host = &host;
     g_holder = &holder;
     saved::add(host, world, std::move(file), {here, go, onHolder, textOf, readText}, [&] {
         if (!marker)

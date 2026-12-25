@@ -6,7 +6,7 @@
 // The manifest's tablescale lines: a field of every row of a DataTable at the game's own value times a slider's factor,
 // the game's own given back at x1.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <vector>

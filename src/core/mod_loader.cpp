@@ -3,6 +3,7 @@
 
 #include "core/mod_loader.hpp"
 
+#include "core/utf16_text.hpp"
 #include <windows.h>
 
 #include <algorithm>
@@ -71,9 +72,7 @@ std::optional<ModLoader> modLoader()
         return std::nullopt;
     std::wstring wide(size, L'\0');
     wide.resize(GetEnvironmentVariableW(kConfigVariable, wide.data(), size));
-    std::string config(static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr)), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), config.data(), static_cast<int>(config.size()), nullptr, nullptr);
-    return modLoaderOf(config);
+    return modLoaderOf(narrowed(wide));
 }
 
 } // namespace xm

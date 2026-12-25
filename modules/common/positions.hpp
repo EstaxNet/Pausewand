@@ -8,6 +8,7 @@
 // in the player's files (teleport/<game>.txt, one "map<TAB>name<TAB>x y z" line each, or as the engine writes a place).
 // Header only: one module includes it once.
 
+#include "module.hpp"
 #include "stored.hpp"
 
 #include "core/i18n.hpp"
@@ -81,7 +82,6 @@ struct Row {
 
 constexpr std::size_t kKept = 20;
 constexpr std::string_view kNamed = "Position "; // a position's name until the player gives it another
-inline const PwHost* g_host = nullptr;
 inline Engine g_engine;
 inline std::mutex g_lock;
 inline std::vector<Position> g_positions;    // newest last
@@ -89,11 +89,6 @@ inline std::optional<Place> g_lastPoint;     // where the character was before t
 inline std::uint32_t g_nextId = 1;
 inline std::string g_file;
 inline std::deque<Row> g_rows;               // what the Saved positions page shows, at stable addresses for its pages
-
-inline void say(const std::string& text)
-{
-    g_host->log(g_host, text.c_str());
-}
 
 inline void save() // under g_lock
 {
@@ -278,11 +273,16 @@ inline void keepLastPoint(const Place& from, const std::function<bool(const Plac
         detail::g_lastPoint = from;
 }
 
+// Where the character stands, as the engine given to add() tells; none before, or if unknown. The module's worker.
+inline std::optional<Place> placeNow()
+{
+    return detail::g_engine.here ? detail::g_engine.here() : std::nullopt;
+}
+
 // Adds the rows to the World page and reads the positions kept in `file`; `more` adds the module's own after the first.
 // `host` lives as long as the game.
 inline void add(const PwHost& host, PwPage* world, std::string file, Engine engine, const std::function<void()>& more = {})
 {
-    detail::g_host = &host;
     detail::g_engine = std::move(engine);
     detail::g_file = std::move(file);
     detail::load();

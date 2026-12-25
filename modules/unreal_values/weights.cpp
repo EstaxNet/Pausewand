@@ -8,9 +8,9 @@
 #include "weights.hpp"
 
 #include "core/weights.hpp"
-#include "descriptions.hpp"
 #include "factor_rows.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/module.hpp"
 #include "objects.hpp"
 
 #include <pausewand.h>
@@ -29,7 +29,7 @@
 namespace weights {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
 Object g_object;
 
 // The lines of one object and path, working together on the same chances.
@@ -63,49 +63,37 @@ struct Chance {
     std::uintptr_t at; // the float
 };
 
-bool read(std::uintptr_t address, void* out, std::size_t size) { return g_host->read(address, out, size); }
-
 // The rows the path's steps lead to from `at`, a `structure`: "Name{}" each value of a map, "Name[]" each element of an
 // array, "Name" a structure held; the last, a map of byte or int keys to floats, is a row.
 void walk(const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, std::span<const std::string> steps,
           std::vector<std::vector<Chance>>& rows)
 {
-    const auto [name, eachValue, eachElement] = objects::stepOf(steps.front());
-    const auto field = objects::fieldOf(ue, structure, name);
+    const objects::Step step = objects::stepOf(steps.front());
+    const auto field = objects::fieldOf(ue, structure, step.name);
     if (!field || field->offset < 0)
         return;
     const std::uintptr_t fieldAt = at + static_cast<std::uintptr_t>(field->offset);
-    const bool isMap = field->type == "MapProperty" && field->mapStride > 0;
-    const std::vector<std::uintptr_t> elements = isMap ? objects::mapElements(*g_host, fieldAt, field->mapStride) : std::vector<std::uintptr_t>{};
     if (steps.size() == 1) {
-        if (!isMap || field->elementType != "FloatProperty" || (field->keySize != 1 && field->keySize != 4))
+        if (field->type != "MapProperty" || field->mapStride <= 0 || field->elementType != "FloatProperty" || (field->keySize != 1 && field->keySize != 4))
             return;
         std::vector<Chance> row;
-        for (const std::uintptr_t element : elements) {
+        for (const std::uintptr_t element : objects::mapElements(*g_host, fieldAt, field->mapStride)) {
             std::int32_t key = 0;
-            if (read(element, &key, static_cast<std::size_t>(field->keySize)))
+            if (objects::readGame(element, &key, static_cast<std::size_t>(field->keySize)))
                 row.push_back({key, element + static_cast<std::uintptr_t>(field->valueOffset)});
         }
         std::ranges::sort(row, {}, &Chance::key);
         rows.push_back(std::move(row));
         return;
     }
-    const auto rest = steps.subspan(1);
-    if (eachValue && isMap && field->elementStructure)
-        for (const std::uintptr_t element : elements)
-            walk(ue, element + static_cast<std::uintptr_t>(field->valueOffset), field->elementStructure, rest, rows);
-    else if (eachElement && field->type == "ArrayProperty" && field->elementStructure) {
-        for (const std::uintptr_t element : objects::arrayElements(*g_host, fieldAt, field->elementSize))
-            walk(ue, element, field->elementStructure, rest, rows);
-    }
-    else if (!eachValue && !eachElement && field->type == "StructProperty" && field->structure)
-        walk(ue, fieldAt, field->structure, rest, rows);
+    objects::throughStep(*g_host, step, *field, fieldAt,
+                         [&](std::uintptr_t place, std::uintptr_t within, std::uintptr_t) { walk(ue, place, within, steps.subspan(1), rows); });
 }
 
 void say(Group& group, std::string text)
 {
     if (text != group.told)
-        g_host->log(g_host, (group.told = std::move(text)).c_str());
+        xm::modules::say(group.told = std::move(text));
 }
 
 // A row written from its own chances (kept the first time each is seen): reweighed while `on`, else as they were. The
@@ -116,7 +104,7 @@ std::size_t writeRow(Group& group, const std::vector<Chance>& row, bool on, doub
     std::vector<double> chances, seeds;
     std::vector<float> now(row.size());
     for (std::size_t i = 0; i < row.size(); ++i) {
-        read(row[i].at, &now[i], 4);
+        objects::readGame(row[i].at, &now[i], 4);
         const auto [own, added] = group.own.try_emplace(row[i].at, now[i]);
         chances.push_back(own->second);
         const auto seed = group.seeds.find(row[i].key);
@@ -171,7 +159,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
 {
     if (lines.empty())
         return;
-    g_host = host;
     g_object = std::move(object);
     for (const xm::ManifestWeights& line : lines) {
         auto group = std::ranges::find_if(g_groups, [&](const Group& g) { return g.owner == line.owner && g.path == line.path; });
@@ -191,7 +178,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             for (const auto& [key, chance] : line.seeds)
                 group->seeds[key] = chance;
             host->toggle(page, line.label.c_str(), group->unlocked);
-            host->describe(page, descriptions::of(line.label, "The game keeps this while it is on."));
+            host->describe(page, xm::modules::describedOr(line.label, "The game keeps this while it is on."));
         }
     }
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {

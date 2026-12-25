@@ -81,7 +81,6 @@ struct Source {
     // Nothing drawn while Windows shows its mouse cursor (the game's menus, another window). Off where the game's own
     // cursor tells instead (hidesNow): a game may keep Windows' cursor shown while it is played.
     bool windowsCursorHides = true;
-    std::function<void(const std::string&)> say; // to the log
     // True while a crosshair is wanted at the screen's centre (a bow drawn), asked at each frame: cheap; may be empty.
     std::function<bool()> crosshair;
     // True while a crosshair's switch is on: the overlay is drawn then, its marks' switches off too; may be empty.

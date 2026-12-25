@@ -17,6 +17,7 @@
 #include "../common/executable_path.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 
@@ -41,7 +42,8 @@ using Line = xm::red3::WorldMap;
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr auto kStatesEvery = std::chrono::seconds(5);        // the pins' states read again
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 Character g_character;
 const std::vector<Line>* g_lines = nullptr; // the manifest's, alive as long as the game
 const xm::red3::MapPins* g_pins = nullptr; // the map pins line, null without one
@@ -96,7 +98,7 @@ std::vector<mappage::Place> readPlaces(const Line& line, const std::unordered_ma
     const auto files = xm::red3::bundleFiles(besideExecutable(line.pinsBundle), line.pinsFile, "");
     const auto file = std::ranges::find_if(files, [&](const auto& named) { return named.first == line.pinsFile; });
     if (file == files.end()) {
-        g_host->log(g_host, ("map: no " + line.pinsFile + " in " + line.pinsBundle).c_str());
+        say("map: no " + line.pinsFile + " in " + line.pinsBundle);
         return places;
     }
     for (const xm::red3::MapPin& pin : xm::red3::mapPins(file->second)) {
@@ -126,8 +128,7 @@ void readStates(const std::vector<std::vector<std::string>>& entities)
     std::string why;
     const auto known = xm::red3::objects::systemNames(g_pins->system, g_pins->known, why);
     const auto done = known ? xm::red3::objects::systemNames(g_pins->system, g_pins->done, why) : std::nullopt;
-    if (!why.empty() && why != said)
-        g_character.say("map pins: " + (said = why));
+    xm::modules::sayChanged(said, why.empty() ? "" : "map pins: " + why);
     if (!known || !done)
         return;
     const std::lock_guard lock(g_map.lock);
@@ -180,7 +181,6 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
 {
     if (lines.empty())
         return;
-    g_host = host;
     g_character = std::move(character);
     g_lines = &lines;
     g_pins = pins;

@@ -6,7 +6,7 @@
 // The Pausewand page's field of view, in every Unreal game: degrees added to the view the camera manager gives, or to
 // the fields a manifest's fov lines name (a camera mode's own view). And the black bars, taken away at the same place.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <vector>

@@ -9,6 +9,8 @@
 // stop of the player's route, which the overlay guides to in order. The kit gives the pictures, where things are and
 // the move; the page does the rest.
 
+#include "positions.hpp"
+
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -129,13 +131,19 @@ void reached(const Goal& goal);
 void sayGone(const std::string& name, bool gone);
 
 // Source::go of a kit that moves the character on its worker: `character` is the kit's (its onWorker and go), `target`
-// the place in its terms.
+// the place in its terms. Where it was is kept for "Back to the last point".
 template <typename Character, typename Where>
 void sendTo(const Character& character, Where target, const std::string& name)
 {
     character.onWorker([&character, target = std::move(target), name] {
+        const auto from = xm::modules::positions::placeNow();
         std::string why;
-        sayGone(name, character.go(target, why));
+        const bool gone = character.go(target, why);
+        if (gone && from)
+            xm::modules::positions::keepLastPoint(*from, [](const auto&) { return false; });
+        if (!gone)
+            xm::modules::say("map: " + name + ": " + why);
+        sayGone(name, gone);
     });
 }
 

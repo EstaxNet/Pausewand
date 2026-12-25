@@ -3,7 +3,6 @@
 
 #include "red3/manifest.hpp"
 
-#include "core/manifest.hpp" // versionNumbers
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 
@@ -23,13 +22,6 @@ namespace xm::red3 {
 namespace {
 
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
-    {"game", &Manifest::game},
-    {"exe", &Manifest::exe},
-    {"engine", &Manifest::engine},
-    {"version", &Manifest::supportVersion},
-    {"theme", &Manifest::theme},
-    {"translations", &Manifest::translations},
-    {"build", &Manifest::build},
     {"gold", &Manifest::gold},
     {"speed", &Manifest::speed},
     {"summoner", &Manifest::summon},
@@ -250,16 +242,11 @@ std::uint32_t ownValue(std::string_view path, std::optional<std::uint32_t> own, 
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
-    const auto read = syntax::lines(text, error);
+    Manifest manifest;
+    const auto read = syntax::linesAfterHeader(text, manifest, error);
     if (!read)
         return std::nullopt;
-    Manifest manifest;
     for (const syntax::Line& line : *read) {
-        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
-            if (!error.empty())
-                return std::nullopt;
-            continue;
-        }
         const std::string& key = line.kind;
         const std::string& rest = line.rest;
         const auto bad = [&](std::string_view usage) {
@@ -494,9 +481,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 !readNumber(levels.substr(0, levels.find('-')), map.lowest) || !readNumber(levels.substr(levels.find('-') + 1), map.highest) ||
                 map.lowest < 0 || map.highest < map.lowest || map.highest > 8 || !readNumber(tile, map.tile) || map.tile <= 0)
                 return bad("worldmap <label> world=<name> size=<metres> levels=<lowest>-<highest> tile=<pixels> <cache> <prefix>");
-            constexpr int kMostTile = 1024; // the menu's pictures from pixels (SDK picture): 1024 at most each way
-            if (map.tile > kMostTile || (!manifest.worldMaps.empty() && map.tile != manifest.worldMaps.front().tile))
-                return bad("worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)");
+            if (!syntax::tileFits(map.tile, manifest.worldMaps))
+                return bad(syntax::kTileUsage);
             manifest.worldMaps.push_back(std::move(map));
         } else if (key == "map") {
             std::string wrong;
@@ -588,26 +574,18 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     return manifest;
 }
 
-std::string fill(std::string command, const std::map<std::string, std::string>& values)
-{
-    for (const auto& [name, value] : values)
-        for (std::size_t at; (at = command.find("{" + name + "}")) != std::string::npos;)
-            command.replace(at, name.size() + 2, value);
-    return command;
-}
-
 // Shortest text that reads back as the same float ("0.125"): what the game's script parses.
 std::string factorCommand(const FactorLine& line, float factor)
 {
     const float value = line.divide ? line.base / factor : line.base * factor;
-    return fill(line.command, {{"value", std::format("{}", value)}});
+    return syntax::fill(line.command, {{"value", std::format("{}", value)}});
 }
 
 // A command given {on} is never split: a " / " in it is the game's (a division).
 std::string toggleCommand(const std::string& command, bool on)
 {
     if (command.find("{on}") != std::string::npos)
-        return fill(command, {{"on", on ? "true" : "false"}});
+        return syntax::fill(command, {{"on", on ? "true" : "false"}});
     if (const auto parts = syntax::onOff(command))
         return on ? parts->first : parts->second;
     return command;

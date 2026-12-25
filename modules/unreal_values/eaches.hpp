@@ -5,7 +5,7 @@
 
 // The manifest's each lines: one switch per label, on the Player page.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <cstdint>

@@ -6,7 +6,8 @@
 #include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/menu.hpp"
-#include "core/unreal.hpp"
+#include "core/utf16_text.hpp"
+#include "unreal/reader.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/details.hpp"
 #include "unreal/map_entry.hpp"
@@ -43,10 +44,7 @@ std::string readString(const Access& access, const std::uint8_t* bytes)
     if (!access.read(data, text.data(), text.size() * 2))
         return {};
     text.resize(wcsnlen(text.c_str(), text.size()));
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    std::string utf8(static_cast<std::size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), utf8.data(), size, nullptr, nullptr);
-    return utf8;
+    return narrowed(text);
 }
 
 namespace {
@@ -219,7 +217,7 @@ bool Inventory::excluded(const std::string& tag, const std::string& title, const
 // state's components, a library's default object) live as long as the game, or the world, does.
 std::uintptr_t Inventory::instance(Reader& ue, const std::string& className)
 {
-    if (const auto known = instances_.find(className); known != instances_.end() && ue.isA(known->second, className))
+    if (const auto known = instances_.find(className); known != instances_.end() && ue.itemOf(known->second) && ue.isA(known->second, className))
         return known->second;
     const std::uintptr_t found = ue.firstInstance(className);
     if (found)
@@ -227,13 +225,21 @@ std::uintptr_t Inventory::instance(Reader& ue, const std::string& className)
     return found;
 }
 
+bool Inventory::sameOwner(Reader& ue) const
+{
+    return ue.stillPlays(owner_.controller, owner_.pawn) && ue.itemOf(owner_.found) && ue.outerOf(owner_.found) == owner_.parent;
+}
+
 // Finding the controller and the inventory walks the object table (seconds): kept while the controller still has
 // the same pawn and the inventory the same Outer, as the Holder does for values. A load, or another hero, finds it again.
 std::uintptr_t Inventory::owner(Reader& ue)
 {
-    if (owner_.found && ue.pawnOf(owner_.controller) == owner_.pawn && ue.outerOf(owner_.found) == owner_.parent)
+    if (sameOwner(ue))
         return owner_.found;
     owner_ = {};
+    // A class with its default object only until now (a title screen) may have its live one: looked for again. A library
+    // never has another.
+    std::erase_if(instances_, [&ue](const auto& known) { return ue.isDefault(known.second) && !ue.isA(known.second, "BlueprintFunctionLibrary"); });
     owner_.controller = ue.playerController();
     owner_.pawn = ue.pawnOf(owner_.controller);
     owner_.found = owner_.pawn ? ue.follow(owner_.pawn, manifest_.owner, &owner_.parent) : 0;
@@ -1601,7 +1607,7 @@ void Inventory::prepare(Reader& ue)
     const auto now = std::chrono::steady_clock::now();
     // Ready for this inventory, and the same character: nothing to do. (The periodic read may already have found the
     // inventory: what counts is that the other objects were looked for too.)
-    if (preparedFor_ && preparedFor_ == owner_.found && ue.pawnOf(owner_.controller) == owner_.pawn)
+    if (preparedFor_ && preparedFor_ == owner_.found && sameOwner(ue))
         return;
     if (now - lastPrepare_ < std::chrono::seconds(30))
         return;

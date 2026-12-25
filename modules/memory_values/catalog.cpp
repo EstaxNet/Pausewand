@@ -7,13 +7,11 @@
 
 #include "core/detour.hpp"
 #include "core/i18n.hpp"
+#include "core/utf16_text.hpp"
 #include "memory/manifest.hpp"
 #include "memory/texts.hpp"
-#ifdef XM_PACK_KEYS
-#include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
-#endif
 #include "../common/item_details.hpp"
-#include "../common/manifest_start.hpp" // executablePath
+#include "../common/executable_path.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/pictures.hpp"
 #include "packed.hpp"
@@ -146,19 +144,17 @@ void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTex
         const std::u16string* name = texts.named(group.names, id);
         if (!name)
             continue;
-        Item item{.title = utf8(*name), .id = group.kind + static_cast<std::uint32_t>(id), .row = id, .data = data};
+        Item item{.title = xm::narrowed(*name), .id = group.kind + static_cast<std::uint32_t>(id), .row = id, .data = data};
         if (group.icon)
             if (const auto icon = readAs<std::uint16_t>(data + *group.icon))
                 item.icon = *icon;
         if (const std::u16string* caption = texts.named(group.captions, id))
-            item.description = utf8(*caption);
+            item.description = xm::narrowed(*caption);
         item.weight = fieldText(data, group.weight);
         item.value = fieldText(data, group.value);
         Item& known = names.try_emplace(item.id, item).first->second;
-        const auto byteAt = [&](std::uint32_t at) { return readAs<std::uint8_t>(data + at); };
-        const auto u16At = [&](std::uint32_t at) { return readAs<std::uint16_t>(data + at); };
         // Filtered first: a row the filters leave out must not hide a kept one of the same name.
-        if (!xm::memory::kept(group, id, byteAt, u16At))
+        if (!holds(group.filters, id, data))
             continue;
         if (known.group.empty())
             known.group = group.group; // a leveled one too: carried, it shows on the Inventory page
@@ -630,7 +626,7 @@ void summonFoe(const Summonable& through)
         onGameThread([summon] {
             if (summon == g_foeSummons)
                 giveFoeBack();
-        });
+        }, true); // after a load too: the row would stay the foe's
     }).detach();
 }
 

@@ -221,12 +221,12 @@ struct MapPins {
     std::vector<syntax::PinKind> kinds; // their types: variants without "Variant"
 };
 
-struct Manifest {
+struct Manifest : syntax::ManifestHeader {
     std::optional<WorldMap> worldMap; // the worldmap line and its map mesh and map blocks lines
     std::optional<MapPins> mapPins;   // the map pins line and its map pin lines
     std::string title;  // the title line's calls
     std::string inMenu; // the inmenu line's calls
-    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, addresses, gold, speed, position, teleport,
+    std::string addresses, gold, speed, position, teleport,
         fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
@@ -235,8 +235,6 @@ struct Manifest {
     std::vector<Line> shows;             // call: the calls whose last result is shown
     std::vector<Line> summonRows;        // the Summon page's own tiles (summon lines)
     std::vector<MarkLine> marks;         // the Overlay page's switches
-    std::map<std::string, std::string> descriptions;
-    std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
     std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group
 };
 
@@ -275,9 +273,6 @@ struct Guarded {
 std::optional<Guarded> parseGuarded(std::string_view text, std::string& error);
 // The calls of a row, separated by "; " (outside quotes) or on continuation lines.
 std::vector<std::string> calls(const std::string& text);
-
-// The text with each {name} replaced by its value.
-std::string fill(std::string text, const std::map<std::string, std::string>& values);
 
 // A name's hash as the engine keys it (CName: FNV-1a, 64 bits).
 std::uint64_t nameHash(std::string_view name);

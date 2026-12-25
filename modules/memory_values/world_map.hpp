@@ -37,6 +37,8 @@ struct Character {
     // Where the overlay sees `where` (its frame: mappage::Source::guide), none on another map than the character's.
     std::function<std::optional<std::array<double, 3>>(const Where&)> seen;
     std::function<void(std::function<void()>)> onWorker;
+    // How many times the game's own a table's field is now, by the menu's own multiplier (1: the game's own).
+    std::function<float(const std::string& table, std::uint32_t at)> factorOn;
 };
 
 // A character the foes line finds on the maps, named (the foesummon line's names): its name, whether a boss (its health

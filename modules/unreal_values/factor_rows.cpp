@@ -4,9 +4,9 @@
 #include "factor_rows.hpp"
 
 #include "core/i18n.hpp"
-#include "descriptions.hpp"
 #include "rows.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/module.hpp"
 #include "../common/rate_names.hpp"
 
 #include <pausewand.h>
@@ -59,7 +59,7 @@ void addRates(const PwHost* host, PwPage* page, const std::string& label, float*
     for (const std::string& name : row.names)
         row.options.push_back(name.c_str());
     host->choice(page, label.c_str(), &row.chosen, row.options.data(), static_cast<int>(row.options.size()));
-    host->describe(page, descriptions::of(label, ""));
+    host->describe(page, xm::modules::describedOr(label, ""));
     if (g_rows.size() + g_rates.size() == 1)
         follow();
 }
@@ -67,7 +67,7 @@ void addRates(const PwHost* host, PwPage* page, const std::string& label, float*
 void addSlider(const PwHost* host, PwPage* page, const std::string& label, float* value, double lowest, double highest, double step)
 {
     host->slider(page, label.c_str(), value, static_cast<float>(lowest), static_cast<float>(highest), static_cast<float>(step));
-    host->describe(page, descriptions::of(label, xm::later("At 1, the game's own; the game keeps the number set.").c_str()));
+    host->describe(page, xm::modules::describedOr(label, xm::later("At 1, the game's own; the game keeps the number set.").c_str()));
 }
 
 void add(const PwHost* host, PwPage* page, const std::string& label, float* value, const std::vector<float>& factors)
@@ -77,7 +77,7 @@ void add(const PwHost* host, PwPage* page, const std::string& label, float* valu
     Row& row = g_rows.emplace_back();
     row.value = value;
     row.choice.add(host, page, label, factors);
-    host->describe(page, descriptions::of(label, xm::later("At ×1, the game's own; the game keeps the factor chosen.").c_str()));
+    host->describe(page, xm::modules::describedOr(label, xm::later("At ×1, the game's own; the game keeps the factor chosen.").c_str()));
     if (g_rows.size() + g_rates.size() == 1)
         follow();
 }

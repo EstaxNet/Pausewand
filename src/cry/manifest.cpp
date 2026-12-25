@@ -3,7 +3,6 @@
 
 #include "cry/manifest.hpp"
 
-#include "core/manifest.hpp" // versionNumbers
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 
@@ -18,9 +17,7 @@ namespace {
 
 // The keys whose line is one value: the rest of the line, kept as it is.
 constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
-    {"game", &Manifest::game},       {"exe", &Manifest::exe},         {"engine", &Manifest::engine},
-    {"script", &Manifest::script},   {"version", &Manifest::supportVersion}, {"theme", &Manifest::theme},
-    {"translations", &Manifest::translations}, {"build", &Manifest::build}, {"define", &Manifest::define},
+    {"script", &Manifest::script},   {"define", &Manifest::define},
     {"ready", &Manifest::ready},     {"playing", &Manifest::playing}, {"title", &Manifest::title}, {"holddrawing", &Manifest::holdDrawing}, {"gold", &Manifest::gold}, {"currency", &Manifest::currency},       {"carried", &Manifest::carried},
     {"catalog", &Manifest::catalog}, {"give", &Manifest::give},       {"remove", &Manifest::remove},
     {"speed", &Manifest::speed},     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
@@ -157,16 +154,11 @@ std::string crossLineError(const Manifest& manifest)
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
-    const auto read = syntax::lines(text, error);
+    Manifest manifest;
+    const auto read = syntax::linesAfterHeader(text, manifest, error);
     if (!read)
         return std::nullopt;
-    Manifest manifest;
     for (const syntax::Line& line : *read) {
-        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
-            if (!error.empty())
-                return std::nullopt;
-            continue;
-        }
         const std::string& key = line.kind;
         const std::string& rest = line.rest;
         const auto bad = [&](std::string_view usage) {
@@ -365,9 +357,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!map)
                 return bad("worldmap <label> level=<name> tiles=<pak>:<file with {n}> grid=<columns>x<rows> [first=<n>] tile=<pixels> "
                            "affine=<a>,<b>,<c>,<d>,<e>,<f> [places=<pak>:<file>[,<file>...]] [labels=<pak>:<file>] [texts=<pak>:<file>[,<file>...]]");
-            constexpr int kMostTile = 1024; // the menu's pictures from pixels (SDK picture): 1024 at most each way
-            if (map->tile > kMostTile || (!manifest.worldMaps.empty() && map->tile != manifest.worldMaps.front().tile))
-                return bad("worldmap tile=: 1024 at most, the same on every worldmap line (the map's pictures are one size)");
+            if (!syntax::tileFits(map->tile, manifest.worldMaps))
+                return bad(syntax::kTileUsage);
             manifest.worldMaps.push_back(std::move(*map));
         } else if (std::string first, after; key == "map" && syntax::firstWord(rest, first, after) && first == "things") {
             const auto row = syntax::row(after, syntax::Pages::Player, {"icon"}, {"done"}, why);
@@ -569,16 +560,6 @@ unsigned keyScanCode(std::string_view name)
         if (name == named)
             return scan;
     return 0;
-}
-
-std::string fill(std::string lua, const std::map<std::string, std::string>& values)
-{
-    for (const auto& [name, value] : values) {
-        const std::string mark = "{" + name + "}";
-        for (std::size_t at = lua.find(mark); at != std::string::npos; at = lua.find(mark, at + value.size()))
-            lua.replace(at, mark.size(), value);
-    }
-    return lua;
 }
 
 } // namespace xm::cry

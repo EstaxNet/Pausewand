@@ -25,19 +25,18 @@
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
 #include "../common/item_details.hpp"
+#include "../common/given_choice.hpp"
+#include "../common/module.hpp"
 #include "../common/overlay.hpp"
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
-#include "../common/work_queue.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
 #include <shlobj.h>
-#include <timeapi.h>
 #pragma comment(lib, "shell32.lib") // SHGetKnownFolderPath: the player's Documents folder
 #pragma comment(lib, "ole32.lib")   // CoTaskMemFree
-#pragma comment(lib, "winmm.lib")   // timeBeginPeriod
 
 #include <algorithm>
 #include <array>
@@ -64,30 +63,17 @@
 
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
+using xm::modules::g_work;
+using xm::modules::later;
+using xm::modules::describedOr;
 const xm::red3::Manifest* g_manifest = nullptr; // lives as long as the game: rows point into it
-
-void say(const std::string& text)
-{
-    g_host->log(g_host, text.c_str());
-}
 
 // A call's or a switch's explanation when its manifest has none.
 constexpr const char* kThroughConsole = "Through the game's own console command.";
 
-const char* describedOr(const std::string& row, const char* fallback)
-{
-    return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
-}
-
 // ---- Commands: run by the worker (red3::run waits for the engine's next tick), never from the menu's thread.
-
-xm::modules::WorkQueue g_work;
-
-void later(std::function<void()> work)
-{
-    g_work.push(std::move(work));
-}
 
 constexpr int kCommandWaitMs = 3000; // the engine ticks many times a second; paused for longer, the command is dropped
 
@@ -103,71 +89,44 @@ void runCommand(const std::string& command, const std::string& what, const std::
     });
 }
 
-// ---- Choices given through a command (the speed line, factor lines): given to the game when the choice changes, and
-// again after a load (the engine stalled for it, applyToggles). The game's own option is not given while nothing else
-// was: what the game holds by itself (a slowed scene, its clock) is left alone.
+// ---- Choices given through a command (the speed line, factor lines), again after a load (the engine stalled for it,
+// applyToggles).
 
-constexpr float kGiveAgain = -1; // Giving::set: nothing given, or given again at the next pass
-constexpr float kRefused = -2;   // Giving::set: the last try was refused, said once
-constexpr auto kGivingRetry = std::chrono::seconds(5); // a refused option waits this long before it is tried again
+using xm::modules::GivenChoice;
 
-struct Giving { // the worker's only
-    float set = kGiveAgain;    // the option (a factor, a speed) last given to the game
-    bool away = false;         // an option other than the game's own is in the game: the own is then given back too
-    float asked = kGiveAgain;  // the option last asked: another one is tried at once, whatever the last one's wait
-    std::chrono::steady_clock::time_point retry; // a refused option is tried again from then
-};
-
-// Gives option `chosen` through `command` when it is not the one last given; `own` is the game's own option, given
-// back by the native call instead when there is one (the command if that fails: a game left slowed is worse).
-void giveChoice(Giving& giving, float chosen, float own, const std::string& command, const std::string& label,
+// `own`, the game's own option, is given back by the native call instead when there is one (the command if that fails: a
+// game left slowed is worse).
+void giveChoice(GivenChoice& given, float chosen, float own, const std::string& command, const std::string& label,
                 const xm::red3::NativeCall& ownCall = {})
 {
-    if (std::exchange(giving.asked, chosen) != chosen)
-        giving.retry = {};
-    if (chosen == giving.set)
-        return;
-    if (chosen == own && !giving.away) {
-        giving.set = chosen;
-        return;
-    }
-    // A refusal (the game paused, or in its own menu) waits a while: each try can hold the worker for kCommandWaitMs.
-    const auto now = std::chrono::steady_clock::now();
-    if (now < giving.retry)
-        return;
     std::string out;
-    const bool native = chosen == own && !ownCall.method.empty() &&
-                        xm::red3::objects::callNativeNamed(ownCall.method, ownCall.name, out);
-    if (native || xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs)) {
-        giving.set = chosen;
-        giving.away = chosen != own; // the own given back once: what the game holds is its again
-    } else {
-        giving.retry = now + kGivingRetry;
-        if (giving.set != kRefused) { // said once until it works
-            giving.set = kRefused;
-            say(std::format("{}: {} refused{}", label, command, out.empty() ? "" : ": " + out));
-        }
-    }
+    const bool taken = given.give(chosen, own, [&] {
+        const bool native = chosen == own && !ownCall.method.empty() &&
+                            xm::red3::objects::callNativeNamed(ownCall.method, ownCall.name, out);
+        return native || xm::red3::run(xm::red3::commands(command), out, kCommandWaitMs);
+    });
+    if (!taken)
+        say(std::format("{}: {} refused{}", label, command, out.empty() ? "" : ": " + out));
 }
 
 // ---- The game's speed (the manifest's speed line): the same choice, texts and values as other engines' World page.
 
 float g_speed = xm::modules::kSpeedNormal; // the menu's (read through atomic_ref), kept between sessions
-Giving g_speedGiving;                    // the worker's
+GivenChoice g_speedGiven;                  // the worker's
 
 void applySpeed()
 {
     const float speed = xm::modules::speedWanted(g_host, g_speed);
     if (g_manifest->speed.empty())
         return;
-    giveChoice(g_speedGiving, speed, xm::modules::kSpeedNormal,
-               xm::red3::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}), "Game speed", g_manifest->speedOwn);
+    giveChoice(g_speedGiven, speed, xm::modules::kSpeedNormal,
+               xm::syntax::fill(g_manifest->speed, {{"speed", xm::modules::speedValue(speed)}}), "Game speed", g_manifest->speedOwn);
 }
 
 // ---- Factor lines: a choice of factors, each running the line's command with its value (the base times it).
 
 struct FactorState {
-    Giving giving;                 // the worker's
+    GivenChoice given;             // the worker's
     xm::modules::FactorChoice row; // the factor chosen, kept between sessions
 };
 std::unique_ptr<FactorState[]> g_factors; // one per factor line, made before the worker starts
@@ -178,7 +137,7 @@ void applyFactors()
         const xm::red3::FactorLine& line = g_manifest->factorLines[i];
         FactorState& state = g_factors[i];
         const float factor = state.row.factor();
-        giveChoice(state.giving, factor, xm::modules::kOwnFactor, xm::red3::factorCommand(line, factor), line.label);
+        giveChoice(state.given, factor, xm::modules::kOwnFactor, xm::red3::factorCommand(line, factor), line.label);
     }
 }
 
@@ -197,13 +156,9 @@ void addFactors(const PwHost* host, PwPage* page, bool world)
 // After a load the game holds its own again: every choice away from it is given again at the next pass.
 void giveChoicesAgain()
 {
-    const auto again = [](Giving& giving) {
-        if (giving.away)
-            giving.set = kGiveAgain;
-    };
-    again(g_speedGiving);
+    g_speedGiven.again();
     for (std::size_t i = 0; i < g_manifest->factorLines.size(); ++i)
-        again(g_factors[i].giving);
+        g_factors[i].given.again();
 }
 
 // ---- Switches: the host flips each bool; the worker runs the line's command when one differs from what it last gave.
@@ -293,7 +248,7 @@ void applyToggles()
         ++givings;
         giveChoicesAgain(); // the game's speed and the factor lines too: a load gives back the game's own
         if (const int given = giveAgain(); given && givings == 1) // said once per stall, in the log file only
-            g_host->log(g_host, std::format("the engine stalled (a load, a save or a pause): the switches give the game their state again ({})", given).c_str());
+            say(std::format("the engine stalled (a load, a save or a pause): the switches give the game their state again ({})", given));
     }
     for (const auto& toggle : g_toggles) {
         const bool on = std::atomic_ref<bool>(toggle->shown).load();
@@ -526,8 +481,8 @@ void applyHeldEaches()
         const xm::red3::HeldEach& line = g_manifest->heldEaches[i];
         const auto matched = xm::red3::objects::copyEach(line.array, line.when, line.field, line.from);
         if (matched && *matched != std::exchange(g_heldEachMatched[i], *matched))
-            g_host->log(g_host, std::format("{}: {} kept in {} of {} object(s)", line.label, line.field, matched->first,
-                                            matched->second).c_str());
+            say(std::format("{}: {} kept in {} of {} object(s)", line.label, line.field, matched->first,
+                                            matched->second));
     }
 }
 
@@ -612,7 +567,7 @@ std::optional<xm::modules::positions::Place> characterPlace()
 
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
-    return xm::red3::run(xm::red3::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why, kCommandWaitMs);
+    return xm::red3::run(xm::syntax::fill(g_manifest->teleport, xm::modules::positions::coordinates(place)), why, kCommandWaitMs);
 }
 
 // ---- Free camera (the freecamera line): the engine's own, turned on and off by the game's object's method on the worker;
@@ -652,8 +607,7 @@ void releaseFreeCamera()
 {
     if (!g_cameraActive.exchange(false))
         return;
-    g_host->holdInput(false);
-    timeEndPeriod(1);
+    freecam::giveInputBack(*g_host);
 }
 
 // The switch turned off by the module itself, `why` in the log; the engine's camera turned off too if it is on.
@@ -710,8 +664,7 @@ void applyFreeCamera()
         std::lock_guard lock(g_viewLock);
         g_view = *view;
     }
-    timeBeginPeriod(1); // the driver's 16 ms sleeps, not Windows' 15.6 ms ticks rounded up
-    g_host->holdInput(true);
+    freecam::takeInput(*g_host);
     g_cameraActive = true;
 }
 
@@ -943,7 +896,6 @@ void addOverlay(const PwHost* host)
         source.hides = [] { // the game's photo mode, its dialogues and scenes: nothing over them
             return std::ranges::any_of(g_manifest->overlayHides, [](const std::string& line) { return flagOf(line) == true; });
         };
-    source.say = say;
     source.minimap = !g_manifest->worldMaps.empty();
     overlay::start(host, std::move(source));
 }
@@ -971,9 +923,8 @@ void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red3::Li
 // An amount typed on the Player page, run with {count} at each Enter.
 void addAmount(const PwHost* host, PwPage* page, const xm::red3::Line& line, const char* fallback)
 {
-    xm::modules::addAmountRow(host, page, line.label.c_str(), xm::modules::amountFile(g_manifest->exe, line.label), line.amount,
-                              describedOr(line.label, fallback), [&line](int count) {
-        runCommand(xm::red3::fill(line.command, {{"count", std::to_string(count)}}), line.label,
+    xm::modules::addAmount(host, page, line.label, line.amount, fallback, [&line](int count) {
+        runCommand(xm::syntax::fill(line.command, {{"count", std::to_string(count)}}), line.label,
                    std::format("{} {}", xm::tr(line.label.c_str()), count));
     });
 }
@@ -998,7 +949,7 @@ Catalog g_creaturesShown;         // what the page shows (the render thread)
 std::unordered_map<std::uint32_t, std::string> textsIn(const std::string& language)
 {
     const auto named = g_manifest->textLanguages.find(language);
-    return xm::red3::readTexts(xm::modules::besideExecutable(xm::red3::fill(g_manifest->texts, {{"language", named != g_manifest->textLanguages.end() ? named->second : language}})));
+    return xm::red3::readTexts(xm::modules::besideExecutable(xm::syntax::fill(g_manifest->texts, {{"language", named != g_manifest->textLanguages.end() ? named->second : language}})));
 }
 
 // Whether the page offers an item: none of its tags hidden, and a name the give line can quote (two items of the game
@@ -1177,7 +1128,7 @@ void fillCatalog(PwPage* page, void*)
 // n of an item, through the give line; said on screen once the game has them.
 void give(const Item& item, int n)
 {
-    runCommand(xm::red3::fill(g_manifest->give, {{"key", item.key}, {"count", std::to_string(n)}}), "Add",
+    runCommand(xm::syntax::fill(g_manifest->give, {{"key", item.key}, {"count", std::to_string(n)}}), "Add",
                xm::trf("Added {}", xm::modules::counted(item.title, n)));
 }
 
@@ -1286,7 +1237,7 @@ void removeCarried(void*, const size_t* tiles, size_t count, int quantity)
         const std::map<std::string, std::string> values{{"key", held.item.key}, {"count", std::to_string(n)}};
         const bool counted = line.find("{count}") != std::string::npos;
         // The line's own commands ("a(); b()"), repeated n times when it has no {count}.
-        const std::vector<std::string> once = xm::red3::commands(xm::red3::fill(line, values));
+        const std::vector<std::string> once = xm::red3::commands(xm::syntax::fill(line, values));
         std::vector<std::string> commands;
         for (std::size_t time = 0; time < (counted ? 1 : static_cast<std::size_t>(n)); ++time)
             commands.insert(commands.end(), once.begin(), once.end());
@@ -1311,7 +1262,6 @@ void addInventory(const PwHost* host)
 // ---- Summon: the creatures of the manifest's creature lines, named in the menu's language, brought by its summon
 // line (where the player looks, hostile: Kill nearby enemies takes them away, the game having no command for it).
 
-constexpr int kMostSummonedAtOnce = 10; // a quantity of 999 would bring 999 creatures
 
 void fillCreatures(PwPage* page, void*)
 {
@@ -1333,9 +1283,9 @@ void summonCreatures(void*, const size_t* tiles, size_t count, int quantity)
 {
     if (!g_creaturesShown)
         return;
-    const int n = std::clamp(quantity, 1, kMostSummonedAtOnce);
+    const int n = std::clamp(quantity, 1, xm::modules::kMostSummonedAtOnce);
     xm::modules::eachPicked(tiles, count, *g_creaturesShown, [&](const Item& creature) {
-        runCommand(xm::red3::fill(g_manifest->summon, {{"alias", creature.key}, {"count", std::to_string(n)}}), "Summon",
+        runCommand(xm::syntax::fill(g_manifest->summon, {{"alias", creature.key}, {"count", std::to_string(n)}}), "Summon",
                    xm::trf("Summoned: {}", xm::modules::counted(creature.title, n)));
     });
 }
@@ -1353,7 +1303,7 @@ void addPages(const PwHost* host)
         addAmount(host, player, gold, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
     }
     for (const xm::red3::Line& amount : manifest.amounts)
-        addAmount(host, player, amount, "Enter, then Enter again, gives this amount; another one typed is kept.");
+        addAmount(host, player, amount, xm::modules::kGivesAmount);
     addToggles(host, player, manifest.toggles);
     addHeldFlags(host, player);
     addHeldEaches(host, player);
@@ -1384,7 +1334,7 @@ void addPages(const PwHost* host)
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
 {
-    g_manifest = xm::modules::startModule(host, g_host, "REDengine 3 ", xm::red3::parseManifest, xm::modules::engineIs("engine redengine3"));
+    g_manifest = xm::modules::startModule(host, "REDengine 3 ", xm::red3::parseManifest, xm::modules::engineIs("engine redengine3"));
     if (!g_manifest)
         return false;
     xm::modules::sayIfUpdated(host, xm::modules::executablePath(), g_manifest->build);
@@ -1412,8 +1362,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                        },
                        [](const worldmap::Where& where, std::string& why) {
                            return moveCharacter({where.world, where.x, where.y, where.z}, why);
-                       },
-                       say},
+                       }},
                       g_manifest->worldMaps, g_manifest->mapPins ? &*g_manifest->mapPins : nullptr);
     std::thread(work).detach();
     if (!g_manifest->freeCamera.empty())

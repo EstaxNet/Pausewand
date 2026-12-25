@@ -521,11 +521,8 @@ float keyHint(ImDrawList& draw, const Pen& pen, float x, float y, float height, 
 {
     const std::string key = tr(rawKey.c_str()), what = tr(rawWhat.c_str());
     const float pad = pen.size * kHintPad;
-    const float capHeight = pen.size * 1.9f;
     const float capWidth = pen.width(key) + pad * 2.0f;
-    const float capY = y + (height - capHeight) / 2.0f;
-    card(draw, {x, capY, x + capWidth, capY + capHeight}, pen.size * 0.4f, kClear, th().borderStrong, 1.0f);
-    pen.center(x, x + capWidth, y, height, th().text, key);
+    keyCap(draw, pen, capBox(pen, x, x + capWidth, y, height), key, kClear, th().borderStrong, th().text);
     x += capWidth + pad;
     pen.left(x, y, height, th().muted, what);
     return x + pen.width(what) + pen.size * kHintGap;
@@ -2207,9 +2204,7 @@ void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Fr
         cardOverGame(draw, {x, y, x + width, y + height}, th().radiusChip * s, lit ? th().onBorder : th().border);
         float cx = x + pad;
         if (keyWidth > 0) {
-            const float capHeight = key.size * 1.8f, capY = y + (height - capHeight) / 2.0f;
-            card(draw, {cx, capY, cx + keyWidth, capY + capHeight}, key.size * 0.4f, th().well, th().borderStrong, 1.0f);
-            key.center(cx, cx + keyWidth, capY, capHeight, th().muted, shortcut);
+            keyCap(draw, key, capBox(key, cx, cx + keyWidth, y, height), shortcut, th().well, th().borderStrong, th().muted);
             cx += keyWidth + 10.0f * s;
         }
         label.left(cx, y, height, off ? th().faint : th().text, name);

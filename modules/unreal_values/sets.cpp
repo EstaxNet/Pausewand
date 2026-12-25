@@ -10,12 +10,12 @@
 
 #include "sets.hpp"
 
-#include "descriptions.hpp"
 #include "held_reader.hpp"
 #include "switch_groups.hpp"
 #include "objects.hpp"
 #include "rows.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/module.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -48,7 +48,8 @@ using DirectX::PackedVector::HALF;
 using DirectX::PackedVector::XMConvertFloatToHalf;
 using DirectX::PackedVector::XMConvertHalfToFloat;
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 
 constexpr unsigned long long kEveryMs = 15000;     // a new walk while on: definitions load rarely
 constexpr unsigned long long kWatchEveryMs = 1000; // the same for a "watch" line: a menu's widgets, made at each opening
@@ -250,9 +251,9 @@ void refresh(const ChoiceRow& row, const xm::unreal::Reader& ue, xm::unreal::Hol
                 if (!objects::alive(ue, *g_host, object, index)) // freed since (a load tore the HUD down)
                     continue;
                 if (const std::string failed = function ? objects::callBare(ue, *g_host, object, function) : "no such function"; !failed.empty())
-                    g_host->log(g_host, std::format("{}: {} on {}: {}", label, line.function, ue.nameOf(object), failed).c_str());
+                    say(std::format("{}: {} on {}: {}", label, line.function, ue.nameOf(object), failed));
             }
-            g_host->log(g_host, std::format("{}: {} called on {} {}", label, line.function, found.size(), line.objectClass).c_str());
+            say(std::format("{}: {} called on {} {}", label, line.function, found.size(), line.objectClass));
         });
     }
 }
@@ -312,8 +313,8 @@ Target encodeLast(Line& line, const xm::unreal::Field& found)
     if ((line.adds && found.type != "FloatProperty") || (multiplies && found.type != "FloatProperty" && !target.whole && !target.wide))
         target.size = 0;
     if (!target.size && !std::exchange(line.told, true))
-        g_host->log(g_host, std::format("{}: {} cannot be set to {} ({}{})", line.set.label, line.set.field, line.set.value, found.type,
-                                        found.type == "BoolProperty" && !found.boolMask ? ", its bit unread" : "").c_str());
+        say(std::format("{}: {} cannot be set to {} ({}{})", line.set.label, line.set.field, line.set.value, found.type,
+                                        found.type == "BoolProperty" && !found.boolMask ? ", its bit unread" : ""));
     return target;
 }
 
@@ -333,8 +334,8 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
             return line.targets[objectClass] = Target{line.offset, size, line.adds ? 0 : bitsOfNumber(line.set.value, size)};
         }
         if (!std::exchange(line.told, true))
-            g_host->log(g_host, std::format("{}: {} is past the end of {} ({} bytes): left alone", line.set.label, line.set.field,
-                                            ue.nameOf(objectClass), ue.structSize(objectClass)).c_str());
+            say(std::format("{}: {} is past the end of {} ({} bytes): left alone", line.set.label, line.set.field,
+                                            ue.nameOf(objectClass), ue.structSize(objectClass)));
         return line.targets[objectClass] = Target{};
     }
     std::int32_t base = 0; // where the structure walked into starts
@@ -429,14 +430,13 @@ void elementSpots(Line& line, const xm::unreal::Reader& ue, const xm::unreal::Fi
 void spotsIn(Line& line, const xm::unreal::Reader& ue, std::uintptr_t at, std::uintptr_t structure, std::span<const std::string> steps,
              const MapKey& key, std::vector<Spot>& out)
 {
-    const auto [name, eachValue, eachElement] = objects::stepOf(steps.front());
-    const auto field = objects::fieldOf(ue, structure, name);
+    const objects::Step step = objects::stepOf(steps.front());
+    const auto field = objects::fieldOf(ue, structure, step.name);
     if (!field || field->offset < 0)
         return;
     const std::uintptr_t fieldAt = at + static_cast<std::uintptr_t>(field->offset);
-    const bool isMap = field->type == "MapProperty";
-    if (steps.size() == 1 && (eachValue || eachElement)) {
-        const bool fits = isMap ? eachValue : eachElement && field->type == "ArrayProperty";
+    if (steps.size() == 1 && (step.eachValue || step.eachElement)) {
+        const bool fits = field->type == "MapProperty" ? step.eachValue : step.eachElement && field->type == "ArrayProperty";
         if (fits && !field->elementStructure)
             elementSpots(line, ue, *field, fieldAt, out);
         return;
@@ -452,15 +452,11 @@ void spotsIn(Line& line, const xm::unreal::Reader& ue, std::uintptr_t at, std::u
         }
         return;
     }
-    const auto rest = steps.subspan(1);
-    if (eachValue && isMap && field->elementStructure)
-        for (const std::uintptr_t element : objects::mapElements(*g_host, fieldAt, field->mapStride))
-            spotsIn(line, ue, element + static_cast<std::uintptr_t>(field->valueOffset), field->elementStructure, rest, MapKey{element, field->keyType}, out);
-    else if (eachElement && field->type == "ArrayProperty" && field->elementStructure)
-        for (const std::uintptr_t element : objects::arrayElements(*g_host, fieldAt, field->elementSize))
-            spotsIn(line, ue, element, field->elementStructure, rest, MapKey{}, out);
-    else if (!eachValue && !eachElement && field->type == "StructProperty" && field->structure)
-        spotsIn(line, ue, fieldAt, field->structure, rest, key, out);
+    // A structure held keeps the key of the map value it is in.
+    objects::throughStep(*g_host, step, *field, fieldAt, [&](std::uintptr_t place, std::uintptr_t within, std::uintptr_t element) {
+        spotsIn(line, ue, place, within, steps.subspan(1),
+                step.eachValue ? MapKey{element, field->keyType} : step.eachElement ? MapKey{} : key, out);
+    });
 }
 
 // A line that adds: whether its field may be written. One by offset must hold what a view could be: after a game update
@@ -472,7 +468,7 @@ bool plausible(Line& line, std::uint64_t bits)
     if (line.offset < 0 || (view >= kViewMin && view <= kViewMax))
         return true;
     if (!std::exchange(line.told, true))
-        g_host->log(g_host, std::format("{}: {} holds {}, not a view: left alone", line.set.label, line.set.field, view).c_str());
+        say(std::format("{}: {} holds {}, not a view: left alone", line.set.label, line.set.field, view));
     return false;
 }
 
@@ -562,7 +558,7 @@ std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
         found.push_back({place, target});
     }
     if (found.empty() && !std::exchange(line.told, true))
-        g_host->log(g_host, std::format("{}: no factors at {}: left alone", line.set.label, line.set.field).c_str());
+        say(std::format("{}: no factors at {}: left alone", line.set.label, line.set.field));
     return found;
 }
 
@@ -674,7 +670,7 @@ void setSpots(Group& group, Line& line, const xm::unreal::Reader& ue, std::uintp
         // once. Asked even of a field matched: one left alone is kept as 0, and would pass for ours while it holds 0.
         if (!line.allowed.empty() && !std::ranges::contains(line.allowed, own)) {
             if (!std::exchange(line.told, true))
-                g_host->log(g_host, std::format("{}: {} holds {:#x}, none of the values known: left alone", group.label, line.set.field, own).c_str());
+                say(std::format("{}: {} holds {:#x}, none of the values known: left alone", group.label, line.set.field, own));
             continue;
         }
         spots[i].original = ours ? kept[*match[i]].original : own;
@@ -711,19 +707,19 @@ void sayWalk(Group& group, long long ms)
     // once, it sets nothing.
     for (Line& line : group.lines)
         if (std::exchange(line.templateOnly, false) && line.originals.empty() && !std::exchange(line.toldTemplate, true))
-            g_host->log(g_host, std::format("{}: only the default object of {} holds {}, and a line through containers leaves it alone",
-                                            line.set.label, line.objectClass, line.set.field).c_str());
+            say(std::format("{}: only the default object of {} holds {}, and a line through containers leaves it alone",
+                                            line.set.label, line.objectClass, line.set.field));
     // Degrees given and nothing to give them to (a class an update renamed): said once, the choice would do nothing.
     if (group.degrees && std::ranges::all_of(group.lines, [](const Line& line) { return line.originals.empty(); }) &&
         !std::exchange(group.toldEmpty, true))
-        g_host->log(g_host, std::format("{}: no object found for its lines ({} ms): the degrees go nowhere", group.label, ms).c_str());
+        say(std::format("{}: no object found for its lines ({} ms): the degrees go nowhere", group.label, ms));
     for (Line& line : group.lines)
         if (const std::size_t set = std::exchange(line.setInWalk, 0))
-            g_host->log(g_host, std::format("{}: {} {} {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
+            say(std::format("{}: {} {} {} ({} in all, walk {} ms)", line.set.label, set, line.set.field,
                                             line.adds    ? std::format("given {:+} degrees", degreesOf(group))
                                             : line.times ? std::format("given their own times {}", *line.times)
                                                          : "set to " + line.set.value,
-                                            line.originals.size(), ms).c_str());
+                                            line.originals.size(), ms));
 }
 
 // A factor's line: a default object's own value, which reads `now`. That of a class loaded since its parent's was
@@ -791,8 +787,8 @@ void work(Group& group, const xm::unreal::Reader& ue)
                 continue;
             // A field by its offset holds one of the values its label knows, or the game moved it: left alone.
             if (!line.allowed.empty() && !std::ranges::contains(line.allowed, bitsOf(target, *now))) {
-                g_host->log(g_host, std::format("{}: {} of {} holds {:#x}, none of the values known: the option is left alone",
-                                                group.label, line.set.field, ue.nameOf(structure), bitsOf(target, *now)).c_str());
+                say(std::format("{}: {} of {} holds {:#x}, none of the values known: the option is left alone",
+                                                group.label, line.set.field, ue.nameOf(structure), bitsOf(target, *now)));
                 group.blocked = true;
                 giveBack(group, ue);
                 return;
@@ -834,7 +830,6 @@ Line& lineOf(Group& group, const xm::ManifestSet& line)
 
 void add(const PwHost* host, const std::vector<xm::ManifestSet>& lines, PwPage* page)
 {
-    g_host = host;
     for (const xm::ManifestSet& line : lines) {
         Group& group = switchNamed(g_groups, host, page, line.label);
         group.watch |= line.watch;
@@ -842,11 +837,10 @@ void add(const PwHost* host, const std::vector<xm::ManifestSet>& lines, PwPage* 
     }
 }
 
-void addDegrees(const PwHost* host, const std::vector<xm::ManifestSet>& lines, float* degrees)
+void addDegrees(const std::vector<xm::ManifestSet>& lines, float* degrees)
 {
     if (lines.empty())
         return;
-    g_host = host;
     Group& group = g_groups.emplace_back();
     group.label = lines.front().label;
     group.degrees = degrees;
@@ -863,7 +857,6 @@ void addDegrees(const PwHost* host, const std::vector<xm::ManifestSet>& lines, f
 void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines, const std::vector<xm::ManifestRefresh>& refreshes,
                 PwPage* page)
 {
-    g_host = host;
     for (const xm::ManifestChoice& choice : lines) {
         ChoiceRow& row = rowNamed(g_rows, choice.set.label, [&](ChoiceRow& made) {
             // A choice of factors: its steps, with the switches as a scale's (the manifest's reader
@@ -919,7 +912,7 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
         else
             host->choice(page, row.label.c_str(), &row.index, row.names.data(), static_cast<int>(row.names.size()));
         const char* const line = row.multiplies() ? xm::modules::kFactorChoiceLine : "The game's own value first; another one is set while chosen.";
-        host->describe(page, descriptions::of(row.label, line));
+        host->describe(page, xm::modules::describedOr(row.label, line));
     }
 }
 

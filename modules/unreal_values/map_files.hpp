@@ -6,7 +6,7 @@
 // What the Map tab reads from the game's own files rather than from the engine (unreal/containers): the tiles of a
 // virtual texture, which the engine never holds whole, and the places a game keeps in a SQLite database.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 
 #include <array>
 #include <cstddef>

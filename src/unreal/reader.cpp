@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 The Pausewand authors
 
-#include "core/unreal.hpp"
+#include "unreal/reader.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -458,8 +458,7 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
         // FStructProperty::Struct, after FProperty's RepNotifyFunc (+0x28) and its four link pointers; kept only if it
         // is a structure indeed.
         if (made.type == "StructProperty")
-            if (const auto inner = get<std::uint64_t>(field + fieldName_ + 0x50); inner && nameOf(classOf(inner)).ends_with("Struct"))
-                made.structure = inner;
+            made.structure = structureOf(field);
         // FEnumProperty::Enum after its underlying property; FByteProperty::Enum where a structure property keeps its
         // structure (0 for a plain byte). Kept only if it is an enum indeed.
         if (made.type == "EnumProperty" || made.type == "ByteProperty")
@@ -650,7 +649,7 @@ std::vector<std::uint8_t> Reader::script(std::uintptr_t function) const
     ensureLayout(function);
     if (!fieldName_ || !function)
         return {};
-    const auto data = get<std::uintptr_t>(function + childProperties_ + propertiesSize_ + 8);
+    const std::uintptr_t data = scriptAddress(function);
     const auto count = get<std::int32_t>(function + childProperties_ + propertiesSize_ + 0x10);
     std::vector<std::uint8_t> bytes(count > 0 && count < (1 << 20) && data ? static_cast<std::size_t>(count) : 0);
     if (!bytes.empty() && !read_(data, bytes.data(), bytes.size()))
@@ -719,6 +718,11 @@ std::uintptr_t Reader::firstInstance(const std::string& className, const std::fu
 std::uintptr_t Reader::playerController() const
 {
     return firstOfClass("PlayerController", [&](std::uintptr_t candidate) { return !isDefault(candidate) && pawnOf(candidate); });
+}
+
+bool Reader::stillPlays(std::uintptr_t controller, std::uintptr_t pawn) const
+{
+    return pawn && itemOf(controller) && itemOf(pawn) && pawnOf(controller) == pawn;
 }
 
 std::uintptr_t Reader::playerPawn() const

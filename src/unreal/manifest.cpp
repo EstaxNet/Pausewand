@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 The Pausewand authors
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
@@ -61,25 +61,6 @@ std::optional<ManifestCall> callLine(const std::string& rest)
         call.args.push_back(word);
     return call;
 }
-
-} // namespace
-
-// A version's numbers, "1.2.0": three at most, each digits only; none if the text is not one.
-std::optional<std::vector<int>> versionNumbers(std::string_view text)
-{
-    std::vector<int> numbers;
-    for (std::size_t start = 0; start <= text.size();) {
-        const std::size_t dot = std::min(text.find('.', start), text.size());
-        int number = -1;
-        if (!readNumber(text.substr(start, dot - start), number) || number < 0 || numbers.size() == 3)
-            return std::nullopt;
-        numbers.push_back(number);
-        start = dot + 1;
-    }
-    return numbers;
-}
-
-namespace {
 
 void skipBlanks(std::string_view& remaining)
 {
@@ -951,57 +932,6 @@ bool complete(const ManifestInventory& i)
     return common && model; // the sections' own lines are checked apart, to say which one lacks them
 }
 
-// A support made for a newer menu: said first (`error` set), rather than stopping at a line this menu does not know.
-bool needsNewerMenu(std::string_view text, std::string& error)
-{
-#ifdef PAUSEWAND_MENU_VERSION
-    std::istringstream lines{std::string(text)};
-    for (std::string line; std::getline(lines, line);) {
-        std::istringstream words(line);
-        std::string key, wanted;
-        if (words >> key >> wanted && key == "requires") {
-            if (error = newerMenuNeeded(wanted); !error.empty())
-                return true;
-        }
-    }
-#else
-    (void)text, (void)error;
-#endif
-    return false;
-}
-
-} // namespace
-
-std::string_view menuVersion()
-{
-#ifdef PAUSEWAND_MENU_VERSION
-    return PAUSEWAND_MENU_VERSION;
-#else
-    return {};
-#endif
-}
-
-bool knownIcon(std::string_view name)
-{
-    constexpr std::array<std::string_view, 17> kIcons = {"chest", "gem",  "sword", "swords", "leaf", "bag",    "scales", "flame",
-                                                         "pin",   "bottle", "drop", "stone", "rune", "key", "spirit", "scroll", "coin"};
-    return std::ranges::contains(kIcons, name);
-}
-
-std::string newerMenuNeeded(std::string_view wanted)
-{
-#ifdef PAUSEWAND_MENU_VERSION
-    const auto need = versionNumbers(wanted), have = versionNumbers(PAUSEWAND_MENU_VERSION);
-    if (need && have && *need > *have)
-        return std::format("this game's support needs Pausewand {} or later (this one is {})", wanted, PAUSEWAND_MENU_VERSION);
-#else
-    (void)wanted;
-#endif
-    return {};
-}
-
-namespace {
-
 // A raw field's size in bytes by its name; 0 for another word.
 std::size_t rawSize(std::string_view name)
 {
@@ -1811,10 +1741,6 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
-    if (text.starts_with("\xEF\xBB\xBF")) // a UTF-8 byte order mark (Notepad, PowerShell 5): not the first key
-        text.remove_prefix(3);
-    if (needsNewerMenu(text, error))
-        return std::nullopt;
     const auto read = syntax::lines(text, error);
     if (!read)
         return std::nullopt;
@@ -1825,8 +1751,19 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             error = syntax::at(number, why);
             return std::nullopt;
         };
+        const bool catalogSection = line.kind == "section" && line.rest.empty(); // alone, it opens an inventory's catalog section
+        if (!catalogSection && syntax::headerLine(line, manifest, error)) {
+            if (!error.empty())
+                return std::nullopt;
+            if (line.kind == "build") { // build <id> [the version its publisher gives it]
+                std::string id;
+                syntax::firstWord(line.rest, id, manifest.buildVersion);
+                manifest.build = id;
+            }
+            continue;
+        }
         std::string key = line.kind;
-        std::string rest = line.rest; // trimmed: "exe Game.exe " is not part of the name
+        std::string rest = line.rest;
         // The older map keys are only this reader's inner names now: a manifest says "map <aspect>".
         static const std::set<std::string, std::less<>> kInnerMapKeys = {"mapplaces", "mapplace", "maptravel", "mapproject", "maplabel",
                                                                          "mapregions", "mappins", "mappin", "marker"};
@@ -1885,24 +1822,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             rest = (row->quoted ? "\"" + row->label + "\"" : row->label) + " " + row->payload;
         }
-        if (key == "game") {
-            manifest.game = rest;
-        } else if (key == "exe") {
-            manifest.exe = rest;
-        } else if (key == "engine") {
-            manifest.engine = rest;
-        } else if (key == "theme") {
-            manifest.theme = rest;
-        } else if (key == "translations") {
-            manifest.translations = rest;
-        } else if (key == "currency") {
+        if (key == "currency") {
             if (!syntax::currencyWord(rest))
                 return bad("currency <one word of letters>");
             manifest.currency = rest;
-        } else if (key == "build") { // build <id> [the version its publisher gives it]
-            const std::size_t space = rest.find_first_of(" 	");
-            manifest.build = rest.substr(0, space);
-            manifest.buildVersion = space == std::string::npos ? std::string{} : rest.substr(rest.find_first_not_of(" 	", space));
         } else if (key == "movekeys") {
             if (rest == "typed") {
                 manifest.moveKeysTyped = true;
@@ -1941,33 +1864,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!valid)
                 return bad("block <label> <function> <parameter holding the player> [<field>.<field> from the player]");
             manifest.blocks.push_back(std::move(block));
-        } else if (key == "describe") {
-            std::string_view remaining = rest;
-            std::string label, said;
-            const bool quoted = takeQuoted(remaining, label);
-            if (!quoted) { // one word, then the text
-                const std::size_t space = remaining.find(' ');
-                label = std::string(remaining.substr(0, space));
-                remaining.remove_prefix(space == std::string_view::npos ? remaining.size() : space);
-            }
-            if (!takeQuoted(remaining, said)) { // the text quoted, or the rest of the line
-                while (remaining.starts_with(' '))
-                    remaining.remove_prefix(1);
-                said = std::string(remaining);
-            }
-            if (label.empty() || said.empty())
-                return bad("describe <switch or button text> <its line>");
-            manifest.descriptions[label] = said;
         } else if (key == "order") {
             std::string why;
             if (!syntax::labels(rest, manifest.order, why))
                 return bad("order <row text> [row text...]: " + why);
-        } else if (key == "section" && !rest.empty()) { // alone, the line opens an inventory's catalog section
-            std::string why;
-            auto section = syntax::section(rest, why);
-            if (!section)
-                return bad(std::string(syntax::kSectionUsage) + ": " + why);
-            manifest.sections.push_back(std::move(*section));
         } else if (key == "overlayhide") {
             if (rest != "cursor")
                 return bad("overlayhide cursor");
@@ -2266,12 +2166,6 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!(parts >> objectClass >> field) || parts >> extra)
                 return bad("gameversion <class>[:<object name>] <text or string field>");
             manifest.gameVersion = std::pair{objectClass, field};
-        } else if (key == "version" || key == "requires") {
-            std::istringstream parts(rest);
-            std::string word, extra;
-            if (!(parts >> word) || parts >> extra || !versionNumbers(word))
-                return bad(std::format("{} <major.minor.patch>", key));
-            (key == "version" ? manifest.supportVersion : manifest.requiredMenu) = word;
         } else if (key == "artwork") {
             std::istringstream parts(rest);
             std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
@@ -2493,11 +2387,11 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     std::string text;
     for (const std::string& line : header)
         text += "# " + line + "\n";
-    text += std::format("game {}\nexe {}\nengine {}\n", manifest.game, manifest.exe, manifest.engine);
-    if (!manifest.theme.empty())
-        text += std::format("theme {}\n", manifest.theme);
-    if (!manifest.translations.empty())
-        text += std::format("translations {}\n", manifest.translations);
+    const std::pair<std::string_view, const std::string&> kept[] = {{"game", manifest.game}, {"exe", manifest.exe}, {"engine", manifest.engine},
+                                                                    {"theme", manifest.theme}, {"translations", manifest.translations}};
+    for (const auto& [key, value] : kept)
+        if (!value.empty())
+            text += std::format("{} {}\n", key, value);
     if (!manifest.build.empty())
         text += manifest.buildVersion.empty() ? std::format("build {}\n", manifest.build)
                                               : std::format("build {} {}\n", manifest.build, manifest.buildVersion);

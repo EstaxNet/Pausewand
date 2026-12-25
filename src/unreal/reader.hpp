@@ -199,6 +199,9 @@ public:
     bool isClass(std::uintptr_t object) const;
     // True if the object is a class's default object, what the engine makes the others from: not one of the game's.
     bool isDefault(std::uintptr_t object) const;
+    // Whether that controller still plays that character: both still in the object table too, a freed controller's memory
+    // may still name the old one.
+    bool stillPlays(std::uintptr_t controller, std::uintptr_t pawn) const;
     // A class's default object (a function library's, to call its static functions on), found by its name; 0 if none.
     std::uintptr_t defaultObject(std::string_view className) const;
     // First class named `className`, or 0.

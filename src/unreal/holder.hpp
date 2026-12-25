@@ -8,8 +8,8 @@
 // function, called with ProcessEvent. Shared by the player module and creator tools, so that
 // what a creator tests is what players get.
 
-#include "core/manifest.hpp"
-#include "core/unreal.hpp"
+#include "unreal/manifest.hpp"
+#include "unreal/reader.hpp"
 
 #include <array>
 #include <cstddef>
@@ -97,6 +97,8 @@ private:
     void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
     void writeHeld(const Item& item); // a value switched on
+    bool moved(const Item& item) const;
+    void leaveOwner(const Reader& ue, Item& item);
     void followMoved(const Reader& ue, std::uintptr_t pawn, Item& item);
     void keepOwn(Item& item);  // a value with a number, about to be written
     void leaveOff(Item& item); // the same, its switch off

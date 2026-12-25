@@ -10,6 +10,7 @@
 #include "host/files.hpp"
 #include "host/log.hpp"
 #include "host/modules.hpp"
+#include "host/nav_input.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -188,11 +189,9 @@ void readMenuKey(const std::filesystem::path& dir)
     if (name.find_first_not_of(" \t") == std::string::npos)
         return;
     const xm::Shortcut key = xm::shortcutNamed(name);
-    const int code = key & 0xFF;
-    const bool types = (code >= '0' && code <= '9') || (code >= 'A' && code <= 'Z') || (code >= VK_NUMPAD0 && code <= VK_DIVIDE);
     if (!key)
         xm::log("menu key \"{}\" in Pausewand.ini is not a key name (F8, Ctrl+F8, Page Up...): Insert kept", name);
-    else if (types && !(key & xm::kCtrl) == !(key & xm::kAlt)) // neither, or both: AltGr, which types too
+    else if (xm::typesText(key & 0xFF) && !(key & xm::kCtrl) == !(key & xm::kAlt)) // neither, or both: AltGr, which types too
         xm::log("menu key \"{}\" in Pausewand.ini types text: give it Ctrl+ or Alt+ (one of them); Insert kept", name);
     else {
         xm::log("menu key: {} (Pausewand.ini)", xm::shortcutName(key));

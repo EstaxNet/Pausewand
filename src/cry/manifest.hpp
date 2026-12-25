@@ -244,9 +244,8 @@ struct MapThings {
     bool ends = false; // +done: they say it, leave the map then and count in the kind's progress
 };
 
-struct Manifest {
-    std::string game, exe, engine, script;
-    std::string supportVersion, requiredMenu, theme, translations, build;
+struct Manifest : syntax::ManifestHeader {
+    std::string script;
     std::string define, ready, playing, title;
     std::string holdDrawing; // "playing": the menu draws nothing until the playing line is true
     std::vector<Line> holds, calls, shows, switches, worldCalls, commands, levels;
@@ -271,8 +270,6 @@ struct Manifest {
     std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
     std::optional<MapPins> mapPins;  // the map pins line and its map pin lines
     std::vector<MapThings> mapThings; // map things lines
-    std::map<std::string, std::string> descriptions; // row text -> its explanation
-    std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
 
     bool inventory() const { return !carried.empty(); }
 };
@@ -311,8 +308,5 @@ std::string profileKeybinds(std::string_view profile);
 
 // A CryEngine key name's place on the keyboard: its scan code (the same key on QWERTY and AZERTY), 0 for one not known.
 unsigned keyScanCode(std::string_view name);
-
-// `lua` with each {name} replaced by its value (a key, a count).
-std::string fill(std::string lua, const std::map<std::string, std::string>& values);
 
 } // namespace xm::cry

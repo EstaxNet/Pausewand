@@ -56,10 +56,7 @@ namespace {
 
 using namespace game;
 
-const char* describedOr(const std::string& row, const char* fallback)
-{
-    return xm::modules::describedOr(g_manifest->descriptions, row, fallback);
-}
+using xm::modules::describedOr;
 
 // Whether the +menuopen lines act at this pass (the worker's): the menu open, but for a moment after something is asked of
 // the game (an item given, the character moved): paused by them, it would never do it.
@@ -268,7 +265,6 @@ void applyRaises()
 // camera's view), the rows' own kept the first time and given back at +0°; written again when the choice changes or
 // the table is found.
 
-int g_fovChoice = xm::modules::fov::kNone; // the menu keeps the player's choice
 
 // The worker's: each row's address and own view, read once.
 struct FieldOfView {
@@ -302,7 +298,7 @@ void applyFieldOfView()
 {
     if (!g_manifest->fov)
         return;
-    const int choice = std::atomic_ref(g_fovChoice).load();
+    const int choice = xm::modules::fov::chosen();
     if (!g_fov.read && (choice == xm::modules::fov::kNone || !readFovRows()))
         return; // nothing to add yet (the table left alone), or the table not loaded
     if (choice == g_fov.written || choice < 0 || choice >= static_cast<int>(std::size(xm::modules::fov::kDegrees)))
@@ -313,13 +309,6 @@ void applyFieldOfView()
         writeBytes(row.address, &view, sizeof(view));
     }
     g_fov.written = choice;
-}
-
-void addFieldOfView(const PwHost* host)
-{
-    if (!g_manifest->fov)
-        return;
-    xm::modules::fov::addRow(host, &g_fovChoice, describedOr("Field of view", xm::modules::fov::kRowLine));
 }
 
 // ---- Code patches (patch lines): the bytes written into the game's code while on, its own read first and given back
@@ -374,7 +363,7 @@ struct MultipliedRow {
 };
 struct MultiplierState {
     std::vector<MultipliedRow> rows;   // a table's field: each row's own, read before the first write (the worker's)
-    float applied = 1.0f;              // a table's field: the factor written (the worker's)
+    float applied = 1.0f;              // a table's field: the factor written (the worker's; read elsewhere through atomic_ref)
     std::optional<std::uint32_t> own;  // the game's own value's bits, read before the first write (the worker's)
     std::uint32_t written = 0;         // the bits last written there, to tell them from a new value of the game's (the worker's)
     xm::modules::FactorChoice row;     // the factor chosen
@@ -404,9 +393,7 @@ std::optional<std::unordered_set<std::int64_t>> referencedIds(const xm::memory::
         return std::nullopt;
     std::unordered_set<std::int64_t> ids;
     for (const auto& [id, data] : *rows) {
-        const auto byteAt = [&](std::uint32_t at) { return readAs<std::uint8_t>(data + at); };
-        const auto u16At = [&](std::uint32_t at) { return readAs<std::uint16_t>(data + at); };
-        if (xm::memory::holdsAll(from.filters, id, byteAt, u16At))
+        if (holds(from.filters, id, data))
             if (const auto named = readAs<std::int32_t>(data + from.field.at))
                 ids.insert(*named);
     }
@@ -457,8 +444,19 @@ void multiplyTable(const xm::memory::Multiplier& line, MultiplierState& state, f
         }
     }
     writeRows(state.rows, factor);
-    state.applied = factor;
+    std::atomic_ref(state.applied).store(factor);
     say(std::format("{}: {} rows of {} times {}", line.label, state.rows.size(), line.table, factor));
+}
+
+// What a table's field now is of the game's own: the factor of the line that multiplies it in every row, else 1. Any thread.
+float factorOn(const std::string& table, std::uint32_t at)
+{
+    for (std::size_t i = 0; i < g_manifest->multipliers.size(); ++i) {
+        const xm::memory::Multiplier& line = g_manifest->multipliers[i];
+        if (line.table == table && !line.from && std::ranges::contains(line.fields, at, &xm::memory::TableField::at))
+            return std::atomic_ref(g_multipliers[i].applied).load();
+    }
+    return xm::modules::kOwnFactor;
 }
 
 // The end of an event lasting that many times as long, its own at ×1.
@@ -486,7 +484,9 @@ std::vector<xm::memory::TimedEvent> eventsIn(const std::vector<std::uint64_t>& f
 // looked at again when the list changes or one no longer holds what was written (a load).
 void multiplyEvents(const xm::memory::Multiplier& line, MultiplierState& state, float factor)
 {
-    if (factor == xm::modules::kOwnFactor && state.applied == factor)
+    // At its own, looked at until each file has its own ends back: one out of the list then comes back with ours.
+    const auto givenBack = [](const auto& end) { return end.second.written == end.second.own; };
+    if (factor == xm::modules::kOwnFactor && state.applied == factor && std::ranges::all_of(state.ends, givenBack))
         return;
     const auto list = addressOf(line.place);
     std::vector<std::uint64_t> files(line.events->files);
@@ -604,9 +604,7 @@ void giveAmount(const xm::memory::Amount& line, int count)
 
 void addAmount(const PwHost* host, PwPage* page, const xm::memory::Amount& line)
 {
-    xm::modules::addAmountRow(host, page, line.label.c_str(), xm::modules::amountFile(g_manifest->exe, line.label), line.amount,
-                              describedOr(line.label, "Enter, then Enter again, gives this amount; another one typed is kept."),
-                              [&line](int count) { giveAmount(line, count); });
+    xm::modules::addAmount(host, page, line.label, line.amount, xm::modules::kGivesAmount, [&line](int count) { giveAmount(line, count); });
 }
 
 // ---- Saved positions (position and area lines): the World page's, read and moved on the worker.
@@ -737,6 +735,13 @@ void land(const xm::modules::positions::Place& place, xm::modules::positions::Pl
 bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 {
     const auto from = characterPlace();
+    // On a map of tiles, never in a dungeon: the character moved there is taken for the open world's at that place, and
+    // the dungeon unloads around it (2026-12-14).
+    if (const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
+        from && area && g_manifest->tile && !g_manifest->worldMaps.empty() && !g_manifest->drawsMap(*area >> kMapShift)) {
+        why = "the game cannot move the character in a dungeon";
+        return false;
+    }
     const auto xyz = positionOf(place);
     if (from && xyz) {
         const unsigned move = ++g_moves;
@@ -1060,7 +1065,7 @@ void work()
     catalog::hookSummonKeep();
     auto nextShown = std::chrono::steady_clock::now();
     for (;;) {
-        runLater();
+        xm::modules::g_work.runAll();
         dropStaleGameJobs();
         catalog::pass();
         g_menuHolds = g_host->menuOpen() && !gameAsked();
@@ -1199,14 +1204,15 @@ void addPages(const PwHost* host)
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
 {
-    g_manifest = xm::modules::startModule(host, g_host, "memory ", xm::memory::parseManifest, xm::modules::engineIs("engine memory"));
+    g_manifest = xm::modules::startModule(host, "memory ", xm::memory::parseManifest, xm::modules::engineIs("engine memory"));
     if (!g_manifest)
         return false;
     xm::modules::sayIfUpdated(host, xm::modules::executablePath(), g_manifest->build);
     // Before the rows that read it and the worker that writes it.
     makeBases();
     addPages(host);
-    addFieldOfView(host);
+    if (g_manifest->fov)
+        xm::modules::fov::addRow(host);
     addGameThreadButtons<xm::memory::Manifest::FlagButton, setFlags>(host, g_manifest->flagButtons);
     addGameThreadButtons<xm::memory::Manifest::TalkButton, runTalk>(host, g_manifest->talkButtons);
     catalog::addPages(host, saveLoaded);
@@ -1234,7 +1240,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                    [](const worldmap::Where& where) -> std::optional<std::array<double, 3>> {
                        return seenAt(placeAt(where)); // another map: no way to it
                    },
-                   later});
+                   later, factorOn});
     freecamera::start(host);
     std::thread(work).detach();
     return true;

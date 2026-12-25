@@ -5,7 +5,7 @@
 
 // The manifest's set lines, and the menu's own: one switch per label, on the page each is added to.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <vector>
@@ -18,7 +18,7 @@ namespace sets {
 // Adds a switch per label to `page`; every add comes before start.
 void add(const PwHost* host, const std::vector<xm::ManifestSet>& lines, PwPage* page);
 // Fields given their own value plus `*degrees` (read at each walk; 0: their own back): no switch.
-void addDegrees(const PwHost* host, const std::vector<xm::ManifestSet>& lines, float* degrees);
+void addDegrees(const std::vector<xm::ManifestSet>& lines, float* degrees);
 // Adds a choice row per label of the choice lines to `page`, each option but the first (the game's own) setting its
 // lines while chosen, then calling the refresh lines of its label; before start.
 void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines, const std::vector<xm::ManifestRefresh>& refreshes,

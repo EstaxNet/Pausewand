@@ -7,6 +7,7 @@
 // manifest's bases found by their signatures, the places followed from them, and the jobs run beside the game (its
 // worker) or in it (the tick line's function). Shared by the module's parts.
 
+#include "../common/module.hpp"
 #include "memory/manifest.hpp"
 
 #include <pausewand.h>
@@ -26,10 +27,11 @@
 namespace game {
 
 // Set once by pw_module_start, before any thread of the module: read-only after.
-extern const PwHost* g_host;
 extern const xm::memory::Manifest* g_manifest; // lives as long as the game: rows point into it
 
-void say(const std::string& text);
+using xm::modules::g_host;
+using xm::modules::later;
+using xm::modules::say;
 
 // An area line's int with tiles (and a +table place's): its bytes, high to low, the map, the tile's column and row (a
 // dungeon's block), a part.
@@ -61,6 +63,13 @@ std::optional<T> readAs(std::uintptr_t address)
     T value{};
     return readBytes(address, &value, sizeof(value)) ? std::optional(value) : std::nullopt;
 }
+// Whether what is at `data` (a table's row, of that id; a character, id 0) passes every filter of a line.
+inline bool holds(const std::vector<xm::memory::ItemFilter>& filters, std::uint64_t id, std::uintptr_t data)
+{
+    return xm::memory::holdsAll(
+        filters, id, [data](std::uint32_t at) { return readAs<std::uint8_t>(data + at); },
+        [data](std::uint32_t at) { return readAs<std::uint16_t>(data + at); });
+}
 
 // The bases: made before the worker starts, then looked for by it (findAllBases), each usable once found.
 void makeBases();
@@ -69,9 +78,6 @@ std::uintptr_t baseNamed(const std::string& name);
 std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place);
 std::optional<std::uint32_t> valueAt(const xm::memory::Place& place, xm::memory::Kind kind);
 bool setValue(const xm::memory::Place& place, xm::memory::Kind kind, std::uint32_t value);
-
-// The game's text as UTF-8.
-std::string utf8(std::u16string_view text);
 
 // A text file's texts by id (FMG, from the messages line's table), none when unread.
 using Texts = std::map<std::int32_t, std::u16string>;                  // a text file's texts by id
@@ -91,11 +97,9 @@ struct GameFunction {
 };
 std::optional<GameFunction> gameFunction(const std::string& base, const xm::memory::Place& objectPointer);
 
-// Jobs: on the worker (later, run by runLater at each of its passes), or on the game's own thread once the tick line's
-// function is detoured (hookTick), else on the worker; those the game did not take dropped (dropStaleGameJobs).
-void later(std::function<void()> job);
-void runLater();
-void onGameThread(std::function<void()> job);
+// Jobs on the game's own thread once the tick line's function is detoured (hookTick), else on the worker (later); those
+// the game did not take dropped (dropStaleGameJobs).
+void onGameThread(std::function<void()> job, bool always = false); // `always`: never dropped, run whenever the game takes it
 void dropStaleGameJobs();
 void askGame();   // the game is asked something now: left a moment to do it, the menu open or not (+menuopen lines)
 bool gameAsked(); // in that moment, or with jobs the game has not run yet

@@ -15,6 +15,7 @@
 #include "red4/resources.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 
@@ -29,6 +30,8 @@
 
 namespace worldmap {
 namespace {
+
+using xm::modules::say;
 
 // Asked through the worker, whose whole turn follows each job: the minimap slides in between.
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
@@ -62,7 +65,7 @@ std::vector<std::uint8_t> drawTile(std::size_t level, std::uint32_t x, std::uint
         std::vector<std::string> errors;
         std::optional<xm::red4::CityMap> read(std::in_place, *archives, line, errors);
         for (const std::string& error : errors)
-            g_character.say("map: " + error);
+            say("map: " + error);
         return read;
     }();
     if (!map)
@@ -102,7 +105,7 @@ Points readPoints()
         read.entries.push_back(point.entry);
     }
     if (!error.empty())
-        g_character.say("map pins: " + error);
+        say("map pins: " + error);
     return read;
 }
 
@@ -122,10 +125,10 @@ void readStates()
     std::vector<xm::red4::TravelPoint> travel;
     std::vector<xm::red4::EntryState> states;
     if (!xm::red4::readTravelPoints(travel, error) || !xm::red4::readEntryStates(allPoints().entries, states, error)) {
-        if (error != said)
-            g_character.say("map: " + (said = error));
+        xm::modules::sayChanged(said, "map: " + error);
         return;
     }
+    said.clear();
     std::vector<mappage::Place> places, points = allPoints().places;
     for (const xm::red4::TravelPoint& point : travel)
         places.push_back({pointOf(point.x, point.y), point.x, point.y, point.z + kAboveGround, true, point.name});

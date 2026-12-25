@@ -233,6 +233,12 @@ bool Store::save(std::string& error)
             return false;
         }
     }
+    // On the disk before it takes the good file's place: after a power cut, a renamed file may hold nothing yet. Not
+    // possible (a network drive that cannot): saved as well as it can be.
+    if (const HANDLE written = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr); written != INVALID_HANDLE_VALUE) {
+        FlushFileBuffers(written);
+        CloseHandle(written);
+    }
     if (!MoveFileExW(temporary.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "cannot replace " + utf8(path_) + " (error " + std::to_string(GetLastError()) + ")";
         const std::lock_guard guard(lock_);

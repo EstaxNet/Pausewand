@@ -5,7 +5,7 @@
 
 #include "core/i18n.hpp"
 #include "core/game_window.hpp"
-#include "core/unreal.hpp"
+#include "unreal/reader.hpp"
 #include "unreal/calls.hpp"
 #include "../common/free_camera.hpp"
 #include "core/lower_case.hpp"
@@ -399,7 +399,7 @@ public:
             }
             if (!ready())
                 continue;
-            if (controller_ && ue_->pawnOf(controller_) != pawn_)
+            if (controller_ && !ue_->stillPlays(controller_, pawn_))
                 leaveCharacter();
             if (!controller_ && !findCharacter()) {
                 Sleep(500);

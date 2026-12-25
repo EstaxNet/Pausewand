@@ -22,6 +22,7 @@
 #include "red3/files.hpp"
 
 #include "core/lower_case.hpp"
+#include "core/utf16_text.hpp"
 #include "cry/pak.hpp" // its decoder of pixels
 
 #define STBI_ONLY_PNG // only its zlib reader is used
@@ -168,16 +169,6 @@ constexpr std::pair<std::uint32_t, std::uint32_t> kMagics[] = {
     {0x00000000, 0x00000000}, // the later languages (kr, br, ar, tr...): not masked
 };
 
-std::string utf16ToUtf8(const std::u16string& text)
-{
-    const int size = WideCharToMultiByte(CP_UTF8, 0, reinterpret_cast<const wchar_t*>(text.data()), static_cast<int>(text.size()), nullptr, 0,
-                                         nullptr, nullptr);
-    std::string out(size, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, reinterpret_cast<const wchar_t*>(text.data()), static_cast<int>(text.size()), out.data(), size, nullptr,
-                        nullptr);
-    return out;
-}
-
 // One string of a texts file, in UTF-8: each unit XORed with a key that starts at (magic >> 8) and turns left by one bit
 // per unit, times (length + 1); a UTF-8 file's bytes by the key's low byte.
 std::string unmasked(const std::string& data, std::size_t base, std::uint32_t length, std::uint32_t magic, bool utf8)
@@ -196,7 +187,7 @@ std::string unmasked(const std::string& data, std::size_t base, std::uint32_t le
         }
         stringKey = static_cast<std::uint16_t>((stringKey << 1) | (stringKey >> 15));
     }
-    return utf8 ? bytes : utf16ToUtf8(units);
+    return utf8 ? bytes : narrowed(units);
 }
 
 } // namespace

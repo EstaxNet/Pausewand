@@ -6,8 +6,8 @@
 
 #include "overlay.hpp"
 
-#include "descriptions.hpp"
 #include "objects.hpp"
+#include "../common/module.hpp"
 #include "../common/overlay.hpp"
 #include "core/i18n.hpp"
 
@@ -33,7 +33,8 @@ namespace {
 
 using overlay::Point;
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 std::vector<xm::ManifestDetect> g_lines;
 
 // This module's own switches: written by the menu's thread, read through std::atomic_ref.
@@ -482,9 +483,9 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     if (auto marker = settled ? markerPoint(ue, pawn, *here) : std::nullopt)
         seen.points.push_back(std::move(*marker));
     if (const unsigned long long took = GetTickCount64() - started; took > kSlowMs)
-        g_host->log(g_host, std::format("overlay: a look took {} ms ({} points of {} candidates; camera {}, walk {}, titles {}, hostile {}, recipes {}, "
+        say(std::format("overlay: a look took {} ms ({} points of {} candidates; camera {}, walk {}, titles {}, hostile {}, recipes {}, "
                                         "points {})", took, points.size(), g_candidates.size(), cameraAt - started, walkedAt - cameraAt,
-                                        titledAt - walkedAt, hostileAt - titledAt, recipesAt - hostileAt, pointsAt - recipesAt).c_str());
+                                        titledAt - walkedAt, hostileAt - titledAt, recipesAt - hostileAt, pointsAt - recipesAt));
     return seen;
 }
 
@@ -843,7 +844,7 @@ void passThings(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         found.push_back({std::move(id), *line, there->at, std::move(title), !passes(ue, candidate.object, g_lines[*line]), definition});
     }
     if (const unsigned long long took = GetTickCount64() - started; took > kSlowMs)
-        g_host->log(g_host, std::format("map: a pass over the things took {} ms ({} of {} candidates)", took, found.size(), g_candidates.size()).c_str());
+        say(std::format("map: a pass over the things took {} ms ({} of {} candidates)", took, found.size(), g_candidates.size()));
     const std::lock_guard lock(g_lock);
     g_things = std::move(found);
     g_thingsAt = GetTickCount64();
@@ -893,12 +894,11 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
 {
     if (lines.empty() || !PW_HAS(host, overlay))
         return;
-    g_host = host;
     g_sources = std::move(sources);
     g_lines = lines;
     overlay::Source source;
     for (const xm::ManifestDetect& line : lines)
-        source.marks.push_back({line.label, line.icon, true, descriptions::of(line.label, overlay::kMarkedNear)});
+        source.marks.push_back({line.label, line.icon, true, xm::modules::describedOr(line.label, overlay::kMarkedNear)});
     source.minimumAtFirst = 0;
     if (g_sources.marker)
         source.extras.push_back({overlay::kMapMarker, overlay::kMapMarkerLine, &g_marker});
@@ -916,7 +916,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     source.ready = g_sources.playing;
     source.hidesNow = gameCursorShown;
     source.windowsCursorHides = !g_sources.hideWithCursor; // with overlayhide cursor, the game's own cursor tells
-    source.say = [](const std::string& text) { g_host->log(g_host, text.c_str()); };
     source.minimap = g_sources.minimap;
     source.threat = std::ranges::any_of(lines, &xm::ManifestDetect::hostile);
     overlay::start(host, std::move(source));

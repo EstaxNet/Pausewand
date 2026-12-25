@@ -10,11 +10,11 @@
 
 #include "eaches.hpp"
 
-#include "descriptions.hpp"
 #include "objects.hpp"
 #include "one_request.hpp"
 #include "switch_groups.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/module.hpp"
 #include "core/read_number.hpp"
 
 #include "unreal/calls.hpp"
@@ -51,7 +51,8 @@ constexpr auto kRecheckNear = std::chrono::milliseconds(500);
 constexpr auto kMissedAgain = std::chrono::seconds(10); // a ">" object not found, or whose call failed: looked for again
 constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before anything is done
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 Object g_object;
 std::uintptr_t g_pawn = 0; // the player's character, as work last saw it (the holder's thread only): {pawn}
 
@@ -78,7 +79,7 @@ struct Group {
     std::unordered_set<std::uintptr_t> applied;
     std::deque<std::uintptr_t> pending;
     std::chrono::steady_clock::time_point scanned;
-    std::vector<std::uintptr_t> lineClasses; // each line's class, found once (0: not yet): the walk compares addresses
+    std::vector<std::uintptr_t> lineClasses; // each line's class, as last looked for (0: not there): the walk compares addresses
     bool one = false;                        // its lines name one object (">"), not a class to walk
     bool owed = false; // ">": acted on before a load; what a command changed may outlive the world, so still to undo once off
 
@@ -146,12 +147,13 @@ std::unordered_map<std::string, std::uintptr_t> g_functions;
 std::uintptr_t functionOf(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& name)
 {
     const std::uintptr_t structure = ue.classOf(object);
-    const std::string key = std::format("{:X}/{}", structure, name);
+    // With its index: a class loaded again may take the address of the one freed.
+    const std::string key = std::format("{:X}:{}/{}", structure, objects::indexOf(*g_host, structure), name);
     auto [found, fresh] = g_functions.try_emplace(key);
     if (fresh) {
         found->second = calls::findFunction(ue, structure, name);
         if (!found->second)
-            g_host->log(g_host, std::format("each: {} has no function {}", ue.nameOf(structure), name).c_str());
+            say(std::format("each: {} has no function {}", ue.nameOf(structure), name));
     }
     return found->second;
 }
@@ -211,7 +213,7 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
     if (!failed.empty()) {
         static std::set<std::string> told; // the holder's thread only
         if (const auto [text, fresh] = told.insert(std::format("{}: {} on {}: {}", label, name, ue.nameOf(object), failed)); fresh)
-            g_host->log(g_host, text->c_str());
+            say(text->c_str());
         return false;
     }
     // The return value, else the first out parameter (Blueprint functions give their answer that way).
@@ -263,7 +265,7 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
                                    : objects::callFilled(ue, *g_host, defaults, function, {std::format("{:X}", object), "tags:" + line.tags, "false"}, params);
     static std::set<std::string> told; // the lines whose failure was said: once each (retried every 2 s)
     if (!failed.empty() && told.insert(line.label).second)
-        g_host->log(g_host, std::format("{}: {} on {}: {}", line.label, name, ue.nameOf(object), failed).c_str());
+        say(std::format("{}: {} on {}: {}", line.label, name, ue.nameOf(object), failed));
     return failed.empty();
 }
 
@@ -304,7 +306,7 @@ std::uintptr_t classObject(const xm::unreal::Reader& ue, const std::string& aske
         return 0;
     const std::uintptr_t asked = g_object(ue, askedClass, g_pawn);
     if (!asked && missed.insert_or_assign(askedClass, now).second) // said once
-        g_host->log(g_host, std::format("{}: no object {} to ask", label, askedClass).c_str());
+        say(std::format("{}: no object {} to ask", label, askedClass));
     return asked;
 }
 
@@ -406,8 +408,7 @@ void startLook(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, 
         group.lineClassOf.clear(); // a class of the lines' loaded since, or one freed
         group.lineClasses.resize(group.lines.size());
         for (std::size_t l = 0; l < group.lines.size(); ++l)
-            if (!group.lineClasses[l])
-                group.lineClasses[l] = ue.findClass(group.lines[l].className());
+            group.lineClasses[l] = objects::classNamed(ue, *g_host, group.lines[l].className());
         group.scanAt = std::ranges::any_of(group.lineClasses, [](std::uintptr_t c) { return c != 0; }) ? 1 : 0; // index + 1: 0, no walk
     }
 }
@@ -438,7 +439,7 @@ void walkSlice(Group& group, const xm::unreal::Reader& ue, std::chrono::steady_c
     }
     if (!group.scanAt && !group.timed) {
         group.timed = true;
-        g_host->log(g_host, std::format("{}: the object table walked in {} ms, in slices", group.label, group.walked.count()).c_str());
+        say(std::format("{}: the object table walked in {} ms, in slices", group.label, group.walked.count()));
     }
 }
 
@@ -561,7 +562,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
         actOnPending(group, ue, pawn, option, now);
         if (group.pending.empty() && !group.told && !group.applied.empty()) {
             group.told = true;
-            g_host->log(g_host, std::format("{}: on for {} object(s)", group.label, group.applied.size()).c_str());
+            say(std::format("{}: on for {} object(s)", group.label, group.applied.size()));
         }
     } else {
         switchedOff(group, ue, pawn);
@@ -592,7 +593,7 @@ void addRow(const PwHost* host, PwPage* page, const xm::ManifestEach& line, Grou
             made.names.push_back(texts.emplace_back("+" + amount).c_str());
         host->choice(page, line.label.c_str(), &made.chosen, made.names.data(), static_cast<int>(made.names.size()));
     }
-    host->describe(page, descriptions::of(line.label, text));
+    host->describe(page, xm::modules::describedOr(line.label, text));
 }
 
 } // namespace
@@ -601,7 +602,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
 {
     if (lines.empty())
         return;
-    g_host = host;
     g_object = std::move(object);
     for (const xm::ManifestEach& line : lines) {
         Group& group = rowNamed(g_groups, line.label, [&](Group& made) { addRow(host, page, line, made); });

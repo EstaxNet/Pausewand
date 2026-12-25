@@ -10,6 +10,7 @@
 #include "overlay_icons.hpp"
 #include "overlay_rules.hpp"
 #include "stored.hpp"
+#include "module.hpp"
 
 #include <pausewand.h>
 
@@ -56,7 +57,7 @@ struct View {
     std::optional<Place> picked; // the place clicked once: clicked again, the character goes there
 };
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
 Source g_source;
 // Set once add() has g_source, which is never written again: an overlay's thread (goal) reads it only then.
 std::atomic<bool> g_sourceSet{false};
@@ -1381,7 +1382,6 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
 {
     if (source.layers.empty() || !PW_HAS(host, canvasPage))
         return;
-    g_host = host;
     g_source = std::move(source);
     g_views.assign(g_source.layers.size(), View{});
     for (std::size_t i = 0; i < g_views.size(); ++i)

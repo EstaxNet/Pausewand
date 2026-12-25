@@ -6,6 +6,7 @@
 #include "free_camera.hpp"
 #include "game.hpp"
 #include "core/i18n.hpp"
+#include "core/utf16_text.hpp"
 #include "../common/overlay.hpp"
 
 #include <pausewand.h>
@@ -131,9 +132,7 @@ double metresBetween(const A& a, const B& b)
 // Whether a character holds every filter's value (byte@ or u16@ in the character itself).
 bool kept(std::uintptr_t character, const xm::memory::MarkLine& mark)
 {
-    return xm::memory::holdsAll(
-        mark.filters, 0, [&](std::uint32_t at) { return readAs<std::uint8_t>(character + at); },
-        [&](std::uint32_t at) { return readAs<std::uint16_t>(character + at); });
+    return holds(mark.filters, 0, character);
 }
 
 // Names by the character's row id, read once each (the overlay's points thread); a category's texts once.
@@ -180,7 +179,7 @@ std::string nameOf(std::uintptr_t character)
     if (const auto data = g_rowData.find(static_cast<std::uint64_t>(*id)); data != g_rowData.end())
         if (const auto text = readAs<std::int32_t>(data->second + line->rowAt); text && *text > 0)
             if (const auto found = g_nameTexts->find(*text); found != g_nameTexts->end() && !xm::memory::unnamed(found->second))
-                name = utf8(found->second);
+                name = xm::narrowed(found->second);
     g_names[*id] = name;
     return name;
 }
@@ -463,7 +462,7 @@ void nameLot(std::uintptr_t row, TreasureMark& mark)
     const Texts& texts = keptTexts(category->second);
     for (const std::int32_t tried : itemIdsTried(*id))
         if (const auto found = texts.find(tried); found != texts.end() && !xm::memory::unnamed(found->second)) {
-            mark.name = utf8(found->second);
+            mark.name = xm::narrowed(found->second);
             return;
         }
 }
@@ -555,10 +554,7 @@ void readTablePlaces(std::size_t line, std::vector<Asset>& out)
     for (const auto& [id, data] : *rows) {
         std::uint8_t map[3] = {}; // the map, the tile's column and row
         Asset asset;
-        const bool rowKept = xm::memory::holdsAll(
-            mark.filters, id, [&](std::uint32_t at) { return readAs<std::uint8_t>(data + at); },
-            [&](std::uint32_t at) { return readAs<std::uint16_t>(data + at); });
-        if (!rowKept || !readBytes(data + mark.table->map, map, sizeof(map)) ||
+        if (!holds(mark.filters, id, data) || !readBytes(data + mark.table->map, map, sizeof(map)) ||
             !readBytes(data + mark.table->position, asset.local.data(), sizeof(asset.local)))
             continue;
         asset.map = areaOf(map);
@@ -792,7 +788,7 @@ std::string firstText(int category, std::int32_t from, std::int32_t to)
     const Texts& texts = keptTexts(category);
     for (auto found = texts.lower_bound(from); found != texts.end() && found->first < to; ++found)
         if (!xm::memory::unnamed(found->second))
-            return utf8(found->second);
+            return xm::narrowed(found->second);
     return {};
 }
 
@@ -819,7 +815,7 @@ std::vector<TablePlace> tablePlaces()
             const Texts& texts = keptTexts(category);
             const auto id = readAs<std::int32_t>(row.data + *at);
             const auto found = id ? texts.find(*id) : texts.end();
-            return found != texts.end() && !xm::memory::unnamed(found->second) ? utf8(found->second) : std::string();
+            return found != texts.end() && !xm::memory::unnamed(found->second) ? xm::narrowed(found->second) : std::string();
         };
         for (const Asset& row : rows)
             places.push_back({line, row.map, row.local[0], row.local[1], row.local[2], textOf(row, table->nameAt, table->nameCategory),
@@ -845,7 +841,6 @@ void start(const PwHost* host, std::function<bool()> ready, std::function<std::v
     source.view = view;
     source.points = points;
     source.ready = std::move(ready);
-    source.say = say;
     source.widest = [] { return g_manifest->camera && !g_fullWidth ? g_manifest->camera->widest : 0; };
     source.minimap = !g_manifest->worldMaps.empty();
     if (!g_manifest->overlayHides.empty())

@@ -20,12 +20,13 @@
 namespace xm {
 namespace {
 
+constexpr long long kFrom1601 = 11644473600LL; // seconds from 1601, where FILETIME and the files' clock start, to 1970
+
 // A moment in the player's local time, through Windows: the C++ library's time zone database is missing on some
 // Windows 10 builds, and its exception would turn the whole menu off.
 std::chrono::local_seconds local(std::chrono::system_clock::time_point time)
 {
     const auto seconds = std::chrono::floor<std::chrono::seconds>(time).time_since_epoch().count();
-    constexpr long long kFrom1601 = 11644473600LL; // FILETIME counts 100 ns since 1601
     ULARGE_INTEGER utc{};
     utc.QuadPart = static_cast<ULONGLONG>((seconds + kFrom1601) * 10000000LL);
     FILETIME there{};
@@ -39,7 +40,11 @@ std::chrono::local_seconds local(std::chrono::system_clock::time_point time)
 // A file's date, or "unknown" when it cannot be read.
 std::string stamp(const std::filesystem::file_time_type& time, const std::error_code& error)
 {
-    return error ? "unknown" : std::format("{:%Y-%m-%d %H:%M}", local(std::chrono::clock_cast<std::chrono::system_clock>(time)));
+    if (error)
+        return "unknown";
+    // By hand: clock_cast reads that same database.
+    const auto since1601 = std::chrono::floor<std::chrono::seconds>(time.time_since_epoch());
+    return std::format("{:%Y-%m-%d %H:%M}", local(std::chrono::system_clock::time_point{since1601 - std::chrono::seconds{kFrom1601}}));
 }
 
 constexpr std::uintmax_t kLogRead = 8u << 20; // the log's end read at most: two sessions fit many times over

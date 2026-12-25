@@ -36,7 +36,6 @@ struct Character {
     std::function<void(std::function<void()>)> onWorker;
     std::function<std::unordered_map<std::uint32_t, std::string>()> texts; // the game's, in the menu's language
     std::function<bool(const Where& where, std::string& why)> go;           // on the worker: the teleport line
-    std::function<void(const std::string&)> say;                            // to the log
 };
 
 // The tab under `root` when the manifest has worldmap lines (`lines`, alive as long as the game: its layers); `pins` its

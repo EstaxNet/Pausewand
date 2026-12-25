@@ -273,10 +273,10 @@ struct MapPins {
     std::vector<Kind> kinds;
 };
 
-struct Manifest {
+struct Manifest : syntax::ManifestHeader {
     std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
     std::optional<MapPins> mapPins;  // the map pins line and its map pin lines
-    std::string game, exe, engine, supportVersion, theme, translations, build, requiredMenu, gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;
+    std::string gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;
     NativeCall speedOwn; // the speed line's, for the game's own speed
     std::vector<Creature> creatures;
     std::vector<std::string> itemBundles, itemFiles, hiddenTags;
@@ -296,16 +296,11 @@ struct Manifest {
     std::vector<MultiplierLine> multipliers;
     std::vector<FactorLine> factorLines;
     std::vector<MarkLine> marks;
-    std::map<std::string, std::string> descriptions;
-    std::vector<syntax::Section> sections; // section lines: rows grouped under a title, on the page they are on
 
     bool catalog() const { return !itemBundles.empty() && !itemFiles.empty() && !texts.empty() && !give.empty(); }
 };
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
-
-// The command with each {name} replaced by its value.
-std::string fill(std::string command, const std::map<std::string, std::string>& values);
 
 // A switch line's command for that state: its part before " / " for on and after it for off, or {on} given true or
 // false; a game's own on/off command as it is.

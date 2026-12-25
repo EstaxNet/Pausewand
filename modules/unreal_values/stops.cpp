@@ -9,6 +9,7 @@
 
 #include "switch_groups.hpp"
 #include "unreal/calls.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -24,7 +25,8 @@
 namespace stops {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 constexpr std::array<std::uint8_t, 3> kReturnZero{0x31, 0xC0, 0xC3}; // xor eax, eax; ret
 
 struct Stopped {
@@ -65,7 +67,7 @@ void apply(Group& group, const xm::unreal::Reader& ue)
         for (const Stopped& stop : group.stopped)
             restore(stop);
         if (!group.stopped.empty())
-            g_host->log(g_host, std::format("{}: running again", group.label).c_str());
+            say(std::format("{}: running again", group.label));
         group.stopped.clear();
         return;
     }
@@ -76,11 +78,11 @@ void apply(Group& group, const xm::unreal::Reader& ue)
         Stopped stop{code, {}};
         if (!g_host->read(code, stop.original.data(), stop.original.size()) ||
             !calls::patchCode(code, kReturnZero.data(), kReturnZero.size())) {
-            g_host->log(g_host, std::format("{}: {} at 0x{:X} cannot be stopped", group.label, line.objectClass, line.offset).c_str());
+            say(std::format("{}: {} at 0x{:X} cannot be stopped", group.label, line.objectClass, line.offset));
             continue;
         }
         group.stopped.push_back(stop);
-        g_host->log(g_host, std::format("{}: {} at 0x{:X} stopped (0x{:X})", group.label, line.objectClass, line.offset, code).c_str());
+        say(std::format("{}: {} at 0x{:X} stopped (0x{:X})", group.label, line.objectClass, line.offset, code));
     }
 }
 
@@ -104,7 +106,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
 {
     if (lines.empty())
         return;
-    g_host = host;
     for (const xm::ManifestStop& line : lines) {
         switchNamed(g_groups, host, page, line.label).lines.push_back(line);
     }
@@ -123,13 +124,10 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                     continue;
                 }
                 const bool on = switchedOn(group.on);
-                if (group.queued || on == (group.stopped.size() == group.lines.size()))
+                // Off, one stopped is enough to act: a line whose class never came leaves the others to give back.
+                if (group.queued || (on ? group.stopped.size() == group.lines.size() : group.stopped.empty()))
                     continue;
-                group.queued = true;
-                holder.run([&group](const xm::unreal::Reader& ue, std::uintptr_t) {
-                    apply(group, ue);
-                    group.queued = false;
-                });
+                applyOnHolder(holder, group, apply);
             }
     }).detach();
 }

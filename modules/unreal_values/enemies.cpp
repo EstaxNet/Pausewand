@@ -8,13 +8,13 @@
 
 #include "enemies.hpp"
 
-#include "descriptions.hpp"
 #include "objects.hpp"
 #include "one_request.hpp"
 
 #include "core/i18n.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/enemies.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -37,7 +37,8 @@
 namespace enemies {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 xm::ManifestEnemies g_line;
 std::optional<xm::ManifestHostiles> g_hostiles;
 Calls g_calls;
@@ -143,7 +144,7 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
     if (!function) {
         static bool told = false; // asked every second by the Overlay page
         if (!std::exchange(told, true))
-            g_host->log(g_host, std::format("kill nearby enemies: no {}.{}", g_hostiles->objectClass, g_hostiles->function).c_str());
+            say(std::format("kill nearby enemies: no {}.{}", g_hostiles->objectClass, g_hostiles->function));
         return out;
     }
     std::vector<std::string> args;
@@ -195,7 +196,7 @@ bool askedHostile(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintpt
         std::vector<std::uint8_t> params;
         const std::string failed = objects::callFilled(ue, *g_host, object, function, args, params);
         if (!failed.empty() && !known.contains(character))
-            g_host->log(g_host, std::format("hostiles: {} not asked: {}", ue.nameOf(character), failed).c_str());
+            say(std::format("hostiles: {} not asked: {}", ue.nameOf(character), failed));
         if (failed.empty())
             for (const auto& field : ue.fields(function))
                 if ((field.flags & xm::unreal::kReturnParm) && field.offset >= 0 && field.size > 0 && field.size <= 8 &&
@@ -208,8 +209,8 @@ bool askedHostile(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintpt
                 }
     }
     if (!known.contains(character)) // once per character: what the game answered, to check a hostiles line
-        g_host->log(g_host, std::format("hostiles: {} {} ({})", ue.nameOf(character), hostile ? "enemy" : "not an enemy",
-                                        !function ? "no function" : !asked ? "no object" : "asked").c_str());
+        say(std::format("hostiles: {} {} ({})", ue.nameOf(character), hostile ? "enemy" : "not an enemy",
+                                        !function ? "no function" : !asked ? "no object" : "asked"));
     known[character] = {hostile, now};
     return hostile;
 }
@@ -304,7 +305,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false,
         s.previous[set] = current;
         if (const auto hit = s.dying.find(set); hit != s.dying.end()) {
             if (current <= 0 || now - hit->second.since > std::chrono::seconds(3)) {
-                g_host->log(g_host, std::format("super damage: {} {}", ue.nameOf(characterOf(ue, set)), current <= 0 ? "dead" : "still alive after 3 s").c_str());
+                say(std::format("super damage: {} {}", ue.nameOf(characterOf(ue, set)), current <= 0 ? "dead" : "still alive after 3 s"));
                 s.dying.erase(hit);
             } else if (now - hit->second.last >= std::chrono::milliseconds(300)) {
                 hit->second.last = now;
@@ -312,7 +313,7 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false,
             }
         } else if (xm::unreal::killedByHit(before, current) && die(ue, set, *health, pawn)) {
             s.dying[set] = {now, now};
-            g_host->log(g_host, std::format("super damage: {} hit to death ({} health left)", ue.nameOf(characterOf(ue, set)), current).c_str());
+            say(std::format("super damage: {} hit to death ({} health left)", ue.nameOf(characterOf(ue, set)), current));
         }
     }
 }
@@ -347,7 +348,7 @@ void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
             names += " " + ue.nameOf(characterOf(ue, set));
         }
     }
-    g_host->log(g_host, std::format("kill nearby enemies: {}{}", killed, names).c_str());
+    say(std::format("kill nearby enemies: {}{}", killed, names));
     g_host->notify(xm::trf("Characters killed nearby: {}", killed).c_str());
 }
 
@@ -401,7 +402,7 @@ std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character)
 
 std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
-    if (!g_host || !g_hostiles)
+    if (!g_hostiles)
         return [](std::uintptr_t) { return false; };
     if (!g_hostiles->equals.empty())
         return [&ue, pawn](std::uintptr_t character) { return askedHostile(ue, pawn, character); };
@@ -413,20 +414,19 @@ std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, st
 void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEnemies& line, std::optional<xm::ManifestHostiles> hostiles,
            Calls calls, PwPage* page)
 {
-    g_host = host;
     g_line = line;
     g_hostiles = std::move(hostiles);
     g_calls = std::move(calls);
     static xm::unreal::Holder* s_holder = &holder;
     if (!line.listOnly) {
         host->toggle(page, "Super damage", &g_superDamage);
-        host->describe(page, descriptions::of("Super damage", "Other characters die from the first hit."));
+        host->describe(page, xm::modules::describedOr("Super damage", "Other characters die from the first hit."));
         // Within 40 m, on demand: every enemy still alive there (the game's own list of the player's enemies, or the
         // line's tag) dies through the game. Without either it would kill no one (townsfolk and quest characters stay
         // alive): not offered then.
         if (g_hostiles || !line.tag.empty()) {
             host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
-            host->describe(page, descriptions::of("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
+            host->describe(page, xm::modules::describedOr("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
         }
     }
     // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now.
@@ -445,7 +445,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
                 look(ue, pawn);
                 if (const unsigned long long took = GetTickCount64() - started; took > 1000 && started - told > 60000) {
                     told = started;
-                    g_host->log(g_host, std::format("super damage: a look took {} ms", took).c_str());
+                    say(std::format("super damage: a look took {} ms", took));
                 }
                 request.done();
             });

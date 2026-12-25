@@ -10,6 +10,7 @@
 
 #include "core/i18n.hpp"
 #include "core/lower_case.hpp"
+#include "../common/module.hpp"
 #include "../common/page_rows.hpp"
 #include "objects.hpp"
 #include "unreal/calls.hpp"
@@ -32,7 +33,8 @@
 namespace summons {
 namespace {
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 xm::unreal::Holder* g_holder = nullptr;
 xm::ManifestCall g_summoner;
 std::optional<xm::ManifestCall> g_unsummon; // called on an object reached from a creature once it is dead or gone
@@ -72,7 +74,6 @@ std::vector<xm::ManifestSummon> g_lines;
 Calls g_calls;
 Pictures g_pictures;
 
-constexpr int kMostAtOnce = 10;          // per tile and Enter
 constexpr double kAheadCm = 400;         // in front of the player
 constexpr double kApartCm = 150;         // side by side when several
 constexpr int kPerRow = 5;               // creatures side by side, then another row behind
@@ -238,7 +239,7 @@ std::string shownName(std::size_t line)
 // A creature of a line, kept as summoned: the object the unsummon line acts on found from it now.
 void adopt(const xm::unreal::Reader& ue, std::size_t line, std::uintptr_t creature)
 {
-    g_host->log(g_host, std::format("summon: {} appeared", g_lines[line].shownTitle()).c_str());
+    say(std::format("summon: {} appeared", g_lines[line].shownTitle()));
     const std::uintptr_t leftover = g_unsummon ? objects::follow(ue, *g_host, creature, std::string_view(g_unsummon->objectClass)) : 0;
     const std::int32_t index = objects::indexOf(*g_host, creature);
     g_made[line].push_back({creature, index, false, leftover, objects::indexOf(*g_host, leftover)});
@@ -289,7 +290,7 @@ void claim(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     std::erase_if(g_pending, [now](const Pending& p) {
         const bool late = now - p.since > kClaimMs;
         if (late) // the call went through, but nothing appeared near the place asked
-            g_host->log(g_host, std::format("summon: a {} asked for did not appear within {} s", g_lines[p.line].shownTitle(), kClaimMs / 1000).c_str());
+            say(std::format("summon: a {} asked for did not appear within {} s", g_lines[p.line].shownTitle(), kClaimMs / 1000));
         return late;
     });
     int tracked = static_cast<int>(g_pending.size() + g_later.size() + g_waiting.size());
@@ -320,11 +321,6 @@ std::string hex(const void* data, std::size_t size)
     for (std::size_t i = 0; i < size; ++i)
         text += std::format("{:02X}", static_cast<const std::uint8_t*>(data)[i]);
     return text;
-}
-
-bool readGame(std::uintptr_t address, void* out, std::size_t size)
-{
-    return g_host->read(address, out, size);
 }
 
 // The place of the `k`th of `count` creatures: rows of kPerRow side by side, one behind the other, in front of `here`
@@ -367,7 +363,7 @@ void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t paw
     }
     if (!leftover || !objects::alive(ue, *g_host, leftover, leftoverIndex)) {
         if (!leftover)
-            g_host->log(g_host, ("summon: unsummon: no " + g_unsummon->objectClass + " found").c_str());
+            say("summon: unsummon: no " + g_unsummon->objectClass + " found");
         return;
     }
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(leftover), g_unsummon->function);
@@ -377,7 +373,7 @@ void unsummon(const xm::unreal::Reader& ue, const Kept& kept, std::uintptr_t paw
     std::vector<std::uint8_t> params;
     if (const std::string failed = function ? objects::callFilled(ue, *g_host, leftover, function, args, params) : g_unsummon->function + " not found";
         !failed.empty())
-        g_host->log(g_host, ("summon: unsummon: " + failed).c_str());
+        say("summon: unsummon: " + failed);
 }
 
 // A summoner's word as the call takes it, for a parameter of `size` bytes and the creature to make at `place`:
@@ -553,7 +549,7 @@ std::string summon(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::size_
             if (k == 0)
                 return failed;
             // A failure after some were made: those appear and are counted, so the tile is not said to fail; logged only.
-            g_host->log(g_host, std::format("summon {}: {} of {} made, then {}", summon.path, k, count, failed).c_str());
+            say(std::format("summon {}: {} of {} made, then {}", summon.path, k, count, failed));
             return {};
         }
     }
@@ -581,7 +577,7 @@ std::uintptr_t loadTable(const xm::unreal::Reader& ue)
     lastTry = now;
     const std::uintptr_t loaded = objects::loadAsset(ue, *g_host, g_pictures.table->path, false);
     if (!loaded && ++failures >= kTableTries) {
-        g_host->log(g_host, ("summon: cannot load " + g_pictures.table->path + ": no pictures or names").c_str());
+        say("summon: cannot load " + g_pictures.table->path + ": no pictures or names");
         g_looking = false;
     }
     return loaded;
@@ -609,11 +605,11 @@ bool readTable(const xm::unreal::Reader& ue)
     const bool keyed = keyedParts.has_value();
     const auto [keySpace, keyAt] = keyedParts.value_or(std::pair{-1, -1});
     if (name && name->type != "TextProperty" && !keyed) {
-        g_host->log(g_host, std::format("summon: {} is a {}, not a text: no names", table.name, name->type).c_str());
+        say(std::format("summon: {} is a {}, not a text: no names", table.name, name->type));
         name.reset();
     }
     if (picture && picture->type != "SoftObjectProperty") {
-        g_host->log(g_host, std::format("summon: {} is a {}, not a soft object reference: no pictures", table.picture, picture->type).c_str());
+        say(std::format("summon: {} is a {}, not a soft object reference: no pictures", table.picture, picture->type));
         picture.reset();
     }
     std::vector<std::string> names(g_lines.size());
@@ -633,8 +629,8 @@ bool readTable(const xm::unreal::Reader& ue)
             names[line] = keyed ? objects::keyedTextOf(ue, *g_host, at, keySpace, keyAt) : objects::textOf(ue, *g_host, at);
         }
     }
-    g_host->log(g_host, std::format("summon: {} rows in {}, {} lines found in them", rows.size(), table.path,
-                                    std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(xm::lowered(line.row)); })).c_str());
+    say(std::format("summon: {} rows in {}, {} lines found in them", rows.size(), table.path,
+                                    std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(xm::lowered(line.row)); })));
     const std::lock_guard guard(g_tileLock);
     g_names = std::move(names);
     g_pictureLeft.resize(g_looks.size());
@@ -747,8 +743,8 @@ void lookUp(const xm::unreal::Reader& ue)
         }
     const std::lock_guard guard(g_tileLock);
     if (std::ranges::find(g_pictureLeft, true) == g_pictureLeft.end()) {
-        g_host->log(g_host, std::format("summon: {} pictures shown, of {} lines with a row", std::ranges::count_if(g_pictureOf, [](std::uintptr_t native) { return native != 0; }),
-                                        std::ranges::count_if(g_looks, [](const Look& look) { return !look.soft.empty(); })).c_str());
+        say(std::format("summon: {} pictures shown, of {} lines with a row", std::ranges::count_if(g_pictureOf, [](std::uintptr_t native) { return native != 0; }),
+                                        std::ranges::count_if(g_looks, [](const Look& look) { return !look.soft.empty(); })));
         g_looking = false;
     }
 }
@@ -789,7 +785,7 @@ void fill(PwPage* page, void*)
 // A tile that could not be summoned: why in the log, and a banner.
 void sayFailed(std::size_t line, const std::string& why)
 {
-    g_host->log(g_host, std::format("summon {}: {}", g_lines[line].path, why).c_str());
+    say(std::format("summon {}: {}", g_lines[line].path, why));
     g_host->notify(xm::trf("{} cannot be summoned", titleOf(line)).c_str());
 }
 
@@ -800,17 +796,17 @@ void watchDying(const xm::unreal::Reader& ue, unsigned long long now, std::uintp
     std::erase_if(g_dying, [&](Dying& dying) {
         const bool gone = !objects::alive(ue, *g_host, dying.kept.object, dying.kept.index);
         if (gone || g_calls.dead(ue, dying.kept.object) == true) {
-            g_host->log(g_host, std::format("summon: a creature removed is {} after {} s", gone ? "gone" : "dead",
-                                            (now - dying.since) / 1000).c_str());
+            say(std::format("summon: a creature removed is {} after {} s", gone ? "gone" : "dead",
+                                            (now - dying.since) / 1000));
             return true;
         }
         if (now - dying.since > (g_calls.killsOnce ? kDyingMs : kKillingMs)) {
-            g_host->log(g_host, "summon: a creature removed is still alive");
+            say("summon: a creature removed is still alive");
             return true;
         }
         if (now - dying.hitAt >= (g_calls.killsOnce ? kDyingRetryMs : kHitMs)) { // whatever the ticks' pace
             if (g_calls.killsOnce)
-                g_host->log(g_host, "summon: a creature removed is still there: killed again");
+                say("summon: a creature removed is still there: killed again");
             dying.hitAt = now;
             g_calls.kill(ue, dying.kept.object, pawn);
         }
@@ -850,7 +846,7 @@ void next(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 void run(void*, const size_t* tiles, size_t count, int quantity)
 {
     std::vector<std::size_t> lines(tiles, tiles + count);
-    const int each = std::clamp(quantity, 1, kMostAtOnce);
+    const int each = std::clamp(quantity, 1, xm::modules::kMostSummonedAtOnce);
     g_holder->run([lines, each](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
         if (!objects::settled(*g_host, pawn)) {
             g_host->notify(xm::tr("The character has just arrived: try again in a few seconds"));
@@ -869,13 +865,13 @@ void run(void*, const size_t* tiles, size_t count, int quantity)
 bool removeOne(const xm::unreal::Reader& ue, std::size_t line, Kept& kept, std::uintptr_t pawn)
 {
     if (!objects::alive(ue, *g_host, kept.object, kept.index)) { // its name not read: freed, the address may hold another
-        g_host->log(g_host, std::format("summon: a {} already gone", g_lines[line].shownTitle()).c_str());
+        say(std::format("summon: a {} already gone", g_lines[line].shownTitle()));
         unsummon(ue, kept, pawn);
         return true;
     }
     const std::string what = ue.nameOf(kept.object);
     if (g_calls.kill && g_calls.kill(ue, kept.object, pawn)) {
-        g_host->log(g_host, std::format("summon: {} killed through the game", what).c_str());
+        say(std::format("summon: {} killed through the game", what));
         if (!g_calls.dead) {
             unsummon(ue, kept, pawn);
             return true;
@@ -887,7 +883,7 @@ bool removeOne(const xm::unreal::Reader& ue, std::size_t line, Kept& kept, std::
     }
     const std::uintptr_t destroy = calls::findFunction(ue, ue.classOf(kept.object), "K2_DestroyActor");
     const bool destroyed = destroy && objects::callBare(ue, *g_host, kept.object, destroy).empty();
-    g_host->log(g_host, std::format("summon: {} {}", what, destroyed ? "destroyed (not killed)" : "neither killed nor destroyed").c_str());
+    say(std::format("summon: {} {}", what, destroyed ? "destroyed (not killed)" : "neither killed nor destroyed"));
     if (destroyed)
         unsummon(ue, kept, pawn);
     return destroyed;
@@ -909,7 +905,7 @@ void remove(void*, const size_t* tiles, size_t count, int quantity)
             const std::size_t beingKilled = static_cast<std::size_t>(std::ranges::count_if(made, dying));
             std::ranges::stable_partition(made, dying);
             const std::size_t taken = std::min(most, made.size() - beingKilled);
-            g_host->log(g_host, std::format("summon: removing {} {}", taken, g_lines[line].shownTitle()).c_str());
+            say(std::format("summon: removing {} {}", taken, g_lines[line].shownTitle()));
             std::vector<Kept> left; // neither killed nor destroyed: still counted, Remove may try again
             for (std::size_t k = made.size() - taken; k < made.size(); ++k)
                 if (!removeOne(ue, line, made[k], pawn))
@@ -929,7 +925,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCal
     g_unsummon = unsummon;
     g_pictures = std::move(pictures);
     g_looking = g_pictures.table.has_value();
-    g_host = host;
     g_holder = &holder;
     g_summoner = summoner;
     g_steps = stepsOf(summoner);

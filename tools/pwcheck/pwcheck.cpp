@@ -14,7 +14,7 @@
 // memory kit's summonkeep).
 
 #include "core/i18n.hpp"
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "core/manifest_syntax.hpp"
 #include "cry/manifest.hpp"
 #include "memory/manifest.hpp"

@@ -3,7 +3,6 @@
 
 #include "memory/manifest.hpp"
 
-#include "core/manifest.hpp" // versionNumbers, newerMenuNeeded
 #include "core/pattern.hpp"
 #include "core/read_number.hpp"
 
@@ -25,17 +24,6 @@ namespace xm::memory {
 std::optional<TableField> tableFieldOf(std::string_view word); // below, with the raise lines
 
 namespace {
-
-// The header lines, each one value kept as written.
-constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
-    {"game", &Manifest::game},
-    {"exe", &Manifest::exe},
-    {"engine", &Manifest::engine},
-    {"version", &Manifest::supportVersion},
-    {"theme", &Manifest::theme},
-    {"translations", &Manifest::translations},
-    {"build", &Manifest::build},
-};
 
 constexpr int kMostInstruction = 15; // an x86 instruction's most bytes: disp and next point inside one
 
@@ -286,10 +274,9 @@ std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
 
 } // namespace
 
-bool kept(const ItemGroup& group, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
-          const std::function<std::optional<std::uint16_t>(std::uint32_t)>& u16At)
+bool Manifest::drawsMap(std::uint32_t map) const
 {
-    return holdsAll(group.filters, id, byteAt, u16At);
+    return std::ranges::any_of(worldMaps, [map](const WorldMap& line) { return line.area == map || std::ranges::contains(line.only, map); });
 }
 
 bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
@@ -1589,17 +1576,12 @@ bool innerKind(std::string& key, std::string& rest, std::string& why)
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
-    const auto read = syntax::lines(text, error);
+    Manifest manifest;
+    const auto read = syntax::linesAfterHeader(text, manifest, error);
     if (!read)
         return std::nullopt;
-    Manifest manifest;
     std::vector<std::pair<int, std::string>> placeBases; // each place's line and base, checked once every base is in
     for (const syntax::Line& line : *read) {
-        if (syntax::commonLine(line, {manifest.descriptions, manifest.sections, manifest.requiredMenu}, error)) {
-            if (!error.empty())
-                return std::nullopt;
-            continue;
-        }
         std::string key = line.kind;
         std::string rest = line.rest;
         std::string why;
@@ -1634,12 +1616,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 place = *read;
             return read && summonFieldsOf(words, static_cast<std::size_t>(fieldsAt), fields, why);
         };
-        std::string* const single = syntax::fieldNamed(manifest, kSingleKeys, key);
-        if (single) {
-            if (rest.empty())
-                return bad(key + " needs a value");
-            *single = rest;
-        } else if (key == "base") {
+        if (key == "base") {
             auto base = baseOf(rest, manifest.bases, why);
             if (!base)
                 return bad(std::string(kBaseUsage));

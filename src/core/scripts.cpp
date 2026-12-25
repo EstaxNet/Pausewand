@@ -4,6 +4,7 @@
 #include "core/scripts.hpp"
 
 #include "core/lower_case.hpp"
+#include "core/utf16_text.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -22,22 +23,6 @@ namespace {
 bool plainAscii(std::string_view text)
 {
     return std::ranges::all_of(text, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
-}
-
-std::wstring wide(std::string_view text)
-{
-    std::wstring out(text.size(), L'\0'); // never more units than UTF-8 bytes
-    out.resize(static_cast<std::size_t>(
-        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), static_cast<int>(out.size()))));
-    return out;
-}
-
-std::string narrow(std::wstring_view text)
-{
-    std::string out(text.size() * 3, '\0'); // three bytes at most for a unit
-    out.resize(static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(),
-                                                            static_cast<int>(out.size()), nullptr, nullptr)));
-    return out;
 }
 
 // The text in another case, as Windows knows it; as it was when Windows refuses.
@@ -246,14 +231,14 @@ std::wstring reordered(std::wstring_view line)
 
 std::string upperCase(const std::string& text, std::string_view language)
 {
-    return narrow(recased(wide(text), wide(language).c_str(), LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING));
+    return narrowed(recased(widened(text), widened(language).c_str(), LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING));
 }
 
 std::string folded(std::string_view text)
 {
     if (plainAscii(text))
         return lowered(text);
-    const std::wstring whole = wide(text);
+    const std::wstring whole = widened(text);
     std::wstring apart(whole.size() * 4, L'\0'); // a letter and three marks at most
     // Joined Arabic forms, as some games write their texts, become the letters typed (MAP_FOLDCZONE).
     const int size = FoldStringW(MAP_COMPOSITE | MAP_FOLDCZONE, whole.data(), static_cast<int>(whole.size()), apart.data(), static_cast<int>(apart.size()));
@@ -263,7 +248,7 @@ std::string folded(std::string_view text)
     for (wchar_t& c : apart)
         if (const auto plain = std::ranges::find(kPlain, c, &std::pair<wchar_t, wchar_t>::first); plain != std::end(kPlain))
             c = plain->second;
-    return narrow(apart);
+    return narrowed(apart);
 }
 
 std::string initialOf(std::string_view title)
@@ -290,13 +275,13 @@ std::string visualOrder(const std::string& text)
     if (!hasArabic(text))
         return text;
     std::wstring out;
-    const std::wstring whole = joined(wide(text));
+    const std::wstring whole = joined(widened(text));
     for (std::size_t at = 0; at <= whole.size();) {
         const std::size_t end = std::min(whole.find(L'\n', at), whole.size());
         out += (at ? L"\n" : L"") + reordered(std::wstring_view(whole).substr(at, end - at));
         at = end + 1;
     }
-    return narrow(out);
+    return narrowed(out);
 }
 
 } // namespace xm

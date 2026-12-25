@@ -168,7 +168,7 @@ flowchart TB
     module --> calls
 ```
 
-**The reflection reader** (`src/core/unreal.*`) reads the object table, the name pool, classes, their fields and their
+**The reflection reader** (`src/unreal/reader.*`) reads the object table, the name pool, classes, their fields and their
 offsets, on Unreal 4.27 and 5. The few layout offsets that differ between engine versions are found by trial on the
 first class read, then checked. Every read goes through a function that returns false on an invalid address instead
 of crashing, which also lets the unit tests run the reader over a fake memory.
@@ -247,8 +247,12 @@ engine's reflection for what a command cannot give (`src/red3/`, [REDengine 3 ma
 ## 9. What the engine modules share
 
 The five engine modules differ in how they read a game, not in what the player sees. `modules/common/` holds what they
-share, compiled into each:
+share, compiled into each, over what `src/core/manifest_syntax` gives every manifest reader: `ManifestHeader`, the base
+each kit's `Manifest` derives from (game, engine, versions, theme, descriptions, sections), the grammar of a row, and
+`fill`, which puts values in a line's `{name}` marks.
 
+- **The base** (`module`): the menu's host, the log, the worker's jobs, a row's description. One of each per module;
+  every part uses these rather than its own copy.
 - **The start** (`manifest_start`): the game's manifest found, its theme, translations and support version given to the
   menu.
 - **The pages' common rows** (`page_rows`, `action_choice`, `factor_choice`): the Player and World pages' headings,
@@ -260,7 +264,10 @@ share, compiled into each:
 - **The Map tab and the minimap** (`map_page`, `map_tiles`, `kept_map`).
 - **Item pictures and details** (`pictures`, `item_details`): pictures decoded once and handed to the menu the first
   time a tile shows them; the text beside a tile, weight, value and description.
-- **Saved positions and field of view** (`positions`, `fov`).
+- **Choices given through a command** (`given_choice`): when the game's speed or a factor is given, given again after a
+  load, and tried again once refused.
+- **Saved positions, field of view and free camera** (`positions`, `fov`, `free_camera`): a move from the Map tab keeps
+  the way back too.
 
 ## 10. Sealed packs
 

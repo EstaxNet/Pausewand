@@ -388,7 +388,7 @@ void setGameActive(bool active)
         return;
     g_pretendActive = active;
     // Back to its real state: active still when the player has the game in front.
-    const bool shown = active || g_getForegroundWindow() == g_window;
+    const bool shown = active || GetForegroundWindow() == g_window;
     PostMessageW(g_window, WM_ACTIVATEAPP, shown, 0);
     PostMessageW(g_window, WM_ACTIVATE, shown ? WA_ACTIVE : WA_INACTIVE, 0);
     log("game window {}", active ? "made active for posted input" : "back to its real state");

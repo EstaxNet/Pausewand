@@ -17,6 +17,7 @@
 #include "core/lower_case.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
+#include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -46,7 +47,8 @@ constexpr int kMostSplit = 9;                         // a split DDS's parts .dd
 constexpr auto kThingsEvery = std::chrono::seconds(10);       // the map states and things lines asked again
 constexpr double kAboveGround = 0.5;                  // a teleport lands this high over the point (metres)
 
-const PwHost* g_host = nullptr;
+using xm::modules::g_host;
+using xm::modules::say;
 Character g_character;
 const std::vector<Line>* g_lines = nullptr; // the manifest's, alive as long as the game
 const xm::cry::MapPins* g_pins = nullptr;   // its map pins line, null without one
@@ -316,7 +318,7 @@ void readStates(std::vector<mappage::Place>& places)
         place.uncovered = true;
     static bool said = false;
     if (!std::exchange(said, true))
-        g_host->log(g_host, "map states: none of the places found in the game (another build?): this region's are all shown as known");
+        say("map states: none of the places found in the game (another build?): this region's are all shown as known");
 }
 
 // What the map things lines give in the level of layer `layer`, their kinds from `kind` on; a line refused is said when
@@ -329,10 +331,10 @@ std::vector<mappage::Place> readThings(std::size_t layer, std::size_t kind)
         const xm::cry::MapThings& line = (*g_things)[i];
         std::string out;
         if (!g_character.lua(line.lua, out)) {
-            if (out != said[i])
-                g_host->log(g_host, ("map things " + line.label + ": " + (said[i] = out)).c_str());
+            xm::modules::sayChanged(said[i], "map things " + line.label + ": " + out);
             continue;
         }
+        said[i].clear();
         std::istringstream rows(out);
         for (std::string row; std::getline(rows, row);) {
             const auto title = std::min(row.find('\t'), row.size()), state = std::min(row.find('\t', title + 1), row.size());
@@ -387,7 +389,7 @@ std::vector<std::uint8_t> readLayerTile(std::size_t layer, std::uint32_t x, std:
         std::string error;
         xm::cry::Pak pak;
         if (!pak.open(besideExecutable(line.pak), error))
-            g_host->log(g_host, ("map: " + line.pak + ": " + error).c_str());
+            say("map: " + line.pak + ": " + error);
         paks[layer] = std::move(pak);
     }
     const int number = line.first + static_cast<int>((line.rows - 1 - y) * line.columns + x); // the page's rows go up, the tiles' down
@@ -449,7 +451,6 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
 {
     if (lines.empty())
         return;
-    g_host = host;
     g_character = std::move(character);
     g_lines = &lines;
     g_pins = pins;

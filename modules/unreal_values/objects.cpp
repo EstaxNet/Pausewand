@@ -4,7 +4,8 @@
 #include "objects.hpp"
 #include "one_request.hpp"
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
+#include "core/utf16_text.hpp"
 
 #include "unreal/calls.hpp"
 #include "unreal/inventory.hpp"
@@ -505,10 +506,7 @@ std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most)
     std::wstring wide(static_cast<std::size_t>(text.count - 1), L'\0'); // without its final zero
     if (!host.read(text.data, wide.data(), wide.size() * sizeof(wchar_t)))
         return {};
-    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    std::string utf8(static_cast<std::size_t>(std::max(size, 0)), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), utf8.data(), size, nullptr, nullptr);
-    return utf8;
+    return xm::narrowed(wide);
 }
 
 std::vector<TableRow> tableRows(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t table)

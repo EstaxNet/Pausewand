@@ -5,7 +5,7 @@
 // ids by kind; a static function of the game (or the engine's text of a localization key) gives their names, a DataTable
 // (or an asset path) their pictures, another function how many of each are carried.
 
-#include "core/unreal.hpp"
+#include "unreal/reader.hpp"
 #include "core/lower_case.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/details.hpp"

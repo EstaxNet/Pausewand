@@ -8,7 +8,10 @@
 // Shift faster); the mouse or the arrows to turn. A view looks along +y at yaw 0 and turns left as yaw grows, z up.
 // Header only.
 
+#include <pausewand.h>
 #include <windows.h>
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib") // timeBeginPeriod
 
 #include <algorithm>
 #include <chrono>
@@ -34,6 +37,19 @@ inline float frameSeconds(std::chrono::steady_clock::time_point& last, float mos
     const float seconds = std::chrono::duration<float>(now - last).count();
     last = now;
     return std::min(seconds, most);
+}
+
+// While a camera is driven: the keyboard and mouse kept from the game, and sleeps of a frame that last one (a 1 ms timer,
+// not Windows' 15.6 ms ticks rounded up). Always given back together.
+inline void takeInput(const PwHost& host)
+{
+    timeBeginPeriod(1);
+    host.holdInput(true);
+}
+inline void giveInputBack(const PwHost& host)
+{
+    host.holdInput(false);
+    timeEndPeriod(1);
 }
 
 // The player's own keys (virtual keys), each list maybe empty: the four directions all given, or keys by position for
@@ -95,6 +111,16 @@ void moveView(View& view, const Motion& motion, long dx, long dy, float seconds)
     view.x += (motion.forward * axes.ahead[0] + motion.side * axes.right[0]) * step;
     view.y += (motion.forward * axes.ahead[1] + motion.side * axes.right[1]) * step;
     view.z += (motion.forward * axes.ahead[2] + motion.up) * step;
+}
+
+// `place` (metres, z up) moved by a frame of flight, as the keys ask: along the ground ahead, to its right, and up.
+template <typename Place, typename Ground>
+void flyBy(Place& place, const Motion& motion, const Ground& ahead, const Ground& right, float seconds)
+{
+    const float step = (motion.fast ? kFastSpeed : kSpeed) * seconds;
+    place[0] += (motion.forward * ahead[0] + motion.side * right[0]) * step;
+    place[1] += (motion.forward * ahead[1] + motion.side * right[1]) * step;
+    place[2] += motion.up * step;
 }
 
 } // namespace xm::modules::freecam

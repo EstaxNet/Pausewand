@@ -1101,6 +1101,17 @@ std::vector<std::string> splitTitles(const std::string& text)
 
 // A page's closed sections, under "<path>/#closed".
 constexpr std::string_view kClosedKey = "/#closed";
+// What a row keeps beside its value, each under "<path>/<label>" and one of these.
+constexpr std::string_view kShortcutKey = "#shortcut", kPinnedKey = "#pinned", kOwnKey = "#own";
+
+// The row a kept line's key is for: without those (a label may hold a # of its own).
+std::string_view rowKey(std::string_view key)
+{
+    for (const std::string_view part : {kShortcutKey, kPinnedKey, kOwnKey})
+        if (key.ends_with(part))
+            return key.substr(0, key.size() - part.size());
+    return key;
+}
 
 } // namespace
 
@@ -1121,9 +1132,9 @@ void Menu::gridSettings(const Page& page, const std::string& path, std::vector<s
 void Menu::rowSettings(const Row& row, const std::string& key, std::vector<std::string>& lines)
 {
     if (const std::string name = shortcutName(row.shortcut); !name.empty())
-        lines.push_back(key + "#shortcut\t" + name);
+        lines.push_back(key + std::string(kShortcutKey) + "\t" + name);
     if (row.pinned)
-        lines.push_back(key + "#pinned\ton");
+        lines.push_back(key + std::string(kPinnedKey) + "\ton");
     std::visit(Overloaded{
         [&](const Toggle& toggle) { lines.push_back(key + "\t" + (*toggle.value ? "on" : "off")); },
         [&](const Slider& slider) { lines.push_back(std::format("{}\t{}", key, *slider.value)); },
@@ -1137,7 +1148,7 @@ void Menu::rowSettings(const Row& row, const std::string& key, std::vector<std::
             for (const float number : factor.own)
                 own += (own.empty() ? "" : " ") + syntax::factorName(number);
             if (!own.empty())
-                lines.push_back(key + "#own\t" + own);
+                lines.push_back(key + std::string(kOwnKey) + "\t" + own);
         },
         [](const auto&) {},
     }, row.kind);
@@ -1178,7 +1189,7 @@ std::string Menu::settings(std::string_view kept) const
             continue;
         const std::string_view key = line.substr(0, tab);
         const std::size_t grid = key.find("/#");
-        const std::string_view base = grid != std::string_view::npos ? key.substr(0, grid + 2) : key.substr(0, key.find('#'));
+        const std::string_view base = grid != std::string_view::npos ? key.substr(0, grid + 2) : rowKey(key);
         if (!owned.contains(std::string(base)))
             lines.emplace_back(line);
     }
@@ -1222,19 +1233,19 @@ int Menu::applyGridSettings(Page& page, const std::string& path, const std::unor
 int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordered_map<std::string, std::string>& wanted)
 {
     int applied = 0;
-    if (const auto shortcut = wanted.find(key + "#shortcut"); shortcut != wanted.end() &&
+    if (const auto shortcut = wanted.find(key + std::string(kShortcutKey)); shortcut != wanted.end() &&
         (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind) || std::holds_alternative<Text>(row.kind))) {
         if (const Shortcut code = shortcutNamed(shortcut->second)) {
             row.shortcut = code;
             ++applied;
         }
     }
-    if (const auto pin = wanted.find(key + "#pinned"); pin != wanted.end() && pin->second == "on" &&
+    if (const auto pin = wanted.find(key + std::string(kPinnedKey)); pin != wanted.end() && pin->second == "on" &&
         !std::holds_alternative<Link>(row.kind) && !row.pinned) {
         row.pinned = true;
         ++applied;
     }
-    if (const auto own = wanted.find(key + "#own"); own != wanted.end())
+    if (const auto own = wanted.find(key + std::string(kOwnKey)); own != wanted.end())
         if (Factor* factor = std::get_if<Factor>(&row.kind))
             for (const auto word : std::views::split(own->second, ' '))
                 if (const auto number = numberOf(std::string_view(word))) {

@@ -6,7 +6,7 @@
 // The manifest's weights lines: chances kept in maps of ranked keys (a loot table's rarities) reweighed while their
 // slider is off 1 or their switch on, the game's own given back when neither is.
 
-#include "core/manifest.hpp"
+#include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 
 #include <functional>
