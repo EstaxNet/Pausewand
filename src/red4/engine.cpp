@@ -3,6 +3,7 @@
 
 #include "red4/engine.hpp"
 
+#include "core/detour.hpp"
 #include "core/path_text.hpp"
 #include "core/read_number.hpp"
 
@@ -318,7 +319,7 @@ bool execute(std::uintptr_t function, Stack* stack, bool& ok)
     }
 }
 
-// ---- The game's thread: work run at the running state's tick (its vtable entry replaced, the original called first)
+// ---- The game's thread: work run after each of the running state's ticks
 
 std::mutex g_workLock;
 std::condition_variable g_workDone;
@@ -328,11 +329,11 @@ std::chrono::steady_clock::time_point g_lastTick; // under g_workLock
 std::atomic<unsigned> g_stalls{0};
 constexpr auto kStall = std::chrono::seconds(2); // no tick for this long: a load, a menu, the game paused
 using Tick = bool (*)(void*, void*);
-Tick g_tick = nullptr;
+Tick g_tick = nullptr; // the tick our vtable entry replaced; null when the function itself is detoured
+std::atomic<bool> g_installed{false}; // the kit's work runs in the game, either way
 
-bool tick(void* state, void* app)
+void ticked()
 {
-    const bool result = g_tick(state, app);
     std::deque<std::function<void()>> work;
     {
         const std::lock_guard guard(g_workLock);
@@ -347,6 +348,12 @@ bool tick(void* state, void* app)
         job();
     if (!work.empty())
         g_workDone.notify_all();
+}
+
+bool tick(void* state, void* app)
+{
+    const bool result = g_tick(state, app);
+    ticked();
     return result;
 }
 
@@ -376,13 +383,19 @@ std::string hookTick()
     wchar_t noted[32] = {};
     if (!slot && GetEnvironmentVariableW(kTickSlotVariable, noted, 32))
         slot = reinterpret_cast<std::uintptr_t*>(std::wcstoull(noted, nullptr, 16));
-    if (!slot)
-        return "no vtable entry points at the running state's OnTick";
+    // A mod loader took the entry (RED4ext puts its own functions in the state's vtable, and calls OnTick from them): the
+    // function itself, which works beside a detour another mod made there (Cyber Engine Tweaks).
+    if (!slot) {
+        const std::string failed = detour::callAfter(g_at.onTick, [](void*) { ticked(); });
+        g_installed = failed.empty();
+        return failed.empty() ? "" : "no vtable entry points at the running state's OnTick, and it cannot be detoured: " + failed;
+    }
     DWORD protection = 0;
     if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protection))
         return "the running state's vtable entry cannot be written";
     g_tick = reinterpret_cast<Tick>(*slot);
     *slot = reinterpret_cast<std::uintptr_t>(&tick);
+    g_installed = true;
     VirtualProtect(slot, 8, protection, &protection);
     SetEnvironmentVariableW(kTickSlotVariable, std::format(L"{:X}", reinterpret_cast<std::uintptr_t>(slot)).c_str());
     return "";
@@ -1548,7 +1561,7 @@ bool performGuarded(const Guarded& guarded, std::string& error, Variables& varia
 bool askGame(const std::function<void(std::uintptr_t rtti)>& question, int timeoutMs)
 {
     std::string error;
-    return g_tick && onGameThread([&] {
+    return g_installed && onGameThread([&] {
         if (const std::uintptr_t rtti = registry())
             question(rtti);
     }, std::chrono::milliseconds(timeoutMs), error);
@@ -1584,9 +1597,9 @@ std::optional<Carried> carriedOf(std::uintptr_t rtti, std::uintptr_t data, const
 // Whether the kit's hook is in the game (install worked); `error` says it is not.
 bool installed(std::string& error)
 {
-    if (!g_tick)
+    if (!g_installed)
         error = "not installed";
-    return g_tick != nullptr;
+    return g_installed;
 }
 
 // `read` run at the game's next tick, given its registry (0 when there is none); false when the kit is not in the game, no
@@ -2106,7 +2119,7 @@ std::string install(const std::filesystem::path& addresses)
 {
     static std::mutex lock;
     const std::lock_guard guard(lock);
-    if (g_tick)
+    if (g_installed)
         return "";
     std::ifstream file(addresses, std::ios::binary);
     if (!file)
@@ -2174,7 +2187,7 @@ unsigned worlds()
 void release(Kept& kept, int timeoutMs)
 {
     std::string error;
-    if (g_tick && onGameThread([&] {
+    if (g_installed && onGameThread([&] {
             giveBackAll(kept);
         }, std::chrono::milliseconds(timeoutMs), error))
         kept.clear();
@@ -2234,10 +2247,8 @@ bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs,
     if (!read)
         return false;
     const std::vector<Guarded>& calls = *read;
-    if (!g_tick) {
-        out = "not installed";
+    if (!installed(out))
         return false;
-    }
     bool done = false;
     std::string error;
     // One tick for them all, one after the other: what one keeps the next ones use; the first refused stops them.

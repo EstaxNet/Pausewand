@@ -12,6 +12,8 @@ the DLL that holds the engine; for a REDengine 3 game, in `bin\x64_dx12\`, the D
 - [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) (x64), which loads `.asi` files into the
   game. Copy its DLL next to the game's executable under a name the game loads: `winmm.dll` works for most games,
   `dinput8.dll` or `version.dll` for others. A game may already have one, from another mod: keep it.
+  If another mod loader then fails to start (RED4ext does, "error 1114", beside a `version.dll` of Ultimate ASI Loader),
+  give the DLL another name the game loads, `winhttp.dll` for instance.
 
 ## Where the files go
 

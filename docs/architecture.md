@@ -233,7 +233,7 @@ A REDengine 3 game leaves its debug console behind its scripts, so the way in is
 engine's reflection for what a command cannot give (`src/red3/`, [REDengine 3 manifests](redengine3.md)):
 
 - **Commands on the game's thread** (`console`): the executor is found in the executable by the text its debug server
-  prints next to it, and the engine's tick is hooked through its virtual table. Queued commands run there between two
+  prints next to it, and the engine's tick is hooked through its virtual table (the function itself when another mod took that entry). Queued commands run there between two
   frames, the scripts' `exec` functions only; native work (a method of the game's object, a write) runs the same way.
 - **Reflection** (`objects`): classes, their properties by name and offset, scripted or native, and the name pool, read
   only through `ReadProcessMemory`: a fault, even caught, can freeze such a game, so a failed read returns nothing.

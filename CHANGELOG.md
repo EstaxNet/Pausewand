@@ -19,6 +19,10 @@ date; until then, everything is under "Unreleased".
 - Search and sorting ignore accents and capitals in every language ("reka" finds "Řeka").
 - Titles in capitals keep their accents in every language.
 
+### Fixed
+
+- REDengine 4 kit: the menu's actions work with RED4ext installed. They were all refused ("not installed"): RED4ext takes the place in the game where the menu ran them.
+
 ## [0.10.1] - 2026-12-24
 
 ### Added
