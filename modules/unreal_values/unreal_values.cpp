@@ -658,6 +658,17 @@ bool onItsBuild(const xm::Manifest& manifest)
     return xm::exeBuild(xm::modules::executablePath()) == manifest.build;
 }
 
+// The each lines, without those calling the executable's own code when the game is another build.
+std::vector<xm::ManifestEach> callableEaches(const xm::Manifest& manifest)
+{
+    std::vector<xm::ManifestEach> lines = manifest.eaches;
+    if (std::ranges::any_of(lines, &xm::ManifestEach::native) && !onItsBuild(manifest)) {
+        const std::size_t left = std::erase_if(lines, [](const xm::ManifestEach& line) { return line.native(); });
+        say(std::format("{} each lines left out, their code's address in the executable made on another build", left));
+    }
+    return lines;
+}
+
 // The values that can be held: one with a maximum or a number. A scale's or a chosen rate's points to its factor, one per
 // label: 1 (the game's own) or Off at first.
 std::vector<xm::ManifestValue> heldValues(const xm::Manifest& manifest)
@@ -1003,7 +1014,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         enemies::start(gathering, *g_holder, *manifest->enemies, manifest->hostiles,
                        {commands::objectOf, commands::argumentOf}, page);
     if (manifest->processEventSlot >= 0) {
-        eaches::start(gathering, *g_holder, manifest->eaches, commands::objectOf, page);
+        eaches::start(gathering, *g_holder, callableEaches(*manifest), commands::objectOf, page);
         sets::add(gathering, manifest->sets, page);
         sets::addChoices(gathering, choicesOf(*manifest), manifest->refreshes, page);
         weights::start(gathering, *g_holder, manifest->weights, commands::objectOf, page);

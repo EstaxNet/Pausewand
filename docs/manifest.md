@@ -108,7 +108,8 @@ what to look for again. The rest of this page lists every line.
 - **Arguments** are words in parameter order: numbers, `true` or `false`, `-` for zero, objects as `class:Name`,
   structures as `hex:<bytes>`, strings as `text:<ASCII>` (`text:quest_done`: for a function that only reads its
   string; one that assigns to it would free memory the game does not own); `{pawn}` is the character, `{Field/Field}` an object reached through the character's
-  fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{=Function.Field}`
+  fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{object:Class>Field/List[2]}` an object reached
+  through its fields, the last one possibly a list's by its place (from 0), `{=Function.Field}`
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
   `{rows:<table path>:<field>}` calls the function once per row of that DataTable, given that field of the row (each
   creature of a codex, say); `{rows:<table path>}` gives the row's name; `@<start>` at the end keeps the rows whose
@@ -356,7 +357,21 @@ within that many metres of the character, the others once it comes close: items 
 condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a last word `<number` makes
 it a count: the function returns a number, held while below that one (`0<120`: and above 0, so that only the kinds
 carried are topped up). `{pawn}`, among any arguments, is the player's character; `{pawn>+0x230>+0x90>+0x44}`, the whole number kept out of
-reflection there, each step but the last a pointer followed (the number of the item worn; -1 is none, and the call is not made). So a stock is kept topped up, one added every 2 s while fewer are carried:
+reflection there, each step but the last a pointer followed (the number of the item worn; -1 is none, and the call is not made);
+`{this>+0x310>+0x8}`, the same from the object acted on, and `if|unless {this>+0x310>+0x41}&2`, whether that number has one of
+those bits.
+
+What no reflected function does may be done by the game's own code: `exe:0x<address>` for the function is the one at that
+address of the executable, called on the game thread. Its arguments, in one word `with=<a>,<b>`, 8 at most: whole numbers, `true` or `false`, `{pawn}`,
+the numbers above, `exe:0x<address>` the pointer kept there, `out` a place for an answer nobody reads; they are read right
+before the call. Such an address holds for one build: the manifest needs its `build` line, and on another build the row is not
+shown. Try the call with a probe of your own first: wrong arguments crash the game.
+
+```
+each "Auto loot" BP_Item_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{this>+0x310>+0x40>+0x0},true near 5 unless {this>+0x310>+0x41}&2
+```
+
+So a stock is kept topped up, one added every 2 s while fewer are carried:
 
 ```
 each "Infinite medkits" Console> AddItem text:Medkit 1 if ItemLibrary>CountOf {pawn} text:Medkit <10

@@ -475,6 +475,17 @@ struct ManifestEach {
     // "{pawn>+0x230>+0x90>+0x44}", among any arguments: the whole number (4 bytes) kept natively there, each step but
     // the last a pointer followed (the number of the item worn). None (-1, or a step unread): the call is not made.
     static constexpr std::string_view kPawnPath = "{pawn>";
+    static constexpr std::string_view kThisPath = "{this>"; // the same from the object acted on
+    // A function written "exe:0x<address>": the game's native code at that address of its executable (needs a build line),
+    // for what no reflected function does. Its arguments, one word "with=<a>,<b>", kMostNative at most: whole numbers, true or
+    // false, "{pawn}" and the paths above, "exe:0x<address>" the pointer kept there, "out" a place for an answer nobody reads.
+    //     each "Auto loot" Item_C exe:0x1234 with=exe:0x5678,out,{pawn>+0x230>+0x8},{this>+0x310>+0x8},true near 5
+    static constexpr std::string_view kExe = "exe:0x";
+    static constexpr std::string_view kWith = "with=";
+    static constexpr std::string_view kOut = "out";
+    static constexpr std::size_t kMostNative = 8;
+    bool native() const { return function.starts_with(kExe); }
+    bool asksBits() const { return condition.starts_with(kThisPath); } // a condition read natively (NativeBits), no function asked
     // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
     // first is the game's own: called with it once when the choice comes back to it.
     std::vector<std::string> amounts;
@@ -713,6 +724,16 @@ struct RawField {
 };
 std::optional<RawField> rawField(std::string_view field);
 
+// The address of an "exe:0x<address>" word (ManifestEach::kExe), from the executable's base; nullopt when not so written.
+std::optional<std::uint32_t> exeAddress(std::string_view word);
+// A condition "{this>+0x..>+0x..}&<mask>": the number kept natively there has one of these bits; nullopt when not so written.
+struct NativeBits {
+    std::vector<std::int32_t> path;
+    std::int32_t mask = 0;
+};
+std::optional<NativeBits> nativeBits(std::string_view word);
+// The offsets of an each line's "{this>+0x..>+0x..}" word (kThisPath), as pawnPath's.
+std::optional<std::vector<std::int32_t>> thisPath(std::string_view word);
 // The offsets of an each line's "{pawn>+0x..>+0x..}" word (kPawnPath), first to last; nullopt when not so written.
 std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word);
 

@@ -9,6 +9,12 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- CryEngine kit: a `switch` can raise a flag the game's Lua can only ask about (`+flag <class> <ask>/<set> <Lua>`).
+- Unreal kit: a button's argument can be one object of a list, by its place (`{object:Class>List[2]}`).
+- Unreal kit: an `each` line can call the game's own code by its address in the executable (`exe:0x...`), with numbers kept in the object acted on (`{this>+0x...}`).
+
 ### Fixed
 
 - Unreal kit: a multiplier turned off last could stay in the game; one kept on while the character changed could be multiplied again.

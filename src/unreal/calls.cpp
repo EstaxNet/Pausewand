@@ -42,6 +42,7 @@ struct Pending {
     bool gone = false;           // its object was no longer in the engine's table: not called
     void* const* each = nullptr; // callEach: parameter blocks, one call per block, all in this one pass
     std::size_t count = 0;
+    void (*work)(void*) = nullptr; // callNative: run with `params` instead of a call of the object's function
 };
 
 ProcessEvent g_original = nullptr; // the trampoline: the game's first instructions, then a jump back
@@ -207,7 +208,9 @@ bool dropped(void* function, void* params)
 DWORD runGuarded(Pending* pending)
 {
     __try {
-        if (!pending->each)
+        if (pending->work)
+            pending->work(pending->params);
+        else if (!pending->each)
             g_original(pending->object, pending->function, pending->params);
         for (std::size_t i = 0; pending->each && i < pending->count; ++i)
             g_original(pending->object, pending->function, pending->each[i]);
@@ -453,18 +456,44 @@ static bool takeBack(Pending& pending)
 }
 
 // Said in the log: a call the game thread took and has not given back, `ms` after it was asked.
-static void warnStillRunning(std::uintptr_t function, int ms)
+static void warnStillRunning(const void* function, int ms)
 {
     if (!g_warn)
         return;
     const xm::unreal::Reader* reader = g_reader.load();
     g_warn(std::format("a call of {} asked {} s ago has not come back from the game thread",
-                       reader ? reader->nameOf(function) : std::format("0x{:X}", function), ms / 1000));
+                       !function ? "native code" : reader ? reader->nameOf(reinterpret_cast<std::uintptr_t>(function)) : std::format("{}", function),
+                       ms / 1000));
 }
 
 void setWarn(std::function<void(const std::string&)> warn)
 {
     g_warn = std::move(warn);
+}
+
+// `pending` run by the game thread, waited for: "", or an error.
+static std::string finish(Pending& pending)
+{
+    if (!g_original)
+        return "error: ProcessEvent not detoured";
+    enqueue(pending);
+    if (!waitDone(pending, kTakeWaitMs)) {
+        if (takeBack(pending))
+            return "error: the game thread did not run the call within 3 s (game paused or loading?)";
+        // Running: waited out, said in the log while it does not come back (the game stuck in it).
+        for (int waited = kTakeWaitMs + kStillRunningMs; !waitDone(pending, kStillRunningMs); waited += kStillRunningMs)
+            warnStillRunning(pending.function, waited);
+    }
+    if (pending.gone)
+        return std::format("error: object 0x{:X} is gone (unloaded or collected): not called", reinterpret_cast<std::uintptr_t>(pending.object));
+    return pending.exception ? std::format("error: exception 0x{:08X} in the call", pending.exception) : "";
+}
+
+std::string callNative(std::uintptr_t object, void (*work)(void* context), void* context)
+{
+    Pending pending{reinterpret_cast<void*>(object), nullptr, context};
+    pending.work = work;
+    return finish(pending);
 }
 
 std::string call(std::uintptr_t object, std::uintptr_t function, void* params)
@@ -476,22 +505,10 @@ std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<v
 {
     if (params.empty()) // nothing to call (every row of a table skipped): a call without parameters would crash
         return {};
-    if (!g_original)
-        return "error: ProcessEvent not detoured";
     Pending pending{reinterpret_cast<void*>(object), reinterpret_cast<void*>(function), params[0]};
     if (params.size() > 1)
         pending.each = params.data(), pending.count = params.size();
-    enqueue(pending);
-    if (!waitDone(pending, kTakeWaitMs)) {
-        if (takeBack(pending))
-            return "error: the game thread did not run the call within 3 s (game paused or loading?)";
-        // Running: waited out, said in the log while it does not come back (the game stuck in it).
-        for (int waited = kTakeWaitMs + kStillRunningMs; !waitDone(pending, kStillRunningMs); waited += kStillRunningMs)
-            warnStillRunning(function, waited);
-    }
-    if (pending.gone)
-        return std::format("error: object 0x{:X} is gone (unloaded or collected): not called", object);
-    return pending.exception ? std::format("error: exception 0x{:08X} in the call", pending.exception) : "";
+    return finish(pending);
 }
 
 std::string callForEach(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t object, std::uintptr_t function,

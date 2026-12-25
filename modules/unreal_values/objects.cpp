@@ -190,7 +190,8 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
         // object's: "+0x230>+0x5C" (a model the engine does not describe).
         if (name.starts_with("+0x"))
             return end == path.size() ? nativeFloat(ue, host, object, structure, name) : std::nullopt;
-        // The last step may name an entry of a map whose keys are a byte or an int: "Stats[1]".
+        // The last step may name an entry of a map whose keys are a byte or an int, "Stats[1]", or an array's object by
+        // its place, "Presets[2]".
         int key = -1;
         if (name.find('[') != std::string_view::npos) {
             const auto keyed = xm::unreal::keyedName(name);
@@ -205,6 +206,13 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
         if (key >= 0) {
             std::uintptr_t elements = 0;
             const xm::unreal::Read read = readerOf(host);
+            if (field->type == "ArrayProperty" && field->elementType == "ObjectProperty") {
+                const std::uintptr_t place = xm::unreal::objectEntry(read, at, key);
+                xm::unreal::Field value = *field;
+                value.type = field->elementType;
+                value.size = field->elementSize;
+                return place ? std::optional(FieldAt{place, value}) : std::nullopt;
+            }
             const std::uintptr_t entry = field->type == "MapProperty" ? xm::unreal::mapEntry(read, at, key, elements) : 0;
             if (!entry)
                 return std::nullopt;

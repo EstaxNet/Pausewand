@@ -70,4 +70,14 @@ inline std::uintptr_t arrayEntry(const std::function<bool(std::uintptr_t, void*,
     return 0;
 }
 
+// Where object `index` of a TArray of objects at `field` is kept ("Presets[2]", from 0), or 0 when it has fewer.
+inline std::uintptr_t objectEntry(const std::function<bool(std::uintptr_t, void*, std::size_t)>& read, std::uintptr_t field, int index)
+{
+    std::uintptr_t elements = 0;
+    std::int32_t count = 0;
+    if (!read(field, &elements, 8) || !read(field + 8, &count, 4) || !elements || index < 0 || index >= count)
+        return 0;
+    return elements + sizeof(std::uintptr_t) * static_cast<std::uintptr_t>(index);
+}
+
 } // namespace xm::unreal

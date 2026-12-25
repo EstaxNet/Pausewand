@@ -57,6 +57,9 @@
 //     switch [world] <label> +object <class> <hex>=<n>   a switch holding a number (64 bits) at that offset of the one
 //                                       object of that class (its RTTI name, "C_Table@module@game") the engine's library
 //                                       keeps: a table's count of rows at 0, the table empty; its own given back when off
+//     switch [world] <label> +flag <class> <ask>/<set> <Lua>   a switch raising a flag the game's Lua can only ask about:
+//                                       the Lua asks (it ends in the function at `ask`, hexadecimal, in that class's
+//                                       virtual table), the one at `set` is then called for the same flag and owner
 //     button world <label> +place <Lua>  a button moving the character to the place its Lua returns, "x y z map" as the
 //                                       position line does (nothing: none now), as to a saved position
 //     button world <label> +console <console command>   a button running one of the game's console commands,
@@ -145,6 +148,13 @@ struct Line {
         std::uint64_t value = 0;
     };
     std::optional<Object> object;
+    // A switch +flag: `lua` asks for a flag, through the function at `ask` in the virtual table of that class (bytes);
+    // the one at `set` raises or lowers it.
+    struct Flag {
+        std::string name;
+        std::uint32_t ask = 0, set = 0;
+    };
+    std::optional<Flag> flag;
 };
 
 struct Mark {

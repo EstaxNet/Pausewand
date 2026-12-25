@@ -228,22 +228,36 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
     return true;
 }
 
-// The whole number at a "{pawn>...}" word's place in the character; nullopt when a step is unread, or it is none (-1).
-std::optional<std::int32_t> pawnNumber(const std::vector<std::int32_t>& path)
+// Where a path word starts and the steps it takes: "{pawn>...}" from the character, "{this>...}" from the object acted on.
+struct PathWord {
+    std::uintptr_t start = 0;
+    std::vector<std::int32_t> steps;
+};
+std::optional<PathWord> pathWord(const std::string& word, std::uintptr_t object)
 {
-    const auto number = objects::numberThrough(*g_host, g_pawn, path);
+    if (auto steps = xm::pawnPath(word))
+        return PathWord{g_pawn, std::move(*steps)};
+    if (auto steps = xm::thisPath(word))
+        return PathWord{object, std::move(*steps)};
+    return std::nullopt;
+}
+
+// The whole number there; nullopt when a step is unread, or it is none (-1).
+std::optional<std::int32_t> numberAt(const PathWord& path)
+{
+    const auto number = objects::numberThrough(*g_host, path.start, path.steps);
     return number != -1 ? number : std::nullopt;
 }
 
-// The line's arguments with "{pawn}" the player's character (its address, as calls read an object) and "{pawn>...}" the
-// numbers kept there; nullopt when one is none: no call to make.
-std::optional<std::vector<std::string>> withPawn(std::vector<std::string> args)
+// The line's arguments with "{pawn}" the player's character (its address, as calls read an object), "{pawn>...}" and
+// "{this>...}" the numbers kept there; nullopt when one is none: no call to make.
+std::optional<std::vector<std::string>> withNumbers(std::vector<std::string> args, std::uintptr_t object)
 {
     for (std::string& arg : args)
         if (arg == xm::ManifestEach::kPawn)
             arg = std::format("{:X}", g_pawn);
-        else if (const auto path = xm::pawnPath(arg)) {
-            const auto number = pawnNumber(*path);
+        else if (const auto path = pathWord(arg, object)) {
+            const auto number = numberAt(*path);
             if (!number)
                 return std::nullopt;
             arg = std::to_string(*number);
@@ -269,6 +283,83 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
     return failed.empty();
 }
 
+// Whether the object's native bits say to act; none read (the thing emptied, or freed): no.
+bool bitsWanted(const xm::ManifestEach& line, std::uintptr_t object)
+{
+    const auto bits = xm::nativeBits(line.condition);
+    const auto number = bits ? objects::numberThrough(*g_host, object, bits->path) : std::nullopt;
+    return number && ((*number & bits->mask) != 0) != line.conditionNot;
+}
+
+// A call of the game's native code, made on the game thread by runNative.
+struct NativeCall {
+    const xm::ManifestEach& line;
+    const std::vector<std::string>& args;
+    std::uintptr_t object;
+};
+
+// An address in the game's executable, as loaded.
+std::uintptr_t loadedAt(std::uint32_t address)
+{
+    return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + address;
+}
+
+// The words as the machine passes them, in order, zeros after; false when one is none: no call to make. `out`: what an
+// "out" word points to.
+bool nativeWords(const NativeCall& call, std::uint64_t (&words)[xm::ManifestEach::kMostNative], std::uint64_t& out)
+{
+    std::size_t at = 0;
+    for (const std::string& arg : call.args) {
+        std::uint64_t& word = words[at++];
+        if (const auto path = pathWord(arg, call.object)) {
+            const auto number = numberAt(*path);
+            if (!number)
+                return false;
+            word = static_cast<std::uint32_t>(*number);
+        } else if (const auto address = xm::exeAddress(arg)) {
+            if (!g_host->read(loadedAt(*address), &word, sizeof word) || !word)
+                return false;
+        } else if (arg == xm::ManifestEach::kOut) {
+            word = reinterpret_cast<std::uint64_t>(&out);
+        } else if (arg == xm::ManifestEach::kPawn) {
+            word = g_pawn;
+        } else if (arg == "true") {
+            word = 1;
+        } else if (std::int64_t number = 0; xm::readNumber(arg, number)) { // "false": the zero already there
+            word = static_cast<std::uint64_t>(number);
+        }
+    }
+    return true;
+}
+
+// On the game thread: what the call names read there, the game's code changing none of it meanwhile (an item picked up by
+// its key since the object was looked at).
+void runNative(void* context)
+{
+    const auto& call = *static_cast<const NativeCall*>(context);
+    std::uint64_t words[xm::ManifestEach::kMostNative] = {}, out = 0;
+    if (call.line.asksBits() && !bitsWanted(call.line, call.object))
+        return;
+    if (!nativeWords(call, words, out))
+        return;
+    using Eight = std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
+    static_assert(xm::ManifestEach::kMostNative == 8);
+    // More arguments than the function takes: on 64-bit Windows the caller's own, not looked at.
+    reinterpret_cast<Eight>(loadedAt(*xm::exeAddress(call.line.function)))(
+        words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
+}
+
+// The line's native code called for the object; false if it could not, said once.
+bool callExe(const xm::ManifestEach& line, const std::vector<std::string>& args, std::uintptr_t object)
+{
+    NativeCall call{line, args, object};
+    const std::string failed = calls::callNative(object, runNative, &call);
+    static std::set<std::string> told; // the holder's thread only
+    if (!failed.empty() && told.insert(line.label + failed).second)
+        say(std::format("{}: {}: {}", line.label, line.function, failed));
+    return failed.empty();
+}
+
 // What {amount} stands for: the option's amount, the game's own without one.
 std::string amountText(const xm::ManifestEach& line, std::optional<float> option)
 {
@@ -287,11 +378,14 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
         const bool taken = tagCall(ue, object, line, false);
         return on && taken ? tagCall(ue, object, line, true) : taken;
     }
-    auto args = withPawn(on ? line.onArgs : line.offArgs);
+    std::vector<std::string> words = on ? line.onArgs : line.offArgs;
+    if (!line.amounts.empty())
+        std::ranges::replace(words, std::string(xm::ManifestEach::kAmount), amountText(line, on ? option : std::nullopt));
+    if (line.native())
+        return callExe(line, words, object);
+    const auto args = withNumbers(std::move(words), object);
     if (!args)
         return true;
-    if (!line.amounts.empty())
-        std::ranges::replace(*args, std::string(xm::ManifestEach::kAmount), amountText(line, on ? option : std::nullopt));
     const std::string& function = on || line.offFunction.empty() ? line.function : line.offFunction;
     return callOn(ue, object, line.label, function, *args);
 }
@@ -316,6 +410,8 @@ bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
 {
     if (line.condition.empty())
         return true;
+    if (line.asksBits())
+        return bitsWanted(line, object);
     // "Class>Function": that object asked instead of the one acted on.
     constexpr double kUnread = std::numeric_limits<double>::quiet_NaN(); // no answer read: decides() acts on none
     const std::size_t arrow = line.condition.rfind('>');
@@ -329,7 +425,7 @@ bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
         }
     const std::uintptr_t asked = elsewhere ? classObject(ue, line.condition.substr(0, arrow + 1), line.label) : object;
     const std::string function = elsewhere ? line.condition.substr(arrow + 1) : line.condition;
-    const auto args = withPawn(line.conditionArgs);
+    const auto args = withNumbers(line.conditionArgs, object);
     double answer = kUnread;
     return asked && args && callOn(ue, asked, line.label, function, *args, &answer) && decides(line, answer);
 }

@@ -61,6 +61,12 @@ float* rpgParam(std::string_view name);
 // moment), the number written on the main one, at the next script update.
 std::string holdObject(const std::string& name, std::size_t offset, std::optional<std::uint64_t> value);
 
+// A flag the game's Lua can only ask about, raised or lowered. `chunk` asks: it ends in the virtual function at `ask`
+// (bytes in the table of class `name`, its RTTI name without its marks), bool(owner, flag); the one at `set`,
+// void(bool, owner, flag), is then called on the same object, for the same owner and flag. "" once the flag reads so,
+// else why not. From any thread but the main one, as holdObject.
+std::string setFlag(const std::string& name, std::size_t ask, std::size_t set, std::string_view chunk, bool on);
+
 // Whether the engine's spawn request was found at install (what spawnLikeSpawners needs).
 bool spawnFound();
 

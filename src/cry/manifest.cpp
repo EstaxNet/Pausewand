@@ -109,6 +109,24 @@ std::optional<Line::Object> objectOf(const std::string& payload)
     return readNumber(std::string_view(place).substr(equal + 1), object.value) ? std::optional(std::move(object)) : std::nullopt;
 }
 
+// A switch +flag's class and functions, taken off `payload` ("<class> <ask>/<set> <Lua>"), which keeps the Lua; none when
+// it does not read.
+std::optional<Line::Flag> takeFlag(std::string& payload)
+{
+    constexpr std::uint32_t kEntry = 8; // bytes: a virtual table's
+    Line::Flag flag;
+    std::istringstream words(payload);
+    std::string places, rest;
+    words >> flag.name >> places >> std::ws;
+    std::getline(words, rest, '\0');
+    const std::size_t slash = places.find('/');
+    if (slash == std::string::npos || rest.empty() || !hex(std::string_view(places).substr(0, slash), flag.ask) ||
+        !hex(std::string_view(places).substr(slash + 1), flag.set) || flag.ask % kEntry || flag.set % kEntry || flag.ask == flag.set)
+        return std::nullopt;
+    payload = std::move(rest);
+    return flag;
+}
+
 // What lines say together that they cannot: "" when nothing.
 std::string crossLineError(const Manifest& manifest)
 {
@@ -199,9 +217,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             list.back().pick = row->option("pick");
             list.back().place = place;
         } else if (key == "switch") {
-            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {}, {"console", "object"}, why);
+            const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {}, {"console", "object", "flag"}, why);
             if (!row)
-                return said("switch [world] <label> [+console | +object] <Lua, <class> <hex>=<n>, or on and off console commands split by \" / \">");
+                return said("switch [world] <label> [+console | +object | +flag] <Lua, <class> <hex>=<n>, <class> <ask>/<set> <Lua>, or on and off console commands split by \" / \">");
+            if (row->flags.size() > 1)
+                return bad("switch: one of +console, +object <class> <hex>=<n> and +flag");
             Line toggle{row->label, row->quoted, row->payload, row->page == syntax::Page::Player};
             if (row->flags.contains("console")) { // two of the game's console commands, on and off, rather than Lua
                 auto parts = syntax::onOff(toggle.lua);
@@ -211,9 +231,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 std::tie(toggle.lua, toggle.off) = std::move(*parts);
             }
             if (row->flags.contains("object")) { // "<class> <hex>=<n>"
-                toggle.object = toggle.console ? std::nullopt : objectOf(toggle.lua);
+                toggle.object = objectOf(toggle.lua);
                 if (!toggle.object)
                     return bad("switch <label> +object <class> <hex>=<n>");
+            }
+            if (row->flags.contains("flag")) {
+                toggle.flag = takeFlag(toggle.lua);
+                if (!toggle.flag)
+                    return bad("switch <label> +flag <class> <ask>/<set> <Lua>, two hexadecimal places in its virtual table");
             }
             manifest.switches.push_back(std::move(toggle));
         } else if (key == "mark") {

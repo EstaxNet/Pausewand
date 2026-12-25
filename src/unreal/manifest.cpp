@@ -1024,13 +1024,45 @@ std::optional<std::vector<std::int32_t>> exePath(std::string_view field)
     return steps;
 }
 
-std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
+// The offsets of a word "<start>+0x..>+0x..}".
+static std::optional<std::vector<std::int32_t>> pathFrom(std::string_view start, std::string_view word)
 {
-    if (!word.starts_with(ManifestEach::kPawnPath) || !word.ends_with('}'))
+    if (!word.starts_with(start) || !word.ends_with('}'))
         return std::nullopt;
-    word.remove_prefix(ManifestEach::kPawnPath.size());
+    word.remove_prefix(start.size());
     word.remove_suffix(1);
     return offsetSteps(word);
+}
+
+std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word)
+{
+    return pathFrom(ManifestEach::kPawnPath, word);
+}
+
+std::optional<std::vector<std::int32_t>> thisPath(std::string_view word)
+{
+    return pathFrom(ManifestEach::kThisPath, word);
+}
+
+std::optional<std::uint32_t> exeAddress(std::string_view word)
+{
+    std::uint32_t address = 0;
+    if (!word.starts_with(ManifestEach::kExe) || !readNumber(word.substr(ManifestEach::kExe.size()), address, 16) || !address)
+        return std::nullopt;
+    return address;
+}
+
+std::optional<NativeBits> nativeBits(std::string_view word)
+{
+    const std::size_t sign = word.rfind('&');
+    if (sign == std::string_view::npos)
+        return std::nullopt;
+    auto path = thisPath(word.substr(0, sign));
+    NativeBits bits;
+    if (!path || !readNumber(word.substr(sign + 1), bits.mask) || bits.mask <= 0)
+        return std::nullopt;
+    bits.path = std::move(*path);
+    return bits;
 }
 
 std::optional<NumberedText> numberedText(std::string_view word)
@@ -1566,6 +1598,8 @@ std::string crossLineError(const Manifest& manifest)
         return "choice lines in the executable (exe) need a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.values, &ManifestValue::inExe))
         return "hold lines in the executable (exe) need a build line";
+    if (manifest.build.empty() && std::ranges::any_of(manifest.eaches, &ManifestEach::native))
+        return "each lines calling the executable (exe:0x...) need a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.detects, needsExe))
         return "mark lines reading a table of the executable (@0x...) need a build line";
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
@@ -1648,6 +1682,10 @@ std::string takeCondition(std::vector<std::string>& args, ManifestEach& each)
     args.erase(when, args.end());
     if (!takeCount(each))
         return "each ... if|unless <function> [arguments] [<number, or number<number]";
+    if (each.asksBits())
+        return nativeBits(each.condition) && each.conditionArgs.empty() && !each.conditionBelow
+                   ? ""
+                   : "each ... if|unless {this>+0x2B8>+0x29}&<bits, 1 or more>: a number of the object's";
     if (const std::size_t arrow = each.condition.rfind('>');
         arrow != std::string::npos && (arrow == 0 || arrow + 1 == each.condition.size()))
         return "each ... if|unless <Class>Function> [arguments]: a class and a function";
@@ -1706,6 +1744,28 @@ std::string takeOff(std::vector<std::string>& args, ManifestEach& each)
     return {};
 }
 
+// Whether a word can be given to native code (ManifestEach::kExe).
+bool nativeWord(const std::string& word)
+{
+    std::int64_t number = 0;
+    return word == ManifestEach::kPawn || word == ManifestEach::kOut || word == "true" || word == "false" || pawnPath(word) || thisPath(word) ||
+           exeAddress(word) || readNumber(word, number);
+}
+
+// The arguments of a line calling native code, one word "with=<a>,<b>", into `each`; "", or what the line should be.
+std::string takeNative(const std::vector<std::string>& args, ManifestEach& each)
+{
+    if (args.size() == 1 && args[0].starts_with(ManifestEach::kWith))
+        for (const auto part : std::views::split(std::string_view(args[0]).substr(ManifestEach::kWith.size()), ','))
+            each.onArgs.emplace_back(std::string_view(part));
+    const bool read = args.empty() || !each.onArgs.empty();
+    if (exeAddress(each.function) && read && each.onArgs.size() <= ManifestEach::kMostNative && std::ranges::all_of(each.onArgs, nativeWord))
+        return {};
+    return std::format("each <label> <class> exe:0x<address> [with=<{} at most, a comma between: a whole number, true, false, {{pawn}}, "
+                       "{{pawn>+0x..}}, {{this>+0x..}}, exe:0x<address> or out>]",
+                       ManifestEach::kMostNative);
+}
+
 // What follows an each line's function: its arguments, those for off, its options and its condition, into `each`. "", or
 // what the line should be.
 std::string readEach(std::vector<std::string> args, ManifestEach& each)
@@ -1717,10 +1777,14 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
         return "each <label> <class>+: the + last, for every class deriving from it";
     if (std::ranges::any_of(args, [](const std::string& w) { return w.starts_with(ManifestEach::kPawnPath) && !pawnPath(w); }))
         return "each ...: a number of the character's is written {pawn>+0x230>+0x90>+0x44}";
+    if (std::ranges::any_of(args, [](const std::string& w) { return w.starts_with(ManifestEach::kThisPath) && w.ends_with('}') && !thisPath(w); }))
+        return "each ...: a number of the object's is written {this>+0x230>+0x90>+0x44}";
     if (std::string why = takeNear(args, each); !why.empty())
         return why;
     if (std::string why = takeCondition(args, each); !why.empty())
         return why;
+    if (each.function.starts_with("exe:")) // and not kExe: one badly written is refused, not taken for a function's name
+        return takeNative(args, each);
     if (std::string why = takeAmounts(args, each); !why.empty())
         return why;
     if (std::string why = takeOff(args, each); !why.empty())
@@ -2525,8 +2589,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             continue;
         }
         text += std::format("each {} {} {}", labelWord(each.label), each.objectClass, each.function);
+        std::string before = each.native() ? std::string(" ") + std::string(ManifestEach::kWith) : " "; // the first word's, then the others'
         for (const std::string& arg : each.onArgs)
-            text += " " + arg;
+            text += std::exchange(before, each.native() ? "," : " ") + arg;
         if (!each.amounts.empty()) { // its off arguments are the same, the first amount in them
             text += " amounts=";
             for (std::size_t i = 0; i < each.amounts.size(); ++i)

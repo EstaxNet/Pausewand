@@ -2474,6 +2474,26 @@ static void eachLines()
     CHECK(mended && mended->eaches[0].onArgs.size() == 2 && toText(*mended).contains(mend));
     CHECK(!parseManifest("each \"No wear\" Console> Mend {pawn>0x230}\n", error) && error.contains("{pawn>+0x230"));
     CHECK(!parseManifest("each A Console> Mend if Has {pawn>x}\n", error));
+    // Native code of the executable, called for each object: its address, its words, and a condition on the object's bits.
+    const std::string take = "each \"Auto loot\" Item_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{this>+0x310>+0x40>+0x0},true,-3 "
+                             "near 5 unless {this>+0x310>+0x41}&2\n";
+    const auto taking = parseManifest("build 1234-5678\n" + take, error);
+    CHECK(taking && taking->eaches[0].native() && taking->eaches[0].onArgs.size() == 6 && taking->eaches[0].nearMetres == 5 &&
+          taking->eaches[0].conditionNot && toText(*taking).contains(take));
+    CHECK(!parseManifest(take, error) && error.contains("need a build line"));
+    CHECK(parseManifest("build 1234-5678\neach A Item_C exe:0x12\n", error));
+    CHECK(parseManifest("build 1234-5678\neach A Item_C exe:0x12 with=1,2,3,4,5,6,7,8\n", error)); // as many as it takes
+    CHECK(exeAddress("exe:0x123450") == 0x123450u && !exeAddress("exe:0x") && !exeAddress("exe:0x0") && !exeAddress("0x123450"));
+    const auto bits = nativeBits("{this>+0x310>+0x41}&2");
+    CHECK(bits && (bits->path == std::vector<std::int32_t>{0x310, 0x41}) && bits->mask == 2);
+    for (const char* wrong : {"{this>+0x8}", "{this>+0x8}&", "{this>+0x8}&0", "{pawn>+0x8}&2", "{this>8}&2"})
+        CHECK(!nativeBits(wrong));
+    for (const char* wrong : {"exe:0x", "exe:12", "exe:0x12 1", "exe:0x12 with=", "exe:0x12 with=text:a", "exe:0x12 with=1.5", "exe:0x12 with=1,,2",
+                              "exe:0x12 with=1,2,3,4,5,6,7,8,9", "exe:0x12 with=1 off=Name", "exe:0x12 with=1 / 2"})
+        CHECK(!parseManifest(std::format("build 1234-5678\neach A Item_C {}\n", wrong), error) && error.contains("exe:0x<address>"));
+    CHECK(!parseManifest("each A Item_C Take {this>x}\n", error) && error.contains("{this>+0x230"));
+    CHECK(!parseManifest("each A Item_C Take unless {this>+0x8}\n", error) && error.contains("&<bits"));
+    CHECK(!parseManifest("each A Item_C Take unless {this>+0x8}&2 Other\n", error));
     // A tag line: loose gameplay tags on each object of the class while on, round-tripping as written.
     const auto tagged = parseManifest("tag \"Always perfect parry\" BP_Hero_C State.Debug.Perfect,State.Debug.Other\n", error);
     CHECK(tagged && tagged->eaches.size() == 1 && tagged->eaches[0].tags == "State.Debug.Perfect,State.Debug.Other" &&
@@ -2717,6 +2737,18 @@ static void statArrayEntries()
     const auto keyed = xm::unreal::keyedName("Stats[10]");
     CHECK(keyed && keyed->first == "Stats" && keyed->second == 10);
     CHECK(!xm::unreal::keyedName("Stats") && !xm::unreal::keyedName("Stats[x]") && !xm::unreal::keyedName("Stats[-1]"));
+    // An array of objects, by place: only the places it has.
+    const std::uintptr_t objects[] = {0x1000, 0x2000};
+    const struct {
+        std::int64_t before; // no part of it
+        const std::uintptr_t* data;
+        std::int32_t count, max;
+    } list{0, objects, 2, 4}, none{0, nullptr, 1, 1};
+    CHECK(xm::unreal::objectEntry(read, reinterpret_cast<std::uintptr_t>(&list.data), 0) == reinterpret_cast<std::uintptr_t>(&objects[0]));
+    CHECK(xm::unreal::objectEntry(read, reinterpret_cast<std::uintptr_t>(&list.data), 1) == reinterpret_cast<std::uintptr_t>(&objects[1]));
+    CHECK(!xm::unreal::objectEntry(read, reinterpret_cast<std::uintptr_t>(&list.data), 2) &&
+          !xm::unreal::objectEntry(read, reinterpret_cast<std::uintptr_t>(&list.data), -1) &&
+          !xm::unreal::objectEntry(read, reinterpret_cast<std::uintptr_t>(&none.data), 0));
     array.data = nullptr; // an empty array
     CHECK(xm::unreal::arrayEntry(read, reinterpret_cast<std::uintptr_t>(&array), 10) == 0);
 }
@@ -5721,6 +5753,16 @@ static void cryManifest()
     for (const char* line : {"switch Both +object C_Table A0\n", "switch Both +object C_Table A0=0 x\n", "switch Both +object C_Table -8=0\n",
                              "switch Both +object C_Table A0=-1\n", "switch Both +object C_Table =0\n", "switch Both +object +console C_Table A0=0 / b\n"})
         CHECK(!cryLines(line) && error.find("+object <class> <hex>=<n>") != std::string::npos);
+    // A switch +flag: a flag the game's Lua asks about, set by another function of the same class.
+    const auto flagSwitch = cryLines("switch Calm +flag C_Flags@module@game 38/10 player:HasFlag(\"no target\")\n");
+    CHECK(flagSwitch && flagSwitch->switches[0].flag && flagSwitch->switches[0].flag->name == "C_Flags@module@game" &&
+          flagSwitch->switches[0].flag->ask == 0x38 && flagSwitch->switches[0].flag->set == 0x10 &&
+          flagSwitch->switches[0].lua == "player:HasFlag(\"no target\")");
+    for (const char* line : {"switch Calm +flag C_Flags 38/10\n", "switch Calm +flag C_Flags 38 ask()\n", "switch Calm +flag C_Flags 38/12 ask()\n",
+                             "switch Calm +flag C_Flags 38/38 ask()\n", "switch Calm +flag C_Flags /10 ask()\n",
+                             "switch Calm +flag C_Flags 38/x ask()\n", "switch Calm +flag C_Flags 3c/10 ask()\n"})
+        CHECK(!cryLines(line) && error.find("+flag <class> <ask>/<set> <Lua>") != std::string::npos);
+    CHECK(!cryLines("switch Calm +flag +console C_Flags 38/10 a / b\n"));
     for (const char* line : {"switch Herbs +console herb_time 0.1\n", "switch Herbs +console a / \n"})
         CHECK(!cryLines(line) && error.find("+console <on command> / <off command>") != std::string::npos);
     // A console command only as a World page button; a mark without its icon; an option a line does not know: refused.

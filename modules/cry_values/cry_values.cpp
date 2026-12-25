@@ -557,7 +557,7 @@ std::string consoleChunk(const std::string& command)
 void applySwitches(const xm::cry::Manifest& manifest)
 {
     static std::vector<std::string> lastError(manifest.switches.size());
-    static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.switches.size()); // +object lines' only
+    static std::vector<std::chrono::steady_clock::time_point> nextTry(manifest.switches.size()); // +object and +flag lines' only
     for (std::size_t i = 0; i < manifest.switches.size(); ++i) {
         const int on = std::atomic_ref(g_switches[i]).load() ? 1 : 0;
         // Off and never given: the game's own state left alone. Given already and not to give again: nothing to do.
@@ -567,7 +567,10 @@ void applySwitches(const xm::cry::Manifest& manifest)
         const xm::cry::Line& line = manifest.switches[i];
         if (line.object)
             out = xm::cry::holdObject(line.object->name, line.object->offset, on ? std::optional(line.object->value) : std::nullopt);
-        const bool given = line.object    ? out.empty()
+        else if (line.flag)
+            out = xm::cry::setFlag(line.flag->name, line.flag->ask, line.flag->set, line.lua, on);
+        const bool searched = line.object || line.flag; // the engine's library searched: "" once done
+        const bool given = searched       ? out.empty()
                            : line.console ? xm::cry::run(consoleChunk(on ? line.lua : line.off), out, kActionWaitMs, true)
                                           : lua(xm::syntax::fill(line.lua, {{"on", on ? "true" : "false"}}), out);
         if (given) {
@@ -576,7 +579,7 @@ void applySwitches(const xm::cry::Manifest& manifest)
             sayChanged(lastError[i], "");
         } else {
             sayChanged(lastError[i], line.label + ": " + out);
-            if (line.object)
+            if (searched)
                 nextTry[i] = std::chrono::steady_clock::now() + kParamRetryAfter;
         }
     }

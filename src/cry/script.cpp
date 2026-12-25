@@ -64,6 +64,7 @@ std::atomic<DWORD> g_mainThread{0};
 std::mutex g_mutex;
 std::condition_variable g_doneSignal;
 std::deque<std::shared_ptr<Job>> g_queue;
+LuaState* g_lua = nullptr; // the state chunks run in, set before each queued job (main thread only)
 
 // ---- The loaded image
 
@@ -513,6 +514,18 @@ const char* readChunk(LuaState*, void* user, std::size_t* size)
 }
 
 // One chunk, on the main thread: loaded, called, its one result (or the error) read as text and popped.
+bool runChunk(LuaState* lua, const std::string& source, std::string& out)
+{
+    Chunk chunk{&source};
+    const int loaded = g_load(lua, readChunk, &chunk, "=pausewand");
+    const int status = loaded == 0 ? g_pcall(lua, 0, 1, 0) : loaded;
+    std::size_t length = 0;
+    const char* text = g_toLString(lua, -1, &length);
+    out = text ? std::string(text, length) : std::string(status ? "error without a message" : "");
+    g_setTop(lua, -2);
+    return status == 0;
+}
+
 // Native work run under structured exception handling: engine code called the way a guess of its layout says (a
 // game updated since) faults here, not in the game's own frame. Apart: __try takes no objects to unwind.
 void invokeNative(void* work)
@@ -544,14 +557,7 @@ void execute(void* scriptSystem, LuaState* lua, Job& job)
     const std::uint8_t was = devMode ? *devMode : 0;
     if (devMode)
         *devMode = 1;
-    Chunk chunk{&job.text};
-    const int loaded = g_load(lua, readChunk, &chunk, "=pausewand");
-    const int status = loaded == 0 ? g_pcall(lua, 0, 1, 0) : loaded;
-    std::size_t length = 0;
-    const char* text = g_toLString(lua, -1, &length);
-    job.out = text ? std::string(text, length) : std::string(status ? "error without a message" : "");
-    job.ok = status == 0;
-    g_setTop(lua, -2);
+    job.ok = runChunk(lua, job.text, job.out);
     if (devMode)
         *devMode = was;
 }
@@ -570,6 +576,7 @@ void runQueued(void* scriptSystem)
             job = g_queue.front();
             job->started = true;
         }
+        g_lua = lua;
         execute(scriptSystem, lua, *job); // still queued meanwhile: a caller giving up waits for it rather than leaving
         {
             std::lock_guard lock(g_mutex);
@@ -588,6 +595,37 @@ void hookedUpdate(void* self, void* a, void* b, void* c)
     runQueued(self);
 }
 
+// A virtual table's entry replaced, by one aligned write: false when its page cannot be written.
+bool writeSlot(void** slot, void* function)
+{
+    DWORD protection = 0;
+    if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection))
+        return false;
+    std::atomic_ref(*slot).store(function);
+    VirtualProtect(slot, sizeof(*slot), protection, &protection);
+    return true;
+}
+
+// ---- A flag's owner and holder, learnt from the game's own question about it: the function that answers it is
+// replaced while one chunk runs, and passes every question on (the game's other threads ask meanwhile).
+
+using AskFlag = bool (*)(void*, std::uint64_t, void*);
+using SetFlag = void (*)(void*, bool, std::uint64_t, void*);
+struct FlagAsked {
+    void* holder = nullptr;
+    std::uint64_t owner = 0;
+    void* flag = nullptr;
+};
+std::atomic<AskFlag> g_askFlag{nullptr}; // the game's own
+FlagAsked g_flagAsked;                   // main thread only
+
+bool askedFlag(void* holder, std::uint64_t owner, void* flag)
+{
+    if (GetCurrentThreadId() == g_mainThread)
+        g_flagAsked = {holder, owner, flag};
+    return g_askFlag.load()(holder, owner, flag);
+}
+
 std::string installIn(HMODULE module)
 {
     const Image found = image(module);
@@ -597,17 +635,16 @@ std::string installIn(HMODULE module)
     if (const std::string error = findLua(found); !error.empty())
         return error;
     auto* slot = reinterpret_cast<void**>(vtable + kUpdateSlot * 8);
-    DWORD protection = 0;
-    if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protection))
-        return "the script system's table cannot be written";
     g_original = reinterpret_cast<Update>(*slot);
     g_image = found;
     g_systemVtable = vtableOf(found, ".?AVCSystem@@"); // without either, only the dev-mode chunks fail
     g_entityClassVtable = vtableOf(found, ".?AVCEntityClass@@"); // without these, only spawning fails
     g_spawnRequest = g_entityClassVtable ? findSpawnRequest(found) : 0;
     g_devModeOffset = g_systemVtable ? findDevModeOffset(found) : 0;
-    std::atomic_ref(*slot).store(reinterpret_cast<void*>(&hookedUpdate)); // one aligned write
-    VirtualProtect(slot, 8, protection, &protection);
+    if (!writeSlot(slot, reinterpret_cast<void*>(&hookedUpdate))) {
+        g_original = nullptr;
+        return "the script system's table cannot be written";
+    }
     return "";
 }
 
@@ -721,6 +758,46 @@ std::string holdObject(const std::string& name, std::size_t offset, std::optiona
         }
     });
     return ran ? failed : failed.empty() ? "the write failed" : failed;
+}
+
+std::string setFlag(const std::string& name, std::size_t ask, std::size_t set, std::string_view chunk, bool on)
+{
+    const std::uintptr_t vtable = vtableOf(g_image, ".?AV" + name + "@@"); // on this thread, as holdObject's search
+    if (!vtable)
+        return "no class " + name;
+    auto** const asks = reinterpret_cast<void**>(vtable + ask);
+    auto** const sets = reinterpret_cast<void**>(vtable + set);
+    for (void** slot : {asks, sets})
+        if (!g_image.inData(reinterpret_cast<std::uintptr_t>(slot), sizeof(*slot)) || !g_image.inCode(reinterpret_cast<std::uintptr_t>(*slot)))
+            return "no such function in class " + name;
+    const std::string question = wrap(chunk);
+    const auto own = reinterpret_cast<AskFlag>(*asks);
+    std::string failed = "no script update within 3 s";
+    runNative([&] { // dropped, or faulted: `failed` keeps why
+        g_flagAsked = {};
+        g_askFlag = own;
+        if (!writeSlot(asks, reinterpret_cast<void*>(&askedFlag))) {
+            failed = "the table of class " + name + " cannot be written";
+            return;
+        }
+        std::string out;
+        failed = "the question failed";
+        const bool asked = runChunk(g_lua, question, out);
+        writeSlot(asks, reinterpret_cast<void*>(own));
+        const FlagAsked it = g_flagAsked;
+        if (!asked || !it.holder) {
+            failed = asked ? "the Lua asked class " + name + " for no flag" : out;
+            return;
+        }
+        failed = "the call failed";
+        // shortcut: off lowers a flag the game had raised itself meanwhile, keep its own state apart if a quest ever suffers of it
+        reinterpret_cast<SetFlag>(*sets)(it.holder, on, it.owner, it.flag);
+        failed = own(it.holder, it.owner, it.flag) == on ? "" : "the game did not take it";
+    });
+    // The question faulted: the game's function was not put back, and every later try would refuse ours.
+    if (std::atomic_ref(*asks).load() == reinterpret_cast<void*>(&askedFlag))
+        writeSlot(asks, reinterpret_cast<void*>(own));
+    return failed;
 }
 
 bool spawnFound()
