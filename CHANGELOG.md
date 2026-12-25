@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-25
+
 ### Added
 
 - Unreal kit: a listed item can take the name and description of another id (`catalog +kind Food Cola:pack_Cola=...`).
