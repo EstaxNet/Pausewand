@@ -1749,8 +1749,23 @@ static void manifestParsing()
     const std::string forced = "hold \"Carry\" off=-1 - +0x230>+0x74 float =500";
     const auto off = parseManifest(forced + "\n", error);
     CHECK(off && off->values.size() == 1 && off->values[0].off == -1.0 && xm::toLine(off->values[0]) == forced);
-    for (const char* wrong : {"off=x - +0x8 float =1", "off=1 - +0x8 float Max", "off=1 - +0x8 int32 =1", "off=1 +clear - +0x8 float =1"})
+    for (const char* wrong : {"off=x - +0x8 float =1", "off=nan - +0x8 float =1", "off=1 - +0x8 float Max", "off=1 - +0x8 int32 =1", "off=1 +clear - +0x8 float =1"})
         CHECK(!parseManifest(std::format("hold Carry {}\n", wrong), error) && error.contains("off=<number>"));
+    // A scale on a field the game saves: a float times its own number, not beside own=, which already names it.
+    const std::string gains = "scale \"Gains\" +saved Levels_C GainFactor float 1,2,3 times";
+    const auto gained = parseManifest(gains + "\n", error);
+    CHECK(gained && gained->values.size() == 1 && gained->values[0].saved && xm::toLine(gained->values[0]) == gains);
+    for (const char* wrong : {"+saved A B gas 1,2 times", "+saved A B float 1,2 times own=1", "+saved A B float 1,2"})
+        CHECK(!parseManifest(std::format("scale Gains {}\n", wrong), error) && error.contains("+saved"));
+    // What it wrote is told from the game's own number, the latest first, each number once.
+    std::vector<xm::unreal::Written> ours;
+    CHECK(xm::unreal::noteWritten(ours, {"Gains", 1, 3}) && !xm::unreal::noteWritten(ours, {"Gains", 1, 3}) &&
+          !xm::unreal::noteWritten(ours, {"Gains", 2, 2}) && ours.size() == 1);
+    CHECK(xm::unreal::ownBefore(ours, "Gains", 3) == 1.0f && !xm::unreal::ownBefore(ours, "Gains", 2) && !xm::unreal::ownBefore(ours, "Other", 3));
+    CHECK(xm::unreal::noteWritten(ours, {"Gains", 1.5f, 3}) && ours.size() == 1 && xm::unreal::ownBefore(ours, "Gains", 3) == 1.5f);
+    for (int i = 0; i < 200; ++i)
+        xm::unreal::noteWritten(ours, {"Gains", 1, 10.0f + static_cast<float>(i)});
+    CHECK(ours.size() == 100 && xm::unreal::ownBefore(ours, "Gains", 209) == 1.0f && !xm::unreal::ownBefore(ours, "Gains", 3));
     CHECK(!parseManifest("hold H +clear A Health gas Max\n", error) && error.contains("+clear"));
     CHECK(!parseManifest("hold H +clear +effect Owner Effect_C\n", error) && error.contains("+clear"));
     // Several rates: the player's choice, rising only.

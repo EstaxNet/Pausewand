@@ -1434,6 +1434,7 @@ void checkPlaying(const xm::cry::Manifest& manifest)
 std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
 {
     constexpr long long kAnswerMs = 5000; // longer than a long frame: a load
+    constexpr long long kStallMs = 1500;  // maybe a load too: one within a region answers again after 2.8 s, ready all along
     static long long answered = nowMs();
     const auto dropJobs = [] { // asked for the save that went: not run on the next one, and said so
         if (!g_work.take().empty())
@@ -1446,13 +1447,11 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
             dropJobs();
         return std::nullopt;
     }
-    answered = nowMs();
+    const bool stalled = nowMs() - std::exchange(answered, nowMs()) > kStallMs;
     const bool ready = manifest.ready.empty() || out == "true";
-    if (ready != g_ready) {
-        g_ready = ready;
+    if (stalled || ready != g_ready) {
         giveAgain();
-        say(ready ? "a save is loaded" : "no save loaded");
-        if (!ready) { // the next save's items, not this one's
+        if (stalled || !ready) { // the next save's items, not this one's
             std::lock_guard lock(g_itemsLock);
             g_carriedRead = false;
             g_carried.clear();
@@ -1460,6 +1459,10 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
             for (std::size_t i = 0; i < manifest.levels.size(); ++i) // read again first: a slider moved meanwhile is not given to it
                 g_levels[i].known = false, g_levels[i].given.reset();
         }
+    }
+    if (ready != g_ready) {
+        g_ready = ready;
+        say(ready ? "a save is loaded" : "no save loaded");
     }
     if (!ready) {
         g_playing = false;

@@ -564,17 +564,41 @@ void Holder::keepOwn(Item& item)
         access_.read(item.address + keptFrom(value.kind), item.saved, keptSize(value.kind));
     if (value.off) // what it holds may be this switch's own number, out of a save
         std::memcpy(item.saved, &*value.off, sizeof *value.off);
+    if (value.saved) {
+        float now = 0;
+        std::memcpy(&now, item.saved, sizeof now);
+        if (const auto own = ownBefore(written_, value.label, now))
+            std::memcpy(item.saved, &*own, sizeof *own);
+    }
 }
 
 // A value with a number while its switch is off: its own given back once, and its off= number written whenever the field
-// holds the switch's (a save made with it on, loaded with it off).
+// holds the switch's (a save made with it on, loaded with it off); a +saved scale's own too, when it holds a number it
+// wrote. Not while another row holds the field: its number stays.
 void Holder::leaveOff(Item& item)
 {
     const ManifestValue& value = *item.value;
-    if (item.savedAt)
+    if (item.savedAt) {
         giveBack(item);
-    else if (value.off && item.ready() && reads(item, static_cast<float>(*value.constant)))
+        return;
+    }
+    if (!item.ready() || sharing(items_, item))
+        return;
+    if (value.off && reads(item, static_cast<float>(*value.constant)))
         access_.write(item.address, &*value.off, sizeof *value.off);
+    float now = 0;
+    if (!value.saved || !access_.read(item.address, &now, sizeof now))
+        return;
+    if (const auto own = ownBefore(written_, value.label, now))
+        access_.write(item.address, &*own, sizeof *own);
+}
+
+void Holder::note(const Item& item, float held)
+{
+    float own = 0;
+    std::memcpy(&own, item.saved, sizeof own);
+    if (noteWritten(written_, {item.value->label, own, held}) && keepWritten_)
+        keepWritten_(written_);
 }
 
 // A value with a number switched off: its field given what it held before (a multiplier, a speed); left to the other row
@@ -615,6 +639,8 @@ void Holder::writeHeld(const Item& item)
     const float held = value.source ? scaled(value, chosen(value.source), item.saved)
                        : value.constant ? static_cast<float>(*value.constant)
                                       : maxOf(item);
+    if (value.saved)
+        note(item, held);
     writeNumber(access_, item.address, value.kind, held);
 }
 
@@ -887,10 +913,10 @@ void Holder::loop()
         };
         // Idle when nothing is on, once every item was found: one reported missing (a title screen's character has none)
         // is looked for again at each new character, so that it is given back. A speed other than 1 keeps watching loads.
-        // Not idle after a replace either: its items are looked for first. Nor with an off= line: any load may bring its
-        // switch's number back. Nor before what the last switch turned off held is given back.
+        // Not idle after a replace either: its items are looked for first. Nor with an off= or a +saved line: any load may
+        // bring its number back. Nor before what the last switch turned off held is given back.
         if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && !speedAgain && jobs.empty() &&
-            std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->toGiveBack() || (item->value && item->value->off); }) &&
+            std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->toGiveBack() || (item->value && (item->value->off || item->value->saved)); }) &&
             std::ranges::none_of(retired_, [](const auto& item) { return item->grantedOn != 0; }))
             continue;
         if (!ue) {

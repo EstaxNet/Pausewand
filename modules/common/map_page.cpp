@@ -1471,7 +1471,8 @@ namespace {
 
 std::mutex g_followLock; // guards what follows
 overlay::Slide g_slide;                       // the character
-std::chrono::steady_clock::time_point g_arrivedAt; // when it was last placed again after being nowhere (a load)
+std::chrono::steady_clock::time_point g_toldAt;    // when it was last placed
+std::chrono::steady_clock::time_point g_arrivedAt; // when it was last placed again after a while without (a load)
 std::vector<std::array<double, 3>> g_foes;    // the overlay's, as it gave them
 std::uint64_t g_foesEdit = 0, g_foesPlaced = 0; // which they are, which are on the map
 std::size_t g_foesLayer = 0;                  // where they were placed
@@ -1516,9 +1517,11 @@ void follow(const Standing& standing, const Placing& placing)
     std::uint64_t edit = 0;
     bool changed = false;
     {
+        constexpr auto kAwhile = std::chrono::milliseconds(1500); // the game answers nothing while it loads: 2.8 s within a region
         const std::lock_guard lock(g_followLock);
-        if (!g_slide.known(nowMs()))
-            g_arrivedAt = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - std::exchange(g_toldAt, now) > kAwhile)
+            g_arrivedAt = now;
         g_slide.to(standing.layer, standing.at.u, standing.at.v, standing.x, standing.y, nowMs());
         g_scales.resize(std::max(g_scales.size(), standing.layer + 1));
         g_scales[standing.layer].add(standing.pixelsPerMetre);

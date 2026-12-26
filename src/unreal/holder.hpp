@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +38,37 @@ const Row* sharing(const std::vector<std::unique_ptr<Row>>& rows, const Row& row
             !(switchesOnly && other->value->scale))
             return other.get();
     return nullptr;
+}
+
+// A number a `+saved` scale wrote in a field the game saves, and the field's own one it was made from: read back from a
+// save, ours is told from the game's.
+struct Written {
+    std::string label;
+    float own = 0, held = 0;
+};
+
+// The field's own number when `now` is one of ours; none when it is the game's.
+// shortcut: by the row and the number alone: a character whose own number is one written for another's (its own 2, where
+// ×2 made 2 of 1) is given that one's; keyed by the character too, should a game ever tell them apart in its saves.
+inline std::optional<float> ownBefore(const std::vector<Written>& written, const std::string& label, float now)
+{
+    for (const Written& each : written)
+        if (each.label == label && each.held == now)
+            return each.own;
+    return std::nullopt;
+}
+
+// `now` added, over an older one of the same row and number, the oldest left out past kMostWritten. False: known already.
+inline bool noteWritten(std::vector<Written>& written, const Written& now)
+{
+    constexpr std::size_t kMostWritten = 100; // a row's factors, times the few numbers its field has of its own
+    if (now.held == now.own || ownBefore(written, now.label, now.held) == now.own)
+        return false;
+    std::erase_if(written, [&](const Written& each) { return each.label == now.label && each.held == now.held; });
+    if (written.size() >= kMostWritten)
+        written.erase(written.begin());
+    written.push_back(now);
+    return true;
 }
 
 struct Access {
@@ -63,6 +95,12 @@ public:
     // Called on the holder's thread after a game is loaded, with the labels it could not find on the character (a
     // value, or the call that removes an effect) when they differ from the last call: what a game update broke.
     void onMissing(std::function<void(const std::vector<std::string>& labels)> report) { onMissing_ = std::move(report); }
+    // What +saved scales wrote in the past sessions, and who keeps it when it changes (the holder's thread). Before start.
+    void remember(std::vector<Written> written, std::function<void(const std::vector<Written>&)> keep)
+    {
+        written_ = std::move(written);
+        keepWritten_ = std::move(keep);
+    }
     // Runs `job` on the holder's thread at its next pass, once a character is there and ProcessEvent detoured: game
     // functions may be called from it (never from the render thread, which the game thread may be waiting for).
     // Any thread.
@@ -116,6 +154,7 @@ private:
     void holdValues(const Reader& ue, std::uintptr_t pawn);
     void holdValue(const Reader& ue, std::uintptr_t pawn, Item& item);
     void writeHeld(const Item& item); // a value switched on
+    void note(const Item& item, float held); // a +saved scale's number, about to be written
     bool moved(const Item& item) const;
     bool lives(const Reader& ue, std::uintptr_t object, std::int32_t index) const; // still the object of that index
     void leaveOwner(const Reader& ue, Item& item);
@@ -155,6 +194,8 @@ private:
     std::mutex jobsLock_; // apart from lock_, which a pass holds for seconds
     std::vector<Job> jobs_;
     // The holder's thread only.
+    std::vector<Written> written_;
+    std::function<void(const std::vector<Written>&)> keepWritten_;
     std::uintptr_t controller_ = 0, pawn_ = 0;         // the player's, as the last pass found them
     std::chrono::steady_clock::time_point heldAt_{};   // when the held values were last written
     bool hooked_ = false;

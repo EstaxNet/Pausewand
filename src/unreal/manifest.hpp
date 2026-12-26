@@ -115,6 +115,9 @@ struct ManifestValue {
     // `hold <label> off=<number> ... float =<number>`: what is written when it goes off, whatever the field held before: a
     // field the game saves can hold the switch's own number since the last session.
     std::optional<float> off;
+    // `scale <label> +saved ... float <factors> times`: the game saves the field. What was written there is remembered, so
+    // that a number of ours out of a save is never taken for the game's own (see Written in holder.hpp).
+    bool saved = false;
     bool inExe() const { return owner == kInExecutable; }
     bool whole = false;             // the label was quoted: it is the switch's whole text ("No sword skill cooldown")
     // A scale line: the number held follows a choice of factors, its row's, from lowest to highest by step (or a list of

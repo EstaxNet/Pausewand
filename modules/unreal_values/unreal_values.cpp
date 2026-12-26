@@ -39,6 +39,7 @@
 #include "../common/manifest_start.hpp"
 #include "../common/module.hpp"
 #include "../common/page_rows.hpp"
+#include "../common/stored.hpp"
 #include "camera.hpp"
 #include "positions.hpp"
 #include "unreal/calls.hpp"
@@ -52,6 +53,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <deque>
 #include <cstdio>
 #include <functional>
@@ -740,6 +743,32 @@ void greyOutMissing(const std::vector<std::string>& labels)
     }
 }
 
+// What +saved scales wrote in the fields the game saves, kept from one session to the next: a number a line, its row, the
+// field's own and ours.
+void rememberWritten(const PwHost* host)
+{
+    static const char* const kWrittenFile = "written.txt";
+    std::vector<xm::unreal::Written> written;
+    for (const std::string& line : xm::modules::storedLines(host, kWrittenFile)) {
+        const std::vector<std::string> fields = xm::partsOf(line, '\t');
+        if (fields.size() != 3)
+            continue;
+        const auto number = [](const std::string& text, float& out) {
+            const auto [end, failed] = std::from_chars(text.data(), text.data() + text.size(), out);
+            return failed == std::errc{} && end == text.data() + text.size() && std::isfinite(out);
+        };
+        xm::unreal::Written each{.label = fields[0]};
+        if (number(fields[1], each.own) && number(fields[2], each.held))
+            written.push_back(std::move(each));
+    }
+    g_holder->remember(std::move(written), [host](const std::vector<xm::unreal::Written>& now) {
+        std::string text;
+        for (const auto& [label, own, held] : now)
+            text += std::format("{}\t{}\t{}\n", label, own, held);
+        host->fileWrite(kWrittenFile, text.data(), text.size());
+    });
+}
+
 // The Player page: a switch per value or effect the holder keeps, then the character's values and the game functions the
 // manifest names (show and call lines). Switches the character lacks are greyed out, and given back once found.
 PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
@@ -1003,6 +1032,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     xm::unreal::Access access = gameAccess();
     access.loadClass = [](const xm::unreal::Reader& ue, const std::string& path) { return objects::loadAsset(ue, *g_host, path, true); };
     g_holder = new xm::unreal::Holder(std::move(access));
+    rememberWritten(host);
     commands::start(*g_holder);
     const PwHost* gathering = rows::recorder(host); // the Player page's rows, shown in order below
     rows::picks(manifest->picks, runPicked, worldNow, manifest->drawn ? drawnAnother : nullptr);

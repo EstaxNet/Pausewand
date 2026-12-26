@@ -205,6 +205,14 @@ the switch off.
 hold "Unlimited carry weight" off=-1 - +0x230>+0x74 float =100000
 ```
 
+A `scale ... float ... times` on a field the game saves takes `+saved`, before the owner: the menu remembers the numbers it
+wrote there, from one session to the next, so that one read back from a save is given back at ×1 and never multiplied
+again. A number it did not write is the game's and is left alone.
+
+```
+scale "Experience multiplier" +saved LevelComponent_C GainFactor float 1 10 1 times
+```
+
 A field the game keeps out of reflection is given by its offset: `+0x1A4` on the owner, `MaxHealth+0x54` in a field, or
 `+0x230>+0x5C`, the place 0x5C in what the owner's native pointer at 0x230 points to. The owner may be `-`, the
 character itself; several pointers may be followed (`+0x230>+0x98>+0x40>+0x24`). Offsets move with the game's updates:

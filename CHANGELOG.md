@@ -58,6 +58,8 @@ date; until then, everything is under "Unreleased".
 - In a larger text size, an item's long description no longer covers the buttons, and a long message shows whole.
 - The minimap shows the places uncovered and done, travel points and chests without the Map tab being opened first.
 - The route's stops follow the menu's language.
+- Unreal kit: a multiplier on a number the game saves (`scale ... +saved`) no longer stays in the save, nor multiplies itself again after a load.
+- CryEngine kit: the switches left on, the items carried and the levels follow a save loaded within the same region.
 - Two places of the map with the same x and height are no longer taken for one another, on the route or when clicked.
 - The map no longer loads for ever on a screen that shows more tiles than are kept in memory.
 - A key or a click held as the game comes back in front no longer acts in the menu.

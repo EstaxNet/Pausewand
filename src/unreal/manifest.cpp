@@ -820,9 +820,13 @@ std::string_view takeHeldOptions(const std::optional<syntax::Row>& row, Manifest
     value.clear = row->flags.contains("clear");
     if (value.clear && !value.constant)
         return "hold <label> +clear <owner> <field> <kind> =<number>";
+    value.saved = row->flags.contains("saved");
+    if (value.saved && (value.kind != ValueKind::Float || value.inExe() || !value.scale->times || value.scale->own))
+        return "scale <label> +saved <owner> <field> float <factors> times";
     if (!row->options.contains("off"))
         return {};
-    if (value.kind != ValueKind::Float || !value.constant || value.clear || !readNumber(row->option("off"), value.off.emplace()))
+    if (value.kind != ValueKind::Float || !value.constant || value.clear || !readNumber(row->option("off"), value.off.emplace()) ||
+        !std::isfinite(*value.off))
         return "hold <label> off=<number> <owner> <field> float =<number>";
     return {};
 }
@@ -1868,9 +1872,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         // here. A mark or an effect is read from the row; a button and a held value by parseCommand and parseValue, given
         // the label back first (quoted when it was: a quoted label is a switch's whole text) and the payload.
         std::optional<syntax::Row> row;
-        if (key == "button" || key == "hold" || key == "mark") {
+        if (key == "button" || key == "hold" || key == "scale" || key == "mark") {
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
             if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen", "off"}, {"effect", "grant", "clear"}, error)
+                         : key == "scale" ? syntax::onlyKnown(*row, {}, {"saved"}, error)
                          : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map", "held"}, error)
                                          : syntax::onlyKnown(*row, {"pick", "drawn"}, {}, error)))
                 row.reset();
@@ -2336,7 +2341,7 @@ static std::string scaleUse(const ManifestValue::Scale& scale)
 
 std::string toLine(const ManifestValue& value)
 {
-    std::string regen = value.clear ? " +clear" : value.off ? std::format(" off={}", *value.off) : "";
+    std::string regen = value.clear ? " +clear" : value.saved ? " +saved" : value.off ? std::format(" off={}", *value.off) : "";
     for (const double percent : value.regen)
         regen += std::format("{}{}", regen.empty() ? " regen=" : ",", percent);
     std::string line = std::format("{} {}{} {} {} {}", value.scale ? "scale" : "hold", value.whole ? std::format("\"{}\"", value.label) : value.label,
