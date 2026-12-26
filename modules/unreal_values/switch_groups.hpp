@@ -8,6 +8,7 @@
 
 #include "unreal/holder.hpp"
 #include "../common/module.hpp"
+#include "../common/page_rows.hpp"
 
 #include <pausewand.h>
 
@@ -61,6 +62,6 @@ template <typename Groups>
 typename Groups::value_type& switchNamed(Groups& groups, const PwHost* host, PwPage* page, const std::string& label)
 {
     return rowNamed(groups, label, [&](auto& group) {
-        group.on = switchOf(host, page, label, "The game keeps this while it is on.");
+        group.on = switchOf(host, page, label, xm::modules::kGameKeepsLine);
     });
 }

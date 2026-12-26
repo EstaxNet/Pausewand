@@ -18,6 +18,7 @@
 #include "host/log.hpp"
 #include "host/nav_input.hpp"
 #include "view/menu_view.hpp"
+#include "core/executable.hpp"
 
 #include "core/i18n.hpp"
 #include "core/game_window.hpp"
@@ -1522,14 +1523,6 @@ DXGI_FORMAT viewFormat(DXGI_FORMAT format)
     }
 }
 
-// A module's image in memory.
-std::pair<std::uintptr_t, std::uintptr_t> imageOf(const wchar_t* name)
-{
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(name));
-    const auto* nt = base ? reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew) : nullptr;
-    return {base, nt ? base + nt->OptionalHeader.SizeOfImage : 0};
-}
-
 // A texture pointer from a module is only used when its vtable lies in the Direct3D runtime of that API.
 bool vtableIn(const void* object, std::initializer_list<std::pair<std::uintptr_t, std::uintptr_t>> images)
 {
@@ -1545,14 +1538,14 @@ bool vtableIn(const void* object, std::initializer_list<std::pair<std::uintptr_t
 
 bool inD3D11(const void* object)
 {
-    static const auto d3d11 = imageOf(L"d3d11.dll");
+    static const auto d3d11 = executable::extent(executable::base(L"d3d11.dll"));
     return vtableIn(object, {d3d11});
 }
 
 bool inD3D12(const void* object)
 {
     // The runtime proper: D3D12Core.dll (the system's, or the Agility SDK copy a game ships).
-    static const auto core = imageOf(L"D3D12Core.dll"), d3d12 = imageOf(L"d3d12.dll");
+    static const auto core = executable::extent(executable::base(L"D3D12Core.dll")), d3d12 = executable::extent(executable::base(L"d3d12.dll"));
     return vtableIn(object, {core, d3d12});
 }
 

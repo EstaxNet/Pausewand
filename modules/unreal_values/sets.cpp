@@ -16,6 +16,7 @@
 #include "rows.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/module.hpp"
+#include "../common/page_rows.hpp"
 
 #include "unreal/calls.hpp"
 
@@ -211,7 +212,6 @@ struct ChoiceRow {
     int index = 0;                    // the menu's
     int seen = 0;                     // the menu's, read once per pass of the thread: its groups and refresh agree
     int refreshed = 0;                // the option the refresh lines were last called for
-    std::vector<const char*> names;
     std::vector<xm::ManifestRefresh> refreshes;
     // A choice of factors (times lines): two groups of the same lines take turns, one giving the game its own back as the
     // other sets its product, whatever the factor (typed ones too).
@@ -879,8 +879,6 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
         else
             host->log(host, std::format("refresh {}: no choice row of that label", line.label).c_str());
     for (ChoiceRow& row : g_rows) {
-        for (const std::string& option : row.options)
-            row.names.push_back(option.c_str());
         // Each option but the game's own: a group of set lines, on while the row shows it. Factors: the two groups that
         // take turns (takeTurns).
         const int groups = row.multiplies() ? kTurns : static_cast<int>(row.options.size()) - 1;
@@ -915,7 +913,7 @@ void addChoices(const PwHost* host, const std::vector<xm::ManifestChoice>& lines
         if (row.multiplies())
             row.factor.add(host, page, row.label, row.steps);
         else
-            host->choice(page, row.label.c_str(), &row.index, row.names.data(), static_cast<int>(row.names.size()));
+            xm::modules::addChoice(host, page, row.label, &row.index, row.options);
         const char* const line = row.multiplies() ? xm::modules::kFactorChoiceLine : "The game's own value first; another one is set while chosen.";
         host->describe(page, xm::modules::describedOr(row.label, line));
     }

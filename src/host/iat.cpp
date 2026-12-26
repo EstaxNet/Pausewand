@@ -3,6 +3,7 @@
 
 #include "host/iat.hpp"
 #include "host/log.hpp"
+#include "core/executable.hpp"
 
 #include <windows.h>
 
@@ -13,7 +14,7 @@ namespace xm {
 bool patchImport(const char* dll, const char* name, unsigned short ordinal, void* replacement, void** original, void* module)
 {
     auto* base = static_cast<BYTE*>(module ? module : GetModuleHandleW(nullptr));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto* nt = executable::headers(reinterpret_cast<std::uintptr_t>(base));
     const auto& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!imports.VirtualAddress)
         return false;

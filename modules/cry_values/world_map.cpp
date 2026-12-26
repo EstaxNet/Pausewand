@@ -15,6 +15,7 @@
 #include "core/i18n.hpp"
 #include "../common/executable_path.hpp"
 #include "core/lower_case.hpp"
+#include "core/text_pieces.hpp"
 #include "../common/map_page.hpp"
 #include "../common/map_tiles.hpp"
 #include "../common/module.hpp"
@@ -45,7 +46,6 @@ using Line = xm::cry::WorldMap;
 
 constexpr int kMostSplit = 9;                         // a split DDS's parts .dds.1 to .dds.9
 constexpr auto kThingsEvery = std::chrono::seconds(10);       // the map states and things lines asked again
-constexpr double kAboveGround = 0.5;                  // a teleport lands this high over the point (metres)
 
 using xm::modules::g_host;
 using xm::modules::say;
@@ -103,17 +103,6 @@ std::vector<std::uint8_t> readTile(const xm::cry::Pak& pak, const Line& line, in
         return {}; // split, but no level of that size
     auto rgba = xm::cry::decodeDds(*header, w, h, error); // not split: the whole texture in the .dds
     return w == line.tile && h == line.tile ? rgba : std::vector<std::uint8_t>{};
-}
-
-// The value of attribute `name` in an XML element's text; "" without.
-std::string attribute(std::string_view element, std::string_view name)
-{
-    const std::string key = " " + std::string(name) + "=\"";
-    const std::size_t at = element.find(key);
-    if (at == std::string_view::npos)
-        return {};
-    const std::size_t start = at + key.size(), end = element.find('"', start);
-    return end == std::string_view::npos ? std::string() : std::string(element.substr(start, end - start));
 }
 
 // Each element `<tag ...>` of an XML text, its attributes' text.
@@ -198,7 +187,7 @@ std::unordered_map<std::string, std::string> readTable(const std::string& path, 
     xm::cry::Pak pak;
     if (!path.empty() && pak.open(besideExecutable(path), error))
         if (const auto table = pak.read(file))
-            elements(*table, tag, [&](std::string_view row) { found[attribute(row, from)] = attribute(row, to); });
+            elements(*table, tag, [&](std::string_view row) { found[xm::xmlAttribute(row, from)] = xm::xmlAttribute(row, to); });
     return found;
 }
 
@@ -224,12 +213,12 @@ std::vector<mappage::Place> readPlaces(const Line& line)
         return found != table.end() ? found->second : std::string();
     };
     const auto add = [&](std::string_view object) {
-        if (attribute(object, "Type") != "POI" || attribute(object, "Name").starts_with("test_")) // the makers' own trials, left in the level
+        if (xm::xmlAttribute(object, "Type") != "POI" || xm::xmlAttribute(object, "Name").starts_with("test_")) // the makers' own trials, left in the level
             return;
-        const std::string type = labelIn(types, attribute(object, "POITypeId"));
+        const std::string type = labelIn(types, xm::xmlAttribute(object, "POITypeId"));
         std::size_t kind = 0; // the travel points', then each map pin line's
         std::string unnamed = "Fast travel point"; // translated when shown
-        if (attribute(object, "IsFastTravel") != "1") {
+        if (xm::xmlAttribute(object, "IsFastTravel") != "1") {
             const auto shows = [&](const xm::syntax::PinKind& k) {
                 return std::ranges::any_of(k.types, [&](const std::string& key) { return xm::lowered(type) == xm::lowered(g_pins->names + key); });
             };
@@ -240,7 +229,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
             unnamed = shown->label;
         }
         double xyz[3] = {};
-        const std::string pos = attribute(object, "Pos"); // "x,y,z"
+        const std::string pos = xm::xmlAttribute(object, "Pos"); // "x,y,z"
         const char* at = pos.data();
         const char* end = pos.data() + pos.size();
         for (double& value : xyz) {
@@ -249,10 +238,10 @@ std::vector<mappage::Place> readPlaces(const Line& line)
                 return;
             at = next < end && *next == ',' ? next + 1 : next;
         }
-        std::string name = textOf(attribute(object, "CustomLabel"));
+        std::string name = textOf(xm::xmlAttribute(object, "CustomLabel"));
         if (name.empty())
-            name = textOf(kind ? type : labelIn(locations, attribute(object, "LocationId")));
-        mappage::Place place{pointOf(line, xyz[0], xyz[1]), xyz[0], xyz[1], xyz[2] + kAboveGround, true, name.empty() ? unnamed : name};
+            name = textOf(kind ? type : labelIn(locations, xm::xmlAttribute(object, "LocationId")));
+        mappage::Place place{pointOf(line, xyz[0], xyz[1]), xyz[0], xyz[1], xyz[2] + mappage::kAboveGround, true, name.empty() ? unnamed : name};
         place.kind = kind;
         place.uncovered = !(g_pins && g_pins->states); // with a map states line, until the game says it is known
         places.push_back(std::move(place));
@@ -343,7 +332,7 @@ std::vector<mappage::Place> readThings(std::size_t layer, std::size_t kind)
             if (!(numbers >> x >> y >> z))
                 continue;
             const std::string name = title < row.size() ? row.substr(title + 1, state - title - 1) : std::string();
-            mappage::Place place{pointOf((*g_lines)[layer], x, y), x, y, z + kAboveGround, true, name.empty() ? line.label : name};
+            mappage::Place place{pointOf((*g_lines)[layer], x, y), x, y, z + mappage::kAboveGround, true, name.empty() ? line.label : name};
             place.kind = kind;
             place.taken = line.ends && state < row.size() && row.substr(state + 1) == "done";
             places.push_back(std::move(place));
@@ -472,7 +461,7 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
     source.uncovers = pins && pins->states;
     if (pins)
         for (const xm::syntax::PinKind& kind : pins->kinds)
-            source.kinds.push_back({kind.label, mappage::kPinColour, false, kind.icon});
+            source.kinds.push_back(mappage::pinKind(kind));
     for (const xm::cry::MapThings& line : things) {
         mappage::Kind kind{line.label, mappage::kThingColour, false, line.icon};
         kind.progress = line.ends;

@@ -16,7 +16,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <limits>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace xm::modules::freecam {
@@ -27,17 +28,34 @@ inline constexpr float kTurn = 90;                            // degrees a secon
 inline constexpr float kMouseDegrees = 0.07f;                 // degrees per Raw Input count
 inline constexpr float kMostPitch = 89;                       // degrees, up or down
 inline constexpr float kRadiansPerDegree = 3.14159265f / 180;
+
+// What the player reads, the same in every kit: under the switches, and when one turns off by itself.
+inline constexpr const char* kLine = "The view leaves the character: the mouse turns it as the game's camera, the game's movement keys move it "
+                                     "along the view (jump up, crouch down, sprint faster).";
+inline constexpr const char* kFlyLine = "The character flies with the game's own keys: moving along the view, jump (or E) up, "
+                                        "crouch (or Q) down, sprint faster.";
+inline constexpr const char* kNotAvailable = "Free camera not available in this game";
+inline constexpr const char* kTakenBack = "Free camera turned off: the game took its view back";
+inline constexpr const char* kOffToFly = "Free camera turned off: flying is on";
+inline constexpr const char* kFlyOff = "Fly turned off: the free camera is on";
 // Keys by position (scan codes), for a key the player's bindings do not give.
 inline constexpr UINT kForwardScan = 0x11, kBackScan = 0x1F, kLeftScan = 0x1E, kRightScan = 0x20, kUpScan = 0x12, kDownScan = 0x10;
 
-// The seconds since `last`, which becomes now, `most` at most (a long wait: no leap): a driver's frame.
-inline float frameSeconds(std::chrono::steady_clock::time_point& last, float most = std::numeric_limits<float>::infinity())
-{
-    const auto now = std::chrono::steady_clock::now();
-    const float seconds = std::chrono::duration<float>(now - last).count();
-    last = now;
-    return std::min(seconds, most);
-}
+// A driver's frames (a camera, a flight): each waited for, then its length.
+class Frames {
+public:
+    static constexpr float kLongest = 0.1f; // seconds: a longer frame (a load, the game in the background) moves this much: no leap
+
+    float next()
+    {
+        std::this_thread::sleep_for(kFrame);
+        const auto now = std::chrono::steady_clock::now();
+        return std::min(std::chrono::duration<float>(now - std::exchange(last_, now)).count(), kLongest);
+    }
+
+private:
+    std::chrono::steady_clock::time_point last_ = std::chrono::steady_clock::now();
+};
 
 // While a camera is driven: the keyboard and mouse kept from the game, and sleeps of a frame that last one (a 1 ms timer,
 // not Windows' 15.6 ms ticks rounded up). Always given back together.

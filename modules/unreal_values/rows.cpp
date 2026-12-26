@@ -8,6 +8,7 @@
 #include "rows.hpp"
 
 #include "../common/action_choice.hpp"
+#include "../common/page_rows.hpp"
 
 #include <pausewand.h>
 
@@ -108,8 +109,9 @@ const PwHost* recorder(const PwHost* real)
                           }});
     };
     g_recorder.choice = [](PwPage*, const char* label, int* value, const char* const* names, int count) { // a choice line's
-        g_rows.push_back({g_switchChoices.contains(label) ? kSwitch : kOnce, label, [label = std::string(label), value, names, count](const PwHost& h, PwPage* p) {
-                              h.choice(p, label.c_str(), value, names, count);
+        g_rows.push_back({g_switchChoices.contains(label) ? kSwitch : kOnce, label,
+                          [label = std::string(label), value, options = std::vector<std::string>(names, names + count)](const PwHost& h, PwPage* p) {
+                              xm::modules::addChoice(&h, p, label, value, options);
                           }});
     };
     g_recorder.factor = [](PwPage*, const char* label, float* value, const float* steps, int count) { // a multiplier's

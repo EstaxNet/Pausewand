@@ -291,7 +291,7 @@ void Inventory::buildListed(Reader& ue)
     const Answers names = askTexts(ue, {"KismetStringLibrary", "Conv_StringToName", {}}, ids);
     if (!allNamed || names.blocks.empty() || std::ranges::all_of(titles, &std::string::empty)) {
         access_.log("inventory: listed items not readable");
-        setStatus(tr("Catalog not readable in this game version"));
+        setStatus(tr(kNoCatalog));
         return;
     }
     listedNames_.assign(ids.size(), {});

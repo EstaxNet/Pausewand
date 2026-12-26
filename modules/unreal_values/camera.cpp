@@ -9,6 +9,7 @@
 #include "unreal/calls.hpp"
 #include "../common/free_camera.hpp"
 #include "core/lower_case.hpp"
+#include "unreal/attachment.hpp"
 
 #include <windows.h>
 #include <timeapi.h>
@@ -450,7 +451,7 @@ private:
             const bool cameraWins = !hadCamera_;
             turnOff(cameraWins ? switches_.fly : switches_.freeCamera);
             (cameraWins ? wantFly : wantCamera) = false;
-            notify_(xm::tr(cameraWins ? "Fly turned off: the free camera is on" : "Free camera turned off: flying is on"));
+            notify_(xm::tr(cameraWins ? freecam::kFlyOff : freecam::kOffToFly));
         }
         hadCamera_ = wantCamera;
     }
@@ -572,7 +573,7 @@ private:
         if (!where || !look || !spawn || !finish || !cameraClass || !call(manager, *where, "GetCameraLocation") ||
             !call(manager, *look, "GetCameraRotation")) {
             log_("camera: the engine functions of the free camera are not all there");
-            notify_(xm::tr("Free camera not available in this game"));
+            notify_(xm::tr(freecam::kNotAvailable));
             return;
         }
         location_ = readVec(*where, "ReturnValue");
@@ -685,8 +686,8 @@ private:
     // `place` moved `distance` as the keys ask: along `look` (its pitch and yaw, in degrees), to the side, straight up.
     static void moveAlong(Vec& place, const Vec& look, const Axes& axes, double distance)
     {
-        constexpr double kRadians = 3.14159265358979 / 180.0;
-        const double p = look.x * kRadians, y = look.y * kRadians;
+        using xm::unreal::kRadiansPerDegree;
+        const double p = look.x * kRadiansPerDegree, y = look.y * kRadiansPerDegree;
         place.x += (axes.forward * std::cos(p) * std::cos(y) - axes.side * std::sin(y)) * distance;
         place.y += (axes.forward * std::cos(p) * std::sin(y) + axes.side * std::cos(y)) * distance;
         place.z += (axes.forward * std::sin(p) + axes.up) * distance;

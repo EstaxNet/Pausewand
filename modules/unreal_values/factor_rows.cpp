@@ -7,6 +7,7 @@
 #include "rows.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/module.hpp"
+#include "../common/page_rows.hpp"
 #include "../common/rate_names.hpp"
 
 #include <pausewand.h>
@@ -32,11 +33,9 @@ struct Row {
 std::mutex g_lock;       // guards g_rows: rows are added while the follower runs
 std::deque<Row> g_rows;  // a deque: a row never moves, the host points into it
 
-// A regen's rates and their texts: kept for as long as the module lives, the host points to them.
+// A regen's rates: kept for as long as the module lives, the host points to the one chosen.
 struct Rates {
     std::vector<float> percents; // 0 first: Off
-    std::vector<std::string> names;
-    std::vector<const char*> options;
     int chosen = 0;              // the menu's (read through atomic_ref)
     float* value = nullptr;      // the holder's (written through atomic_ref)
 };
@@ -55,10 +54,7 @@ void addRates(const PwHost* host, PwPage* page, const std::string& label, float*
     row.percents.push_back(0.0f);
     for (const double rate : rates)
         row.percents.push_back(static_cast<float>(rate));
-    row.names = xm::modules::rateNames(rates);
-    for (const std::string& name : row.names)
-        row.options.push_back(name.c_str());
-    host->choice(page, label.c_str(), &row.chosen, row.options.data(), static_cast<int>(row.options.size()));
+    xm::modules::addChoice(host, page, label, &row.chosen, xm::modules::rateNames(rates));
     host->describe(page, xm::modules::describedOr(label, ""));
     if (g_rows.size() + g_rates.size() == 1)
         follow();

@@ -5,6 +5,7 @@
 
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
+#include "core/text_pieces.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -506,25 +507,17 @@ namespace {
 std::map<std::string, std::vector<std::string>> keyboardControls(std::string_view xml, bool ownOnly)
 {
     std::map<std::string, std::vector<std::string>> found;
-    const auto attribute = [](std::string_view tag, std::string_view name) -> std::string {
-        const std::string key = std::string(" ") + std::string(name) + "=\"";
-        const std::size_t at = tag.find(key);
-        if (at == std::string_view::npos)
-            return {};
-        const std::size_t from = at + key.size(), to = tag.find('"', from);
-        return to == std::string_view::npos ? std::string{} : std::string(tag.substr(from, to - from));
-    };
     for (std::size_t at = xml.find("<superaction "); at != std::string_view::npos; at = xml.find("<superaction ", at + 1)) {
         const std::size_t open = xml.find('>', at), close = xml.find("</superaction>", at);
         if (open == std::string_view::npos || close == std::string_view::npos)
             break;
         const std::string_view head = xml.substr(at, open - at), body = xml.substr(open, close - open);
-        if (ownOnly && attribute(head, "controller") != "keyboard")
+        if (ownOnly && xmlAttribute(head, "controller") != "keyboard")
             continue;
-        std::vector<std::string>& keys = found[attribute(head, "name")];
+        std::vector<std::string>& keys = found[xmlAttribute(head, "name")];
         for (std::size_t c = body.find("<control "); c != std::string_view::npos; c = body.find("<control ", c + 1)) {
             const std::string_view control = body.substr(c, body.find('>', c) - c);
-            if (const std::string input = attribute(control, "input"); !input.empty() && (ownOnly || attribute(control, "controller") == "keyboard"))
+            if (const std::string input = xmlAttribute(control, "input"); !input.empty() && (ownOnly || xmlAttribute(control, "controller") == "keyboard"))
                 keys.push_back(input);
         }
     }

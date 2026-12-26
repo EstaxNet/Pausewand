@@ -47,6 +47,22 @@ std::string readString(const Access& access, const std::uint8_t* bytes)
     return narrowed(text);
 }
 
+std::string categoryOfClass(const std::string& name, const std::string& base)
+{
+    std::size_t prefix = 0, suffix = 0;
+    while (prefix < name.size() && prefix < base.size() && name[prefix] == base[prefix])
+        ++prefix;
+    while (suffix < name.size() - prefix && suffix < base.size() && name[name.size() - 1 - suffix] == base[base.size() - 1 - suffix])
+        ++suffix;
+    // Cut between words only: "ItemFoodDataAsset" and "ItemDataAsset" share "eDataAsset", not just "DataAsset".
+    while (prefix > 0 && prefix < name.size() && !std::isupper(static_cast<unsigned char>(name[prefix])))
+        --prefix;
+    while (suffix > 0 && !std::isupper(static_cast<unsigned char>(name[name.size() - suffix])))
+        --suffix;
+    const std::string middle = name.substr(prefix, name.size() - prefix - suffix);
+    return middle.empty() ? "Other" : middle;
+}
+
 namespace {
 
 // The marker Unreal shows for a text whose translation is missing: an item left over from development.
@@ -66,24 +82,6 @@ std::string categoryOf(const std::string& tag)
         return "Other";
     const auto second = tag.find('.', first + 1);
     return second == std::string::npos ? tag.substr(0, first) : tag.substr(first + 1, second - first - 1);
-}
-
-// A definition's category from its class, when its tag has no parts: what the subclass adds to the catalog class's
-// name ("ItemFoodDataAsset" under "ItemDataAsset": "Consumable").
-std::string categoryOfClass(const std::string& name, const std::string& base)
-{
-    std::size_t prefix = 0, suffix = 0;
-    while (prefix < name.size() && prefix < base.size() && name[prefix] == base[prefix])
-        ++prefix;
-    while (suffix < name.size() - prefix && suffix < base.size() && name[name.size() - 1 - suffix] == base[base.size() - 1 - suffix])
-        ++suffix;
-    // Cut between words only: "ItemFoodDataAsset" and "ItemDataAsset" share "eDataAsset", not just "DataAsset".
-    while (prefix > 0 && prefix < name.size() && !std::isupper(static_cast<unsigned char>(name[prefix])))
-        --prefix;
-    while (suffix > 0 && !std::isupper(static_cast<unsigned char>(name[name.size() - suffix])))
-        --suffix;
-    const std::string middle = name.substr(prefix, name.size() - prefix - suffix);
-    return middle.empty() ? "Other" : middle;
 }
 
 // A field of a structure or class (and its parents) by name: exact, with underscores read as spaces, or the start of a
@@ -370,7 +368,7 @@ void Inventory::buildCatalog(Reader& ue)
     if (tagOffset < 0 || titleOffset < 0 || !toString) {
         access_.log(std::format("inventory: catalog not readable ({} {} {}, Conv_TextToString {})", manifest_.catalogClass,
                                 manifest_.tagField, manifest_.titleField, toString ? "found" : "missing"));
-        setStatus(tr("Catalog not readable in this game version"));
+        setStatus(tr(kNoCatalog));
         return;
     }
 
@@ -645,7 +643,7 @@ void Inventory::buildRows(Reader& ue)
     if (!id || !definition || !quantity) {
         access_.log(std::format("inventory: rows not readable ({} tables of {}, fields {} {} {})", tables.size(), manifest_.catalogClass,
                                 id ? "id" : "-", definition ? "definition" : "-", quantity ? "quantity" : "-"));
-        setStatus(tr("Catalog not readable in this game version"));
+        setStatus(tr(kNoCatalog));
         return;
     }
     rowSize_ = ue.structSize(rowStruct);
@@ -738,7 +736,7 @@ void Inventory::readRows(Reader& ue, std::uintptr_t inventory)
         if (!field || !access_.read(inventory + static_cast<std::uintptr_t>(field->offset), &data, 8) ||
             !access_.read(inventory + static_cast<std::uintptr_t>(field->offset) + 8, &count, 4))
             continue;
-        for (std::int32_t i = 0; i < std::clamp(count, 0, 10000); ++i) {
+        for (std::int32_t i = 0; i < std::clamp(count, 0, kMostCarried); ++i) {
             const std::uintptr_t entry = data + stride * static_cast<std::uintptr_t>(i);
             std::uintptr_t itemClass = 0;
             std::int32_t quantity = 0;
@@ -829,7 +827,7 @@ std::optional<std::vector<CatalogItem>> Inventory::namesOf(Reader& ue, const Man
         access_.log(std::format("inventory: rows not readable ({} tables of {}, title {}, id {})", tables.size(), source.catalogClass,
                                 title ? title->type : "-", idRead ? "ok" : "not a name"));
         if (section == 0)
-            setStatus(tr("Catalog not readable in this game version"));
+            setStatus(tr(kNoCatalog));
         return std::nullopt;
     }
     if (section == 0)
@@ -1055,7 +1053,7 @@ void Inventory::readCarried(Reader& ue)
     access_.read(inventory + static_cast<std::uintptr_t>(arrayOffset) + 8, &count, 4);
     std::unordered_map<std::uintptr_t, CarriedItem> items;
     std::vector<std::uintptr_t> order;
-    for (std::int32_t i = 0; i < std::clamp(count, 0, 10000); ++i) {
+    for (std::int32_t i = 0; i < std::clamp(count, 0, kMostCarried); ++i) {
         std::uintptr_t item = 0;
         access_.read(data + 8 * static_cast<std::uintptr_t>(i), &item, 8);
         if (item && !items.contains(item)) {
@@ -1117,7 +1115,7 @@ void Inventory::readEntries(Reader& ue, std::uintptr_t inventory)
         std::memcpy(&count, array.data() + 8, 4);
         const auto titles = titlesCopy();
         const auto size = static_cast<std::uintptr_t>(manifest_.itemSize);
-        for (std::int32_t i = 0; i < std::clamp(count, 0, 10000); ++i) {
+        for (std::int32_t i = 0; i < std::clamp(count, 0, kMostCarried); ++i) {
             const std::uintptr_t entry = data + size * static_cast<std::uintptr_t>(i);
             std::uintptr_t definition = 0;
             std::int32_t quantity = 0;

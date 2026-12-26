@@ -5,6 +5,7 @@
 
 #include "core/pattern.hpp"
 #include "core/read_number.hpp"
+#include "core/text_pieces.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -1103,18 +1104,6 @@ std::optional<Foes> foesOf(std::vector<std::string> words)
     return Foes{*magic, *lists, *partList, kindIs->first, kindIs->second, *data, *think, *npc};
 }
 
-// "a:b:c..." split at that character.
-std::vector<std::string> partsOf(const std::string& text, char separator)
-{
-    std::vector<std::string> parts;
-    for (std::size_t start = 0; start <= text.size();) {
-        const std::size_t end = std::min(text.find(separator, start), text.size());
-        parts.push_back(text.substr(start, end - start));
-        start = end + 1;
-    }
-    return parts;
-}
-
 std::vector<std::string> colonParts(const std::string& text)
 {
     return partsOf(text, ':');
@@ -1159,6 +1148,15 @@ std::optional<FoeSummon> foeSummonOf(std::vector<std::string> words)
     return line;
 }
 
+// "n" or "n-m", its first and last number; none when it is neither.
+std::optional<std::pair<std::uint32_t, std::uint32_t>> rangeOf(std::string_view text)
+{
+    const std::size_t dash = text.find('-');
+    const auto first = wholeNumber<std::uint32_t>(text.substr(0, dash));
+    const auto last = dash == std::string_view::npos ? first : wholeNumber<std::uint32_t>(text.substr(dash + 1));
+    return first && last && *first <= *last ? std::optional(std::pair(*first, *last)) : std::nullopt;
+}
+
 // A treasurefiles line, "<path with {a} {b} {c} {d}> <ranges a> <ranges b> <ranges c> <ranges d>", each ranges "n" or
 // "n-m", comma-separated; none when it does not read.
 std::optional<TreasureFiles> treasureFilesOf(const std::vector<std::string>& words)
@@ -1168,16 +1166,11 @@ std::optional<TreasureFiles> treasureFilesOf(const std::vector<std::string>& wor
         return std::nullopt;
     TreasureFiles files{words[0], {}};
     for (std::size_t letter = 0; letter < 4; ++letter)
-        for (std::size_t start = 0; start <= words[letter + 1].size();) {
-            const std::size_t end = std::min(words[letter + 1].find(',', start), words[letter + 1].size());
-            const std::string part = words[letter + 1].substr(start, end - start);
-            start = end + 1;
-            const std::size_t dash = part.find('-');
-            const auto low = wholeNumber<std::uint32_t>(part.substr(0, dash));
-            const auto high = dash == std::string::npos ? low : wholeNumber<std::uint32_t>(part.substr(dash + 1));
-            if (!low || !high || *low > *high || *high > kMostNumber)
+        for (const std::string& part : partsOf(words[letter + 1], ',')) {
+            const auto range = rangeOf(part);
+            if (!range || range->second > kMostNumber)
                 return std::nullopt;
-            files.ranges[letter].emplace_back(*low, *high);
+            files.ranges[letter].push_back(*range);
         }
     return files;
 }
@@ -1318,16 +1311,14 @@ std::optional<std::vector<std::uint32_t>> numbersOf(std::string_view text, std::
         return std::nullopt;
     std::vector<std::uint32_t> numbers;
     for (const std::string_view part : *parts) {
-        const std::size_t dash = part.find('-');
-        const auto first = wholeNumber<std::uint32_t>(part.substr(0, dash));
-        const auto last = dash == std::string_view::npos ? first : wholeNumber<std::uint32_t>(part.substr(dash + 1));
-        if (!first || !last || *last < *first || numbers.size() + (*last - *first) >= most) {
+        const auto range = rangeOf(part);
+        if (!range || numbers.size() + (range->second - range->first) >= most) {
             why = std::format("{}: a number or a range, at most {} numbers", part, most);
             return std::nullopt;
         }
-        for (std::uint32_t n = *first;; ++n) { // stops at last: n <= last never fails at the type's most
+        for (std::uint32_t n = range->first;; ++n) { // stops at the last: n <= last never fails at the type's most
             numbers.push_back(n);
-            if (n == *last)
+            if (n == range->second)
                 break;
         }
     }

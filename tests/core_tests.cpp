@@ -4,6 +4,7 @@
 #include "core/anticheat.hpp"
 #include "core/mod_loader.hpp"
 #include "core/build.hpp"
+#include "core/executable.hpp"
 #include "core/i18n.hpp"
 #include "core/log_codes.hpp"
 #include "unreal/manifest.hpp"
@@ -36,18 +37,24 @@
 #include "core/detour.hpp"
 #include "red4/bindings.hpp"
 #include "red4/manifest.hpp"
+#include "red4/native.hpp"
 #include "red4/city_map.hpp"
 #include "red4/resources.hpp"
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
 #include "../modules/common/given_choice.hpp"
+#include "../modules/common/grid_refresh.hpp"
+#include "../modules/common/held_value.hpp"
+#include "../modules/common/map_page.hpp"
 #include "../modules/common/overlay_rules.hpp"
 #include "../modules/common/action_choice.hpp"
 #include "core/lower_case.hpp"
+#include "core/text_pieces.hpp"
 #include "../modules/common/page_rows.hpp"
 #include "../modules/common/positions.hpp"
 #include "../modules/common/work_queue.hpp"
 #include "../modules/unreal_values/place_bytes.hpp"
+#include "../modules/unreal_values/rows.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/outline.hpp"
 #include "unreal/containers.hpp"
@@ -76,6 +83,10 @@
 #include <string>
 #include <span>
 #include <vector>
+
+#undef near // windows.h's, names used here
+#undef far
+#undef small
 
 using namespace xm;
 
@@ -6220,6 +6231,92 @@ void givenChoices()
     CHECK(xm::syntax::fill("{a} {b} {a}", {{"a", "x{a}"}, {"b", "2"}}) == "x{a} 2 x{a}");
 }
 
+// A value held while its switch is on, and when an open grid reads again.
+void heldAndRefreshed()
+{
+    xm::modules::HeldValue<int> held;
+    std::optional<int> game = 5; // none: the object is not made
+    bool takes = true;
+    int writes = 0;
+    const auto pass = [&](bool on) {
+        held.pass(on, 9, [&] { return game; }, [&](int value) {
+            ++writes;
+            if (!game || !takes)
+                return false;
+            game = value;
+            return true;
+        });
+    };
+    CHECK(!held.given());
+    pass(false);
+    CHECK((game == 5 && writes == 0 && !held.given()));
+    pass(true), pass(true);
+    CHECK((game == 9 && writes == 1 && held.given()));
+    game = 6; // the game's again: held again, its first one kept
+    pass(true);
+    CHECK((game == 9 && writes == 2));
+    takes = false;
+    pass(false);
+    CHECK((game == 9 && held.given())); // refused: tried again
+    takes = true;
+    pass(false), pass(false);
+    CHECK((game == 5 && !held.given() && writes == 4)); // given back once
+    game = 9; // already the line's when switched on: nothing of the game's to give back
+    pass(true), pass(false);
+    CHECK((game == 9 && writes == 4));
+    game.reset();
+    pass(true);
+    CHECK(!held.given()); // not made yet
+    game = 7;
+    pass(true);
+    game.reset();
+    pass(false);
+    CHECK(!held.given()); // gone meanwhile: nothing left to give back to
+    game = 8;
+    pass(false);
+    CHECK(game == 8);
+
+    xm::modules::GridRefresh grid(1000);
+    constexpr long long open = xm::modules::GridRefresh::kOpenMs;
+    CHECK((!grid.due(0) && !grid.due(50'000))); // never asked
+    grid.ask(50'000);
+    CHECK(grid.due(50'000));
+    grid.read(50'000);
+    CHECK((!grid.due(50'999) && grid.due(51'000)));
+    grid.readAtOnce();
+    CHECK((grid.due(50'001) && grid.due(50'000 + open - 1) && !grid.due(50'000 + open))); // closed since
+}
+
+// Pieces of a text, and the running program's own code found through its headers.
+int codeToFind() { return 0x5A17C0DE; }
+
+void piecesAndSections()
+{
+    CHECK((xm::partsOf("a\t\tb", '\t') == std::vector<std::string>{"a", "", "b"} && xm::partsOf("", '\n') == std::vector<std::string>{""}));
+    const std::string_view element = R"(<item kindname="k" name = "x y" empty="" bare=1 cut="z)";
+    CHECK((xm::xmlAttribute(element, "name") == "x y" && xm::xmlAttribute(element, "kindname") == "k"));
+    CHECK((xm::xmlAttribute(element, "empty").empty() && xm::xmlAttribute(element, "bare").empty() && xm::xmlAttribute(element, "cut").empty() &&
+           xm::xmlAttribute(element, "none").empty() && xm::xmlAttribute("name=\"first\"", "name") == "first"));
+
+    const std::uintptr_t base = xm::executable::base();
+    const auto [first, last] = xm::executable::extent(base);
+    CHECK((first == base && last > first && xm::executable::extent(0) == std::pair<std::uintptr_t, std::uintptr_t>(0, 0)));
+    const auto code = reinterpret_cast<std::uintptr_t>(&codeToFind);
+    bool seen = false;
+    xm::executable::eachCodeRegion(base, [&](std::span<const std::uint8_t> region) {
+        const auto at = reinterpret_cast<std::uintptr_t>(region.data());
+        return seen = code >= at && code < at + region.size();
+    });
+    CHECK((codeToFind() != 0 && seen));
+
+    // An address file's entry: section and offset, refused when written otherwise.
+    const std::string entries = "{ \"hash\": \"12\", \"offset\": \"0001:00000010\" }, { \"symbol\": \"a::B\", \"offset\": \"9999:00000010\" }, "
+                                "{ \"hash\": \"13\" }, { \"hash\": \"14\", \"offset\": \"1:10\" }";
+    CHECK((xm::red4::entryAddress(entries, xm::red4::idKey(12)) == base + xm::executable::sections(base)[0].VirtualAddress + 0x10));
+    CHECK((xm::red4::entryAddress(entries, xm::red4::symbolKey("a::B")) == 0 && xm::red4::entryAddress(entries, xm::red4::idKey(13)) == 0 &&
+           xm::red4::entryAddress(entries, xm::red4::idKey(14)) == 0 && xm::red4::entryAddress(entries, xm::red4::idKey(15)) == 0));
+}
+
 void sharedPageRows()
 {
     static const PwHost host = pagesHost();
@@ -6227,7 +6324,6 @@ void sharedPageRows()
     using namespace xm::modules;
     namespace saved = xm::modules::positions;
 
-    CHECK((partsOf("a\t\tb", '\t') == std::vector<std::string>{"a", "", "b"} && partsOf("", '\n') == std::vector<std::string>{""}));
     g_keptFiles["lines"] = "one\ntwo\n";
     CHECK((storedLines(&host, "lines") == std::vector<std::string>{"one", "two", ""} && storedLines(&host, "none").empty()));
 
@@ -6261,6 +6357,26 @@ void sharedPageRows()
     eachPicked(picked, std::size(picked), shown, [&](int item) { sum = sum * 100 + item; });
     CHECK(sum == 3010); // those there, in the order picked
     CHECK((counted("Apple", 1) == "Apple" && counted("Apple", 3) == "Apple x3" && lowered("BP_Tree 2") == "bp_tree 2"));
+
+    CHECK((tileCount(3) == "x 3" && tileCount(0).empty() && tileCount(-1).empty()));
+    static std::vector<std::string> offered;
+    static int chosen = 1;
+    PwHost choosing = pagesHost();
+    choosing.choice = [](PwPage*, const char* label, int* index, const char* const* options, int count) {
+        offered.assign(options, options + count);
+        offered.push_back(std::format("{} {}", label, *index));
+    };
+    addChoice(&choosing, nullptr, "Regen", &chosen, {"x1", "x2"});
+    CHECK((offered == std::vector<std::string>{"x1", "x2", "Regen 1"}));
+    // The Unreal kit keeps its rows and gives them to the menu later: the options are gone by then.
+    offered.clear();
+    char kept[] = "x1";
+    const char* options[] = {kept, "x2"};
+    rows::recorder(&choosing)->choice(nullptr, "Regen", &chosen, options, 2);
+    kept[1] = '9', options[1] = "gone";
+    CHECK(offered.empty());
+    rows::show(nullptr, {}, {});
+    CHECK((offered == std::vector<std::string>{"x1", "x2", "Regen 1"}));
 
     WorkQueue queue;
     std::string ran;
@@ -6312,6 +6428,8 @@ int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0); // a failed check is seen even if a later one crashes
     givenChoices();
+    heldAndRefreshed();
+    piecesAndSections();
     sharedPageRows();
     codedLog();
     fieldOfViewBlend();

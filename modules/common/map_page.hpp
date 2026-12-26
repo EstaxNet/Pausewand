@@ -106,9 +106,20 @@ struct Source {
     std::string unreachable = "No teleport into or out of a dungeon or a cave: only between places of the open map";
 };
 
+// A teleport to a point of the map lands this high over it, in metres.
+inline constexpr double kAboveGround = 0.5;
+
 inline constexpr std::uint32_t kPinColour = 0xFFE8C070; // ABGR: the game's own pins: one colour, told apart by their icons
 inline constexpr std::uint32_t kThingColour = 0xFF5FC8F0; // ABGR: the things to take (chests), apart from the pins
 inline constexpr std::uint32_t kRouteColour = 0xFF2080FF; // ABGR: the route's orange, apart from the character's yellow
+
+// A map pin line's kind: the game's own pins of its types, counted "done/all" when it says they are done.
+inline Kind pinKind(const xm::syntax::PinKind& line)
+{
+    Kind kind{line.label, kPinColour, false, line.icon};
+    kind.progress = line.ends;
+    return kind;
+}
 
 // The route's first stop where the overlay sees it (Source::guide), its name and how many stops are left with it.
 struct Goal {

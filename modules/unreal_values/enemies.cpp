@@ -15,12 +15,12 @@
 #include "unreal/calls.hpp"
 #include "unreal/enemies.hpp"
 #include "../common/module.hpp"
+#include "../common/page_rows.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -46,7 +46,7 @@ bool g_superDamage = false;
 std::atomic<bool> g_superDamageOn = false; // the switch just turned on: what was seen before is forgotten
 constexpr unsigned long long kNoSetLookMs = 10000; // a character found without a health object: looked at again after this
 constexpr std::size_t kMostKnownCharacters = 4096; // the characters' health objects kept, at most
-constexpr double kKillRangeCm = 4000; // Kill nearby enemies: within 40 m (its description says so)
+constexpr double kKillRangeCm = xm::modules::kKillRange * objects::kCmPerMetre;
 
 // The holder's thread only.
 struct State {
@@ -426,7 +426,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
         // alive): not offered then.
         if (g_hostiles || !line.tag.empty()) {
             host->action(page, "Kill nearby enemies", [](void*) { s_holder->run(killNearby); }, nullptr);
-            host->describe(page, xm::modules::describedOr("Kill nearby enemies", "Every enemy within 40 m dies, through the game's own death."));
+            host->describe(page, xm::modules::describedOr("Kill nearby enemies", xm::modules::kKillNearbyLine));
         }
     }
     // One look waiting at most, ten times a second while a switch is on; the holder runs it with the character of now.

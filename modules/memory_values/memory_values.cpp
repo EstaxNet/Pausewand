@@ -20,6 +20,7 @@
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/held_value.hpp"
 #include "../common/rate_names.hpp"
 #include "../common/fov.hpp"
 #include "../common/sections.hpp"
@@ -68,33 +69,9 @@ bool g_menuHolds = false;
 struct HeldState {
     bool on = false;                  // the menu's switch (read through atomic_ref)
     bool* follows = nullptr;          // a patch line's switch of the same label, instead
-    std::optional<std::uint32_t> own; // the game's own, the first value seen that is not the line's (the worker's)
-    bool given = false;               // the line's value is in the game (the worker's)
+    xm::modules::HeldValue<std::uint32_t> value; // the worker's
 };
 std::unique_ptr<HeldState[]> g_held;
-
-// A bit:<n>[,<n>...] hold: only those bits kept set, their own states given back when off, the byte's others as they are.
-void applyBitHold(const xm::memory::Hold& line, HeldState& held, bool on)
-{
-    const auto now = valueAt(line.place, xm::memory::Kind::Byte);
-    if (!now)
-        return; // not made yet (a load)
-    const std::uint32_t mask = line.bits;
-    const std::uint32_t bits = *now & mask;
-    if (!on) {
-        if (held.given && held.own && bits != *held.own &&
-            !setValue(line.place, xm::memory::Kind::Byte, (*now & ~mask) | *held.own))
-            return; // the write failed: tried again at the next pass
-        held.given = false;
-        held.own.reset();
-        return;
-    }
-    if (!held.own && bits != mask) // already all set when switched on: the game's own taken when it differs
-        held.own = bits;
-    if (bits != mask)
-        setValue(line.place, xm::memory::Kind::Byte, *now | mask);
-    held.given = true;
-}
 
 void applyHolds()
 {
@@ -102,25 +79,21 @@ void applyHolds()
         const xm::memory::Hold& line = g_manifest->holds[i];
         HeldState& held = g_held[i];
         const bool on = std::atomic_ref(held.follows ? *held.follows : held.on).load() && (!line.menuOpen || g_menuHolds);
-        if (line.bits) {
-            applyBitHold(line, held, on);
+        if (!line.bits) {
+            held.value.pass(on, line.value, [&] { return valueAt(line.place, line.kind); },
+                            [&](std::uint32_t value) { return setValue(line.place, line.kind, value); });
             continue;
         }
-        if (!on) {
-            if (held.given && held.own && !setValue(line.place, line.kind, *held.own) && valueAt(line.place, line.kind))
-                continue; // there, the write failed: tried again at the next pass
-            held.given = false;
-            held.own.reset(); // read again at the next switching on: an older one would undo the game's own since
-            continue;
-        }
-        const auto now = valueAt(line.place, line.kind);
-        if (!now)
-            continue; // not made yet (a load): written once it is there
-        if (!held.own && *now != line.value) // already the line's value when switched on: the game's own taken when it differs
-            held.own = now;
-        if (*now != line.value)
-            setValue(line.place, line.kind, line.value);
-        held.given = true;
+        // A bit:<n>[,<n>...] hold: only those bits kept set, the byte's others as they are.
+        const std::uint32_t mask = line.bits;
+        const auto byte = [&] { return valueAt(line.place, xm::memory::Kind::Byte); };
+        if (!byte())
+            continue; // not there (a load, its owner away): switched off meanwhile, the bits' own states are given back once it is
+        held.value.pass(on, mask, [&] { return byte().transform([&](std::uint32_t now) { return now & mask; }); },
+                        [&](std::uint32_t bits) {
+                            const auto now = byte();
+                            return now && setValue(line.place, xm::memory::Kind::Byte, (*now & ~mask) | bits);
+                        });
     }
 }
 
@@ -128,7 +101,7 @@ void applyHolds()
 bool menuHoldsAt(std::uintptr_t address)
 {
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i)
-        if (g_manifest->holds[i].menuOpen && g_held[i].given && addressOf(g_manifest->holds[i].place) == address)
+        if (g_manifest->holds[i].menuOpen && g_held[i].value.given() && addressOf(g_manifest->holds[i].place) == address)
             return true;
     return false;
 }
@@ -903,7 +876,7 @@ void addGameThreadButtons(const PwHost* host, const std::vector<Line>& lines)
             }
             onGameThread([line] { Run(*line); });
         }, const_cast<Line*>(&button));
-        host->describe(page, describedOr(button.label, "Done through the game's own functions."));
+        host->describe(page, describedOr(button.label, xm::modules::kThroughFunctions));
     }
 }
 
@@ -1013,7 +986,7 @@ constexpr auto kPass = std::chrono::milliseconds(250);
 bool menuLineApplied()
 {
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i)
-        if (g_manifest->holds[i].menuOpen && g_held[i].given)
+        if (g_manifest->holds[i].menuOpen && g_held[i].value.given())
             return true;
     for (std::size_t i = 0; i < g_manifest->patches.size(); ++i)
         if (g_manifest->patches[i].menuOpen && g_patches[i].applied)
@@ -1027,8 +1000,6 @@ bool menuLineApplied()
 struct RegenState {
     int chosen = 0;                    // the menu's choice, 0 Off (read through atomic_ref)
     double carry = 0;                  // the fraction not written yet (the worker's)
-    std::vector<std::string> names;    // the options' texts, kept for the host
-    std::vector<const char*> options;
 };
 std::unique_ptr<RegenState[]> g_regens;
 
@@ -1140,10 +1111,7 @@ void addRegens(const PwHost* host, PwPage* player)
     g_regens = std::make_unique<RegenState[]>(manifest.regens.size());
     for (std::size_t i = 0; i < manifest.regens.size(); ++i) {
         RegenState& state = g_regens[i];
-        state.names = xm::modules::rateNames(manifest.regens[i].percents);
-        for (const std::string& name : state.names)
-            state.options.push_back(name.c_str());
-        host->choice(player, manifest.regens[i].label.c_str(), &state.chosen, state.options.data(), static_cast<int>(state.options.size()));
+        xm::modules::addChoice(host, player, manifest.regens[i].label, &state.chosen, xm::modules::rateNames(manifest.regens[i].percents));
         host->describe(player, describedOr(manifest.regens[i].label, ""));
     }
 }

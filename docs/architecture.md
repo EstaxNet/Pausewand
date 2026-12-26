@@ -264,10 +264,19 @@ each kit's `Manifest` derives from (game, engine, versions, theme, descriptions,
 - **The Map tab and the minimap** (`map_page`, `map_tiles`, `kept_map`).
 - **Item pictures and details** (`pictures`, `item_details`): pictures decoded once and handed to the menu the first
   time a tile shows them; the text beside a tile, weight, value and description.
+- **What a grid shows and what a switch holds** (`grid_refresh`, `held_value`): the items carried, read again while their
+  grid is open; a value kept at a line's while its switch is on, the game's own given back after.
 - **Choices given through a command** (`given_choice`): when the game's speed or a factor is given, given again after a
   load, and tried again once refused.
 - **Saved positions, field of view and free camera** (`positions`, `fov`, `free_camera`): a move from the Map tab keeps
   the way back too.
+
+These parts are values and functions a kit uses, not classes it derives from: the kits have no common way to move the
+character or the camera (one thread or two, a call or a write), so a common base would only hold exceptions. Under them,
+`src/core/` holds what the runtime uses as well: `executable` (a loaded module's sections and code), `text_pieces` (a
+text cut at a separator, an XML attribute). REDengine 4's own lower side (`src/red4/layout`, `native`, `game_thread`:
+the engine's offsets, its guarded calls, work run on the game's thread) stands apart from its `engine`, for tools that
+read such a game without the kit.
 
 ## 10. Sealed packs
 

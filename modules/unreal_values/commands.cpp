@@ -7,17 +7,16 @@
 #include "objects.hpp"
 #include "core/i18n.hpp"
 #include "unreal/calls.hpp"
+#include "unreal/details.hpp"
 #include "../common/module.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <format>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -105,33 +104,12 @@ std::string argumentOf(const xm::unreal::Reader& ue, const std::string& word, st
         const std::uintptr_t object = objectOf(ue, word.substr(8, word.size() - 9), pawn);
         return object ? std::format("{:X}", object) : "-";
     }
-    std::uintptr_t object = pawn;
     const std::string path = word.substr(1, word.size() - 2);
-    for (std::size_t start = 0; object && path != "pawn" && start < path.size();) {
-        const std::size_t end = std::min(path.find('/', start), path.size());
-        const std::int32_t offset = ue.offsetOf(ue.classOf(object), path.substr(start, end - start));
-        std::uintptr_t next = 0;
-        if (offset < 0 || !g_host->read(object + static_cast<std::uintptr_t>(offset), &next, 8))
-            return "-";
-        object = next;
-        start = end + 1;
-    }
+    const std::uintptr_t object = path.empty() || path == "pawn" ? pawn : ue.pointedThrough(pawn, path, '/');
     return object ? std::format("{:X}", object) : "-";
 }
 
 namespace {
-
-// A number as the Player page shows it: to the hundredth, never in scientific notation (2500000 stays 2500000, not
-// 2.5e+06), without trailing zeros ("12.5", "3").
-std::string decimal(double value)
-{
-    std::string text = std::format("{:.2f}", value);
-    while (text.ends_with('0'))
-        text.pop_back();
-    if (text.ends_with('.'))
-        text.pop_back();
-    return text == "-0" ? "0" : text;
-}
 
 // A value as the game keeps it at `bytes`.
 template <typename Value>
@@ -168,17 +146,17 @@ std::optional<std::string> readField(const xm::unreal::Reader& ue, std::uintptr_
                 float v = 0;
                 if (!g_host->read(at, &v, 4))
                     return unreadable;
-                result = decimal(v);
+                result = xm::unreal::decimal(v);
             } else if (f.type == "DoubleProperty") {
                 double v = 0;
                 if (!g_host->read(at, &v, 8))
                     return unreadable;
-                result = decimal(v);
+                result = xm::unreal::decimal(v);
             } else if (f.type == "StructProperty" && f.size == 16) { // a gameplay attribute: its current value
                 float v = 0;
                 if (!g_host->read(at + xm::unreal::kAttributeCurrentValue, &v, 4))
                     return unreadable;
-                result = decimal(v);
+                result = xm::unreal::decimal(v);
             } else {
                 return f.name + ": " + f.type + " not shown";
             }
@@ -199,9 +177,9 @@ void showReturn(const xm::unreal::Reader& ue, std::uintptr_t function, const std
         } else if (p.type == "Int64Property") {
             result = std::to_string(valueAt<std::int64_t>(at));
         } else if (p.type == "FloatProperty") {
-            result = decimal(valueAt<float>(at));
+            result = xm::unreal::decimal(valueAt<float>(at));
         } else if (p.type == "DoubleProperty") {
-            result = decimal(valueAt<double>(at));
+            result = xm::unreal::decimal(valueAt<double>(at));
         } else if (p.type == "BoolProperty") {
             result = *at ? xm::tr("Yes") : xm::tr("No");
         } else if (p.type == "ByteProperty" || p.type == "EnumProperty") {

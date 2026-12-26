@@ -309,7 +309,7 @@ void loadRoute()
     const auto lines = xm::modules::storedLines(g_host, kRouteFile);
     const std::lock_guard lock(g_routeLock);
     for (const std::string& line : lines)
-        if (auto stop = stopOf(xm::modules::partsOf(line, '\t')))
+        if (auto stop = stopOf(xm::partsOf(line, '\t')))
             g_route.push_back(std::move(*stop));
 }
 

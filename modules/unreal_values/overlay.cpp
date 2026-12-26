@@ -24,7 +24,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -42,7 +41,7 @@ bool g_marker = true;  // "Map marker"
 bool g_herbalist = false; // "Herbalist"
 using objects::metres;
 constexpr double kLiftCm = 50;          // a marker a little above the place (an actor's root is at its feet)
-constexpr double kDegrees = 3.14159265358979 / 180.0;
+using xm::unreal::kRadiansPerDegree;
 
 // A point a line found, as the page takes it (metres), and the object that made it.
 struct Found {
@@ -866,12 +865,12 @@ std::optional<overlay::View> viewNow(std::string& error)
         return std::nullopt;
     }
     const auto& view = eye->view;
-    const double pitch = view[3] * kDegrees, yaw = view[4] * kDegrees;
+    const double pitch = view[3] * kRadiansPerDegree, yaw = view[4] * kRadiansPerDegree;
     const double cp = std::cos(pitch), sp = std::sin(pitch), cw = std::cos(yaw), sw = std::sin(yaw);
     RECT screen{};
     const bool tall = g_axis == 2 && GetClientRect(static_cast<HWND>(g_host->window()), &screen) && screen.right < screen.bottom;
     const bool keepVertical = (g_axis == 0 || tall) && eye->aspect > 0.1f;
-    const double fov = eye->fov * kDegrees;
+    const double fov = eye->fov * kRadiansPerDegree;
     return overlay::View{{metres(view[0]), metres(view[1]), metres(view[2])},
                          {cp * cw, cp * sw, sp},
                          {-sp * cw, -sp * sw, cp},

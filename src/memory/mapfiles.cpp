@@ -37,9 +37,12 @@ std::string nameAt(std::span<const std::uint8_t> file, std::uint64_t offset)
     return name;
 }
 
-// The file's lists, each one's entries (offsets from the file's start); none when they do not read.
-std::optional<std::vector<std::vector<std::uint64_t>>> lists(std::span<const std::uint8_t> file, std::uint64_t first)
+// The lists of a file starting with `magic`, each one's entries (offsets from the file's start); none when they do not read
+// or it is another kind of file.
+std::optional<std::vector<std::vector<std::uint64_t>>> lists(std::span<const std::uint8_t> file, std::string_view magic, std::uint64_t first)
 {
+    if (file.size() < magic.size() || std::memcmp(file.data(), magic.data(), magic.size()) != 0)
+        return std::nullopt;
     std::vector<std::vector<std::uint64_t>> out;
     for (std::uint64_t list = first; list && out.size() < kMostLists;) {
         const auto count = at<std::int32_t>(file, list + kListCount);
@@ -64,9 +67,7 @@ std::optional<std::vector<std::vector<std::uint64_t>>> lists(std::span<const std
 std::vector<FileFoe> fileFoes(std::span<const std::uint8_t> file, const Foes& line)
 {
     std::vector<FileFoe> found;
-    if (file.size() < line.magic.size() || std::memcmp(file.data(), line.magic.data(), line.magic.size()) != 0)
-        return found;
-    const auto all = lists(file, line.lists);
+    const auto all = lists(file, line.magic, line.lists);
     if (!all || all->size() <= line.parts)
         return found;
     for (const std::uint64_t part : (*all)[line.parts]) {
@@ -83,9 +84,9 @@ std::vector<FileFoe> fileFoes(std::span<const std::uint8_t> file, const Foes& li
 std::vector<FileTreasure> fileTreasures(std::span<const std::uint8_t> file, const Treasures& line)
 {
     std::vector<FileTreasure> found;
-    if (line.position == 0 || file.size() < line.magic.size() || std::memcmp(file.data(), line.magic.data(), line.magic.size()) != 0)
+    if (line.position == 0)
         return found;
-    const auto all = lists(file, line.lists);
+    const auto all = lists(file, line.magic, line.lists);
     if (!all || all->size() <= std::max(line.events, line.parts))
         return found;
     const auto& parts = (*all)[line.parts];

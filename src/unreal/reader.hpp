@@ -236,6 +236,8 @@ public:
     std::uintptr_t follow(std::uintptr_t start, std::string_view path, std::uintptr_t* parent = nullptr) const;
     // The object `object`'s field of that name points to (an object field, by reflection); 0 if none or unreadable.
     std::uintptr_t pointedBy(std::uintptr_t object, std::string_view field) const;
+    // The object a path of such fields leads to from `object` ("Stub/Owner" cut at '/'); 0 if one is missing or null.
+    std::uintptr_t pointedThrough(std::uintptr_t object, std::string_view path, char separator) const;
     // The world the engine's game viewport shows (GameEngine, its GameViewport, its World): the title screen's map, a
     // save's, a new one after a travel. The engine looked for once; 0 before it is made.
     std::uintptr_t viewportWorld() const;

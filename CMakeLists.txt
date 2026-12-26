@@ -158,7 +158,7 @@ pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/
 target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
 # REDengine 4 kit: the game's own functions, through the engine's registry, run on its thread (src/red4).
-add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/manifest.cpp src/red4/bindings.cpp src/red4/resources.cpp src/red4/city_map.cpp)
+add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/game_thread.cpp src/red4/native.cpp src/red4/manifest.cpp src/red4/bindings.cpp src/red4/resources.cpp src/red4/city_map.cpp)
 target_include_directories(xm_red4 PUBLIC src)
 target_link_libraries(xm_red4 PUBLIC xm_core PRIVATE xm_red3 xm_cry) # xm_red3: the engine's key names; xm_cry: its decoder of pixels
 target_compile_definitions(xm_red4 PRIVATE NOMINMAX)
@@ -195,8 +195,9 @@ enable_testing()
 add_executable(pwcheck tools/pwcheck/pwcheck.cpp)
 target_link_libraries(pwcheck PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory)
 
-add_executable(core_tests tests/core_tests.cpp)
+add_executable(core_tests tests/core_tests.cpp modules/unreal_values/rows.cpp)
 target_link_libraries(core_tests PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory xm_pack xm_store)
+target_compile_definitions(core_tests PRIVATE NOMINMAX)
 target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)
 

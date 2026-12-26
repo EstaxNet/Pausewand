@@ -8,6 +8,7 @@
 #include "core/i18n.hpp"
 #include "core/utf16_text.hpp"
 #include "../common/overlay.hpp"
+#include "../common/page_rows.hpp"
 
 #include <pausewand.h>
 
@@ -722,7 +723,7 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
     return true;
 }
 
-constexpr double kKillRange = 40; // metres: Kill nearby enemies (its description says so)
+using xm::modules::kKillRange;
 
 // On the game's thread: the kill line's characters within kKillRange of the player get no health left.
 void killNearby()
@@ -827,7 +828,7 @@ std::vector<TablePlace> tablePlaces()
 void addKill(const PwHost* host, PwPage* page)
 {
     host->action(page, "Kill nearby enemies", [](void*) { onGameThread(killNearby); }, nullptr);
-    host->describe(page, xm::tr("Every enemy within 40 m dies, through the game's own death."));
+    host->describe(page, xm::tr(xm::modules::kKillNearbyLine));
 }
 
 void start(const PwHost* host, std::function<bool()> ready, std::function<std::vector<std::array<double, 3>>()> markers)

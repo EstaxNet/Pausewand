@@ -21,7 +21,6 @@
 
 #include <pausewand.h>
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -42,7 +41,6 @@ using Line = xm::red3::WorldMap;
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr auto kStatesEvery = std::chrono::seconds(5);        // the pins' states read again
 
-using xm::modules::g_host;
 using xm::modules::say;
 Character g_character;
 const std::vector<Line>* g_lines = nullptr; // the manifest's, alive as long as the game
@@ -209,11 +207,8 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
     source.kinds = {mappage::travelKind()}; // its places, one kind: a legend line hiding them, drawn as such
     if (pins) {
         source.uncovers = true;
-        for (const xm::red3::MapPins::Kind& kind : pins->kinds) {
-            mappage::Kind shown{kind.label, mappage::kPinColour, false, kind.icon};
-            shown.progress = kind.ends;
-            source.kinds.push_back(std::move(shown));
-        }
+        for (const xm::red3::MapPins::Kind& kind : pins->kinds)
+            source.kinds.push_back(mappage::pinKind(kind));
     }
     source.unreachable = "No teleport to another world: only within the one the character is in";
     mappage::add(host, root, "Map", std::move(source)); // the layers are the worlds, the tab is the map

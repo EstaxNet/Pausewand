@@ -74,6 +74,14 @@ inline void sayOutcome(const PwHost* host, const std::string& label, const std::
 
 // Under a switch that holds a value, when the manifest says nothing.
 inline constexpr const char* kHeldLine = "Kept while on, after each load too; the game's own given back when off.";
+// Under one the game itself keeps, and under a button, by what it goes through.
+inline constexpr const char* kGameKeepsLine = "The game keeps this while it is on.";
+inline constexpr const char* kThroughFunction = "Through the game's own function: its interface and saves follow.";
+inline constexpr const char* kThroughFunctions = "Done through the game's own functions.";
+inline constexpr const char* kThroughConsole = "Through the game's own console command.";
+// Kill nearby enemies: how far, in metres, as its description says.
+inline constexpr double kKillRange = 40;
+inline constexpr const char* kKillNearbyLine = "Every enemy within 40 m dies, through the game's own death.";
 
 // ---- Shown values (show lines): read by the module's worker, shown by the menu's thread. One set per module.
 
@@ -111,6 +119,8 @@ private:
 
 // Creatures or characters brought by one press on a tile, at most, whatever the quantity: 999 would bring 999.
 inline constexpr int kMostSummonedAtOnce = 10;
+// Metres between those that come together.
+inline constexpr float kSummonSpacing = 1.5f;
 
 // ---- An amount typed: given at each Enter, the one typed kept in the player's files for the next times.
 
@@ -179,6 +189,15 @@ inline void addSpeedRow(const PwHost* host, PwPage* page, float* chosen, const c
     host->describe(page, description);
 }
 
+// A choice's row: `chosen`, the place of the one chosen among `options`, is the module's and stays; the menu copies the texts.
+inline void addChoice(const PwHost* host, PwPage* page, const std::string& label, int* chosen, const std::vector<std::string>& options)
+{
+    std::vector<const char*> texts;
+    for (const std::string& option : options)
+        texts.push_back(option.c_str());
+    host->choice(page, label.c_str(), chosen, texts.data(), static_cast<int>(texts.size()));
+}
+
 // ---- Item grids (Inventory, Add items, Summon).
 
 // What a banner names: "Apple", or "Apple x3" for more than one.
@@ -217,10 +236,16 @@ inline void showReading(const PwHost* host, PwPage* page, const char* icon, cons
     host->loading(page, why);
 }
 
+// The count shown on a tile: "x 3", nothing for none.
+inline std::string tileCount(long long count)
+{
+    return count > 0 ? std::format("x {}", count) : std::string();
+}
+
 struct ItemTile { // for showItems, while its item lives
     const std::string& title;
     const std::string& group; // in English: translated here
-    std::string count;        // "x 3", "" for none
+    std::string count;        // tileCount's
     std::string description;
     const std::string& picture; // its key, "" for none
 };

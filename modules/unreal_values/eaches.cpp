@@ -15,6 +15,7 @@
 #include "switch_groups.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/module.hpp"
+#include "../common/page_rows.hpp"
 #include "core/read_number.hpp"
 
 #include "unreal/calls.hpp"
@@ -53,7 +54,7 @@ constexpr auto kSettle = std::chrono::seconds(5);    // after a load, before any
 
 using xm::modules::g_host;
 using xm::modules::say;
-Object g_object;
+objects::Finder g_object;
 std::uintptr_t g_pawn = 0; // the player's character, as work last saw it (the holder's thread only): {pawn}
 
 // The lines of one label, under its switch; they may name several classes (two kinds of bell), all found by one walk.
@@ -63,7 +64,6 @@ struct Group {
     std::chrono::milliseconds recheck = kRecheck; // kRecheckNear when a line acts near the character
     bool* on = nullptr; // the switch, written by the menu; none for a choice
     int chosen = 0;  // a choice of amounts' instead, written by the menu: 0 the game's own, off
-    std::vector<const char*> names; // its options' texts, kept for the menu
     bool multiplies = false;          // amounts that multiply (the first 1): `factor` instead
     xm::modules::FactorChoice factor;
 
@@ -113,9 +113,8 @@ struct Group {
     // "Class+" line names; 0 without one.
     std::uintptr_t lineClass(const xm::unreal::Reader& ue, std::uintptr_t objectClass) const
     {
-        constexpr int kMostParents = 64; // more: no class
         std::uintptr_t parent = objectClass;
-        for (int depth = 0; parent && depth < kMostParents; ++depth, parent = ue.superOf(parent))
+        for (int depth = 0; parent && depth < xm::unreal::kMaxClassDepth; ++depth, parent = ue.superOf(parent))
             for (std::size_t i = 0; i < lineClasses.size(); ++i)
                 if (takes(i, parent, parent == objectClass))
                     return parent;
@@ -684,17 +683,17 @@ void addRow(const PwHost* host, PwPage* page, const xm::ManifestEach& line, Grou
                 steps.push_back(step);
         made.factor.add(host, page, line.label, steps);
     } else {
-        static std::deque<std::string> texts; // for the process's life, as the rows
+        std::vector<std::string> names;
         for (const std::string& amount : line.amounts)
-            made.names.push_back(texts.emplace_back("+" + amount).c_str());
-        host->choice(page, line.label.c_str(), &made.chosen, made.names.data(), static_cast<int>(made.names.size()));
+            names.push_back("+" + amount);
+        xm::modules::addChoice(host, page, line.label, &made.chosen, names);
     }
     host->describe(page, xm::modules::describedOr(line.label, text));
 }
 
 } // namespace
 
-void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestEach>& lines, Object object, PwPage* page)
+void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestEach>& lines, objects::Finder object, PwPage* page)
 {
     if (lines.empty())
         return;

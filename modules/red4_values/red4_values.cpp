@@ -26,6 +26,7 @@
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
 #include "../common/given_choice.hpp"
+#include "../common/grid_refresh.hpp"
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
 #include "../common/pictures.hpp"
@@ -44,7 +45,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <functional>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -67,7 +67,7 @@ using xm::modules::later;
 using xm::modules::describedOr;
 const xm::red4::Manifest* g_manifest = nullptr; // lives as long as the game: rows point into it
 
-constexpr const char* kThroughGame = "Done through the game's own functions.";
+using xm::modules::kThroughFunctions;
 
 // ---- Calls: run by the worker (red4::run waits for the game's next tick), never from the menu's thread.
 
@@ -170,12 +170,10 @@ struct Toggle {
     unsigned givenWorld = 0; // the world it was given in (worldNow) (worker only)
     bool ran = false;     // a hold: it ran since it was turned on, its off calls due (worker only)
     float givenOption = 0; // the option last given to the game: a choice's, a switch's 1 on, 0 off (worker only)
-    // A choice row: the factor chosen, or the amount's index among its options and their texts, kept for the host.
+    // A choice row: the factor chosen, or the amount's index among its options.
     bool choice = false;
     xm::modules::FactorChoice factor;
     int chosen = 0;       // the menu's (read through atomic_ref)
-    std::vector<std::string> names;
-    std::vector<const char*> options;
 };
 std::vector<std::unique_ptr<Toggle>> g_toggles;
 std::chrono::milliseconds g_pass = kTogglesEvery; // the worker's pass: the shortest hold's every, if shorter
@@ -446,10 +444,7 @@ std::map<std::string, int> g_carriedByKey;                  // a catalog tile's 
 bool g_carriedRead = false;                                 // under g_catalogLock
 std::vector<CatalogItem> g_catalogShown;                    // what each grid's tiles were filled from (render thread)
 std::vector<CarriedItem> g_carriedShown;
-std::atomic<long long> g_carriedWanted = 0;                 // when a grid last asked (ms since the clock's epoch)
-constexpr long long kCarriedWantedMs = 3000;                // a grid asked this lately: what is carried read again
-constexpr long long kCarriedEveryMs = 1000;                 // read again at most this often (each read: one game frame)
-long long g_carriedReadMs = 0;                              // when it was last read (worker only)
+xm::modules::GridRefresh g_carriedRefresh;                  // what is carried, read again while a grid is open (each read: one game frame)
 constexpr long long kCatalogRetryMs = 10000;                // a read the game did not answer, tried again
 long long g_catalogTriedMs = -kCatalogRetryMs;              // worker only
 
@@ -821,8 +816,7 @@ bool catalogWanted()
 
 bool carriedWanted()
 {
-    const long long now = nowMs();
-    return !g_manifest->remove.empty() && now - g_carriedWanted.load() < kCarriedWantedMs && now - g_carriedReadMs >= kCarriedEveryMs;
+    return !g_manifest->remove.empty() && g_carriedRefresh.due();
 }
 
 // An item's picture's key: its icon's iconKey, as loadPictures keeps it; "" when it has none.
@@ -884,7 +878,7 @@ void readCatalog()
 // On the worker, while a grid is open: what the character carries, the items the catalog names.
 void readCarried()
 {
-    g_carriedReadMs = nowMs();
+    g_carriedRefresh.read();
     std::vector<xm::red4::Carried> carried;
     std::string error;
     static std::string lastError; // worker only: said once, not at each read
@@ -911,7 +905,7 @@ void readCarried()
 
 void fillCatalog(PwPage* page, void*)
 {
-    g_carriedWanted = nowMs(); // the quantities carried, beside the tiles
+    g_carriedRefresh.ask(); // the quantities carried, beside the tiles
     std::map<std::string, int> carried;
     {
         const std::lock_guard lock(g_catalogLock);
@@ -926,14 +920,14 @@ void fillCatalog(PwPage* page, void*)
     xm::modules::showItems(g_host, page, g_pictures, "add", xm::later("Items in the catalog: {}", g_catalogShown.size()), g_catalogShown,
                            [&](const CatalogItem& item) {
                                const auto found = carried.find(item.key);
-                               return xm::modules::ItemTile{item.title, item.group, found == carried.end() ? "" : std::format("x {}", found->second),
+                               return xm::modules::ItemTile{item.title, item.group, xm::modules::tileCount(found == carried.end() ? 0 : found->second),
                                                             item.description, item.picture};
                            });
 }
 
 void fillCarried(PwPage* page, void*)
 {
-    g_carriedWanted = nowMs();
+    g_carriedRefresh.ask();
     {
         const std::lock_guard lock(g_catalogLock);
         if (!g_catalogRead || !g_carriedRead) {
@@ -944,7 +938,7 @@ void fillCarried(PwPage* page, void*)
     }
     xm::modules::showItems(g_host, page, g_pictures, "inventory", xm::later("Items carried: {}", g_carriedShown.size()), g_carriedShown,
                            [](const CarriedItem& item) {
-                               return xm::modules::ItemTile{item.title, item.group, std::format("x {}", item.quantity), item.description, item.picture};
+                               return xm::modules::ItemTile{item.title, item.group, xm::modules::tileCount(item.quantity), item.description, item.picture};
                            });
 }
 
@@ -960,7 +954,7 @@ template <typename Tile>
 void giveTiles(const std::vector<Tile>& shown, const size_t* tiles, size_t count, int quantity)
 {
     xm::modules::eachPicked(tiles, count, shown, [&](const Tile& tile) { giveItem(tile.key, tile.title, std::max(quantity, 1)); });
-    g_carriedWanted = nowMs();
+    g_carriedRefresh.ask();
 }
 
 void giveItems(void*, const size_t* tiles, size_t count, int quantity)
@@ -982,7 +976,7 @@ void removeItems(void*, const size_t* tiles, size_t count, int quantity)
         runCalls(xm::syntax::fill(g_manifest->remove, {{"item", item.id}, {"count", std::to_string(n)}}), "Inventory",
                  xm::trf("Removed {}", xm::modules::counted(item.title, n)));
     });
-    g_carriedWanted = nowMs();
+    g_carriedRefresh.ask();
 }
 
 // ---- Summon (the summon, summoncharacter and summonrow lines): the garage's vehicles, named in the game's language, one
@@ -1002,7 +996,6 @@ constexpr const char* kCharactersGroup = "Characters"; // the group of a charact
 // Metres behind the character: the game's spawner (the police's) brings no one where the camera looks, so in front
 // they came only once the player looked away; behind, at once.
 constexpr float kSummonBehind = 3;
-constexpr float kSummonSpacing = 1.5f;         // metres between characters brought together
 std::mutex g_summonsLock;
 std::vector<SummonTile> g_characters;         // the game's named characters, read once (under g_summonsLock)
 bool g_charactersRead = false;                 // under g_summonsLock
@@ -1010,14 +1003,12 @@ long long g_charactersTriedMs = -kCatalogRetryMs; // worker only
 std::vector<SummonTile> g_vehicles;    // under g_summonsLock
 bool g_vehiclesRead = false;            // under g_summonsLock
 std::vector<SummonTile> g_summonsShown; // what the grid's tiles were filled from (render thread)
-std::atomic<long long> g_vehiclesWanted = 0; // when the grid last asked (ms): the garage read again (one unlocked since)
-constexpr long long kVehiclesEveryMs = 5000;  // read again at most this often while the grid is open
-long long g_vehiclesReadMs = -kVehiclesEveryMs; // worker only
+constexpr long long kVehiclesEveryMs = 5000;
+xm::modules::GridRefresh g_vehiclesRefresh{kVehiclesEveryMs}; // the garage, read again while the grid is open (one unlocked since)
 
 bool vehiclesWanted()
 {
-    const long long now = nowMs();
-    return !g_manifest->summon.empty() && now - g_vehiclesWanted.load() < kCarriedWantedMs && now - g_vehiclesReadMs >= kVehiclesEveryMs;
+    return !g_manifest->summon.empty() && g_vehiclesRefresh.due();
 }
 
 bool charactersWanted()
@@ -1058,7 +1049,7 @@ void loadCharacters()
 // On the worker, while the grid is open: the garage, named.
 void loadGarage()
 {
-    g_vehiclesReadMs = nowMs();
+    g_vehiclesRefresh.read();
     std::vector<xm::red4::Vehicle> vehicles;
     std::string error;
     if (!xm::red4::readVehicles(vehicles, error)) {
@@ -1095,7 +1086,7 @@ const xm::red4::Line& ownRow(const SummonTile& tile)
 const char* summonDescription(const SummonTile& tile)
 {
     if (tile.type == kOwnRow)
-        return xm::tr(describedOr(ownRow(tile).label, kThroughGame));
+        return xm::tr(describedOr(ownRow(tile).label, kThroughFunctions));
     if (tile.type == kCharacter)
         return xm::tr(describedOr("Summon a character", "Comes a few metres behind you."));
     return xm::tr(describedOr("Summon", "Comes to you from the nearest road, as with the game's own call key."));
@@ -1109,7 +1100,7 @@ bool summonCatalogs()
 
 void fillSummons(PwPage* page, void*)
 {
-    g_vehiclesWanted = nowMs();
+    g_vehiclesRefresh.ask();
     {
         const std::lock_guard lock(g_summonsLock);
         // Loading only while a catalog is still to come: a manifest with summonrow lines alone has none to wait for.
@@ -1145,7 +1136,7 @@ void summonCharacter(const SummonTile& tile, int n)
         float ahead[2], right[2];
         groundAxes(facing, ahead, right);
         for (int i = 0; i < n; ++i) {
-            const float side = (static_cast<float>(i) - static_cast<float>(n - 1) / 2) * kSummonSpacing;
+            const float side = (static_cast<float>(i) - static_cast<float>(n - 1) / 2) * xm::modules::kSummonSpacing;
             auto at = placeValues(place[0] - ahead[0] * kSummonBehind + right[0] * side,
                                   place[1] - ahead[1] * kSummonBehind + right[1] * side, place[2]);
             at["key"] = tile.key;
@@ -1315,13 +1306,13 @@ void takeFreeCamera(unsigned world)
     std::string why;
     if (!resultFloats(g_manifest->freeCamera + "; $camera.GetLocalPosition()", g_cameraHome.position, 4, why) ||
         !resultFloats(g_manifest->freeCamera + "; $camera.GetLocalOrientation()", g_cameraHome.orientation, 4, why)) {
-        dropFreeCamera(why, "Free camera not available in this game");
+        dropFreeCamera(why, freecam::kNotAvailable);
         return;
     }
     if (std::atomic_ref(g_fly).load()) { // only once the camera can be taken: a refused one leaves flying on
         std::atomic_ref(g_fly).store(false);
         g_flying = false;
-        g_host->notify(xm::tr("Fly turned off: the free camera is on"));
+        g_host->notify(xm::tr(freecam::kFlyOff));
     }
     {
         const std::lock_guard lock(g_cameraLock);
@@ -1344,7 +1335,7 @@ void applyFreeCamera()
         // Another character, another camera: nothing to put back; the same one (a stall without a new save): put back.
         releaseFreeCamera(xm::red4::worlds() == g_cameraCharacter);
         std::atomic_ref(g_freeCamera).store(false);
-        g_host->notify(xm::tr("Free camera turned off: the game took its view back"));
+        g_host->notify(xm::tr(freecam::kTakenBack));
         return;
     }
     const bool wanted = std::atomic_ref(g_freeCamera).load();
@@ -1364,10 +1355,9 @@ bool worldChangedSince(unsigned world)
 
 void driveFreeCamera()
 {
-    auto last = std::chrono::steady_clock::now();
+    freecam::Frames frames;
     for (;;) {
-        std::this_thread::sleep_for(freecam::kFrame);
-        const float seconds = freecam::frameSeconds(last);
+        const float seconds = frames.next();
         long dx = 0, dy = 0;
         g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
         const auto window = static_cast<HWND>(g_host->window());
@@ -1397,7 +1387,6 @@ void driveFreeCamera()
 std::atomic<unsigned> g_flyWorld{0};    // worldNow() when it took off: another, a load
 std::mutex g_flyLock;
 float g_flyPlace[3] = {};                // where it is held (under g_flyLock)
-constexpr float kLongestFlyStep = 0.1f;  // seconds: a frame longer than this moves the character this much at most
 constexpr float kLeastGroundFacing = 0.01f; // a facing shorter on the ground: straight up or down
 
 // The character put at `place` by the fly line's move, which keeps its orientation in the same tick.
@@ -1419,7 +1408,7 @@ void takeOff()
 {
     if (std::atomic_ref(g_freeCamera).load()) {
         std::atomic_ref(g_freeCamera).store(false); // applyFreeCamera gives the camera back at this pass
-        g_host->notify(xm::tr("Free camera turned off: flying is on"));
+        g_host->notify(xm::tr(freecam::kOffToFly));
         applyFreeCamera();
     }
     std::string why;
@@ -1460,12 +1449,11 @@ void applyFly()
 
 void driveFly()
 {
-    auto last = std::chrono::steady_clock::now();
+    freecam::Frames frames;
     std::string said; // a refusal said once, not at each frame
     const auto sayOnce = [&said](const std::string& why) { sayChanged(said, "fly: " + why); };
     for (;;) {
-        std::this_thread::sleep_for(freecam::kFrame);
-        const float seconds = freecam::frameSeconds(last, kLongestFlyStep);
+        const float seconds = frames.next();
         const auto window = static_cast<HWND>(g_host->window());
         if (!g_flying || !keysForDriver(window) || worldChangedSince(g_flyWorld))
             continue;
@@ -1646,7 +1634,7 @@ void runForItems(const xm::red4::Line& line)
 void addCalls(const PwHost* host, PwPage* page, const std::vector<xm::red4::Line>& calls)
 {
     const auto world = [] { return overlayReady() ? std::uint64_t{1} + worldNow() : 0; };
-    xm::modules::addActions(host, page, calls, world, [](const std::string& label) { return describedOr(label, kThroughGame); },
+    xm::modules::addActions(host, page, calls, world, [](const std::string& label) { return describedOr(label, kThroughFunctions); },
                             [](const xm::red4::Line& line, bool again) {
         if (line.place)
             goToPlace(line);
@@ -1683,15 +1671,14 @@ void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::L
         if (multiplies(toggle)) {
             toggle.factor.add(host, page, line->label, line->options);
         } else if (toggle.choice) {
+            std::vector<std::string> names;
             for (const float value : line->options)
-                toggle.names.push_back(xm::red4::choiceName(*line, value));
-            for (const std::string& name : toggle.names)
-                toggle.options.push_back(name.c_str());
-            host->choice(page, line->label.c_str(), &toggle.chosen, toggle.options.data(), static_cast<int>(toggle.options.size()));
+                names.push_back(xm::red4::choiceName(*line, value));
+            xm::modules::addChoice(host, page, line->label, &toggle.chosen, names);
         } else {
             host->toggle(page, line->label.c_str(), &toggle.shown);
         }
-        host->describe(page, describedOr(line->label, kThroughGame));
+        host->describe(page, describedOr(line->label, kThroughFunctions));
     }
 }
 
@@ -1738,8 +1725,7 @@ void addPages(const PwHost* host)
     }
     if (!manifest.fly.empty()) {
         host->toggle(world, "Fly", &g_fly);
-        host->describe(world, describedOr("Fly", "The character flies with the game's own keys: moving along the view, jump (or E) up, "
-                                                 "crouch (or Q) down, sprint faster."));
+        host->describe(world, describedOr("Fly", freecam::kFlyLine));
     }
     if (!manifest.position.empty()) {
         xm::modules::positions::add(*host, world, xm::modules::gameFile("teleport", manifest.exe),

@@ -20,7 +20,6 @@
 #include <pausewand.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -36,7 +35,6 @@ using xm::modules::say;
 // Asked through the worker, whose whole turn follows each job: the minimap slides in between.
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
 constexpr auto kStatesEvery = std::chrono::seconds(10);       // the points' states and the travel points read again
-constexpr double kAboveGround = 0.5; // a teleport lands this high over the point (metres)
 
 const xm::red4::Manifest* g_manifest = nullptr; // alive as long as the game
 Character g_character;
@@ -98,7 +96,7 @@ Points readPoints()
         const auto kind = std::ranges::find_if(pins->kinds, [&](const auto& k) { return std::ranges::contains(k.types, point.type); });
         if (kind == pins->kinds.end())
             continue;
-        mappage::Place place{pointOf(point.x, point.y), point.x, point.y, point.z + kAboveGround, true, kind->label};
+        mappage::Place place{pointOf(point.x, point.y), point.x, point.y, point.z + mappage::kAboveGround, true, kind->label};
         place.kind = 1 + static_cast<std::size_t>(kind - pins->kinds.begin()); // see lineOf
         place.uncovered = false; // until the journal tells
         read.places.push_back(std::move(place));
@@ -131,7 +129,7 @@ void readStates()
     said.clear();
     std::vector<mappage::Place> places, points = allPoints().places;
     for (const xm::red4::TravelPoint& point : travel)
-        places.push_back({pointOf(point.x, point.y), point.x, point.y, point.z + kAboveGround, true, point.name});
+        places.push_back({pointOf(point.x, point.y), point.x, point.y, point.z + mappage::kAboveGround, true, point.name});
     for (std::size_t i = 0; i < points.size(); ++i) {
         points[i].uncovered = states[i] != xm::red4::EntryState::Unknown;
         points[i].taken = states[i] == xm::red4::EntryState::Done && lineOf(points[i]).ends;
@@ -231,11 +229,8 @@ void add(const PwHost* host, PwPage* root, Character character, const xm::red4::
     source.kinds = {mappage::travelKind()}; // those the player knows
     source.uncovers = manifest.mapPins.has_value();
     if (manifest.mapPins)
-        for (const xm::syntax::PinKind& kind : manifest.mapPins->kinds) {
-            mappage::Kind shown{kind.label, mappage::kPinColour, false, kind.icon};
-            shown.progress = kind.ends;
-            source.kinds.push_back(std::move(shown));
-        }
+        for (const xm::syntax::PinKind& kind : manifest.mapPins->kinds)
+            source.kinds.push_back(mappage::pinKind(kind));
     mappage::add(host, root, "Map", std::move(source));
 }
 

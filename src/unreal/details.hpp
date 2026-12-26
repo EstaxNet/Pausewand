@@ -13,6 +13,18 @@
 
 namespace xm::unreal {
 
+// A number as the player reads it: to the hundredth, never in scientific notation (2500000 stays 2500000, not 2.5e+06),
+// without trailing zeros ("12.5", "3").
+inline std::string decimal(double value)
+{
+    std::string text = std::format("{:.2f}", value);
+    while (text.ends_with('0'))
+        text.pop_back();
+    if (text.ends_with('.'))
+        text.pop_back();
+    return text == "-0" ? "0" : text;
+}
+
 // One number, or two as a range: whole numbers plain, others with two decimals at most, a comma in the languages that
 // write one ("fr", "de", ...). Empty for no number.
 inline std::string detailText(const std::vector<double>& values, std::string_view language)
@@ -20,11 +32,7 @@ inline std::string detailText(const std::vector<double>& values, std::string_vie
     static constexpr std::string_view kCommas[] = {"fr", "de", "es", "it", "pl", "ru", "pt", "cs", "hu", "uk", "sr", "tr", "vi"};
     const bool comma = std::ranges::find(kCommas, language) != std::end(kCommas);
     const auto number = [comma](double value) {
-        std::string text = std::format("{:.2f}", value);
-        while (text.ends_with('0'))
-            text.pop_back();
-        if (text.ends_with('.'))
-            text.pop_back();
+        std::string text = decimal(value);
         if (comma)
             std::ranges::replace(text, '.', ',');
         return text;

@@ -12,6 +12,7 @@
 #include "memory/texts.hpp"
 #include "../common/item_details.hpp"
 #include "../common/executable_path.hpp"
+#include "../common/grid_refresh.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/pictures.hpp"
 #include "packed.hpp"
@@ -760,16 +761,9 @@ struct Held {
 std::vector<Held> g_carried;                        // as last read (under g_itemsLock)
 bool g_carriedRead = false;                         // read once at least (under g_itemsLock)
 std::vector<Held> g_carriedShown;                   // what the page shows, in tile order (the render thread)
-std::atomic<std::int64_t> g_carriedWanted{-1};      // when the page last asked (ms since start): read while it is open
-const auto g_moduleStarted = std::chrono::steady_clock::now();
-constexpr std::int64_t kCarriedOpenMs = 2000, kCarriedEveryMs = 1000;
+xm::modules::GridRefresh g_carriedRefresh;          // read again while the page is open
 constexpr std::uint32_t kMostEntries = 20000;       // more is no inventory: a wrong count
 constexpr std::uint32_t kNoItem = 0xFFFFFFFF;       // an empty entry's item
-
-std::int64_t sinceStartMs()
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_moduleStarted).count();
-}
 
 // An item carried, named: its id among the named rows, else the one `levels` below it with its level ("Dague +3"); its
 // group the items line keeping it, none when none does.
@@ -857,11 +851,9 @@ std::optional<std::vector<Held>> readEntries(const std::unordered_map<std::uint3
 
 void readCarried()
 {
-    static std::int64_t nextRead = 0;
-    const std::int64_t now = sinceStartMs(), wanted = g_carriedWanted.load();
-    if (!g_manifest->inventory || wanted < 0 || now - wanted > kCarriedOpenMs || now < nextRead)
+    if (!g_manifest->inventory || !g_carriedRefresh.due())
         return;
-    nextRead = now + kCarriedEveryMs;
+    g_carriedRefresh.read();
     Names names;
     {
         std::lock_guard lock(g_itemsLock);
@@ -878,7 +870,7 @@ void readCarried()
 
 void fillCarried(PwPage* page, void*)
 {
-    g_carriedWanted = sinceStartMs();
+    g_carriedRefresh.ask();
     {
         std::lock_guard lock(g_itemsLock);
         if (!g_carriedRead) {
@@ -889,7 +881,7 @@ void fillCarried(PwPage* page, void*)
     }
     g_host->decorate(page, "inventory", xm::later("Items carried: {}", g_carriedShown.size()).c_str());
     for (const Held& held : g_carriedShown)
-        showItem(page, held.item, std::format("x {}", held.count));
+        showItem(page, held.item, xm::modules::tileCount(held.count));
 }
 
 // The Inventory page's Add: more of the items picked.

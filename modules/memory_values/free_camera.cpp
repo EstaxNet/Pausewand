@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <optional>
@@ -29,7 +28,6 @@ constexpr std::size_t kPlaceRow = 12;      // the place's first float
 constexpr std::size_t kRightRow = 0, kForwardRow = 8;
 constexpr std::size_t kInputFloats = 4;          // the movement input: left, (unused), back, (unused)
 constexpr std::size_t kLeftAt = 0, kBackAt = 2; // the movement input's floats: left, back (each -1 to 1)
-constexpr float kLongestStep = 0.1f;       // seconds: a longer frame (a load, the game in the background) moves this much
 
 constexpr std::size_t kAxes = 3;          // a place's floats
 
@@ -120,10 +118,9 @@ void drive()
 {
     float place[kAxes] = {};
     std::vector<std::optional<std::uint32_t>> own; // the holds' own values, while active
-    auto last = std::chrono::steady_clock::now();
+    freecam::Frames frames;
     for (;;) {
-        std::this_thread::sleep_for(freecam::kFrame);
-        const float seconds = freecam::frameSeconds(last, kLongestStep);
+        const float seconds = frames.next();
         const bool wanted = std::atomic_ref(g_on).load();
         float game[kFloats];
         if (wanted != g_active) {
@@ -176,8 +173,7 @@ void start(const PwHost* host)
         return;
     PwPage* world = host->page(host->root, "World");
     host->toggle(world, "Free camera", &g_on);
-    host->describe(world, "The view leaves the character: the mouse turns it as the game's camera, the game's movement keys move it "
-                          "along the view (jump up, crouch down, sprint faster).");
+    host->describe(world, freecam::kLine);
     std::thread(drive).detach();
 }
 

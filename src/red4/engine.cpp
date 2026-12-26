@@ -3,9 +3,12 @@
 
 #include "red4/engine.hpp"
 
-#include "core/detour.hpp"
+#include "core/executable.hpp"
 #include "core/path_text.hpp"
 #include "core/read_number.hpp"
+#include "red4/game_thread.hpp"
+#include "red4/layout.hpp"
+#include "red4/native.hpp"
 
 #include <windows.h>
 
@@ -15,10 +18,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstring>
-#include <cwchar>
-#include <deque>
 #include <format>
 #include <fstream>
 #include <functional>
@@ -26,7 +26,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -38,52 +37,6 @@ namespace {
 
 // ---- The engine's layout (REDengine 4, as RED4ext.SDK describes it) -------------------------------------------------
 
-constexpr std::uintptr_t kClassParent = 0x10;      // a class: its parent class
-constexpr int kMostParents = 64;                   // a deeper class chain: not one (a wrong pointer)
-constexpr std::uintptr_t kClassProps = 0x28;       // its properties (array pointer)
-constexpr std::uintptr_t kClassPropCount = 0x34;   // and their count (u32)
-constexpr std::uintptr_t kClassFuncs = 0x48;       // its functions (array pointer)
-constexpr std::uintptr_t kClassFuncCount = 0x54;   // and their count (u32)
-constexpr std::uintptr_t kClassSize = 0x68;        // an object's size (u32)
-constexpr std::uintptr_t kClassStatics = 0x58;     // its static functions (array pointer)
-constexpr std::uintptr_t kClassStaticCount = 0x64; // and their count (u32)
-constexpr std::uintptr_t kWeatherSystem = 0x40;    // the weather's script interface: the world's weather system
-constexpr std::uintptr_t kWeatherCycle = 0x8C;     // the weather system: it cycles its weathers itself (bool)
-constexpr std::uintptr_t kFuncShortName = 0x10;    // a function object: its short name ("GetPlayer")
-constexpr std::uintptr_t kFuncReturn = 0x18;       // its return value's property (none: no return)
-constexpr std::uintptr_t kFuncParams = 0x28;       // its parameters (array of properties)
-constexpr std::uintptr_t kFuncParamCount = 0x34;   // and their count (u32)
-constexpr std::uintptr_t kFuncFlags = 0xA8;        // its flags (u32): RED4ext's CBaseFunction::Flags
-constexpr std::uint32_t kFlagNative = 1 << 0;      // native: run by ExecuteNative, else by ExecuteScripted
-constexpr std::uint32_t kFlagStatic = 1 << 1;      // static: called without an object
-constexpr std::uintptr_t kPropName = 0x08;         // a property (CProperty): its name; its type at 0
-constexpr std::uintptr_t kPropOffset = 0x20;       // where its value is (u32)
-constexpr std::uintptr_t kPropFlags = 0x28;        // its flags (u32)
-constexpr std::uint32_t kPropScripted = 0x20;      // a script's property: its value in the instance's value holder
-constexpr std::uintptr_t kInstanceClass = 0x30;    // an instance (IScriptable): its class
-constexpr std::uintptr_t kInstanceValues = 0x38;   // and its value holder, its scripted properties' values
-constexpr std::size_t kObjectGetType = 0x08;      // an engine object (ISerializable): GetType(), its class
-constexpr std::size_t kTypeGetSize = 0x10;         // a type (rtti::IType): GetSize()
-constexpr std::size_t kTypeDestruct = 0x40;        // Destruct(void* value)
-constexpr std::size_t kTypeAssign = 0x50;          // Assign(void* to, const void* from): a copy, references counted
-constexpr std::size_t kTypeGetKind = 0x20;         // GetType(): its kind (RED4ext's ERTTIType)
-constexpr std::uint64_t kKindEnum = 5;             // an enum's kind: held in plain bytes, nothing owned
-constexpr std::uint64_t kKindHandle = 9;           // a handle's kind (a strong one): what "new <Class>" fills
-constexpr std::uint64_t kKindWeakHandle = 10;    // a weak handle's kind (wref<>)
-// The other types held in plain bytes, by name: what set writes.
-constexpr std::string_view kPlainTypes[] = {"Bool",   "Int8",   "Uint8", "Int16",  "Uint16", "Int32",
-                                            "Uint32", "Int64", "Uint64", "Float", "Double", "CName"};
-constexpr std::uintptr_t kEnumNames = 0x28;        // an enum (CEnum): its values' names (array pointer)
-constexpr std::uintptr_t kEnumCount = 0x34;        // their count (u32)
-constexpr std::uintptr_t kEnumValues = 0x38;       // their values (int64 each)
-constexpr std::uint32_t kMaxEnumValues = 4096;     // more than this: not an enum
-constexpr std::size_t kRegistryGetType = 0x00;     // the registry (CRTTISystem): GetType(CName)
-constexpr std::size_t kRegistryGetClass = 0x10;    // GetClass(CName)
-constexpr std::size_t kRegistryGlobals = 0x48;     // GetGlobalFunctions(DynArray&)
-constexpr std::size_t kInstanceGetSystem = 0x08;   // the game instance: GetSystem(type)
-constexpr std::uintptr_t kEngineFramework = 0x348; // the game engine: its framework
-constexpr std::uintptr_t kFrameworkInstance = 0x10; // the framework: the game instance
-constexpr std::uint32_t kMaxParams = 32;           // more parameters than this: no function's (a wrong object)
 constexpr float kFixedPointOne = 131072;           // a WorldPosition's coordinate: its metres times this, whole
 constexpr std::size_t kTransformOrientation = 0x10; // a WorldTransform: its orientation after its position
 constexpr std::size_t kValueSize = 64;             // an argument's room
@@ -98,60 +51,7 @@ struct Addresses {
     std::uintptr_t createInstance = 0, handleCtor = 0; // an object made, and its handle: none, no "new" argument
 };
 Addresses g_at;
-
-// Their ids in the address file: RED4ext.SDK's AddressHashes.hpp, Codeware's AddressLib for the weather's.
-constexpr std::uint32_t kIdStackVtable = 0x349A0EE1;     // CStack_vtbl
-constexpr std::uint32_t kIdExecuteNative = 0xE1321AEB;   // CBaseFunction_ExecuteNative
-constexpr std::uint32_t kIdExecuteScripted = 0xE1F920D6; // CBaseFunction_ExecuteScripted
-constexpr std::uint32_t kIdRegistry = 0x4A610F64;        // CRTTISystem_Get
-constexpr std::uint32_t kIdGameEngine = 0x97F209D6;      // CGameEngine
-constexpr std::uint32_t kIdStringCtor = 0xC81F0AAB;      // CString_ctor_str
-constexpr std::uint32_t kIdCreateInstance = 0x5A800F1D; // CClass_CreateInstance
-constexpr std::uint32_t kIdHandleCtor = 0xBA0C115D;      // Handle_ctor
-constexpr std::uint32_t kIdWeatherByName = 2334794340;   // RuntimeSystemWeather_SetWeatherByName
-constexpr std::uint32_t kIdWeatherByIndex = 2987664085;  // RuntimeSystemWeather_SetWeatherByIndex
-
-// The game's executable as loaded: its base, and its headers (sections, size).
-std::uintptr_t imageBase()
-{
-    return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-}
-
-const IMAGE_NT_HEADERS64* imageHeaders()
-{
-    const std::uintptr_t base = imageBase();
-    return reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-}
-
-std::pair<std::uintptr_t, std::uintptr_t> image()
-{
-    return {imageBase(), imageBase() + imageHeaders()->OptionalHeader.SizeOfImage};
-}
-
-bool inImage(std::uintptr_t at)
-{
-    const auto [first, last] = image();
-    return at >= first && at < last;
-}
-
-// The entry holding `key` in the address file's text: its section and offset made an address of the running game.
-std::uintptr_t entryAddress(const std::string& text, const std::string& key)
-{
-    const std::size_t at = text.find(key);
-    const std::size_t end = at == std::string::npos ? at : text.find('}', at);
-    const std::size_t offsetAt = at == std::string::npos ? at : text.find("\"offset\": \"", at);
-    if (offsetAt == std::string::npos || offsetAt > end)
-        return 0;
-    // "0001:00A3F1C0": its section, then its offset in it. Written otherwise (a game's update), no address.
-    unsigned section = 0;
-    std::uintptr_t offset = 0;
-    const std::string_view place = std::string_view(text).substr(offsetAt + 11);
-    if (place.size() < 13 || !readNumber(place.substr(0, 4), section, 16) || !readNumber(place.substr(5, 8), offset, 16))
-        return 0;
-    const auto base = imageBase();
-    const auto* nt = imageHeaders();
-    return section >= 1 && section <= nt->FileHeader.NumberOfSections ? base + IMAGE_FIRST_SECTION(nt)[section - 1].VirtualAddress + offset : 0;
-}
+std::atomic<bool> g_installed{false}; // g_at read and the tick hooked: the kit can work
 
 // The globals rcx is read from ("mov rcx, [rip+X]", a few bytes up) before each call to `target` in one code section,
 // added to `found` (0 for a call whose rcx is set otherwise); false when reading the section faulted (a page another
@@ -192,9 +92,8 @@ bool rcxGlobalsBefore(const std::uint8_t* code, std::size_t size, std::uintptr_t
 // otherwise. Read once (the code sections, tens of MB).
 std::uintptr_t tweakDbGlobal(std::uintptr_t loadOptimized)
 {
-    const auto base = imageBase();
-    const auto* nt = imageHeaders();
-    const std::span<const IMAGE_SECTION_HEADER> sections(IMAGE_FIRST_SECTION(nt), nt->FileHeader.NumberOfSections);
+    const auto [base, last] = executable::extent(executable::base());
+    const auto sections = executable::sections(base);
     const auto isCode = [](const IMAGE_SECTION_HEADER& section) { return (section.Characteristics & IMAGE_SCN_CNT_CODE) != 0; };
     const auto inCode = [&](std::uintptr_t at) {
         return std::ranges::any_of(sections, [&](const IMAGE_SECTION_HEADER& section) {
@@ -210,65 +109,15 @@ std::uintptr_t tweakDbGlobal(std::uintptr_t loadOptimized)
     std::erase(found, 0);
     if (found.empty() || std::ranges::any_of(found, [&](std::uintptr_t g) { return g != found.front(); }))
         return 0;
-    return inImage(found.front()) && !inCode(found.front()) ? found.front() : 0;
+    return found.front() >= base && found.front() < last && !inCode(found.front()) ? found.front() : 0;
 }
 
 // ---- Memory and the engine's functions, each fault caught (the game goes on) -----------------------------------------
-
-bool readWord(std::uintptr_t at, std::uint64_t& value)
-{
-    __try {
-        value = *reinterpret_cast<const std::uint64_t*>(at);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-std::uint64_t word(std::uintptr_t at)
-{
-    std::uint64_t value = 0;
-    return at && readWord(at, value) ? value : 0;
-}
-
-std::uint32_t half(std::uintptr_t at)
-{
-    return static_cast<std::uint32_t>(word(at));
-}
-
-std::uintptr_t callPointer(std::uintptr_t function)
-{
-    __try {
-        return reinterpret_cast<std::uintptr_t (*)()>(function)();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
-}
-
-std::uintptr_t callVirtual(std::uintptr_t object, std::size_t slot, std::uint64_t argument)
-{
-    __try {
-        const auto* table = *reinterpret_cast<std::uintptr_t* const*>(object);
-        return reinterpret_cast<std::uintptr_t (*)(std::uintptr_t, std::uint64_t)>(table[slot / 8])(object, argument);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
-}
 
 // A class by its name, from the engine's registry (CRTTISystem::GetClass); 0 when none.
 std::uintptr_t classNamed(std::uintptr_t rtti, std::string_view name)
 {
     return callVirtual(rtti, kRegistryGetClass, nameHash(name));
-}
-
-bool makeString(void* string, const char* text)
-{
-    __try {
-        reinterpret_cast<void* (*)(void*, const char*)>(g_at.stringCtor)(string, text);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
 }
 
 // A new object of a class, made by the engine as RED4ext's CClass::CreateInstance (zeroed), and a handle to it written
@@ -284,150 +133,6 @@ bool makeObject(std::uintptr_t klass, std::uint32_t size, void* handle)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-}
-
-// The engine's call stack (RED4ext's CStack, 0x58 bytes).
-struct StackType {
-    std::uintptr_t type = 0;
-    void* value = nullptr;
-};
-struct Stack {
-    std::uintptr_t vtable = 0;     // 00
-    std::uint64_t unk08 = 0;       // 08
-    std::uint64_t unk10 = 0;       // 10
-    std::uintptr_t context18 = 0;  // 18 the object called on
-    std::uintptr_t context20 = 0;  // 20 again
-    std::uintptr_t scriptable = 0; // 28 IScriptable's class
-    StackType* args = nullptr;     // 30
-    std::uint32_t argsCount = 0;   // 38
-    StackType* result = nullptr;   // 40
-    std::uint8_t pad48[0x10] = {}; // 48
-};
-static_assert(sizeof(Stack) == 0x58);
-
-// A function run as RED4ext's CBaseFunction::Execute does, by its native flag: ExecuteNative(function, stack), or
-// ExecuteScripted(function, stack, null). False when it faulted.
-bool execute(std::uintptr_t function, Stack* stack, bool& ok)
-{
-    __try {
-        const bool native = *reinterpret_cast<const std::uint32_t*>(function + kFuncFlags) & kFlagNative;
-        ok = native ? reinterpret_cast<bool (*)(std::uintptr_t, Stack*)>(g_at.executeNative)(function, stack)
-                    : reinterpret_cast<bool (*)(std::uintptr_t, Stack*, void*)>(g_at.executeScripted)(function, stack, nullptr);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-// ---- The game's thread: work run after each of the running state's ticks
-
-std::mutex g_workLock;
-std::condition_variable g_workDone;
-std::deque<std::function<void()>> g_work;
-std::uint64_t g_ticks = 0; // ticks since the hook: none, the game is not running yet
-std::chrono::steady_clock::time_point g_lastTick; // under g_workLock
-std::atomic<unsigned> g_stalls{0};
-constexpr auto kStall = std::chrono::seconds(2); // no tick for this long: a load, a menu, the game paused
-using Tick = bool (*)(void*, void*);
-Tick g_tick = nullptr; // the tick our vtable entry replaced; null when the function itself is detoured
-std::atomic<bool> g_installed{false}; // the kit's work runs in the game, either way
-
-void ticked()
-{
-    std::deque<std::function<void()>> work;
-    {
-        const std::lock_guard guard(g_workLock);
-        const auto now = std::chrono::steady_clock::now();
-        if (g_ticks && now - g_lastTick > kStall)
-            ++g_stalls;
-        g_lastTick = now;
-        ++g_ticks;
-        work.swap(g_work);
-    }
-    for (auto& job : work)
-        job();
-    if (!work.empty())
-        g_workDone.notify_all();
-}
-
-bool tick(void* state, void* app)
-{
-    const bool result = g_tick(state, app);
-    ticked();
-    return result;
-}
-
-// Where the hooked tick's vtable entry is noted for the process (hexadecimal), so that another module chains after it.
-constexpr const wchar_t* kTickSlotVariable = L"PAUSEWAND_RED4_TICK_SLOT";
-
-std::string hookTick()
-{
-    const auto [first, last] = image();
-    std::uintptr_t* slot = nullptr;
-    MEMORY_BASIC_INFORMATION info{};
-    for (std::uintptr_t at = first; at < last && !slot; at = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize) {
-        if (!VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info)))
-            break;
-        const DWORD protect = info.Protect & 0xFF;
-        if (info.State != MEM_COMMIT || (info.Protect & PAGE_GUARD) || protect == PAGE_EXECUTE_READ || protect == PAGE_EXECUTE ||
-            protect == PAGE_NOACCESS)
-            continue; // read directly below: a guard page would fault
-        auto* words = static_cast<std::uintptr_t*>(info.BaseAddress);
-        for (std::size_t i = 0; i < info.RegionSize / 8; ++i)
-            if (words[i] == g_at.onTick) {
-                slot = words + i;
-                break;
-            }
-    }
-    // Another module hooked it first (the entry no longer points at OnTick): the entry it noted, chained after it.
-    wchar_t noted[32] = {};
-    if (!slot && GetEnvironmentVariableW(kTickSlotVariable, noted, 32))
-        slot = reinterpret_cast<std::uintptr_t*>(std::wcstoull(noted, nullptr, 16));
-    // A mod loader took the entry (RED4ext puts its own functions in the state's vtable, and calls OnTick from them): the
-    // function itself, which works beside a detour another mod made there (Cyber Engine Tweaks).
-    if (!slot) {
-        const std::string failed = detour::callAfter(g_at.onTick, [](void*) { ticked(); });
-        g_installed = failed.empty();
-        return failed.empty() ? "" : "no vtable entry points at the running state's OnTick, and it cannot be detoured: " + failed;
-    }
-    DWORD protection = 0;
-    if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protection))
-        return "the running state's vtable entry cannot be written";
-    g_tick = reinterpret_cast<Tick>(*slot);
-    *slot = reinterpret_cast<std::uintptr_t>(&tick);
-    g_installed = true;
-    VirtualProtect(slot, 8, protection, &protection);
-    SetEnvironmentVariableW(kTickSlotVariable, std::format(L"{:X}", reinterpret_cast<std::uintptr_t>(slot)).c_str());
-    return "";
-}
-
-// `job` run on the game's thread at its next tick; false when no tick took it within `timeout` (then it never runs:
-// it refers to the caller's stack). Once started, it is waited out.
-bool onGameThread(std::function<void()> job, std::chrono::milliseconds timeout, std::string& error)
-{
-    enum class State { queued, running, done, cancelled };
-    auto state = std::make_shared<State>(State::queued);
-    std::unique_lock guard(g_workLock);
-    g_work.push_back([job = std::move(job), state] {
-        {
-            const std::lock_guard lock(g_workLock);
-            if (*state == State::cancelled)
-                return;
-            *state = State::running;
-        }
-        job();
-        const std::lock_guard lock(g_workLock);
-        *state = State::done;
-    });
-    if (g_workDone.wait_for(guard, timeout, [&] { return *state == State::done; }))
-        return true;
-    if (*state == State::running) {
-        g_workDone.wait(guard, [&] { return *state == State::done; });
-        return true;
-    }
-    *state = State::cancelled;
-    error = g_ticks ? "the game did not tick in time" : "the game is not running yet";
-    return false;
 }
 
 // ---- Calls (on the game's thread only) ------------------------------------------------------------------------------
@@ -460,9 +165,7 @@ std::uintptr_t registry()
 
 std::uintptr_t gameInstance()
 {
-    const std::uintptr_t engine = word(g_at.engine);
-    const std::uintptr_t framework = engine ? word(engine + kEngineFramework) : 0;
-    return framework ? word(framework + kFrameworkInstance) : 0;
+    return xm::red4::gameInstance(g_at.engine);
 }
 
 std::vector<std::uintptr_t> pointers(std::uintptr_t array, std::uint32_t count)
@@ -587,7 +290,7 @@ bool runFunction(std::uintptr_t rtti, std::uintptr_t function, std::uintptr_t ob
     stack.args = args.empty() ? nullptr : args.data();
     stack.argsCount = static_cast<std::uint32_t>(args.size());
     stack.result = returned ? &answer : nullptr;
-    return execute(function, &stack, ok);
+    return execute(g_at.executeNative, g_at.executeScripted, function, &stack, ok);
 }
 
 // A function without arguments whose whole result (a struct holding an array) is kept at `out` (kValueSize bytes), for
@@ -835,7 +538,7 @@ bool argumentValue(std::uintptr_t rtti, std::uintptr_t type, const std::string& 
             std::memcpy(value.data() + kVariantValue, inner.data(), kVariantRoom);
         } else if (is("String")) {
             // Destroyed after the call (invoke's owned): the engine's string freed.
-            if (!makeString(value.data(), text.c_str())) {
+            if (!makeString(g_at.stringCtor, value.data(), text.c_str())) {
                 error = "the String was not made";
                 return false;
             }
@@ -2149,20 +1852,22 @@ std::string install(const std::filesystem::path& addresses)
     std::ostringstream all;
     all << file.rdbuf();
     const std::string text = std::move(all).str(); // 150 MB, read once and let go
-    const auto id = [&](std::uint32_t hash) { return entryAddress(text, std::format("\"hash\": \"{}\"", hash)); };
+    const auto id = [&](std::uint32_t hash) { return entryAddress(text, idKey(hash)); };
     g_at = {id(kIdStackVtable), id(kIdExecuteNative), id(kIdExecuteScripted), id(kIdRegistry), id(kIdGameEngine), id(kIdStringCtor),
-            entryAddress(text, "\"symbol\": \"red::GameAppRunningState::OnTick\"")};
+            entryAddress(text, symbolKey(kTickSymbol))};
     g_at.weatherByName = id(kIdWeatherByName);
     g_at.weatherByIndex = id(kIdWeatherByIndex);
     g_at.createInstance = id(kIdCreateInstance);
     g_at.handleCtor = id(kIdHandleCtor);
-    g_at.tweakDb = entryAddress(text, "\"symbol\": \"game::data::GetTweakDB\"");
+    g_at.tweakDb = entryAddress(text, symbolKey("game::data::GetTweakDB"));
     if (!g_at.tweakDb)
-        g_at.tweakDbGlobal = tweakDbGlobal(entryAddress(text, "\"symbol\": \"game::data::TweakDB::LoadOptimized\""));
+        g_at.tweakDbGlobal = tweakDbGlobal(entryAddress(text, symbolKey("game::data::TweakDB::LoadOptimized")));
     if (!g_at.stackVtable || !g_at.executeNative || !g_at.executeScripted || !g_at.registry || !g_at.engine || !g_at.stringCtor ||
         !g_at.onTick)
         return "the address file lacks an engine function (another game version?)";
-    return hookTick();
+    const std::string error = hookTick(g_at.onTick);
+    g_installed = error.empty();
+    return error;
 }
 
 bool gamePaused(int timeoutMs)
@@ -2213,17 +1918,6 @@ void release(Kept& kept, int timeoutMs)
             giveBackAll(kept);
         }, std::chrono::milliseconds(timeoutMs), error))
         kept.clear();
-}
-
-bool ticking()
-{
-    const std::lock_guard guard(g_workLock);
-    return g_ticks && std::chrono::steady_clock::now() - g_lastTick < kStall;
-}
-
-unsigned stalls()
-{
-    return g_stalls.load();
 }
 
 // A row's calls read; none, `error` saying why, when one is no call.

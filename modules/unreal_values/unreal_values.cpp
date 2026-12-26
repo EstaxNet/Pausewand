@@ -44,6 +44,7 @@
 #include "unreal/calls.hpp"
 #include "unreal/holder.hpp"
 #include "unreal/inventory.hpp"
+#include "../common/free_camera.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -55,7 +56,6 @@
 #include <cstdio>
 #include <functional>
 #include <format>
-#include <fstream>
 #include <memory>
 #include <optional>
 #include <cstring>
@@ -407,7 +407,7 @@ void watchConditions()
         std::atomic<bool> queued = false;
         for (;; Sleep(1000))
             if (!queued.exchange(true))
-            g_holder->run([&greyed, &queued](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+                g_holder->run([&greyed, &queued](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 for (std::size_t i = 0; i < g_manifest->conditions.size() && objects::settled(*g_host, pawn); ++i) {
                     const xm::ManifestCondition& condition = g_manifest->conditions[i];
                     std::string value;
@@ -524,7 +524,7 @@ void fillCarried(PwPage* page, void*)
         // A unique item the game cannot take back: nothing to do with it, it is owned.
         const bool owned = !item.locked && unique.contains(item.definition) && !g_inventory->removable(item);
         g_host->tile(page, item.title.c_str(), found == categories.end() ? xm::tr("Other items") : found->second.c_str(),
-                     std::format("x {}", item.count).c_str(), item.locked ? xm::tr("KEPT") : owned ? xm::tr("OWNED") : "", item.locked || owned);
+                     xm::modules::tileCount(item.count).c_str(), item.locked ? xm::tr("KEPT") : owned ? xm::tr("OWNED") : "", item.locked || owned);
         g_host->image(page, reinterpret_cast<void*>(g_inventory->icon(item.definition)));
         const auto detail = details.find(item.definition);
         g_host->describe(page, described(detail == details.end() ? "" : detail->second, g_inventory->description(item.definition)).c_str());
@@ -536,8 +536,7 @@ void fillCarried(PwPage* page, void*)
 void addCarried(void*, const size_t* tiles, size_t count, int quantity)
 {
     const auto catalog = g_inventory->catalog();
-    for (size_t i = 0; i < count; ++i) {
-        const auto& item = g_carried[tiles[i]];
+    xm::modules::eachPicked(tiles, count, g_carried, [&](const auto& item) {
         auto found = std::ranges::find(catalog, item.definition, &xm::unreal::CatalogItem::definition);
         if (found == catalog.end())
             found = std::ranges::find(catalog, item.title, &xm::unreal::CatalogItem::title);
@@ -547,13 +546,12 @@ void addCarried(void*, const size_t* tiles, size_t count, int quantity)
             g_inventory->add(*found, quantity);
         else
             g_host->notify(xm::trf("{} is not in the catalog: it cannot be added", item.title).c_str());
-    }
+    });
 }
 
 void removeCarried(void*, const size_t* tiles, size_t count, int quantity)
 {
-    for (size_t i = 0; i < count; ++i)
-        g_inventory->remove(g_carried[tiles[i]], quantity);
+    xm::modules::eachPicked(tiles, count, g_carried, [&](const auto& item) { g_inventory->remove(item, quantity); });
 }
 
 void fillCatalog(PwPage* page, void*)
@@ -575,7 +573,7 @@ void fillCatalog(PwPage* page, void*)
         const auto found = owned.find(item.title);
         // A unique item carried already: shown, not added again.
         const bool had = item.unique && carried.contains(item.definition);
-        g_host->tile(page, label.c_str(), item.category.c_str(), found == owned.end() ? "" : std::format("x {}", found->second).c_str(),
+        g_host->tile(page, label.c_str(), item.category.c_str(), xm::modules::tileCount(found == owned.end() ? 0 : found->second).c_str(),
                      had ? xm::tr("OWNED") : "", had);
         g_host->image(page, reinterpret_cast<void*>(g_inventory->icon(item.definition)));
         g_host->describe(page, described(item.details, g_inventory->description(item.definition)).c_str());
@@ -585,8 +583,7 @@ void fillCatalog(PwPage* page, void*)
 
 void addCatalog(void*, const size_t* tiles, size_t count, int quantity)
 {
-    for (size_t i = 0; i < count; ++i)
-        g_inventory->add(g_catalog[tiles[i]], g_catalog[tiles[i]].unique ? 1 : quantity); // a unique item: one
+    xm::modules::eachPicked(tiles, count, g_catalog, [&](const auto& item) { g_inventory->add(item, item.unique ? 1 : quantity); }); // a unique item: one
 }
 
 // The World page, in every game whose functions can be called: the game's speed (Unreal's own), positions, and photo
@@ -622,7 +619,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
     host->describe(world, "The game's own interface, given back as it was when switched off.");
     host->toggle(world, "Fly", &g_fly);
     g_switchesByLabel["Fly"] = &g_fly;
-    host->describe(world, "The character flies with the game's own keys: moving along the view, jump (or E) up, crouch (or Q) down, sprint faster.");
+    host->describe(world, xm::modules::freecam::kFlyLine);
     camera::start({&g_freeCamera, &g_hideInterface, &g_fly}, processEventSlot,
                   {[] { return g_host->menuOpen(); }, [](bool hold) { g_host->holdInput(hold); },
                    [](long& dx, long& dy) { g_host->pointerMotion(&dx, &dy); }, host->window(), say,
@@ -711,7 +708,7 @@ void addCharacterLines(const PwHost* host, PwPage* page, const xm::Manifest& man
             if (!buttons.insert(call.label).second)
                 continue;
             host->action(page, call.label.c_str(), runCharacterCall, const_cast<xm::ManifestCommand*>(&call));
-            host->describe(page, xm::modules::describedOr(call.label, "Through the game's own function: its interface and saves follow."));
+            host->describe(page, xm::modules::describedOr(call.label, xm::modules::kThroughFunction));
         }
     }
 }
@@ -798,7 +795,7 @@ PwPage* addPlayerPage(const PwHost* host, const xm::Manifest& manifest)
         if (const char* described = xm::modules::describedOr(text, ""); *described)
             host->describe(page, described);
         else
-            host->describe(page, (whole ? std::string("The game keeps this while it is on.")
+            host->describe(page, (whole ? std::string(xm::modules::kGameKeepsLine)
                                   : value ? xm::later("Keeps {} at its maximum.", label)
                                           : xm::later("Removes {} as soon as it comes back.", label))
                                      .c_str());

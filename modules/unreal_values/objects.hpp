@@ -21,7 +21,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace objects {
@@ -36,6 +35,10 @@ constexpr std::array<double, 3> metres(const std::array<double, 3>& cm)
 {
     return {metres(cm[0]), metres(cm[1]), metres(cm[2])};
 }
+
+// The module's object of a command's class: the class's own, one reached from it ("Class>Field"), or a path from the
+// character.
+using Finder = std::function<std::uintptr_t(const xm::unreal::Reader&, const std::string& objectClass, std::uintptr_t pawn)>;
 
 // UObjectBase::InternalIndex, after the vtable and the object flags: an object freed and another made at its address
 // has another. -1 if unreadable.

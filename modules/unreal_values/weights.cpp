@@ -12,6 +12,7 @@
 #include "../common/factor_choice.hpp"
 #include "../common/module.hpp"
 #include "objects.hpp"
+#include "../common/page_rows.hpp"
 
 #include <pausewand.h>
 
@@ -30,7 +31,7 @@ namespace weights {
 namespace {
 
 using xm::modules::g_host;
-Object g_object;
+objects::Finder g_object;
 
 // The lines of one object and path, working together on the same chances.
 struct Group {
@@ -155,7 +156,7 @@ void work(const xm::unreal::Reader& ue, std::uintptr_t pawn, Group& group)
 
 } // namespace
 
-void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestWeights>& lines, Object object, PwPage* page)
+void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestWeights>& lines, objects::Finder object, PwPage* page)
 {
     if (lines.empty())
         return;
@@ -178,7 +179,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             for (const auto& [key, chance] : line.seeds)
                 group->seeds[key] = chance;
             host->toggle(page, line.label.c_str(), group->unlocked);
-            host->describe(page, xm::modules::describedOr(line.label, "The game keeps this while it is on."));
+            host->describe(page, xm::modules::describedOr(line.label, xm::modules::kGameKeepsLine));
         }
     }
     objects::everySecond(holder, [](const xm::unreal::Reader& ue, std::uintptr_t pawn) {

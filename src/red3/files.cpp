@@ -22,6 +22,7 @@
 #include "red3/files.hpp"
 
 #include "core/lower_case.hpp"
+#include "core/text_pieces.hpp"
 #include "core/utf16_text.hpp"
 #include "cry/pak.hpp" // its decoder of pixels
 
@@ -339,24 +340,6 @@ std::unordered_map<std::uint32_t, std::string> readTexts(const std::filesystem::
 // Item definitions files, scanned by hand: MSVC's std::regex recurses on long matches, and an item's body runs to kilobytes.
 namespace {
 
-// An attribute's value in an element's head ("name" in ` name = "x" `), "" without it.
-std::string attribute(std::string_view head, std::string_view key)
-{
-    for (std::size_t at = head.find(key); at != std::string_view::npos; at = head.find(key, at + 1)) {
-        const bool word = (at == 0 || !std::isalnum(static_cast<unsigned char>(head[at - 1])) && head[at - 1] != '_');
-        std::size_t after = at + key.size();
-        while (after < head.size() && std::isspace(static_cast<unsigned char>(head[after])))
-            ++after;
-        if (!word || after >= head.size() || head[after] != '=')
-            continue;
-        const std::size_t open = head.find('"', after);
-        const std::size_t close = open == std::string_view::npos ? open : head.find('"', open + 1);
-        if (close != std::string_view::npos)
-            return std::string(head.substr(open + 1, close - open - 1));
-    }
-    return {};
-}
-
 // The text with its comments blanked (their length kept): the game's files keep old definitions in them, items it does
 // not have.
 std::string withoutComments(std::string_view xml)
@@ -430,9 +413,9 @@ std::vector<ItemDefinition> itemDefinitions(std::string_view xml)
         if (end == std::string_view::npos)
             break;
         const std::string_view head = headOf(xml, at, "item", headEnd), body = xml.substr(headEnd + 1, end - headEnd - 1);
-        ItemDefinition definition{attribute(head, "name"), attribute(head, "category"), attribute(head, "localisation_key_name"),
-                                  attribute(head, "localisation_key_description"), attribute(head, "icon_path"), {},
-                                  attribute(head, "price"), {}};
+        ItemDefinition definition{xmlAttribute(head, "name"), xmlAttribute(head, "category"), xmlAttribute(head, "localisation_key_name"),
+                                  xmlAttribute(head, "localisation_key_description"), xmlAttribute(head, "icon_path"), {},
+                                  xmlAttribute(head, "price"), {}};
         // The item's own tags and abilities ("<a>name</a>" each): before its variants.
         definition.tags = listIn(body, "tags", ",", "<variant");
         for (std::string& ability : listIn(body, "base_abilities", "</a>", "<variant"))
@@ -453,7 +436,7 @@ std::string weightIn(std::string_view body)
 {
     for (std::size_t at = body.find("<weight"); at != std::string_view::npos; at = body.find("<weight", at + 1))
         if (elementAt(body, at, "weight"))
-            return attribute(headOf(body, at, "weight", body.find('>', at)), "min");
+            return xmlAttribute(headOf(body, at, "weight", body.find('>', at)), "min");
     return {};
 }
 
@@ -474,7 +457,7 @@ std::unordered_map<std::string, std::string> abilityWeights(std::string_view xml
         if (end == std::string::npos)
             break;
         if (std::string weight = weightIn(std::string_view(text).substr(headEnd + 1, end - headEnd - 1)); !weight.empty())
-            weights.emplace(attribute(headOf(text, at, "ability", headEnd), "name"), std::move(weight));
+            weights.emplace(xmlAttribute(headOf(text, at, "ability", headEnd), "name"), std::move(weight));
         at = end;
     }
     return weights;

@@ -1714,7 +1714,7 @@ bool spawned(const std::string& id)
 void loadThings()
 {
     for (const std::string& line : xm::modules::storedLines(g_host, kThingsFile)) {
-        const std::vector<std::string> fields = xm::modules::partsOf(line, '\t');
+        const std::vector<std::string> fields = xm::partsOf(line, '\t');
         if (fields.size() != kThingFields)
             continue;
         const auto layer = std::ranges::find_if(g_layers, [&](const Layer& each) { return each.line.label == fields[0]; });

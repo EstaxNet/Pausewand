@@ -8,6 +8,7 @@
 #include "host/log.hpp"
 #include "host/tone.hpp"
 
+#include "core/executable.hpp"
 #include "core/i18n.hpp"
 #include "core/pattern.hpp"
 #include "core/utf8_text.hpp"
@@ -295,37 +296,17 @@ bool writeMemory(uintptr_t address, const void* data, size_t size)
     return ok;
 }
 
-// Walks the executable's code sections region by region: an unreadable region
-// (game protection, guard page) would crash the read.
 // shortcut: a signature straddling two regions is not found, fine while sections stay in one block.
 uintptr_t findSignature(const char* text)
 {
     const std::vector<int> pattern = parsePattern(text ? text : "");
-    if (pattern.empty())
-        return 0;
-    auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
-    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-        if (!(section->Characteristics & IMAGE_SCN_MEM_EXECUTE))
-            continue;
-        const std::uint8_t* end = base + section->VirtualAddress + section->Misc.VirtualSize;
-        MEMORY_BASIC_INFORMATION info{};
-        for (const std::uint8_t* at = base + section->VirtualAddress; at < end;
-             at = static_cast<const std::uint8_t*>(info.BaseAddress) + info.RegionSize) {
-            if (!VirtualQuery(at, &info, sizeof(info)))
-                break;
-            const std::uint8_t* regionEnd = std::min(end, static_cast<const std::uint8_t*>(info.BaseAddress) + info.RegionSize);
-            // Execute-only pages cannot be read either.
-            const bool readable = info.State == MEM_COMMIT && !(info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && info.Protect &&
-                                  (info.Protect & 0xFF) != PAGE_EXECUTE;
-            if (!readable)
-                continue;
-            if (const std::uint8_t* found = findPattern({at, regionEnd}, pattern))
-                return reinterpret_cast<uintptr_t>(found);
-        }
-    }
-    return 0;
+    const std::uint8_t* found = nullptr;
+    if (!pattern.empty())
+        executable::eachCodeRegion(executable::base(), [&](std::span<const std::uint8_t> region) {
+            found = findPattern(region, pattern);
+            return found != nullptr;
+        });
+    return reinterpret_cast<uintptr_t>(found);
 }
 
 void playLetters(const char* letters)

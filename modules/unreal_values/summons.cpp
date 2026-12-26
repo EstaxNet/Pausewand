@@ -11,6 +11,7 @@
 #include "core/i18n.hpp"
 #include "core/lower_case.hpp"
 #include "../common/module.hpp"
+#include "../common/grid_refresh.hpp"
 #include "../common/page_rows.hpp"
 #include "objects.hpp"
 #include "unreal/calls.hpp"
@@ -85,7 +86,7 @@ constexpr unsigned long long kHitMs = 1000;     // the pace of those hits
 // arriving is ignored; a death took 10 to 21 s, so one under way is never started over), given kDyingMs in all.
 constexpr unsigned long long kDyingRetryMs = 25000;
 constexpr unsigned long long kDyingMs = 75000;
-constexpr double kDegrees = 3.14159265358979323846 / 180.0;
+using xm::unreal::kRadiansPerDegree;
 // The pictures: loads asked of the engine together, passes a load has to show its Direct3D texture, loads of one picture
 // (the game frees many before they are filled), the wait for a texture to be filled, and the tries at loading the table.
 constexpr std::size_t kLoadsAtOnce = 16;
@@ -329,7 +330,7 @@ std::array<double, 3> spotOf(const std::array<double, 3>& here, double yaw, int 
 {
     const int row = k / kPerRow, columns = std::min(kPerRow, count - row * kPerRow);
     const double side = (k % kPerRow - (columns - 1) / 2.0) * kApartCm, ahead = kAheadCm + row * kApartCm;
-    const double c = std::cos(yaw * kDegrees), s = std::sin(yaw * kDegrees);
+    const double c = std::cos(yaw * kRadiansPerDegree), s = std::sin(yaw * kRadiansPerDegree);
     return {here[0] + c * ahead - s * side, here[1] + s * ahead + c * side, here[2]};
 }
 
@@ -398,7 +399,7 @@ std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const
     if (word == "{transform}") {
         // An FTransform: the rotation (a quaternion facing the player, as {rotation}), the place, the scale (1), each
         // padded to 16 bytes; floats on Unreal 4 (48 bytes), doubles on Unreal 5 (96).
-        const double half = (yaw + 180) * kDegrees / 2;
+        const double half = (yaw + 180) * kRadiansPerDegree / 2;
         const std::array<double, 12> parts{0, 0, std::sin(half), std::cos(half), place[0], place[1], place[2], 0, 1, 1, 1, 0};
         if (size == 96)
             return "hex:" + hex(parts.data(), 96);
@@ -698,9 +699,8 @@ bool advance(const xm::unreal::Reader& ue, std::size_t line)
 // Whether the Summon page was filled lately: it is open.
 bool pageOpen()
 {
-    constexpr unsigned long long kOpenMs = 3000; // filled about once a second while open
     const std::lock_guard guard(g_tileLock);
-    return GetTickCount64() - g_pageAt < kOpenMs;
+    return GetTickCount64() - g_pageAt < xm::modules::GridRefresh::kOpenMs;
 }
 
 // Whether the pictures have something to do: the table to read, or the open page's.
@@ -772,7 +772,7 @@ void fill(PwPage* page, void*)
         const int made = i < counts.size() ? counts[i] : 0;
         alive += made;
         const std::string title = nameIn(names, i);
-        g_host->tile(page, title.c_str(), g_lines[i].group.c_str(), made ? std::format("x {}", made).c_str() : "", "", false);
+        g_host->tile(page, title.c_str(), g_lines[i].group.c_str(), xm::modules::tileCount(made).c_str(), "", false);
         if (i < pictures.size() && pictures[i])
             g_host->image(page, reinterpret_cast<void*>(pictures[i]));
     }

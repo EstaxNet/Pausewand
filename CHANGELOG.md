@@ -31,6 +31,7 @@ date; until then, everything is under "Unreleased".
 - Memory kit: a summoned foe's own data always goes back to its owner, after a load too.
 - Memory kit: the bosses' list is right with the health multiplier on; event lengths all go back to the game's own at ×1.
 - "Back to the last point" also comes back from a move made on the Map tab, in every kit.
+- REDengine kits: the free camera no longer leaps after a long pause of the game.
 - A switch whose name holds a "#" keeps its state between sessions.
 - The bug report no longer fails on a Windows without its time zone data.
 

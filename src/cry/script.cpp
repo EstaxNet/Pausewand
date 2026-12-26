@@ -3,6 +3,8 @@
 
 #include "cry/script.hpp"
 
+#include "core/executable.hpp"
+
 #include <windows.h>
 #include <psapi.h>
 
@@ -106,17 +108,14 @@ bool readable(const std::uint8_t* begin, std::size_t size)
 Image image(HMODULE module)
 {
     Image out{reinterpret_cast<std::uintptr_t>(module)};
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(out.base + dos->e_lfanew);
-    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
-    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-        const std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(out.base + section->VirtualAddress),
-                                                  std::min<DWORD>(section->Misc.VirtualSize, section->SizeOfRawData));
+    for (const IMAGE_SECTION_HEADER& section : executable::sections(out.base)) {
+        const std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(out.base + section.VirtualAddress),
+                                                  std::min<DWORD>(section.Misc.VirtualSize, section.SizeOfRawData));
         if (!readable(bytes.data(), bytes.size()))
             continue;
-        if (section->Characteristics & IMAGE_SCN_MEM_EXECUTE)
+        if (section.Characteristics & IMAGE_SCN_MEM_EXECUTE)
             out.code.push_back(bytes);
-        else if (section->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA)
+        else if (section.Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA)
             out.data.push_back(bytes);
     }
     return out;
@@ -475,15 +474,12 @@ std::uintptr_t onlyObject(const std::string& name)
     const std::uintptr_t vtable = vtableOf(g_image, ".?AV" + name + "@@");
     if (!vtable) // nothing hooked yet included: no image to read
         return 0;
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_image.base);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_image.base + dos->e_lfanew);
-    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
     std::uintptr_t found = 0;
-    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-        const std::uintptr_t begin = g_image.base + section->VirtualAddress;
-        if (!(section->Characteristics & IMAGE_SCN_MEM_WRITE) || !readable(reinterpret_cast<const std::uint8_t*>(begin), section->Misc.VirtualSize))
+    for (const IMAGE_SECTION_HEADER& section : executable::sections(g_image.base)) {
+        const std::uintptr_t begin = g_image.base + section.VirtualAddress;
+        if (!(section.Characteristics & IMAGE_SCN_MEM_WRITE) || !readable(reinterpret_cast<const std::uint8_t*>(begin), section.Misc.VirtualSize))
             continue;
-        for (std::uintptr_t at = begin; at + 8 <= begin + section->Misc.VirtualSize; at += 8) {
+        for (std::uintptr_t at = begin; at + 8 <= begin + section.Misc.VirtualSize; at += 8) {
             if (*reinterpret_cast<const std::uintptr_t*>(at) != vtable)
                 continue;
             if (found)

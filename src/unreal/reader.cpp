@@ -3,6 +3,8 @@
 
 #include "unreal/reader.hpp"
 
+#include "core/text_pieces.hpp"
+
 #include <algorithm>
 #include <cstring>
 
@@ -758,6 +760,13 @@ std::uintptr_t Reader::pointedBy(std::uintptr_t object, std::string_view field) 
 {
     const std::int32_t offset = object ? offsetOf(classOf(object), field) : -1;
     return offset >= 0 ? get<std::uint64_t>(object + static_cast<std::uintptr_t>(offset)) : 0;
+}
+
+std::uintptr_t Reader::pointedThrough(std::uintptr_t object, std::string_view path, char separator) const
+{
+    for (const std::string& field : partsOf(path, separator))
+        object = pointedBy(object, field);
+    return object;
 }
 
 std::uintptr_t Reader::viewportWorld() const

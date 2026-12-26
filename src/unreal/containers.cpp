@@ -3,6 +3,7 @@
 
 #include "unreal/containers.hpp"
 
+#include "core/executable.hpp"
 #include "cry/pak.hpp"
 
 #include <windows.h>
@@ -345,9 +346,8 @@ const RUNTIME_FUNCTION* wholeFunction(std::uintptr_t image, const RUNTIME_FUNCTI
 Decompress* findDecompress()
 {
     constexpr std::string_view kSaid = "OODLE ERROR : OodleLZ_Decompress: asked for len 0"; // only that function says it
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    const std::span sections(IMAGE_FIRST_SECTION(nt), nt->FileHeader.NumberOfSections);
+    const std::uintptr_t base = executable::base();
+    const auto sections = executable::sections(base);
     const auto runs = [](const IMAGE_SECTION_HEADER& section) { return (section.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0; };
     std::uintptr_t text = 0;
     for (const IMAGE_SECTION_HEADER& section : sections) {

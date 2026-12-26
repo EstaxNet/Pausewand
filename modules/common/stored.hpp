@@ -5,9 +5,10 @@
 
 // The files of Pausewand.pak a module reads, through its host (the player's own copy first, as the host reads them).
 
+#include "core/text_pieces.hpp"
+
 #include <pausewand.h>
 
-#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -23,18 +24,6 @@ inline std::optional<std::string> stored(const PwHost* host, const std::string& 
     std::string content(size, '\0');
     host->fileRead(name.c_str(), content.data(), content.size());
     return content;
-}
-
-// `text` cut at each `separator`, empty parts kept.
-inline std::vector<std::string> partsOf(const std::string& text, char separator)
-{
-    std::vector<std::string> parts;
-    for (std::size_t at = 0; at <= text.size();) {
-        const std::size_t end = std::min(text.find(separator, at), text.size());
-        parts.push_back(text.substr(at, end - at));
-        at = end + 1;
-    }
-    return parts;
 }
 
 // The lines of a file of Pausewand.pak, none when it is absent; the last may be empty.

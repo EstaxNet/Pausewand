@@ -26,6 +26,8 @@
 #include "../common/manifest_start.hpp"
 #include "../common/item_details.hpp"
 #include "../common/given_choice.hpp"
+#include "../common/grid_refresh.hpp"
+#include "../common/held_value.hpp"
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
 #include "../common/pictures.hpp"
@@ -47,7 +49,6 @@
 #include <filesystem>
 #include <fstream>
 #include <format>
-#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -71,7 +72,7 @@ using xm::modules::describedOr;
 const xm::red3::Manifest* g_manifest = nullptr; // lives as long as the game: rows point into it
 
 // A call's or a switch's explanation when its manifest has none.
-constexpr const char* kThroughConsole = "Through the game's own console command.";
+using xm::modules::kThroughConsole;
 
 // ---- Commands: run by the worker (red3::run waits for the engine's next tick), never from the menu's thread.
 
@@ -420,8 +421,7 @@ void work()
 struct HeldState {
     bool on = false;                  // the menu's switch, on its label's first entry (read through atomic_ref)
     std::size_t switchAt = 0;         // that first entry (a line holding several properties gives one entry each)
-    std::optional<std::uint32_t> own; // the game's own, the first value seen that is not the line's (the worker's)
-    bool given = false;               // the line's value is in the game (the worker's)
+    xm::modules::HeldValue<std::uint32_t> value; // the worker's
 };
 std::unique_ptr<HeldState[]> g_heldFlags;
 
@@ -430,25 +430,9 @@ void applyHeldFlags()
     for (std::size_t i = 0; i < g_manifest->heldFlags.size() && g_objectsFound; ++i) {
         const xm::red3::HeldFlag& line = g_manifest->heldFlags[i];
         HeldState& held = g_heldFlags[i];
-        const bool on = std::atomic_ref(g_heldFlags[held.switchAt].on).load();
-        if (!on) {
-            if (held.given && held.own) {
-                const bool givenBack = xm::red3::objects::setValue(line.path, *held.own, line.size);
-                if (!givenBack && xm::red3::objects::value(line.path, line.size))
-                    continue; // the character there, the write failed: tried again at the next pass
-            }
-            held.given = false;
-            held.own.reset(); // read again at the next switching on: an older one would undo the game's own since
-            continue;
-        }
-        const std::optional<std::uint32_t> now = xm::red3::objects::value(line.path, line.size);
-        if (!now)
-            continue; // no character yet (a load): written once it is there
-        if (!held.own && *now != line.value) // already the line's value when switched on: the game's own taken when it differs
-            held.own = now;
-        if (*now != line.value)
-            xm::red3::objects::setValue(line.path, line.value, line.size);
-        held.given = true;
+        held.value.pass(std::atomic_ref(g_heldFlags[held.switchAt].on).load(), line.value,
+                        [&] { return xm::red3::objects::value(line.path, line.size); },
+                        [&](std::uint32_t value) { return xm::red3::objects::setValue(line.path, value, line.size); });
     }
 }
 
@@ -611,7 +595,7 @@ void releaseFreeCamera()
 }
 
 // The switch turned off by the module itself, `why` in the log; the engine's camera turned off too if it is on.
-void dropFreeCamera(const std::string& why, const char* said = "Free camera not available in this game")
+void dropFreeCamera(const std::string& why, const char* said = freecam::kNotAvailable)
 {
     releaseFreeCamera();
     std::atomic_ref(g_freeCamera).store(false);
@@ -633,7 +617,7 @@ void applyFreeCamera()
         return;
     if (g_cameraActive && xm::red3::objects::nativeFlag(g_manifest->freeCameraState) != true) {
         g_cameraGiven = false; // the game's own doing: nothing to turn off
-        dropFreeCamera("the game turned it off", "Free camera turned off: the game took its view back");
+        dropFreeCamera("the game turned it off", freecam::kTakenBack);
         return;
     }
     const bool wanted = std::atomic_ref(g_freeCamera).load();
@@ -670,10 +654,9 @@ void applyFreeCamera()
 
 void driveFreeCamera()
 {
-    auto last = std::chrono::steady_clock::now();
+    freecam::Frames frames;
     for (;;) {
-        std::this_thread::sleep_for(freecam::kFrame);
-        const float seconds = freecam::frameSeconds(last);
+        const float seconds = frames.next();
         long dx = 0, dy = 0;
         g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
         const auto window = static_cast<HWND>(g_host->window());
@@ -924,7 +907,7 @@ void addToggles(const PwHost* host, PwPage* page, const std::vector<xm::red3::Li
 // An amount typed on the Player page, run with {count} at each Enter.
 void addAmount(const PwHost* host, PwPage* page, const xm::red3::Line& line, const char* fallback)
 {
-    xm::modules::addAmount(host, page, line.label, line.amount, fallback, [&line](int count) {
+    xm::modules::addAmount(host, page, line.label, line.amount, fallback, [&line](int count) {
         runCommand(xm::syntax::fill(line.command, {{"count", std::to_string(count)}}), line.label,
                    std::format("{} {}", xm::tr(line.label.c_str()), count));
     });
@@ -1150,13 +1133,7 @@ struct Held {
 std::vector<Held> g_carried;            // as last read, in the catalog's order (under g_itemsLock)
 bool g_carriedRead = false;             // read once at least (under g_itemsLock)
 std::vector<Held> g_carriedShown;       // what the page shows, in tile order (the render thread)
-std::atomic<long long> g_carriedWanted{-1}; // when the page last asked (ms since start): read while it is open
-constexpr long long kCarriedOpenMs = 2000, kCarriedEveryMs = 1000;
-
-long long sinceStartMs()
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_started).count();
-}
+xm::modules::GridRefresh g_carriedRefresh; // read again while the page is open
 
 // The items carried that the catalog names, in its order (the page's); those it does not (quest items, the game's
 // own) said once in the log, for the manifest's maker.
@@ -1183,12 +1160,9 @@ std::vector<Held> inCatalog(const std::vector<xm::red3::objects::Carried>& carri
 
 void readCarried()
 {
-    static long long nextRead = 0;
-    const long long now = sinceStartMs();
-    const long long wanted = g_carriedWanted.load();
-    if (g_manifest->inventory.empty() || wanted < 0 || now - wanted > kCarriedOpenMs || now < nextRead)
+    if (g_manifest->inventory.empty() || !g_carriedRefresh.due())
         return;
-    nextRead = now + kCarriedEveryMs;
+    g_carriedRefresh.read();
     if (!objectsReady())
         return;
     const auto carried = xm::red3::objects::carried(g_manifest->inventory, g_manifest->items);
@@ -1205,7 +1179,7 @@ void readCarried()
 
 void fillCarried(PwPage* page, void*)
 {
-    g_carriedWanted = sinceStartMs();
+    g_carriedRefresh.ask();
     {
         std::lock_guard lock(g_itemsLock);
         textsReady(); // the names come from the catalog
@@ -1217,7 +1191,7 @@ void fillCarried(PwPage* page, void*)
     }
     xm::modules::showItems(g_host, page, g_pictures, "inventory", xm::later("Items carried: {}", g_carriedShown.size()), g_carriedShown,
                            [](const Held& held) {
-                               return xm::modules::ItemTile{held.item.title, held.item.group, std::format("x {}", held.count), held.item.description,
+                               return xm::modules::ItemTile{held.item.title, held.item.group, xm::modules::tileCount(held.count), held.item.description,
                                                             held.item.icon};
                            });
 }
@@ -1301,7 +1275,7 @@ void addPages(const PwHost* host)
     static xm::red3::Line gold;
     if (!manifest.gold.empty()) {
         gold = {"Gold to add", manifest.gold, xm::modules::kFirstAmount};
-        addAmount(host, player, gold, "Enter, then Enter again, adds this amount; another one typed is kept (a negative one takes gold away).");
+        addAmount(host, player, gold, xm::syntax::goldHelp(""));
     }
     for (const xm::red3::Line& amount : manifest.amounts)
         addAmount(host, player, amount, xm::modules::kGivesAmount);

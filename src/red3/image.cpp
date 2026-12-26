@@ -3,6 +3,8 @@
 
 #include "red3/image.hpp"
 
+#include "core/executable.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <initializer_list>
@@ -17,29 +19,19 @@ constexpr std::ptrdiff_t kStubBytes = 0x80;         // a native stub's parameter
 } // namespace
 
 namespace xm::red3 {
-namespace {
-
-const IMAGE_NT_HEADERS* headersOf(const std::uint8_t* base)
-{
-    return reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-}
-
-} // namespace
 
 Image game()
 {
-    auto base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
-    return {base, headersOf(base)->OptionalHeader.SizeOfImage};
+    const auto [first, last] = executable::extent(executable::base());
+    return {reinterpret_cast<const std::uint8_t*>(first), last - first};
 }
 
 std::vector<Span> sections(const Image& image, DWORD flags)
 {
-    const IMAGE_NT_HEADERS* nt = headersOf(image.base);
-    auto section = IMAGE_FIRST_SECTION(nt);
     std::vector<Span> found;
-    for (int s = 0; s < nt->FileHeader.NumberOfSections; ++s, ++section)
-        if ((section->Characteristics & flags) == flags && !(section->Characteristics & IMAGE_SCN_MEM_DISCARDABLE))
-            found.push_back({image.base + section->VirtualAddress, section->Misc.VirtualSize});
+    for (const IMAGE_SECTION_HEADER& section : executable::sections(reinterpret_cast<std::uintptr_t>(image.base)))
+        if ((section.Characteristics & flags) == flags && !(section.Characteristics & IMAGE_SCN_MEM_DISCARDABLE))
+            found.push_back({image.base + section.VirtualAddress, section.Misc.VirtualSize});
     return found;
 }
 

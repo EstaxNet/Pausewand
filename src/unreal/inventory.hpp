@@ -59,6 +59,15 @@ std::string readString(const Access& access, const std::uint8_t* bytes);
 // Whether a key's text is one the game does not have: it gives the key back in brackets ("[enUS:OldItem]").
 bool untranslated(const std::string& text, const std::string& key);
 
+// Entries read of the items carried, at most: a longer list is a pointer misread.
+inline constexpr std::int32_t kMostCarried = 10000;
+// The page's word when the catalog cannot be read.
+inline constexpr const char* kNoCatalog = "Catalog not readable in this game version";
+
+// A definition's category from its class, when its tag has no parts: what the subclass adds to the catalog class's
+// name ("ItemConsumableAsset" under "ItemAsset": "Consumable"); "Other" when it adds nothing.
+std::string categoryOfClass(const std::string& name, const std::string& base);
+
 class Inventory {
 public:
     // `notify` shows a banner to the player.
