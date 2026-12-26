@@ -54,6 +54,12 @@ date; until then, everything is under "Unreleased".
 - REDengine 3 kit: a free camera left on no longer takes the keyboard and mouse at the title screen.
 - CryEngine and REDengine 3 kits: a move asked on the Map tab just before a load is no longer made in the next save's level.
 - REDengine 4 kit: a damaged archive is left out at once, instead of filling the memory.
+- A long text (What happened, in Report a bug) no longer runs over the rest of the menu; its end shows while you type.
+- In a larger text size, an item's long description no longer covers the buttons, and a long message shows whole.
+- The minimap shows the places uncovered and done, travel points and chests without the Map tab being opened first.
+- The route's stops follow the menu's language.
+- Two places of the map with the same x and height are no longer taken for one another, on the route or when clicked.
+- The map no longer loads for ever on a screen that shows more tiles than are kept in memory.
 - A key or a click held as the game comes back in front no longer acts in the menu.
 - A number below 0 can be typed on a slider that goes below 0.
 - An explanation given to a dynamic page goes to its own row in a menu whose pages are ordered.

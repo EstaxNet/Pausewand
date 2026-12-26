@@ -195,7 +195,7 @@ enable_testing()
 add_executable(pwcheck tools/pwcheck/pwcheck.cpp)
 target_link_libraries(pwcheck PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory)
 
-add_executable(core_tests tests/core_tests.cpp modules/unreal_values/rows.cpp)
+add_executable(core_tests tests/core_tests.cpp modules/unreal_values/rows.cpp modules/common/map_tiles.cpp)
 target_link_libraries(core_tests PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory xm_pack xm_store)
 target_compile_definitions(core_tests PRIVATE NOMINMAX)
 target_include_directories(core_tests PRIVATE sdk)

@@ -367,10 +367,8 @@ void run()
         const auto where = g_character.here();
         const std::size_t layer = where ? static_cast<std::size_t>(std::ranges::find(*g_lines, where->level, &Line::level) - g_lines->begin()) : g_lines->size();
         g_map.standing(layer, where ? where->x : 0, where ? where->y : 0);
-        const auto now = std::chrono::steady_clock::now();
-        if (layer == g_lines->size() || (g_things->empty() && !(g_pins && g_pins->states)) || now - thingsAt < kThingsEvery || !mappage::shownNow())
+        if (layer == g_lines->size() || (g_things->empty() && !(g_pins && g_pins->states)) || !mappage::statesDue(thingsAt, kThingsEvery))
             continue;
-        thingsAt = now;
         if (g_pins && g_pins->states)
             readStates(places[layer]);
         std::vector<mappage::Place> all = places[layer]; // the level's own, then its things now
@@ -469,11 +467,8 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
         return mappage::Point{line.columns * line.tile / 2.0, line.rows * line.tile / 2.0};
     };
     source.go = go;
-    source.kinds = {mappage::travelKind()}; // its places, one kind: a legend line hiding them, drawn as such
+    source.kinds = mappage::pinKinds(pins ? pins->kinds : std::vector<xm::syntax::PinKind>{});
     source.uncovers = pins && pins->states;
-    if (pins)
-        for (const xm::syntax::PinKind& kind : pins->kinds)
-            source.kinds.push_back(mappage::pinKind(kind));
     for (const xm::cry::MapThings& line : things) {
         mappage::Kind kind{line.label, mappage::kThingColour, false, line.icon};
         kind.progress = line.ends;

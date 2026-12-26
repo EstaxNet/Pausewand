@@ -157,11 +157,8 @@ void run()
             g_map.places = std::move(places);
             statesAt = {}; // their states with them
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (g_pins && now - statesAt >= kStatesEvery && mappage::shownNow()) {
+        if (g_pins && mappage::statesDue(statesAt, kStatesEvery))
             readStates(entities);
-            statesAt = now;
-        }
         if (g_askedWhere.exchange(true))
             continue;
         g_character.onWorker([] {
@@ -209,12 +206,8 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
         return mappage::Point{half, half};
     };
     source.go = go;
-    source.kinds = {mappage::travelKind()}; // its places, one kind: a legend line hiding them, drawn as such
-    if (pins) {
-        source.uncovers = true;
-        for (const xm::red3::MapPins::Kind& kind : pins->kinds)
-            source.kinds.push_back(mappage::pinKind(kind));
-    }
+    source.kinds = mappage::pinKinds(pins ? pins->kinds : std::vector<xm::syntax::PinKind>{});
+    source.uncovers = pins != nullptr;
     source.unreachable = "No teleport to another world: only within the one the character is in";
     mappage::add(host, root, "Map", std::move(source)); // the layers are the worlds, the tab is the map
 }

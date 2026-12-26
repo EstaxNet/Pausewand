@@ -47,6 +47,7 @@
 #include "../modules/common/grid_refresh.hpp"
 #include "../modules/common/held_value.hpp"
 #include "../modules/common/map_page.hpp"
+#include "../modules/common/map_tiles.hpp"
 #include "../modules/common/overlay_rules.hpp"
 #include "../modules/common/action_choice.hpp"
 #include "core/lower_case.hpp"
@@ -81,8 +82,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
 #include <span>
+#include <thread>
 #include <vector>
 
 #undef near // windows.h's, names used here
@@ -6390,6 +6393,50 @@ void piecesAndSections()
            xm::red4::entryAddress(entries, xm::red4::idKey(14)) == 0 && xm::red4::entryAddress(entries, xm::red4::idKey(15)) == 0));
 }
 
+std::set<std::string> g_tilePictures; // what the fake host below keeps
+int g_tilesForgotten = 0;
+
+// A map's tiles past the memory they may take: none of those on screen let go (read again for ever), the others are.
+void mapTileBudget()
+{
+    static PwHost host{};
+    host.size = sizeof(host);
+    host.picture = [](const char* key, const void* rgba, int, int) -> void* {
+        if (rgba)
+            g_tilePictures.insert(key);
+        return g_tilePictures.contains(key) ? &host : nullptr;
+    };
+    host.forgetPicture = [](const char* key) { g_tilePictures.erase(key), ++g_tilesForgotten; };
+    constexpr int kSide = 4096; // 64 MB: four tiles in the budget
+    maptiles::Loader loader(&host, "test", kSide, kSide, [](auto...) { return std::vector<std::uint8_t>(std::size_t{4} * kSide * kSide); });
+    // Frames showing the tiles from `first` on, until all are there, then a few more.
+    const auto show = [&](std::uint32_t first, std::uint32_t count) {
+        for (int after = 0, frames = 0; after < 20 && frames < 5000; ++frames) {
+            bool whole = true;
+            for (std::uint32_t x = first; x < first + count; ++x) {
+                bool pending = false;
+                whole = loader.tile(0, 0, x, 0, 0, pending) && whole;
+            }
+            after = whole ? after + 1 : 0;
+            if (!whole)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
+    show(0, 12); // three times the budget
+    CHECK(g_tilePictures.size() == 12 && g_tilesForgotten == 0);
+    show(20, 2);
+    CHECK(g_tilePictures.size() == 4 && g_tilePictures.contains("test:0:0:20:0:0") && g_tilePictures.contains("test:0:0:21:0:0"));
+}
+
+// The kinds a map with the game's own pins shows: a place's kind is 0 for a travel point, else its pin line's plus one.
+void mapPinKinds()
+{
+    CHECK(mappage::pinKinds({}).size() == 1);
+    const auto kinds = mappage::pinKinds({{.label = "Camps", .icon = "swords", .ends = true}, {.label = "Shops", .icon = "gem"}});
+    CHECK(kinds.size() == 3 && kinds[0].label == mappage::travelKind().label && kinds[1].label == "Camps" && kinds[1].progress && !kinds[1].travel);
+    CHECK(kinds.size() == 3 && kinds[2].label == "Shops" && kinds[2].icon == "gem" && !kinds[2].progress);
+}
+
 void sharedPageRows()
 {
     static const PwHost host = pagesHost();
@@ -6503,6 +6550,7 @@ int main()
     givenChoices();
     heldAndRefreshed();
     piecesAndSections();
+    mapPinKinds();
     sharedPageRows();
     codedLog();
     fieldOfViewBlend();
@@ -6603,6 +6651,7 @@ int main()
     bugReport();
     overlayRules();
     actionChoices();
+    mapTileBudget();
 
     std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
     return failures != 0;

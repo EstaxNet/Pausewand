@@ -34,6 +34,7 @@ using xm::modules::say;
 
 // Asked through the worker, whose whole turn follows each job: the minimap slides in between.
 constexpr auto kCharacterEvery = std::chrono::milliseconds(250);
+constexpr std::size_t kEntriesPlaying = 10;                   // the points asked in one go while the game is played, for the minimap (0.3 ms each)
 constexpr auto kStatesEvery = std::chrono::seconds(10);       // the points' states and the travel points read again
 
 const xm::red4::Manifest* g_manifest = nullptr; // alive as long as the game
@@ -41,6 +42,7 @@ Character g_character;
 std::optional<maptiles::Loader> g_loader;
 
 std::atomic<bool> g_askedWhere = false, g_askedStates = false; // a read waiting on the worker
+std::atomic<bool> g_statesLeft = false; // the states read in part: the rest at the next passes
 
 mappage::Point pointOf(double x, double y)
 {
@@ -114,19 +116,9 @@ const Points& allPoints()
     return points;
 }
 
-// The travel points the player knows and what the journal says of the points of interest, read on the worker; what could
-// not be read stays as it was.
-void readStates()
+// The map's places from now on: the travel points the player knows, then the points of interest, each with its state.
+void showPlaces(const std::vector<xm::red4::TravelPoint>& travel, const std::vector<xm::red4::EntryState>& states)
 {
-    static std::string said; // an error said once
-    std::string error;
-    std::vector<xm::red4::TravelPoint> travel;
-    std::vector<xm::red4::EntryState> states;
-    if (!xm::red4::readTravelPoints(travel, error) || !xm::red4::readEntryStates(allPoints().entries, states, error)) {
-        xm::modules::sayChanged(said, "map: " + error);
-        return;
-    }
-    said.clear();
     std::vector<mappage::Place> places, points = allPoints().places;
     for (const xm::red4::TravelPoint& point : travel)
         places.push_back({pointOf(point.x, point.y), point.x, point.y, point.z + mappage::kAboveGround, true, point.name});
@@ -139,6 +131,32 @@ void readStates()
     g_map.places.front() = std::move(places);
 }
 
+// The travel points the player knows and what the journal says of the points of interest, read on the worker, in pieces
+// while the game is played; what could not be read stays as it was.
+void readStates()
+{
+    static std::string said;                         // an error said once
+    static std::vector<xm::red4::EntryState> states; // those read so far, then none
+    const std::vector<std::uint32_t>& entries = allPoints().entries;
+    const auto from = entries.begin() + static_cast<std::ptrdiff_t>(states.size());
+    const auto to = mappage::shownNow() ? entries.end() : from + std::min<std::ptrdiff_t>(kEntriesPlaying, entries.end() - from);
+    std::string error;
+    std::vector<xm::red4::TravelPoint> travel;
+    std::vector<xm::red4::EntryState> next;
+    const bool read = xm::red4::readEntryStates({from, to}, next, error);
+    states.insert(states.end(), next.begin(), next.end());
+    g_statesLeft = read && to != entries.end();
+    if (g_statesLeft)
+        return;
+    const auto all = std::exchange(states, {});
+    if (!read || !xm::red4::readTravelPoints(travel, error)) {
+        xm::modules::sayChanged(said, "map: " + error);
+        return;
+    }
+    said.clear();
+    showPlaces(travel, all);
+}
+
 void run()
 {
     {
@@ -148,9 +166,8 @@ void run()
     }
     std::chrono::steady_clock::time_point statesAt;
     for (;; std::this_thread::sleep_for(kCharacterEvery)) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - statesAt >= kStatesEvery && mappage::shownNow() && !g_askedStates.exchange(true)) {
-            statesAt = now;
+        if (!g_askedStates && (g_statesLeft || mappage::statesDue(statesAt, kStatesEvery))) {
+            g_askedStates = true;
             g_character.onWorker([] {
                 readStates();
                 g_askedStates = false;
@@ -226,11 +243,8 @@ void add(const PwHost* host, PwPage* root, Character character, const xm::red4::
         return pointOf(map.x + map.size / 2, map.y + map.size / 2);
     };
     source.go = go;
-    source.kinds = {mappage::travelKind()}; // those the player knows
+    source.kinds = mappage::pinKinds(manifest.mapPins ? manifest.mapPins->kinds : std::vector<xm::syntax::PinKind>{});
     source.uncovers = manifest.mapPins.has_value();
-    if (manifest.mapPins)
-        for (const xm::syntax::PinKind& kind : manifest.mapPins->kinds)
-            source.kinds.push_back(mappage::pinKind(kind));
     mappage::add(host, root, "Map", std::move(source));
 }
 

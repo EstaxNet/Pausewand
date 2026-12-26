@@ -201,10 +201,19 @@ std::string fitted(const Pen& pen, const std::string& text, float room)
         return text;
     std::vector<std::size_t> ends; // where each glyph ends
     Pen::glyphs(text, [&](const std::string& glyph) { ends.push_back((ends.empty() ? 0 : ends.back()) + glyph.size()); });
-    for (std::size_t n = ends.size(); n-- > 0;)
-        if (const std::string cut = text.substr(0, ends[n]) + "\xE2\x80\xA6"; pen.width(cut) <= room)
-            return cut;
-    return "\xE2\x80\xA6";
+    const auto cut = [&](std::size_t end) { return text.substr(0, end) + "\xE2\x80\xA6"; };
+    const auto past = std::ranges::partition_point(ends, [&](std::size_t end) { return pen.width(cut(end)) <= room; });
+    return cut(past == ends.begin() ? 0 : *std::prev(past));
+}
+
+// The end of `text` that `room` pixels hold, between glyphs: what is being typed, its caret last.
+std::string endFitted(const Pen& pen, const std::string& text, float room)
+{
+    std::vector<std::size_t> starts; // where each glyph starts
+    std::size_t at = 0;
+    Pen::glyphs(text, [&](const std::string& glyph) { starts.push_back(at), at += glyph.size(); });
+    const auto from = std::ranges::partition_point(starts, [&](std::size_t start) { return pen.width(text.substr(start)) > room; });
+    return from == starts.end() ? std::string() : text.substr(*from);
 }
 
 struct Box {
@@ -542,7 +551,7 @@ float drawStepper(ImDrawList& draw, const Pen& pen, const std::string& text, flo
 }
 
 // The value at the right of a row's card; returns the width it takes.
-float drawValue(ImDrawList& draw, const Pen& pen, const Row& row, float right, float y, float height, float s, bool focused)
+float drawValue(ImDrawList& draw, const Pen& pen, const Row& row, float right, float y, float height, float s, bool focused, float room)
 {
     return std::visit(Overloaded{
         [&](const Toggle& toggle) {
@@ -570,12 +579,12 @@ float drawValue(ImDrawList& draw, const Pen& pen, const Row& row, float right, f
         [&](const Choice& choice) { return drawStepper(draw, pen, choiceText(choice), right, y, height, s); },
         [&](const Factor& factor) { return drawStepper(draw, pen, syntax::factorName(*factor.value), right, y, height, s); },
         [&](const Info& info) {
-            const std::string text = textOrDash(info.get());
+            const std::string text = fitted(pen, textOrDash(info.get()), room);
             pen.right(right, y, height, th().text, text);
             return pen.width(text);
         },
         [&](const Text& field) {
-            const std::string text = textOrDash(field.get());
+            const std::string text = fitted(pen, textOrDash(field.get()), room);
             pen.right(right, y, height, th().muted, text);
             return pen.width(text);
         },
@@ -765,11 +774,13 @@ void listCard(ImDrawList& draw, const Box& line, bool focused, float s, ImU32 fi
         card(draw, line, th().radiusCard * s, fill, th().border, 1.0f);
 }
 
-// The text being typed in a row, in a box at the right of its card; returns the width it takes.
-float drawDraft(ImDrawList& draw, const Pen& value, const std::string& draft, float right, float y, float height, float s)
+// The text being typed in a row, in a box at the right of its card, `room` wide at most (its end then); returns the width
+// it takes.
+float drawDraft(ImDrawList& draw, const Pen& value, const std::string& draft, float right, float y, float height, float s, float room)
 {
-    const std::string typed = draft + "|";
-    const float w = std::max(value.width(typed) + 24.0f * s, 220.0f * s), h = 36.0f * s, top = y + (height - h) / 2.0f;
+    const float inside = 24.0f * s;
+    const std::string typed = endFitted(value, draft + "|", room - inside);
+    const float w = std::max(value.width(typed) + inside, 220.0f * s), h = 36.0f * s, top = y + (height - h) / 2.0f;
     card(draw, {right - w, top, right, top + h}, th().radiusChip * s, th().well, th().focus, 2.0f * s);
     value.left(right - w + 12.0f * s, top, h, th().text, typed);
     return w;
@@ -792,12 +803,14 @@ void rowCard(ImDrawList& draw, const Pen& label, const Pen& detail, const Pen& v
     icon(draw, kindIcon(row), ix + 20.0f * s, iy + 20.0f * s, 20.0f * s, lit ? th().chipOnText : th().text);
 
     // An unavailable switch shows no state: it does nothing whatever it says.
+    constexpr float kValueShare = 0.6f; // a text's most of the card: its label and icon stay
+    const float valueRoom = line.width() * kValueShare;
     float used = 0.0f;
     if (focused && menu.editing()) {
-        used = drawDraft(draw, value, menu.draft(), line.x1 - 20.0f * s, y, cardHeight, s);
+        used = drawDraft(draw, value, menu.draft(), line.x1 - 20.0f * s, y, cardHeight, s, valueRoom);
     } else if (!menu.unavailable(row.label) || std::holds_alternative<Link>(row.kind)) {
         const float right = line.x1 - 20.0f * s;
-        used = drawValue(draw, value, row, right, y, cardHeight, s, focused);
+        used = drawValue(draw, value, row, right, y, cardHeight, s, focused, valueRoom);
         if (index && std::holds_alternative<Factor>(row.kind)) { // a click between its arrows types a number
             spot({right - used, line.y0, right - used + kStepperPad * s, line.y1}, Spot::StepBack, *index);
             spot({right - kStepperPad * s, line.y0, right, line.y1}, Spot::StepOn, *index);
@@ -1120,7 +1133,7 @@ float rowDetail(ImDrawList& draw, const Pen& name, const Pen& small, const Pen& 
     else if (const Toggle* toggle = std::get_if<Toggle>(&row.kind); toggle && *toggle->value)
         pill(draw, pillPen, ix, y, "ON", th().onFill, th().onBorder, th().onText);
     else
-        pill(draw, pillPen, ix, y, stateText(row), th().well, th().borderStrong, toggle ? th().muted : th().text);
+        pill(draw, pillPen, ix, y, fitted(pillPen, tr(stateText(row).c_str()), detailBox.x1 - pad - ix - pillWidth(pillPen, "")), th().well, th().borderStrong, toggle ? th().muted : th().text);
     y += 36.0f * s;
     const auto say = [&](ImU32 color, const std::string& text) { y += body.paragraph(ix, y, detailBox.width() - pad * 2.0f, color, text) + 12.0f * s; };
     const std::string* off = menu.unavailable(row.label);
@@ -1810,14 +1823,19 @@ void tileSide(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
     const Pen pillPen{draw, fonts.semibold, 12.0f * s};
     const Pen button{draw, fonts.bold, 15.0f * s};
 
-    const float controlsHeight = 172.0f * s;
-    const Box main{box.x0, box.y0, box.x1, box.y1 - controlsHeight - 14.0f * s};
+    const Tile* tile = page.focused();
+    const float side = 92.0f * s, gap = 20.0f * s; // the picture; under it, and under the description
+    const float below = 240.0f * s;                // the quantity, the command and the gap over them
+    const float controlsHeight = 172.0f * s, controlsSpace = controlsHeight + 14.0f * s;
+    const float described = tile && !tile->description.empty() ? body.paragraphHeight(box.width() - pad * 2.0f, tile->description) : 0.0f;
+    // In a larger text size, a long description takes the controls' place: it is shown nowhere else to the arrows.
+    const bool controls = described == 0.0f || pad + side + gap + described + below + pad <= box.height() - controlsSpace;
+    const Box main{box.x0, box.y0, box.x1, box.y1 - (controls ? controlsSpace : 0.0f)};
     card(draw, main, th().radiusCard * s, th().card, th().border, 1.0f);
     float y = main.y0 + pad;
     const float x = main.x0 + pad, width = main.width() - pad * 2.0f;
 
-    if (const Tile* tile = page.focused()) {
-        const float side = 92.0f * s;
+    if (tile) {
         picture(draw, Pen{draw, fonts.semibold, 34.0f * s}, {x, y, x + side, y + side}, *tile, 14.0f * s);
         draw.PushClipRect({x + side, y}, {main.x1 - pad, y + side}, true);
         title.at(x + side + 16.0f * s, y + 6.0f * s, th().text, fitted(title, tile->title, main.x1 - pad - (x + side + 16.0f * s)));
@@ -1828,16 +1846,23 @@ void tileSide(ImDrawList& draw, const Fonts& fonts, const Box& box, const Menu& 
                 continue;
             px += pill(draw, pillPen, px, y + 44.0f * s, text, kClear, th().borderStrong, th().text) + 8.0f * s;
         }
-        y += side + 20.0f * s;
-        if (!tile->description.empty())
-            y += body.paragraph(x, y, width, th().muted, tile->description) + 20.0f * s;
+        y += side + gap;
+        if (described > 0.0f) { // the whole lines there is room for
+            const float lines = std::max(0.0f, std::floor((main.y1 - pad - y - below) / body.size));
+            const float height = std::min(described, lines * body.size);
+            draw.PushClipRect({x, y}, {x + width, y + height}, true);
+            body.paragraph(x, y, width, th().muted, tile->description);
+            draw.PopClipRect();
+            y += height + gap;
+        }
     }
 
     y = quantityChips(draw, heading, small, body, page, x, y, width, s);
     y = tileCommands(draw, button, small, body, menu, x, y, width, s);
     checkedList(draw, heading, small, body, page, x, y, width, main.y1 - pad, s);
 
-    gridControls(draw, fonts, {box.x0, box.y1 - controlsHeight, box.x1, box.y1}, page, s);
+    if (controls)
+        gridControls(draw, fonts, {box.x0, box.y1 - controlsHeight, box.x1, box.y1}, page, s);
 }
 
 } // namespace
@@ -2219,10 +2244,10 @@ void drawNotice(ImDrawList& draw, const Fonts& fonts, const std::string& text, c
 {
     const float s = frame.scale;
     const Pen body{draw, fonts.regular ? fonts.regular : fonts.semibold, 16.0f * s};
-    const float width = std::min(frame.width * 0.4f, body.width(text) + 64.0f * s);
-    const float height = 52.0f * s;
     // In the screen's bottom right corner, out of the game's way, where the eye looks for what just happened.
     const ImVec2 screen = draw.GetClipRectMax();
+    const float width = std::min(screen.x - 64.0f * s, body.width(text) + 64.0f * s);
+    const float height = 52.0f * s;
     const float x1 = screen.x - 32.0f * s, y0 = screen.y - 32.0f * s - height;
     const Box box{x1 - width, y0, x1, y0 + height};
     cardOverGame(draw, box, th().radiusChip * s, th().borderStrong);

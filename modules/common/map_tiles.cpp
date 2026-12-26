@@ -43,22 +43,30 @@ struct Loader::State {
     // The render thread's only: each picture made, by key, to the count of tile() calls when it was last shown.
     std::unordered_map<std::string, std::uint64_t> shown;
     std::uint64_t calls = 0;
+    std::uint64_t round = 0;    // the calls between the last two showings of one picture: the tiles a frame asks for (0: none shown twice yet)
+    std::uint64_t nextLook = 0; // the count of calls before which none is looked for: not at each tile drawn
 
     void* askOrTake(const std::string& key, std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y,
                     std::uint32_t variant, bool& pending);
 
-    // Past the budget, the picture shown longest ago given back to the host, asked again if seen again. Without the
+    // Past the budget, the pictures shown longest ago given back to the host, asked again if seen again. Without the
     // host's forgetPicture (an older runtime), all are kept.
     void keepWithinBudget()
     {
         const std::size_t most = std::max<std::size_t>(1, kPictureBudget / (static_cast<std::size_t>(width) * height * 4));
-        if (shown.size() <= most || !PW_HAS(host, forgetPicture))
-            return;
-        const auto oldest = std::ranges::min_element(shown, {}, &decltype(shown)::value_type::second);
-        host->forgetPicture(oldest->first.c_str());
-        const std::lock_guard guard(lock);
-        asked.erase(oldest->first);
-        shown.erase(oldest);
+        while (shown.size() > most && calls >= nextLook && PW_HAS(host, forgetPicture)) {
+            const auto oldest = std::ranges::min_element(shown, {}, &decltype(shown)::value_type::second);
+            // Still on screen (a very large one shows more tiles than the budget holds): let go, it would be read again at the
+            // next frame, and so on for ever. Two rounds: the view may just have grown.
+            if (!round || calls - oldest->second <= 2 * round) {
+                nextLook = calls + most;
+                return;
+            }
+            host->forgetPicture(oldest->first.c_str());
+            const std::lock_guard guard(lock);
+            asked.erase(oldest->first);
+            shown.erase(oldest);
+        }
     }
 
     void run()
@@ -97,12 +105,10 @@ void* Loader::tile(std::size_t layer, std::size_t level, std::uint32_t x, std::u
     State& s = *state_;
     const std::string key = std::format("{}:{}:{}:{}:{}:{:x}", s.name, layer, level, x, y, variant);
     ++s.calls;
-    if (void* made = s.host->picture(key.c_str(), nullptr, 0, 0)) {
-        s.shown[key] = s.calls;
-        return made;
-    }
-    void* made = nullptr;
-    {
+    void* made = s.host->picture(key.c_str(), nullptr, 0, 0);
+    if (made) {
+        s.round = s.calls - s.shown[key];
+    } else {
         const std::lock_guard guard(s.lock);
         made = s.askOrTake(key, layer, level, x, y, variant, pending);
     }
@@ -117,25 +123,24 @@ void* Loader::tile(std::size_t layer, std::size_t level, std::uint32_t x, std::u
 void* Loader::State::askOrTake(const std::string& key, std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y,
                                std::uint32_t variant, bool& pending)
 {
-    State& s = *this;
-    if (!s.started) {
-        s.started = true;
-        std::thread([&s] { s.run(); }).detach();
+    if (!started) {
+        started = true;
+        std::thread([this] { run(); }).detach();
     }
-    if (const auto found = s.ready.find(key); found != s.ready.end()) {
-        void* made = found->second.empty() ? nullptr : s.host->picture(key.c_str(), found->second.data(), s.width, s.height);
+    if (const auto found = ready.find(key); found != ready.end()) {
+        void* made = found->second.empty() ? nullptr : host->picture(key.c_str(), found->second.data(), width, height);
         if (made)
-            s.ready.erase(found); // its pixels are the host's now; an empty one stays: no such tile
+            ready.erase(found); // its pixels are the host's now; an empty one stays: no such tile
         return made;
     }
     pending = true;
-    if (s.asked.insert(key).second) {
-        s.wanted.push_back({key, layer, level, x, y, variant});
-        if (s.wanted.size() > kMostWanted) {
-            s.asked.erase(s.wanted.front().key);
-            s.wanted.pop_front();
+    if (asked.insert(key).second) {
+        wanted.push_back({key, layer, level, x, y, variant});
+        if (wanted.size() > kMostWanted) {
+            asked.erase(wanted.front().key);
+            wanted.pop_front();
         }
-        s.wake.notify_one();
+        wake.notify_one();
     }
     return nullptr;
 }

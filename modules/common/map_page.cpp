@@ -213,7 +213,7 @@ void drawLoading(PwCanvas* canvas)
 // Whether two places are the same one (the pick kept across readings: compared by where they are).
 bool samePlace(const Place& a, const Place& b)
 {
-    return a.x == b.x && a.z == b.z;
+    return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
 // A click on `clicked` (null: elsewhere): picked, or, already picked, the character sent there when both stand on the
@@ -320,6 +320,20 @@ std::optional<std::size_t> stopIndex(std::size_t layer, const Place& place)
         if (g_route[i].layer == layer && samePlace(g_route[i].place, place))
             return i;
     return std::nullopt;
+}
+
+// The stops' names as the places have them now: kept in the language they were picked in otherwise. Several places at one
+// spot (a chest's two treasures): nothing says which was picked, its name stays. Under g_routeLock.
+void nameStops(const std::vector<std::vector<Place>>& places)
+{
+    for (Stop& stop : g_route) {
+        if (stop.layer >= places.size())
+            continue;
+        const auto isIt = [&](const Place& place) { return samePlace(place, stop.place); };
+        const auto end = places[stop.layer].end(), same = std::ranges::find_if(places[stop.layer], isIt);
+        if (same != end && std::find_if(std::next(same), end, isIt) == end)
+            stop.place.name = same->name;
+    }
 }
 
 // Under g_routeLock, after each change.
@@ -1270,6 +1284,10 @@ void draw(PwCanvas* canvas, void*)
 {
     g_drawnAt = nowMs();
     g_last = g_source.snapshot();
+    {
+        const std::lock_guard lock(g_routeLock);
+        nameStops(g_last.places);
+    }
     followCharacterOnOpening(g_last);
     readTyped(canvas);
     const std::size_t index = g_layer;
@@ -1453,6 +1471,7 @@ namespace {
 
 std::mutex g_followLock; // guards what follows
 overlay::Slide g_slide;                       // the character
+std::chrono::steady_clock::time_point g_arrivedAt; // when it was last placed again after being nowhere (a load)
 std::vector<std::array<double, 3>> g_foes;    // the overlay's, as it gave them
 std::uint64_t g_foesEdit = 0, g_foesPlaced = 0; // which they are, which are on the map
 std::size_t g_foesLayer = 0;                  // where they were placed
@@ -1498,6 +1517,8 @@ void follow(const Standing& standing, const Placing& placing)
     bool changed = false;
     {
         const std::lock_guard lock(g_followLock);
+        if (!g_slide.known(nowMs()))
+            g_arrivedAt = std::chrono::steady_clock::now();
         g_slide.to(standing.layer, standing.at.u, standing.at.v, standing.x, standing.y, nowMs());
         g_scales.resize(std::max(g_scales.size(), standing.layer + 1));
         g_scales[standing.layer].add(standing.pixelsPerMetre);
@@ -1526,6 +1547,22 @@ bool minimapShown()
 {
     constexpr long long kDrawnMs = 500;
     return nowMs() - g_miniDrawnAt <= kDrawnMs;
+}
+
+bool statesDue(std::chrono::steady_clock::time_point& last, std::chrono::steady_clock::duration every)
+{
+    constexpr auto kMinimapEvery = std::chrono::minutes(1);
+    const bool page = shownNow();
+    if (!page && !minimapShown())
+        return false;
+    const auto now = std::chrono::steady_clock::now();
+    {
+        const std::lock_guard lock(g_followLock);
+        if (last >= g_arrivedAt && now - last < (page ? every : kMinimapEvery)) // another save's states until read after its load
+            return false;
+    }
+    last = now;
+    return true;
 }
 
 std::chrono::milliseconds followEvery()

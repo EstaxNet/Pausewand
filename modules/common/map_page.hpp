@@ -113,12 +113,16 @@ inline constexpr std::uint32_t kPinColour = 0xFFE8C070; // ABGR: the game's own 
 inline constexpr std::uint32_t kThingColour = 0xFF5FC8F0; // ABGR: the things to take (chests), apart from the pins
 inline constexpr std::uint32_t kRouteColour = 0xFF2080FF; // ABGR: the route's orange, apart from the character's yellow
 
-// A map pin line's kind: the game's own pins of its types, counted "done/all" when it says they are done.
-inline Kind pinKind(const xm::syntax::PinKind& line)
+// The kinds of a map with the game's own pins: the travel points' (one legend line hides them), then each map pin line's,
+// counted "done/all" when it says they are done.
+inline std::vector<Kind> pinKinds(const std::vector<xm::syntax::PinKind>& lines)
 {
-    Kind kind{line.label, kPinColour, false, line.icon};
-    kind.progress = line.ends;
-    return kind;
+    std::vector<Kind> kinds = {travelKind()};
+    for (const xm::syntax::PinKind& line : lines) {
+        kinds.push_back({line.label, kPinColour, false, line.icon});
+        kinds.back().progress = line.ends;
+    }
+    return kinds;
 }
 
 // The route's first stop where the overlay sees it (Source::guide), its name and how many stops are left with it.
@@ -185,6 +189,11 @@ void follow(const Standing& standing, const Placing& placing = {});
 
 // Whether the minimap is drawn (the last half second). Any thread.
 bool minimapShown();
+
+// Whether a kit asks its places' states (known, done) again, `last` then set to now: every `every` while the Map tab is
+// shown; for the minimap alone every minute only, as a game that answers on its own thread is being played. At once
+// after a load, for either.
+bool statesDue(std::chrono::steady_clock::time_point& last, std::chrono::steady_clock::duration every);
 
 // How long a kit waits between two follow: less while the minimap is drawn. Any thread.
 std::chrono::milliseconds followEvery();
