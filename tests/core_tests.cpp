@@ -41,6 +41,7 @@
 #include "red4/native.hpp"
 #include "red4/city_map.hpp"
 #include "red4/resources.hpp"
+#include "../modules/common/multiplied_value.hpp"
 #include "../modules/common/factor_choice.hpp"
 #include "../modules/common/fov.hpp"
 #include "../modules/common/given_choice.hpp"
@@ -58,6 +59,7 @@
 #include "../modules/unreal_values/place_bytes.hpp"
 #include "../modules/unreal_values/rows.hpp"
 #include "chrome/manifest.hpp"
+#include "core/amount.hpp"
 #include "core/class_layout.hpp"
 #include "core/tick_queue.hpp"
 #include "unreal/attachment.hpp"
@@ -5160,6 +5162,44 @@ static void memoryManifest()
 }
 
 // The Chrome kit's manifest: what each line gives, and each mistake refused where it is read.
+static void multipliedValue()
+{
+    std::optional<std::uint32_t> game = std::bit_cast<std::uint32_t>(2.0f);
+    const auto now = [&] { return std::bit_cast<float>(*game); };
+    const auto pass = [&](xm::modules::MultipliedValue& value, float factor, bool bonus = false) {
+        value.pass(factor, bonus, [&] { return game; }, [&](std::uint32_t bits) { game = bits; return true; });
+    };
+    xm::modules::MultipliedValue value;
+    pass(value, 1);
+    CHECK(now() == 2.0f);
+    pass(value, 3);
+    pass(value, 3); // its own write is not a new value of the game's
+    CHECK(now() == 6.0f);
+    pass(value, 2);
+    CHECK(now() == 4.0f);
+    game = std::bit_cast<std::uint32_t>(5.0f); // the game's own, changed meanwhile
+    pass(value, 2);
+    CHECK(now() == 10.0f);
+    game.reset(); // a load: nothing there
+    pass(value, 2);
+    game = std::bit_cast<std::uint32_t>(5.0f);
+    pass(value, 2);
+    CHECK(now() == 10.0f);
+    pass(value, 1);
+    CHECK(now() == 5.0f);
+    xm::modules::MultipliedValue bonus;
+    game = std::bit_cast<std::uint32_t>(0.0f); // a number the game adds to 1
+    pass(bonus, 3, true);
+    CHECK(now() == 2.0f);
+    pass(bonus, 1, true);
+    CHECK(now() == 0.0f);
+    game = std::bit_cast<std::uint32_t>(-0.5f); // half already: a quarter of it is an eighth, never below none
+    pass(bonus, 0.25f, true);
+    CHECK(now() == -0.875f);
+    pass(bonus, 1, true);
+    CHECK(now() == -0.5f);
+}
+
 static void chromeManifest()
 {
     std::string error;
@@ -5192,6 +5232,55 @@ static void chromeManifest()
         CHECK(chests.presets == std::vector<std::string>{"Loot Type"} && chests.unlessField == "opened" && chests.unlessValue == 5);
     }
     CHECK(chromeLines("hold Safe World 40 10 byte:1\n"));
+    CHECK(chromeLines("hold Safe World 40 10 byte:1\nhold Safe World 40 18 byte:1\n"));
+    CHECK(!chromeLines("hold Safe World 40 10 byte:1\nhold world Safe World 40 18 byte:1\n")); // one switch on two pages
+    const std::string foes = "position Hero 0\nmark Foes icon=swords class=Creature health=10/14 +hostile Danger\n"
+                             "mark Calm icon=pin class=Creature health=10/14 Calm\nmark Bare icon=pin class=Creature +hostile Calm\n";
+    const auto kill = chromeLines(foes + "kill Foes call=1A8\n");
+    CHECK(kill && kill->kill && kill->kill->mark == "Foes" && kill->kill->call == 0x1A8);
+    for (const char* wrong : {"kill Calm call=1A8\n", "kill Bare call=1A8\n", "kill Gone call=1A8\n", "kill Foes now call=1A8\n", "kill Foes\n",
+                              "kill call=1A8\n", "kill Foes call=1A9\n", "kill Foes call=x\n", "kill Foes call=1A8 +all\n", "kill Foes call=1A8 at=1\n"})
+        CHECK(!chromeLines(foes + wrong));
+    const std::string items = "position Hero 0\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A\n"
+                              "group Tools ThingTool,ThingKey\nexclude Test_,_old\ngive Move holder=88\n";
+    const auto stock = chromeLines(items + "amount Coins default=50 call=18 with=2 at=2C World 40 8 0\n");
+    CHECK(stock && stock->catalog && stock->catalog->list == 0x1C && stock->catalog->rank == 0x2A && stock->catalog->place.base == "World" &&
+          stock->groups.size() == 1 && stock->groups[0].classes.size() == 2 && stock->excluded.size() == 2 && stock->give && stock->give->holder == 0x88);
+    CHECK(stock && stock->amounts.size() == 1 && stock->amounts[0].call == 0x18 && stock->amounts[0].at == 0x2C && stock->amounts[0].with == 2 &&
+          stock->amounts[0].amount == "50" && stock->amounts[0].label == "Coins");
+    for (const char* wrong : {"catalog World 90 0 list=1C id=4 title=C rank=2A\n", "catalog World 90 0 list=1C id=4 title=C detail=14 rank=2A size=4\n",
+                              "catalog Gone 90 0 list=1C id=4 title=C detail=14 rank=2A\n", "group Tools\n", "group Tools A, B\n", "exclude a,,b\n",
+                              "give Move\n", "give Gone holder=88\n", "amount Coins default=0 call=18 at=2C World 40 8 0\n",
+                              "amount Coins default=5 call=1A at=2C World 40 8 0\n", "amount Coins default=5 call=18 World 40 8 0\n",
+                              "amount Coins default=5 call=18 at=2C with=x World 40 8 0\n", "amount Coins default=5 call=18 at=2C Gone 40 8 0\n"})
+        CHECK(!chromeLines(items + wrong));
+    CHECK(!chromeLines("position Hero 0\ngroup Tools ThingTool\n") && !chromeLines("position Hero 0\nexclude Test_\n"));
+    CHECK(!chromeLines("amount Coins default=5 call=18 at=2C World 40 8 0\n")); // no position
+    CHECK(xm::amountAdded(5, -9) == 0 && xm::amountAdded(5, 4) == 9 && xm::amountAdded(INT32_MAX - 1, 9) == INT32_MAX);
+
+    const std::string moves = "forward=5:11 back=6:1F left=7:1E right=8:20 up=9:39 down=10:2E";
+    const auto camera = chromeLines("position Hero 0\nfreecamera World 20 8 " + moves + "\n");
+    CHECK(camera && camera->freeCamera && camera->freeCamera->list.base == "World" && camera->freeCamera->keys[0].at == 5 &&
+          camera->freeCamera->keys[3].scan == 0x20 && camera->freeCamera->keys[5].at == 10 && camera->freeCamera->keys[6].scan == 0);
+    const auto faster = chromeLines("position Hero 0\nfreecamera World 20 8 " + moves + " fast=11:2A\n");
+    CHECK(faster && faster->freeCamera->keys[6].at == 11 && faster->freeCamera->keys[6].scan == 0x2A);
+    const auto factors = chromeLines("choice Blows factors=1,2 +bonus World 40 10\nchoice Blows factors=1,2 World 40 18\n"
+                                     "choice world Prices factors=0.5,1 World 40 20\n");
+    CHECK(factors && factors->choices.size() == 3 && factors->choices[0].bonus && !factors->choices[1].bonus && factors->choices[2].world);
+    for (const std::string& wrong : {
+             "freecamera World 20 8 " + moves + "\n",                                    // no position
+             std::string("position Hero 0\nfreecamera World 20 8 forward=5:11\n"),       // keys missing
+             "position Hero 0\nfreecamera Gone 20 8 " + moves + "\n",
+             "position Hero 0\nfreecamera World 20 8 " + moves + " roll=1:10\n",
+             "position Hero 0\nfreecamera World 20 8 " + moves + " fast=11\n",
+             "position Hero 0\nfreecamera World 20 8 " + moves + " fast=11:0\n",         // no such code
+             std::string("choice Blows factors=1,2 World 40 10\nchoice Blows factors=1,3 World 40 18\n"), // two choices of one label
+             std::string("choice Blows factors=2,3 World 40 10\n"),                      // without the game's own
+             std::string("choice Blows factors=1,2 Gone 40 10\n"),
+             std::string("choice Blows factors=1,2 +bonus Table float@10\n"),            // a table's fields: the memory kit's
+             std::string("choice Blows factors=1,2 Table float@10\n"),
+         })
+        CHECK(!chromeLines(wrong));
     const auto midnight = chromeLines("position Hero 0\nposition hour=Move day=10/1C World 0\nbutton Midnight hour=0\n");
     CHECK(midnight && midnight->buttons.at(0).hour == 0.0f && !midnight->buttons[0].world);
     for (const char* wrong : {
@@ -5279,6 +5368,7 @@ static void classLayout()
     const auto first = reinterpret_cast<std::uintptr_t>(static_cast<FirstPart*>(&whole));
     const auto second = reinterpret_cast<std::uintptr_t>(static_cast<SecondPart*>(&whole));
     CHECK(xm::class_layout::baseOf(second, "FirstPart") == first && xm::class_layout::baseOf(first, "SecondPart") == second);
+    CHECK(xm::class_layout::classOf(first) == "WholeObject" && xm::class_layout::classOf(second) == "WholeObject" && xm::class_layout::classOf(0).empty());
     CHECK(xm::class_layout::baseOf(second, "Unknown") == 0 && xm::class_layout::baseOf(0, "FirstPart") == 0);
 }
 
@@ -6788,6 +6878,7 @@ int main()
     unrealContainers();
     playScript();
     cryManifest();
+    multipliedValue();
     chromeManifest();
     tickQueue();
     classLayout();

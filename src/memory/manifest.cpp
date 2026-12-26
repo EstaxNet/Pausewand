@@ -1003,11 +1003,11 @@ std::optional<Multiplier::Events> eventsOf(std::string_view text)
 // and `why` from the row) when it does not read.
 std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usage, std::string& why)
 {
-    usage = std::format("choice [world] <label> factors=<1,1.5,2...> {} or <Table> <byte|u16|int|float>@<hex>...", kPlaceUsage);
-    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"from", "factors", "events"}, {}, why);
+    usage = std::format("choice [world] <label> factors=<1,1.5,2...> [+bonus] {} or <Table> <byte|u16|int|float>@<hex>...", kPlaceUsage);
+    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"from", "factors", "events"}, {"bonus"}, why);
     if (!row)
         return std::nullopt;
-    Multiplier read{.world = row->page == syntax::Page::World, .label = row->label};
+    Multiplier read{.world = row->page == syntax::Page::World, .label = row->label, .bonus = row->flags.contains("bonus")};
     std::vector<std::string> words = syntax::wordsOf(row->payload);
     // A table's fields, then (with from=) the filters on the rows of from='s table.
     const auto filtersAt = std::ranges::find_if(words, [](const std::string& word) { return word.contains('='); });
@@ -1043,6 +1043,8 @@ std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usa
         }
         read.from = Multiplier::Source{from.substr(0, colon), *field, std::move(filters)};
     }
+    if (read.bonus && (fields || read.events))
+        return std::nullopt; // a place's only
     if (fields) {
         read.table = words[0];
         read.fields = *fields;
@@ -1053,6 +1055,15 @@ std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usa
         return std::nullopt;
     read.place = *place;
     return read;
+}
+
+std::string multipliersDiffer(const std::vector<Multiplier>& lines)
+{
+    for (const Multiplier& a : lines)
+        for (const Multiplier& b : lines)
+            if (a.label == b.label && (a.factors != b.factors || a.world != b.world))
+                return std::format("choice {}: its lines give different factors or pages", a.label);
+    return {};
 }
 
 // A patch line's switch, "<label> <base>[+<hex>] <hex byte>..."; none (with `why` when a byte is wrong) when it does
@@ -1573,10 +1584,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "fov needs a params line: the table it changes";
     if (!manifest.raises.empty() && !manifest.params)
         return "raise lines need a params line: the tables they change";
-    for (const Multiplier& a : manifest.multipliers) // lines of one label make one choice
-        for (const Multiplier& b : manifest.multipliers)
-            if (a.label == b.label && (a.factors != b.factors || a.world != b.world))
-                return std::format("choice {}: its lines give different factors or pages", a.label);
+    if (std::string differ = multipliersDiffer(manifest.multipliers); !differ.empty())
+        return differ;
     if (std::ranges::any_of(manifest.multipliers, [](const Multiplier& line) { return !line.table.empty(); }) && !manifest.params)
         return "a multiplier of a table's field needs a params line";
     if (std::string overlap = raiseOverlap(manifest.raises); !overlap.empty())

@@ -32,11 +32,14 @@ std::uintptr_t findInGame(const std::string& signature);
 // and asking for a character (0: not there). Set once; until then, what is asked below finds no character.
 struct GameParts {
     std::function<std::uintptr_t()> player;
-    std::uintptr_t teleport = 0, summoner = 0, setHour = 0;
+    std::uintptr_t teleport = 0, summoner = 0, setHour = 0, give = 0;
     std::function<std::uintptr_t()> clock;   // the game's clock object
     std::size_t clockDay = 0, clockChangedDay = 0; // offsets in it (chrome/manifest, Clock)
 };
 void setGameParts(GameParts parts);
+
+// The engine's lists and texts keep something else in a pointer's 16 high bits: the address is the rest.
+inline constexpr std::uintptr_t kAddressBits = (std::uintptr_t{1} << 48) - 1;
 
 // Whether the game ticks and has its character in a level that is not loading.
 bool ready();
@@ -54,8 +57,21 @@ bool readHere(Here& here, std::string& why);
 struct Camera {
     Vec3 place{}, ahead{}, up{};
     float fov = 0;
+    bool stopped = false; // the level's time stands still: one of the game's own menus is open
 };
 bool readCamera(Camera& camera, std::string& why);
+
+// Every item the game describes, in its language ("" the name of one it does not name). `catalog` says where the object that
+// lists them is now, 0: none.
+struct Item {
+    std::string id, type, title, detail; // its id, its description's class
+    int rank = 0;
+};
+bool readItems(const Catalog& catalog, const std::function<std::uintptr_t()>& lister, std::vector<Item>& items, std::string& why);
+// `count` of the item given to the player, as the game gives one.
+bool giveItem(const std::string& id, int count, std::size_t holder, std::string& why);
+// `amount` added through the object's own function (an amount line): `added` is what was, what there is kept from 0 up.
+bool addAmount(const Amount& line, const std::function<std::uintptr_t()>& object, int amount, int& added, std::string& why);
 
 // The character moved there by the game's own teleport.
 bool teleport(const Vec3& to, std::string& why);
@@ -70,6 +86,10 @@ struct Found {
 };
 bool readAround(const MarkLine& mark, float range, std::vector<Found>& found, std::string& why);
 
+// The characters of that mark line alive within `range` metres killed, `kill` the offset of the game's function in the
+// functions of what their health lies in: how many in `killed`.
+bool killAround(const MarkLine& mark, std::size_t kill, float range, int& killed, std::string& why);
+
 // `count` of a character asked for a few metres in front of the view, side by side, on the ground found there.
 bool summon(const std::string& character, int count, float spacing, std::string& why);
 
@@ -77,5 +97,16 @@ bool summon(const std::string& character, int count, float spacing, std::string&
 // game (kNaturalWeather, chrome/manifest).
 bool setHour(float hour, std::string& why);
 bool setWeather(int weather, std::string& why);
+
+// What the game's own calls to its engine are changed by, from now on, as it makes them at each frame. The speed of the
+// level is what it asks times this.
+void setSpeed(float speed);
+// Its view: degrees added to its field of view, and with `free`, the view put there instead (its axes unit vectors).
+struct ViewChange {
+    float degrees = 0;
+    bool free = false;
+    Vec3 place{}, ahead{}, right{}, up{};
+};
+void changeView(const ViewChange& change);
 
 } // namespace xm::chrome

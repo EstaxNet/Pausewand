@@ -7,17 +7,23 @@
 
 #include "chrome/engine.hpp"
 #include "chrome/manifest.hpp"
+#include "core/game_window.hpp"
 #include "core/i18n.hpp"
+#include "core/own_memory.hpp"
 #include "pack/pack.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/action_choice.hpp"
 #include "../common/found_bases.hpp"
+#include "../common/fov.hpp"
+#include "../common/free_camera.hpp"
+#include "../common/grid_refresh.hpp"
 #include "../common/held_place.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
 #include "../common/module.hpp"
+#include "../common/multiplied_value.hpp"
 #include "../common/overlay.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/positions.hpp"
@@ -26,16 +32,20 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <deque>
 #include <format>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -46,6 +56,7 @@ using xm::modules::g_work;
 using xm::modules::later;
 using xm::modules::say;
 using xm::modules::sayChanged;
+using xm::modules::switchOf;
 const xm::chrome::Manifest* g_manifest = nullptr; // lives as long as the game: rows point into it
 
 xm::modules::FoundBases g_bases; // looked for in the game's library once it is loaded, by the worker
@@ -53,6 +64,20 @@ xm::modules::FoundBases g_bases; // looked for in the game's library once it is 
 std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place)
 {
     return g_bases.addressOf(place);
+}
+
+// The same asked each time, for the engine's thread: 0 while nothing is there. The place lives as long as the manifest.
+auto whereIs(const xm::memory::Place& place)
+{
+    return [&place]() -> std::uintptr_t { return addressOf(place).value_or(0); };
+}
+
+// What was asked of the game told to the player under its row's name, `text` when done; in the log why when not.
+void tell(bool done, const std::string& row, const std::string& text, const std::string& asked, const std::string& why)
+{
+    if (!done)
+        say(asked + ": " + why);
+    xm::modules::sayOutcome(g_host, row, text, done);
 }
 
 // ---- Held values (hold lines).
@@ -66,15 +91,43 @@ std::unique_ptr<HeldState[]> g_held;
 void applyHolds()
 {
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i)
-        xm::modules::holdAt(g_manifest->holds[i], g_held[i].value, std::atomic_ref(g_held[i].on).load(), addressOf);
+        xm::modules::holdAt(g_manifest->holds[i], g_held[i].value, std::atomic_ref(g_held[switchOf(g_manifest->holds, i)].on).load(), addressOf);
 }
 
 void addHolds(const PwHost* host, PwPage* page, bool world)
 {
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i)
-        if (const xm::memory::Hold& line = g_manifest->holds[i]; line.world == world) {
+        if (const xm::memory::Hold& line = g_manifest->holds[i]; line.world == world && switchOf(g_manifest->holds, i) == i) {
             host->toggle(page, line.label.c_str(), &g_held[i].on);
             host->describe(page, describedOr(line.label, xm::modules::kHeldLine));
+        }
+}
+
+// ---- Factors (choice lines): the float there kept at the game's own times the factor chosen.
+
+struct ChoiceState {
+    xm::modules::FactorChoice row;
+    xm::modules::MultipliedValue value; // the worker's
+};
+std::unique_ptr<ChoiceState[]> g_choices;
+
+void applyChoices()
+{
+    for (std::size_t i = 0; i < g_manifest->choices.size(); ++i) {
+        const xm::memory::Multiplier& line = g_manifest->choices[i];
+        g_choices[i].value.pass(
+            g_choices[switchOf(g_manifest->choices, i)].row.factor(), line.bonus,
+            [&] { const auto at = addressOf(line.place); return at ? xm::own_memory::readAs<std::uint32_t>(*at) : std::nullopt; },
+            [&](std::uint32_t bits) { const auto at = addressOf(line.place); return at && xm::own_memory::writeBytes(*at, &bits, sizeof(bits)); });
+    }
+}
+
+void addChoices(const PwHost* host, PwPage* page, bool world)
+{
+    for (std::size_t i = 0; i < g_manifest->choices.size(); ++i)
+        if (const xm::memory::Multiplier& line = g_manifest->choices[i]; line.world == world && switchOf(g_manifest->choices, i) == i) {
+            g_choices[i].row.add(host, page, line.label, line.factors);
+            host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
         }
 }
 
@@ -112,9 +165,7 @@ void summonTiles(void*, const size_t* tiles, size_t count, int quantity)
         later([&line, n] {
             std::string why;
             const bool came = xm::chrome::summon(line.character, n, xm::modules::kSummonSpacing, why);
-            if (!came)
-                say("summon " + line.character + ": " + why);
-            xm::modules::sayOutcome(g_host, "Summon", xm::trf("Summoned: {}", xm::modules::counted(xm::tr(line.label.c_str()), n)), came);
+            tell(came, "Summon", xm::trf("Summoned: {}", xm::modules::counted(xm::tr(line.label.c_str()), n)), "summon " + line.character, why);
         });
     });
 }
@@ -130,11 +181,14 @@ void toPage(const xm::chrome::Vec3& game, double* page)
     page[2] = game[1];
 }
 
+std::atomic<bool> g_gameStopped{false}; // the game's own menu is open, as the last view read said
+
 std::optional<overlay::View> overlayView(std::string& error)
 {
     xm::chrome::Camera camera; // read at a tick of the game: paced by it
     if (!xm::chrome::readCamera(camera, error))
         return std::nullopt;
+    g_gameStopped = camera.stopped;
     overlay::View view{};
     toPage(camera.place, view.place);
     toPage(camera.ahead, view.ahead);
@@ -206,8 +260,101 @@ void startOverlay(const PwHost* host)
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = [] { return worldNow() != 0; };
+    source.hidesNow = [] { return g_gameStopped.load(); };
     source.threat = std::ranges::any_of(g_manifest->marks, &xm::chrome::MarkLine::hostile);
     overlay::start(host, std::move(source));
+}
+
+// ---- The view (the Pausewand page's Field of view, the World page's Free camera), driven from its own thread about 60
+// times a second.
+
+namespace freecam = xm::modules::freecam;
+
+bool g_freeCamera = false; // the menu's switch (read through atomic_ref)
+
+// The player's keys, from the game's own list; each one's code on the line where the list has none.
+freecam::Keys cameraKeys()
+{
+    const xm::chrome::FreeCamera& line = *g_manifest->freeCamera;
+    struct List {
+        std::uintptr_t items;
+        std::uint32_t size;
+    };
+    const auto at = addressOf(line.list);
+    const auto list = at ? xm::own_memory::readAs<List>(*at) : std::nullopt;
+    const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(static_cast<HWND>(g_host->window()), nullptr));
+    freecam::Keys keys;
+    std::vector<int>* const each[] = {&keys.forward, &keys.back, &keys.left, &keys.right, &keys.up, &keys.down, &keys.fast};
+    static_assert(std::size(each) == std::size(xm::chrome::kCameraKeys));
+    for (std::size_t i = 0; i < std::size(each); ++i) {
+        const xm::chrome::FreeCamera::Key& key = line.keys[i];
+        if (!key.scan)
+            continue; // not on the line (fast): the free camera's own key
+        const auto own = list && key.at < list->size ? xm::own_memory::readAs<std::uint32_t>((list->items & xm::chrome::kAddressBits) + key.at * sizeof(std::uint32_t))
+                                                     : std::nullopt;
+        constexpr unsigned kExtended = 0x80, kExtendedPrefix = 0xE000; // a second key of the same code, as Windows says it
+        const unsigned scan = own && *own ? *own : key.scan;
+        const unsigned code = scan & kExtended ? kExtendedPrefix | (scan & ~kExtended) : scan;
+        if (const UINT held = MapVirtualKeyExW(code, MAPVK_VSC_TO_VK_EX, layout))
+            each[i]->push_back(static_cast<int>(held));
+    }
+    return keys;
+}
+
+// The camera's axes (freecam: z up, right-handed) and the game's (y up, right-handed): x turned round, y and z swapped.
+template <typename V>
+xm::chrome::Vec3 swapped(const V& v)
+{
+    return {-v[0], v[2], v[1]};
+}
+
+struct FreeView {
+    float x = 0, y = 0, z = 0, yaw = 0, pitch = 0; // degrees
+};
+
+FreeView viewOf(const xm::chrome::Camera& camera)
+{
+    const xm::chrome::Vec3 place = swapped(camera.place), ahead = swapped(camera.ahead);
+    return {place[0], place[1], place[2], std::atan2(-ahead[0], ahead[1]) / freecam::kRadiansPerDegree,
+            std::asin(std::clamp(ahead[2], -1.0f, 1.0f)) / freecam::kRadiansPerDegree};
+}
+
+void driveView()
+{
+    freecam::Frames frames;
+    freecam::Keys keys;
+    FreeView view;
+    std::uint64_t world = 0; // the one the camera flies in; 0: off
+    for (;;) {
+        const float seconds = frames.next();
+        long dx = 0, dy = 0;
+        g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
+        const bool wanted = std::atomic_ref(g_freeCamera).load();
+        if (world && (!wanted || worldNow() != world)) {
+            world = 0;
+            freecam::giveInputBack(*g_host);
+            if (wanted) { // a load, a death
+                std::atomic_ref(g_freeCamera).store(false);
+                g_host->notify(xm::tr(freecam::kTakenBack));
+            }
+        } else if (wanted && !world) { // not at the title screen: a switch saved on waits for the character
+            const std::uint64_t now = worldNow();
+            xm::chrome::Camera camera;
+            std::string why;
+            if (now && xm::chrome::readCamera(camera, why)) {
+                world = now;
+                view = viewOf(camera);
+                keys = cameraKeys();
+                freecam::takeInput(*g_host);
+            }
+        }
+        const auto window = static_cast<HWND>(g_host->window());
+        if (world && !g_host->menuOpen() && xm::gameInFront(window))
+            freecam::moveView(view, freecam::heldMotion(window, keys), dx, dy, seconds);
+        const freecam::Axes axes = freecam::axesOf(view.yaw, view.pitch);
+        xm::chrome::changeView({static_cast<float>(xm::modules::fov::degreesOf(xm::modules::fov::chosen())), world != 0,
+                                swapped(std::array{view.x, view.y, view.z}), swapped(axes.ahead), swapped(axes.right), swapped(axes.up)});
+    }
 }
 
 // ---- Buttons (button lines): the time of day, the weather.
@@ -217,9 +364,7 @@ void press(const xm::chrome::Button& line, bool again)
     later([&line, again] {
         std::string why;
         const bool done = line.hour ? xm::chrome::setHour(*line.hour, why) : xm::chrome::setWeather(line.weather, why);
-        if (!done)
-            say(line.label + ": " + why);
-        xm::modules::sayOutcome(g_host, line.label, xm::modules::doneText(line.label, again), done);
+        tell(done, line.label, xm::modules::doneText(line.label, again), line.label, why);
     });
 }
 
@@ -232,7 +377,107 @@ void addButtons(const PwHost* host, PwPage* page, bool world)
                             [](const xm::chrome::Button& line, bool again) { press(line, again); });
 }
 
+// ---- The Add items page (catalog, group, exclude and give lines) and the amounts typed (amount lines).
+
+struct CatalogItem {
+    std::string id, title, group, detail;
+    std::string picture; // shortcut: always none, until the game's packed textures are read
+};
+std::mutex g_catalogLock;
+std::vector<CatalogItem> g_catalog;      // under g_catalogLock, by group then name; the worker's to fill, once
+bool g_catalogRead = false;              // under g_catalogLock; written by the worker alone
+xm::modules::GridRefresh g_catalogRefresh; // the page is open: its first reading asked, then again while the game refuses
+std::vector<CatalogItem> g_catalogShown; // what the grid's tiles were filled from (render thread)
+xm::modules::pictures::Store g_pictures;
+
+// On the worker, once the page is open. The items a group names, one a name: the best rank (the shortest id among equals: the item itself, not a variant of it).
+void readCatalog()
+{
+    g_catalogRefresh.read();
+    std::vector<xm::chrome::Item> items;
+    std::string why;
+    static std::string lastWhy; // the worker's
+    if (!xm::chrome::readItems(*g_manifest->catalog, whereIs(g_manifest->catalog->place), items, why)) {
+        sayChanged(lastWhy, "catalog: " + why);
+        return;
+    }
+    std::map<std::string_view, const std::string*> groups;
+    for (const xm::chrome::Group& group : g_manifest->groups)
+        for (const std::string& name : group.classes)
+            groups.emplace(name, &group.label);
+    std::map<std::pair<std::string, std::string>, const xm::chrome::Item*> best;
+    const auto order = [](const xm::chrome::Item& item) { return std::tuple(-item.rank, item.id.size(), std::string_view(item.id)); };
+    for (const xm::chrome::Item& item : items) {
+        const auto group = groups.find(item.type);
+        if (group == groups.end() || item.title.empty() ||
+            std::ranges::any_of(g_manifest->excluded, [&](const std::string& text) { return item.id.find(text) != std::string::npos; }))
+            continue;
+        const xm::chrome::Item*& kept = best[{*group->second, item.title}];
+        if (!kept || order(item) < order(*kept))
+            kept = &item;
+    }
+    std::vector<CatalogItem> catalog;
+    for (const auto& [shown, item] : best)
+        catalog.push_back({item->id, shown.second, shown.first, item->detail, ""});
+    say(std::format("catalog: {} items described, {} shown", items.size(), catalog.size()));
+    const std::lock_guard lock(g_catalogLock);
+    g_catalog = std::move(catalog);
+    g_catalogRead = true;
+}
+
+void fillCatalog(PwPage* page, void*)
+{
+    {
+        const std::lock_guard lock(g_catalogLock);
+        if (!g_catalogRead) {
+            xm::modules::showReading(g_host, page, "add", "Reading the catalog");
+            g_catalogRefresh.ask();
+            return;
+        }
+        if (g_catalogShown.size() != g_catalog.size())
+            g_catalogShown = g_catalog;
+    }
+    xm::modules::showItems(g_host, page, g_pictures, "add", xm::later("Items in the catalog: {}", g_catalogShown.size()), g_catalogShown,
+                           [](const CatalogItem& item) { return xm::modules::ItemTile{item.title, item.group, "", item.detail, item.picture}; });
+}
+
+void giveItems(void*, const size_t* tiles, size_t count, int quantity)
+{
+    xm::modules::eachPicked(tiles, count, g_catalogShown, [&](const CatalogItem& item) {
+        later([id = item.id, title = item.title, n = std::max(quantity, 1)] {
+            std::string why;
+            const bool done = xm::chrome::giveItem(id, n, g_manifest->give->holder, why);
+            tell(done, "Add items", xm::trf("Added {}", xm::modules::counted(title, n)), "give " + id, why);
+        });
+    });
+}
+
+void giveAmount(const xm::chrome::Amount& line, int amount)
+{
+    later([&line, amount] {
+        int added = 0;
+        std::string why;
+        const bool done = xm::chrome::addAmount(line, whereIs(line.place), amount, added, why);
+        tell(done, line.label, std::format("{} {:+}", xm::tr(line.label.c_str()), added), line.label, why);
+    });
+}
+
+// ---- Kill nearby enemies (the kill line).
+
+void killNearby(void*)
+{
+    later([] {
+        const auto mark = std::ranges::find(g_manifest->marks, g_manifest->kill->mark, &xm::chrome::MarkLine::label);
+        int killed = 0;
+        std::string why;
+        const bool done = xm::chrome::killAround(*mark, g_manifest->kill->call, static_cast<float>(xm::modules::kKillRange), killed, why);
+        tell(done, "Kill nearby enemies", xm::trf("Characters killed nearby: {}", killed), "kill nearby enemies", why);
+    });
+}
+
 // ---- The worker.
+
+float g_speed = xm::modules::kSpeedNormal; // the menu's (read through atomic_ref), kept between sessions
 
 // The engine's libraries awaited (the game loads its own a moment after it starts), then what the manifest names in them.
 void findGame()
@@ -247,13 +492,15 @@ void findGame()
     xm::chrome::GameParts parts;
     parts.teleport = g_bases.named(g_manifest->teleport);
     parts.summoner = g_bases.named(g_manifest->summoner);
+    if (g_manifest->give)
+        parts.give = g_bases.named(g_manifest->give->function);
     if (const auto& clock = g_manifest->clock) {
         parts.setHour = g_bases.named(clock->setHour);
-        parts.clock = [] { return addressOf(g_manifest->clock->place).value_or(0); };
+        parts.clock = whereIs(clock->place);
         parts.clockDay = clock->day, parts.clockChangedDay = clock->changedDay;
     }
     if (g_manifest->position)
-        parts.player = [] { return addressOf(*g_manifest->position).value_or(0); };
+        parts.player = whereIs(*g_manifest->position);
     xm::chrome::setGameParts(std::move(parts));
 }
 
@@ -264,6 +511,10 @@ void work()
     for (;;) {
         g_work.runNext(kPass);
         applyHolds();
+        applyChoices();
+        if (!g_catalogRead && g_catalogRefresh.due())
+            readCatalog();
+        xm::chrome::setSpeed(xm::modules::speedWanted(g_host, g_speed));
     }
 }
 
@@ -272,18 +523,35 @@ void addPages(const PwHost* host)
     const xm::chrome::Manifest& manifest = *g_manifest;
     g_held = std::make_unique<HeldState[]>(manifest.holds.size());
     PwPage* player = xm::modules::playerPage(host, manifest.game, manifest.sections);
+    if (manifest.kill) {
+        host->action(player, "Kill nearby enemies", killNearby, nullptr);
+        host->describe(player, xm::tr(xm::modules::kKillNearbyLine));
+    }
     addHolds(host, player, false);
+    g_choices = std::make_unique<ChoiceState[]>(manifest.choices.size());
+    addChoices(host, player, false);
     addButtons(host, player, false);
+    for (const xm::chrome::Amount& line : manifest.amounts)
+        xm::modules::addAmount(host, player, line.label, line.amount, xm::modules::kGivesAmount, [&line](int amount) { giveAmount(line, amount); });
+    if (manifest.give)
+        xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, giveItems);
     if (!manifest.summons.empty())
         xm::modules::addGrid(host, "Summon", "Summon", "summon", fillSummons, summonTiles);
-    if (manifest.teleport.empty() && std::ranges::none_of(manifest.holds, &xm::memory::Hold::world) &&
-        std::ranges::none_of(manifest.buttons, &xm::chrome::Button::world))
-        return;
+    if (!manifest.position && std::ranges::none_of(manifest.holds, &xm::memory::Hold::world) &&
+        std::ranges::none_of(manifest.choices, &xm::memory::Multiplier::world))
+        return; // the other rows of the world need the character
     PwPage* world = xm::modules::worldPage(host, manifest.sections);
+    if (manifest.position)
+        xm::modules::addSpeedRow(host, world, &g_speed, describedOr("Game speed", xm::modules::kSpeedLine));
+    if (manifest.freeCamera) {
+        host->toggle(world, "Free camera", &g_freeCamera);
+        host->describe(world, freecam::kLine);
+    }
     if (!manifest.teleport.empty())
         xm::modules::positions::add(*host, world, xm::modules::gameFile("teleport", manifest.exe), {characterPlace, moveCharacter, later});
     addButtons(host, world, true);
     addHolds(host, world, true);
+    addChoices(host, world, true);
 }
 
 } // namespace
@@ -296,6 +564,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     xm::modules::sayIfUpdated(host, xm::modules::executablePath(), g_manifest->build);
     g_bases.of(g_manifest->bases); // before the rows that read them and the worker that finds them
     addPages(host);
+    if (g_manifest->position) {
+        xm::modules::fov::addRow(host);
+        std::thread(driveView).detach();
+    }
     startOverlay(host);
     std::thread(work).detach();
     return true;

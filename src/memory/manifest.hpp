@@ -35,7 +35,8 @@
 //     multiplier [world] <label> <factors> <place>   a choice on the Player page, or the World page, multiplying the
 //                                       float there by the one chosen (factors above 0, one of them 1, the default:
 //                                       "1,1.5,2" or "0.25,0.5,1,2,4"): the game's own times it, written again a few
-//                                       times a second (a load remakes it); 1 gives it back
+//                                       times a second (a load remakes it); 1 gives it back. +bonus: a number the
+//                                       game adds to 1 (0.5: half as much again): that whole is multiplied
 //     multiplier [world] <label> <factors> <Table> <byte|u16|int|float>@<hex>...   the same choice multiplying those
 //                                       fields of every row of the table (params line): each row's own times it, rounded
 //                                       and kept within the field's range ("FoeTable int@2C": the runes each foe
@@ -364,6 +365,7 @@ struct Multiplier {
     std::string label;
     std::vector<float> factors;
     Place place;
+    bool bonus = false; // +bonus: the place's number is added to 1 by the game, so that whole is multiplied
     std::string table;  // a table's fields instead of the place: every row's (fields)
     std::vector<TableField> fields;
     // from=<Table>:int@<hex>: only the rows whose id that int holds in a row of that table kept by the filters (the
@@ -683,11 +685,15 @@ struct Manifest : syntax::ManifestHeader {
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
 
 // The lines another kit reads the same way (chrome/manifest): a place's words, "Flags+C" or "Data 8 6C"; a base line's
-// rest, its name none of `bases`; a hold line's. None when it does not read (with `why`, a hold's `usage` too).
+// rest, its name none of `bases`; a hold line's, a choice line's. None when it does
+// not read (with `why`, the last two their `usage` too).
 std::optional<Place> placeOf(const std::vector<std::string>& words);
 inline constexpr std::string_view kBaseUsage = "base <name> [disp=<n>] [next=<n>] [+code] <signature>";
 std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bases, std::string& why);
 std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why);
+std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usage, std::string& why);
+// Lines of one label make one choice; "" when theirs agree, else what does not.
+std::string multipliersDiffer(const std::vector<Multiplier>& lines);
 
 // The address a place leads to: `start` (its base's address) plus its offset, then for each hop the pointer read
 // there plus the hop. None when a read fails or a pointer is null (the game has not made the object yet).

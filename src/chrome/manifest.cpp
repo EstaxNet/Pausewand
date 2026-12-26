@@ -93,6 +93,110 @@ std::optional<Clock> clockOf(std::vector<std::string> words)
     return clock;
 }
 
+constexpr const char* kFreeCameraUsage = "freecamera <base>[+<hex>] [<hex>...] forward=<n>:<hex> back= left= right= up= down= [fast=]";
+std::optional<FreeCamera> freeCameraOf(const std::string& rest, std::string& why)
+{
+    const auto line = syntax::setting(rest, why);
+    const auto place = line && line->flags.empty() ? memory::placeOf(line->words) : std::nullopt;
+    if (!place)
+        return std::nullopt;
+    FreeCamera camera{.list = *place};
+    for (const auto& [name, value] : line->options) {
+        const auto known = std::ranges::find(kCameraKeys, name);
+        const std::size_t colon = value.find(':');
+        if (known == std::end(kCameraKeys) || colon == std::string::npos)
+            return why = name + "=" + value, std::nullopt;
+        FreeCamera::Key& key = camera.keys[known - std::begin(kCameraKeys)];
+        if (!readNumber(value.substr(0, colon), key.at) || !readNumber(value.substr(colon + 1), key.scan, 16) || !key.scan)
+            return why = name + "=" + value, std::nullopt;
+    }
+    for (std::size_t i = 0; i < std::size(kCameraKeys); ++i)
+        if (!camera.keys[i].scan && kCameraKeys[i] != "fast")
+            return why = "no " + std::string(kCameraKeys[i]) + "=", std::nullopt;
+    return camera;
+}
+
+// A line whose `wanted` options are numbers in base 16, each read into its place and taken off; its words and the options
+// of `spare` it gives are left. None, `why` naming what is wrong: one of `wanted` missing, an option of neither, a flag.
+struct Numbered {
+    std::string_view name;
+    std::size_t* into;
+};
+std::optional<syntax::Setting> numbered(const std::string& rest, std::initializer_list<Numbered> wanted, std::initializer_list<std::string_view> spare,
+                                        std::string& why)
+{
+    auto line = syntax::setting(rest, why);
+    if (!line || !line->flags.empty())
+        return std::nullopt;
+    for (const Numbered& number : wanted) {
+        const auto given = line->options.find(std::string(number.name));
+        if (given == line->options.end() || !readNumber(given->second, *number.into, 16))
+            return why = "no " + std::string(number.name) + "=<hex>", std::nullopt;
+        line->options.erase(given);
+    }
+    for (const auto& [name, value] : line->options)
+        if (std::ranges::find(spare, name) == spare.end())
+            return why = name + "=" + value, std::nullopt;
+    return line;
+}
+
+// Whether an offset can be a virtual function's among its object's.
+bool isVirtual(std::size_t offset)
+{
+    return offset % sizeof(void*) == 0;
+}
+
+constexpr const char* kAmountUsage = "amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <base>[+<hex>] [<hex>...]";
+std::optional<Amount> amountOf(const std::string& rest, std::string& why)
+{
+    Amount amount;
+    auto line = numbered(rest, {{"call", &amount.call}, {"at", &amount.at}}, {"default", "with"}, why);
+    if (!line || line->words.empty() || !isVirtual(amount.call))
+        return std::nullopt;
+    amount.label = line->words.front();
+    line->words.erase(line->words.begin());
+    const auto place = memory::placeOf(line->words);
+    amount.amount = line->options["default"];
+    const auto with = line->options.find("with");
+    int first = 0;
+    if (!place || !readNumber(amount.amount, first) || first <= 0 || (with != line->options.end() && !readNumber(with->second, amount.with)))
+        return std::nullopt;
+    amount.place = *place;
+    return amount;
+}
+
+constexpr const char* kCatalogUsage = "catalog <base>[+<hex>] [<hex>...] list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex>";
+std::optional<Catalog> catalogOf(const std::string& rest, std::string& why)
+{
+    Catalog catalog;
+    const auto line = numbered(rest, {{"list", &catalog.list}, {"id", &catalog.id}, {"title", &catalog.title}, {"detail", &catalog.detail}, {"rank", &catalog.rank}}, {}, why);
+    const auto place = line ? memory::placeOf(line->words) : std::nullopt;
+    if (!place)
+        return std::nullopt;
+    catalog.place = *place;
+    return catalog;
+}
+
+std::optional<Kill> killOf(const std::string& rest, std::string& why)
+{
+    Kill kill;
+    const auto line = numbered(rest, {{"call", &kill.call}}, {}, why);
+    if (!line || line->words.size() != 1 || !isVirtual(kill.call))
+        return std::nullopt;
+    kill.mark = line->words.front();
+    return kill;
+}
+
+std::optional<Give> giveOf(const std::string& rest, std::string& why)
+{
+    Give give;
+    const auto line = numbered(rest, {{"holder", &give.holder}}, {}, why);
+    if (!line || line->words.size() != 1)
+        return std::nullopt;
+    give.function = line->words.front();
+    return give;
+}
+
 constexpr const char* kButtonUsage = "button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>";
 std::optional<Button> buttonOf(const std::string& rest, std::string& why)
 {
@@ -126,13 +230,25 @@ std::string missing(const Manifest& manifest)
 {
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "chrome")
         return "game, exe and engine chrome expected";
-    if (!manifest.position && (!manifest.teleport.empty() || !manifest.summoner.empty() || !manifest.marks.empty() || !manifest.buttons.empty()))
-        return "teleport, summoner, mark and button lines need a position line";
+    if (!manifest.position && (!manifest.teleport.empty() || !manifest.summoner.empty() || !manifest.marks.empty() || !manifest.buttons.empty() ||
+                               manifest.freeCamera))
+        return "teleport, summoner, mark, button and freecamera lines need a position line";
     if (manifest.summoner.empty() != manifest.summons.empty())
         return "summon lines and a summoner line go together";
     if (!manifest.clock && std::ranges::any_of(manifest.buttons, [](const Button& button) { return button.hour.has_value(); }))
         return "a button's hour= needs a position hour= line";
-    return "";
+    const int items = manifest.catalog.has_value() + !manifest.groups.empty() + manifest.give.has_value();
+    if ((items != 0 && items != 3) || (items == 0 && !manifest.excluded.empty()))
+        return "catalog, group and give lines come together";
+    if ((items || !manifest.amounts.empty()) && !manifest.position)
+        return "amount and give lines need a position line";
+    if (manifest.kill && std::ranges::none_of(manifest.marks, [&](const MarkLine& mark) { return mark.label == manifest.kill->mark && mark.hostile && mark.health; }))
+        return "kill: no +hostile mark line with a health= named " + manifest.kill->mark;
+    for (const memory::Hold& a : manifest.holds) // lines of one label make one switch
+        for (const memory::Hold& b : manifest.holds)
+            if (a.label == b.label && a.world != b.world)
+                return "hold " + a.label + ": its lines give different pages";
+    return memory::multipliersDiffer(manifest.choices);
 }
 
 } // namespace
@@ -172,6 +288,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage);
             named.emplace_back(line.number, hold->place.base);
             manifest.holds.push_back(std::move(*hold));
+        } else if (line.kind == "choice") {
+            std::string usage;
+            auto choice = memory::multiplierOf(line.rest, usage, why);
+            if (!choice || !choice->table.empty() || choice->events)
+                return bad(usage);
+            named.emplace_back(line.number, choice->place.base);
+            manifest.choices.push_back(std::move(*choice));
         } else if (line.kind == "position") {
             const std::vector<std::string> words = syntax::wordsOf(line.rest);
             if (auto clock = clockOf(words)) {
@@ -190,16 +313,58 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(line.kind + " <function>");
             function = line.rest;
             named.emplace_back(line.number, function);
+        } else if (line.kind == "freecamera") {
+            auto camera = freeCameraOf(line.rest, why);
+            if (!camera)
+                return bad(kFreeCameraUsage);
+            named.emplace_back(line.number, camera->list.base);
+            manifest.freeCamera = std::move(camera);
         } else if (line.kind == "button") {
             auto button = buttonOf(line.rest, why);
             if (!button)
                 return bad(kButtonUsage);
             manifest.buttons.push_back(std::move(*button));
+        } else if (line.kind == "amount") {
+            auto amount = amountOf(line.rest, why);
+            if (!amount)
+                return bad(kAmountUsage);
+            named.emplace_back(line.number, amount->place.base);
+            manifest.amounts.push_back(std::move(*amount));
+        } else if (line.kind == "catalog") {
+            auto catalog = catalogOf(line.rest, why);
+            if (!catalog)
+                return bad(kCatalogUsage);
+            named.emplace_back(line.number, catalog->place.base);
+            manifest.catalog = std::move(catalog);
+        } else if (line.kind == "group") {
+            Group group;
+            std::string classes;
+            const auto parts = syntax::firstWord(line.rest, group.label, classes) ? syntax::commaParts(classes) : std::nullopt;
+            if (!parts || classes.find(' ') != std::string::npos)
+                return bad("group <Group> <class>[,<class>...]");
+            group.classes.assign(parts->begin(), parts->end());
+            manifest.groups.push_back(std::move(group));
+        } else if (line.kind == "exclude") {
+            const auto parts = syntax::commaParts(line.rest);
+            if (!parts)
+                return bad("exclude <text>[,<text>...]");
+            manifest.excluded.insert(manifest.excluded.end(), parts->begin(), parts->end());
+        } else if (line.kind == "give") {
+            auto give = giveOf(line.rest, why);
+            if (!give)
+                return bad("give <function> holder=<hex>");
+            named.emplace_back(line.number, give->function);
+            manifest.give = std::move(give);
         } else if (line.kind == "summon") {
             auto summon = summonOf(line.rest, why);
             if (!summon)
                 return bad(kSummonUsage);
             manifest.summons.push_back(std::move(*summon));
+        } else if (line.kind == "kill") {
+            auto kill = killOf(line.rest, why);
+            if (!kill)
+                return bad("kill <mark label> call=<hex>");
+            manifest.kill = std::move(kill);
         } else if (line.kind == "mark") {
             auto mark = markOf(line.rest, why);
             if (!mark)

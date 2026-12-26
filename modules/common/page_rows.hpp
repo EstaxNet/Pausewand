@@ -122,6 +122,16 @@ inline constexpr int kMostSummonedAtOnce = 10;
 // Metres between those that come together.
 inline constexpr float kSummonSpacing = 1.5f;
 
+// The first of the lines of that one's label: lines of one label make one row (a place each).
+template <typename Line>
+std::size_t switchOf(const std::vector<Line>& lines, std::size_t i)
+{
+    for (std::size_t first = 0; first < i; ++first)
+        if (lines[first].label == lines[i].label)
+            return first;
+    return i;
+}
+
 // ---- An amount typed: given at each Enter, the one typed kept in the player's files for the next times.
 
 // `label` and `description` outlive the module; `give` is called on the menu's thread, never with 0.

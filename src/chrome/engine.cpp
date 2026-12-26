@@ -3,13 +3,16 @@
 
 #include "chrome/engine.hpp"
 
+#include "core/amount.hpp"
 #include "core/class_layout.hpp"
 #include "core/detour.hpp"
 #include "core/executable.hpp"
 #include "core/guarded.hpp"
+#include "core/imports.hpp"
 #include "core/own_memory.hpp"
 #include "core/pattern.hpp"
 #include "core/tick_queue.hpp"
+#include "core/utf16_text.hpp"
 
 #include <windows.h>
 
@@ -19,6 +22,7 @@
 #include <cstring>
 #include <cwchar>
 #include <format>
+#include <mutex>
 
 namespace xm::chrome {
 namespace {
@@ -45,6 +49,7 @@ struct Functions {
     Object (*level)(Object);
     const char* (*levelName)(Object);
     bool (*levelLoads)(Object);
+    bool (*levelStopped)(Object);
     float* (*place)(Object, float*);
     const float* (*placement)(Object);
     Object (*view)(Object);
@@ -63,14 +68,21 @@ struct Functions {
     Object (*weathers)(Object level);
     void (*holdWeather)(Object, int weather, int); // its last: a token of the engine's, not read
     void (*freeWeather)(Object, int);
+    void (*setSpeed)(Object level, float);
+    void (*setFov)(Object view, float degrees);
+    void (*setPlacement)(Object view, const float* placement); // its axes in columns: right, up, behind, then its place
+    void (*localized)(const char* key, std::uintptr_t* text); // a wide text of the engine's, its last one freed
     void (*frame)(Object, void*); // called by the launcher once a frame, on the game's thread
 };
 Functions g_functions{};
 
+constexpr const char* kSetSpeed = "?TimerSetSpeedUp@ILevel@@QEAAXM@Z";
+constexpr const char* kSetFov = "?SetFOV@IBaseCamera@@QEAAXM@Z";
 constexpr std::pair<std::size_t, const char*> kExports[] = {
     {offsetof(Functions, level), "?GetLevel@IGSObject@@QEBAPEAVILevel@@XZ"},
     {offsetof(Functions, levelName), "?GetLevelName@ILevel@@UEBAPEBDXZ"},
     {offsetof(Functions, levelLoads), "?IsLoading@ILevel@@QEBA_NXZ"},
+    {offsetof(Functions, levelStopped), "?IsTimerFrozen@ILevel@@QEBA_NXZ"},
     {offsetof(Functions, place), "?GetWorldPosition@IControlObject@@QEBA?AVvec3@@XZ"},
     {offsetof(Functions, placement), "?GetWorldXform@IControlObject@@QEBAAEBVmtx34@@XZ"},
     {offsetof(Functions, view), "?GetViewCamera@ILevel@@QEBAPEAVIBaseCamera@@XZ"},
@@ -90,6 +102,10 @@ constexpr std::pair<std::size_t, const char*> kExports[] = {
     {offsetof(Functions, weathers), "?GetTimeWeatherSystem@ILevel@@QEBAPEAVCSystem@TimeWeather@@XZ"},
     {offsetof(Functions, holdWeather), "?SetForcedWeather@CSystem@TimeWeather@@QEAAXW4TYPE@EWeather@@VApiDebugAccess@2@@Z"},
     {offsetof(Functions, freeWeather), "?ClearForcedWeather@CSystem@TimeWeather@@QEAAXVApiDebugAccess@2@@Z"},
+    {offsetof(Functions, setSpeed), kSetSpeed},
+    {offsetof(Functions, setFov), kSetFov},
+    {offsetof(Functions, setPlacement), "?SetInvCameraMatrix@IBaseCamera@@QEAAXAEBVmtx34@@@Z"},
+    {offsetof(Functions, localized), "?Localized_Get@EngineWrappers@@YAXV?$string_const@D@ttl@@AEAV?$string_base@_W@3@@Z"},
     {offsetof(Functions, frame), "?OnPaint@IGame@@QEAAXAEAUtagMSG@@@Z"},
 };
 static_assert(std::size(kExports) * sizeof(void*) == sizeof(Functions), "every function has its export");
@@ -155,6 +171,13 @@ bool withPlayer(Job job, std::string& why)
         why);
 }
 
+// The virtual function of an object at that offset in its functions, a `Function*`.
+template <typename Function>
+Function* virtualOf(Object object, std::size_t offset)
+{
+    return *reinterpret_cast<Function* const*>(*reinterpret_cast<const std::uintptr_t*>(object) + offset);
+}
+
 // A vector the engine writes through a pointer: it may write a fourth float.
 template <typename Read>
 Vec3 vector(Read read, Object object)
@@ -186,7 +209,66 @@ struct alignas(16) Placement {
     }
 };
 
+// ---- The game's own calls to its engine, in its library's import table: what it asks at each frame, changed.
+
+std::atomic<float> g_speed{1};
+std::mutex g_changeLock;
+ViewChange g_change;                 // under g_changeLock
+std::atomic<bool> g_changes{false};  // the view is changed: nothing is looked for otherwise
+std::atomic<Object> g_view{0};       // the level's view now, while it is changed
+
+void speedAsked(Object level, float speed)
+{
+    g_functions.setSpeed(level, speed * g_speed);
+}
+
+// The game sets the field of view once it has placed the view: the last of its calls for it.
+void fovAsked(Object view, float degrees)
+{
+    ViewChange change;
+    if (g_changes && view == g_view) {
+        const std::lock_guard lock(g_changeLock);
+        change = g_change;
+    }
+    constexpr float kLeast = 1, kMost = 170; // degrees a view can have
+    g_functions.setFov(view, change.degrees == 0 ? degrees : std::clamp(degrees + change.degrees, kLeast, kMost));
+    if (!change.free)
+        return;
+    Placement placement;
+    for (std::size_t axis = 0; axis < change.place.size(); ++axis) {
+        float* row = placement.rows + axis * 4;
+        row[0] = change.right[axis], row[1] = change.up[axis], row[2] = -change.ahead[axis];
+    }
+    placement.moveTo(change.place);
+    g_functions.setPlacement(view, placement.rows);
+}
+
+void ticked()
+{
+    if (g_changes) {
+        auto look = [] {
+            const Player player = playerNow();
+            g_view = player.error.empty() ? g_functions.view(player.level) : 0;
+        };
+        if (!guarded(look))
+            g_view = 0;
+    }
+    g_queue.ticked();
+}
+
 } // namespace
+
+void setSpeed(float speed)
+{
+    g_speed = speed;
+}
+
+void changeView(const ViewChange& change)
+{
+    const std::lock_guard lock(g_changeLock);
+    g_change = change;
+    g_changes = change.free || change.degrees != 0;
+}
 
 std::optional<std::string> install()
 {
@@ -200,7 +282,14 @@ std::optional<std::string> install()
             return std::string("the engine exports no ") + name;
         std::memcpy(reinterpret_cast<char*>(&g_functions) + at, &function, sizeof(function));
     }
-    return detour::callBefore(reinterpret_cast<std::uintptr_t>(g_functions.frame), [] { g_queue.ticked(); });
+    char engine[MAX_PATH] = {};
+    GetModuleBaseNameA(GetCurrentProcess(), reinterpret_cast<HMODULE>(g_engine), engine, MAX_PATH);
+    for (const auto& [name, ours] : {std::pair{kSetSpeed, reinterpret_cast<void*>(speedAsked)}, {kSetFov, reinterpret_cast<void*>(fovAsked)}}) {
+        void* original = nullptr; // the engine's, found by its name already
+        if (!replaceImport(engine, name, 0, ours, &original, reinterpret_cast<void*>(g_game)))
+            return std::string("the game does not call ") + name;
+    }
+    return detour::callBefore(reinterpret_cast<std::uintptr_t>(g_functions.frame), ticked);
 }
 
 std::uintptr_t findInGame(const std::string& signature)
@@ -266,9 +355,97 @@ bool readCamera(Camera& camera, std::string& why)
     return withPlayer(
         [&](const Player& player) -> std::string {
             const auto now = cameraOf(player);
-            if (now)
-                camera = *now;
-            return now ? "" : kNoView;
+            if (!now)
+                return kNoView;
+            camera = *now;
+            camera.stopped = g_functions.levelStopped(player.level);
+            return "";
+        },
+        why);
+}
+
+// ---- Items.
+
+// The text of a key ("&thing_n&") in the game's language; "" when the game has none (it gives a blank, or the key back).
+// On the game's thread.
+std::string textOf(const std::string& key)
+{
+    constexpr std::uintptr_t kEmpty = std::uintptr_t{1} << 61; // the engine's empty text
+    static std::uintptr_t text = kEmpty;                       // the engine's memory, kept for the next one
+    g_functions.localized(key.c_str(), &text);
+    const auto* wide = reinterpret_cast<const wchar_t*>(text & kAddressBits);
+    if (!wide || *wide == L'&' || std::wstring_view(wide).find_first_not_of(L" \u00A0") == std::wstring_view::npos)
+        return "";
+    return narrowed(std::wstring_view(wide));
+}
+
+const char* textAt(std::uintptr_t place)
+{
+    const auto* text = reinterpret_cast<const char*>(*reinterpret_cast<const std::uintptr_t*>(place) & kAddressBits);
+    return text ? text : "";
+}
+
+bool readItems(const Catalog& catalog, const std::function<std::uintptr_t()>& lister, std::vector<Item>& items, std::string& why)
+{
+    return withPlayer( // the game's lists are whole once it has a character
+        [&](const Player&) -> std::string {
+            const std::uintptr_t object = lister();
+            if (!object)
+                return "the game's list of items is not there";
+            struct Entry {
+                std::uintptr_t key, description;
+            };
+            const auto list = own_memory::readAs<std::uintptr_t>(object + catalog.list);
+            const auto count = own_memory::readAs<std::uint32_t>(object + catalog.list + sizeof(std::uintptr_t));
+            constexpr std::uint32_t kMost = 200'000; // more is no list of items: another version of the game
+            if (!list || !count || *count > kMost)
+                return "the game's list of items does not read";
+            const auto* entries = reinterpret_cast<const Entry*>(*list & kAddressBits);
+            for (std::uint32_t i = 0; i < *count; ++i) {
+                const std::uintptr_t item = entries[i].description;
+                if (!item)
+                    continue;
+                // A name's key: the description's own, else the id's ("&thing_n&"); its detail's the same way ("&thing_d&").
+                const std::string id = textAt(item + catalog.id);
+                const auto text = [&](std::size_t at, const char* ending) {
+                    const std::uintptr_t key = *reinterpret_cast<const std::uintptr_t*>(item + at);
+                    const std::string own = key ? textAt(key) : "";
+                    return textOf(own.empty() ? "&" + id + ending : own);
+                };
+                items.push_back({id, std::string(class_layout::classOf(item)), text(catalog.title, "_n&"), text(catalog.detail, "_d&"),
+                                 *reinterpret_cast<const std::uint8_t*>(item + catalog.rank)});
+            }
+            return "";
+        },
+        why);
+}
+
+bool giveItem(const std::string& id, int count, std::size_t holder, std::string& why)
+{
+    return withPlayer(
+        [&](const Player& player) -> std::string {
+            using Give = bool (*)(std::uintptr_t inventory, Object player, const char* const* id, int count, bool, void*, void*);
+            const std::uintptr_t inventory = *reinterpret_cast<const std::uintptr_t*>(player.object + holder);
+            if (!g_parts.give || !inventory)
+                return "the game's own way of giving an item was not found";
+            const char* name = id.c_str();
+            return reinterpret_cast<Give>(g_parts.give)(inventory, player.object, &name, count, false, nullptr, nullptr) ? "" : "the game refused it";
+        },
+        why);
+}
+
+bool addAmount(const Amount& line, const std::function<std::uintptr_t()>& object, int amount, int& added, std::string& why)
+{
+    return withPlayer(
+        [&](const Player&) -> std::string {
+            const std::uintptr_t holder = object();
+            const auto now = holder ? own_memory::readAs<std::int32_t>(holder + line.at) : std::nullopt;
+            if (!now || *now < 0)
+                return "what there is does not read";
+            added = amountAdded(*now, amount) - *now;
+            if (added)
+                virtualOf<void*(Object, int amount, int with)>(holder, line.call)(holder, added, line.with);
+            return "";
         },
         why);
 }
@@ -294,16 +471,50 @@ bool teleport(const Vec3& to, std::string& why)
 
 namespace {
 
-// A character's health's share and whether it is alive; -1 when its line gives no path or the game made it none.
-float healthOf(Object script, const std::optional<HealthPath>& path)
+// A character's health now, and what it lies in; none when its line gives no path or the game made it none.
+struct Health {
+    Object holder = 0;
+    float now = 0, most = 0;
+};
+std::optional<Health> healthOf(Object script, const std::optional<HealthPath>& path)
 {
     std::optional<std::uintptr_t> at = script;
     for (std::size_t i = 0; path && at && i < path->hops.size(); ++i)
         at = own_memory::readPointer(*at + path->hops[i]);
     if (!path || !at)
-        return -1;
-    const auto health = own_memory::readAs<float>(*at + path->health), most = own_memory::readAs<float>(*at + path->most);
-    return health && most && *most > 0 ? std::clamp(*health / *most, 0.0f, 1.0f) : -1;
+        return std::nullopt;
+    const auto now = own_memory::readAs<float>(*at + path->health), most = own_memory::readAs<float>(*at + path->most);
+    return now && most && *most > 0 ? std::optional(Health{*at, *now, *most}) : std::nullopt;
+}
+
+// `act(script, control, its presets)` for each of the mark line's objects within `range` metres of the player; "" or why
+// not. On the game's thread.
+template <typename Act>
+std::string eachAround(const Player& player, const MarkLine& mark, float range, Act act)
+{
+    const Vec3 at = vector(g_functions.place, player.control);
+    const float centre[4] = {at[0], at[1], at[2]};
+    for (const std::string& name : mark.classes) {
+        const void* type = g_functions.type(g_functions.types(), name.c_str(), 0, false);
+        if (!type)
+            return "the engine has no class " + name;
+        static ObjectList list; // the game's thread's; kept, the engine's memory: it only grows
+        list.size = 0;          // the engine adds to what the list holds
+        int count = 0;
+        g_functions.around(player.level, &list, centre, range, type, false, &count);
+        for (std::uint32_t i = 0; i < list.size; ++i) {
+            const Object control = reinterpret_cast<const Object*>(list.items)[i];
+            const Object script = class_layout::baseOf(control, "IGSObject");
+            const char* presets = script ? g_functions.presets(script) : nullptr;
+            if (!presets || std::ranges::none_of(mark.presets, [&](const std::string& text) { return std::string_view(presets).contains(text); }))
+                continue;
+            int value = 0;
+            if (!mark.unlessField.empty() && g_functions.readInt(script, mark.unlessField.c_str(), &value) && value == mark.unlessValue)
+                continue;
+            act(script, control, presets);
+        }
+    }
+    return "";
 }
 
 } // namespace
@@ -311,31 +522,27 @@ float healthOf(Object script, const std::optional<HealthPath>& path)
 bool readAround(const MarkLine& mark, float range, std::vector<Found>& found, std::string& why)
 {
     return withPlayer(
-        [&](const Player& player) -> std::string {
-            const Vec3 at = vector(g_functions.place, player.control);
-            const float centre[4] = {at[0], at[1], at[2]};
-            for (const std::string& name : mark.classes) {
-                const void* type = g_functions.type(g_functions.types(), name.c_str(), 0, false);
-                if (!type)
-                    return "the engine has no class " + name;
-                static ObjectList list; // the game's thread's; kept, the engine's memory: it only grows
-                list.size = 0;          // the engine adds to what the list holds
-                int count = 0;
-                g_functions.around(player.level, &list, centre, range, type, false, &count);
-                for (std::uint32_t i = 0; i < list.size; ++i) {
-                    const Object control = reinterpret_cast<const Object*>(list.items)[i];
-                    const Object script = class_layout::baseOf(control, "IGSObject");
-                    const char* presets = script ? g_functions.presets(script) : nullptr;
-                    if (!presets || std::ranges::none_of(mark.presets, [&](const std::string& text) { return std::string_view(presets).contains(text); }))
-                        continue;
-                    int value = 0;
-                    if (!mark.unlessField.empty() && g_functions.readInt(script, mark.unlessField.c_str(), &value) && value == mark.unlessValue)
-                        continue;
-                    if (const float health = healthOf(script, mark.health); health != 0) // 0: dead
-                        found.push_back({script, vector(g_functions.place, control), presets, health});
-                }
-            }
-            return "";
+        [&](const Player& player) {
+            return eachAround(player, mark, range, [&](Object script, Object control, const char* presets) {
+                const auto health = healthOf(script, mark.health);
+                if (!health || health->now > 0) // the dead left out
+                    found.push_back({script, vector(g_functions.place, control), presets, health ? std::min(health->now / health->most, 1.0f) : -1});
+            });
+        },
+        why);
+}
+
+bool killAround(const MarkLine& mark, std::size_t kill, float range, int& killed, std::string& why)
+{
+    return withPlayer(
+        [&](const Player& player) {
+            return eachAround(player, mark, range, [&](Object script, Object, const char*) {
+                const auto health = healthOf(script, mark.health);
+                if (!health || health->now <= 0)
+                    return;
+                virtualOf<void(Object)>(health->holder, kill)(health->holder);
+                ++killed;
+            });
         },
         why);
 }

@@ -5,6 +5,7 @@
 // code by signatures, then followed through pointers. The counterpart of the other engines' modules, for an engine
 // with no names to read.
 
+#include "core/amount.hpp"
 #include "core/detour.hpp"
 #include "core/i18n.hpp"
 #include "memory/landing.hpp"
@@ -20,6 +21,7 @@
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/factor_choice.hpp"
+#include "../common/multiplied_value.hpp"
 #include "../common/held_place.hpp"
 #include "../common/rate_names.hpp"
 #include "../common/fov.hpp"
@@ -58,6 +60,7 @@ namespace {
 using namespace game;
 
 using xm::modules::describedOr;
+using xm::modules::switchOf;
 
 // Whether the +menuopen lines act at this pass (the worker's): the menu open, but for a moment after something is asked of
 // the game (an item given, the character moved): paused by them, it would never do it.
@@ -134,17 +137,6 @@ struct RaiseState {
     bool saidMissing = false;     // the worker's
 };
 std::unique_ptr<RaiseState[]> g_raised;
-
-// The line whose switch line i follows: the first with its label (lines of one label make one switch: a raise line a
-// table each, a patch line a place each).
-template <typename Line>
-std::size_t switchOf(const std::vector<Line>& lines, std::size_t i)
-{
-    for (std::size_t first = 0; first < i; ++first)
-        if (lines[first].label == lines[i].label)
-            return first;
-    return i;
-}
 
 std::optional<std::uint32_t> fieldAt(std::uintptr_t address, const xm::memory::TableField& field)
 {
@@ -323,8 +315,7 @@ struct MultipliedRow {
 struct MultiplierState {
     std::vector<MultipliedRow> rows;   // a table's field: each row's own, read before the first write (the worker's)
     float applied = 1.0f;              // a table's field: the factor written (the worker's; read elsewhere through atomic_ref)
-    std::optional<std::uint32_t> own;  // the game's own value's bits, read before the first write (the worker's)
-    std::uint32_t written = 0;         // the bits last written there, to tell them from a new value of the game's (the worker's)
+    xm::modules::MultipliedValue value; // a place's float (the worker's)
     xm::modules::FactorChoice row;     // the factor chosen
     // An events= line's (the worker's): its list's files as last looked at, their events as the files have them.
     std::vector<std::uint64_t> files;
@@ -486,21 +477,8 @@ void applyMultipliers()
         }
         if (const auto at = addressOf(line.place); at && (freecamera::holds(*at) || menuHoldsAt(*at)))
             continue; // the free camera's hold there, or the open menu's (its own given back when off) is no new value of the game's
-        const auto now = valueAt(line.place, xm::memory::Kind::Float);
-        if (!now)
-            continue; // not made yet (a load): written once it is there
-        if (factor == xm::modules::kOwnFactor) {
-            // Given back only over the value written: another one there is the game's own since.
-            if (state.own && (*now != state.written || setValue(line.place, xm::memory::Kind::Float, *state.own)))
-                state.own.reset(); // read again at the next choice: an older one would undo the game's own since
-            continue;
-        }
-        // Neither the game's own known nor the last value written: the game set a new one of its own, multiplied from now.
-        if (!state.own || (*now != *state.own && *now != state.written))
-            state.own = now;
-        const auto wanted = std::bit_cast<std::uint32_t>(std::bit_cast<float>(*state.own) * factor);
-        if (*now != wanted && setValue(line.place, xm::memory::Kind::Float, wanted))
-            state.written = wanted;
+        state.value.pass(factor, line.bonus, [&] { return valueAt(line.place, xm::memory::Kind::Float); },
+                         [&](std::uint32_t bits) { return setValue(line.place, xm::memory::Kind::Float, bits); });
     }
 }
 
@@ -535,13 +513,6 @@ void readShown()
 
 // ---- Amounts (amount lines): the amount typed added to the int there, at each Enter.
 
-// An int plus an amount, kept between 0 (a negative amount takes away what there is, no more) and the int's most.
-std::int32_t added(std::int32_t now, int amount)
-{
-    const long long sum = std::max(0LL, static_cast<long long>(now) + amount);
-    return static_cast<std::int32_t>(std::min<long long>(sum, INT32_MAX));
-}
-
 void giveAmount(const xm::memory::Amount& line, int count)
 {
     const auto now = valueAt(line.place, xm::memory::Kind::Int);
@@ -552,12 +523,12 @@ void giveAmount(const xm::memory::Amount& line, int count)
         xm::modules::sayNoSave();
         return;
     }
-    const std::int32_t after = added(before, count);
+    const std::int32_t after = xm::amountAdded(before, count);
     const std::int32_t delta = after - before; // what was really added: none below 0
     if (!setValue(line.place, xm::memory::Kind::Int, static_cast<std::uint32_t>(after)))
         return;
     if (other)
-        setValue(*line.with, xm::memory::Kind::Int, static_cast<std::uint32_t>(added(static_cast<std::int32_t>(*other), delta)));
+        setValue(*line.with, xm::memory::Kind::Int, static_cast<std::uint32_t>(xm::amountAdded(static_cast<std::int32_t>(*other), delta)));
     g_host->notify(std::format("{} {:+}", xm::tr(line.label.c_str()), delta).c_str());
 }
 

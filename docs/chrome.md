@@ -49,6 +49,7 @@ button world "Natural weather" pick=weather weather=natural
 summoner Spawn
 summon Guards "Guard with a spear" Guard_Spear
 mark Enemies icon=swords class=Creature health=30.8.10/14 +hostile Danger;
+kill Enemies call=1A8
 mark Chests icon=chest class=Chest +treasure Loot unless opened=3
 ```
 
@@ -57,17 +58,29 @@ mark Chests icon=chest class=Chest +treasure Loot unless opened=3
 | Line | What it does |
 |---|---|
 | `base <name> [disp=<n>] [next=<n>] [+code] <signature>` | An address in the game's library, by a signature of its code (see [Memory manifests](memory.md)): a global the code reads; `disp=1 next=5`, the function a call goes to; `+code`, the match itself |
-| `hold [world] <label> [off=<n>] <place> <byte:<n>\|int:<n>\|float:<x>\|bit:<n>[,<n>...]>` | A switch keeping that value at the place while on, the game's own given back when off |
+| `hold [world] <label> [off=<n>] <place> <byte:<n>\|int:<n>\|float:<x>\|bit:<n>[,<n>...]>` | A switch keeping that value at the place while on, the game's own given back when off. Several lines of one label make one switch |
+| `choice [world] <label> factors=<factors> [+bonus] <place>` | A choice multiplying the float there by the one chosen, as the memory kit's (see [Memory manifests](memory.md)); `+bonus`: the float is what the game adds to 1. Several lines of one label make one choice |
 | `position <place>` | Where the player's object lies: the saved positions (with `teleport`), the Overlay page and the summons need it |
 | `teleport <function>` | The base's function moving the player's object |
 | `position hour=<function> day=<hex>/<hex> <place>` | The base's function setting the hour, and where the game's clock object lies; `day=`, two offsets in it: its day, then the day its last change was made, put back to the first after a change (else the game counts a night gone by) |
 | `button [world] <label> [pick=time\|weather] hour=<0-24>\|weather=<name>` | A button setting the hour, or the weather: `foggy`, `clear`, `overcast`, `cloudy`, `rainy`, `stormy`, or `natural`, the game's own again. With `pick=`, one option of that choice row |
+| `freecamera <place> forward=<n>:<hex> back=<n>:<hex> left=<n>:<hex> right=<n>:<hex> up=<n>:<hex> down=<n>:<hex> [fast=<n>:<hex>]` | The World page's Free camera, flown with the player's own keys: the place holds the game's list of keys (a pointer to scan codes, then how many), each direction its number in the list and the scan code of the game's default key, taken when the list has 0 there (`forward=3:11`). Needs `position` |
+| `amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <place>` | An amount typed on the Player page, added at each Enter (a negative one takes away; never below 0). The object at the place adds it itself: the function at that offset in its virtual functions, called with it, the amount and `with` (0 without). `at`: where the object keeps what there is, an int. |
+| `catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex>` | Every item the game describes. In the object at the place, `list` holds a pointer to pairs of pointers, the second one the description, then how many there are. In a description: its id, the text keys of its name and of its detail (none: `&<id>_n&` and `&<id>_d&`), the byte of its rank. The names are asked of the game, in its language. |
+| `group <Group> <class>[,<class>...]` | The Add items page's items whose description is of one of those classes (its C++ name), under that group. One tile a name, its best rank; an item the game does not name is left out. |
+| `exclude <text>[,<text>...]` | Left out too: the items whose id holds one of the texts (tests, quests). |
+| `give <function> holder=<hex>` | Gives the items picked. The function, a `+code` base, is called with what the player's object holds there, the player's object, the item's id and how many. `catalog`, `group` and `give` come together. |
+| `kill <mark label> call=<hex>` | The Player page's Kill nearby enemies: the characters of that `+hostile` mark line with a `health=`, within 40 m, by the game's function at that offset in the virtual functions of what their health lies in |
 | `summoner <function>` | The base's function asking the game for a character |
 | `summon <Group> <label> <character>[;<preset>;<value>...]` | A tile of the Summon page: the character of that name, with the presets given |
 | `mark <label> icon=<icon> class=<class>,... [health=<path>/<most>] [+hostile] [+treasure] <text>[,<text>...] [unless <field>=<number>]` | A switch of the Overlay page: the objects of those classes whose presets hold one of the texts, but those whose field is that number (a chest emptied). `health=`: offsets in hexadecimal from the character's object, the last one its health, after the `/` its most. `+hostile`: enemies, with health bars and the threat alert; `+treasure`: what the treasure detector looks for |
 
 The header lines (`game`, `exe`, `version`, `theme`, `translations`, `build`, `requires`), `describe` and `section` are
 those of the [Unreal manifests](manifest.md).
+
+With a `position` line come rows that need no line of their own: the game speed and the pause while the menu is open
+(World), the field of view (the Pausewand page). The game asks its engine for its own speed and field of view at each
+frame: what it asks is changed on the way, never written over.
 
 ## Limits
 

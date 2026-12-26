@@ -2,6 +2,8 @@
 // Copyright (c) 2026 The Pausewand authors
 
 #include "host/input_guard.hpp"
+
+#include "core/executable.hpp"
 #include "host/iat.hpp"
 #include "host/log.hpp"
 
@@ -136,10 +138,10 @@ struct DiTable {
     DiGetDeviceState state = nullptr;
     DiGetDeviceData data = nullptr;
 };
-DiTable g_di[4];
+DiTable g_di[8]; // twice when an overlay wraps DirectInput: its tables and dinput8's own
 
 // The hooked table of a device; for one whose table is not (a wrapper copying dinput8's entries after they were
-// hooked), the first one: its originals are dinput8's own functions all the same.
+// hooked), the first one, dinput8's own (hookDirectInputIfLoaded): its originals are what that wrapper copied.
 const DiTable& tableOf(void* device)
 {
     void** table = *static_cast<void***>(device);
@@ -212,14 +214,43 @@ HRESULT WINAPI diGetDeviceData(void* device, DWORD objectSize, DIDEVICEOBJECTDAT
     return result;
 }
 
-// Replaces GetDeviceState and GetDeviceData in the table of a device of that kind (keyboard or mouse), ANSI or wide,
-// unless that table is hooked already.
-void hookDirectInput(HMODULE dinput, REFIID version, REFGUID kind)
+// DirectInput as a game asks for it; null on failure.
+IDirectInput8W* directInputAsked(HMODULE dinput, REFIID version)
 {
     using Create = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, void**, IUnknown*);
     const auto create = reinterpret_cast<Create>(GetProcAddress(dinput, "DirectInput8Create"));
     IDirectInput8W* input = nullptr; // the ANSI interface has the same layout up to CreateDevice
-    if (!create || FAILED(create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, version, reinterpret_cast<void**>(&input), nullptr)))
+    return create && SUCCEEDED(create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, version, reinterpret_cast<void**>(&input), nullptr))
+               ? input
+               : nullptr;
+}
+
+// DirectInput from its library's class factory: dinput8's own, where an overlay that wraps DirectInput8Create (Epic's)
+// gives its wrapper to the menu, and the game made its devices before; null on failure.
+IDirectInput8W* directInputItself(HMODULE dinput, REFIID version)
+{
+    using GetClassObject = HRESULT(WINAPI*)(REFCLSID, REFIID, void**);
+    const auto classObject = reinterpret_cast<GetClassObject>(GetProcAddress(dinput, "DllGetClassObject"));
+    IClassFactory* factory = nullptr;
+    if (!classObject || FAILED(classObject(CLSID_DirectInput8, IID_IClassFactory, reinterpret_cast<void**>(&factory))))
+        return nullptr;
+    IDirectInput8W* input = nullptr;
+    const HRESULT made = factory->CreateInstance(nullptr, version, reinterpret_cast<void**>(&input));
+    factory->Release();
+    if (FAILED(made))
+        return nullptr;
+    if (SUCCEEDED(input->Initialize(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION)))
+        return input;
+    input->Release();
+    return nullptr;
+}
+
+// Replaces GetDeviceState and GetDeviceData in the table of a device of that kind (keyboard or mouse), ANSI or wide,
+// unless that table is hooked already, or a copy of a hooked one (ours would be kept as its original, and call itself).
+// Releases `input`; nothing for null.
+void hookDirectInput(IDirectInput8W* input, REFIID version, REFGUID kind)
+{
+    if (!input)
         return;
     IDirectInputDevice8W* device = nullptr;
     if (SUCCEEDED(input->CreateDevice(kind, &device, nullptr))) {
@@ -229,7 +260,7 @@ void hookDirectInput(HMODULE dinput, REFIID version, REFGUID kind)
             if (slot.table == table || (!slot.table && !entry))
                 entry = &slot;
         DWORD protection = 0;
-        if (entry && !entry->table
+        if (entry && !entry->table && table[kGetDeviceState] != reinterpret_cast<void*>(&diGetDeviceState)
             && VirtualProtect(table + kGetCapabilities, (kGetDeviceData - kGetCapabilities + 1) * sizeof(void*), PAGE_READWRITE, &protection)) {
             entry->capabilities = reinterpret_cast<DiGetCapabilities>(table[kGetCapabilities]);
             entry->state = reinterpret_cast<DiGetDeviceState>(table[kGetDeviceState]);
@@ -422,6 +453,15 @@ static bool hookInputImports(void* module)
     return reads;
 }
 
+// The menu's own library, in the game's folder too: it reads the keys the game must not get.
+static HMODULE ourselves()
+{
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<const wchar_t*>(&hookInputImports), &module);
+    return module;
+}
+
 void installInputGuard(HWND window, HMODULE gameModule)
 {
     g_window = window;
@@ -433,8 +473,11 @@ void installInputGuard(HWND window, HMODULE gameModule)
     // The executable's imports; when it reads no input itself it only starts the game, whose code is in a DLL (a
     // CryEngine game: a small launcher, then the engine's DLL): that DLL's imports too. Only then: elsewhere the swapchain's
     // maker is often not the game but a layer (Streamline's sl.dlss_g.dll, an overlay), whose imports must stay its own.
-    if (!hookInputImports(nullptr) && isGameCode(gameModule))
-        hookInputImports(gameModule);
+    // When that one reads none either (a renderer apart from its engine), each of the game's libraries.
+    if (!hookInputImports(nullptr) && !(isGameCode(gameModule) && hookInputImports(gameModule)))
+        for (const HMODULE library : executable::modules())
+            if (library != ourselves() && isGameCode(library))
+                hookInputImports(library);
     hookDirectInputIfLoaded();
 }
 
@@ -452,8 +495,10 @@ void hookDirectInputIfLoaded()
         return;
     if (const HMODULE dinput = GetModuleHandleW(L"dinput8.dll")) {
         for (const GUID* version : {&IID_IDirectInput8W, &IID_IDirectInput8A})
-            for (const GUID* kind : {&GUID_SysKeyboard, &GUID_SysMouse})
-                hookDirectInput(dinput, *version, *kind);
+            for (const GUID* kind : {&GUID_SysKeyboard, &GUID_SysMouse}) {
+                hookDirectInput(directInputItself(dinput, *version), *version, *kind); // first: tableOf falls back on it
+                hookDirectInput(directInputAsked(dinput, *version), *version, *kind);
+            }
         done = g_di[0].table != nullptr;
     }
 }

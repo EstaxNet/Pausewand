@@ -17,6 +17,8 @@
 //                                       there goes to (disp=1 next=5: "E8 ?? ?? ?? ??..."), or with +code the match itself
 //     hold [world] <label> [off=<n>] <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   a switch keeping that value there
 //                                       while on, as the memory kit's hold line
+//     choice [world] <label> factors=<1,1.5,2...> [+bonus] <place>   a choice multiplying the float there, as the memory kit's
+//                                       choice line. Hold lines of one label make one switch, choice lines one choice
 //     position <place>                  where the player's object lies ("Player 0": the one the global Player points at):
 //                                       the World page's saved positions (with a teleport line), the Overlay, the summons
 //     teleport <function>               the base's function moving the player's object: (object, its placement, true, no
@@ -31,12 +33,31 @@
 //                                       emptied). health=: a character's health, the last offset of a path from its script
 //                                       (30.8.10: +10 of what lies at +8 of...), and its most's after the '/'. +hostile: enemies (health bars, the threat alert); +treasure:
 //                                       what the treasure detector looks for
+//     kill <mark label> call=<hex>      the Player page's Kill nearby enemies: the characters of that +hostile mark line,
+//                                       with a health=, within 40 m, by the game's function at that offset in the virtual
+//                                       functions of what their health lies in
 //     position hour=<function> day=<hex>/<hex> <place>   the button lines' hour: the base's function setting it, and where the
 //                                       game's clock object lies; day=, the clock's day in it, then the day its last change
 //                                       was made, put back to the first after a change (else the game counts a night gone by)
 //     button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>   a button setting the time of day, or the weather
 //                                       (foggy, clear, overcast, cloudy, rainy, stormy, or natural: the game's own again);
 //                                       with pick=, one option of that choice row
+//     amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <place>   an amount typed on the Player page: the object at the
+//                                       place asked to add it by the function at that offset in its virtual functions,
+//                                       called with it and `with` (0); at=, the int in it that holds what there is
+//     catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex>   every item the game describes: in the object
+//                                       at the place, its list of them (two pointers each, the second the description, then
+//                                       how many); in a description, its id, the text keys of its name and its detail, the
+//                                       byte of its rank
+//     group <Group> <class>[,<class>...]   the Add items page's items of those classes, under that group; one tile a name,
+//                                       its best rank
+//     exclude <text>[,<text>...]        the items whose id holds one of the texts left out
+//     give <function> holder=<hex>      gives an item: the base's function, called with the object the player's object holds
+//                                       there, the player's object, the item's id and how many
+//     freecamera <place> forward=<n>:<hex> back=<n>:<hex> left=<n>:<hex> right=<n>:<hex> up=<n>:<hex> down=<n>:<hex>
+//          [fast=<n>:<hex>]             the World page's Free camera, moved by the player's own keys: the place of the game's
+//                                       list of them (keyboard codes), each key's number in it, and its code while the
+//                                       player has not changed it (nothing in the list)
 //     describe <row text> <line> | section <title> <row text>...
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
@@ -44,6 +65,7 @@
 #include "core/manifest_syntax.hpp"
 #include "memory/manifest.hpp"
 
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -92,15 +114,62 @@ struct Clock {
     std::size_t day = 0, changedDay = 0; // offsets in it: its day, the day of its last change
 };
 
+// The free camera's keys, in the order of kCameraKeys.
+inline constexpr std::string_view kCameraKeys[] = {"forward", "back", "left", "right", "up", "down", "fast"};
+struct FreeCamera {
+    struct Key {
+        std::size_t at = 0; // its number in the game's list
+        unsigned scan = 0;  // its code while the list has none there; 0: no such key on the line (fast)
+    };
+    memory::Place list;
+    Key keys[std::size(kCameraKeys)];
+};
+
+struct Amount {
+    std::string label, amount; // the amount shown until another is typed
+    std::size_t call = 0, at = 0;
+    int with = 0;
+    memory::Place place;
+};
+
+struct Catalog {
+    memory::Place place;                             // the object that lists them
+    std::size_t list = 0;                            // in it
+    std::size_t id = 0, title = 0, detail = 0, rank = 0; // in a description
+};
+
+struct Group {
+    std::string label;
+    std::vector<std::string> classes; // of the descriptions
+};
+
+struct Give {
+    std::string function;   // a base
+    std::size_t holder = 0; // in the player's object
+};
+
+struct Kill {
+    std::string mark;     // a mark line's label
+    std::size_t call = 0; // the function's offset in the health's holder's virtual functions
+};
+
 struct Manifest : syntax::ManifestHeader {
     std::vector<memory::Base> bases;
     std::vector<memory::Hold> holds;
+    std::vector<memory::Multiplier> choices;
     std::optional<memory::Place> position; // the player's object
     std::string teleport, summoner;         // bases, "" without
     std::optional<Clock> clock;             // the position hour= line's
+    std::optional<FreeCamera> freeCamera;
     std::vector<Button> buttons;
+    std::vector<Amount> amounts;
+    std::optional<Catalog> catalog; // with give and groups, or none of the three
+    std::vector<Group> groups;
+    std::vector<std::string> excluded;
+    std::optional<Give> give;
     std::vector<Summon> summons;
     std::vector<MarkLine> marks;
+    std::optional<Kill> kill;
 };
 
 // The manifest, or none with `error` ("line 4: ..."): an unknown line, a row missing its parts, a base no line gives, a

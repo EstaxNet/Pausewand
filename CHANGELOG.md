@@ -11,16 +11,18 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
-- A sixth kit, for Techland's C-Engine (Chrome): switches, saved positions, characters summoned, the overlay, the time of day and the weather, from a manifest (`engine chrome`, `docs/chrome.md`).
+- A sixth kit, for Techland's C-Engine (Chrome): switches, multipliers, saved positions, characters summoned, the overlay, the time of day and the weather, the game speed, the field of view, the free camera, the nearby enemies killed, every item to add, an amount of money, from a manifest (`engine chrome`, `docs/chrome.md`).
 - CryEngine kit: a `switch` can raise a flag the game's Lua can only ask about (`+flag <class> <ask>/<set> <Lua>`).
 - Unreal kit: a button's argument can be one object of a list, by its place (`{object:Class>List[2]}`).
 - Unreal kit: an `each` line can call the game's own code by its address in the executable (`exe:0x...`), with numbers kept in the object acted on (`{this>+0x...}`).
 - Unreal kit: a choice of factors on a table of the executable reads floats too (`:float`), and those the game divides by (`:1/float`); a `scale` line can hold a number the executable leads to (`exe +0x...`), and a `hold` row can go to the World page (`hold world`).
+- Memory kit: a choice can multiply a bonus the game adds to 1 (`+bonus`).
 - REDengine 3 kit: under the enemies' health on the overlay, a second bar for another of their stats (`health ... posture=<kind>@<property>`).
 - REDengine 4 kit: under the enemies' health on the overlay, what is left of their poise before they stagger.
 
 ### Fixed
 
+- The keyboard no longer reaches the game behind the open menu or the free camera where an overlay wraps DirectInput (Epic's), or where the game's engine, in a library of its own, reads it.
 - Unreal kit: a multiplier turned off last could stay in the game; one kept on while the character changed could be multiplied again.
 - Unreal kit: a switch that stops several of the game's functions gives them all back when only some were found.
 - Unreal kit: the speed chosen is given again when the character changes in the same world.

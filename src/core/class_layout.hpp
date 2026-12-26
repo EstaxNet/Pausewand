@@ -34,6 +34,22 @@ inline const Locator* locatorOf(std::uintptr_t part)
     return locator->signature == kSignature64 ? locator : nullptr;
 }
 
+// A record's name of a type as the code writes it ("CThing"); "" for a template or a type within another.
+inline std::string_view typeName(std::string_view decorated)
+{
+    const bool plain = decorated.starts_with(".?AV") && decorated.ends_with("@@");
+    return plain ? decorated.substr(4, decorated.size() - 6) : std::string_view();
+}
+
+// The class of the object `part` is a base of, as typeName says it.
+inline std::string_view classOf(std::uintptr_t part)
+{
+    const Locator* locator = part ? locatorOf(part) : nullptr;
+    if (!locator)
+        return "";
+    return typeName(reinterpret_cast<const char*>(reinterpret_cast<std::uintptr_t>(locator) - locator->self + locator->type + kTypeName));
+}
+
 // The base named so ("CThing": a class, no template) of the object `part` is a base of; 0 when it has none so, or a
 // virtual one.
 inline std::uintptr_t baseOf(std::uintptr_t part, std::string_view name)
@@ -47,8 +63,7 @@ inline std::uintptr_t baseOf(std::uintptr_t part, std::string_view name)
     const auto* bases = reinterpret_cast<const std::uint32_t*>(image + hierarchy->bases);
     for (std::uint32_t i = 0; i < hierarchy->count; ++i) {
         const auto* base = reinterpret_cast<const Base*>(image + bases[i]);
-        std::string_view type = reinterpret_cast<const char*>(image + base->type + kTypeName);
-        if (type.starts_with(".?AV") && type.ends_with("@@") && type.substr(4, type.size() - 6) == name)
+        if (typeName(reinterpret_cast<const char*>(image + base->type + kTypeName)) == name)
             return base->virtualTable == kPlainBase ? object + static_cast<std::uintptr_t>(static_cast<std::intptr_t>(base->at)) : 0;
     }
     return 0;
