@@ -197,12 +197,19 @@ std::uintptr_t classFunction(std::uintptr_t klass, std::uint64_t name)
 // A global function, among the registry's (its keys are the full, signed names: matched here by the short one).
 std::uintptr_t globalFunction(std::uintptr_t rtti, std::uint64_t name)
 {
+    // Each found once: the registry makes a list of them all at every question, which stays the engine's allocator's.
+    static std::unordered_map<std::uint64_t, std::uintptr_t> known; // the game's thread only
+    if (const auto it = known.find(name); it != known.end())
+        return it->second;
     struct Array {
         std::uintptr_t entries = 0;
         std::uint32_t capacity = 0, count = 0;
-    } array; // shortcut: its entries are left to the engine's allocator, a few bytes per call; free them if calls repeat often
+    } array;
     callVirtual(rtti, kRegistryGlobals, reinterpret_cast<std::uint64_t>(&array));
-    return withShortName(pointers(array.entries, array.count), name);
+    const std::uintptr_t function = withShortName(pointers(array.entries, array.count), name);
+    if (function)
+        known.emplace(name, function);
+    return function;
 }
 
 // A type's object by its name, through the registry (the same object a parameter's property points at).

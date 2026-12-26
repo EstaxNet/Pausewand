@@ -31,7 +31,20 @@ date; until then, everything is under "Unreleased".
 - Memory kit: a summoned foe's own data always goes back to its owner, after a load too.
 - Memory kit: the bosses' list is right with the health multiplier on; event lengths all go back to the game's own at ×1.
 - "Back to the last point" also comes back from a move made on the Map tab, in every kit.
+- Memory kit: a load turns the free camera off, as in the other kits, instead of leaving the view at the old place.
 - REDengine kits: the free camera no longer leaps after a long pause of the game.
+- The gamepad no longer reaches the game behind the open menu in games that load it at its first use (Unreal Engine 5).
+- The key or button that closes the menu no longer reaches the game as a fresh press.
+- The menu's pointer follows a mouse that sends places instead of motion (a remote desktop, a tablet).
+- A settings file Windows refuses to show for a moment is no longer taken for a missing one, then written over.
+- Unreal kit: a switch and a multiplier on the same number no longer undo each other, nor leave their number in the game once off: the switch wins while it is on.
+- Unreal kit: a teleport made while flying is no longer taken back by the next step; a saved position far away holds the character until its ground is there, as the map does.
+- Unreal kit: the map's places, pins and name, the item catalog and the menu's picture are asked again when the game was too busy to give them.
+- Unreal kit: "Kill nearby enemies" no longer misses those who have just arrived; the free camera and flight fall back to keys by position when one of the game's four directions is on a key they cannot read.
+- REDengine 4 kit: a switch the game refuses for a moment (just after a load) is tried again before its row goes back; turning a held one off is too. The marks no longer use a little more memory at each look.
+- REDengine 3 kit: the free camera follows keys changed in the game's options without a restart.
+- CryEngine and REDengine 3 kits: the map's names follow the menu's language without a restart.
+- CryEngine, REDengine 3 and memory kits: a mark's own description is shown on the Overlay page.
 - A switch whose name holds a "#" keeps its state between sessions.
 - The bug report no longer fails on a Windows without its time zone data.
 

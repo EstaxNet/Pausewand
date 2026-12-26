@@ -169,6 +169,8 @@ struct Toggle {
     bool given = false;   // the state last given to the game (worker only)
     unsigned givenWorld = 0; // the world it was given in (worldNow) (worker only)
     bool ran = false;     // a hold: it ran since it was turned on, its off calls due (worker only)
+    int refusals = 0;     // its calls refused in a row (triesAgain) (worker only)
+    float refusedOption = 0; // the option they were for (worker only)
     float givenOption = 0; // the option last given to the game: a choice's, a switch's 1 on, 0 off (worker only)
     // A choice row: the factor chosen, or the amount's index among its options.
     bool choice = false;
@@ -244,15 +246,41 @@ std::string onCalls(const Toggle& toggle, float wanted)
     return toggle.choice ? xm::red4::choiceCalls(*toggle.line, wanted) : toggle.line->call;
 }
 
+// After a refusal of the calls for `wanted`: whether they are to be tried again, at `due`. The game may only be busy (a load
+// just ended, a stall): kMostRefusals in a row are its answer.
+bool triesAgain(Toggle& toggle, float wanted)
+{
+    constexpr int kMostRefusals = 3;
+    constexpr auto kTryAgain = std::chrono::seconds(3);
+    if (std::exchange(toggle.refusedOption, wanted) != wanted)
+        toggle.refusals = 0;
+    toggle.due = std::chrono::steady_clock::now() + kTryAgain;
+    if (++toggle.refusals < kMostRefusals)
+        return true;
+    toggle.refusals = 0;
+    return false;
+}
+
+// Whether the calls for `wanted`, refused a moment ago, are not to be tried yet.
+bool refusedJustNow(const Toggle& toggle, float wanted)
+{
+    return toggle.refusals && toggle.refusedOption == wanted && std::chrono::steady_clock::now() < toggle.due;
+}
+
 // A hold or a held choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls run when due (not
 // while the game is paused), its off calls once when turned off (a choice back to its first option).
 void applyHold(Toggle& toggle, float wanted, bool paused)
 {
     if (wanted == ownOption(toggle)) {
-        if (toggle.ran) { // its off calls, once
+        if (toggle.ran) { // its off calls, until the game takes them
+            if (refusedJustNow(toggle, wanted))
+                return;
+            const bool taken = toggle.line->off.empty() || callsRun(toggle.line->off, toggle.line->label, &toggle.kept);
+            if (!taken && triesAgain(toggle, wanted))
+                return;
             toggle.ran = false;
-            if (!toggle.line->off.empty())
-                callsRun(toggle.line->off, toggle.line->label, &toggle.kept);
+            toggle.refusals = 0;
+            toggle.due = {}; // turned on again: at once
             xm::red4::release(toggle.kept, kCallWaitMs);
         }
         toggle.given = false;
@@ -275,20 +303,29 @@ void applyHold(Toggle& toggle, float wanted, bool paused)
 }
 
 // A switch or a choice at a pass, `wanted` the option the menu shows (optionWanted): its on calls (a choice's with that
-// option) or its off calls when it differs from what it gave, its on calls again in another world; refused, the row shows
-// the game's state again.
+// option) or its off calls when it differs from what it gave, its on calls again in another world; refused for good
+// (triesAgain), the row shows the game's state again.
 void applySwitch(Toggle& toggle, float wanted, unsigned world)
 {
     const bool on = wanted != ownOption(toggle);
-    if (wanted == toggle.givenOption && (!on || world == toggle.givenWorld))
+    if (wanted == toggle.givenOption && (!on || world == toggle.givenWorld)) {
+        toggle.refusals = 0;
+        return;
+    }
+    if (refusedJustNow(toggle, wanted))
         return;
     if (callsRun(on ? onCalls(toggle, wanted) : toggle.line->off, toggle.line->label, &toggle.kept)) {
         toggle.given = on;
         toggle.givenOption = wanted;
         toggle.givenWorld = world;
+        toggle.refusals = 0;
         if (!on)
             xm::red4::release(toggle.kept, kCallWaitMs);
-    } else if (wanted != toggle.givenOption) {
+        return;
+    }
+    if (triesAgain(toggle, wanted))
+        return;
+    if (wanted != toggle.givenOption) {
         showOption(toggle, toggle.givenOption); // refused: the row shows what the game has
         xm::modules::sayRefused(g_host, toggle.line->label);
     } else {
@@ -755,7 +792,7 @@ void startOverlay(const PwHost* host)
         return;
     overlay::Source source;
     for (const xm::red4::MarkLine& mark : g_manifest->marks)
-        source.marks.push_back({.label = mark.label, .icon = mark.icon, .description = describedOr(mark.label, overlay::kMarkedNear)});
+        source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = overlayReady;

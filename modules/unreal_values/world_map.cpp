@@ -128,6 +128,7 @@ struct Layer {
     std::filesystem::path saveRead; // the save its states come from, and when it was written (the holder's thread only)
     std::filesystem::file_time_type saveWritten{};
     std::size_t statesTurn = 0; // a database's: the pin whose state was asked last (the holder's thread only)
+    int namePasses = 0, placesPasses = 0, pinsPasses = 0; // comesLater's, of their tables (the holder's thread only)
     bool pinsNamed = true; // a database's: false until the game gave their names (the holder's thread only)
     // askPinStates' (the holder's thread only): when it last asked, and the game's pins' places by id, kept while the
     // game's object holding them lives (another one, after a load, may give an id to another pin).
@@ -141,8 +142,6 @@ std::vector<Layer> g_layers;                                 // sized once at st
 std::vector<std::pair<std::size_t, std::size_t>> g_waiting;  // tiles asked (layer, index), not shown yet
 std::uintptr_t g_followedPawn = 0;   // the character at the last pass, followed by the minimap (followCharacter); under g_lock
 std::int32_t g_followedIndex = -1;   // and its place in the object table
-std::atomic<unsigned> g_holds = 0;                           // teleports held in the air so far (moveHeld)
-std::uintptr_t g_lastHeld = 0;                               // the movement component the last one held (the holder's thread)
 
 std::vector<xm::ManifestDetect> g_marks;            // the overlay's mark lines (start's)
 std::function<void*(std::uintptr_t)> g_picture;     // start's: an item definition's icon
@@ -720,9 +719,11 @@ bool sameName(const std::string& name, const std::string& wanted)
 // The layer's name as the game gives it (maplabel), once. The holder's thread.
 void readName(const xm::unreal::Reader& ue, Layer& layer)
 {
-    layer.nameRead = true;
     const xm::ManifestWorldMap& line = layer.line;
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.labelTable, false);
+    if (objects::comesLater(table, layer.namePasses))
+        return;
+    layer.nameRead = true;
     const auto texts = table ? rowTexts(ue, objects::rowStructOf(ue, *g_host, table), line.labelField) : std::nullopt;
     std::string name;
     for (const objects::TableRow& row : texts ? objects::tableRows(ue, *g_host, table) : std::vector<objects::TableRow>{})
@@ -735,10 +736,9 @@ void readName(const xm::unreal::Reader& ue, Layer& layer)
 }
 
 // The mapplace rows of the mapplaces table: each one's label, row name and world place, appended.
-void readTablePlaces(const xm::unreal::Reader& ue, const xm::ManifestWorldMap& line, std::vector<std::string>& labels,
-                     std::vector<std::string>& rows, std::vector<std::array<double, 3>>& spots)
+void readTablePlaces(const xm::unreal::Reader& ue, const xm::ManifestWorldMap& line, std::uintptr_t table,
+                     std::vector<std::string>& labels, std::vector<std::string>& rows, std::vector<std::array<double, 3>>& spots)
 {
-    const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.placesTable, false);
     const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
     const auto field = rowStruct ? objects::fieldOf(ue, rowStruct, line.placesField) : std::nullopt;
     // Only a place's structures: another of the same size (an FRotator, an FText) would give places anywhere.
@@ -778,12 +778,15 @@ bool hasPlaces(const xm::ManifestWorldMap& line)
 // own places (map place ... at=). Said once in the log when the table or its field cannot be read.
 void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
 {
-    layer.placesRead = true;
     const xm::ManifestWorldMap& line = layer.line;
     std::vector<std::string> labels, rows; // each spot's label and its table row ("" for a place of its own)
     std::vector<std::array<double, 3>> spots;
-    if (!line.placesTable.empty())
-        readTablePlaces(ue, line, labels, rows, spots);
+    if (!line.placesTable.empty()) {
+        const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.placesTable, false);
+        if (objects::comesLater(table, layer.placesPasses))
+            return;
+        readTablePlaces(ue, line, table, labels, rows, spots);
+    }
     for (const xm::ManifestWorldMap::Spot& spot : line.spots) {
         if (spot.pin()) // readInlinePins'
             continue;
@@ -792,10 +795,9 @@ void readPlaces(const xm::unreal::Reader& ue, Layer& layer)
         spots.push_back(spot.at);
     }
     const auto placed = placedOnMap(ue, line, spots);
-    if (!placed) { // read again next second
-        layer.placesRead = false;
+    if (!placed) // read again next second
         return;
-    }
+    layer.placesRead = true;
     const auto& points = *placed;
     std::vector<mappage::Place> places;
     std::vector<std::string> kept;
@@ -874,45 +876,6 @@ std::string travel(const xm::unreal::Reader& ue, std::uintptr_t pawn, const xm::
     return {};
 }
 
-// The end of a held move: `settle`, the character set down on the floor under it, then `movement` walking again. Only the
-// character held is set down: `pawn`, the one possessed now, may be another.
-void letGo(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintptr_t movement, bool settle)
-{
-    if (settle && positions::movementOf(ue, pawn) == movement)
-        if (const std::string failed = positions::settle(ue, pawn); !failed.empty())
-            xm::modules::say("map: down to the floor: " + failed);
-    positions::setWalking(ue, movement, true);
-}
-
-// The character moved there with no gravity until the ground has had time to stream in, then walking again (on the
-// holder's thread, positions::kGroundWait later). A direct move as positions::goTo makes it. `settle`: before walking,
-// moved straight down onto the floor under it (a place whose altitude is not the ground's: a fall from it would hurt).
-bool moveHeld(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& at, std::string& why, bool settle = false)
-{
-    if (!positions::endArrival(ue)) { // before the hold: it lets the character walk
-        why = positions::kStillHeld;
-        return false;
-    }
-    const std::uintptr_t movement = positions::movementOf(ue, pawn);
-    const bool held = movement && positions::setWalking(ue, movement, false);
-    const bool gone = positions::goTo(ue, pawn, at, why);
-    if (held && !gone)
-        positions::setWalking(ue, movement, true); // not moved: walking at once
-    else if (held) {
-        g_lastHeld = movement;
-        std::thread([hold = ++g_holds, movement, index = objects::indexOf(*g_host, movement), settle] {
-            std::this_thread::sleep_for(positions::kGroundWait);
-            // The component held, not the pawn then possessed (a mount left meanwhile would stay held for good).
-            g_holder->run([hold, movement, index, settle](const xm::unreal::Reader& ue, std::uintptr_t now) {
-                const bool heldAgain = hold != g_holds && g_lastHeld == movement; // a later teleport's: its own wait lets it land
-                if (!heldAgain && !positions::arriving(movement) && objects::alive(ue, *g_host, movement, index))
-                    letGo(ue, now, movement, settle);
-            });
-        }).detach();
-    }
-    return gone;
-}
-
 // A place clicked twice: the game's own travel there (maptravel), else the character moved there at once, on the
 // holder's thread.
 void go(std::size_t index, const mappage::Place& place)
@@ -952,7 +915,7 @@ void go(std::size_t index, const mappage::Place& place)
             });
             gone = why.empty();
         } else {
-            gone = moveHeld(ue, pawn, at, why, ownPlace);
+            gone = positions::goHeld(ue, pawn, at, why, ownPlace);
         }
         if (!gone)
             xm::modules::say("map: teleport to " + name + ": " + why);
@@ -1594,16 +1557,15 @@ void readInlinePins(const xm::unreal::Reader& ue, Layer& layer, std::size_t inde
 void readPins(const xm::unreal::Reader& ue, Layer& layer, std::size_t index)
 {
     const xm::ManifestWorldMap& line = layer.line;
-    layer.pinsRead = true;
-    if (line.pinsDatabase()) {
-        readDatabase(ue, layer, index);
-        return;
-    }
-    if (line.pinsInline()) {
-        readInlinePins(ue, layer, index);
+    if (line.pinsDatabase() || line.pinsInline()) {
+        layer.pinsRead = true;
+        (line.pinsDatabase() ? readDatabase : readInlinePins)(ue, layer, index);
         return;
     }
     const std::uintptr_t table = objects::loadAsset(ue, *g_host, line.pinsTable, false);
+    if (objects::comesLater(table, layer.pinsPasses))
+        return;
+    layer.pinsRead = true;
     const std::uintptr_t rowStruct = objects::rowStructOf(ue, *g_host, table);
     const auto place = rowStruct ? objects::fieldOf(ue, rowStruct, line.pinsPlace) : std::nullopt;
     const auto type = rowStruct ? objects::fieldOf(ue, rowStruct, line.pinsType) : std::nullopt;
@@ -1751,13 +1713,6 @@ void saveThings()
     g_host->fileWrite(kThingsFile, text.data(), text.size());
 }
 
-// A game's title on one line: some break theirs ("Bracelet\nd'ambre"), which the file's lines and tabs cannot hold.
-std::string oneLine(std::string title)
-{
-    std::ranges::replace_if(title, [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
-    return title;
-}
-
 // Whether a +map line's things get used up: it says how (a state, what is held). Else they stay (a merchant met, gone
 // elsewhere for a while), and count no progress.
 bool usedUpSometimes(const xm::ManifestDetect& mark)
@@ -1820,9 +1775,9 @@ void rememberThings(const xm::unreal::Reader& ue, std::size_t index, const std::
         auto [kept, made] = layer.things.try_emplace(thing.id);
         Layer::Thing& known = kept->second;
         const bool moved = !known.seenNow && std::hypot(known.at[0] - thing.at[0], known.at[1] - thing.at[1], known.at[2] - thing.at[2]) > kMovedCm;
-        g_thingsChanged = g_thingsChanged || made || moved || known.usedUp != thing.usedUp || known.title != oneLine(thing.title);
+        g_thingsChanged = g_thingsChanged || made || moved || known.usedUp != thing.usedUp || known.title != mappage::oneLine(thing.title);
         const int region = made || moved ? -1 : known.region; // asked once a session, at the right place
-        known = {thing.line, thing.at, *points[i], oneLine(thing.title), thing.usedUp, true, thing.definition, std::nullopt, region};
+        known = {thing.line, thing.at, *points[i], mappage::oneLine(thing.title), thing.usedUp, true, thing.definition, std::nullopt, region};
     }
     // The projection failing (a load under way) places none: nothing says a thing is gone then.
     const bool unplaced = !points.empty() && std::ranges::none_of(points, [](const auto& point) { return point.has_value(); });

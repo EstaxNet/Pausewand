@@ -6,6 +6,9 @@
 #include <windows.h>
 #include <xinput.h>
 
+#include <algorithm>
+#include <initializer_list>
+
 namespace xm {
 
 bool typesText(int key)
@@ -36,6 +39,12 @@ std::string character(int key, HKL layout)
 }
 
 } // namespace
+
+bool NavInput::closingHeld() const
+{
+    return buttons_ != 0 || keys_[menuKey_ & 0xFF] ||
+           std::ranges::any_of(std::initializer_list<int>{VK_ESCAPE, VK_BACK, VK_RETURN, VK_LBUTTON, VK_RBUTTON}, [&](int key) { return keys_[static_cast<std::size_t>(key)]; });
+}
 
 NavFrame NavInput::poll(double now, bool focused, bool typing)
 {

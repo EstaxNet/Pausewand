@@ -264,7 +264,7 @@ std::vector<std::uintptr_t> Reader::objectsFrom(std::size_t from) const
 
 std::uintptr_t Reader::itemOf(std::uintptr_t object) const
 {
-    const auto index = object ? get<std::int32_t>(object + kInternalIndex) : -1;
+    const std::int32_t index = indexOf(read_, object);
     if (index < 0 || static_cast<std::size_t>(index) >= objectCount())
         return 0;
     const std::uintptr_t item = itemAt(static_cast<std::size_t>(index));

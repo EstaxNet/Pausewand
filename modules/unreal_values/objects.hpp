@@ -144,6 +144,14 @@ std::vector<std::vector<std::uint8_t>> softReferences(const xm::unreal::Reader& 
 // The asset loaded through the engine, in the background: the calling thread waits for it (calls::loadSoft); 0 if not, and
 // then not waited for again for a minute.
 std::uintptr_t loadAsset(const xm::unreal::Reader& ue, const PwHost& host, const std::string& path, bool isClass);
+// At a pass (one a second) that asked loadAsset for `loaded`: whether it is to be asked again at the next, the game maybe
+// only busy; for two minutes, two more waits of loadAsset's. `passes` counts them.
+inline bool comesLater(std::uintptr_t loaded, int& passes)
+{
+    constexpr int kPasses = 125;
+    return !loaded && ++passes < kPasses;
+}
+
 // Objects' loads asked, nothing waited for, and what each points at now, 0 if not loaded (calls::askSoft, loadedSoft).
 void askSoft(const xm::unreal::Reader& ue, const PwHost& host, std::span<const void* const> softs);
 std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const PwHost& host, std::span<const void* const> softs);

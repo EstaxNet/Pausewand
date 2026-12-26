@@ -670,9 +670,9 @@ std::optional<Nearest> nearestPlace(double x, double z)
 
 void add(const PwHost* host, PwPage* parent, Character character)
 {
+    g_character = std::move(character); // without a Map tab too: the Summon page's foes ask it
     if (g_manifest->worldMaps.empty())
         return;
-    g_character = std::move(character);
     g_loader.emplace(host, "memorymap", kTileSide, kTileSide, readTile);
     mappage::Source source;
     for (const Line& line : g_manifest->worldMaps) {

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 The Pausewand authors
 
+#include "host/iat.hpp"
 #include "host/input_guard.hpp"
 #include "host/log.hpp"
 
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
+#include <xinput.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -120,8 +122,28 @@ static void exceptionsLogged()
     CHECK(log.find("exception") == log.rfind("exception"));
 }
 
+static DWORD(WINAPI* g_realState)(DWORD, XINPUT_STATE*) = nullptr;
+static DWORD WINAPI ownState(DWORD, XINPUT_STATE*)
+{
+    return 0xBEEF;
+}
+
+// An import bound at its first call is replaced before that call, and stays so after the real function was called.
+static void delayedImportReplaced()
+{
+    XINPUT_STATE state{};
+    CHECK(!hookImport("other.dll", "XInputGetState", 2, &ownState, g_realState));
+    CHECK(hookImport("xinput1_4.dll", "XInputGetState", 2, &ownState, g_realState));
+    CHECK(XInputGetState(0, &state) == 0xBEEF);
+    CHECK(g_realState && g_realState != &ownState);
+    if (g_realState)
+        CHECK(g_realState(XUSER_MAX_COUNT, &state) == ERROR_BAD_ARGUMENTS); // the real one's answer for no such gamepad
+    CHECK(XInputGetState(0, &state) == 0xBEEF);
+}
+
 int main()
 {
+    delayedImportReplaced();
     pressBecomesRelease();
     mouseStillAndReleased();
     shortDataUntouched();

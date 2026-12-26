@@ -45,12 +45,25 @@ std::string settle(const xm::unreal::Reader& ue, std::uintptr_t pawn);
 // The character's movement component (ACharacter::CharacterMovement); 0 for a pawn without one. The holder's thread.
 std::uintptr_t movementOf(const xm::unreal::Reader& ue, std::uintptr_t pawn);
 
+// The engine's EMovementMode, as SetMovementMode takes it and MovementMode holds it.
+enum MovementMode : std::uint8_t { kHeldStill = 0, kWalking = 1, kFalling = 3, kFlying = 5 };
+
 // The component walking again, or held where it is, with no gravity; false when the game did not take it.
 bool setWalking(const xm::unreal::Reader& ue, std::uintptr_t movement, bool walking);
 
 // A teleported character held in the air (movement mode none) this long, while the place's ground streams in: landed
 // before it, he would fall through (seen in one game: he came back to his last rest point, the game saving meanwhile).
 inline constexpr auto kGroundWait = std::chrono::seconds(6);
+
+// Held by whoever is moving the character: a teleport's move, a step of Fly's. teleports: how many moves were teleports',
+// so that Fly goes on from the new place.
+std::mutex& moving();
+unsigned teleports();
+
+// goTo with no gravity until the ground has had time to stream in, then walking again (on the holder's thread, kGroundWait
+// later). `settled`: before walking, moved straight down onto the floor under it (a place whose altitude is not the
+// ground's: a fall from it would hurt). The holder's thread.
+bool goHeld(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place, std::string& why, bool settled = false);
 
 // Why another teleport is refused when endArrival is false.
 inline constexpr const char* kStillHeld = "still held above the map marker, the game takes no call";

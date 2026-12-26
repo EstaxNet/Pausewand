@@ -63,6 +63,7 @@ struct Holder::Item {
     bool on = false;
     std::uintptr_t parent = 0; // the owner's Outer: the pawn, or the object the owner path leads to
     std::uintptr_t owner = 0;
+    std::int32_t ownerIndex = -1; // its InternalIndex: another object may be made at its address
     std::uintptr_t address = 0;  // value: the field (float, int32 or FGameplayAttributeData)
     std::uintptr_t max = 0;      // value: the field to copy, if the manifest names one instead of a number
     float held = 0;              // a scale with own=: what was last written, 0 for nothing
@@ -74,6 +75,7 @@ struct Holder::Item {
     // What the menu applied: on which owner, and the call that removes that copy only (its handle filled in), made
     // apart from the current owner's lookups: a form changed or a load does not lose it. Failed removals are counted.
     std::uintptr_t grantedOn = 0, grantedRemove = 0;
+    std::int32_t grantedIndex = -1; // that owner's InternalIndex
     std::vector<std::uint8_t> grantedParams;
     int takeBackFailures = 0;
     // value in a map ("Stats[6]"): where the map keeps its elements, and their address when found. The game may build
@@ -240,6 +242,12 @@ void Holder::resolve(const Reader& ue, std::uintptr_t pawn, Item& item)
         resolveValue(ue, pawn, item);
     else
         resolveEffect(ue, pawn, item);
+    item.ownerIndex = indexOf(access_.read, item.owner);
+}
+
+bool Holder::lives(const Reader& ue, std::uintptr_t object, std::int32_t index) const
+{
+    return ue.itemOf(object) && indexOf(access_.read, object) == index;
 }
 
 // Where the steps lead from `from`, a pointer followed at each but the last; 0 when one is null. Each pointer is watched
@@ -538,11 +546,15 @@ void Holder::holdAroundOwn(Item& item)
 }
 
 // What the field of a value with a number holds before the switch writes it: another character, or a field found again.
+// With another row's number there already, the game's own is the one that row kept.
 void Holder::keepOwn(Item& item)
 {
     const ManifestValue& value = *item.value;
     item.savedAt = item.address;
-    access_.read(item.address + keptFrom(value.kind), item.saved, keptSize(value.kind));
+    if (const Item* const other = sharing(items_, item))
+        std::memcpy(item.saved, other->saved, sizeof item.saved);
+    else
+        access_.read(item.address + keptFrom(value.kind), item.saved, keptSize(value.kind));
     if (value.off) // what it holds may be this switch's own number, out of a save
         std::memcpy(item.saved, &*value.off, sizeof *value.off);
 }
@@ -558,11 +570,14 @@ void Holder::leaveOff(Item& item)
         access_.write(item.address, &*value.off, sizeof *value.off);
 }
 
-// A value with a number switched off: its field given what it held before (a multiplier, a speed).
+// A value with a number switched off: its field given what it held before (a multiplier, a speed); left to the other row
+// still holding it, which gives it back in its turn.
 void Holder::giveBack(Item& item)
 {
     if (std::exchange(item.savedAt, 0) != item.address)
         return; // kept from a field no longer this one
+    if (sharing(items_, item))
+        return;
     const ManifestValue& value = *item.value;
     if (value.kind == ValueKind::Flag) { // its bits only: the others stay as the game has them now
         std::uint32_t was = 0;
@@ -610,8 +625,13 @@ bool Holder::moved(const Item& item) const
 // come back to, the number held there would be taken for its own, and multiplied again.
 void Holder::leaveOwner(const Reader& ue, Item& item)
 {
-    if (!item.value || !item.owner || !ue.itemOf(item.owner) || moved(item))
+    if (!item.value || !item.owner)
         return;
+    if (!lives(ue, item.owner, item.ownerIndex) || moved(item)) { // freed: nothing to give back
+        item.savedAt = 0;
+        item.held = 0;
+        return;
+    }
     if (item.savedAt)
         giveBack(item);
     if (item.held != 0 && reads(item, item.held)) {
@@ -635,31 +655,34 @@ void Holder::followMoved(const Reader& ue, std::uintptr_t pawn, Item& item)
 void Holder::holdValues(const Reader& ue, std::uintptr_t pawn)
 {
     heldAt_ = std::chrono::steady_clock::now();
-    for (const auto& item : items_) {
-        if (item->value) // before any write, one giving back a number too: the old place may be freed memory
-            followMoved(ue, pawn, *item);
-        if (item->value && item->value->scale && item->value->scale->own) {
-            holdAroundOwn(*item);
-            continue;
-        }
-        if (item->value && item->value->constant && !item->isOn())
-            leaveOff(*item);
-        if (!item->value || !item->isOn()) {
-            item->regenAt = {}; // a regen switched on again starts from then, owing nothing
-            item->regenOwed = 0;
-            continue;
-        }
-        if (!item->ready())
-            continue;
-        const ManifestValue& value = *item->value;
-        if (value.constant && !value.clear && item->savedAt != item->address)
-            keepOwn(*item);
-        if (!value.regen.empty()) {
-            raise(ue, *item);
-            continue;
-        }
-        writeHeld(*item);
+    for (const auto& item : items_)
+        if (item->value)
+            holdValue(ue, pawn, *item);
+}
+
+void Holder::holdValue(const Reader& ue, std::uintptr_t pawn, Item& item)
+{
+    const ManifestValue& value = *item.value;
+    followMoved(ue, pawn, item); // before any write, one giving back a number too: the old place may be freed memory
+    if (value.scale && value.scale->own) {
+        holdAroundOwn(item);
+        return;
     }
+    if (!item.isOn()) {
+        if (value.constant)
+            leaveOff(item);
+        item.regenAt = {}; // a regen switched on again starts from then, owing nothing
+        item.regenOwed = 0;
+        return;
+    }
+    if (!item.ready())
+        return;
+    if (value.constant && !value.clear && item.savedAt != item.address)
+        keepOwn(item);
+    if (!value.regen.empty())
+        raise(ue, item);
+    else if (!value.scale || !sharing(items_, item, true)) // a switch holds that field too (Invincible over Damage taken):
+        writeHeld(item);                                   // it wins, whatever the lines' order
 }
 
 // The effects switched on, removed through the game's own function (four times a second: each call waits for the game
@@ -699,7 +722,7 @@ bool Holder::takeBackGrant(const Reader& ue, Item& item)
 {
     if (!item.grantedOn)
         return true;
-    if (!ue.itemOf(item.grantedOn)) {
+    if (!lives(ue, item.grantedOn, item.grantedIndex)) { // gone, or another at its address
         item.grantedOn = 0;
         return true;
     }
@@ -729,7 +752,7 @@ void Holder::grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsi
         takeBackGrant(ue, item);
         return;
     }
-    if (item.grantedOn && item.grantedOn != item.owner && !takeBackGrant(ue, item))
+    if (item.grantedOn && (item.grantedOn != item.owner || item.grantedIndex != item.ownerIndex) && !takeBackGrant(ue, item))
         return; // the old owner's copy first, even while the new owner is not found yet
     if (item.params.empty()) {
         if (tick % kRetryPasses == 0)
@@ -759,6 +782,7 @@ void Holder::grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsi
         return;
     }
     item.grantedOn = item.owner;
+    item.grantedIndex = item.ownerIndex;
     item.grantedRemove = item.removeOne.function;
     item.grantedParams = item.removeOne.params; // with the handle of the copy just applied
     std::memcpy(item.grantedParams.data() + item.removeOne.handleAt, params.data() + item.apply.returnAt,
@@ -822,8 +846,8 @@ void Holder::start()
 bool Holder::playerChanged(const Reader& ue) const
 {
     return !ue.stillPlays(controller_, pawn_) ||
-           std::ranges::any_of(items_, [&ue](const auto& item) {
-               return item->owner && (!ue.itemOf(item->owner) || ue.outerOf(item->owner) != item->parent);
+           std::ranges::any_of(items_, [&](const auto& item) {
+               return item->owner && (!lives(ue, item->owner, item->ownerIndex) || ue.outerOf(item->owner) != item->parent);
            });
 }
 

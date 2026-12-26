@@ -30,6 +30,7 @@
 #include <cstring>
 #include <format>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <ranges>
 #include <sstream>
@@ -252,15 +253,21 @@ std::vector<mappage::Place> readPlaces(const Line& line)
     return places;
 }
 
-// The places of every layer, read once by the first of the map's and the overlay's threads to ask.
-const std::vector<std::vector<mappage::Place>>& allPlaces()
+// The places of every layer, read by the first of the map's and the overlay's threads to ask, again in another language of
+// the menu (their names).
+std::shared_ptr<const std::vector<std::vector<mappage::Place>>> allPlaces()
 {
-    static const auto read = [] {
+    static std::mutex reading;
+    static std::string language; // under reading, as what was read in it
+    static std::shared_ptr<const std::vector<std::vector<mappage::Place>>> read;
+    const std::lock_guard lock(reading);
+    if (std::string now = languageName(); !read || now != language) {
+        language = std::move(now);
         std::vector<std::vector<mappage::Place>> places;
         for (const Line& line : *g_lines)
             places.push_back(readPlaces(line));
-        return places;
-    }();
+        read = std::make_shared<const std::vector<std::vector<mappage::Place>>>(std::move(places));
+    }
     return read;
 }
 
@@ -345,14 +352,18 @@ std::vector<mappage::Place> readThings(std::size_t layer, std::size_t kind)
 // while the map is shown.
 void run()
 {
-    std::vector<std::vector<mappage::Place>> places = allPlaces();
-    {
-        const std::lock_guard lock(g_map.lock);
-        g_map.places = places;
-    }
+    std::shared_ptr<const std::vector<std::vector<mappage::Place>>> read; // allPlaces', as last published
+    std::vector<std::vector<mappage::Place>> places;                      // the same, with their states
     const std::size_t firstThings = 1 + (g_pins ? g_pins->kinds.size() : 0); // their kinds, after the travel points' and the pins'
     std::chrono::steady_clock::time_point thingsAt;
     for (;; std::this_thread::sleep_for(mappage::followEvery())) {
+        if (auto now = allPlaces(); now != read) { // at first, then in another language of the menu
+            read = std::move(now);
+            places = *read;
+            thingsAt = {};
+            const std::lock_guard lock(g_map.lock);
+            g_map.places = places;
+        }
         const auto where = g_character.here();
         const std::size_t layer = where ? static_cast<std::size_t>(std::ranges::find(*g_lines, where->level, &Line::level) - g_lines->begin()) : g_lines->size();
         g_map.standing(layer, where ? where->x : 0, where ? where->y : 0);
@@ -416,7 +427,8 @@ bool pointsLeft(const std::vector<std::string>& pins, double range, std::vector<
     if (layer == g_lines->size())
         return true; // a level without a map
     std::vector<mappage::Place> around;
-    for (const mappage::Place& place : allPlaces()[layer])
+    const auto places = allPlaces(); // held: the map's thread may read them again in another language
+    for (const mappage::Place& place : (*places)[layer])
         if (place.kind > 0 && std::ranges::contains(pins, g_pins->kinds[place.kind - 1].label) && // 0: the travel points'
             overlay::metresFrom({where->x, where->y, where->z}, {place.x, place.y, place.z}) <= range)
             around.push_back(place);

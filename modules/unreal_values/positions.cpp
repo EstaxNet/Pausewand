@@ -90,6 +90,9 @@ std::vector<std::uint8_t> locationOf(const xm::unreal::Reader& ue, std::uintptr_
     return {params.begin() + p.offset, params.end()};
 }
 
+std::mutex g_moving;                  // moving()
+std::atomic<unsigned> g_teleports{0}; // teleports()
+
 // K2_SetActorLocation(location, teleport; swept: stopped by what it meets on the way): "" on success.
 std::string moveTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::vector<std::uint8_t>& location, bool swept = false)
 {
@@ -117,6 +120,8 @@ std::string moveTo(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std:
     }
     if (!placed)
         return "the position was taken in another engine version";
+    const std::lock_guard lock(g_moving);
+    ++g_teleports;
     return calls::call(pawn, function, params.data());
 }
 
@@ -161,9 +166,15 @@ std::optional<saved::Place> here()
     return placeAt(std::move(map), location);
 }
 
+// From further than kNearCm, its ground may not be there yet: held in the air meanwhile, as from the map.
 bool go(const saved::Place& place, std::string& why)
 {
-    why = moveTo(g_now->ue, g_now->pawn, bytesOf({place.x, place.y, place.z}, g_vectorSize));
+    constexpr double kNearCm = 10000; // 100 m
+    const auto here = locationOf(g_now->ue, g_now->pawn);
+    const std::array to{place.x, place.y, place.z};
+    if (!here.empty() && std::hypot(vectorOf(here)[0] - to[0], vectorOf(here)[1] - to[1]) > kNearCm)
+        return goHeld(g_now->ue, g_now->pawn, to, why);
+    why = moveTo(g_now->ue, g_now->pawn, bytesOf(to, g_vectorSize));
     return why.empty();
 }
 
@@ -365,7 +376,18 @@ void goToMarker(void*)
     });
 }
 
+// Whether that movement component is in its flying mode: Fly is on, nothing falls, and walking would end it.
+bool flying(const xm::unreal::Reader& ue, std::uintptr_t movement)
+{
+    const std::uintptr_t at = movement ? objects::fieldAddress(ue, *g_host, movement, "MovementMode") : 0;
+    std::uint8_t mode = 0;
+    return at && g_host->read(at, &mode, sizeof mode) && mode == kFlying;
+}
+
 } // namespace
+
+std::mutex& moving() { return g_moving; }
+unsigned teleports() { return g_teleports; }
 
 std::optional<std::array<double, 3>> markerPlace(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
@@ -413,10 +435,9 @@ std::uintptr_t movementOf(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 
 bool setWalking(const xm::unreal::Reader& ue, std::uintptr_t movement, bool walking)
 {
-    constexpr const char *kMoveNone = "0", *kMoveWalking = "1"; // EMovementMode
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(movement), "SetMovementMode");
     std::vector<std::uint8_t> params;
-    return function && objects::callFilled(ue, *g_host, movement, function, {walking ? kMoveWalking : kMoveNone, "0"}, params).empty();
+    return function && objects::callFilled(ue, *g_host, movement, function, {std::to_string(int{walking ? kWalking : kHeldStill}), "0"}, params).empty();
 }
 
 bool endArrival(const xm::unreal::Reader& ue)
@@ -455,6 +476,38 @@ std::string settle(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         return "";
     const std::string back = moveTo(ue, pawn, here);
     return back.empty() ? "no floor met" : "no floor met, and not put back: " + back;
+}
+
+bool goHeld(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place, std::string& why, bool settled)
+{
+    static std::atomic<unsigned> holds{0};  // teleports held in the air so far
+    static std::uintptr_t lastHeld = 0;     // the movement component the last one held (the holder's thread)
+    if (!endArrival(ue)) { // before the hold: it lets the character walk
+        why = kStillHeld;
+        return false;
+    }
+    const std::uintptr_t movement = movementOf(ue, pawn);
+    const bool held = movement && !flying(ue, movement) && setWalking(ue, movement, false);
+    const bool gone = goTo(ue, pawn, place, why);
+    if (held && !gone)
+        setWalking(ue, movement, true); // not moved: walking at once
+    else if (held) {
+        lastHeld = movement;
+        std::thread([hold = ++holds, movement, index = objects::indexOf(*g_host, movement), settled] {
+            std::this_thread::sleep_for(kGroundWait);
+            // The component held, not the pawn then possessed (a mount left meanwhile would stay held for good).
+            g_holder->run([hold, movement, index, settled](const xm::unreal::Reader& ue, std::uintptr_t now) {
+                const bool heldAgain = hold != holds && lastHeld == movement; // a later teleport's: its own wait lets it land
+                if (heldAgain || arriving(movement) || !objects::alive(ue, *g_host, movement, index) || flying(ue, movement))
+                    return; // flying: Fly turned on meanwhile
+                if (settled && movementOf(ue, now) == movement) // only the character held is set down: `now` may be another
+                    if (const std::string failed = settle(ue, now); !failed.empty())
+                        say("teleport: down to the floor: " + failed);
+                setWalking(ue, movement, true);
+            });
+        }).detach();
+    }
+    return gone;
 }
 
 std::string leaving(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& place,

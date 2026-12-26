@@ -50,7 +50,7 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
     const auto shared = std::make_shared<Calls>(std::move(calls));
     overlay::Source source;
     for (const xm::cry::Mark& mark : manifest.marks)
-        source.marks.push_back({mark.label, mark.icon, mark.lua.find("{minimum}") != std::string::npos});
+        source.marks.push_back(overlay::markOfLine(mark.label, mark.icon, mark.lua.contains("{minimum}")));
     source.view = [&manifest, shared](std::string& error) -> std::optional<overlay::View> {
         std::string out;
         if (!shared->lua(manifest.camera, out)) {

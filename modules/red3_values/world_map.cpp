@@ -138,20 +138,25 @@ void readStates(const std::vector<std::vector<std::string>>& entities)
         }
 }
 
-// The places of every layer, then the character's place asked of the module's worker a few times a second.
+// The places of every layer (again in another language of the menu: their names), then the character's place asked of the
+// module's worker a few times a second.
 void run()
 {
-    std::vector<std::vector<mappage::Place>> places;
-    std::vector<std::vector<std::string>> entities(g_lines->size());
-    const auto texts = g_character.texts();
-    for (std::size_t i = 0; i < g_lines->size(); ++i)
-        places.push_back(readPlaces((*g_lines)[i], texts, entities[i]));
-    {
-        const std::lock_guard lock(g_map.lock);
-        g_map.places = std::move(places);
-    }
+    std::vector<std::vector<std::string>> entities;
+    std::string language; // the places' names'
     std::chrono::steady_clock::time_point statesAt;
     for (;; std::this_thread::sleep_for(kCharacterEvery)) {
+        if (std::string now = xm::modules::g_host->language(); now != language) {
+            language = std::move(now);
+            entities.assign(g_lines->size(), {});
+            std::vector<std::vector<mappage::Place>> places;
+            const auto texts = g_character.texts();
+            for (std::size_t i = 0; i < g_lines->size(); ++i)
+                places.push_back(readPlaces((*g_lines)[i], texts, entities[i]));
+            const std::lock_guard lock(g_map.lock);
+            g_map.places = std::move(places);
+            statesAt = {}; // their states with them
+        }
         const auto now = std::chrono::steady_clock::now();
         if (g_pins && now - statesAt >= kStatesEvery && mappage::shownNow()) {
             readStates(entities);

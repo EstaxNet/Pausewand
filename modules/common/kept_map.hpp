@@ -33,10 +33,12 @@ public:
     // The character at (x, y) of `layer`'s world now; on none of the maps past the last one. The kit's thread.
     void standing(std::size_t layer, double x, double y)
     {
-        if (layer >= places.size()) {
-            const std::lock_guard guard(lock);
-            player_.reset();
-            return;
+        {
+            const std::lock_guard guard(lock); // the places may be read again meanwhile, on another thread of the kit's
+            if (layer >= places.size()) {
+                player_.reset();
+                return;
+            }
         }
         const Point here = pointOf_(layer, x, y), aMetreOn = pointOf_(layer, x + 1, y);
         const Standing now{layer, here, x, y, std::hypot(aMetreOn.u - here.u, aMetreOn.v - here.v)};

@@ -279,7 +279,7 @@ void saveRoute()
         const Kind* const known = kindAt(p.kind);
         const std::string kind = known ? known->label : "";
         text += std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", stop.layer, p.x, p.y, p.z, p.at.u, p.at.v, p.direct ? 1 : 0, kind, p.picture,
-                            p.name);
+                            oneLine(p.name));
     }
     g_host->fileWrite(kRouteFile, text.data(), text.size());
 }
@@ -1393,6 +1393,12 @@ void add(const PwHost* host, PwPage* parent, const std::string& title, Source so
     g_sourceSet = true;
     if (PwPage* page = host->canvasPage(parent, title.c_str(), draw, nav, nullptr))
         host->decorate(page, "map", "");
+}
+
+std::string oneLine(std::string title)
+{
+    std::ranges::replace_if(title, [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
+    return title;
 }
 
 bool shownNow()

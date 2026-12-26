@@ -36,9 +36,7 @@ xm::unreal::Read readerOf(const PwHost& host)
 
 std::int32_t indexOf(const PwHost& host, std::uintptr_t object)
 {
-    std::int32_t index = -1;
-    host.read(object + xm::unreal::kInternalIndex, &index, sizeof(index));
-    return index;
+    return xm::unreal::indexOf(host.read, object);
 }
 
 bool alive(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::int32_t index)

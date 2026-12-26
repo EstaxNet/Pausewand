@@ -1797,6 +1797,20 @@ void captureIfAsked11(IDXGISwapChain3* swapChain, DXGI_COLOR_SPACE_TYPE colorSpa
     g.context11->Unmap(staging.Get(), 0);
 }
 
+// The key that closed the menu, still down: kept from the game until it is up (it would take it for a fresh press: a dodge
+// on the gamepad's B, its own pause menu on Esc), kClosingMost at most.
+bool closing(bool open)
+{
+    constexpr auto kClosingMost = std::chrono::milliseconds(500);
+    static Clock::time_point until; // the render thread's
+    const auto now = Clock::now();
+    if (open)
+        until = now + kClosingMost;
+    else if (!g.input.closingHeld())
+        until = {};
+    return !open && now < until;
+}
+
 // The menu drawn on the frame about to be shown: D3D12 with the game's queue, D3D11 without. An exception turns the menu
 // off for the session and gives the game back its input (and, in D3D11, its graphics state). No C++ object to destroy:
 // __try does not allow it in the same function.
@@ -1811,7 +1825,8 @@ bool drawGuarded(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND win
         // Input is hidden from the game only if the menu is really on screen.
         const bool drew = queue ? drawFrame(swapChain, queue, window, colorSpace) : drawFrame11(swapChain, window, colorSpace);
         const Menu* menu = g.menu;
-        setInputBlocked((drew && menu && menu->isOpen()) || g.inputHeld);
+        const bool open = drew && menu && menu->isOpen();
+        setInputBlocked(open || closing(open) || g.inputHeld);
         if (queue)
             captureIfAsked(swapChain, queue, colorSpace);
         else

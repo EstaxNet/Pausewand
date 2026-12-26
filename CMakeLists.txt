@@ -202,7 +202,8 @@ target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)
 
 add_executable(input_tests tests/input_tests.cpp src/host/iat.cpp src/host/input_guard.cpp src/host/log.cpp)
-target_link_libraries(input_tests PRIVATE xm_core dxguid)
+target_link_libraries(input_tests PRIVATE xm_core dxguid xinput delayimp)
+target_link_options(input_tests PRIVATE /DELAYLOAD:XINPUT1_4.dll) # an import bound at its first call, as an engine's gamepad is
 add_test(NAME input COMMAND input_tests)
 
 # A game-like D3D11 swapchain for the ASI: host_d3d11 Pausewand.asi shot.bmp.

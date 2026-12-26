@@ -135,6 +135,9 @@ std::optional<Goal> goal();
 // Whether the map is on screen now (its page drawn in the last half second): what a kit asks the game for only then. Any thread.
 bool shownNow();
 
+// A game's title on one line: some break theirs ("Bracelet\nof amber"), which a file's lines and tabs cannot hold.
+std::string oneLine(std::string title);
+
 // The goal reached: taken off the route (unless the route changed since), the player told the next one. Any thread.
 void reached(const Goal& goal);
 

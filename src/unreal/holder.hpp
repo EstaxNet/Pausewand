@@ -24,6 +24,20 @@
 
 namespace xm::unreal {
 
+// Another row holding `row`'s field, its number written there (savedAt): the field no longer reads the game's own, which
+// that row kept. Null without one. Flags apart: each row has its own bits of the field.
+template <typename Row>
+const Row* sharing(const std::vector<std::unique_ptr<Row>>& rows, const Row& row, bool switchesOnly = false)
+{
+    if (!row.value || !row.address || row.value->kind == ValueKind::Flag)
+        return nullptr;
+    for (const auto& other : rows)
+        if (other.get() != &row && other->value && other->savedAt == row.address && other->value->kind == row.value->kind &&
+            !(switchesOnly && other->value->scale))
+            return other.get();
+    return nullptr;
+}
+
 struct Access {
     std::function<bool(std::uintptr_t address, void* out, std::size_t size)> read;
     std::function<bool(std::uintptr_t address, const void* data, std::size_t size)> write;
@@ -96,8 +110,10 @@ private:
     void setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
     void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
+    void holdValue(const Reader& ue, std::uintptr_t pawn, Item& item);
     void writeHeld(const Item& item); // a value switched on
     bool moved(const Item& item) const;
+    bool lives(const Reader& ue, std::uintptr_t object, std::int32_t index) const; // still the object of that index
     void leaveOwner(const Reader& ue, Item& item);
     void followMoved(const Reader& ue, std::uintptr_t pawn, Item& item);
     void keepOwn(Item& item);  // a value with a number, about to be written

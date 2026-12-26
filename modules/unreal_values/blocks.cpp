@@ -47,7 +47,8 @@ struct Group {
     std::deque<Line> lines; // stable addresses: the detour points into them
 };
 std::deque<Group> g_groups;
-std::uintptr_t g_lastPawn = 0; // the character the functions were last looked for with (holder's thread)
+std::uintptr_t g_lastPawn = 0; // the character the functions were last looked for with, and its place in the object
+std::int32_t g_lastIndex = -1; // table: a load may make another at its address (holder's thread)
 
 // Every function of the lines' names, in any class (a class deriving from another may declare its own), in one walk
 // of the object table. Again with each new character: a blueprint's own (Reaction_HitByPlayer_C.BP_OnReaction)
@@ -109,8 +110,9 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
             if (!request.ask())
                 continue;
             holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
-                if (pawn != g_lastPawn) {
+                if (const std::int32_t index = objects::indexOf(*g_host, pawn); pawn != g_lastPawn || index != g_lastIndex) {
                     g_lastPawn = pawn;
+                    g_lastIndex = index;
                     registerFunctions(ue);
                 }
                 for (Group& group : g_groups)

@@ -567,7 +567,7 @@ std::mutex g_viewLock;
 xm::red3::objects::View g_view;         // where it is and looks (under g_viewLock)
 namespace freecam = xm::modules::freecam; // the controls, shared with the other kits' free cameras
 using freecam::kRadiansPerDegree;
-freecam::Keys g_cameraKeys; // the player's keys, read before the camera is first driven (none: by position; then read only)
+freecam::Keys g_cameraKeys; // the player's keys, read as the camera is turned on (none: by position) (under g_viewLock)
 
 // The player's keys, from the bindings line's file under their Documents folder; said once in the log.
 void readBindings()
@@ -580,8 +580,10 @@ void readBindings()
     std::ifstream in(file, std::ios::binary);
     const std::string text{std::istreambuf_iterator<char>(in), {}};
     const xm::red3::Bindings own = xm::red3::parseBindings(text);
-    if (own.found()) // the controls' keys; down always by position (the game has no crouch)
+    if (own.found()) { // the controls' keys; down always by position (the game has no crouch)
+        const std::lock_guard lock(g_viewLock);
         g_cameraKeys = {own.forward, own.back, own.left, own.right, own.up, {}, own.fast};
+    }
     say(own.found() ? std::format("free camera: the player's keys ({} forward, {} up)", own.forward.size(), own.up.size())
                     : "free camera: no movement keys in " + xm::utf8(file) + ", keys by position instead");
 }
@@ -623,9 +625,8 @@ void applyFreeCamera()
     const bool wanted = std::atomic_ref(g_freeCamera).load();
     if (wanted == g_cameraGiven || !objectsReady())
         return;
-    static bool bindingsRead = false;
-    if (!std::exchange(bindingsRead, true))
-        readBindings();
+    if (wanted)
+        readBindings(); // the player may have changed them since
     if (!wanted)
         releaseFreeCamera();
     std::string why;
@@ -662,10 +663,10 @@ void driveFreeCamera()
         const auto window = static_cast<HWND>(g_host->window());
         if (!g_cameraActive || g_host->menuOpen() || !xm::gameInFront(window))
             continue;
+        std::lock_guard lock(g_viewLock);
         const freecam::Motion motion = freecam::heldMotion(window, g_cameraKeys);
         if (!motion.any(dx, dy))
             continue;
-        std::lock_guard lock(g_viewLock);
         freecam::moveView(g_view, motion, dx, dy, seconds);
         xm::red3::objects::placeFreeCamera(g_manifest->freeCameraGetter, g_view);
     }
@@ -870,7 +871,7 @@ void addOverlay(const PwHost* host)
 {
     overlay::Source source;
     for (const xm::red3::MarkLine& mark : g_manifest->marks)
-        source.marks.push_back({mark.label, mark.icon, false});
+        source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
     if (g_manifest->mapPins && !g_manifest->mapPins->placed.empty())
         source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
     source.view = overlayView;

@@ -40,6 +40,7 @@ std::uintptr_t findLoaded(const xm::unreal::Reader& ue)
 struct State {
     std::uintptr_t texture = 0;
     int tries = 0;
+    int loads = 0; // passes that asked for the texture in vain
 };
 State g_state;                 // the holder's thread only
 std::atomic<bool> g_done = false; // set by the holder's thread, read by the one asking it
@@ -48,11 +49,14 @@ void look(const xm::unreal::Reader& ue)
 {
     State& s = g_state;
     if (!s.texture) {
-        s.texture = findLoaded(ue);
+        if (!s.loads) // then loadAsset sees it there: a walk of the object table each second would hold up the held values
+            s.texture = findLoaded(ue);
         if (!s.texture && !calls::worldSettled(ue))
             return; // loadAsset would refuse it (a travel maybe under way): tried again in a second
         if (!s.texture)
             s.texture = objects::loadAsset(ue, *g_host, g_line.path, false);
+        if (objects::comesLater(s.texture, s.loads))
+            return;
         if (!s.texture) {
             say("artwork: cannot load " + g_line.path);
             g_done = true;

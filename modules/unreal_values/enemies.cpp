@@ -322,7 +322,8 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false,
 // hostiles line), else those whose list of names holds the line's tag; neither: no one.
 void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
-    g_state.setsRead = {}; // the characters of now, the walk made whole
+    g_state.setsRead = {}; // the characters of now, the walk made whole, from its start
+    g_state.walkAt = 0;
     look(ue, pawn, true, false);
     const auto here = objects::placeOf(ue, *g_host, pawn);
     const auto hostile = g_hostiles && g_hostiles->equals.empty() ? hostileObjects(ue, pawn) : std::unordered_set<std::uintptr_t>{};

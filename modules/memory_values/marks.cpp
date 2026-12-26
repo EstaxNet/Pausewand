@@ -408,8 +408,8 @@ std::optional<bool> eventFlag(std::uint32_t flag)
 std::unordered_map<std::uintptr_t, std::uintptr_t> treasuresLeft(std::uint32_t map, std::uintptr_t anyPart)
 {
     std::unordered_map<std::uintptr_t, std::uintptr_t> left;
-    if (!g_manifest->treasures || !lotsRead())
-        return left;
+    if (!g_manifest->treasures || !g_manifest->eventFlags || !lotsRead())
+        return left; // without the flags, none is known not to be taken
     MapFile& file = g_mapFiles[map];
     // The same map's file while its first part stays (a map loaded again has new parts) and its magic is still there.
     const bool still = file.from == anyPart && (!file.at || magicAt(file.at));
@@ -836,7 +836,7 @@ void start(const PwHost* host, std::function<bool()> ready, std::function<std::v
     g_markers = std::move(markers);
     overlay::Source source;
     for (const xm::memory::MarkLine& mark : g_manifest->marks)
-        source.marks.push_back({mark.label, mark.icon, false});
+        source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
     if (g_manifest->mapMarker)
         source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
     source.view = view;

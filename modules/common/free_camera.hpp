@@ -58,13 +58,15 @@ private:
 };
 
 // While a camera is driven: the keyboard and mouse kept from the game, and sleeps of a frame that last one (a 1 ms timer,
-// not Windows' 15.6 ms ticks rounded up). Always given back together.
-inline void takeInput(const PwHost& host)
+// not Windows' 15.6 ms ticks rounded up). Always given back together. `host`: the menu's, or a module's part of it.
+template <typename Host>
+void takeInput(const Host& host)
 {
     timeBeginPeriod(1);
     host.holdInput(true);
 }
-inline void giveInputBack(const PwHost& host)
+template <typename Host>
+void giveInputBack(const Host& host)
 {
     host.holdInput(false);
     timeEndPeriod(1);

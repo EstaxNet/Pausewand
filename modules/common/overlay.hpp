@@ -8,6 +8,7 @@
 // detector. Drawn by the menu's overlay (SDK 1.2) while the menu is closed. What is shown, when and how is decided here,
 // once for every game (overlay_rules.hpp); a kit gives only what it reads from its engine, through a Source.
 
+#include "module.hpp"
 #include "overlay_rules.hpp"
 #include "overlay_screen.hpp"
 
@@ -30,15 +31,19 @@ struct View {
     bool leftHanded = false; // the world's axes turn the other way (screen::Camera)
 };
 
-inline constexpr const char* kMarkedNear = "Marked when it is near.";
-
 // One switch of the page: its label, its icon (chest, gem, sword, swords, leaf, bag, scales, or another word for a ring),
 // whether it is told the page's Minimum value, and what its row says.
 struct Mark {
     std::string label, icon;
     bool minimum = false;
-    std::string description = kMarkedNear;
+    std::string description;
 };
+
+// A mark line's switch, its row said by its describe line, if any.
+inline Mark markOfLine(const std::string& label, const std::string& icon, bool minimum = false)
+{
+    return {label, icon, minimum, xm::modules::describedOr(label, "Marked when it is near.")};
+}
 
 // The switch of the map's marker, a kit's extra or a mark line of its own.
 inline constexpr const char* kMapMarker = "Map marker";

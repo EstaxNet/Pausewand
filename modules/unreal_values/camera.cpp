@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The Pausewand authors
 
 #include "camera.hpp"
+#include "positions.hpp"
 
 #include "core/i18n.hpp"
 #include "core/game_window.hpp"
@@ -21,6 +22,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -114,12 +116,12 @@ struct Vec {
 Vec readVec(const Call& call, const char* name)
 {
     Vec v;
-    if (call.size(name) >= 24) {
+    if (call.size(name) >= sizeof v) {
         const auto* f = call.field(name);
-        std::memcpy(&v, call.bytes.data() + f->offset, 24);
+        std::memcpy(&v, call.bytes.data() + f->offset, sizeof v);
     } else if (call.size(name) >= 12) {
         float raw[3] = {};
-        std::memcpy(raw, call.bytes.data() + call.field(name)->offset, 12);
+        std::memcpy(raw, call.bytes.data() + call.field(name)->offset, sizeof raw);
         v = {raw[0], raw[1], raw[2]};
     }
     return v;
@@ -127,11 +129,11 @@ Vec readVec(const Call& call, const char* name)
 
 void writeVec(Call& call, const char* name, Vec v)
 {
-    if (call.size(name) >= 24) {
-        call.set(name, &v, 24);
+    if (call.size(name) >= sizeof v) {
+        call.set(name, &v, sizeof v);
     } else {
         const float raw[3] = {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
-        call.set(name, raw, 12);
+        call.set(name, raw, sizeof raw);
     }
 }
 
@@ -153,7 +155,8 @@ struct Key {
 
 struct Bindings {
     std::vector<Key> forward, back, left, right, up, down, fast;
-    bool found() const { return !forward.empty() || !right.empty(); }
+    // The four directions: one on a key not read here (punctuation, a mouse button) would be dead.
+    bool found() const { return !forward.empty() && !back.empty() && !left.empty() && !right.empty(); }
 };
 
 // A letter's scan code on a QWERTY keyboard, A to Z.
@@ -410,12 +413,12 @@ public:
                 readKeys();
                 open();
                 if (camera_)
-                    takeInput();
+                    freecam::takeInput(host_);
                 else
                     turnOff(switches_.freeCamera); // said once: not tried again at every pass
             } else if (!wantCamera && camera_) {
                 close();
-                giveInputBack();
+                freecam::giveInputBack(host_);
             }
             if (camera_)
                 move(seconds);
@@ -456,25 +459,13 @@ private:
         hadCamera_ = wantCamera;
     }
 
-    // While the camera is free: the keyboard and mouse kept from the game, a 1 ms timer (see run). Always given back together.
-    void takeInput()
-    {
-        timeBeginPeriod(1);
-        host_.holdInput(true);
-    }
-    void giveInputBack()
-    {
-        host_.holdInput(false);
-        timeEndPeriod(1);
-    }
-
     // Another character: a load replaces the world, the camera with it; a living controller that took another character (a
     // party member) is given its view and the interface back first, then all starts over.
     void leaveCharacter()
     {
         const bool living = ue_->itemOf(controller_) != 0;
         if (camera_) {
-            giveInputBack(); // whatever becomes of the controller, and before close's calls, which wait for a busy game
+            freecam::giveInputBack(host_); // whatever becomes of the controller, and before close's calls, which wait for a busy game
             if (living)
                 close();
         }
@@ -701,7 +692,8 @@ private:
     void startFlying()
     {
         const auto now = std::chrono::steady_clock::now();
-        if (now - lastFlyTry_ < std::chrono::seconds(3))
+        constexpr auto kTryFlying = std::chrono::seconds(3);
+        if (now - lastFlyTry_ < kTryFlying)
             return;
         lastFlyTry_ = now;
         readKeys();
@@ -716,7 +708,7 @@ private:
             return;
         }
         flyAt_ = readVec(*whereCall_, "ReturnValue");
-        setMode(kFlying);
+        setMode(positions::kFlying);
         flying_ = true;
         timeBeginPeriod(1);
         log_("fly: on");
@@ -726,13 +718,11 @@ private:
     {
         // Its class asked again: a load may have made another object at its address.
         if (ue_->itemOf(movement_) && calls::findFunction(*ue_, ue_->classOf(movement_), "SetMovementMode") == modeCall_->function)
-            setMode(kFalling); // gravity takes it back to the ground
+            setMode(positions::kFalling); // gravity takes it back to the ground
         flying_ = false;
         timeEndPeriod(1);
         log_("fly: off");
     }
-
-    static constexpr std::uint8_t kFalling = 3, kFlying = 5; // the engine's EMovementMode
 
     void setMode(std::uint8_t mode)
     {
@@ -748,13 +738,13 @@ private:
         if (at <= 0)
             return {};
         const std::uintptr_t rotation = controller_ + static_cast<std::uintptr_t>(at);
-        if (placeCall_->size("NewLocation") >= 24) {
+        if (placeCall_->size("NewLocation") >= sizeof(Vec)) {
             Vec look;
-            readMemory(rotation, &look, 24);
+            readMemory(rotation, &look, sizeof look);
             return look;
         }
         float raw[3] = {};
-        readMemory(rotation, raw, 12);
+        readMemory(rotation, raw, sizeof raw);
         return {raw[0], raw[1], raw[2]};
     }
 
@@ -768,17 +758,25 @@ private:
         const Axes axes = this->axes();
         const bool still = !axes.forward && !axes.side && !axes.up;
         const auto now = std::chrono::steady_clock::now();
-        if (now - lastMode_ > std::chrono::milliseconds(500)) {
+        constexpr auto kCheckMode = std::chrono::milliseconds(500);
+        if (now - lastMode_ > kCheckMode) {
             lastMode_ = now;
             const std::int32_t modeAt = ue_->offsetOf(ue_->classOf(movement_), "MovementMode");
             std::uint8_t mode = 0;
-            if (modeAt > 0 && readMemory(movement_ + static_cast<std::uintptr_t>(modeAt), &mode, 1) && mode != kFlying)
-                setMode(kFlying);
+            if (modeAt > 0 && readMemory(movement_ + static_cast<std::uintptr_t>(modeAt), &mode, 1) && mode != positions::kFlying)
+                setMode(positions::kFlying);
             if (still && call(pawn_, *whereCall_, "K2_GetActorLocation"))
                 flyAt_ = readVec(*whereCall_, "ReturnValue"); // where the game put it (pushed, carried)
         }
         if (still)
             return;
+        const std::lock_guard moving(positions::moving());
+        if (teleports_ != positions::teleports()) { // teleported: from there, else this step would take it back
+            if (!call(pawn_, *whereCall_, "K2_GetActorLocation"))
+                return; // the game busy: read again before any step
+            flyAt_ = readVec(*whereCall_, "ReturnValue");
+            teleports_ = positions::teleports();
+        }
         const Vec look = controlRotation();
         constexpr double kFlySpeed = 1000, kFastFlySpeed = 3000; // centimetres a second
         moveAlong(flyAt_, look, axes, (axes.fast ? kFastFlySpeed : kFlySpeed) * seconds);
@@ -799,17 +797,18 @@ private:
         if (host_.menuOpen() || !xm::gameInFront(window_))
             return;
         const Axes axes = this->axes();
-        const double turn = 90.0 * seconds; // degrees
+        const double turn = freecam::kTurn * seconds; // degrees
         const double yaw = int(keyHeld(VK_RIGHT)) - int(keyHeld(VK_LEFT));
         const double pitch = int(keyHeld(VK_UP)) - int(keyHeld(VK_DOWN));
+        constexpr double kMouseDegrees = freecam::kMouseDegrees, kMostPitch = freecam::kMostPitch, kCmPerMetre = 100;
+        constexpr double kZoom = 45;                          // the view's degrees a second
+        constexpr float kNarrowest = 10, kWidest = 150;
         const double zoom = int(keyHeld(VK_NEXT)) - int(keyHeld(VK_PRIOR));
         if (axes.forward || axes.side || axes.up || yaw || pitch || dx || dy)
             changed_ = true;
-        constexpr double kMouse = 0.07; // degrees per Raw Input count
-        rotation_.y += yaw * turn + dx * kMouse;
-        rotation_.x = std::clamp(rotation_.x + pitch * turn - dy * kMouse, -89.0, 89.0);
-        constexpr double kCameraSpeed = 600, kFastCameraSpeed = 2400; // centimetres a second
-        moveAlong(location_, rotation_, axes, (axes.fast ? kFastCameraSpeed : kCameraSpeed) * seconds);
+        rotation_.y += yaw * turn + dx * kMouseDegrees;
+        rotation_.x = std::clamp(rotation_.x + pitch * turn - dy * kMouseDegrees, -kMostPitch, kMostPitch);
+        moveAlong(location_, rotation_, axes, (axes.fast ? freecam::kFastSpeed : freecam::kSpeed) * kCmPerMetre * seconds);
         if (changed_ && moveCall_) {
             changed_ = false;
             Call move = *moveCall_;
@@ -819,7 +818,7 @@ private:
             call(camera_, move, "K2_SetActorLocationAndRotation");
         }
         if (zoom && fovCall_ && component_) {
-            fov_ = std::clamp(fov_ + static_cast<float>(zoom * 45.0 * seconds), 10.0f, 150.0f);
+            fov_ = std::clamp(fov_ + static_cast<float>(zoom * kZoom * seconds), kNarrowest, kWidest);
             Call set = *fovCall_;
             set.set("InFieldOfView", fov_);
             call(component_, set, "SetFieldOfView");
@@ -830,7 +829,8 @@ private:
     // the widgets the game adds later.
     void hideInterface(std::chrono::steady_clock::time_point now)
     {
-        if (now - lastHide_ < std::chrono::seconds(2))
+        constexpr auto kHideAgain = std::chrono::seconds(2);
+        if (now - lastHide_ < kHideAgain)
             return;
         lastHide_ = now;
         if (!widgets_)
@@ -895,6 +895,7 @@ private:
     std::optional<Call> modeCall_, placeCall_, whereCall_;
     Vec flyAt_;
     std::chrono::steady_clock::time_point lastMode_, lastFlyTry_;
+    unsigned teleports_ = 0; // positions::teleports when flyAt_ was last read
     std::uintptr_t flyRefused_ = 0;
     float fov_ = 90.0f;
     bool changed_ = false;

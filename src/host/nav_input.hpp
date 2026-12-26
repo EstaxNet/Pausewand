@@ -36,6 +36,8 @@ public:
     // Never one that types (readMenuKey), nor a row's shortcut (reserveShortcut).
     void setMenuKey(Shortcut key) { menuKey_ = key; }
     Shortcut menuKey() const { return menuKey_; }
+    // Whether a key, a mouse or a gamepad button that may just have closed the menu was still down at the last poll.
+    bool closingHeld() const;
 
 private:
     Repeater repeater_;

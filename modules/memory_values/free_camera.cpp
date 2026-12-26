@@ -5,6 +5,7 @@
 
 #include "game.hpp"
 #include "core/game_window.hpp"
+#include "core/i18n.hpp"
 #include "../common/free_camera.hpp"
 
 #include <pausewand.h>
@@ -73,17 +74,19 @@ Actions actions()
 }
 
 // The holds' values written (each time: a load remakes their objects); each one's own read before its first write, again
-// while unread (not made yet), so that none is left held once off.
-void hold(std::vector<std::optional<std::uint32_t>>& own)
+// while unread (not made yet), so that none is left held once off. False when one held before is not there any more.
+bool hold(std::vector<std::optional<std::uint32_t>>& own)
 {
+    bool there = true;
     const auto& holds = line().holds;
     own.resize(holds.size());
     for (std::size_t i = 0; i < holds.size(); ++i) {
         if (!own[i])
             own[i] = valueAt(holds[i].place, holds[i].kind);
         if (own[i])
-            setValue(holds[i].place, holds[i].kind, holds[i].value);
+            there &= setValue(holds[i].place, holds[i].kind, holds[i].value);
     }
+    return there;
 }
 
 void giveBack(std::vector<std::optional<std::uint32_t>>& own)
@@ -113,9 +116,12 @@ bool moveAlongView(float (&place)[kAxes], const float (&game)[kFloats], float se
 }
 
 // The camera driven about 60 times a second while the switch is on: it looks where the game's camera looks, and goes
-// forward or sideways as the game's movement input says (only with the game in front and the menu closed).
+// forward or sideways as the game's movement input says (only with the game in front and the menu closed). The game's
+// camera or what is held gone for kGoneFrames: a load, the view is the game's again.
 void drive()
 {
+    constexpr int kGoneFrames = 30; // about half a second: not a read missed once
+    int gone = 0;
     float place[kAxes] = {};
     std::vector<std::optional<std::uint32_t>> own; // the holds' own values, while active
     freecam::Frames frames;
@@ -139,8 +145,19 @@ void drive()
         }
         if (!g_active)
             continue;
-        hold(own);
-        if (!readMatrix(g_manifest->camera->place, game))
+        const bool held = hold(own);
+        const bool seen = readMatrix(g_manifest->camera->place, game);
+        gone = held && seen ? 0 : gone + 1;
+        if (gone >= kGoneFrames) {
+            gone = 0;
+            giveBack(own);
+            g_active = false;
+            std::atomic_ref(g_on).store(false);
+            say("free camera: off, a load");
+            g_host->notify(xm::tr(freecam::kTakenBack));
+            continue;
+        }
+        if (!seen)
             continue;
         const auto window = static_cast<HWND>(g_host->window());
         if (!g_host->menuOpen() && xm::gameInFront(window) && moveAlongView(place, game, seconds))

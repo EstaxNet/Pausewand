@@ -258,7 +258,7 @@ private:
     std::uintptr_t preparedFor_ = 0;                               // the inventory prepare() last got ready for
     std::string status_ = tr("Waiting for a game to be loaded");
     bool waiting_ = true; // no catalog read yet, nothing failed
-    std::uintptr_t catalogTriedFor_ = 0;                           // the character the catalog was last read with
+    int catalogTries_ = 0;                                         // reads of the catalog tried with this character
     std::uintptr_t pawnSeen_ = 0;                                  // the character, its InternalIndex, since when (worker)
     std::int32_t pawnSeenIndex_ = -1;
     std::chrono::steady_clock::time_point pawnSince_{};

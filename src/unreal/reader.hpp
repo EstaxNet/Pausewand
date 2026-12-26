@@ -56,6 +56,15 @@ constexpr int kMaxClassDepth = 64;
 // UObjectBase::InternalIndex, after the vtable and the object flags: the object's place in the object table. A new
 // object made at a freed one's address gets another index, so the pair tells "the same object" apart.
 constexpr std::size_t kInternalIndex = 0x0C;
+
+// An object's InternalIndex, its place in the engine's table; -1 when it cannot be read. Kept with an object's address, it
+// tells it from another made there since. `read`: as Read is.
+template <typename ReadAt>
+std::int32_t indexOf(const ReadAt& read, std::uintptr_t object)
+{
+    std::int32_t index = -1;
+    return object && read(object + kInternalIndex, &index, sizeof index) ? index : -1;
+}
 // UObjectBase::OuterPrivate: the object it was made in.
 constexpr std::size_t kOuter = 0x20;
 

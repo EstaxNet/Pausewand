@@ -771,7 +771,8 @@ void Inventory::buildNames(Reader& ue)
         return;
     }
     std::vector<CatalogItem> items = std::move(*main);
-    mainEmpty_ = items.empty();
+    if (std::exchange(mainEmpty_, items.empty()) && !mainEmpty_)
+        iconsQueued_ = false; // the sections' pictures alone were asked: the main catalog's too now
     mainTries_ = mainEmpty_ ? mainTries_ + 1 : 0;
     for (std::size_t s = 0; s < manifest_.sections.size(); ++s)
         if (auto more = namesOf(ue, manifest_.sections[s], s + 1, titles, descriptions))
@@ -1418,7 +1419,7 @@ void Inventory::loadIcons(Reader& ue)
         {
             const std::lock_guard guard(lock_);
             for (const CatalogItem& item : items) {
-                if (!item.iconSource || iconsLeft_.contains(item.definition))
+                if (!item.iconSource || iconsLeft_.contains(item.definition) || icons_.contains(item.definition))
                     continue;
                 ++pictures;
                 IconJob job{item.definition, item.iconSource};
@@ -1551,18 +1552,22 @@ void Inventory::loop()
         // since each try walks the object table.
         const auto now = std::chrono::steady_clock::now();
         constexpr int kMainTries = 3;
+        constexpr auto kCharacterSettles = std::chrono::seconds(10), kTryCatalogAgain = std::chrono::seconds(30);
         const std::uintptr_t pawn = catalog().empty() || (mainEmpty_ && mainTries_ < kMainTries) ? ue->playerPawn() : 0;
-        std::int32_t pawnIndex = -1; // a save loaded may make the new character at the old one's address
-        if (pawn && access_.read(pawn + xm::unreal::kInternalIndex, &pawnIndex, 4) && (pawn != pawnSeen_ || pawnIndex != pawnSeenIndex_)) {
+        const std::int32_t pawnIndex = indexOf(access_.read, pawn); // a save loaded may make the new character at the old one's address
+        if (pawnIndex >= 0 && (pawn != pawnSeen_ || pawnIndex != pawnSeenIndex_)) {
             pawnSeen_ = pawn;
             pawnSeenIndex_ = pawnIndex;
             pawnSince_ = now;
+            catalogTries_ = 0;
         }
-        if (pawn && now - pawnSince_ > std::chrono::seconds(10) && (waiting_ || now - catalogTried_ > std::chrono::seconds(30))) {
+        if (pawn && now - pawnSince_ > kCharacterSettles && (waiting_ || now - catalogTried_ > kTryCatalogAgain)) {
             if (!waiting_)
                 catalogTried_ = now;
-            if (waiting_ || pawn != catalogTriedFor_) {
-                catalogTriedFor_ = pawn;
+            // The listed model asks the game hundreds of things: one it was too busy to answer fails the whole read.
+            constexpr int kListedTries = 3;
+            if (waiting_ || catalogTries_ < (manifest_.listed() ? kListedTries : 1)) {
+                ++catalogTries_;
                 const auto started = std::chrono::steady_clock::now();
                 buildCatalog(*ue);
                 // Not with descriptions pending (saved once they are read) nor an empty catalog (a title screen): a save

@@ -119,7 +119,9 @@ flowchart LR
 While the menu is open, the game gets no keyboard, mouse or gamepad input. The ASI replaces, in the game executable's
 import table, the functions games read input with (`GetAsyncKeyState`, `GetKeyboardState`, `GetRawInputData`,
 `XInputGetState` and others), and answers "nothing pressed" while the menu is open. Key **releases** always pass:
-otherwise a key held when the menu opened would stay down in the game. The log names the input paths the game loaded
+otherwise a key held when the menu opened would stay down in the game. An import the game binds at its first call only
+(delay-loaded: the gamepad in Unreal Engine 5) is replaced too. The key or button that closes the menu is kept from the
+game until it is up, half a second at most. The log names the input paths the game loaded
 that are not covered.
 
 ## 4. The menu model

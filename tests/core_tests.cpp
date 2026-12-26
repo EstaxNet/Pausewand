@@ -7,6 +7,7 @@
 #include "core/executable.hpp"
 #include "core/i18n.hpp"
 #include "core/log_codes.hpp"
+#include "unreal/holder.hpp"
 #include "unreal/manifest.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/weights.hpp"
@@ -723,6 +724,12 @@ static void store()
     // the game.
     const std::filesystem::path foreign = std::filesystem::temp_directory_path() / L"pausewand \u65E5\u672C \u0416";
     std::filesystem::create_directories(foreign / L"player.pak.tmp"); // in the way of the file written first
+    // One Windows refuses to look at (here a folder only it reads): not taken for a new one, which a save would write over.
+    const std::filesystem::path unseen = L"C:\\System Volume Information\\player.pak";
+    if (std::error_code refused; !std::filesystem::exists(unseen, refused) && refused) {
+        xm::Store hidden;
+        CHECK(!hidden.open(unseen, error) && error.starts_with("cannot be looked at"));
+    }
     Store blocked;
     CHECK(blocked.open(foreign / L"player.pak", error));
     blocked.write("a.txt", "a");
@@ -3643,6 +3650,38 @@ static void manifestSyntax()
 }
 
 // REDengine 4: the player's movement keys, from UserSettings.json as the game writes it (a player on E S D F, Q to jump).
+// Two rows on one field (a switch's 0 over a multiplier): the game's own number is kept through both, in any order.
+static void rowsSharingAField()
+{
+    struct Row {
+        std::optional<ManifestValue> value;
+        std::uintptr_t address = 0x1000, savedAt = 0;
+    };
+    std::vector<std::unique_ptr<Row>> rows;
+    for (int i = 0; i < 3; ++i) {
+        rows.push_back(std::make_unique<Row>());
+        rows.back()->value.emplace();
+    }
+    Row &invincible = *rows[0], &taken = *rows[1], &elsewhere = *rows[2];
+    taken.value->scale.emplace();
+    elsewhere.address = elsewhere.savedAt = 0x2000;
+    using unreal::sharing;
+    CHECK(!sharing(rows, invincible) && !sharing(rows, taken));
+    taken.savedAt = 0x1000;
+    CHECK(sharing(rows, invincible) == &taken);      // turned on after: the field holds the multiplier's number
+    CHECK(!sharing(rows, invincible, true));         // and a multiplier does not win over the switch
+    invincible.savedAt = 0x1000;
+    CHECK(sharing(rows, taken, true) == &invincible); // the switch does
+    taken.savedAt = 0;
+    CHECK(!sharing(rows, invincible));               // the last one gives the field back
+    invincible.address = 0;
+    CHECK(!sharing(rows, invincible));               // its field not found: shared with no one
+    invincible.address = 0x1000;
+    taken.savedAt = 0x1000;
+    taken.value->kind = invincible.value->kind = ValueKind::Flag;
+    CHECK(!sharing(rows, invincible));               // flags: each its own bits
+}
+
 static void red4Bindings()
 {
     const std::string json = R"({
@@ -6445,6 +6484,7 @@ int main()
     detourCallBefore();
     detourCallAfter();
     red4Bindings();
+    rowsSharingAField();
     red4Resources();
     red4Manifest();
     red3Files();

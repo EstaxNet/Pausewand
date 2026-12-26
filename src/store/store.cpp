@@ -82,9 +82,12 @@ bool Store::open(const std::filesystem::path& path, std::string& error)
     path_ = path;
     files_.clear();
     dirty_ = false;
-    std::error_code missing;
-    if (!std::filesystem::exists(path, missing))
-        return true;
+    std::error_code refused; // not set for a file that is not there
+    if (!std::filesystem::exists(path, refused)) {
+        if (refused) // there maybe: taken for a new one, it would be written over
+            error = "cannot be looked at: " + std::to_string(refused.value());
+        return !refused;
+    }
     std::ifstream file(path, std::ios::binary);
     const std::string bytes(std::istreambuf_iterator<char>(file), {});
     if (!file && !file.eof()) {

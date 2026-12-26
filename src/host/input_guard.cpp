@@ -92,9 +92,11 @@ UINT WINAPI getRawInputData(HRAWINPUT handle, UINT command, LPVOID data, PUINT s
         // What the game would have seen moves the menu's pointer instead.
         const auto& input = *static_cast<RAWINPUT*>(data);
         if (input.header.dwType == RIM_TYPEMOUSE && result >= sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE)) {
-            g_rawMouse = true;
             g_rawSeen = true;
-            if (!(input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+            // Places, not motion (a remote desktop, a tablet): the menu's pointer follows Windows' cursor. Their clicks may
+            // come without that flag, and without motion.
+            if (!(input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) && (input.data.mouse.lLastX || input.data.mouse.lLastY)) {
+                g_rawMouse = true;
                 g_dx += input.data.mouse.lLastX;
                 g_dy += input.data.mouse.lLastY;
             }
@@ -294,7 +296,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     if (message == WM_CLOSE)
         g_closeAsked = true;
-    if (g_blocked && message == WM_MOUSEWHEEL && !g_rawMouse)
+    if (g_blocked && message == WM_MOUSEWHEEL && !g_rawMouse && !g_rawSeen)
         g_wheel += GET_WHEEL_DELTA_WPARAM(wParam);
     // The game's cursor hidden while the menu is open, over the window's inside; given back at the next one after.
     if (message == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {
