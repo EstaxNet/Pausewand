@@ -16,6 +16,7 @@
 #include "core/i18n.hpp"
 #include "unreal/manifest.hpp"
 #include "core/manifest_syntax.hpp"
+#include "chrome/manifest.hpp"
 #include "cry/manifest.hpp"
 #include "memory/manifest.hpp"
 #include "red3/manifest.hpp"
@@ -96,6 +97,8 @@ std::string parsed(std::string_view text, const std::string& engine)
         read = xm::red4::parseManifest(text, error).has_value();
     else if (engine == "memory")
         read = xm::memory::parseManifest(text, error).has_value();
+    else if (engine == "chrome")
+        read = xm::chrome::parseManifest(text, error).has_value();
     else
         return "no kit for engine \"" + engine + "\"";
     return read ? "" : error.empty() ? "refused" : error;

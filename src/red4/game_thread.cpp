@@ -5,52 +5,26 @@
 
 #include "core/detour.hpp"
 #include "core/executable.hpp"
+#include "core/tick_queue.hpp"
 #include "red4/engine.hpp" // ticking, stalls: the kit's
 
-#include <atomic>
-#include <condition_variable>
 #include <cwchar>
-#include <deque>
 #include <format>
-#include <memory>
 #include <mutex>
+#include <utility>
 
 namespace xm::red4 {
 namespace {
 
-std::mutex g_workLock;
-std::condition_variable g_workDone;
-std::deque<std::function<void()>> g_work;
-std::uint64_t g_ticks = 0; // ticks since the hook: none, the game is not running yet
-std::chrono::steady_clock::time_point g_lastTick; // under g_workLock
-std::atomic<unsigned> g_stalls{0};
-constexpr auto kStall = std::chrono::seconds(2); // no tick for this long: a load, a menu, the game paused
+TickQueue g_queue;
 using Tick = bool (*)(void*, void*);
 Tick g_tick = nullptr; // the tick our vtable entry replaced; null when the function itself is detoured
 bool g_hooked = false; // the kit's work runs in the game, either way (hookTick's lock)
 
-void ticked()
-{
-    std::deque<std::function<void()>> work;
-    {
-        const std::lock_guard guard(g_workLock);
-        const auto now = std::chrono::steady_clock::now();
-        if (g_ticks && now - g_lastTick > kStall)
-            ++g_stalls;
-        g_lastTick = now;
-        ++g_ticks;
-        work.swap(g_work);
-    }
-    for (auto& job : work)
-        job();
-    if (!work.empty())
-        g_workDone.notify_all();
-}
-
 bool tick(void* state, void* app)
 {
     const bool result = g_tick(state, app);
-    ticked();
+    g_queue.ticked();
     return result;
 }
 
@@ -89,7 +63,7 @@ std::string hookTick(std::uintptr_t onTick)
     // A mod loader took the entry (RED4ext puts its own functions in the state's vtable, and calls OnTick from them): the
     // function itself, which works beside a detour another mod made there (Cyber Engine Tweaks).
     if (!slot) {
-        const std::string failed = detour::callAfter(onTick, [](void*) { ticked(); });
+        const std::string failed = detour::callAfter(onTick, [](void*) { g_queue.ticked(); });
         g_hooked = failed.empty();
         return failed.empty() ? "" : "no vtable entry points at the running state's OnTick, and it cannot be detoured: " + failed;
     }
@@ -106,40 +80,17 @@ std::string hookTick(std::uintptr_t onTick)
 
 bool onGameThread(std::function<void()> job, std::chrono::milliseconds timeout, std::string& error)
 {
-    enum class State { queued, running, done, cancelled };
-    auto state = std::make_shared<State>(State::queued);
-    std::unique_lock guard(g_workLock);
-    g_work.push_back([job = std::move(job), state] {
-        {
-            const std::lock_guard lock(g_workLock);
-            if (*state == State::cancelled)
-                return;
-            *state = State::running;
-        }
-        job();
-        const std::lock_guard lock(g_workLock);
-        *state = State::done;
-    });
-    if (g_workDone.wait_for(guard, timeout, [&] { return *state == State::done; }))
-        return true;
-    if (*state == State::running) {
-        g_workDone.wait(guard, [&] { return *state == State::done; });
-        return true;
-    }
-    *state = State::cancelled;
-    error = g_ticks ? "the game did not tick in time" : "the game is not running yet";
-    return false;
+    return g_queue.run(std::move(job), timeout, error);
 }
 
 bool ticking()
 {
-    const std::lock_guard guard(g_workLock);
-    return g_ticks && std::chrono::steady_clock::now() - g_lastTick < kStall;
+    return g_queue.ticking();
 }
 
 unsigned stalls()
 {
-    return g_stalls.load();
+    return g_queue.stalls();
 }
 
 } // namespace xm::red4

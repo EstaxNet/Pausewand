@@ -25,7 +25,7 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_compile_options(imgui PRIVATE /W0)
 
-add_library(xm_core STATIC src/core/anticheat.cpp src/core/build.cpp src/core/detour.cpp src/core/manifest_syntax.cpp src/core/menu.cpp src/core/mod_loader.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/scripts.cpp src/core/i18n.cpp src/core/log_codes.cpp src/core/theme.cpp src/core/utf16_text.cpp src/core/weights.cpp)
+add_library(xm_core STATIC src/core/anticheat.cpp src/core/build.cpp src/core/detour.cpp src/core/manifest_syntax.cpp src/core/menu.cpp src/core/mod_loader.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/scripts.cpp src/core/i18n.cpp src/core/log_codes.cpp src/core/theme.cpp src/core/tick_queue.cpp src/core/utf16_text.cpp src/core/weights.cpp)
 target_include_directories(xm_core PUBLIC src)
 
 # Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).
@@ -177,6 +177,16 @@ target_link_libraries(xm_memory PUBLIC xm_core)
 pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/marks.cpp modules/memory_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/memory_values/free_camera.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(memory_values PRIVATE xm_core xm_memory xm_pack xm_cry) # xm_cry: its decoder of pixels, for the pictures
 
+# Chrome Engine kit: the functions the engine's library exports, called on the game's thread, and its manifests (src/chrome).
+add_library(xm_chrome STATIC src/chrome/manifest.cpp src/chrome/engine.cpp)
+target_include_directories(xm_chrome PUBLIC src)
+target_link_libraries(xm_chrome PUBLIC xm_core xm_memory) # xm_memory: the base and hold lines, read the same
+target_compile_definitions(xm_chrome PRIVATE NOMINMAX)
+
+# Player module for Chrome Engine games: the same pages, from a manifest of a few signatures and lists.
+pausewand_player_module(chrome_values modules/chrome_values/chrome_values.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+target_link_libraries(chrome_values PRIVATE xm_core xm_chrome xm_pack)
+
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
 pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/cry_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack winmm) # winmm: the free camera's timer precision
@@ -193,10 +203,10 @@ enable_testing()
 
 # A game's manifest and translations read as the kits read them, without the game (tools/pwcheck).
 add_executable(pwcheck tools/pwcheck/pwcheck.cpp)
-target_link_libraries(pwcheck PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory)
+target_link_libraries(pwcheck PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory xm_chrome)
 
 add_executable(core_tests tests/core_tests.cpp modules/unreal_values/rows.cpp modules/common/map_tiles.cpp)
-target_link_libraries(core_tests PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory xm_pack xm_store)
+target_link_libraries(core_tests PRIVATE xm_core xm_unreal xm_cry xm_red3 xm_red4 xm_memory xm_chrome xm_pack xm_store)
 target_compile_definitions(core_tests PRIVATE NOMINMAX)
 target_include_directories(core_tests PRIVATE sdk)
 add_test(NAME core COMMAND core_tests)

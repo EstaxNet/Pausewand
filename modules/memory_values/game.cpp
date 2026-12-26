@@ -9,6 +9,7 @@
 #include "memory/manifest.hpp"
 #include "core/detour.hpp"
 #include "core/utf16_text.hpp"
+#include "../common/found_bases.hpp"
 #include "../common/module.hpp"
 
 #include <pausewand.h>
@@ -37,30 +38,6 @@ namespace game {
 using xm::modules::g_host;
 using xm::modules::say;
 const xm::memory::Manifest* g_manifest = nullptr;
-
-
-
-
-// ---- The game's memory, read and written through the process's own handle: a page that is not there (an object
-// freed meanwhile) fails the call instead of crashing the game.
-
-bool readBytes(std::uintptr_t address, void* out, std::size_t size)
-{
-    SIZE_T done = 0;
-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, size, &done) && done == size;
-}
-
-bool writeBytes(std::uintptr_t address, const void* in, std::size_t size)
-{
-    SIZE_T done = 0;
-    return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), in, size, &done) && done == size;
-}
-
-std::optional<std::uintptr_t> readPointer(std::uintptr_t address)
-{
-    std::uintptr_t pointer = 0;
-    return readBytes(address, &pointer, sizeof(pointer)) ? std::optional(pointer) : std::nullopt;
-}
 
 // ---- The game's own thread (tick line): jobs run there, before the tick function the game calls often, once it is
 // detoured (core/detour); else on the worker, beside the game.
@@ -150,42 +127,18 @@ void onGameThread(std::function<void()> job, bool always)
 // ---- Bases: each signature looked for in the executable's code (the host's find); again every few seconds until all
 // are found or kBasesSaid went by (some games put parts of their code in place only once they run).
 
-// One per base line, 0 not found yet: written once by the worker, read by the render thread too (each atomic).
-std::unique_ptr<std::atomic<std::uintptr_t>[]> g_bases;
+xm::modules::FoundBases g_bases;
 
 constexpr auto kBasesRetry = std::chrono::seconds(5);
 constexpr auto kBasesSaid = std::chrono::minutes(2); // still missing after this long: given up, said once in the log
-
-// The bases not found yet looked for once more; true when all are found.
-bool findBases()
-{
-    const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    bool all = true;
-    for (std::size_t i = 0; i < g_manifest->bases.size(); ++i) {
-        if (g_bases[i])
-            continue;
-        const xm::memory::Base& base = g_manifest->bases[i];
-        const std::uintptr_t match = g_host->find(base.signature.c_str());
-        std::int32_t displacement = 0;
-        if (!match || !readBytes(match + base.displacement, &displacement, sizeof(displacement))) {
-            all = false;
-            continue;
-        }
-        g_bases[i] = base.code ? match : xm::memory::baseAddress(match, base, displacement); // its rows work from now on
-        say(std::format("base {}: at +{:#x}", base.name, g_bases[i] - image));
-    }
-    return all;
-}
 
 // The bases looked for until all are found; those missing after kBasesSaid said once (their rows do nothing).
 void findAllBases(const std::function<void()>& meanwhile)
 {
     const auto giveUp = std::chrono::steady_clock::now() + kBasesSaid;
-    while (!findBases()) {
+    while (!g_bases.look([](const std::string& signature) { return g_host->find(signature.c_str()); })) {
         if (std::chrono::steady_clock::now() >= giveUp) {
-            for (std::size_t i = 0; i < g_manifest->bases.size(); ++i)
-                if (!g_bases[i])
-                    say("base " + g_manifest->bases[i].name + ": its signature is not in this game's executable (a game update?)");
+            g_bases.sayMissing();
             break;
         }
         xm::modules::g_work.runAll(); // a click meanwhile answered now (the position not read yet), not minutes later
@@ -194,19 +147,14 @@ void findAllBases(const std::function<void()>& meanwhile)
     }
 }
 
-// The base line named so: its address, 0 before it is found or without such a line.
 std::uintptr_t baseNamed(const std::string& name)
 {
-    const auto& bases = g_manifest->bases;
-    const auto found = std::ranges::find(bases, name, &xm::memory::Base::name);
-    return found == bases.end() ? 0 : g_bases[static_cast<std::size_t>(found - bases.begin())].load();
+    return g_bases.named(name);
 }
 
-// Where a place lies now; none before its base is found, or while the game has not made it.
 std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place)
 {
-    const std::uintptr_t base = baseNamed(place.base);
-    return base ? xm::memory::follow(base, place, readPointer) : std::nullopt;
+    return g_bases.addressOf(place);
 }
 
 std::optional<std::uint32_t> valueAt(const xm::memory::Place& place, xm::memory::Kind kind)
@@ -339,7 +287,7 @@ std::optional<GameFunction> gameFunction(const std::string& base, const xm::memo
 
 void makeBases()
 {
-    g_bases = std::make_unique<std::atomic<std::uintptr_t>[]>(g_manifest->bases.size());
+    g_bases.of(g_manifest->bases);
 }
 
 void setWorkerThread()

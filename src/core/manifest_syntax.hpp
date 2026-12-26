@@ -219,6 +219,9 @@ inline double rangeCount(double lowest, double highest, double step)
     return std::round((highest - lowest) / step) + 1;
 }
 
+// A text's words, cut at its spaces (quotes not looked at: row and setting read those).
+std::vector<std::string> wordsOf(const std::string& text);
+
 // A comma-separated list's parts ("a,b,c"), in order; none when one is empty ("a,,b", "a,", "").
 std::optional<std::vector<std::string_view>> commaParts(std::string_view text);
 

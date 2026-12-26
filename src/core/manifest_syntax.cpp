@@ -15,6 +15,7 @@
 #include <cctype>
 #include <cmath>
 #include <format>
+#include <iterator>
 #include <ranges>
 #include <sstream>
 #include <utility>
@@ -360,6 +361,12 @@ std::optional<Setting> setting(std::string_view rest, std::string& error)
     if (any && !ended())
         return std::nullopt;
     return parsed;
+}
+
+std::vector<std::string> wordsOf(const std::string& text)
+{
+    std::istringstream in(text);
+    return {std::istream_iterator<std::string>(in), {}};
 }
 
 std::optional<std::vector<std::string_view>> commaParts(std::string_view text)

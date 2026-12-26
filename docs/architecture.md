@@ -248,7 +248,7 @@ engine's reflection for what a command cannot give (`src/red3/`, [REDengine 3 ma
 
 ## 9. What the engine modules share
 
-The five engine modules differ in how they read a game, not in what the player sees. `modules/common/` holds what they
+The six engine modules differ in how they read a game, not in what the player sees. `modules/common/` holds what they
 share, compiled into each, over what `src/core/manifest_syntax` gives every manifest reader: `ManifestHeader`, the base
 each kit's `Manifest` derives from (game, engine, versions, theme, descriptions, sections), the grammar of a row, and
 `fill`, which puts values in a line's `{name}` marks.
@@ -267,18 +267,21 @@ each kit's `Manifest` derives from (game, engine, versions, theme, descriptions,
 - **Item pictures and details** (`pictures`, `item_details`): pictures decoded once and handed to the menu the first
   time a tile shows them; the text beside a tile, weight, value and description.
 - **What a grid shows and what a switch holds** (`grid_refresh`, `held_value`): the items carried, read again while their
-  grid is open; a value kept at a line's while its switch is on, the game's own given back after.
+  grid is open; a value kept at a line's while its switch is on, the game's own given back after (`held_place`: at an
+  address in memory, for the kits whose lines give places, counted from the bases `found_bases` finds by signature).
 - **Choices given through a command** (`given_choice`): when the game's speed or a factor is given, given again after a
   load, and tried again once refused.
 - **Saved positions, field of view and free camera** (`positions`, `fov`, `free_camera`): a move from the Map tab keeps
   the way back too.
 
 These parts are values and functions a kit uses, not classes it derives from: the kits have no common way to move the
-character or the camera (one thread or two, a call or a write), so a common base would only hold exceptions. Under them,
-`src/core/` holds what the runtime uses as well: `executable` (a loaded module's sections and code), `text_pieces` (a
-text cut at a separator, an XML attribute). REDengine 4's own lower side (`src/red4/layout`, `native`, `game_thread`:
-the engine's offsets, its guarded calls, work run on the game's thread) stands apart from its `engine`, for tools that
-read such a game without the kit.
+character or the camera (one thread or two, a call or a write), so a common base would only hold exceptions. Under
+them, `src/core/` holds what the runtime uses as well: `executable` (a loaded module's sections and code),
+`text_pieces` (a text cut at a separator, an XML attribute), `tick_queue` (work run on the game's thread, at the
+function a kit detours there), `own_memory` (reads and writes a freed page fails rather than crashes), `guarded` (a
+call whose fault is caught) and `class_layout` (one part of an object from another, through the records the compiler
+left). REDengine 4's own lower side (`src/red4/layout`, `native`, `game_thread`: the engine's offsets, its guarded
+calls, work run on the game's thread) stands apart from its `engine`, for tools that read such a game without the kit.
 
 ## 10. Sealed packs
 

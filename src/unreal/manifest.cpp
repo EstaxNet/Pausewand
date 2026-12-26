@@ -232,8 +232,7 @@ bool databaseName(const std::string& name)
 // A map pins line's words (as its inner line) into the map's; false when one is missing or wrong.
 bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
 {
-    std::istringstream parts(rest);
-    const std::vector<std::string> w{std::istream_iterator<std::string>(parts), {}};
+    const std::vector<std::string> w = syntax::wordsOf(rest);
     constexpr std::size_t kWithState = 5; // the database, class, function, done=, known=
     constexpr std::size_t kWithSave = 7;  // the database, the save's property, its table, class, functions, done=, known=
     if (!w.empty() && (w.size() == 1 || w.size() == kWithState || w.size() == kWithSave) && w[0].starts_with(ManifestWorldMap::kDatabase) &&
@@ -318,8 +317,7 @@ bool hexId(std::string_view text, std::size_t digits)
 // A worldmap line's words after its kind; none when one is missing or wrong.
 std::optional<ManifestWorldMap> worldMapOf(const std::string& rest)
 {
-    std::istringstream parts(rest);
-    std::vector<std::string> words{std::istream_iterator<std::string>(parts), {}};
+    std::vector<std::string> words = syntax::wordsOf(rest);
     std::vector<double> floors;
     constexpr std::string_view kFloors = "floors=";
     if (const auto given = std::ranges::find_if(words, [&](const std::string& word) { return word.starts_with(kFloors); }); given != words.end()) {
@@ -1421,8 +1419,7 @@ bool readSpot(std::string_view row, const std::string& label, ManifestWorldMap& 
 bool readMapLine(const std::string& key, const std::string& rest, Manifest& manifest)
 {
     if (key == "marker") {
-        std::istringstream parts(rest);
-        std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
+        std::vector<std::string> fields = syntax::wordsOf(rest);
         if (fields.size() < 2 || fields.size() == 3)
             return false;
         ManifestMarker marker{.objectClass = fields[0], .record = markerRecord(fields[1])};
@@ -2244,8 +2241,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("gameversion <class>[:<object name>] <text or string field>");
             manifest.gameVersion = std::pair{objectClass, field};
         } else if (key == "artwork") {
-            std::istringstream parts(rest);
-            std::vector<std::string> fields{std::istream_iterator<std::string>(parts), {}};
+            std::vector<std::string> fields = syntax::wordsOf(rest);
             ManifestArtwork artwork;
             if (fields.size() < 2 || !parseOffsets(fields, 1, artwork.offsets))
                 return bad("artwork <texture path> <hex offsets 0x...>");

@@ -40,8 +40,7 @@ constexpr std::size_t kGuidLength = 36;
 // A worldmap line's words after its kind; none when one is missing or wrong.
 std::optional<WorldMap> worldMapOf(const std::string& rest)
 {
-    std::istringstream in(rest);
-    std::vector<std::string> words{std::istream_iterator<std::string>(in), {}};
+    std::vector<std::string> words = syntax::wordsOf(rest);
     if (words.empty())
         return std::nullopt;
     WorldMap map{.label = words[0]};

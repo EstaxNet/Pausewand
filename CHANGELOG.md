@@ -11,6 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- A sixth kit, for Techland's C-Engine (Chrome): switches, saved positions, characters summoned, the overlay, the time of day and the weather, from a manifest (`engine chrome`, `docs/chrome.md`).
 - CryEngine kit: a `switch` can raise a flag the game's Lua can only ask about (`+flag <class> <ask>/<set> <Lua>`).
 - Unreal kit: a button's argument can be one object of a list, by its place (`{object:Class>List[2]}`).
 - Unreal kit: an `each` line can call the game's own code by its address in the executable (`exe:0x...`), with numbers kept in the object acted on (`{this>+0x...}`).

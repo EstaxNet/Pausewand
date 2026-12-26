@@ -4,9 +4,9 @@
 #include "cry/script.hpp"
 
 #include "core/executable.hpp"
+#include "core/guarded.hpp"
 
 #include <windows.h>
-#include <psapi.h>
 
 #include <Zydis/Zydis.h>
 
@@ -522,27 +522,10 @@ bool runChunk(LuaState* lua, const std::string& source, std::string& out)
     return status == 0;
 }
 
-// Native work run under structured exception handling: engine code called the way a guess of its layout says (a
-// game updated since) faults here, not in the game's own frame. Apart: __try takes no objects to unwind.
-void invokeNative(void* work)
-{
-    (*static_cast<const std::function<void()>*>(work))();
-}
-
-bool guarded(void (*call)(void*), void* work)
-{
-    __try {
-        call(work);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
 void execute(void* scriptSystem, LuaState* lua, Job& job)
 {
     if (job.native) {
-        job.ok = guarded(invokeNative, &job.native);
+        job.ok = guarded(job.native);
         return;
     }
     std::uint8_t* const devMode = job.devMode ? devModeFlag(scriptSystem) : nullptr;
@@ -656,13 +639,12 @@ std::string install(const char* module)
         const HMODULE handle = GetModuleHandleA(module);
         return handle ? installIn(handle) : std::format("{} is not loaded", module);
     }
-    HMODULE modules[1024];
-    DWORD bytes = 0;
-    if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &bytes))
+    const std::vector<HMODULE> modules = executable::modules();
+    if (modules.empty())
         return "the process's modules cannot be listed";
     std::string last = "no CScriptSystem in any module";
-    for (DWORD i = 0; i < bytes / sizeof(HMODULE); ++i) {
-        const std::string error = installIn(modules[i]);
+    for (const HMODULE library : modules) {
+        const std::string error = installIn(library);
         if (error.empty())
             return "";
         if (error != "no CScriptSystem")

@@ -20,7 +20,7 @@
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/factor_choice.hpp"
-#include "../common/held_value.hpp"
+#include "../common/held_place.hpp"
 #include "../common/rate_names.hpp"
 #include "../common/fov.hpp"
 #include "../common/sections.hpp"
@@ -79,21 +79,7 @@ void applyHolds()
         const xm::memory::Hold& line = g_manifest->holds[i];
         HeldState& held = g_held[i];
         const bool on = std::atomic_ref(held.follows ? *held.follows : held.on).load() && (!line.menuOpen || g_menuHolds);
-        if (!line.bits) {
-            held.value.pass(on, line.value, [&] { return valueAt(line.place, line.kind); },
-                            [&](std::uint32_t value) { return setValue(line.place, line.kind, value); }, line.off);
-            continue;
-        }
-        // A bit:<n>[,<n>...] hold: only those bits kept set, the byte's others as they are.
-        const std::uint32_t mask = line.bits;
-        const auto byte = [&] { return valueAt(line.place, xm::memory::Kind::Byte); };
-        if (!byte())
-            continue; // not there (a load, its owner away): switched off meanwhile, the bits' own states are given back once it is
-        held.value.pass(on, mask, [&] { return byte().transform([&](std::uint32_t now) { return now & mask; }); },
-                        [&](std::uint32_t bits) {
-                            const auto now = byte();
-                            return now && setValue(line.place, xm::memory::Kind::Byte, (*now & ~mask) | bits);
-                        });
+        xm::modules::holdAt(line, held.value, on, addressOf);
     }
 }
 

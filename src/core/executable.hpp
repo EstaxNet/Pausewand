@@ -7,13 +7,27 @@
 // place. Header only; for sources that include windows.h without its min and max macros.
 
 #include <windows.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace xm::executable {
+
+// Every module of this process; none when Windows does not list them.
+inline std::vector<HMODULE> modules()
+{
+    constexpr std::size_t kMostModules = 1024;
+    std::vector<HMODULE> all(kMostModules);
+    DWORD bytes = 0;
+    if (!EnumProcessModules(GetCurrentProcess(), all.data(), static_cast<DWORD>(all.size() * sizeof(HMODULE)), &bytes))
+        bytes = 0;
+    all.resize(std::min<std::size_t>(all.size(), bytes / sizeof(HMODULE))); // `bytes`: what all would take
+    return all;
+}
 
 // The game's executable, or another module by its name; 0 when it is not loaded.
 inline std::uintptr_t base(const wchar_t* module = nullptr)

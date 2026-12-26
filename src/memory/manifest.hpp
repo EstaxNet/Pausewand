@@ -682,6 +682,13 @@ struct Manifest : syntax::ManifestHeader {
 // not read, a place naming no base line.
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
 
+// The lines another kit reads the same way (chrome/manifest): a place's words, "Flags+C" or "Data 8 6C"; a base line's
+// rest, its name none of `bases`; a hold line's. None when it does not read (with `why`, a hold's `usage` too).
+std::optional<Place> placeOf(const std::vector<std::string>& words);
+inline constexpr std::string_view kBaseUsage = "base <name> [disp=<n>] [next=<n>] [+code] <signature>";
+std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bases, std::string& why);
+std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why);
+
 // The address a place leads to: `start` (its base's address) plus its offset, then for each hop the pointer read
 // there plus the hop. None when a read fails or a pointer is null (the game has not made the object yet).
 std::optional<std::uintptr_t> follow(std::uintptr_t start, const Place& place,

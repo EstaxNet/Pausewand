@@ -57,6 +57,9 @@
 #include "../modules/common/work_queue.hpp"
 #include "../modules/unreal_values/place_bytes.hpp"
 #include "../modules/unreal_values/rows.hpp"
+#include "chrome/manifest.hpp"
+#include "core/class_layout.hpp"
+#include "core/tick_queue.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/outline.hpp"
 #include "unreal/containers.hpp"
@@ -5156,6 +5159,129 @@ static void memoryManifest()
     CHECK(!xm::memory::parseManifest("exe G.exe\nengine memory\n", error) && error.contains("game"));
 }
 
+// The Chrome kit's manifest: what each line gives, and each mistake refused where it is read.
+static void chromeManifest()
+{
+    std::string error;
+    const std::string bases = "base Hero 48 8B 05 ?? ?? ?? ??\nbase World 48 8B 0D ?? ?? ?? ??\nbase Move +code 48 89\n";
+    const auto chromeLines = [&](const std::string& lines) {
+        return xm::chrome::parseManifest("game G\nexe G.exe\nengine chrome\n" + bases + lines, error);
+    };
+    const auto parsed = chromeLines("position Hero 0\nteleport Move\nsummoner Move\nposition hour=Move day=10/1C World 0\n"
+                                    "hold Safe World 40 10 byte:1\nhold world Still World 0C bit:6\n"
+                                    "summon Beasts \"Big wolf\" Wolf_Big;Tier;Two\nsummon Beasts Bear Bear\n"
+                                    "button world Noon pick=time hour=12\nbutton world Fog pick=weather weather=foggy\n"
+                                    "button Calm weather=natural\n"
+                                    "mark Foes icon=swords class=Creature health=10.20.28/2C +hostile Danger,Angry\n"
+                                    "mark Chests icon=chest class=Box,Crate +treasure Loot Type unless opened=5\n");
+    CHECK(parsed);
+    if (parsed) {
+        CHECK(parsed->holds.size() == 2 && !parsed->holds[0].world && parsed->holds[1].world);
+        CHECK(parsed->position && parsed->teleport == "Move" && parsed->summoner == "Move" && parsed->clock->setHour == "Move" && parsed->clock->place.base == "World" &&
+              parsed->clock->day == 0x10 && parsed->clock->changedDay == 0x1C);
+        CHECK(parsed->summons.size() == 2 && parsed->summons[0].group == "Beasts" && parsed->summons[0].label == "Big wolf" &&
+              parsed->summons[0].character == "Wolf_Big;Tier;Two");
+        CHECK(parsed->buttons.size() == 3 && parsed->buttons[0].world && parsed->buttons[0].pick == "time" && parsed->buttons[0].hour == 12.0f);
+        CHECK(!parsed->buttons[1].hour && parsed->buttons[1].weather == 0);
+        CHECK(!parsed->buttons[2].world && parsed->buttons[2].weather == xm::chrome::kNaturalWeather);
+        const auto& foes = parsed->marks.at(0);
+        CHECK(foes.hostile && !foes.treasure && foes.presets.size() == 2 && foes.presets[0] == "Danger" && foes.presets[1] == "Angry" && foes.classes == std::vector<std::string>{"Creature"});
+        CHECK(foes.health && foes.health->hops == std::vector<std::size_t>({0x10, 0x20}) && foes.health->health == 0x28 && foes.health->most == 0x2C);
+        const auto& chests = parsed->marks.at(1);
+        CHECK(chests.treasure && !chests.hostile && !chests.health && chests.classes.size() == 2 && chests.classes[0] == "Box" && chests.classes[1] == "Crate");
+        CHECK(chests.presets == std::vector<std::string>{"Loot Type"} && chests.unlessField == "opened" && chests.unlessValue == 5);
+    }
+    CHECK(chromeLines("hold Safe World 40 10 byte:1\n"));
+    const auto midnight = chromeLines("position Hero 0\nposition hour=Move day=10/1C World 0\nbutton Midnight hour=0\n");
+    CHECK(midnight && midnight->buttons.at(0).hour == 0.0f && !midnight->buttons[0].world);
+    for (const char* wrong : {
+             "teleport Move\n",                                             // no position
+             "position Hero 0\nteleport Gone\n",                            // a base no line gives
+             "position Hero 0\nsummoner Move\n",                            // nothing to ask it for
+             "position Hero 0\nsummon Beasts Bear Bear\n",                  // nothing to ask
+             "position Hero 0\nsummoner Move\nsummon Beasts Bear Bear;Tier\n", // a preset without its value
+             "position Hero 0\nbutton Noon hour=12\n",                      // no clock
+             "position Hero 0\nposition hour=Move day=10/1C World 0\nbutton Late hour=24\n", // past the day
+             "position Hero 0\nposition hour=Move day=10/1C World 0\nbutton Odd hour=nan\n",
+             "position Hero 0\nposition hour= day=10/1C World 0\n",
+             "position Hero 0\nposition hour=Move day=10/1C\n",
+             "position Hero 0\nposition hour=Move World 0\n",
+             "position Hero 0\nposition hour=Move day=10 World 0\n",
+             "position Hero 0\nposition hour=Move day=10/x World 0\n",
+             "position Hero 0\nmark Foes icon=swords Danger\n",
+             "position Hero 0\nbutton Snow weather=snowy\n",
+             "position Hero 0\nbutton Both\n",
+             "position Hero 0\nbutton Two words weather=clear\n",             // a label unquoted
+             "position Hero 0\nbutton Calm +soft weather=clear\n",
+             "position Hero 0\nbutton Calm pick=never weather=clear\n",
+             "button Calm weather=clear\n", // no position, for each line that needs one
+             "mark Foes icon=swords class=Creature Danger\n",
+             "summoner Move\nsummon Beasts Bear Bear\n",
+             "position Hero 0\nsummoner Move\nsummon Beasts Bear\n",
+             "position Hero 0\nsummoner Move\nsummon Beasts Bear Big Bear\n",
+             "position Hero 0\nteleport\n",
+             "position Hero 0\nteleport Move Move\n",
+             "position Hero 0\nmark Foes icon=nothing class=Creature Danger\n",
+             "position Hero 0\nmark Foes icon=swords class=Creature\n",
+             "position Hero 0\nmark Foes icon=swords class=Creature health=10.28 Danger\n", // no most
+             "position Hero 0\nmark Foes icon=swords class=Creature health=1x/2C Danger\n",
+             "position Hero 0\nmark Foes icon=swords class=Box, Danger\n",
+             "position Hero 0\nmark Foes icon=swords class=Creature Danger unless opened\n",
+             "position Hero 0\nmark Foes icon=swords class=Creature Danger unless =5\n",
+             "nothing known\n",
+         })
+        CHECK(!chromeLines(wrong) && !error.empty());
+    for (const char* wrong : {"game G\nexe G.exe\nengine memory\n", "game G\nengine chrome\n", "exe G.exe\nengine chrome\n"})
+        CHECK(!xm::chrome::parseManifest(wrong, error) && error.contains("chrome"));
+
+    CHECK(xm::chrome::characterName("Character;Bear") == "Bear" && xm::chrome::characterName("Bear").empty());
+    CHECK(xm::chrome::characterName("!Danger;Two;Character;Wolf;Tier;Two") == "Wolf" && xm::chrome::characterName("Tier;Two;Kind;Man").empty());
+}
+
+// Work given to a game's thread: refused until it ticks, done at a tick, the caller told.
+static void tickQueue()
+{
+    using namespace std::chrono_literals;
+    xm::TickQueue queue;
+    std::string error;
+    int done = 0;
+    CHECK(!queue.ticking() && !queue.run([&] { ++done; }, 1ms, error) && !error.empty() && done == 0);
+    queue.ticked();
+    CHECK(queue.ticking() && done == 0); // the one given up on is not done later
+    std::atomic<bool> stop{false};
+    std::thread game([&] {
+        while (!stop)
+            queue.ticked(), std::this_thread::sleep_for(1ms);
+    });
+    CHECK(queue.run([&] { ++done; }, 5s, error) && done == 1);
+    CHECK(queue.run([&] { std::this_thread::sleep_for(100ms), ++done; }, 20ms, error) && done == 2); // started: waited out
+    stop = true;
+    game.join();
+    CHECK(!queue.run([&] { ++done; }, 1ms, error) && done == 2);
+}
+
+class FirstPart {
+public:
+    virtual ~FirstPart() = default;
+    int first = 1;
+};
+class SecondPart {
+public:
+    virtual ~SecondPart() = default;
+    int second = 2;
+};
+class WholeObject : public FirstPart, public SecondPart {};
+
+// One part of an object found from another by its class's name, through what the compiler wrote.
+static void classLayout()
+{
+    WholeObject whole;
+    const auto first = reinterpret_cast<std::uintptr_t>(static_cast<FirstPart*>(&whole));
+    const auto second = reinterpret_cast<std::uintptr_t>(static_cast<SecondPart*>(&whole));
+    CHECK(xm::class_layout::baseOf(second, "FirstPart") == first && xm::class_layout::baseOf(first, "SecondPart") == second);
+    CHECK(xm::class_layout::baseOf(second, "Unknown") == 0 && xm::class_layout::baseOf(0, "FirstPart") == 0);
+}
+
 static void red3Manifest()
 {
     std::string error;
@@ -6662,6 +6788,9 @@ int main()
     unrealContainers();
     playScript();
     cryManifest();
+    chromeManifest();
+    tickQueue();
+    classLayout();
     cryPakAndPictures();
     bugReport();
     overlayRules();

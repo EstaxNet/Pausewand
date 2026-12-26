@@ -17,7 +17,6 @@
 #include <map>
 #include <initializer_list>
 #include <limits>
-#include <sstream>
 #include <utility>
 
 namespace xm::memory {
@@ -133,6 +132,8 @@ auto takeLast(std::vector<std::string>& words, Read read) -> decltype(read(words
     return taken;
 }
 
+} // namespace
+
 // A place's words, "Flags+C" or "Data 8 6C"; nothing when a word is not a name or hexadecimal.
 std::optional<Place> placeOf(const std::vector<std::string>& words)
 {
@@ -159,14 +160,7 @@ std::optional<Place> placeOf(const std::vector<std::string>& words)
     return place;
 }
 
-std::vector<std::string> wordsOf(std::string_view text)
-{
-    std::istringstream in{std::string(text)};
-    std::vector<std::string> words;
-    for (std::string word; in >> word;)
-        words.push_back(word);
-    return words;
-}
+namespace {
 
 constexpr std::string_view kPlaceUsage = "<base>[+<hex>] [<hex>]...";
 
@@ -263,7 +257,7 @@ std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
             return std::nullopt;
         group.captions = *found;
     }
-    const std::vector<std::string> words = wordsOf(row.payload);
+    const std::vector<std::string> words = syntax::wordsOf(row.payload);
     group.table = words.front(); // the payload is never empty
     for (std::size_t i = 1; i < words.size(); ++i) {
         auto filter = filterOf(words[i]);
@@ -395,8 +389,6 @@ std::optional<std::uintptr_t> follow(std::uintptr_t start, const Place& place,
     }
     return at;
 }
-
-constexpr std::string_view kBaseUsage = "base <name> [disp=<n>] [next=<n>] [+code] <signature>";
 
 // A base line's base; none with `why` when it does not read, or names one of `bases` again.
 std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bases, std::string& why)
@@ -578,7 +570,7 @@ std::optional<Raise> raiseOf(const std::string& rest, std::string& why)
         why = "+lower takes no above=";
         return std::nullopt;
     }
-    const std::vector<std::string> words = wordsOf(row->payload);
+    const std::vector<std::string> words = syntax::wordsOf(row->payload);
     if (words.size() < 2) {
         why = "a table and at least one field";
         return std::nullopt;
@@ -941,7 +933,7 @@ std::optional<HoldMax> holdMaxOf(const syntax::Row& row, std::string& why)
         return std::nullopt;
     const auto max = wholeNumber<std::uint32_t>(row.option("max"), 16);
     const auto count = wholeNumber<std::uint32_t>(row.option("count"));
-    const auto place = max && count && *count >= 1 && *count <= kMostInts ? placeOf(wordsOf(row.payload)) : std::nullopt;
+    const auto place = max && count && *count >= 1 && *count <= kMostInts ? placeOf(syntax::wordsOf(row.payload)) : std::nullopt;
     if (!place)
         return std::nullopt;
     return HoldMax{row.label, *place, *max, *count};
@@ -957,7 +949,7 @@ std::optional<Regen> regenOf(const syntax::Row& row, std::string& why)
     auto percents = max ? syntax::numbers(row.option("regen")) : std::nullopt;
     if (!percents || std::ranges::any_of(*percents, [](float percent) { return percent <= 0; }))
         return std::nullopt;
-    const auto place = placeOf(wordsOf(row.payload));
+    const auto place = placeOf(syntax::wordsOf(row.payload));
     if (!place)
         return std::nullopt;
     return Regen{row.label, std::move(*percents), *place, *max};
@@ -968,7 +960,7 @@ std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::str
 {
     usage = std::format("hold [world] <label> [off=<n>] {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
     const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"off"}, {"menuopen"}, why);
-    std::vector<std::string> words = row ? wordsOf(row->payload) : std::vector<std::string>{};
+    std::vector<std::string> words = row ? syntax::wordsOf(row->payload) : std::vector<std::string>{};
     if (words.size() < 2)
         return std::nullopt;
     const std::string held = words.back();
@@ -1016,7 +1008,7 @@ std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usa
     if (!row)
         return std::nullopt;
     Multiplier read{.world = row->page == syntax::Page::World, .label = row->label};
-    std::vector<std::string> words = wordsOf(row->payload);
+    std::vector<std::string> words = syntax::wordsOf(row->payload);
     // A table's fields, then (with from=) the filters on the rows of from='s table.
     const auto filtersAt = std::ranges::find_if(words, [](const std::string& word) { return word.contains('='); });
     std::vector<ItemFilter> filters;
@@ -1072,7 +1064,7 @@ std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
     constexpr std::string_view kMenuPage = "pausewand ";
     const bool pausewand = rest.starts_with(kMenuPage);
     const auto row = syntax::row(pausewand ? rest.substr(kMenuPage.size()) : rest, pausewand ? syntax::Pages::Player : syntax::Pages::PlayerOrWorld, why);
-    const std::vector<std::string> words = row ? wordsOf(row->payload) : std::vector<std::string>{};
+    const std::vector<std::string> words = row ? syntax::wordsOf(row->payload) : std::vector<std::string>{};
     if (!row || !syntax::onlyKnown(*row, {}, {"menuopen", "fullwidth"}, why) || words.size() < 2 || words.size() - 1 > kMostBytes)
         return std::nullopt;
     const auto place = placeOf({words.front()});
@@ -1316,7 +1308,7 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
         const std::string usage = "+table map=<hex> position=<hex> [name=<hex>:<category>] [region=<hex>:<category>] <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
         const auto map = wholeNumber<std::uint32_t>(row->option("map"), 16);
         const auto position = wholeNumber<std::uint32_t>(row->option("position"), 16);
-        const std::vector<std::string> words = wordsOf(row->payload);
+        const std::vector<std::string> words = syntax::wordsOf(row->payload);
         // name= and region=: a text id's place and its category; none without the option, false when it is wrong.
         const auto textAt = [&](const char* option, std::optional<std::uint32_t>& at, int& category) {
             const std::string text = row->option(option);
@@ -1350,7 +1342,7 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
         return std::nullopt;
     }
     if (row->flags.contains("asset")) { // objects, not characters: their names' prefixes, none of the characters' flags
-        mark.assets = wordsOf(row->payload);
+        mark.assets = syntax::wordsOf(row->payload);
         if (row->flags.size() != 1 || mark.icon.empty() || mark.assets.empty()) {
             why = "+asset <prefix>... with an icon, and no other flag";
             return std::nullopt;
@@ -1359,7 +1351,7 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
     }
     if (row->flags.contains("gather")) { // the objects to gather: their names' prefixes, or * for the rest
         mark.gather = true;
-        mark.assets = wordsOf(row->payload);
+        mark.assets = syntax::wordsOf(row->payload);
         if (row->flags.size() != 1 || mark.icon.empty() || !takeRest(mark.assets)) {
             why = "+gather <prefix>...|* with an icon, and no other flag";
             return std::nullopt;
@@ -1369,7 +1361,7 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
     if (row->flags.contains("treasure")) { // the treasures not taken: their objects' names' prefixes, or * for the rest
         mark.treasure = true;
         const std::string usage = "+treasure <prefix>...|* [byte@<hex>=<n>,...|u16@<hex>=<n>,...] with an icon, and no other flag";
-        for (const std::string& word : wordsOf(row->payload)) {
+        for (const std::string& word : syntax::wordsOf(row->payload)) {
             if (word.find('@') == std::string::npos) {
                 mark.assets.push_back(word);
                 continue;
@@ -1398,7 +1390,7 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
         why = "an icon";
         return std::nullopt;
     }
-    for (const std::string& word : wordsOf(row->payload)) {
+    for (const std::string& word : syntax::wordsOf(row->payload)) {
         const auto filter = rowFilter(word);
         if (!filter) {
             why = word + ": byte@<hex>=<n>,... or u16@<hex>=<n>,...";
@@ -1516,7 +1508,7 @@ constexpr std::string_view kMapFramesUsage = "map frames <Table> from=<hex>:<hex
 
 std::optional<Manifest::MapFrames> mapFramesOf(const std::string& rest, std::string& why)
 {
-    const std::vector<std::string> words = wordsOf(rest);
+    const std::vector<std::string> words = syntax::wordsOf(rest);
     constexpr std::size_t kWords = 3; // the table, from=, to=
     // An offset pair "<key>=<hex>:<hex>"; none when the word is not one.
     const auto pair = [&](std::size_t k, std::string_view key) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
@@ -1698,7 +1690,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto row = syntax::row(rest, pages, options, flags, why);
             if (!row)
                 return std::nullopt;
-            std::vector<std::string> words = wordsOf(row->payload);
+            std::vector<std::string> words = syntax::wordsOf(row->payload);
             return std::pair{std::move(*row), std::move(words)};
         };
         // The place those words give, its base kept to be checked once every base line is in.
@@ -1784,7 +1776,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                                                      : key == "located" ? &manifest.located
                                                      : key == "title"   ? &manifest.title
                                                                         : nullptr) {
-            std::vector<std::string> words = wordsOf(rest);
+            std::vector<std::string> words = syntax::wordsOf(rest);
             constexpr std::string_view kTile = "tile=";
             if (key == "area" && !words.empty() && words.front().starts_with(kTile)) {
                 const auto size = wholeNumber<std::uint32_t>(std::string_view(words.front()).substr(kTile.size()));
@@ -1825,13 +1817,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::format("{} {}", key, kPlaceUsage));
             *own = *place;
         } else if (key == "messages" || key == "params") {
-            const auto place = placed(wordsOf(rest));
+            const auto place = placed(syntax::wordsOf(rest));
             if (!place)
                 return bad(std::format("{} {}", key, kPlaceUsage));
             (key == "messages" ? manifest.messages : manifest.params) = *place;
         } else if (key == "give") {
             const std::string usage = std::format("give <function> {}", kPlaceUsage);
-            std::vector<std::string> words = wordsOf(rest);
+            std::vector<std::string> words = syntax::wordsOf(rest);
             if (words.size() < 2)
                 return bad(usage);
             manifest.giveFunction = words.front();
@@ -1842,14 +1834,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.giveManager = *place;
             placeBases.emplace_back(line.number, manifest.giveFunction);
         } else if (key == "camera") {
-            auto camera = cameraOf(wordsOf(rest), why);
+            auto camera = cameraOf(syntax::wordsOf(rest), why);
             if (!camera)
                 return bad(std::string(kCameraUsage));
             placeBases.emplace_back(line.number, camera->place.base);
             manifest.camera = std::move(*camera);
         } else if (key == "freecameraactions") {
             // <place> up:<bit> down:<bit> fast:<bit>, each bit 0 to 63, any of them.
-            std::vector<std::string> words = wordsOf(rest);
+            std::vector<std::string> words = syntax::wordsOf(rest);
             FreeCamera& camera = manifest.freeCamera ? *manifest.freeCamera : manifest.freeCamera.emplace();
             constexpr int kBitsInRequests = 64;
             const std::pair<std::string_view, int*> kNamed[] = {{"up:", &camera.up}, {"down:", &camera.down}, {"fast:", &camera.fast}};
@@ -1869,7 +1861,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::format("freecamera actions {} [up:<bit>] [down:<bit>] [fast:<bit>]", kPlaceUsage));
             camera.actions = *place;
         } else if (key == "freecamera" || key == "freecameramove" || key == "freecamerahold") {
-            std::vector<std::string> words = wordsOf(rest);
+            std::vector<std::string> words = syntax::wordsOf(rest);
             const bool hold = key == "freecamerahold";
             const auto value = hold ? takeLast(words, heldValue) : std::nullopt;
             const auto place = !hold || value ? placed(words) : std::nullopt;
@@ -1882,41 +1874,41 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             else
                 (key == "freecamera" ? camera.view : camera.move) = *place;
         } else if (key == "characters") {
-            auto characters = charactersOf(wordsOf(rest), why);
+            auto characters = charactersOf(syntax::wordsOf(rest), why);
             if (!characters)
                 return bad(std::string(kCharactersUsage));
             placeBases.emplace_back(line.number, characters->list.base);
             manifest.characters = std::move(*characters);
         } else if (key == "assets") {
-            auto assets = assetsOf(wordsOf(rest));
+            auto assets = assetsOf(syntax::wordsOf(rest));
             if (!assets)
                 return bad(std::format("assets {} list=<hex> part=<hex> position=<hex> [gather=<Table>@<hex> gathered=<hex>:<bit>]", kPlaceUsage));
             placeBases.emplace_back(line.number, assets->tree.base);
             manifest.assets = std::move(*assets);
         } else if (key == "eventflags") {
-            auto flags = eventFlagsOf(wordsOf(rest));
+            auto flags = eventFlagsOf(syntax::wordsOf(rest));
             if (!flags)
                 return bad(std::format("eventflags {} divisor=<hex> size=<hex> blocks=<hex> tree=<hex>", kPlaceUsage));
             placeBases.emplace_back(line.number, flags->place.base);
             manifest.eventFlags = std::move(*flags);
         } else if (key == "treasures") {
-            auto treasures = treasuresOf(wordsOf(rest));
+            auto treasures = treasuresOf(syntax::wordsOf(rest));
             if (!treasures)
                 return bad("treasures magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex> [position=<hex>] "
                            "<Table>@<hex>");
             manifest.treasures = std::move(*treasures);
         } else if (key == "foes") {
-            auto foes = foesOf(wordsOf(rest));
+            auto foes = foesOf(syntax::wordsOf(rest));
             if (!foes)
                 return bad(std::string(kFoesUsage));
             manifest.foes = std::move(*foes);
         } else if (key == "foesummon") {
-            auto foeSummon = foeSummonOf(wordsOf(rest));
+            auto foeSummon = foeSummonOf(syntax::wordsOf(rest));
             if (!foeSummon)
                 return bad(std::string(kFoeSummonUsage));
             manifest.foeSummon = std::move(*foeSummon);
         } else if (key == "foepictures") {
-            const std::vector<std::string> words = wordsOf(rest);
+            const std::vector<std::string> words = syntax::wordsOf(rest);
             for (const std::string& word : words) {
                 const std::size_t equal = word.find('=');
                 const auto model = equal != std::string::npos ? wholeNumber<std::uint32_t>(word.substr(0, equal)) : std::nullopt;
@@ -1928,7 +1920,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (words.empty())
                 return bad("foes pictures <model>=<row>...");
         } else if (key == "treasurefiles") {
-            auto files = treasureFilesOf(wordsOf(rest));
+            auto files = treasureFilesOf(syntax::wordsOf(rest));
             if (!files)
                 return bad("treasurefiles <path with {a} {b} {c} {d}> <a's numbers> <b's> <c's> <d's>, each n or n-m, comma-separated (0 to 99)");
             manifest.treasureFiles.push_back(std::move(*files));
@@ -1938,7 +1930,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::string(kMarkUsage));
             manifest.marks.push_back(std::move(*mark));
         } else if (key == "fov") {
-            const std::vector<std::string> words = wordsOf(rest);
+            const std::vector<std::string> words = syntax::wordsOf(rest);
             const auto at = words.size() == 2 ? wholeNumber<std::uint32_t>(words[1], 16) : std::nullopt;
             if (!at)
                 return bad("fov <Table> <hex>");
@@ -1978,13 +1970,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.talkButtons.push_back(std::move(button));
             placeBases.emplace_back(line.number, words.front());
         } else if (key == "talkhandle") {
-            const auto place = placed(wordsOf(rest));
+            const auto place = placed(syntax::wordsOf(rest));
             if (!place)
                 return bad(std::format("talkhandle {}", kPlaceUsage));
             manifest.talkHandle = *place;
             placeBases.emplace_back(line.number, place->base);
         } else if (key == "overlayhide") {
-            std::vector<std::string> words = wordsOf(rest);
+            std::vector<std::string> words = syntax::wordsOf(rest);
             const auto bit = takeLast(words, bitOf);
             const auto place = bit ? placed(words) : std::nullopt;
             if (!place)
@@ -1999,11 +1991,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!row)
                 return bad(std::string(kSummonUsage));
             Summon summon{row->label, {}, {}};
-            if (!placeThenFields(wordsOf(row->payload), summon.place, summon.fields))
+            if (!placeThenFields(syntax::wordsOf(row->payload), summon.place, summon.fields))
                 return bad(std::string(kSummonUsage));
             manifest.summons.push_back(std::move(summon));
         } else if (key == "summonkeep") {
-            const std::vector<std::string> words = wordsOf(rest);
+            const std::vector<std::string> words = syntax::wordsOf(rest);
             const auto whileAt = std::ranges::find(words, "if");
             SummonKeep keep;
             const std::vector<std::string> before(words.begin(), whileAt);
@@ -2030,7 +2022,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.writes.push_back(std::move(write));
         } else if (key == "unsummon") {
             Unsummon unsummon;
-            if (!placeThenFields(wordsOf(rest), unsummon.place, unsummon.fields))
+            if (!placeThenFields(syntax::wordsOf(rest), unsummon.place, unsummon.fields))
                 return bad(std::string(kUnsummonUsage));
             manifest.unsummon = std::move(unsummon);
         } else if (key == "raise") {
@@ -2048,13 +2040,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.items.push_back(std::move(*group));
         } else if (key == "inventory") {
             auto inventory = inventoryOf(rest, why);
-            const auto place = inventory ? placed(wordsOf(inventory->second)) : std::nullopt;
+            const auto place = inventory ? placed(syntax::wordsOf(inventory->second)) : std::nullopt;
             if (!place)
                 return bad(std::string(kInventoryUsage));
             inventory->first.entries = *place;
             manifest.inventory = inventory->first;
         } else if (key == "archives") {
-            manifest.archives = wordsOf(rest);
+            manifest.archives = syntax::wordsOf(rest);
             if (manifest.archives.empty())
                 return bad("archives <name>...");
         } else if (key == "worldmap") {
@@ -2068,24 +2060,24 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(why);
             manifest.mapFrames = std::move(*frames);
         } else if (key == "mapmarker") {
-            auto marker = mapMarkerOf(wordsOf(rest), why);
+            auto marker = mapMarkerOf(syntax::wordsOf(rest), why);
             if (!marker)
                 return bad(why);
             placeBases.emplace_back(line.number, marker->list.base);
             manifest.mapMarker = std::move(*marker);
         } else if (key == "pictures") {
-            const std::vector<std::string> words = wordsOf(rest);
+            const std::vector<std::string> words = syntax::wordsOf(rest);
             if (words.size() != 3 || words[2].find(kIconField) == std::string::npos)
                 return bad("pictures <index> <data> <name with {icon}>");
             manifest.pictures = Manifest::Pictures{words[0], words[1], words[2]};
         } else if (key == "tick") {
-            const std::vector<std::string> words = wordsOf(rest);
+            const std::vector<std::string> words = syntax::wordsOf(rest);
             if (words.size() != 1)
                 return bad("tick <function>");
             manifest.tick = words.front();
             placeBases.emplace_back(line.number, manifest.tick);
         } else if (key == "inventorycount" || key == "storage" || key == "storagecount") {
-            const auto place = placed(wordsOf(rest));
+            const auto place = placed(syntax::wordsOf(rest));
             if (!place)
                 return bad(std::format("{} {}", key, kPlaceUsage));
             (key == "inventorycount" ? manifest.inventoryCount : key == "storage" ? manifest.storage : manifest.storageCount) = *place;

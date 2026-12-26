@@ -8,6 +8,7 @@
 // worker) or in it (the tick line's function). Shared by the module's parts.
 
 #include "../common/module.hpp"
+#include "core/own_memory.hpp"
 #include "memory/manifest.hpp"
 
 #include <pausewand.h>
@@ -54,15 +55,10 @@ constexpr std::array<std::int32_t, 3> itemIdsTried(std::int32_t id)
     return {id, id - id % kLevelIds, id - id % kAffinityIds};
 }
 
-bool readBytes(std::uintptr_t address, void* out, std::size_t size);
-bool writeBytes(std::uintptr_t address, const void* in, std::size_t size);
-std::optional<std::uintptr_t> readPointer(std::uintptr_t address);
-template <typename T>
-std::optional<T> readAs(std::uintptr_t address)
-{
-    T value{};
-    return readBytes(address, &value, sizeof(value)) ? std::optional(value) : std::nullopt;
-}
+using xm::own_memory::readAs;
+using xm::own_memory::readBytes;
+using xm::own_memory::readPointer;
+using xm::own_memory::writeBytes;
 // Whether what is at `data` (a table's row, of that id; a character, id 0) passes every filter of a line.
 inline bool holds(const std::vector<xm::memory::ItemFilter>& filters, std::uint64_t id, std::uintptr_t data)
 {
