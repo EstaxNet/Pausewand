@@ -81,7 +81,7 @@ void applyHolds()
         const bool on = std::atomic_ref(held.follows ? *held.follows : held.on).load() && (!line.menuOpen || g_menuHolds);
         if (!line.bits) {
             held.value.pass(on, line.value, [&] { return valueAt(line.place, line.kind); },
-                            [&](std::uint32_t value) { return setValue(line.place, line.kind, value); });
+                            [&](std::uint32_t value) { return setValue(line.place, line.kind, value); }, line.off);
             continue;
         }
         // A bit:<n>[,<n>...] hold: only those bits kept set, the byte's others as they are.
@@ -563,7 +563,7 @@ void giveAmount(const xm::memory::Amount& line, int count)
     const auto other = line.with ? valueAt(*line.with, xm::memory::Kind::Int) : std::nullopt;
     const std::int32_t before = now ? static_cast<std::int32_t>(*now) : 0;
     if (!now || before < 0 || (line.with && !other)) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     const std::int32_t after = added(before, count);
@@ -711,7 +711,7 @@ bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
     // On a map of tiles, never in a dungeon: the character moved there is taken for the open world's at that place, and
     // the dungeon unloads around it (2026-12-14).
     if (const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
-        from && area && g_manifest->tile && !g_manifest->worldMaps.empty() && !g_manifest->drawsMap(*area >> kMapShift)) {
+        from && area && g_manifest->tile && !g_manifest->worldMaps.empty() && !g_manifest->movesIn(*area >> kMapShift)) {
         why = "the game cannot move the character in a dungeon";
         return false;
     }
@@ -807,7 +807,7 @@ void writeNow(const xm::memory::Write& line, bool again)
     const auto place = addressOf(line.place);
     if (!place || !saveLoaded()) {
         if (!again)
-            g_host->notify(xm::tr("Load a save first"));
+            xm::modules::sayNoSave();
         return;
     }
     for (const xm::memory::SummonField& field : line.fields)
@@ -848,7 +848,7 @@ void setFlags(const xm::memory::Manifest::FlagButton& button)
 {
     const auto set = gameFunction(button.function, button.manager);
     if (!set || !saveLoaded()) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     int failed = 0;
@@ -871,7 +871,7 @@ void addGameThreadButtons(const PwHost* host, const std::vector<Line>& lines)
         host->action(page, button.label.c_str(), [](void* user) {
             const auto* line = static_cast<const Line*>(user);
             if (!tickHooked()) { // onGameThread would run it on the worker, beside the game's thread
-                g_host->notify(xm::tr("Load a save first"));
+                xm::modules::sayNoSave();
                 return;
             }
             onGameThread([line] { Run(*line); });
@@ -950,7 +950,7 @@ void runTalk(const xm::memory::Manifest::TalkButton& button)
 {
     const std::uintptr_t code = baseNamed(button.function);
     if (!code || !saveLoaded()) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     const auto word = [](std::size_t offset) { return offset / sizeof(std::uint64_t); };
@@ -958,7 +958,7 @@ void runTalk(const xm::memory::Manifest::TalkButton& button)
     if (button.player) {
         const auto at = addressOf(*g_manifest->talkHandle);
         if (!at || !readBytes(*at, &handle, sizeof handle)) {
-            g_host->notify(xm::tr("Load a save first"));
+            xm::modules::sayNoSave();
             return;
         }
     }

@@ -181,7 +181,7 @@ struct ParamMultiplier {
     std::string lua; // +lua: no key, this run with {factor} four times a second while the factor is not 1
 };
 
-// A Player page switch keeping native timed effects from running out (KCD2's potions): from a static pointer in a
+// A Player page switch keeping native timed effects from running out (a potion's): from a static pointer in a
 // module (<module>+<offset> -> the manager), a std::unordered_map's node list (the head at list=, each node's object at
 // item=), the objects whose owner (two offsets: owner=<object field>,<owner's id field>) holds the id the `whose` Lua
 // gives (its last hexadecimal number) and whose kind (kind=<object field>,<int field>=<value>) is that value have their

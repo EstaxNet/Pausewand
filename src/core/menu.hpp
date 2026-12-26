@@ -222,6 +222,7 @@ public:
 private:
     friend class Menu;
 
+    void add(Row row);
     void rebuildOnRow();
     void filter(); // visible_ and groups_ from tiles_, group_ and search_
     void countGroups();
@@ -242,6 +243,7 @@ private:
     std::string subtitle_;
     Fill fill_;
     std::vector<Row> rows_;
+    std::size_t added_ = 0; // the last row added: a dynamic page's goes to its rank, not to the end (describe)
     std::size_t selected_ = 0;
     std::vector<std::string> order_; // its sub-pages' titles in their order (order())
     std::vector<std::pair<std::string, std::vector<std::string>>> sectionLabels_; // section(): titles, their rows' labels

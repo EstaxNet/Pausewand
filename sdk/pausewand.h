@@ -5,8 +5,9 @@
  *
  *     PW_EXPORT bool pw_module_start(const PwHost* host);
  *
- * Life: pw_module_start is called once, when the game has created its render window, on that thread. It checks the
- * version, builds its pages and starts its own threads if it needs any; false means it did not start (said in the log).
+ * Life: pw_module_start is called once, when the game has created its render window, on a thread of Pausewand's own (call
+ * nothing of the game there). It checks the version, builds its pages and starts its own threads if it needs any; false
+ * means it did not start (said in the log).
  * A module is never stopped or unloaded: it lives as long as the game.
  *
  * Threads: the functions that build the menu (page, toggle, slider, choice, factor, action, dynamic, grid, tile, alternate, image,
@@ -100,8 +101,8 @@ typedef struct PwHost {
      * The player's real cursor does not move. */
     void (*pointer)(int x, int y);
 
-    /* page rebuilt each time it opens, for lists known only at runtime: `fill` adds its rows to `page`
-     * (toggle, action...). Called on the render thread while the menu is open; the values it points to must stay
+    /* page rebuilt each time it opens, after an action, and about once a second while it is open, for lists known only
+     * at runtime: `fill` adds its rows to `page` (toggle, action...). Called on the render thread while the menu is open; the values it points to must stay
      * alive until the page is rebuilt. */
     PwPage* (*dynamic)(PwPage* parent, const char* title, void (*fill)(PwPage* page, void* user), void* user);
     /* Creator tool: plays navigation letters on the menu at the next frame, as a player would: u d l r (directions),

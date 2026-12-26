@@ -91,7 +91,7 @@ player module `modules/unreal_values` is a real module: held values, inventory g
 sequenceDiagram
     participant A as Pausewand.asi
     participant M as Your module
-    A->>M: pw_module_start(host), once, on the render thread
+    A->>M: pw_module_start(host), once, on Pausewand's own thread
     M->>A: builds pages, starts its own threads if needed
     M-->>A: true (started) or false (refused, logged)
     loop as long as the game runs
@@ -101,8 +101,8 @@ sequenceDiagram
     Note over M: never stopped, never unloaded
 ```
 
-`pw_module_start` is called once, when the game has created its render window, on that thread. Check the version,
-build your pages, start your threads. Return `false` to refuse to start; the log says so. A module is never stopped
+`pw_module_start` is called once, when the game has created its render window, on a thread of Pausewand's own: call
+nothing of the game there. Check the version, build your pages, start your threads. Return `false` to refuse to start; the log says so. A module is never stopped
 or unloaded: it lives as long as the game.
 
 ### Threads
@@ -158,12 +158,12 @@ flowchart TD
     page --> sub["page: Teleport"]
     root --> grid["grid: Add items"]
     grid --> tiles["tiles, rebuilt by fill<br/>about once a second"]
-    sub --> dyn["dynamic page:<br/>rebuilt at each opening"]
+    sub --> dyn["dynamic page:<br/>rebuilt at each opening,<br/>then about once a second"]
 ```
 
 Pages hang from `host->root` or from each other. Rows belong to a page, in the order you add them. A **dynamic page**
-or a **grid** is filled by a function of yours, called when it opens (and, for a grid, about once a second while it
-is open), for lists known only in game.
+or a **grid** is filled by a function of yours, called when it opens, after an action, and about once a second while it
+is open, for lists known only in game.
 
 ## The functions
 
@@ -181,7 +181,7 @@ is open), for lists known only in game.
 | `info(page, label, value, user)` | A value read from the game, written by `value` at each display. |
 | `describe(page, text)` | An explanation under the last row added; in a grid's fill, the last tile's description, shown beside the grid when it has focus and on hover. |
 | `decorate(page, icon, subtitle)` | A page's icon (`player`, `inventory`, `add`, `world`, `settings`, `status`, `search`; `radar` since 1.2) and its line under the title. |
-| `dynamic(parent, title, fill, user)` | A page rebuilt at each opening. |
+| `dynamic(parent, title, fill, user)` | A page rebuilt at each opening, after an action, and about once a second while it is open. |
 | `section(page, title, label)` | Since 1.7 (`PW_HAS`): files the row `label` of `page` under the section `title` (the same title again adds to it); a section shows its rows by kind (values, sliders and choices, what acts once, switches), in the order named within a kind. The page then shows its rows under headings the player opens and closes, those no section names under a last one, "Other"; a page none names a row of shows no headings. A label naming no row of the page is ignored, so a module may give the same sections to each of its pages. The title is translated like a row's label. Older runtimes: no sections, the rows as before. |
 
 Every switch, slider, choice and multiplier is saved with the player's settings and put back at the next launch, except on

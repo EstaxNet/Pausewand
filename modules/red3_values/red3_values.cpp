@@ -342,6 +342,7 @@ void applyHeldFlags();  // the hold lines', below
 void applyMultipliers(); // the multiplier lines', below
 void applyHeldEaches();  // the holdeach lines', below
 void applyCallEaches();  // the holdeach lines' with methods, below
+bool g_saveIn = false; // the title line last said a save is in, or there is none to ask (the worker's)
 xm::modules::TitleState g_title; // the title screen (the title line) told to the menu, for its logo (the worker's)
 
 // A flag of the game's object: a native getter's ("IsActive()", the member it reads) or a bool property's path; nothing
@@ -403,9 +404,12 @@ void work()
         applyMultipliers();
         applyHeldEaches();
         applyCallEaches();
-        if (!g_manifest->titleConditions.empty())
-            if (const std::optional<bool> title = g_objectsFound || objectsReady() ? atTitle() : std::nullopt)
-                g_title.tell(g_host, *title);
+        if (g_manifest->titleConditions.empty())
+            g_saveIn = true;
+        else if (const std::optional<bool> title = g_objectsFound || objectsReady() ? atTitle() : std::nullopt) {
+            g_saveIn = !*title;
+            g_title.tell(g_host, *title);
+        }
         // The overlay, the held flags and the multipliers wait on them, whatever else reads them.
         if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty() || !g_manifest->multipliers.empty() ||
              !g_manifest->heldEaches.empty() || !g_manifest->callEaches.empty()) &&
@@ -622,7 +626,8 @@ void applyFreeCamera()
         dropFreeCamera("the game turned it off", freecam::kTakenBack);
         return;
     }
-    const bool wanted = std::atomic_ref(g_freeCamera).load();
+    // Not at the title screen: a switch saved on would take its keyboard and mouse.
+    const bool wanted = g_saveIn && std::atomic_ref(g_freeCamera).load();
     if (wanted == g_cameraGiven || !objectsReady())
         return;
     if (wanted)
@@ -1337,7 +1342,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                            return texts.empty() ? textsIn("en") : texts;
                        },
                        [](const worldmap::Where& where, std::string& why) {
-                           return moveCharacter({where.world, where.x, where.y, where.z}, why);
+                           return xm::modules::positions::standsOn(where.world, why) && moveCharacter({where.world, where.x, where.y, where.z}, why);
                        }},
                       g_manifest->worldMaps, g_manifest->mapPins ? &*g_manifest->mapPins : nullptr);
     std::thread(work).detach();

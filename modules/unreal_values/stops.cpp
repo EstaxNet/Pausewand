@@ -19,6 +19,7 @@
 #include <atomic>
 #include <deque>
 #include <format>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -38,10 +39,11 @@ struct Group {
     std::string label;
     bool* on = nullptr; // the switch, written by the menu
     std::vector<xm::ManifestStop> lines;
-    std::vector<Stopped> stopped; // read and written on the holder's thread only
+    std::vector<Stopped> stopped; // under g_lock
     std::atomic<bool> queued = false;
 };
 std::deque<Group> g_groups;
+std::mutex g_lock; // the holder's thread stops, the module's own lifts
 
 // The function at the line's place in its class's table of virtual functions; 0 if no object of the class lives yet.
 std::uintptr_t codeOf(const xm::unreal::Reader& ue, const xm::ManifestStop& line)
@@ -60,15 +62,21 @@ void restore(const Stopped& stop)
     calls::patchCode(stop.code, stop.original.data(), stop.original.size());
 }
 
+// Every function of the group running again. Under g_lock.
+void runAgain(Group& group)
+{
+    for (const Stopped& stop : group.stopped)
+        restore(stop);
+    if (!group.stopped.empty())
+        say(std::format("{}: running again", group.label));
+    group.stopped.clear();
+}
+
 void apply(Group& group, const xm::unreal::Reader& ue)
 {
-    const bool on = switchedOn(group.on);
-    if (!on) {
-        for (const Stopped& stop : group.stopped)
-            restore(stop);
-        if (!group.stopped.empty())
-            say(std::format("{}: running again", group.label));
-        group.stopped.clear();
+    const std::lock_guard lock(g_lock);
+    if (!switchedOn(group.on)) {
+        runAgain(group);
         return;
     }
     for (const xm::ManifestStop& line : group.lines) {
@@ -90,6 +98,7 @@ void apply(Group& group, const xm::unreal::Reader& ue)
 
 Lift::Lift()
 {
+    const std::lock_guard lock(g_lock);
     for (const Group& group : g_groups)
         for (const Stopped& stop : group.stopped)
             restore(stop);
@@ -97,6 +106,7 @@ Lift::Lift()
 
 Lift::~Lift()
 {
+    const std::lock_guard lock(g_lock);
     for (const Group& group : g_groups)
         for (const Stopped& stop : group.stopped)
             calls::patchCode(stop.code, kReturnZero.data(), kReturnZero.size());
@@ -113,14 +123,26 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     // runs requests only then), every switch is kept off. The menu gives the switches of the last session back once all
     // modules have started, before the game draws its first frame, so before any character: a switch given back that
     // way never stops the game, whose stopped function (its clock) would also stop what it does while loading a save (a
-    // cutscene passing time waits for it forever).
-    static std::atomic<bool> playing = false;
-    holder.run([](const xm::unreal::Reader&, std::uintptr_t) { playing = true; });
+    // cutscene passing time waits for it forever). At a later load, the character gone: what is stopped runs again until
+    // there is one.
+    static std::atomic<bool> playing = false, asked = false;
     std::thread([&holder] {
-        for (;; Sleep(500))
+        for (;; Sleep(500)) {
+            // A request at a time keeps the holder looking for the character, idle otherwise.
+            const bool wanted = !playing || std::ranges::any_of(g_groups, [](const Group& group) { return switchedOn(group.on); });
+            if (wanted && !asked.exchange(true))
+                holder.run([](const xm::unreal::Reader&, std::uintptr_t) {
+                    playing = true;
+                    asked = false;
+                });
             for (Group& group : g_groups) {
                 if (!playing) {
                     std::atomic_ref(*group.on).store(false);
+                    continue;
+                }
+                const std::lock_guard lock(g_lock);
+                if (holder.withoutCharacter()) {
+                    runAgain(group);
                     continue;
                 }
                 const bool on = switchedOn(group.on);
@@ -129,6 +151,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                     continue;
                 applyOnHolder(holder, group, apply);
             }
+        }
     }).detach();
 }
 

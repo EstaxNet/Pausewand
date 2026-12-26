@@ -146,7 +146,7 @@ void addBugPage(xm::Page& own, xm::Menu& menu, const std::filesystem::path& dir)
 void addOwnTools(xm::Menu& menu, const std::filesystem::path& dir)
 {
     xm::Page& own = menu.page("Pausewand");
-    if (!xm::drawingHeld()) { // a module that holds the drawing from its start (KCD2) shows no logo: nothing to hide
+    if (!xm::drawingHeld()) { // a module that holds the drawing from its start shows no logo: nothing to hide
         own.toggle("Logo at the title screen", &xm::titleLogoShown());
         own.describe("Pausewand's logo at the top right of the game's title screen, before a save is loaded.");
     }

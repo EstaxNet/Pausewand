@@ -71,10 +71,14 @@ Archives::Archives(const std::vector<std::filesystem::path>& folders, Unpack unp
                 const std::string header = readSpan(file, 0, kArchiveHeader);
                 if (std::memcmp(header.data(), kArchiveMagic, sizeof(kArchiveMagic)) != 0)
                     continue;
-                const std::string index = readSpan(file, at<std::uint64_t>(header, kArchiveIndexAt),
-                                                   at<std::uint32_t>(header, kArchiveIndexSize));
+                const auto indexSize = at<std::uint32_t>(header, kArchiveIndexSize);
+                if (indexSize > std::filesystem::file_size(path)) // said before it is allocated
+                    throw std::runtime_error("cut short");
+                const std::string index = readSpan(file, at<std::uint64_t>(header, kArchiveIndexAt), indexSize);
                 const auto files = at<std::uint32_t>(index, kIndexFiles), segments = at<std::uint32_t>(index, kIndexSegments);
                 const std::size_t segmentsAt = kIndexHeader + std::size_t{files} * kFileEntry;
+                if (segmentsAt + std::size_t{segments} * kSegmentEntry > index.size())
+                    throw std::runtime_error("cut short");
                 std::vector<Segment> list(segments);
                 for (std::uint32_t i = 0; i < segments; ++i) {
                     const std::size_t entry = segmentsAt + std::size_t{i} * kSegmentEntry;

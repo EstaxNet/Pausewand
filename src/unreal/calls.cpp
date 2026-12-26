@@ -354,12 +354,18 @@ bool integerProperty(const std::string& type)
 
 // The one install error a later try may not get: a thread happened to be in ProcessEvent's first bytes 50 times.
 constexpr const char* kBusy = "error: a thread kept running the first bytes of ProcessEvent";
+constexpr const char* kNotTaken = "error: the game thread did not run the call within 3 s (game paused or loading?)";
 
 } // namespace
 
 bool retryable(const std::string& error)
 {
     return error == kBusy;
+}
+
+bool notTaken(const std::string& error)
+{
+    return error == kNotTaken;
 }
 
 std::string install(const xm::unreal::Reader& ue, int slot)
@@ -479,7 +485,7 @@ static std::string finish(Pending& pending)
     enqueue(pending);
     if (!waitDone(pending, kTakeWaitMs)) {
         if (takeBack(pending))
-            return "error: the game thread did not run the call within 3 s (game paused or loading?)";
+            return kNotTaken;
         // Running: waited out, said in the log while it does not come back (the game stuck in it).
         for (int waited = kTakeWaitMs + kStillRunningMs; !waitDone(pending, kStillRunningMs); waited += kStillRunningMs)
             warnStillRunning(pending.function, waited);

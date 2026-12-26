@@ -114,7 +114,7 @@ std::atomic<std::uint64_t> g_world = 1; // the number the playing line gave for 
 void onWorker(std::function<void()> work)
 {
     if (!g_ready) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     later(std::move(work));
@@ -1134,7 +1134,7 @@ void act(const std::vector<Item>& shown, const std::string& line, const char* wh
          int quantity)
 {
     if (!g_ready) { // said once, not once per tile
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     // One chunk per item: one the game refuses leaves the others done.
@@ -1433,11 +1433,20 @@ void checkPlaying(const xm::cry::Manifest& manifest)
 // the playing state.
 std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
 {
+    constexpr long long kAnswerMs = 5000; // longer than a long frame: a load
+    static long long answered = nowMs();
+    const auto dropJobs = [] { // asked for the save that went: not run on the next one, and said so
+        if (!g_work.take().empty())
+            xm::modules::sayNoSave();
+    };
     std::string out;
     if (!manifest.ready.empty() && !lua(manifest.ready, out)) {
         giveAgain(); // a loading screen maybe, one save loaded from another without ready going false
+        if (nowMs() - answered > kAnswerMs)
+            dropJobs();
         return std::nullopt;
     }
+    answered = nowMs();
     const bool ready = manifest.ready.empty() || out == "true";
     if (ready != g_ready) {
         g_ready = ready;
@@ -1458,8 +1467,7 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
         if (!said && !out.empty() && out != "false")
             say("ready line: " + out);
         said = true;
-        if (!g_work.take().empty()) // asked for the save that went: not run on the next one, and said so
-            g_host->notify(xm::tr("Load a save first"));
+        dropJobs();
     }
     return ready;
 }
@@ -1642,7 +1650,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                            return place ? std::optional(worldmap::Where{place->map, place->x, place->y, place->z}) : std::nullopt;
                        },
                        [](const worldmap::Where& where, std::string& why) {
-                           return moveCharacter({where.level, where.x, where.y, where.z}, why);
+                           return xm::modules::positions::standsOn(where.level, why) && moveCharacter({where.level, where.x, where.y, where.z}, why);
                        },
                        [](std::function<void()> job) {
                            if (g_ready) // a move asked while no save is in is dropped, unsaid

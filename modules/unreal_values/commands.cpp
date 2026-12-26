@@ -33,8 +33,23 @@ using xm::modules::say;
 namespace {
 
 xm::unreal::Holder* g_holder = nullptr; // lives until the game exits
-// Per class: the character it was found with, and the object. The holder's thread only.
-std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> g_commandObjects;
+// An object looked for: the character it was found with, the object (0: none), and when.
+struct Found {
+    std::uintptr_t pawn = 0, object = 0;
+    unsigned long long at = 0;
+};
+constexpr unsigned long long kMissedAgainMs = 5000; // none, or a class's default object only: looked for again (a walk) after this
+std::unordered_map<std::string, Found> g_commandObjects; // per class; the holder's thread only
+
+// Whether what was found for that character still serves. A class's default object is only what there was before a live
+// one came; a library of functions never has another.
+bool serves(const xm::unreal::Reader& ue, const Found& found, std::uintptr_t pawn)
+{
+    if (found.pawn != pawn || (found.object && !ue.itemOf(found.object)))
+        return false;
+    const bool settled = found.object && (!objects::isDefault(ue, found.object) || ue.isA(found.object, "BlueprintFunctionLibrary"));
+    return settled || GetTickCount64() - found.at < kMissedAgainMs;
+}
 
 } // namespace
 
@@ -50,15 +65,14 @@ void forgetObject(const std::string& className)
 
 std::uintptr_t liveObjectOf(const xm::unreal::Reader& ue, const std::string& className, std::uintptr_t pawn)
 {
-    constexpr unsigned long long kMissedAgainMs = 5000;
-    static std::unordered_map<std::string, std::pair<std::uintptr_t, unsigned long long>> missed; // class: pawn, when
-    if (const auto miss = missed.find(className); miss != missed.end() && miss->second.first == pawn && GetTickCount64() - miss->second.second < kMissedAgainMs)
+    static std::unordered_map<std::string, Found> missed; // per class
+    if (const auto miss = missed.find(className); miss != missed.end() && serves(ue, miss->second, pawn))
         return 0;
     const std::uintptr_t object = objectOf(ue, className, pawn);
     if (object && !objects::isDefault(ue, object))
         return object;
     g_commandObjects.erase(className);
-    missed[className] = {pawn, GetTickCount64()};
+    missed[className] = {pawn, 0, GetTickCount64()};
     return 0;
 }
 
@@ -74,24 +88,22 @@ std::uintptr_t objectOf(const xm::unreal::Reader& ue, const std::string& classNa
         return base ? objects::follow(ue, *g_host, base, std::string_view(className).substr(arrow + 1)) : 0;
     }
     if (className.find('/') != std::string::npos) {
-        static std::unordered_map<std::string, std::pair<std::uintptr_t, std::uintptr_t>> byPath; // path: pawn, object
-        if (const auto known = byPath.find(className);
-            known != byPath.end() && known->second.first == pawn && pawn &&
-            (!known->second.second || ue.itemOf(known->second.second))) // a miss kept: each look walks the object table
-            return known->second.second;
+        static std::unordered_map<std::string, Found> byPath;
+        if (const auto known = byPath.find(className); known != byPath.end() && pawn && serves(ue, known->second, pawn))
+            return known->second.object; // a miss kept a while: each look walks the object table
         const std::uintptr_t object = pawn ? ue.follow(pawn, className) : 0;
-        byPath[className] = {pawn, object};
+        byPath[className] = {pawn, object, GetTickCount64()};
         return object;
     }
     if (const auto known = g_commandObjects.find(className);
-        known != g_commandObjects.end() && known->second.first == pawn && ue.itemOf(known->second.second) &&
-        ue.isA(known->second.second, className)) // still in the table: a reload can leave the pawn at its old address
-        return known->second.second;
+        known != g_commandObjects.end() && known->second.object && serves(ue, known->second, pawn) &&
+        ue.isA(known->second.object, className)) // still in the table: a reload can leave the pawn at its old address
+        return known->second.object;
     const std::uintptr_t object = ue.firstInstance(className, [&ue, seen = std::size_t{0}]() mutable {
         if (seen++ % objects::kHoldEvery == 0)
             g_holder->holdMeanwhile(ue);
     });
-    g_commandObjects[className] = {pawn, object};
+    g_commandObjects[className] = {pawn, object, GetTickCount64()};
     return object;
 }
 

@@ -74,6 +74,9 @@ void setWarn(std::function<void(const std::string&)> warn);
 bool retryable(const std::string& error);
 // ProcessEvent(object, function, params) on the game thread. Waits up to 3 s. "" on success, or an error.
 std::string call(std::uintptr_t object, std::uintptr_t function, void* params);
+// Whether that error of a call says the game took none of it (its thread held for a while, a travel): to be asked again
+// when it gives something back.
+bool notTaken(const std::string& error);
 // `work(context)` on the game thread, as a call: the game's own native code, that no reflection names. `object`: what it is
 // about, checked alive right before. Waits as call does; "" on success, or an error (an exception in it is caught).
 std::string callNative(std::uintptr_t object, void (*work)(void* context), void* context);

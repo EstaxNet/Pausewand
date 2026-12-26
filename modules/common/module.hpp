@@ -9,6 +9,7 @@
 
 #include "work_queue.hpp"
 
+#include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
 
 #include <pausewand.h>
@@ -35,6 +36,12 @@ inline void sayChanged(std::string& last, const std::string& text)
     if (text != last && !text.empty())
         say(text);
     last = text;
+}
+
+// What the menu asked needs a save, and none is in: told to the player. Any thread.
+inline void sayNoSave()
+{
+    g_host->notify(xm::tr("Load a save first"));
 }
 
 // The worker's jobs: what the menu's rows ask is done there, never on the menu's thread.

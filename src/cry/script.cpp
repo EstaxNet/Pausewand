@@ -431,7 +431,7 @@ std::optional<std::size_t> paramOffset(std::string_view name)
 
 // The structure: a global pointer the code loads (mov rax, [rip+disp32]: 48 8B 05) right before reading [rax+offset]
 // as a float (into an XMM register). Read as a float only: other objects are read at the same offsets for other things
-// (KCD2: a game object read at BaseCarryLimit's, as an int). The global, 0 when none or several: a small offset
+// (one game's: a game object read at BaseCarryLimit's, as an int). The global, 0 when none or several: a small offset
 // read the same way in unrelated objects is no proof of which one it is.
 std::uintptr_t paramsGlobal(std::size_t offset)
 {

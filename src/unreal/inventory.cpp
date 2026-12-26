@@ -1158,6 +1158,10 @@ void Inventory::add(const CatalogItem& item, int count)
             std::vector<std::uint8_t> row(static_cast<std::size_t>(std::max(rowSize_, 0)));
             if (row.empty() || rowCountOffset_ < 0 || rowCountOffset_ + 4 > rowSize_ || !access_.read(item.row, row.data(), row.size()))
                 failed = "catalog row not readable";
+            // The table unloaded since, other data at the row's place: never given to the character, whose save would keep it.
+            std::uintptr_t definition = 0;
+            if (failed.empty() && (!access_.read(item.row + static_cast<std::uintptr_t>(rowDefinitionOffset_), &definition, 8) || definition != item.definition))
+                failed = "catalog row no longer the item's";
             if (failed.empty()) {
                 std::memcpy(row.data() + rowCountOffset_, &count, 4);
                 for (const std::uint8_t byte : row)

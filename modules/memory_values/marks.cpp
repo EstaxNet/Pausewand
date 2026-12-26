@@ -733,7 +733,7 @@ void killNearby()
     const auto list = entries();
     Point3 centre{};
     if (!player || !readBytes(*player, centre.data(), sizeof(centre)) || !list) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     int killed = 0;

@@ -42,8 +42,8 @@ std::string character(int key, HKL layout)
 
 bool NavInput::closingHeld() const
 {
-    return buttons_ != 0 || keys_[menuKey_ & 0xFF] ||
-           std::ranges::any_of(std::initializer_list<int>{VK_ESCAPE, VK_BACK, VK_RETURN, VK_LBUTTON, VK_RBUTTON}, [&](int key) { return keys_[static_cast<std::size_t>(key)]; });
+    constexpr std::array<std::size_t, 5> kClosing{VK_ESCAPE, VK_BACK, VK_RETURN, VK_LBUTTON, VK_RBUTTON};
+    return buttons_ != 0 || keys_[menuKey_ & 0xFF] || std::ranges::any_of(kClosing, [&](std::size_t key) { return keys_[key]; });
 }
 
 NavFrame NavInput::poll(double now, bool focused, bool typing)
@@ -142,7 +142,10 @@ NavFrame NavInput::poll(double now, bool focused, bool typing)
     buttons_ = buttons;
     triggers_[0] = triggers[0];
     triggers_[1] = triggers[1];
-    return frame;
+    // The game just back in front: what is down now (the click that brought it back) was pressed elsewhere.
+    const bool back = focused && !focused_;
+    focused_ = focused;
+    return back ? NavFrame{} : frame;
 }
 
 } // namespace xm

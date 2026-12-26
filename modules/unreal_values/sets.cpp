@@ -147,7 +147,11 @@ struct Group {
     bool watch = false;   // a line looks for new objects every second
     // Per class: which lines it is, or derives from, the line's class. Each class named once, its parents too: a name
     // read as text for each class and line slowed the first walk to 26 s.
-    std::unordered_map<std::uintptr_t, std::vector<bool>> kinds;
+    struct Kind {
+        std::vector<bool> lines;
+        std::int32_t index = -1; // the class's in the object table (forgetFreed)
+    };
+    std::unordered_map<std::uintptr_t, Kind> kinds;
     // Lines that add: the degrees, written by another module (on while not 0), and those last written.
     float* degrees = nullptr;
     float degreesWritten = 0;
@@ -195,13 +199,29 @@ std::uint64_t valueOf(Group& group, const Line& line, const Target& target, std:
 const std::vector<bool>& kindOf(Group& group, const xm::unreal::Reader& ue, std::uintptr_t structure, int depth = 0)
 {
     if (const auto known = group.kinds.find(structure); known != group.kinds.end())
-        return known->second;
+        return known->second.lines;
     const std::uintptr_t parent = depth < 64 ? ue.superOf(structure) : 0;
     std::vector<bool> kind = parent ? kindOf(group, ue, parent, depth + 1) : std::vector<bool>(group.lines.size());
     const std::string name = ue.nameOf(structure);
     for (std::size_t l = 0; l < group.lines.size(); ++l)
         kind[l] = kind[l] || name == group.lines[l].objectClass;
-    return group.kinds[structure] = std::move(kind);
+    Group::Kind& made = group.kinds[structure] = {std::move(kind), objects::indexOf(*g_host, structure)};
+    return made.lines;
+}
+
+// What was read of a class the game freed since (a load), another maybe made at its address: read again.
+void forgetFreed(Group& group, const xm::unreal::Reader& ue)
+{
+    std::erase_if(group.kinds, [&](const auto& known) {
+        const auto& [structure, kind] = known;
+        if (objects::alive(ue, *g_host, structure, kind.index))
+            return false;
+        for (Line& line : group.lines) {
+            line.targets.erase(structure);
+            line.templates.erase(structure);
+        }
+        return true;
+    });
 }
 std::deque<Group> g_groups;
 
@@ -544,7 +564,8 @@ std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
     constexpr float kMostFactor = 1000; // a game's own factor, or what a weapon hits for, at most
     const auto kept = line.spots.find(executable);
     const auto ours = [&](std::uintptr_t address, std::uint64_t bits) {
-        return kept != line.spots.end() && std::ranges::any_of(kept->second, [&](const Line::Spotted& spot) { return spot.address == address && spot.written == bits; });
+        return kept != line.spots.end() &&
+               std::ranges::any_of(kept->second, [&](const Line::Spotted& spot) { return spot.address == address && spot.written == bits; });
     };
     using Number = xm::ExeField::Number;
     const Number number = line.exe->number;
@@ -746,6 +767,7 @@ void work(Group& group, const xm::unreal::Reader& ue)
         return;
     }
     group.applied = true;
+    forgetFreed(group, ue);
     const auto started = std::chrono::steady_clock::now();
     struct SetTemplate {
         Line* line;
@@ -950,6 +972,8 @@ void start(xm::unreal::Holder& holder)
                 const bool on = isOn(group);
                 const unsigned long long now = GetTickCount64();
                 const bool changed = degreesOf(group) != group.degreesWritten; // other degrees: written at once
+                if (!on)
+                    group.blocked = false; // chosen again: looked at again
                 if ((!on && !group.applied) ||
                     (on && group.applied && !changed && now - group.lastRun < (group.watch ? kWatchEveryMs : kEveryMs)))
                     continue;

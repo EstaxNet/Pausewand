@@ -47,6 +47,16 @@ date; until then, everything is under "Unreleased".
 - CryEngine, REDengine 3 and memory kits: a mark's own description is shown on the Overlay page.
 - A switch whose name holds a "#" keeps its state between sessions.
 - The bug report no longer fails on a Windows without its time zone data.
+- Unreal kit: a game too busy to take a call no longer loses what a switch gives back: the free camera's keys, the hidden interface, the end of flight and the game's speed are asked again.
+- Unreal kit: a function stopped by a switch runs again once the character is gone, so that the next load does not wait for it.
+- Unreal kit: a button works on an object that came after it was first looked for, without another load; a `set` line refused once is tried again when switched off and on.
+- Memory kit: `off=` on a `hold` line, the number given back when the game held the line's already (a setting it saved so); `open=` on the `area` line, open worlds no `worldmap` line draws, where a character may be moved.
+- REDengine 3 kit: a free camera left on no longer takes the keyboard and mouse at the title screen.
+- CryEngine and REDengine 3 kits: a move asked on the Map tab just before a load is no longer made in the next save's level.
+- REDengine 4 kit: a damaged archive is left out at once, instead of filling the memory.
+- A key or a click held as the game comes back in front no longer acts in the menu.
+- A number below 0 can be typed on a slider that goes below 0.
+- An explanation given to a dynamic page goes to its own row in a menu whose pages are ordered.
 
 ## [0.10.2] - 2026-12-25
 
@@ -301,7 +311,7 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: a `scale` line ending in `less` scales what a reduction lets through by the factor chosen (×0.25 damage taken, the armor's own reduction kept).
 - Unreal kit: `detail` lines also show with a catalog of named rows, read from the row (an item's sell price).
 - Unreal kit: `button <label> wait <milliseconds>` between a button's lines runs the next ones that much later (a game's save gathered, then written to a slot).
-- RED3 kit: a `hold` line's path may end in `<name>:<hex>`, a value inside the array a property holds, or `<name>@<size>[<at>=<n>]:<hex>`, inside the item picked by a field (a stat by its type: Geralt's toxicity).
+- RED3 kit: a `hold` line's path may end in `<name>:<hex>`, a value inside the array a property holds, or `<name>@<size>[<at>=<n>]:<hex>`, inside the item picked by a field (a stat by its type).
 - CryEngine kit: the Summon page's creatures face the player as they appear (made facing the way he looks, they had their back to him and did not see him).
 - Sealed packs are sealed for one version of the menu: a pack opens with the menu it was made for only, and each new
   menu needs its packs sealed again (`pwpack` seals for the menu it is built with), so that a copied pack goes stale.
@@ -325,7 +335,7 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - CryEngine: `crosshair <label> <Lua>`, a switch drawing a dot at the screen's centre while the Lua is true (a bow drawn).
-- CryEngine: `timerhold`, a switch keeping native timed effects (KCD2's potions) from running out: a static pointer to their manager, its map's offsets, the owner's id from Lua.
+- CryEngine: `timerhold`, a switch keeping native timed effects (a potion's) from running out: a static pointer to their manager, its map's offsets, the owner's id from Lua.
 - REDengine 4: `set` writes handle properties too (a command's target), and a Variant names a handle type the registry does not (`whandle:gameObject:player`).
 - REDengine 4: `$name = New(<Class>)`, an object made and kept for a row's next calls (set up, then handed on).
 - REDengine 3: `holdeach <label> <array> [if <bool>] <field>=<field>`, a switch keeping a float property of each object of an array at another of its own (an effect's time left at its duration).

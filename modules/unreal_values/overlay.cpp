@@ -159,7 +159,7 @@ std::unordered_map<std::int32_t, std::uintptr_t> g_byNumber; // the numbers of t
 
 void takeTitles(std::uintptr_t pawn)
 {
-    static std::uintptr_t takenFor = 0; // another character: the catalog is read again, its classes maybe elsewhere
+    static std::uintptr_t takenFor = 0; // another character: the catalog's items taken again
     if (std::exchange(takenFor, pawn) != pawn)
         g_titles.clear();
     if (!g_titles.empty() || !g_sources.catalog)
@@ -269,7 +269,8 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
     if (!there)
         return std::nullopt;
     const auto& [actor, at] = *there;
-    if (metres(std::hypot(at[0] - here[0], at[1] - here[1], at[2] - here[2])) > asked.range || objects::isDefault(ue, object)) // a name is slow to read: the near ones only
+    // The near ones only first: a name (isDefault) is slow to read.
+    if (metres(std::hypot(at[0] - here[0], at[1] - here[1], at[2] - here[2])) > asked.range || objects::isDefault(ue, object))
         return std::nullopt;
     // The first line it passes; a line switched off keeps it from the next ones (rare equipment is no plain item),
     // an enemy excepted: a boss is one of the enemies while its own line is off.

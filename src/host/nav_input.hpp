@@ -47,6 +47,7 @@ private:
     std::array<bool, 256> keys_{}; // last state of each virtual key, to find presses
     std::uint16_t buttons_ = 0;
     bool triggers_[2] = {};
+    bool focused_ = false;
 };
 
 } // namespace xm

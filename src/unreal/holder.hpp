@@ -12,6 +12,7 @@
 #include "unreal/reader.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <chrono>
 #include <cstdint>
@@ -71,6 +72,9 @@ public:
         const std::lock_guard guard(jobsLock_);
         jobs_.push_back(std::move(job));
     }
+    // Whether the last pass found no character (a load, a title screen). Any thread; not renewed while nothing is held nor
+    // asked (run).
+    bool withoutCharacter() const { return withoutCharacter_; }
     // For a job that takes long (a walk of the whole object table): writes the held values when a pass is due, as the
     // thread does between two jobs. From within a job only.
     void holdMeanwhile(const Reader& ue);
@@ -107,7 +111,7 @@ private:
     std::uintptr_t followed(Item& item, std::uintptr_t from, const std::vector<std::int32_t>& steps);
     void resolveEffect(const Reader& ue, std::uintptr_t pawn, Item& item);
     bool hook(const Reader& ue); // ProcessEvent detoured once, for the speed, the effects' removal and the jobs
-    void setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
+    bool setSpeed(const Reader& ue, std::uintptr_t controller, float speed); // SetGlobalTimeDilation
     void pinWorldTime(const Reader& ue, std::uintptr_t controller, float speed);
     void holdValues(const Reader& ue, std::uintptr_t pawn);
     void holdValue(const Reader& ue, std::uintptr_t pawn, Item& item);
@@ -145,6 +149,8 @@ private:
     std::uintptr_t ownerOf(const Reader& ue, std::uintptr_t pawn, const std::string& path, std::uintptr_t* parent);
     std::function<float()> speed_;
     bool pinSpeed_ = false;
+    std::atomic<bool> withoutCharacter_ = false;
+    bool speedNotTaken_ = false; // said in the log: the game takes no call for now (the holder's thread)
     std::array<float, 2> worldBounds_{0.0001f, 20.0f}; // the world's own time bounds, given back at speed 1
     std::mutex jobsLock_; // apart from lock_, which a pass holds for seconds
     std::vector<Job> jobs_;

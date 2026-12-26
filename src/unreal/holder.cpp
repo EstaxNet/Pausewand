@@ -277,6 +277,7 @@ void Holder::resolveValue(const Reader& ue, std::uintptr_t pawn, Item& item)
 {
     const ManifestValue& value = *item.value;
     item.watched.clear(); // nothing watched until found again (the owner may be gone)
+    item.regenFunction = 0; // its owner's class may have been loaded again
     if (value.inExe()) {
         resolveInExe(item);
         return;
@@ -420,7 +421,8 @@ void Holder::pinWorldTime(const Reader& ue, std::uintptr_t controller, float spe
     access_.write(settings + static_cast<std::uintptr_t>(maxAt), &high, 4);
 }
 
-void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
+// False when the game took none of the call (its thread held for a while): to be asked again.
+bool Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
 {
     if (!dilate_) { // one walk, by name: by class, the first pause took 2.3 s in one game
         statics_ = ue.defaultObject("GameplayStatics");
@@ -444,7 +446,12 @@ void Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
                                : processEventSlot_ < 0 ? "no ProcessEvent slot"
                                : !hook(ue)             ? "ProcessEvent cannot be detoured"
                                                        : calls::call(statics_, dilate_, params.data());
-    access_.log(failed.empty() ? std::format("game speed: x{}", speed) : "game speed: " + failed);
+    const bool taken = !calls::notTaken(failed);
+    if (taken || !std::exchange(speedNotTaken_, true)) // said once, not at each try
+        access_.log(failed.empty() ? std::format("game speed: x{}", speed) : "game speed: " + failed);
+    if (taken)
+        speedNotTaken_ = false;
+    return taken;
 }
 
 // A float or an attribute's max: its max field's (current) value, times the second one's for a max "A*B".
@@ -863,7 +870,7 @@ void Holder::loop()
     unsigned tick = 0;
     bool checked = false; // what the manifest names was looked for once, to report what this game version lacks
     float appliedSpeed = 1.0f; // what the world was last set to
-    bool speedAgain = false;   // another character: maybe another world, at its own speed, or the same one, still at ours
+    bool speedAgain = false;   // given once more: another character, maybe in another world at its own speed, or a call not taken
     for (;; Sleep(kPassMs)) {
         const std::lock_guard guard(lock_);
         const float wantedSpeed = speed_ ? speed_() : 1.0f;
@@ -882,7 +889,7 @@ void Holder::loop()
         // is looked for again at each new character, so that it is given back. A speed other than 1 keeps watching loads.
         // Not idle after a replace either: its items are looked for first. Nor with an off= line: any load may bring its
         // switch's number back. Nor before what the last switch turned off held is given back.
-        if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && jobs.empty() &&
+        if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && !speedAgain && jobs.empty() &&
             std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->toGiveBack() || (item->value && item->value->off); }) &&
             std::ranges::none_of(retired_, [](const auto& item) { return item->grantedOn != 0; }))
             continue;
@@ -898,13 +905,14 @@ void Holder::loop()
             changed_ = false;
             controller_ = ue->playerController();
             pawn_ = ue->pawnOf(controller_);
+            withoutCharacter_ = !pawn_;
             if (!pawn_) {
                 keepJobs(); // for the next character
                 Sleep(kNoCharacterMs);
                 changed_ = true;
                 continue;
             }
-            speedAgain = appliedSpeed != 1.0f;
+            speedAgain = speedAgain || appliedSpeed != 1.0f; // one the game did not take is still owed
             findItems(*ue, pawn_);
             checked = true;
         }
@@ -922,10 +930,12 @@ void Holder::loop()
                 access_.log("a request needs game functions, which cannot be called here");
         }
 
-        // The game's speed: one call when it changes, and after a load; tried once, a failure is logged, not retried.
-        if (wantedSpeed != appliedSpeed || std::exchange(speedAgain, false)) {
-            appliedSpeed = wantedSpeed;
-            setSpeed(*ue, controller_, wantedSpeed);
+        // The game's speed: one call when it changes, and after a load; a failure is logged, not retried, but for a game
+        // that took none of the call: the menu closing as a travel starts would leave the world paused.
+        if (wantedSpeed != appliedSpeed || speedAgain) {
+            speedAgain = !setSpeed(*ue, controller_, wantedSpeed);
+            if (!speedAgain)
+                appliedSpeed = wantedSpeed;
         }
 
         if (++tick % kEffectPasses == 0)

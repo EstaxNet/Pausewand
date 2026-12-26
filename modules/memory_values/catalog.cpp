@@ -389,7 +389,7 @@ void giveNow(const std::vector<Item>& picked, std::uint32_t n)
 {
     const auto give = gameFunction(g_manifest->giveFunction, *g_manifest->giveManager);
     if (!give || !g_saveLoaded()) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     for (const Item& item : picked)
@@ -497,7 +497,7 @@ void summonNow(const Item& item, const xm::memory::Summon& line)
 {
     const auto place = addressOf(line.place);
     if (!place || !g_saveLoaded()) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     const auto refuse = [&](std::uint32_t at, std::string_view what) {
@@ -714,7 +714,7 @@ void unsummonNow()
     const xm::memory::Unsummon& line = *g_manifest->unsummon;
     const auto place = addressOf(line.place);
     if (!place || !g_saveLoaded()) {
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
         return;
     }
     bool written = true;

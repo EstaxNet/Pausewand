@@ -203,7 +203,15 @@ static void sliderClamped()
         menu.handle(Nav::Select);
         return value;
     };
-    CHECK(near(type("1,33"), 1.33f) && near(type("9"), 1.5f));
+    CHECK(near(type("1,33"), 1.33f) && near(type("9"), 1.5f) && near(type("-1"), 1.0f)); // no number below 0 here: no sign
+    float offset = 0;
+    Menu signedMenu("Root");
+    signedMenu.root().slider("Offset", &offset, -10, 10, 0.5f);
+    signedMenu.toggleOpen();
+    signedMenu.handle(Nav::Select);
+    signedMenu.type("-2-.5");
+    signedMenu.handle(Nav::Select);
+    CHECK(near(offset, -2.5f));
     Menu levels("Root");
     float level = 5;
     levels.root().slider("Level", &level, 1, 60, 1);
@@ -3849,6 +3857,12 @@ static void red4Resources()
     CHECK(parts == (std::vector<std::string>{first, second}));
     CHECK(archives.read(xm::red4::nameHash("base\\b.xbm"), error).empty() && error.find("unpack") != std::string::npos);
     CHECK(archives.read(xm::red4::nameHash("base\\c.xbm"), error).empty() && error == "in no archive");
+    // A damaged count of segments, far more than the index holds: the archive left out.
+    std::string badIndex = index;
+    badIndex.replace(20, 4, "\xFF\xFF\xFF\xFF");
+    std::ofstream(folder / "test.archive", std::ios::binary)
+        << "RDAR" << le(std::uint32_t{12}) << le(dataAt + data.size()) << le(static_cast<std::uint32_t>(badIndex.size())) << data << badIndex;
+    CHECK(xm::red4::Archives({folder}, nullptr).size() == 0);
     std::filesystem::remove_all(folder);
 }
 
@@ -5077,6 +5091,9 @@ static void memoryManifest()
     const auto tiled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=256 World 1A4C0 5B0\n");
     CHECK(tiled && tiled->tile == 256 && tiled->area->hops.back() == 0x5B0);
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=0 World 5B0\n") && error.contains("above 0"));
+    const auto opened = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=256 open=1D,1E World 1A4C0 5B0\n");
+    CHECK(opened && opened->movesIn(0x1E) && !opened->movesIn(0x1F) && opened->area->hops.size() == 2 && tiled && !tiled->movesIn(0x1D));
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 70\narea tile=256 open=1D, World 5B0\n") && error.contains("open="));
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nlocated World 1A4C0 5A0\n") && error.contains("needs a position"));
     const auto titled = memoryLines("base World 48 8B 05 ?? ?? ?? ??\nposition World 1A4C0 120 48 50\narea World 1A4C0 5B0\ntitle World A0\n");
     CHECK(titled && titled->title && titled->title->hops.back() == 0xA0 && !titled->located);
@@ -5093,6 +5110,10 @@ static void memoryManifest()
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:8\n") && error.contains("a bit is 0 to 7"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:1,1\n") && error.contains("each once"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold X Data bit:0,\n") && error.contains("a bit is 0 to 7"));
+    const auto offs = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold world Hud off=1 Data 8 9 byte:0\nhold Plain Data 8 byte:0\n");
+    CHECK(offs && offs->holds.at(0).off == 1u && offs->holds[0].value == 0 && !offs->holds.at(1).off);
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Hud off=300 Data 8 byte:0\n") && error.contains("off="));
+    CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Hud off=1 Data 8 bit:0\n") && error.contains("off="));
     const auto regen = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Health regen=0.5,1,2 max=4 Data 1A4C0 120 0 A8\n");
     CHECK(regen && regen->regens.size() == 1 && regen->regens[0].max == 4 && regen->regens[0].percents == std::vector<float>({0.5f, 1, 2}) &&
           regen->regens[0].place.hops.back() == 0xA8);
@@ -6303,6 +6324,19 @@ void heldAndRefreshed()
     game = 9; // already the line's when switched on: nothing of the game's to give back
     pass(true), pass(false);
     CHECK((game == 9 && writes == 4));
+    // The same with an off value: that one given back, the game's own rather once it was seen.
+    xm::modules::HeldValue<int> kept;
+    int setting = 0;
+    const auto passKept = [&](bool on) {
+        kept.pass(on, 0, [&] { return std::optional(setting); }, [&](int value) { return setting = value, true; }, 1);
+    };
+    passKept(false);
+    CHECK(setting == 0); // never on: left alone
+    passKept(true), passKept(false);
+    CHECK(setting == 1);
+    setting = 2;
+    passKept(true), passKept(false);
+    CHECK(setting == 2);
     game.reset();
     pass(true);
     CHECK(!held.given()); // not made yet

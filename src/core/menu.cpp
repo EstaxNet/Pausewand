@@ -186,44 +186,50 @@ Page& Page::dynamic(std::string title, Fill fill)
     // Before the first row ranked after it: in order(), whenever it comes.
     const std::ptrdiff_t rank = rankIn(order_, title);
     const auto at = std::ranges::find_if(rows_, [&](const Row& row) { return rankIn(order_, row.label) > rank; });
-    rows_.insert(at, {std::move(title), Link{std::move(child)}});
+    added_ = static_cast<std::size_t>(rows_.insert(at, {std::move(title), Link{std::move(child)}}) - rows_.begin());
     return ref;
+}
+
+void Page::add(Row row)
+{
+    added_ = rows_.size();
+    rows_.push_back(std::move(row));
 }
 
 void Page::toggle(std::string label, bool* value)
 {
-    rows_.push_back({std::move(label), Toggle{value}});
+    add({std::move(label), Toggle{value}});
 }
 
 void Page::slider(std::string label, float* value, float min, float max, float step)
 {
-    rows_.push_back({std::move(label), Slider{value, min, max, step}});
+    add({std::move(label), Slider{value, min, max, step}});
 }
 
 void Page::choice(std::string label, int* index, std::vector<std::string> options)
 {
-    rows_.push_back({std::move(label), Choice{index, std::move(options)}});
+    add({std::move(label), Choice{index, std::move(options)}});
 }
 
 void Page::factor(std::string label, float* value, std::vector<float> steps)
 {
     if (value && !steps.empty())
-        rows_.push_back({std::move(label), Factor{value, std::move(steps), {}}});
+        add({std::move(label), Factor{value, std::move(steps), {}}});
 }
 
 void Page::text(std::string label, std::function<std::string()> get, std::function<void(std::string)> set, std::size_t max)
 {
-    rows_.push_back({std::move(label), Text{std::move(get), std::move(set), max}});
+    add({std::move(label), Text{std::move(get), std::move(set), max}});
 }
 
 void Page::info(std::string label, std::function<std::string()> get)
 {
-    rows_.push_back({std::move(label), Info{std::move(get)}});
+    add({std::move(label), Info{std::move(get)}});
 }
 
 void Page::action(std::string label, std::function<void()> run)
 {
-    rows_.push_back({std::move(label), Action{std::move(run)}});
+    add({std::move(label), Action{std::move(run)}});
 }
 
 Page& Page::canvas(std::string title, CanvasDraw draw, CanvasNav nav)
@@ -495,8 +501,8 @@ void Page::describe(std::string text)
     if (isGrid()) {
         if (!tiles_.empty())
             tiles_.back().description = std::move(text);
-    } else if (!rows_.empty()) {
-        rows_.back().description = std::move(text);
+    } else if (added_ < rows_.size()) {
+        rows_[added_].description = std::move(text);
     }
 }
 
@@ -685,10 +691,12 @@ void Menu::type(std::string_view text)
     if (open_ && editing_ && page.selected_ < page.rows_.size()) {
         if (const Text* field = std::get_if<Text>(&page.rows_[page.selected_].kind); field && draft_.size() + text.size() <= field->max)
             draft_ += text;
-        if (typedIn(page.rows_[page.selected_])) // a number: anything else typed is left out ("1,33x")
-            for (const char c : text)
-                if (std::string_view("0123456789.,").contains(c) && draft_.size() < kNumberLength)
+        if (const auto typed = typedIn(page.rows_[page.selected_])) // a number: anything else typed is left out ("1,33x")
+            for (const char c : text) {
+                const bool sign = c == '-' && draft_.empty() && typed->least < 0;
+                if ((sign || std::string_view("0123456789.,").contains(c)) && draft_.size() < kNumberLength)
                     draft_ += c;
+            }
         return;
     }
     if (open_ && page.isCanvas()) {

@@ -403,30 +403,33 @@ public:
             }
             if (!ready())
                 continue;
-            if (controller_ && !ue_->stillPlays(controller_, pawn_))
-                leaveCharacter();
+            if (controller_ && !ue_->stillPlays(controller_, pawn_) && !leaveCharacter())
+                continue; // the game too busy: asked again
             if (!controller_ && !findCharacter()) {
                 Sleep(500);
                 continue;
             }
-            if (wantCamera && !camera_) {
+            if (camera_ && (closing_ || !wantCamera)) { // once begun, ended first: the view may be the game's already
+                closing_ = !close();
+                if (!closing_)
+                    giveInputBack();
+            } else if (wantCamera && !camera_) {
                 readKeys();
                 open();
-                if (camera_)
+                if (camera_) {
                     freecam::takeInput(host_);
-                else
+                    inputTaken_ = true;
+                } else {
                     turnOff(switches_.freeCamera); // said once: not tried again at every pass
-            } else if (!wantCamera && camera_) {
-                close();
-                freecam::giveInputBack(host_);
+                }
             }
-            if (camera_)
+            if (camera_ && wantCamera && !closing_)
                 move(seconds);
             if (wantFly && !flying_)
                 startFlying();
             else if (!wantFly && flying_)
                 stopFlying();
-            if (flying_)
+            if (flying_ && wantFly)
                 fly(seconds);
             if (wantHidden)
                 hideInterface(now);
@@ -460,22 +463,35 @@ private:
     }
 
     // Another character: a load replaces the world, the camera with it; a living controller that took another character (a
-    // party member) is given its view and the interface back first, then all starts over.
-    void leaveCharacter()
+    // party member) is given its view and the interface back first, then all starts over. False while the game takes none of
+    // that: to be called again, all as it was.
+    bool leaveCharacter()
     {
         const bool living = ue_->itemOf(controller_) != 0;
         if (camera_) {
-            freecam::giveInputBack(host_); // whatever becomes of the controller, and before close's calls, which wait for a busy game
-            if (living)
-                close();
+            giveInputBack(); // whatever becomes of the controller, and before close's calls, which wait for a busy game
+            closing_ = living && !close();
+            if (closing_)
+                return false;
         }
-        if (living && !hidden_.empty())
+        if (living && !hidden_.empty()) {
             showInterface();
+            if (!hidden_.empty())
+                return false;
+        }
         camera_ = 0;
         hidden_.clear();
         if (flying_)
-            stopFlying(); // the one left lands; the new character is flown again if the switch is on
+            stopFlying(true); // the one left lands; the new character is flown again if the switch is on
         controller_ = 0;
+        return true;
+    }
+
+    // The keyboard and mouse back to the game, once for each time they were taken.
+    void giveInputBack()
+    {
+        if (std::exchange(inputTaken_, false))
+            freecam::giveInputBack(host_);
     }
 
     // The player's keys, read at each new character and each time the camera or the flight starts: they may have been
@@ -526,6 +542,7 @@ private:
     {
         if (const std::string failed = calls::call(object, what.function, what.bytes.data()); !failed.empty()) {
             log_(std::format("camera: {}: {}", name, failed));
+            notTaken_ = notTaken_ || calls::notTaken(failed);
             return false;
         }
         return true;
@@ -634,20 +651,26 @@ private:
         return 0;
     }
 
-    void close()
+    // The game's view, keys and mouse given back, then the camera's actor removed. False when the game took none of a call:
+    // all is asked again at the next pass, or the character would stay without its keys.
+    bool close()
     {
+        notTaken_ = false;
         if (auto view = prepare(*ue_, controller_, "SetViewTargetWithBlend")) {
             view->set("NewViewTarget", viewToGiveBack());
             call(controller_, *view, "SetViewTargetWithBlend");
         }
-        previousView_ = 0;
         for (const char* name : {"ResetIgnoreMoveInput", "ResetIgnoreLookInput"})
             if (auto reset = prepare(*ue_, controller_, name))
                 call(controller_, *reset, name);
+        if (notTaken_)
+            return false;
+        previousView_ = 0;
         if (auto destroy = prepare(*ue_, camera_, "K2_DestroyActor"))
             call(camera_, *destroy, "K2_DestroyActor");
         camera_ = 0;
         log_("camera: free camera off");
+        return true;
     }
 
     // Where the keys held point: the game's own bindings (the player's), else keys by position: WASD (ZQSD on AZERTY),
@@ -714,11 +737,16 @@ private:
         log_("fly: on");
     }
 
-    void stopFlying()
+    // The character falling again; asked again at the next pass when the game took none of the call, unless it is `left`
+    // for another.
+    void stopFlying(bool left = false)
     {
+        notTaken_ = false;
         // Its class asked again: a load may have made another object at its address.
         if (ue_->itemOf(movement_) && calls::findFunction(*ue_, ue_->classOf(movement_), "SetMovementMode") == modeCall_->function)
             setMode(positions::kFalling); // gravity takes it back to the ground
+        if (notTaken_ && !left)
+            return;
         flying_ = false;
         timeEndPeriod(1);
         log_("fly: off");
@@ -866,14 +894,19 @@ private:
         }
     }
 
+    // Each widget's own visibility given back; one the game took no call for stays, for the next pass.
     void showInterface()
     {
-        for (const auto& [widget, visibility] : hidden_)
-            if (auto set = ue_->itemOf(widget) ? prepare(*ue_, widget, "SetVisibility") : std::nullopt) { // freed meanwhile: skipped
-                set->set<std::uint8_t>("InVisibility", visibility);
-                call(widget, *set, "SetVisibility");
-            }
-        hidden_.clear();
+        std::erase_if(hidden_, [this](const auto& hidden) {
+            const auto& [widget, visibility] = hidden;
+            auto set = ue_->itemOf(widget) ? prepare(*ue_, widget, "SetVisibility") : std::nullopt;
+            if (!set)
+                return true; // freed meanwhile
+            set->set<std::uint8_t>("InVisibility", visibility);
+            notTaken_ = false;
+            call(widget, *set, "SetVisibility");
+            return !notTaken_;
+        });
     }
 
     Switches switches_;
@@ -883,6 +916,9 @@ private:
     std::function<void(const std::string&)> log_, notify_;
     std::optional<Reader> ue_;
     bool hooked_ = false;
+    bool inputTaken_ = false; // freecam::takeInput's, to be given back
+    bool closing_ = false;    // close() begun, the game too busy to end it
+    bool notTaken_ = false; // the game took none of a call since this was last cleared (calls::notTaken)
     std::uintptr_t statics_ = 0, widgets_ = 0, controller_ = 0, pawn_ = 0, camera_ = 0, component_ = 0;
     std::uintptr_t previousView_ = 0; // the game's view target before the free camera
     std::optional<Call> moveCall_, fovCall_;

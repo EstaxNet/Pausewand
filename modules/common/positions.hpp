@@ -279,6 +279,17 @@ inline std::optional<Place> placeNow()
     return detail::g_engine.here ? detail::g_engine.here() : std::nullopt;
 }
 
+// Whether the character stands on `map` now, a load maybe come since the place on it was asked for; `why` if not. The
+// module's worker.
+inline bool standsOn(const std::string& map, std::string& why)
+{
+    const std::optional<Place> now = placeNow();
+    if (now && now->map == map)
+        return true;
+    why = "the character is not on that map";
+    return false;
+}
+
 // Adds the rows to the World page and reads the positions kept in `file`; `more` adds the module's own after the first.
 // `host` lives as long as the game.
 inline void add(const PwHost& host, PwPage* world, std::string file, Engine engine, const std::function<void()>& more = {})

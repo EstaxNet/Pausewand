@@ -21,7 +21,7 @@
 //     write [world] <label> <place> <hex>=<byte|int|float>:<number>...   a button on the Player page, or the World
 //                                       page, writing those values at the place (plus each offset) once, a save in
 //                                       ("HourBase 0 28=int:6 2C=int:0 30=int:0": the hour the game goes to)
-//     hold [world] <label> <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   a switch on the Player page (or
+//     hold [world] <label> [off=<n>] <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   a switch on the Player page (or
 //                                       the World page) keeping that value there
 //                                       while on (one byte, or four; bit: only those bits of the byte set, 0 the
 //                                       lowest, the others left as the game has them), written again a few times a
@@ -53,7 +53,7 @@
 //                                       added to that int too (a level counting the attributes)
 //     position <place>                  where the character stands: three floats there, x, y and z, read and written
 //                                       (the World page's saved positions; with area)
-//     area [tile=<size>] <place>        the int naming the map those coordinates belong to: a position is only gone
+//     area [tile=<size> [open=<hex>,...]] <place>        the int naming the map those coordinates belong to: a position is only gone
 //                                       back to on the same one. With tile, a map cut into square tiles of that size:
 //                                       the int's bytes, high to low, are the map, the tile's column and row, and a
 //                                       part; the map is its first byte, and coordinates count from the map's corner
@@ -309,6 +309,7 @@ struct Hold {
     std::uint32_t value = 0;         // its bits (a float's too)
     std::uint8_t bits = 0; // bit:<n>[,<n>...]: only those bits of the byte set (value 1); 0 for a whole value
     bool menuOpen = false; // +menuopen: held only while the menu is open too
+    std::optional<std::uint32_t> off; // off=: given back when the game held the line's value already
 };
 
 // A holdmax line: ints in a row kept at their most, each one's read `max` bytes further.
@@ -569,6 +570,7 @@ struct Manifest : syntax::ManifestHeader {
     std::optional<Place> located;        // the located line: with position
     std::optional<Place> title;          // the title line: with position
     std::uint32_t tile = 0;              // the area line's tile size, 0 without
+    std::vector<std::uint32_t> openMaps; // the area line's open=: maps a character may be moved in that no worldmap line draws
     std::optional<Place> messages, params; // messages and params lines
     std::vector<ItemGroup> items;          // items lines, in the page's order
     std::string giveFunction;               // the give line's base (+code)
@@ -604,6 +606,8 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<WorldMap> worldMaps;      // worldmap lines: the layers of the Map page
     // Whether a layer draws that map byte (its own, or one its only= lists: an underground); another is a dungeon's.
     bool drawsMap(std::uint32_t map) const;
+    // Whether a character may be moved in that map: none but the open world's, a dungeon unloads around it.
+    bool movesIn(std::uint32_t map) const;
     // The map frames line: a table whose rows each tie a place of one map (its area int and position) to the same place
     // in another, the game's own conversions between frames (a dungeon's to the world's).
     struct MapFrames {

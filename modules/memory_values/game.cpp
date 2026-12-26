@@ -125,7 +125,7 @@ void dropStaleGameJobs()
     }
     if (dropped) {
         say(std::format("{} gives dropped: the game did not take them within {} s", dropped, kGameJobLife.count()));
-        g_host->notify(xm::tr("Load a save first"));
+        xm::modules::sayNoSave();
     }
 }
 

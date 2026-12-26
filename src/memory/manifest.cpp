@@ -52,27 +52,30 @@ std::optional<Kind> kindOf(std::string_view word)
     return std::nullopt;
 }
 
-// A hold line's value, "byte:1", "int:-5", "float:2.5": its kind and its bits; nothing for anything else (a byte
-// beyond 0..255 too).
 constexpr std::uint32_t kBitsInByte = 8;
 constexpr std::string_view kBitValue = "bit:";    // one bit of a byte (hold and overlayhide lines)
 constexpr std::string_view kIconField = "{icon";  // a pictures line's name: where an item's icon number goes
 
+// A number of that kind, as its bits; none for anything else (a byte beyond 0..255 too).
+std::optional<std::uint32_t> bitsOfNumber(Kind kind, std::string_view number)
+{
+    if (kind == Kind::Float) {
+        const auto value = wholeNumber<float>(number);
+        return value ? std::optional(std::bit_cast<std::uint32_t>(*value)) : std::nullopt;
+    }
+    const auto value = wholeNumber<std::int32_t>(number);
+    if (!value || (kind == Kind::Byte && (*value < 0 || *value > std::numeric_limits<std::uint8_t>::max())))
+        return std::nullopt;
+    return static_cast<std::uint32_t>(*value);
+}
+
+// A hold line's value, "byte:1", "int:-5", "float:2.5": its kind and its bits; none for anything else.
 std::optional<std::pair<Kind, std::uint32_t>> heldValue(std::string_view text)
 {
     const std::size_t colon = text.find(':');
     const auto kind = colon == std::string_view::npos ? std::nullopt : kindOf(text.substr(0, colon));
-    if (!kind)
-        return std::nullopt;
-    const std::string_view number = text.substr(colon + 1);
-    if (*kind == Kind::Float) {
-        const auto value = wholeNumber<float>(number);
-        return value ? std::optional(std::pair{*kind, std::bit_cast<std::uint32_t>(*value)}) : std::nullopt;
-    }
-    const auto value = wholeNumber<std::int32_t>(number);
-    if (!value || (*kind == Kind::Byte && (*value < 0 || *value > std::numeric_limits<std::uint8_t>::max())))
-        return std::nullopt;
-    return std::pair{*kind, static_cast<std::uint32_t>(*value)};
+    const auto bits = kind ? bitsOfNumber(*kind, text.substr(colon + 1)) : std::nullopt;
+    return bits ? std::optional(std::pair{*kind, *bits}) : std::nullopt;
 }
 
 // Two words apart at `separator` ("a,b"), none without it or with an empty side.
@@ -278,6 +281,11 @@ std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
 bool Manifest::drawsMap(std::uint32_t map) const
 {
     return std::ranges::any_of(worldMaps, [map](const WorldMap& line) { return line.area == map || std::ranges::contains(line.only, map); });
+}
+
+bool Manifest::movesIn(std::uint32_t map) const
+{
+    return drawsMap(map) || std::ranges::contains(openMaps, map);
 }
 
 bool holdsAll(const std::vector<ItemFilter>& filters, std::uint64_t id, const std::function<std::optional<std::uint8_t>(std::uint32_t)>& byteAt,
@@ -955,6 +963,106 @@ std::optional<Regen> regenOf(const syntax::Row& row, std::string& why)
     return Regen{row.label, std::move(*percents), *place, *max};
 }
 
+// A hold line's value kept at a place; none (with `usage`, and `why` when a part of it is wrong) when it does not read.
+std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why)
+{
+    usage = std::format("hold [world] <label> [off=<n>] {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
+    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"off"}, {"menuopen"}, why);
+    std::vector<std::string> words = row ? wordsOf(row->payload) : std::vector<std::string>{};
+    if (words.size() < 2)
+        return std::nullopt;
+    const std::string held = words.back();
+    words.pop_back();
+    // bit:<n>[,<n>...]: some bits of a byte, each 0 to 7; held as the byte kind, its value 1.
+    const auto bits = held.starts_with(kBitValue) ? bitsOf(held) : std::optional<std::uint8_t>(std::uint8_t{0});
+    if (!bits) {
+        usage += ": a bit is 0 to 7, each once";
+        return std::nullopt;
+    }
+    const auto value = *bits ? std::optional(std::pair{Kind::Byte, std::uint32_t{1}}) : heldValue(held);
+    const auto place = value ? placeOf(words) : std::nullopt;
+    if (!place)
+        return std::nullopt;
+    const std::string offText = row->option("off");
+    const auto off = offText.empty() ? std::nullopt : bitsOfNumber(value->first, offText);
+    if (!offText.empty() && (!off || *bits)) {
+        usage += ": off= is a number as the value's, for no bit";
+        return std::nullopt;
+    }
+    return Hold{row->page == syntax::Page::World, row->label, *place, value->first, value->second, *bits, row->flags.contains("menuopen"), off};
+}
+
+// An events= option, "<files>:<type>:<first int>"; none when it does not read.
+std::optional<Multiplier::Events> eventsOf(std::string_view text)
+{
+    constexpr std::uint32_t kMostFiles = 10000;
+    const std::size_t one = text.find(':'), two = one == std::string_view::npos ? one : text.find(':', one + 1);
+    if (two == std::string_view::npos)
+        return std::nullopt;
+    const auto files = wholeNumber<std::uint32_t>(text.substr(0, one));
+    const auto type = wholeNumber<std::uint32_t>(text.substr(one + 1, two - one - 1));
+    const auto first = wholeNumber<std::int32_t>(text.substr(two + 1));
+    if (!files || !*files || *files > kMostFiles || !type || !first)
+        return std::nullopt;
+    return Multiplier::Events{*files, *type, *first};
+}
+
+// A choice line's multiplier, of a place's number, of a table's fields, or of animation events' length; none (with `usage`,
+// and `why` from the row) when it does not read.
+std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usage, std::string& why)
+{
+    usage = std::format("choice [world] <label> factors=<1,1.5,2...> {} or <Table> <byte|u16|int|float>@<hex>...", kPlaceUsage);
+    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"from", "factors", "events"}, {}, why);
+    if (!row)
+        return std::nullopt;
+    Multiplier read{.world = row->page == syntax::Page::World, .label = row->label};
+    std::vector<std::string> words = wordsOf(row->payload);
+    // A table's fields, then (with from=) the filters on the rows of from='s table.
+    const auto filtersAt = std::ranges::find_if(words, [](const std::string& word) { return word.contains('='); });
+    std::vector<ItemFilter> filters;
+    for (auto word = filtersAt; word != words.end(); ++word) {
+        const auto filter = filterOf(*word);
+        if (!filter) {
+            usage = std::format("{}: not a filter (byte@<hex>=, u16@<hex>=, id%<n>=, digit<n>=)", *word);
+            return std::nullopt;
+        }
+        filters.push_back(*filter);
+    }
+    words.erase(filtersAt, words.end());
+    const auto factors = syntax::numbers(row->option("factors"));
+    if (!factors || !std::ranges::contains(*factors, 1.0f) || std::ranges::any_of(*factors, [](float factor) { return factor <= 0; }))
+        return std::nullopt; // above 0, and one of them the game's own
+    read.factors = *factors;
+    const auto fields = tableFieldsOf(words);
+    const std::string from = row->option("from"), events = row->option("events");
+    if (!events.empty()) {
+        read.events = eventsOf(events);
+        if (!read.events || fields || !from.empty()) {
+            usage = std::format("choice <label> factors=<factors> events=<files>:<type>:<first int> {}", kPlaceUsage);
+            return std::nullopt;
+        }
+    }
+    if (!from.empty() || !filters.empty()) {
+        const std::size_t colon = from.find(':');
+        const auto field = colon == std::string::npos ? std::nullopt : tableFieldOf(std::string_view(from).substr(colon + 1));
+        if (!fields || !field || field->width != TableField::Width::Int) {
+            usage = "choice ... from=<Table>:int@<hex> factors=<factors> <Table> <width>@<hex>... [filters on from's rows]";
+            return std::nullopt;
+        }
+        read.from = Multiplier::Source{from.substr(0, colon), *field, std::move(filters)};
+    }
+    if (fields) {
+        read.table = words[0];
+        read.fields = *fields;
+        return read;
+    }
+    const auto place = placeOf(words);
+    if (!place)
+        return std::nullopt;
+    read.place = *place;
+    return read;
+}
+
 // A patch line's switch, "<label> <base>[+<hex>] <hex byte>..."; none (with `why` when a byte is wrong) when it does
 // not read.
 std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
@@ -1144,7 +1252,8 @@ std::optional<FoeSummon> foeSummonOf(std::vector<std::string> words)
     if (!buddyRow || !buddyNpc || !buddyThink || !teamAt || !ally || *ally > kMostByte || !lifeAt || !boss || !category || *category < 0 || !base ||
         !divisor || *divisor == 0 || !step || *step == 0)
         return std::nullopt;
-    line = {*bosses, *enemies, std::move(line.ashes), *buddyRow, buddyParts[0], *buddyNpc, *buddyThink, *npc, *teamAt, *ally, *lifeAt, *boss, *scaleRow, *scaleLife, *category, *base, *divisor, *step};
+    line = {*bosses, *enemies, std::move(line.ashes), *buddyRow, buddyParts[0], *buddyNpc, *buddyThink, *npc, *teamAt,
+            *ally, *lifeAt, *boss, *scaleRow, *scaleLife, *category, *base, *divisor, *step};
     return line;
 }
 
@@ -1629,25 +1738,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 manifest.holdMaxes.push_back(std::move(*held));
             }
         } else if (key == "hold") {
-            const std::string usage = std::format("hold [world] <label> {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
-            auto row = placeRow({}, syntax::Pages::PlayerOrWorld, {"menuopen"});
-            // bit:<n>[,<n>...]: some bits of a byte, each 0 to 7; held as the byte kind, its value 1.
-            std::uint8_t bits = 0;
-            if (row && row->second.size() >= 2 && row->second.back().starts_with(kBitValue)) {
-                const auto mask = bitsOf(row->second.back());
-                if (!mask)
-                    return bad(usage + ": a bit is 0 to 7, each once");
-                bits = *mask;
-                row->second.back() = "byte:1";
-            }
-            const auto value = !row || row->second.size() < 2 ? std::nullopt : heldValue(row->second.back());
-            if (value)
-                row->second.pop_back();
-            const auto place = value ? placed(row->second) : std::nullopt;
-            if (!place)
+            std::string usage;
+            auto held = holdOf(rest, usage, why);
+            if (!held)
                 return bad(usage);
-            manifest.holds.push_back({row->first.page == syntax::Page::World, row->first.label, *place, value->first, value->second, bits,
-                                      row->first.flags.contains("menuopen")});
+            placeBases.emplace_back(line.number, held->place.base);
+            manifest.holds.push_back(std::move(*held));
         } else if (key == "patch") {
             auto patch = patchOf(rest, why);
             if (!patch)
@@ -1665,52 +1761,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage);
             manifest.shows.push_back({row->first.label, *kind, *place});
         } else if (key == "choice") {
-            const std::string usage = std::format("choice [world] <label> factors=<1,1.5,2...> {}", kPlaceUsage);
-            auto row = placeRow({"from", "factors", "events"}, syntax::Pages::PlayerOrWorld);
-            auto factors = row ? syntax::numbers(row->first.option("factors")) : std::nullopt;
-            if (factors && (std::ranges::find(*factors, 1.0f) == factors->end() ||
-                            std::ranges::any_of(*factors, [](float factor) { return factor <= 0; })))
-                factors.reset(); // above 0, and one of them the game's own
-            const bool world = row && row->first.page == syntax::Page::World;
-            // A table's fields, then (with from=) the filters on the rows of from='s table.
-            const auto filtersAt = row ? std::ranges::find_if(row->second, [](const std::string& word) { return word.contains('='); })
-                                       : std::vector<std::string>::iterator{};
-            std::vector<ItemFilter> filters;
-            for (auto word = filtersAt; row && word != row->second.end(); ++word)
-                if (const auto filter = filterOf(*word))
-                    filters.push_back(*filter);
-                else
-                    return bad(std::format("{}: not a filter (byte@<hex>=, u16@<hex>=, id%<n>=, digit<n>=)", *word));
-            if (row)
-                row->second.erase(filtersAt, row->second.end());
-            auto fields = factors ? tableFieldsOf(row->second) : std::nullopt;
-            const std::string from = row ? row->first.option("from") : std::string{};
-            std::optional<Multiplier::Events> events;
-            if (const std::string wanted = row ? row->first.option("events") : std::string{}; !wanted.empty()) {
-                constexpr std::uint32_t kMostFiles = 10000;
-                const std::size_t one = wanted.find(':'), two = one == std::string::npos ? one : wanted.find(':', one + 1);
-                const auto files = wholeNumber<std::uint32_t>(std::string_view(wanted).substr(0, one));
-                const auto type = two == std::string::npos ? std::nullopt : wholeNumber<std::uint32_t>(std::string_view(wanted).substr(one + 1, two - one - 1));
-                const auto first = type ? wholeNumber<std::int32_t>(std::string_view(wanted).substr(two + 1)) : std::nullopt;
-                if (!files || !*files || *files > kMostFiles || !first || fields || !from.empty())
-                    return bad(std::format("choice <label> factors=<factors> events=<files>:<type>:<first int> {}", kPlaceUsage));
-                events = Multiplier::Events{*files, *type, *first};
-            }
-            if (!from.empty() || !filters.empty()) {
-                const std::size_t colon = from.find(':');
-                const auto field = colon == std::string::npos ? std::nullopt : tableFieldOf(std::string_view(from).substr(colon + 1));
-                if (!fields || !field || field->width != TableField::Width::Int)
-                    return bad("choice ... from=<Table>:int@<hex> factors=<factors> <Table> <width>@<hex>... [filters on from's rows]");
-                manifest.multipliers.push_back({world, row->first.label, *factors, {}, row->second[0], std::move(*fields),
-                                                Multiplier::Source{from.substr(0, colon), *field, std::move(filters)}});
-            } else if (fields) {
-                manifest.multipliers.push_back({world, row->first.label, *factors, {}, row->second[0], std::move(*fields)});
-            } else {
-                const auto place = factors ? placed(row->second) : std::nullopt;
-                if (!place)
-                    return bad(usage + " or <Table> <byte|u16|int|float>@<hex>...");
-                manifest.multipliers.push_back({world, row->first.label, *factors, *place, {}, {}, {}, events});
-            }
+            std::string usage;
+            auto multiplier = multiplierOf(rest, usage, why);
+            if (!multiplier)
+                return bad(usage);
+            if (multiplier->table.empty())
+                placeBases.emplace_back(line.number, multiplier->place.base);
+            manifest.multipliers.push_back(std::move(*multiplier));
         } else if (key == "amount") {
             const std::string usage = std::format("amount <label> default=<n> {} [with {}]", kPlaceUsage, kPlaceUsage);
             const auto row = placeRow({"default"});
@@ -1732,9 +1789,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (key == "area" && !words.empty() && words.front().starts_with(kTile)) {
                 const auto size = wholeNumber<std::uint32_t>(std::string_view(words.front()).substr(kTile.size()));
                 if (!size || *size == 0)
-                    return bad(std::format("area [tile=<size>] {}: a tile's size is a whole number above 0", kPlaceUsage));
+                    return bad(std::format("area [tile=<size> [open=<hex>,...]] {}: a tile's size is a whole number above 0", kPlaceUsage));
                 manifest.tile = *size;
                 words.erase(words.begin());
+                if (const auto open = takeOption(words, "open"))
+                    for (const std::string_view part : syntax::commaParts(*open).value_or(std::vector<std::string_view>{""})) {
+                        const auto map = wholeNumber<std::uint32_t>(part, 16);
+                        if (!map)
+                            return bad("area tile=<size> open=<hex>,...: maps' numbers, in hexadecimal");
+                        manifest.openMaps.push_back(*map);
+                    }
             }
             const auto optionPlace = [&](const std::string& text) { // "<base>,<hop>,<hop>..."
                 const auto path = splitAt(text, ',');
