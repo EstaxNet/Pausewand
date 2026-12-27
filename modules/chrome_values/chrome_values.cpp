@@ -414,12 +414,31 @@ void driveView()
 
 // ---- Buttons (button lines): the time of day, the weather, the game's own functions.
 
+// A base's function; 0, with `why`, when it was not found.
+std::uintptr_t functionNamed(const std::string& base, std::string& why)
+{
+    const std::uintptr_t function = g_bases.named(base);
+    if (!function)
+        why = base + " not found";
+    return function;
+}
+
 // What the button asks of the game; false, with `why`, when it did not.
 bool act(const xm::chrome::Button& line, std::string& why)
 {
     if (line.call && gameMenuOpen()) { // the call may open one more, over it
         why = "one of the game's menus is open";
         return false;
+    }
+    if (line.each) {
+        const std::uintptr_t function = functionNamed(line.each->function, why);
+        return function && xm::chrome::callOnAll(function, whereIs(line.place), *line.each, why);
+    }
+    if (line.order) {
+        const std::uintptr_t function = functionNamed(line.order->function, why);
+        const std::uintptr_t ask = line.order->ask.empty() ? 0 : functionNamed(line.order->ask, why);
+        const bool found = function && (ask || line.order->ask.empty());
+        return found && xm::chrome::callWith(function, ask, whereIs(line.place), line.order->with, why);
     }
     if (line.call)
         return xm::chrome::callOf(whereIs(line.place), line.call, why);

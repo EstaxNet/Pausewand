@@ -5337,6 +5337,24 @@ static void chromeManifest()
     const auto called = chromeLines("position Hero 0\nteleport Move\nbutton \"Open the chest\" call=50 World 40 8\nbutton world Portrait call=60 World\n");
     CHECK(called && called->buttons[0].call == 0x50 && called->buttons[0].label == "Open the chest" && !called->buttons[0].world);
     CHECK(called && called->buttons[0].place.hops == std::vector<std::uint32_t>({0x40, 8}) && called->buttons[1].world && called->buttons[1].place.base == "World");
+    const auto withHero = [&](const std::string& lines) { return chromeLines("position Hero 0\nteleport Move\n" + lines); };
+    const auto every = withHero("button world Know call=Move all=Place done=2A open=3C World 0 8\nbutton world Ask call=Move all=Place World 0\n");
+    CHECK(every && every->buttons[0].each && !every->buttons[0].order && !every->buttons[0].call);
+    CHECK(every && every->buttons[0].each->function == "Move" && every->buttons[0].each->type == "Place");
+    CHECK(every && every->buttons[0].each->done == 0x2A && every->buttons[0].each->open == 0x3C);
+    CHECK(every && every->buttons[0].place.hops == std::vector<std::uint32_t>({0, 8}));
+    CHECK(every && every->buttons[1].each->done == 0 && every->buttons[1].each->open == 0);
+    const auto kept = withHero("button world Keep call=Move with=7 ask=Hero World 0 8\nbutton Go call=Move with=0 World 0\n");
+    CHECK(kept && kept->buttons[0].order && !kept->buttons[0].each && !kept->buttons[0].call);
+    CHECK(kept && kept->buttons[0].order->function == "Move" && kept->buttons[0].order->ask == "Hero" && kept->buttons[0].order->with == 7);
+    CHECK(kept && kept->buttons[1].order->ask.empty() && kept->buttons[1].order->with == 0);
+    for (const char* wrong : {"Keep call=Move with=x World 0", "Keep call=Move with=7 ask=Gone World 0", "Keep call=Gone with=7 World 0", "Keep with=7 World 0",
+                              "Keep call=Move ask=Hero World 0", "Keep call=Move with=7 done=2A World 0", "Keep call=Move with=7 open=3C World 0",
+                              "Keep call=Move with=7 all=Place World 0", "Know call=Move all=Place ask=Hero World 0", "Know call=Gone all=Place World 0",
+                              "Know all=Place World 0", "Know call=Move all= World 0", "Know call= all=Place World 0", "Know call=Move all=Place done=x World 0", "Know call=Move all=Place open=x World 0",
+                              "Know call=Move all=Place", "Know call=Move all=Place hour=3 World 0", "Know call=50 done=2A World 0",
+                              "Know call=Move all=Place Gone 0", "Know call=Move World 0"})
+        CHECK(!withHero(std::string("button ") + wrong + "\n") && !error.empty());
     for (const char* wrong : {"button Open call=50\n", "button Open call=50 Nowhere 0\n", "button Open call=51 World 0\n", "button Open call=0 World 0\n",
                               "button Open call=50 hour=3 World 0\n", "button Open hour=3 World 0\n", "button world\n"})
         CHECK(!chromeLines(std::string("position Hero 0\nteleport Move\n") + wrong) && !error.empty());
@@ -5532,6 +5550,7 @@ static void classLayout()
     const auto second = reinterpret_cast<std::uintptr_t>(static_cast<SecondPart*>(&whole));
     CHECK(xm::class_layout::baseOf(second, "FirstPart") == first && xm::class_layout::baseOf(first, "SecondPart") == second);
     CHECK(xm::class_layout::classOf(first) == "WholeObject" && xm::class_layout::classOf(second) == "WholeObject" && xm::class_layout::classOf(0).empty());
+    CHECK(xm::class_layout::startsObject(first) && !xm::class_layout::startsObject(second) && !xm::class_layout::startsObject(0));
     CHECK(xm::class_layout::baseOf(second, "Unknown") == 0 && xm::class_layout::baseOf(0, "FirstPart") == 0);
 }
 

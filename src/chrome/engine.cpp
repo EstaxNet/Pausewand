@@ -23,6 +23,7 @@
 #include <cstring>
 #include <cwchar>
 #include <format>
+#include <map>
 #include <mutex>
 #include <span>
 
@@ -524,6 +525,88 @@ bool callOf(const std::function<std::uintptr_t()>& object, std::size_t offset, s
                 return "its object does not read";
             virtualOf<void*(Object)>(holder, offset)(holder);
             return "";
+        },
+        why);
+}
+
+bool callWith(std::uintptr_t function, std::uintptr_t ask, const std::function<std::uintptr_t()>& object, std::uint32_t with, std::string& why)
+{
+    return withPlayer(
+        [&](const Player&) -> std::string {
+            const std::uintptr_t holder = object();
+            if (!holder)
+                return "its object does not read";
+            // Its third argument, which not every such function has: none.
+            const auto yes = [&](std::uintptr_t at) { return reinterpret_cast<bool (*)(Object, std::uint32_t, void*)>(at)(holder, with, nullptr); };
+            if (ask && !yes(ask))
+                return "the game does not allow it now";
+            return yes(function) ? "" : "the game refused";
+        },
+        why);
+}
+
+namespace {
+
+struct Component {
+    Object object = 0;
+    std::uintptr_t table = 0; // its virtual functions when found: others there since, the slot is another component's
+};
+
+// The components of that class in the engine's pool: one block of memory they lie in side by side, each on a slot's start.
+std::vector<Component> componentsOf(std::uintptr_t pool, const std::string& type)
+{
+    constexpr std::size_t kSlot = 16, kBlock = 0x1000; // bytes: a component's alignment, a page read at once
+    constexpr std::size_t kMost = 1u << 30;            // of the pool: never past it
+    std::vector<Component> found;
+    const auto [first, last] = executable::extent(g_game);
+    const auto inGame = [&](std::uintptr_t at) { return at > first && at < last && at % sizeof(void*) == 0; };
+    const auto isClass = [&](std::uintptr_t table) {
+        const auto part = reinterpret_cast<std::uintptr_t>(&table); // as an object starts
+        const bool named = inGame(own_memory::readPointer(table - sizeof(void*)).value_or(0)); // it says its class
+        return named && class_layout::startsObject(part) && class_layout::classOf(part) == type;
+    };
+    std::map<std::uintptr_t, bool> tables; // the virtual functions met, in the game's library: whether each is the class's
+    std::uintptr_t block[kBlock / sizeof(std::uintptr_t)];
+    std::size_t size = 0;
+    for (std::uintptr_t at = pool; at - pool < kMost; at += size) {
+        size = kBlock - at % kBlock; // to its page's end: the pool may start within one, and its last page still reads whole
+        if (!own_memory::readBytes(at, block, size))
+            break;
+        for (std::size_t i = 0; i < size; i += kSlot) {
+            const std::uintptr_t table = block[i / sizeof(std::uintptr_t)];
+            if (!inGame(table))
+                continue;
+            const auto [known, added] = tables.try_emplace(table, false);
+            if (added)
+                known->second = isClass(table);
+            if (known->second)
+                found.push_back({at + i, table});
+        }
+    }
+    return found;
+}
+
+} // namespace
+
+bool callOnAll(std::uintptr_t function, const std::function<std::uintptr_t()>& pool, const Each& each, std::string& why)
+{
+    return withPlayer(
+        [&](const Player&) -> std::string {
+            const std::uintptr_t start = pool();
+            const std::vector<Component> components = start ? componentsOf(start, each.type) : std::vector<Component>();
+            if (components.empty())
+                return "no " + each.type + " found";
+            std::size_t faults = 0;
+            for (const Component& component : components) { // one's call may take others away
+                const Object object = component.object;
+                const auto set = [&](std::size_t at) { return own_memory::readAs<std::uint8_t>(object + at).value_or(0) != 0; };
+                const bool wanted = !(each.done && set(each.done)) && !(each.open && !set(each.open));
+                if (!wanted || own_memory::readPointer(object) != component.table)
+                    continue;
+                auto call = [&] { reinterpret_cast<void (*)(Object)>(function)(object); };
+                faults += !guarded(call); // each apart: one the game cannot take leaves the others theirs
+            }
+            return faults ? std::format("a fault in the game's code, caught, for {} of {}; the others done", faults, components.size()) : "";
         },
         why);
 }

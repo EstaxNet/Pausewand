@@ -50,6 +50,13 @@ inline std::string_view classOf(std::uintptr_t part)
     return typeName(reinterpret_cast<const char*>(reinterpret_cast<std::uintptr_t>(locator) - locator->self + locator->type + kTypeName));
 }
 
+// Whether `part` is where its object starts, rather than another of its bases, further in it.
+inline bool startsObject(std::uintptr_t part)
+{
+    const Locator* locator = part ? locatorOf(part) : nullptr;
+    return locator && locator->offset == 0;
+}
+
 // The base named so ("CThing": a class, no template) of the object `part` is a base of; 0 when it has none so, or a
 // virtual one.
 inline std::uintptr_t baseOf(std::uintptr_t part, std::string_view name)

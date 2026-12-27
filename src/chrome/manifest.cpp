@@ -240,16 +240,42 @@ std::optional<Carried> carriedOf(const std::string& rest, std::string& why)
 }
 
 constexpr const char* kButtonUsage = "button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>, "
-                                     "or button [world] <label> call=<hex> <base>[+<hex>] [<hex>...]";
+                                     "or button [world] <label> call=<hex>|call=<function> with=<n> [ask=<function>]|"
+                                     "call=<function> all=<class> [done=<hex>] [open=<hex>] <base>[+<hex>] [<hex>...]";
 
-// `button` calling the function of the object at the place, the words left on its line; none when they do not read.
+// A button's call=<function> with=<n> [ask=<function>]; none when they do not read.
+std::optional<Order> orderOf(const syntax::Setting& line)
+{
+    Order order{.function = line.option("call"), .ask = line.option("ask")};
+    const bool known = line.options.size() == 2 + line.options.count("ask");
+    return known && !order.function.empty() && readNumber(line.option("with"), order.with) ? std::optional(order) : std::nullopt;
+}
+
+// A button's call=<function> all=<class> [done=<hex>] [open=<hex>]; none when they do not read.
+std::optional<Each> eachOf(const syntax::Setting& line)
+{
+    Each each{.function = line.option("call"), .type = line.option("all")};
+    const auto offset = [&](const char* name, std::size_t& at) { return !line.options.contains(name) || readNumber(line.option(name), at, 16); };
+    const bool known = line.options.size() == 2 + line.options.count("done") + line.options.count("open");
+    const bool named = !each.function.empty() && !each.type.empty();
+    return known && named && offset("done", each.done) && offset("open", each.open) ? std::optional(each) : std::nullopt;
+}
+
+// `button` calling a function with what lies at the place, the words left on its line; none when they do not read.
 std::optional<Button> callButton(const syntax::Setting& line, Button button)
 {
     const auto place = memory::placeOf(line.words);
-    if (!place || line.options.size() != 1 || !readNumber(line.option("call"), button.call, 16) || !button.call || !isVirtual(button.call))
+    if (!place)
         return std::nullopt;
     button.place = *place;
-    return button;
+    bool reads = false;
+    if (line.options.contains("all"))
+        reads = (button.each = eachOf(line)).has_value();
+    else if (line.options.contains("with"))
+        reads = (button.order = orderOf(line)).has_value();
+    else
+        reads = line.options.size() == 1 && readNumber(line.option("call"), button.call, 16) && button.call && isVirtual(button.call);
+    return reads ? std::optional(button) : std::nullopt;
 }
 
 std::optional<Button> buttonOf(const std::string& rest, std::string& why)
@@ -507,8 +533,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto button = buttonOf(line.rest, why);
             if (!button)
                 return bad(kButtonUsage);
-            if (button->call)
+            if (!button->place.base.empty())
                 names(button->place.base);
+            if (button->each)
+                names(button->each->function);
+            if (button->order)
+                names(button->order->function);
+            if (button->order && !button->order->ask.empty())
+                names(button->order->ask);
             manifest.buttons.push_back(std::move(*button));
         } else if (line.kind == "show") {
             std::string usage;

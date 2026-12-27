@@ -46,6 +46,13 @@
 //                                       with pick=, one option of that choice row
 //     button [world] <label> call=<hex> <place>   a button calling the function at that offset in the virtual functions of the
 //                                       object at the place, with nothing else (the game's menus: its own function opens one)
+//     button [world] <label> call=<function> with=<n> [ask=<function>] <place>   a button calling the base's function with the
+//                                       object at the place and that number; both functions say yes or no: ask= is asked
+//                                       first, with the same, whether it may be done now (the game saved)
+//     button [world] <label> call=<function> all=<class> [done=<hex>] [open=<hex>] <place>   a button calling the base's
+//                                       function on each component of that class in the engine's pool, which starts at
+//                                       the place, but those whose byte at done= is set already, or whose byte at open=
+//                                       is not (every place of the map made known, but those the game keeps closed)
 //     amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <place> [+gain]   an amount typed on the Player page: the
 //                                       object at the place asked to add it by the function at that offset in its virtual
 //                                       functions, called with it, `with` (0) and an empty text; at=, the int in it that
@@ -122,6 +129,19 @@ struct MarkLine {
     bool names(std::string_view objectPresets) const; // one of `presets` in them
 };
 
+// A base's function that says yes or no, given the object at a button's place and a number.
+struct Order {
+    std::string function;
+    std::uint32_t with = 0;
+    std::string ask; // the base's function that says first, given the same, whether it may be done now; "" none asked
+};
+
+// A base's function called on each component of a class in the engine's pool, which starts at a button's place.
+struct Each {
+    std::string function, type;
+    std::size_t done = 0, open = 0; // a byte of each: left out when done's is set already, or open's is not (0: not read)
+};
+
 struct Button {
     bool world = false; // on the World page
     std::string label;
@@ -129,7 +149,9 @@ struct Button {
     std::optional<float> hour;       // else the weather
     int weather = kNaturalWeather;   // the engine's number (kWeathers)
     std::size_t call = 0;            // or else the object at `place` asked to do it: the offset of its virtual function
-    memory::Place place;
+    std::optional<Order> order;      // or else
+    std::optional<Each> each;        // or else
+    memory::Place place;             // of the last three
 };
 
 struct Clock {
