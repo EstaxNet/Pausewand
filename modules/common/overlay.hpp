@@ -49,6 +49,20 @@ inline Mark markOfLine(const std::string& label, const std::string& icon, bool m
 inline constexpr const char* kMapMarker = "Map marker";
 inline constexpr const char* kMapMarkerLine = "The marker set on the game's map: its distance, and an arrow toward it when out of view.";
 inline constexpr std::uint32_t kMapMarkerColor = 0xFFFFFFFF;
+// The first as a mark, after the mark lines' own.
+inline Mark mapMarkerMark()
+{
+    return {kMapMarker, "pin", false, kMapMarkerLine};
+}
+// Its point, of that mark's number: shown whatever the range, without an id (one taken off is nothing done).
+inline Point mapMarkerPoint(double x, double y, double z, std::size_t line)
+{
+    Point point{x, y, z};
+    point.line = line;
+    point.color = kMapMarkerColor;
+    point.pinned = true;
+    return point;
+}
 
 // What a look is asked: the points of the `lines` switched on, within `range` metres, worth `minimum` or more; or,
 // without `points`, only where the character is (a route guided to with every display off).

@@ -239,17 +239,36 @@ std::optional<Carried> carriedOf(const std::string& rest, std::string& why)
     return carried.sections.empty() ? std::nullopt : std::optional(std::move(carried));
 }
 
-constexpr const char* kButtonUsage = "button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>";
+constexpr const char* kButtonUsage = "button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>, "
+                                     "or button [world] <label> call=<hex> <base>[+<hex>] [<hex>...]";
+
+// `button` calling the function of the object at the place, the words left on its line; none when they do not read.
+std::optional<Button> callButton(const syntax::Setting& line, Button button)
+{
+    const auto place = memory::placeOf(line.words);
+    if (!place || line.options.size() != 1 || !readNumber(line.option("call"), button.call, 16) || !button.call || !isVirtual(button.call))
+        return std::nullopt;
+    button.place = *place;
+    return button;
+}
+
 std::optional<Button> buttonOf(const std::string& rest, std::string& why)
 {
     // A row line has a payload; a button's is all in its options: read as a setting line, its page word first.
-    const auto line = syntax::setting(rest, why);
+    auto line = syntax::setting(rest, why);
     if (!line || !line->flags.empty())
         return std::nullopt;
-    const bool world = line->words.size() == 2 && line->words.front() == "world";
-    if (line->words.size() != (world ? 2u : 1u))
+    const bool world = line->words.size() >= 2 && line->words.front() == "world";
+    if (world)
+        line->words.erase(line->words.begin());
+    if (line->words.empty())
         return std::nullopt;
-    Button button{world, line->words.back()};
+    Button button{world, line->words.front()};
+    line->words.erase(line->words.begin()); // left: the place of a call
+    if (line->options.contains("call"))
+        return callButton(*line, std::move(button));
+    if (!line->words.empty())
+        return std::nullopt;
     for (const auto& [name, value] : line->options) {
         float hour = 0;
         const auto weather = std::ranges::find(kWeathers, value);
@@ -297,31 +316,65 @@ std::optional<WorldMap> worldMapOf(const std::string& rest, std::string& why)
     return map;
 }
 
-// A map line after the worldmap's: the list of places, or one of the kinds shown. False when it is neither.
+// The map lines after the worldmap's, `line` what follows the key: each false when it does not read or comes too soon.
+
+bool readPins(const syntax::Setting& line, Manifest& manifest)
+{
+    MapPins pins;
+    if (line.words.size() != 2 || !line.options.empty() || !line.flags.empty() || !manifest.worldMap || manifest.mapPins ||
+        !syntax::halves(line.words.back(), pins.pak, pins.file))
+        return false;
+    manifest.mapPins = std::move(pins);
+    return true;
+}
+
+bool readPinKind(syntax::Setting line, Manifest& manifest, std::string& why)
+{
+    double up = 0;
+    const std::string given = line.option("up");
+    line.options.erase("up");
+    const auto kind = syntax::pinKind(line);
+    if (!kind || (!given.empty() && !readNumber(given, up)) || kind->ends || !manifest.mapPins)
+        return false;
+    std::vector<int> types;
+    for (const std::string& type : kind->types)
+        if (!readNumber(type, types.emplace_back()))
+            return why = "types=" + type, false;
+    manifest.mapPins->kinds.push_back(*kind);
+    manifest.mapPins->types.push_back(std::move(types));
+    manifest.mapPins->up.push_back(up);
+    return true;
+}
+
+bool readMarker(const syntax::Setting& line, Manifest& manifest)
+{
+    constexpr std::size_t kOptions = 2; // at= and shown=, both asked for
+    if (line.words.size() != 2 || line.options.size() != kOptions || !line.flags.empty() || !manifest.mapPins || manifest.mapMarker)
+        return false;
+    std::vector<std::string> path = syntax::listed(line, "at");
+    path.insert(path.begin(), line.words.back()); // the base, then its hops
+    const auto place = memory::placeOf(path);
+    std::uint32_t shown = 0;
+    if (!place || place->hops.empty() || !readNumber(line.option("shown"), shown, 16))
+        return false;
+    manifest.mapMarker = MapMarker{*place, shown};
+    return true;
+}
+
 bool readMapLine(const std::string& rest, Manifest& manifest, std::string& usage, std::string& why)
 {
     const auto line = syntax::setting(rest, why);
     const std::string aspect = line && !line->words.empty() ? line->words.front() : "";
     if (aspect == "pin") {
-        usage = syntax::kPinKindUsage;
-        const auto kind = syntax::pinKind(*line);
-        if (!kind || kind->ends || !manifest.mapPins)
-            return false;
-        std::vector<int> types;
-        for (const std::string& type : kind->types)
-            if (!readNumber(type, types.emplace_back()))
-                return why = "types=" + type, false;
-        manifest.mapPins->kinds.push_back(*kind);
-        manifest.mapPins->types.push_back(std::move(types));
-        return true;
+        usage = std::string(syntax::kPinKindUsage) + " [up=<metres>]";
+        return readPinKind(*line, manifest, why);
+    }
+    if (aspect == "marker") {
+        usage = "map marker <base> at=<hex>[,<hex>]... shown=<hex>, once, after the map pins line";
+        return readMarker(*line, manifest);
     }
     usage = "map pins <pak>:<file>, once, after the worldmap line";
-    MapPins pins;
-    if (aspect != "pins" || line->words.size() != 2 || !line->options.empty() || !line->flags.empty() || !manifest.worldMap || manifest.mapPins ||
-        !syntax::halves(line->words.back(), pins.pak, pins.file))
-        return false;
-    manifest.mapPins = std::move(pins);
-    return true;
+    return aspect == "pins" && readPins(*line, manifest);
 }
 
 // What the lines need of each other; "" when all is there.
@@ -332,6 +385,10 @@ std::string missing(const Manifest& manifest)
     if (!manifest.position && (!manifest.teleport.empty() || !manifest.summoner.empty() || !manifest.marks.empty() || !manifest.buttons.empty() ||
                                manifest.freeCamera))
         return "teleport, summoner, mark, button and freecamera lines need a position line";
+    if ((manifest.overlayHide || manifest.mapMarker) && manifest.marks.empty())
+        return "overlayhide and map marker lines need mark lines (the Overlay page)";
+    if (manifest.mapMarker && manifest.teleport.empty())
+        return "map marker needs a teleport line";
     if (manifest.summoner.empty() != manifest.summons.empty())
         return "summon lines and a summoner line go together";
     if (!manifest.clock && std::ranges::any_of(manifest.buttons, [](const Button& button) { return button.hour.has_value(); }))
@@ -396,6 +453,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             error = syntax::at(line.number, why.empty() ? usage : usage + ": " + why);
             return std::nullopt;
         };
+        const auto names = [&](const std::string& base) { named.emplace_back(line.number, base); };
         if (line.kind == "base") {
             auto base = memory::baseOf(line.rest, manifest.bases, why);
             if (!base)
@@ -406,73 +464,76 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto hold = memory::holdOf(line.rest, usage, why);
             if (!hold || hold->menuOpen)
                 return bad(usage);
-            named.emplace_back(line.number, hold->place.base);
+            names(hold->place.base);
             manifest.holds.push_back(std::move(*hold));
         } else if (line.kind == "choice") {
             std::string usage;
             auto choice = memory::multiplierOf(line.rest, usage, why);
             if (!choice || !choice->table.empty() || choice->events)
                 return bad(usage);
-            named.emplace_back(line.number, choice->place.base);
+            names(choice->place.base);
             manifest.choices.push_back(std::move(*choice));
         } else if (line.kind == "position") {
             const std::vector<std::string> words = syntax::wordsOf(line.rest);
             if (auto clock = clockOf(words)) {
-                named.emplace_back(line.number, clock->setHour);
-                named.emplace_back(line.number, clock->place.base);
+                names(clock->setHour);
+                names(clock->place.base);
                 manifest.clock = std::move(clock);
             } else if (auto place = memory::placeOf(words)) {
-                named.emplace_back(line.number, place->base);
+                names(place->base);
                 manifest.position = std::move(place);
             } else {
                 return bad("position [hour=<function> day=<hex>/<hex>] <base>[+<hex>] [<hex>...]");
             }
-        } else if (line.kind == "title") {
-            manifest.title = memory::placeOf(syntax::wordsOf(line.rest));
-            if (!manifest.title)
-                return bad("title <base>[+<hex>] [<hex>...]");
-            named.emplace_back(line.number, manifest.title->base);
+        } else if (line.kind == "title" || line.kind == "overlayhide") {
+            auto& place = line.kind == "title" ? manifest.title : manifest.overlayHide;
+            place = memory::placeOf(syntax::wordsOf(line.rest));
+            if (!place)
+                return bad(line.kind + " <base>[+<hex>] [<hex>...]");
+            names(place->base);
         } else if (line.kind == "teleport" || line.kind == "summoner") {
             std::string& function = line.kind == "teleport" ? manifest.teleport : manifest.summoner;
             if (line.rest.empty() || line.rest.find(' ') != std::string::npos)
                 return bad(line.kind + " <function>");
             function = line.rest;
-            named.emplace_back(line.number, function);
+            names(function);
         } else if (line.kind == "freecamera") {
             auto camera = freeCameraOf(line.rest, why);
             if (!camera)
                 return bad(kFreeCameraUsage);
-            named.emplace_back(line.number, camera->list.base);
+            names(camera->list.base);
             manifest.freeCamera = std::move(camera);
         } else if (line.kind == "button") {
             auto button = buttonOf(line.rest, why);
             if (!button)
                 return bad(kButtonUsage);
+            if (button->call)
+                names(button->place.base);
             manifest.buttons.push_back(std::move(*button));
         } else if (line.kind == "show") {
             std::string usage;
             auto show = memory::showOf(line.rest, usage, why);
             if (!show)
                 return bad(usage);
-            named.emplace_back(line.number, show->place.base);
+            names(show->place.base);
             manifest.shows.push_back(std::move(*show));
         } else if (line.kind == "amount") {
             auto amount = amountOf(line.rest, why);
             if (!amount)
                 return bad(kAmountUsage);
-            named.emplace_back(line.number, amount->place.base);
+            names(amount->place.base);
             manifest.amounts.push_back(std::move(*amount));
         } else if (line.kind == "catalog") {
             auto catalog = catalogOf(line.rest, why);
             if (!catalog)
                 return bad(kCatalogUsage);
-            named.emplace_back(line.number, catalog->place.base);
+            names(catalog->place.base);
             manifest.catalog = std::move(catalog);
         } else if (line.kind == "carried") {
             auto carried = manifest.carried ? std::nullopt : carriedOf(line.rest, why);
             if (!carried)
                 return bad(kCarriedUsage);
-            named.emplace_back(line.number, carried->place.base);
+            names(carried->place.base);
             manifest.carried = std::move(carried);
         } else if (line.kind == "group") {
             Group group;
@@ -491,9 +552,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto give = giveOf(line.rest, why);
             if (!give)
                 return bad("give <function> holder=<hex> [remove=<function>]");
-            named.emplace_back(line.number, give->function);
+            names(give->function);
             if (!give->remove.empty())
-                named.emplace_back(line.number, give->remove);
+                names(give->remove);
             manifest.give = std::move(give);
         } else if (line.kind == "summon") {
             auto summon = summonOf(line.rest, why);
@@ -517,8 +578,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.worldMap = std::move(map);
         } else if (line.kind == "map") {
             std::string usage;
+            const bool marked = manifest.mapMarker.has_value();
             if (!readMapLine(line.rest, manifest, usage, why))
                 return bad(usage);
+            if (!marked && manifest.mapMarker)
+                names(manifest.mapMarker->at.base);
         } else {
             return bad("unknown line: " + line.kind);
         }

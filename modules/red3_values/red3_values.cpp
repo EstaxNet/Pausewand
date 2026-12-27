@@ -695,8 +695,7 @@ std::optional<overlay::View> overlayView(std::string& error)
                          camera->fov * kRadiansPerDegree};
 }
 
-// The pins the player placed, whatever the range, at the camera's height (the map gives none); the line after the marks'.
-// Without an id: a pin taken off is nothing done, for the session's summary.
+// The pins the player placed, at the camera's height (the map gives none); the line after the marks'.
 bool placedPoints(const xm::red3::objects::View& view, std::vector<overlay::Point>& points, std::string& error)
 {
     const xm::red3::MapPins& pins = *g_manifest->mapPins;
@@ -704,13 +703,8 @@ bool placedPoints(const xm::red3::objects::View& view, std::vector<overlay::Poin
     const auto placed = xm::red3::objects::placedPins(pins.system, pins.placed[0], pins.placed[1], error);
     if (!placed)
         return false;
-    for (const xm::red3::objects::PlacedPin& pin : *placed) {
-        overlay::Point point{pin.x, pin.y, view.z};
-        point.line = g_manifest->marks.size();
-        point.color = overlay::kMapMarkerColor;
-        point.pinned = true;
-        points.push_back(std::move(point));
-    }
+    for (const xm::red3::objects::PlacedPin& pin : *placed)
+        points.push_back(overlay::mapMarkerPoint(pin.x, pin.y, view.z, g_manifest->marks.size()));
     return true;
 }
 
@@ -875,7 +869,7 @@ void addOverlay(const PwHost* host)
     for (const xm::red3::MarkLine& mark : g_manifest->marks)
         source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
     if (g_manifest->mapPins && !g_manifest->mapPins->placed.empty())
-        source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
+        source.marks.push_back(overlay::mapMarkerMark());
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = [] { return g_objectsFound.load(); };

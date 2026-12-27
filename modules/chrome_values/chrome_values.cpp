@@ -24,6 +24,7 @@
 #include "../common/held_place.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
+#include "../common/map_page.hpp"
 #include "../common/module.hpp"
 #include "../common/multiplied_value.hpp"
 #include "../common/overlay.hpp"
@@ -186,7 +187,7 @@ void toPage(const xm::chrome::Vec3& game, double* page)
     page[2] = game[1];
 }
 
-std::atomic<bool> g_gameStopped{false}; // the game's own menu is open, as the last view read said
+std::atomic<bool> g_gameStopped{false}; // the level's time stands still (most of the game's menus), as the last view read said
 
 std::optional<overlay::View> overlayView(std::string& error)
 {
@@ -213,18 +214,40 @@ std::string titleOf(std::string_view presets)
     return tile == g_manifest->summons.end() ? "" : xm::tr(tile->label.c_str());
 }
 
+// The marker set on the game's map; none without one.
+std::optional<xm::chrome::Vec3> mapMarker()
+{
+    const auto at = addressOf(g_manifest->mapMarker->at);
+    const auto shown = at ? xm::own_memory::readAs<std::uint8_t>(*at + g_manifest->mapMarker->shown) : std::nullopt;
+    return shown.value_or(0) != 0 ? xm::own_memory::readAs<xm::chrome::Vec3>(*at) : std::nullopt;
+}
+
+// Where a mark is drawn, on the page's axes: at a character's middle, an object's place being on the ground.
+std::array<double, 3> overFeet(const xm::chrome::Vec3& game)
+{
+    constexpr double kAboveFeet = 0.9; // metres
+    std::array<double, 3> at{};
+    toPage(game, at.data());
+    at[2] += kAboveFeet;
+    return at;
+}
+
 bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
 {
-    constexpr double kAboveFeet = 0.9; // metres: a mark at a character's middle, an object's place being on the ground
+    if (line == g_manifest->marks.size()) { // the map's marker
+        if (const auto marker = mapMarker()) {
+            const auto [x, y, z] = overFeet(*marker);
+            points.push_back(overlay::mapMarkerPoint(x, y, z, line));
+        }
+        return true;
+    }
     const xm::chrome::MarkLine& mark = g_manifest->marks[line];
     std::vector<xm::chrome::Found> around;
     if (!xm::chrome::readAround(mark, static_cast<float>(range), around, error))
         return false;
     for (const xm::chrome::Found& found : around) {
-        overlay::Point point;
-        double at[3];
-        toPage(found.at, at);
-        point.x = at[0], point.y = at[1], point.z = at[2] + kAboveFeet;
+        const auto [x, y, z] = overFeet(found.at);
+        overlay::Point point{x, y, z};
         point.id = std::format("{:x}", found.id);
         point.title = titleOf(found.presets);
         point.line = line;
@@ -234,6 +257,13 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         points.push_back(std::move(point));
     }
     return true;
+}
+
+// Whether the game says one of its menus is open: a plain memory read.
+bool gameMenuOpen()
+{
+    const auto at = g_manifest->overlayHide ? addressOf(*g_manifest->overlayHide) : std::nullopt;
+    return at && xm::own_memory::readAs<std::uint32_t>(*at).value_or(0) != 0;
 }
 
 // ---- Which world the character is in: another number after each load, 0 in none (a load, the title screen). Asked of the
@@ -255,6 +285,23 @@ std::uint64_t worldNow()
     return ready ? worlds + xm::chrome::stalls() : 0; // a load that held the game's thread between two looks
 }
 
+// To the known place nearest to the map's marker, which keeps the character's height, not the ground's.
+void goToMarker(void*)
+{
+    later([] {
+        const auto marker = mapMarker();
+        if (!marker) {
+            g_host->notify(xm::tr(xm::modules::positions::kNoMarker));
+            return;
+        }
+        std::string name;
+        if (const auto place = worldmap::nearestPlace((*marker)[0], (*marker)[2], name))
+            xm::modules::positions::teleport(*place, name);
+        else
+            g_host->notify(xm::tr(mappage::kMapNotRead));
+    });
+}
+
 void startOverlay(const PwHost* host)
 {
     if (g_manifest->marks.empty())
@@ -262,10 +309,12 @@ void startOverlay(const PwHost* host)
     overlay::Source source;
     for (const xm::chrome::MarkLine& mark : g_manifest->marks)
         source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
+    if (g_manifest->mapMarker)
+        source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = [] { return worldNow() != 0; };
-    source.hidesNow = [] { return g_gameStopped.load(); };
+    source.hidesNow = [] { return g_gameStopped.load() || gameMenuOpen(); };
     source.threat = std::ranges::any_of(g_manifest->marks, &xm::chrome::MarkLine::hostile);
     source.minimap = g_manifest->worldMap.has_value();
     overlay::start(host, std::move(source));
@@ -363,13 +412,25 @@ void driveView()
     }
 }
 
-// ---- Buttons (button lines): the time of day, the weather.
+// ---- Buttons (button lines): the time of day, the weather, the game's own functions.
+
+// What the button asks of the game; false, with `why`, when it did not.
+bool act(const xm::chrome::Button& line, std::string& why)
+{
+    if (line.call && gameMenuOpen()) { // the call may open one more, over it
+        why = "one of the game's menus is open";
+        return false;
+    }
+    if (line.call)
+        return xm::chrome::callOf(whereIs(line.place), line.call, why);
+    return line.hour ? xm::chrome::setHour(*line.hour, why) : xm::chrome::setWeather(line.weather, why);
+}
 
 void press(const xm::chrome::Button& line, bool again)
 {
     later([&line, again] {
         std::string why;
-        const bool done = line.hour ? xm::chrome::setHour(*line.hour, why) : xm::chrome::setWeather(line.weather, why);
+        const bool done = act(line, why);
         tell(done, line.label, xm::modules::doneText(line.label, again), line.label, why);
     });
 }
@@ -445,7 +506,8 @@ void askPictures(const std::vector<xm::chrome::Item>& items, const Groups& group
     std::thread(loadPictures, std::vector(icons.begin(), icons.end())).detach();
 }
 
-// On the worker, once the page is open. The items a group names, one a name: the best rank (the shortest id among equals: the item itself, not a variant of it).
+// On the worker, once the page is open. The items a group names, one a name: the best rank (the shortest id among equals:
+// the item itself, not a variant of it).
 void readCatalog()
 {
     g_catalogRefresh.read();
@@ -709,6 +771,8 @@ void addPages(const PwHost* host)
     }
     if (!manifest.teleport.empty())
         xm::modules::positions::add(*host, world, xm::modules::gameFile("teleport", manifest.exe), {characterPlace, moveCharacter, later});
+    if (manifest.mapMarker)
+        mappage::addGoToMarker(host, world, goToMarker);
     addButtons(host, world, true);
     addHolds(host, world, true);
     addChoices(host, world, true);

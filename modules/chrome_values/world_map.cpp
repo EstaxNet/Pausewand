@@ -116,12 +116,30 @@ void run()
     }
 }
 
+// Where the character arrives, in the game's axes, y the height: over the place itself by its kind's up=, which a route
+// (walked to, and kept by its place) knows nothing of.
+xm::modules::positions::Place arrivalAt(const mappage::Place& place)
+{
+    const std::vector<double>& up = g_manifest->mapPins->up; // the places are those of its kinds
+    const std::size_t number = place.kind - mappage::kFirstPinKind;
+    return {g_manifest->worldMap->level, place.x, place.z + (number < up.size() ? up[number] : 0), place.y};
+}
+
 void go(std::size_t, const mappage::Place& place)
 {
-    mappage::sendTo(g_character, xm::modules::positions::Place{g_manifest->worldMap->level, place.x, place.z, place.y}, place.name);
+    mappage::sendTo(g_character, arrivalAt(place), place.name);
 }
 
 } // namespace
+
+std::optional<xm::modules::positions::Place> nearestPlace(double x, double z, std::string& name)
+{
+    const auto nearest = g_map.nearest(x, z);
+    if (!nearest)
+        return std::nullopt;
+    name = mappage::saidFromMarker(*nearest);
+    return arrivalAt(nearest->place);
+}
 
 void add(const PwHost* host, PwPage* root, Character character, const xm::chrome::Manifest& manifest)
 {

@@ -5226,9 +5226,8 @@ static void multipliedValue()
     CHECK(now() == -0.5f);
 }
 
-// A Chrome game's map: its resource pack's squares put together as tiles, its list of places, the manifest's lines.
-static // The values read out of a file's bytes, and a line's "<file>:<inside>".
-void fileBytes()
+// The values read out of a file's bytes, and a line's "<file>:<inside>".
+static void fileBytes()
 {
     const std::string data("\x01\x02\x03\x04\x05", 5);
     CHECK(xm::bytes::at<std::uint16_t>(data, 0) == 0x0201 && xm::bytes::at<std::uint32_t>(data, 1) == 0x05040302u);
@@ -5238,17 +5237,32 @@ void fileBytes()
     CHECK(xm::syntax::halves("a:b:c", file, inside) && file == "a" && inside == "b:c");
 }
 
-void chromeMap()
+// A Chrome game's map: its resource pack's squares put together as tiles, its list of places, the manifest's lines.
+static void chromeMap()
 {
     std::string error;
     const std::string start = "game G\nexe G.exe\nengine chrome\nbase Hero 48 8B 05 ?? ?? ?? ??\nbase Move +code 48 89\n"
                               "position Hero 0\nteleport Move\n";
     const std::string map = "worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\n";
     const auto read = [&](const std::string& lines) { return xm::chrome::parseManifest(start + lines, error); };
-    const auto manifest = read(map + "map pins b.pak:town/places.bin\nmap pin Mill types=7,9 icon=leaf\n");
+    const auto manifest = read(map + "map pins b.pak:town/places.bin\nmap pin Mill types=7,9 icon=leaf\nmap pin Cart types=8 icon=chest up=2.5\n");
     CHECK(manifest && manifest->worldMap->pack == "a.rpack" && manifest->worldMap->tiles == "sky_{n}.dds" && manifest->worldMap->south == 14);
-    CHECK(manifest && manifest->mapPins->file == "town/places.bin" && manifest->mapPins->types[0] == std::vector<int>({7, 9}));
-    for (const std::string wrong : {map + map, map + "map pin Mill types=7 icon=leaf\n", map + "map pins b.pak:x\nmap pin Mill types=seven icon=leaf\n",
+    CHECK(manifest && manifest->mapPins->file == "town/places.bin" && manifest->mapPins->types[0] == std::vector<int>({7, 9}) && manifest->mapPins->up == std::vector<double>({0, 2.5}));
+    const std::string pinned = map + "map pins b.pak:x\nmap pin Mill types=7 icon=leaf\n";
+    const std::string marked = "mark Foes icon=swords class=Creature Danger\n";
+    const auto placed = read(marked + pinned + "overlayhide Hero 40 8\nmap marker Hero at=10,30,5C0 shown=1C\n");
+    CHECK(placed && placed->mapMarker && placed->mapMarker->shown == 0x1C && placed->mapMarker->at.base == "Hero" &&
+          placed->mapMarker->at.hops == std::vector<std::uint32_t>({0x10, 0x30, 0x5C0}) && placed->overlayHide->hops == std::vector<std::uint32_t>({0x40, 8}));
+    for (const std::string& wrong : {marked + map + "map marker Hero at=8 shown=C\n", pinned + "map marker Hero at=8 shown=C\n", marked + pinned + "map marker Hero at=8\n",
+                                     marked + pinned + "map marker Hero shown=C\n",
+                                     marked + pinned + "map marker Hero at=8 shown=q\n", marked + pinned + "map marker Hero at=x shown=C\n",
+                                     marked + pinned + "map marker Hero 4 at=8 shown=C\n", marked + pinned + "map marker Hero at=8 shown=C +more\n",
+                                     marked + pinned + "map marker Hero at=, shown=C\n", marked + map + "map pins b.pak:x icon=leaf\n", marked + map + "map pins b.pak:x +more\n", marked + pinned + "map marker Gone at=8 shown=C\n",
+                                     marked + pinned + "map marker Hero at=8 shown=C\nmap marker Hero at=8 shown=C\n", marked + "overlayhide Gone 4\n",
+                                     marked + "overlayhide\n", std::string("overlayhide Hero 4\n")})
+        CHECK(!read(wrong) && !error.empty());
+    CHECK(!xm::chrome::parseManifest("game G\nexe G.exe\nengine chrome\nbase Hero 48 8B 05 ?? ?? ?? ??\nposition Hero 0\n" + marked + pinned + "map marker Hero at=8 shown=C\n", error)); // no teleport
+    for (const std::string wrong : {map + map, map + "map pin Mill types=7 icon=leaf\n", map + "map pins b.pak:x\nmap pin Mill types=7 icon=leaf up=high\n", map + "map pins b.pak:x\nmap pin Mill types=seven icon=leaf\n",
                                     map + "map pins b.pak\n", map + "map roads b.pak:x\n", std::string("map pins b.pak:x\n"),
                                     std::string("worldmap Town level=Town tiles=a.rpack:sky.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\n"),
                                     std::string("worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=228,-50,100,14 detail=1 levels=1 tile=64\n")})
@@ -5319,6 +5333,14 @@ static void chromeManifest()
     const auto chromeLines = [&](const std::string& lines) {
         return xm::chrome::parseManifest("game G\nexe G.exe\nengine chrome\n" + bases + lines, error);
     };
+    // A button calling the game's own function on an object.
+    const auto called = chromeLines("position Hero 0\nteleport Move\nbutton \"Open the chest\" call=50 World 40 8\nbutton world Portrait call=60 World\n");
+    CHECK(called && called->buttons[0].call == 0x50 && called->buttons[0].label == "Open the chest" && !called->buttons[0].world);
+    CHECK(called && called->buttons[0].place.hops == std::vector<std::uint32_t>({0x40, 8}) && called->buttons[1].world && called->buttons[1].place.base == "World");
+    for (const char* wrong : {"button Open call=50\n", "button Open call=50 Nowhere 0\n", "button Open call=51 World 0\n", "button Open call=0 World 0\n",
+                              "button Open call=50 hour=3 World 0\n", "button Open hour=3 World 0\n", "button world\n"})
+        CHECK(!chromeLines(std::string("position Hero 0\nteleport Move\n") + wrong) && !error.empty());
+
     const auto parsed = chromeLines("position Hero 0\nteleport Move\nsummoner Move\nposition hour=Move day=10/1C World 0\n"
                                     "hold Safe World 40 10 byte:1\nhold world Still World 0C bit:6\n"
                                     "summon Beasts \"Big wolf\" Wolf_Big;Tier;Two\nsummon Beasts Bear Bear\n"

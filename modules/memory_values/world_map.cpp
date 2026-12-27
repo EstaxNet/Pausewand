@@ -657,15 +657,10 @@ std::optional<Nearest> nearestPlace(double x, double z)
     startOnce();
     if (!g_placesRead || g_places.empty()) // some thirty seconds of map files: the nearest is not known before
         return std::nullopt;
-    const mappage::Place* best = nullptr;
-    const auto metres = [&](const mappage::Place& place) { return std::hypot(place.x - x, place.z - z); };
-    for (const mappage::Place& place : g_places.front())
-        if (place.direct && (!best || metres(place) < metres(*best)))
-            best = &place;
+    const auto best = mappage::nearestTo(g_places.front(), x, z, &mappage::Place::z);
     if (!best)
         return std::nullopt;
-    return Nearest{{g_maps.front()->line->area << kMapShift, best->x, best->y, best->z},
-                   xm::trf("{} ({} m from the marker)", best->name, std::format("{:.0f}", metres(*best)))};
+    return Nearest{{g_maps.front()->line->area << kMapShift, best->place.x, best->place.y, best->place.z}, mappage::saidFromMarker(*best)};
 }
 
 void add(const PwHost* host, PwPage* parent, Character character)

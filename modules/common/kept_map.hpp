@@ -61,6 +61,13 @@ public:
         source.guide = [this](std::size_t layer, const Place& place) { return guide(layer, place); };
         source.ready = [](std::size_t) { return true; };
     }
+    // The place of the first layer nearest to (x, y); none before the kit's thread, started if it was not, has read them.
+    std::optional<Nearest> nearest(double x, double y)
+    {
+        const std::lock_guard guard(lock);
+        startOnce();
+        return places.empty() ? std::nullopt : nearestTo(places.front(), x, y, &Place::y);
+    }
 
 private:
     Snapshot snapshot()

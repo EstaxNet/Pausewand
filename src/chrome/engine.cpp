@@ -515,6 +515,19 @@ bool giveItem(const std::string& id, int count, std::size_t holder, std::string&
         why);
 }
 
+bool callOf(const std::function<std::uintptr_t()>& object, std::size_t offset, std::string& why)
+{
+    return withPlayer(
+        [&](const Player&) -> std::string {
+            const std::uintptr_t holder = object();
+            if (!holder)
+                return "its object does not read";
+            virtualOf<void*(Object)>(holder, offset)(holder);
+            return "";
+        },
+        why);
+}
+
 bool addAmount(const Amount& line, const std::function<std::uintptr_t()>& object, int amount, int& added, std::string& why)
 {
     return withPlayer(

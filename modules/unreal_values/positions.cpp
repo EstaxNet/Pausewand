@@ -352,7 +352,7 @@ void goToMarker(void*)
         g_markerWalkedAt = 0;
         const auto marker = here.empty() ? std::nullopt : markerPlace(ue, pawn);
         if (!marker) {
-            g_host->notify(xm::tr("No marker on the map"));
+            g_host->notify(xm::tr(saved::kNoMarker));
             return;
         }
         std::string why;
@@ -531,7 +531,7 @@ void add(const PwHost& host, xm::unreal::Holder& holder, PwPage* world, std::str
             return;
         g_marker = std::move(marker);
         g_markerSet = std::move(isSet);
-        host.action(world, "Go to the map marker", goToMarker, nullptr);
+        host.action(world, saved::kGoToMarker, goToMarker, nullptr);
         host.describe(world, "To the marker set on the game's map, on the ground there.");
     });
 }

@@ -79,6 +79,8 @@ bool readCarried(const Carried& carried, const Catalog& catalog, const std::func
 bool removeItem(const std::string& id, int count, std::string& why);
 // `count` of the item given to the player, as the game gives one.
 bool giveItem(const std::string& id, int count, std::size_t holder, std::string& why);
+// The object's own function at that offset in its virtual functions, called with nothing else (a button line's call=).
+bool callOf(const std::function<std::uintptr_t()>& object, std::size_t offset, std::string& why);
 // `amount` added through the object's own function (an amount line): `added` is what was, what there is kept from 0 up.
 bool addAmount(const Amount& line, const std::function<std::uintptr_t()>& object, int amount, int& added, std::string& why);
 

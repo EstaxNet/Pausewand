@@ -674,14 +674,9 @@ std::function<std::vector<std::array<double, 3>>()> g_markers; // the map's mark
 
 bool points(std::size_t line, double range, int, std::vector<overlay::Point>& found, std::string& error)
 {
-    if (line == g_manifest->marks.size()) { // the map's markers, whatever the range; no id: one taken off is nothing done
-        for (const auto& [x, y, z] : g_markers()) {
-            overlay::Point point{x, y, z};
-            point.line = line;
-            point.color = overlay::kMapMarkerColor;
-            point.pinned = true;
-            found.push_back(std::move(point));
-        }
+    if (line == g_manifest->marks.size()) { // the map's markers
+        for (const auto& [x, y, z] : g_markers())
+            found.push_back(overlay::mapMarkerPoint(x, y, z, line));
         return true;
     }
     const xm::memory::MarkLine& mark = g_manifest->marks[line];
@@ -838,7 +833,7 @@ void start(const PwHost* host, std::function<bool()> ready, std::function<std::v
     for (const xm::memory::MarkLine& mark : g_manifest->marks)
         source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
     if (g_manifest->mapMarker)
-        source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
+        source.marks.push_back(overlay::mapMarkerMark());
     source.view = view;
     source.points = points;
     source.ready = std::move(ready);

@@ -279,6 +279,10 @@ inline std::optional<Place> placeNow()
     return detail::g_engine.here ? detail::g_engine.here() : std::nullopt;
 }
 
+// The World page's row of a kit that reads the marker set on the game's map, and what it says without one.
+inline constexpr const char* kGoToMarker = "Go to the map marker";
+inline constexpr const char* kNoMarker = "No marker on the map";
+
 // Whether the character stands on `map` now, a load maybe come since the place on it was asked for; `why` if not. The
 // module's worker.
 inline bool standsOn(const std::string& map, std::string& why)

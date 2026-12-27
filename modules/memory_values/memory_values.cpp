@@ -18,6 +18,7 @@
 #include "../common/action_choice.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
+#include "../common/map_page.hpp"
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/factor_choice.hpp"
@@ -720,12 +721,12 @@ void goToMarker(void*)
     later([] {
         const auto markers = mapMarkers();
         if (markers.empty()) {
-            g_host->notify(xm::tr("No marker on the map"));
+            g_host->notify(xm::tr(xm::modules::positions::kNoMarker));
             return;
         }
         const auto nearest = worldmap::nearestPlace(markers.front().x, markers.front().z);
         if (!nearest) {
-            g_host->notify(xm::tr("The map is being read: try again in a moment"));
+            g_host->notify(xm::tr(mappage::kMapNotRead));
             return;
         }
         xm::modules::positions::teleport(placeAt(nearest->where), nearest->name);
@@ -1109,10 +1110,8 @@ void addPages(const PwHost* host)
     if (manifest.position)
         xm::modules::positions::add(*host, world, xm::modules::gameFile("teleport", manifest.exe),
                                     {characterPlace, moveCharacter, later});
-    if (manifest.mapMarker) {
-        host->action(world, "Go to the map marker", goToMarker, nullptr);
-        host->describe(world, xm::tr("To the known place nearest the marker set on the game's map: a travel point, a treasure. The toast says how far."));
-    }
+    if (manifest.mapMarker)
+        mappage::addGoToMarker(host, world, goToMarker);
 }
 
 } // namespace

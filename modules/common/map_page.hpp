@@ -13,8 +13,10 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <optional>
 #include <string>
@@ -149,6 +151,35 @@ void reached(const Goal& goal);
 
 // What the player is told once a kit's go has moved the character to `name`, or failed to (`gone`). Any thread.
 void sayGone(const std::string& name, bool gone);
+
+// Of the places one can go to, the nearest to a point of the world, metres; none without any. `second`: the place's other
+// coordinate on the ground (its y, or its z where y is the height).
+struct Nearest {
+    Place place;
+    double metres;
+};
+inline std::optional<Nearest> nearestTo(const std::vector<Place>& places, double x, double other, double Place::* second)
+{
+    const Place* best = nullptr;
+    const auto metres = [&](const Place& place) { return std::hypot(place.x - x, place.*second - other); };
+    for (const Place& place : places)
+        if (place.direct && (!best || metres(place) < metres(*best)))
+            best = &place;
+    return best ? std::optional(Nearest{*best, metres(*best)}) : std::nullopt;
+}
+// Its name, with how far from the map's marker it is.
+inline std::string saidFromMarker(const Nearest& nearest)
+{
+    return xm::trf("{} ({} m from the marker)", xm::tr(nearest.place.name.c_str()), std::format("{:.0f}", nearest.metres));
+}
+// The row kGoToMarker of a kit that goes to the known place nearest to the marker, asked for by `press`.
+inline void addGoToMarker(const PwHost* host, PwPage* world, void (*press)(void*))
+{
+    host->action(world, xm::modules::positions::kGoToMarker, press, nullptr);
+    host->describe(world, xm::tr("To the known place nearest the marker set on the game's map: a travel point, a treasure. The toast says how far."));
+}
+// Said when the map's thread has not read its places yet.
+inline constexpr const char* kMapNotRead = "The map is being read: try again in a moment";
 
 // Source::go of a kit that moves the character on its worker: `character` is the kit's (its onWorker and go), `target`
 // the place in its terms. Where it was is kept for "Back to the last point".

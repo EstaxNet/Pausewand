@@ -37,12 +37,15 @@
 //                                       with a health=, within 40 m, by the game's function at that offset in the virtual
 //                                       functions of what their health lies in
 //     title <place>                     where the game keeps the session played: its title screen while that is null (the logo)
+//     overlayhide <place>               the Overlay page draws nothing while the number there is not 0 (the game's menus open)
 //     position hour=<function> day=<hex>/<hex> <place>   the button lines' hour: the base's function setting it, and where the
 //                                       game's clock object lies; day=, the clock's day in it, then the day its last change
 //                                       was made, put back to the first after a change (else the game counts a night gone by)
 //     button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>   a button setting the time of day, or the weather
 //                                       (foggy, clear, overcast, cloudy, rainy, stormy, or natural: the game's own again);
 //                                       with pick=, one option of that choice row
+//     button [world] <label> call=<hex> <place>   a button calling the function at that offset in the virtual functions of the
+//                                       object at the place, with nothing else (the game's menus: its own function opens one)
 //     amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <place> [+gain]   an amount typed on the Player page: the
 //                                       object at the place asked to add it by the function at that offset in its virtual
 //                                       functions, called with it, `with` (0) and an empty text; at=, the int in it that
@@ -70,7 +73,10 @@
 //                                       squares of a resource pack beside the executable ({n}: 0 at the north-west, row by
 //                                       row), the area it covers in the game's metres (x to the east, z to the south)
 //     map pins <pak>:<file>             after it: the level's list of places (its .location_mgr file)
-//     map pin <label> types=<n>[,<n>...] icon=<icon>   those of these kinds, by the engine's numbers
+//     map marker <base> at=<hex>[,<hex>]... shown=<hex>   the marker the player sets on the game's map: its place (three
+//                                       floats) through the base's hops, and how far after it lies the byte saying it is set
+//     map pin <label> types=<n>[,<n>...] icon=<icon> [up=<metres>]   those of these kinds, by the engine's numbers; how
+//                                       much higher the character arrives (on the roof of a wreck, not in it)
 //     describe <row text> <line> | section <title> <row text>...
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
@@ -122,6 +128,8 @@ struct Button {
     std::string pick;                // pick= (syntax::knownPick): one option of that choice row rather than a row
     std::optional<float> hour;       // else the weather
     int weather = kNaturalWeather;   // the engine's number (kWeathers)
+    std::size_t call = 0;            // or else the object at `place` asked to do it: the offset of its virtual function
+    memory::Place place;
 };
 
 struct Clock {
@@ -198,6 +206,12 @@ struct MapPins {
     std::string pak, file;
     std::vector<syntax::PinKind> kinds;
     std::vector<std::vector<int>> types; // by kind: the engine's numbers
+    std::vector<double> up;              // by kind: how much higher the character arrives, metres
+};
+
+struct MapMarker {
+    memory::Place at;        // three floats
+    std::uint32_t shown = 0; // from there: the byte saying it is set
 };
 
 struct Manifest : syntax::ManifestHeader {
@@ -206,6 +220,8 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<memory::Multiplier> choices;
     std::optional<memory::Place> title; // where the game keeps the session played: null at its title screen
     std::optional<memory::Place> position; // the player's object
+    std::optional<memory::Place> overlayHide; // not 0: nothing drawn over the game
+    std::optional<MapMarker> mapMarker;
     std::string teleport, summoner;         // bases, "" without
     std::optional<Clock> clock;             // the position hour= line's
     std::optional<FreeCamera> freeCamera;

@@ -10,6 +10,7 @@
 #include "../common/positions.hpp"
 
 #include <functional>
+#include <optional>
 #include <string>
 
 struct PwHost;
@@ -25,5 +26,9 @@ struct Character {
 
 // The tab under `root`, when the manifest (alive as long as the game) has a worldmap line.
 void add(const PwHost* host, PwPage* root, Character character, const xm::chrome::Manifest& manifest);
+
+// The place shown on the tab nearest to (x, z) of the game's level, its name saying how far it is from there; none until the
+// places are read, a thread of the tab's started for it. Any thread.
+std::optional<xm::modules::positions::Place> nearestPlace(double x, double z, std::string& name);
 
 } // namespace worldmap
