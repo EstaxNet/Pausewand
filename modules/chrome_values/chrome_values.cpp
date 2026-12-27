@@ -303,6 +303,7 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         return true;
     }
     const xm::chrome::MarkLine& mark = g_manifest->marks[line];
+    constexpr double kAtHand = 10; // metres: a thing is taken from nearer; the engine drops those lying some 50 m away
     std::vector<xm::chrome::Found> around;
     if (!xm::chrome::readAround(mark, static_cast<float>(range), around, error))
         return false;
@@ -315,6 +316,8 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         point.hostile = mark.hostile;
         point.treasure = mark.treasure;
         point.bar = mark.hostile ? found.health : -1;
+        if (!mark.health) // a character can be killed from afar
+            point.countedWithin = kAtHand;
         points.push_back(std::move(point));
     }
     return true;
@@ -604,7 +607,7 @@ void readCatalog()
     std::vector<xm::chrome::Item> items;
     std::string why;
     static std::string lastWhy; // the worker's
-    if (!xm::chrome::readItems(*g_manifest->catalog, whereIs(g_manifest->catalog->place), items, why)) {
+    if (!xm::chrome::readItems(items, why)) {
         sayChanged(lastWhy, "catalog: " + why);
         return;
     }
@@ -635,7 +638,7 @@ void readCarried()
     std::vector<xm::chrome::Item> items;
     std::string why;
     static std::string lastWhy; // the worker's
-    if (!xm::chrome::readCarried(*g_manifest->carried, *g_manifest->catalog, whereIs(g_manifest->carried->place), items, why)) {
+    if (!xm::chrome::readCarried(*g_manifest->carried, whereIs(g_manifest->carried->place), items, why)) {
         sayChanged(lastWhy, "inventory: " + why);
         return;
     }
@@ -767,6 +770,10 @@ void findGame()
         parts.give = g_bases.named(give->function);
         parts.remove = g_bases.named(give->remove);
     }
+    if (g_manifest->catalog) {
+        parts.catalog = &*g_manifest->catalog;
+        parts.items = whereIs(g_manifest->catalog->place);
+    }
     if (const auto& clock = g_manifest->clock) {
         parts.setHour = g_bases.named(clock->setHour);
         parts.clock = whereIs(clock->place);
@@ -867,6 +874,12 @@ void addPages(const PwHost* host)
     addChoices(host, world, true);
 }
 
+// The map's: which of these items the player ever collected.
+bool collected(const std::vector<std::string>& ids, std::vector<bool>& taken, std::string& why)
+{
+    return xm::chrome::readTaken(*g_manifest->carried, whereIs(g_manifest->carried->place), ids, taken, why);
+}
+
 } // namespace
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
@@ -882,7 +895,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         std::thread(driveView).detach();
     }
     startOverlay(host);
-    worldmap::add(host, host->root, {later, xm::modules::positions::moveOnMap}, *g_manifest);
+    worldmap::add(host, host->root, {later, xm::modules::positions::moveOnMap, collected}, *g_manifest);
     std::thread(work).detach();
     return true;
 }

@@ -83,9 +83,15 @@ std::vector<xm::chrome::Location> locationsOf(const xm::chrome::MapPins& pins)
     return locations;
 }
 
-std::vector<mappage::Place> readPlaces()
+// The places, and the item of each one that leaves the map once it is collected ("": one that stays).
+struct Places {
+    std::vector<mappage::Place> all;
+    std::vector<std::string> items;
+};
+
+Places readPlaces()
 {
-    std::vector<mappage::Place> places;
+    Places places;
     if (!g_manifest->mapPins)
         return places;
     const xm::chrome::MapPins& pins = *g_manifest->mapPins;
@@ -96,23 +102,46 @@ std::vector<mappage::Place> readPlaces()
         const auto number = static_cast<std::size_t>(kind - pins.types.begin());
         mappage::Place place{pointOf(location.x, location.z), location.x, location.z, location.y + mappage::kAboveGround, true, pins.kinds[number].label};
         place.kind = mappage::kFirstPinKind + number;
-        places.push_back(std::move(place));
+        places.all.push_back(std::move(place));
+        places.items.push_back(pins.kinds[number].ends ? location.item : "");
     }
     return places;
 }
 
+// The places whose item was collected since: off the map. False, all as they were, while the game does not say.
+bool readCollected(const std::vector<std::string>& items)
+{
+    static std::string said; // an error said once
+    std::string why;
+    std::vector<bool> taken;
+    const bool read = g_character.collected(items, taken, why);
+    sayChanged(said, read ? "" : "map: " + why);
+    if (!read)
+        return false;
+    const std::lock_guard lock(g_map.lock);
+    std::vector<mappage::Place>& places = g_map.places.front();
+    for (std::size_t i = 0; i < places.size(); ++i)
+        places[i].taken = taken[i];
+    return true;
+}
+
 void run()
 {
-    auto places = readPlaces(); // read before the lock: the page's thread takes it
+    constexpr auto kCollectedEvery = std::chrono::seconds(5);
+    Places places = readPlaces(); // read before the lock: the page's thread takes it
+    const bool leaves = std::ranges::any_of(places.items, [](const std::string& item) { return !item.empty(); });
     {
         const std::lock_guard lock(g_map.lock);
-        g_map.places.front() = std::move(places);
+        g_map.places.front() = std::move(places.all);
     }
+    std::chrono::steady_clock::time_point collectedAt;
     for (;; std::this_thread::sleep_for(mappage::followEvery())) {
         xm::chrome::Here here;
         std::string why;
         const bool there = xm::chrome::readHere(here, why) && here.level == g_manifest->worldMap->level;
         g_map.standing(there ? 0 : 1, here.at[0], here.at[2]); // 1: on no map
+        if (there && leaves && mappage::statesDue(collectedAt, kCollectedEvery) && !readCollected(places.items))
+            collectedAt = {}; // asked again at the next pass: another save's until then
     }
 }
 

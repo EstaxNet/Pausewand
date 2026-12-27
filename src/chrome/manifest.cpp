@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <utility>
 
 namespace xm::chrome {
@@ -26,14 +27,21 @@ std::optional<HealthPath> healthOf(std::string_view text)
     return readNumber(text, path.health, 16) ? std::optional(path) : std::nullopt;
 }
 
-constexpr const char* kMarkUsage = "mark <label> icon=<icon> class=<class>,... [health=<hex>.<hex>/<hex>] [+hostile] [+treasure] "
-                                   "<text>[,<text>...] [unless <field>=<number>]";
+// A mark line's "1C4:3" into it: how far from the script lies its item's number, the least colour.
+bool readRare(const std::string& text, MarkLine& mark)
+{
+    std::string at, colour;
+    return syntax::halves(text, at, colour) && readNumber(at, mark.item, 16) && mark.item != 0 && readNumber(colour, mark.leastColour) && mark.leastColour >= 1;
+}
+
+constexpr const char* kMarkUsage = "mark <label> icon=<icon> class=<class>,... [health=<hex>.<hex>/<hex>] [rare=<hex>:<n>] [+hostile] "
+                                   "[+treasure] [+shown] <text>[,<text>...] [unless <field>=<number>]";
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
-    auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "class", "health"}, {"hostile", "treasure"}, why);
+    auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "class", "health", "rare"}, {"hostile", "treasure", "shown"}, why);
     if (!row)
         return std::nullopt;
-    MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), row->flags.contains("treasure")};
+    MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), row->flags.contains("treasure"), row->flags.contains("shown")};
     if (!knownIcon(mark.icon)) {
         why = "no icon \"" + mark.icon + "\"";
         return std::nullopt;
@@ -57,6 +65,8 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
         return std::nullopt;
     mark.classes.assign(classes->begin(), classes->end());
     if (row->options.contains("health") && !(mark.health = healthOf(row->option("health"))))
+        return std::nullopt;
+    if (row->options.contains("rare") && !readRare(row->option("rare"), mark))
         return std::nullopt;
     return mark;
 }
@@ -183,18 +193,27 @@ std::optional<Amount> amountOf(const std::string& rest, std::string& why)
 }
 
 constexpr const char* kCatalogUsage = "catalog <base>[+<hex>] [<hex>...] list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex> "
-                                      "[icon=<hex> icons=<pack>:<texture with {name}>]";
+                                      "[icon=<hex> icons=<pack>:<texture with {name}>] [number=<hex> [colour=<hex>] [bundle=<class>:<hex>]]";
 std::optional<Catalog> catalogOf(const std::string& rest, std::string& why)
 {
     Catalog catalog;
     const auto line = numbered(rest, {{"list", &catalog.list}, {"id", &catalog.id}, {"title", &catalog.title}, {"detail", &catalog.detail}, {"rank", &catalog.rank}},
-                               {"icon", "icons"}, why);
+                               {"icon", "icons", "number", "colour", "bundle"}, why);
     const auto place = line ? memory::placeOf(line->words) : std::nullopt;
     if (!place)
         return std::nullopt;
-    if (!line->options.empty() && (!readNumber(line->option("icon"), catalog.icon, 16) || !syntax::halves(line->option("icons"), catalog.pack, catalog.textures) ||
-                                   !catalog.textures.contains("{name}")))
+    const auto given = [&](const char* name) { return line->options.contains(name); };
+    if ((given("icon") || given("icons")) &&
+        (!readNumber(line->option("icon"), catalog.icon, 16) || !syntax::halves(line->option("icons"), catalog.pack, catalog.textures) ||
+         !catalog.textures.contains("{name}")))
         return std::nullopt;
+    for (const auto& [name, into] : {std::pair{"number", &catalog.number}, {"colour", &catalog.colour}})
+        if (given(name) && (!readNumber(line->option(name), *into, 16) || *into == 0))
+            return why = std::string(name) + "=" + line->option(name), std::nullopt;
+    if (std::string at; given("bundle") && (!syntax::halves(line->option("bundle"), catalog.bundleClass, at) || !readNumber(at, catalog.bundle, 16)))
+        return std::nullopt;
+    if (catalog.number == 0 && (given("colour") || given("bundle")))
+        return why = "colour= and bundle= need number=", std::nullopt;
     catalog.place = *place;
     return catalog;
 }
@@ -220,11 +239,11 @@ std::optional<Give> giveOf(const std::string& rest, std::string& why)
     return give;
 }
 
-constexpr const char* kCarriedUsage = "carried <base>[+<hex>] [<hex>...] sections=<hex>[><hex>],... list=<hex> item=<hex> count=<hex>";
+constexpr const char* kCarriedUsage = "carried <base>[+<hex>] [<hex>...] sections=<hex>[><hex>],... list=<hex> item=<hex> count=<hex> [taken=<hex>[><hex>...]]";
 std::optional<Carried> carriedOf(const std::string& rest, std::string& why)
 {
     Carried carried;
-    const auto line = numbered(rest, {{"list", &carried.list}, {"item", &carried.item}, {"count", &carried.count}}, {"sections"}, why);
+    const auto line = numbered(rest, {{"list", &carried.list}, {"item", &carried.item}, {"count", &carried.count}}, {"sections", "taken"}, why);
     const auto place = line ? memory::placeOf(line->words) : std::nullopt;
     if (!place)
         return std::nullopt;
@@ -236,6 +255,10 @@ std::optional<Carried> carriedOf(const std::string& rest, std::string& why)
             (path.size() == 2 && !readNumber(std::string_view(section).substr(in + 1), path.back(), 16)))
             return why = "sections: " + section, std::nullopt;
     }
+    const std::string taken = line->option("taken");
+    for (const auto step : std::views::split(taken, '>'))
+        if (!readNumber(std::string_view(step.begin(), step.end()), carried.taken.emplace_back(), 16))
+            return why = "taken: " + taken, std::nullopt;
     return carried.sections.empty() ? std::nullopt : std::optional(std::move(carried));
 }
 
@@ -382,7 +405,7 @@ bool readPinKind(syntax::Setting line, Manifest& manifest, std::string& why)
     const std::string given = line.option("up");
     line.options.erase("up");
     const auto kind = syntax::pinKind(line);
-    if (!kind || (!given.empty() && !readNumber(given, up)) || kind->ends || !manifest.mapPins)
+    if (!kind || (!given.empty() && !readNumber(given, up)) || !manifest.mapPins)
         return false;
     std::vector<int> types;
     for (const std::string& type : kind->types)
@@ -448,6 +471,11 @@ std::string missing(const Manifest& manifest)
         return "catalog, group and give lines come together";
     if (manifest.carried.has_value() != (manifest.give && !manifest.give->remove.empty()))
         return "a carried line and a give line with remove= come together";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.leastColour > 0; }) && !(manifest.catalog && manifest.catalog->colour))
+        return "a mark's rare= needs the catalog line's colour=";
+    if (manifest.mapPins && std::ranges::any_of(manifest.mapPins->kinds, &syntax::PinKind::ends) &&
+        !(manifest.catalog && manifest.catalog->number && manifest.carried && !manifest.carried->taken.empty()))
+        return "a map pin's +done needs the catalog line's number= and the carried line's taken=";
     if ((items || !manifest.amounts.empty()) && !manifest.position)
         return "amount and give lines need a position line";
     if (!manifest.position && std::ranges::any_of(manifest.choices, [](const memory::Multiplier& choice) { return choice.rows.has_value(); }))
@@ -492,7 +520,7 @@ std::string withoutMarks(std::string_view text)
 
 bool MarkLine::names(std::string_view objectPresets) const
 {
-    return std::ranges::any_of(presets, [&](const std::string& text) { return objectPresets.contains(text); });
+    return std::ranges::any_of(presets, [&](const std::string& text) { return text == "*" || objectPresets.contains(text); });
 }
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)

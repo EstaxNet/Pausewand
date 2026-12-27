@@ -33,12 +33,15 @@
 //                                       a placement, 0)
 //     summon <Group> <label> <character>[;<preset>;<value>...]   a tile of the Summon page: the character of that name, with
 //                                       the presets given ("Guard;Scenario;General")
-//     mark <label> icon=<icon> class=<class>[,<class>...] [health=<hex>[.<hex>...]/<hex>] [+hostile] [+treasure]
-//          <text>[,<text>...] [unless <field>=<number>]   a switch of the Overlay page: the objects of those classes around
-//                                       whose presets hold one of the texts, but those whose field is that number (a chest
+//     mark <label> icon=<icon> class=<class>[,<class>...] [health=<hex>[.<hex>...]/<hex>] [rare=<hex>:<n>] [+hostile] [+treasure]
+//          [+shown] <text>[,<text>...] [unless <field>=<number>]   a switch of the Overlay page: the objects of those classes around
+//                                       whose presets hold one of the texts (*: all), but those whose field is that number (a chest
 //                                       emptied). health=: a character's health, the last offset of a path from its script
-//                                       (30.8.10: +10 of what lies at +8 of...), and its most's after the '/'. +hostile: enemies (health bars, the threat alert); an object is marked by the first line switched on that takes it; +treasure:
-//                                       what the treasure detector looks for
+//                                       (30.8.10: +10 of what lies at +8 of...), and its most's after the '/'. +hostile: enemies
+//                                       (health bars, the threat alert); an object is marked by the first line switched on
+//                                       that takes it; +treasure: what the treasure detector looks for; +shown: only those the engine draws (it keeps
+//                                       one picked up, no longer drawn); rare=: only those whose item (its number, that far from
+//                                       their script) has this colour of rarity or a rarer one, by the catalog's colour=
 //     kill <mark label> call=<hex>      the Player page's Kill nearby enemies: the characters of that +hostile mark line,
 //                                       with a health=, within 40 m, by the game's function at that offset in the virtual
 //                                       functions of what their health lies in
@@ -69,13 +72,18 @@
 //                                       object at the place asked to add it by the function at that offset in its virtual
 //                                       functions, called with it, `with` (0) and an empty text; at=, the int in it that
 //                                       holds what there is; +gain, the function only adds: a negative amount is refused
-//     catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex> [icon=<hex> icons=<pack>:<texture>]   every item the game describes: in the object
+//     catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex> [icon=<hex> icons=<pack>:<texture>]
+//          [number=<hex> [colour=<hex>] [bundle=<class>:<hex>]]   every item the game describes: in the object
 //                                       at the place, its list of them (two pointers each, the second the description, then
 //                                       how many); in a description, its id, the text keys of its name and its detail, the
-//                                       byte of its rank, its picture's name: {name} of a texture of that resource pack
-//     carried <place> sections=<hex>[><hex>],... list=<hex> item=<hex> count=<hex>   the Inventory page: the object at the
-//                                       place holds the pointers to its sections (>: one in a section); in a section, its
-//                                       list of items; in an item, its description and how many (with give's remove=)
+//                                       byte of its rank, its picture's name: {name} of a texture of that resource pack;
+//                                       the engine's number of the item, its colour of rarity (a byte's upper half), and in
+//                                       those of that class, the list of the items they hold
+//     carried <place> sections=<hex>[><hex>],... list=<hex> item=<hex> count=<hex> [taken=<hex>[><hex>...]]
+//                                       the Inventory page: the object at the place holds the pointers to its sections (>: one in a section); in a section, its
+//                                       list of items; in an item, its description and how many (with give's remove=);
+//                                       taken=, from that object, the list of the numbers of what was ever collected (>: in
+//                                       what the pointer before leads to), for the map's +done
 //     group <Group> <class>[,<class>...]   the Add items page's items of those classes, under that group; one tile a name,
 //                                       its best rank
 //     exclude <text>[,<text>...]        the items whose id holds one of the texts left out
@@ -94,8 +102,9 @@
 //     map pins <pak>:<file>             after it: the level's list of places (its .location_mgr file)
 //     map marker <base> at=<hex>[,<hex>]... shown=<hex>   the marker the player sets on the game's map: its place (three
 //                                       floats) through the base's hops, and how far after it lies the byte saying it is set
-//     map pin <label> types=<n>[,<n>...] icon=<icon> [up=<metres>]   those of these kinds, by the engine's numbers; how
-//                                       much higher the character arrives (on the roof of a wreck, not in it)
+//     map pin <label> types=<n>[,<n>...] icon=<icon> [up=<metres>] [+done]   those of these kinds, by the engine's numbers; how
+//                                       much higher the character arrives (on the roof of a wreck, not in it); +done: they
+//                                       leave the map once their item is collected (the carried line's taken=)
 //     describe <row text> <line> | section <title> <row text>...
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
@@ -132,13 +141,16 @@ struct HealthPath {
 struct MarkLine {
     std::string label, icon;
     bool hostile = false, treasure = false;
+    bool shown = false;                           // only those the engine draws
     std::vector<std::string> presets;             // an object's presets hold one of them
     std::vector<std::string> classes;             // the game's names
     std::optional<HealthPath> health;
     std::string unlessField;                      // "" none: an object whose field is unlessValue is left out
     int unlessValue = 0;
+    std::size_t item = 0;                         // from its script: its item's number (0: not asked)...
+    int leastColour = 0;                          // ...whose colour of rarity is this one or more
 
-    bool names(std::string_view objectPresets) const; // one of `presets` in them
+    bool names(std::string_view objectPresets) const; // one of `presets` in them, or "*": any object of the classes
 };
 
 // A base's function that says yes or no, given the object at a button's place and a number.
@@ -210,6 +222,7 @@ struct Carried {
     memory::Place place; // the object holding the sections
     std::vector<std::vector<std::size_t>> sections; // each: the pointer to it, then to one in it
     std::size_t list = 0, item = 0, count = 0;
+    std::vector<std::size_t> taken; // from that object, a pointer each but the last: the numbers of the items ever collected; none: not said
 };
 
 struct Catalog {
@@ -217,6 +230,9 @@ struct Catalog {
     std::size_t list = 0;                            // in it
     std::size_t id = 0, title = 0, detail = 0, rank = 0; // in a description
     std::size_t icon = 0;                                // in a description: its picture's name
+    std::size_t number = 0, colour = 0;                  // in it: the engine's number of the item, the byte of its colour (0: not said)
+    std::string bundleClass;                             // the descriptions of several items in one...
+    std::size_t bundle = 0;                              // ...and in them, the list of those
     std::string pack, textures;                          // the resource pack of the pictures, their textures' name with {name}
 };
 

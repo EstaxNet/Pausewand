@@ -12,6 +12,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 struct PwHost;
 struct PwPage;
@@ -22,6 +23,8 @@ namespace worldmap {
 struct Character {
     std::function<void(std::function<void()>)> onWorker;
     std::function<bool(const xm::modules::positions::Place&, std::string& why)> go;
+    // Of each of these items, whether the player ever collected it (the map pin lines' +done); any thread.
+    std::function<bool(const std::vector<std::string>& ids, std::vector<bool>& taken, std::string& why)> collected;
 };
 
 // The tab under `root`, when the manifest (alive as long as the game) has a worldmap line.

@@ -214,12 +214,20 @@ std::vector<std::uint8_t> CityPicture::tile(int level, std::uint32_t x, std::uin
 std::vector<Location> readLocations(std::string_view file, std::string& error)
 {
     // Its start: the list (where it lies, how many). A place told in the file is its offset, the lowest bit set; an
-    // entry's: the last of each row of its placement is its place, then its kind.
+    // entry's: the last of each row of its placement is its place, then its kind; its item's id lies elsewhere in the file.
     constexpr std::uint64_t kPlaceBits = (std::uint64_t{1} << 48) - 2;
-    constexpr std::size_t kCount = 8, kX = 0x5C, kY = 0x6C, kZ = 0x7C, kType = 0xD4;
+    constexpr std::size_t kCount = 8, kX = 0x5C, kY = 0x6C, kZ = 0x7C, kType = 0xD4, kItem = 0xF8;
+    constexpr std::size_t kLongestId = 128;
     constexpr std::uint32_t kMost = 100'000;
     const auto list = at<std::uint64_t>(file, 0);
     const auto count = at<std::uint32_t>(file, kCount);
+    const auto textAt = [&](std::uint64_t place) -> std::string { // the text whose place is told there; "" for none
+        const auto told = at<std::uint64_t>(file, place);
+        if (!told || !(*told & 1) || (*told & kPlaceBits) >= file.size())
+            return "";
+        const std::string_view text = file.substr(static_cast<std::size_t>(*told & kPlaceBits), kLongestId);
+        return std::string(text.substr(0, text.find('\0')));
+    };
     std::vector<Location> found;
     if (list && count && *count <= kMost)
         for (std::uint32_t i = 0; i < *count; ++i) {
@@ -231,7 +239,7 @@ std::vector<Location> readLocations(std::string_view file, std::string& error)
                 found.clear();
                 break;
             }
-            found.push_back({*type, *x, *y, *z});
+            found.push_back({*type, *x, *y, *z, textAt(from + kItem)});
         }
     if (found.empty())
         error = "the list of places does not read";

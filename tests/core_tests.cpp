@@ -5319,12 +5319,15 @@ static void chromeMap()
     std::filesystem::remove(file);
 
     // One place, its list right after the file's start.
-    std::string places(0x20 + 0xD8, '\0');
+    std::string places(0x20 + 0x108, '\0');
     const auto set = [&](std::size_t at, auto value) { std::memcpy(places.data() + at, &value, sizeof(value)); };
     set(0, std::uint64_t{0x0039000000000011}), set(8, std::uint32_t{1}), set(0x10, std::uint64_t{0x21});
-    set(0x20 + 0x5C, 150.0f), set(0x20 + 0x6C, 3.0f), set(0x20 + 0x7C, -20.0f), set(0x20 + 0xD4, std::uint16_t{9});
+    set(0x20 + 0x5C, 150.0f), set(0x20 + 0x6C, 3.0f), set(0x20 + 0x7C, -20.0f), set(0x20 + 0xD4, std::uint16_t{9}), set(0x20 + 0xF8, std::uint64_t{0x121});
+    places.replace(0x120, 8, std::string("Leaf_01\0", 8)); // its item's id, after it
     const auto found = xm::chrome::readLocations(places, error);
-    CHECK(found.size() == 1 && found[0].type == 9 && found[0].x == 150 && found[0].y == 3 && found[0].z == -20);
+    CHECK(found.size() == 1 && found[0].type == 9 && found[0].x == 150 && found[0].y == 3 && found[0].z == -20 && found[0].item == "Leaf_01");
+    set(0x20 + 0xF8, std::uint64_t{0});
+    CHECK(xm::chrome::readLocations(places, error)[0].item.empty()); // none said
     CHECK(xm::chrome::readLocations(std::string_view(places).substr(0, 0x80), error).empty() && xm::chrome::readLocations("", error).empty());
 }
 
@@ -5420,6 +5423,8 @@ static void chromeManifest()
     CHECK(chromeLines("hold Safe World 40 10 byte:1\n"));
     CHECK(chromeLines("hold Safe World 40 10 byte:1\nhold Safe World 40 18 byte:1\n"));
     CHECK(!chromeLines("hold Safe World 40 10 byte:1\nhold world Safe World 40 18 byte:1\n")); // one switch on two pages
+    const auto lying = chromeLines("position Hero 0\nmark Lying icon=bag class=Drop +shown *\nmark Chests icon=chest class=Box Loot\n");
+    CHECK(lying && lying->marks[0].names("") && lying->marks[0].names("Any") && !lying->marks[1].names("") && !lying->marks[1].names("Any") && lying->marks[0].shown && !lying->marks[1].shown);
     const std::string foes = "position Hero 0\nmark Foes icon=swords class=Creature health=10/14 +hostile Danger\n"
                              "mark Calm icon=pin class=Creature health=10/14 Calm\nmark Bare icon=pin class=Creature +hostile Calm\n";
     const auto kill = chromeLines(foes + "kill Foes call=1A8\n");
@@ -5440,6 +5445,26 @@ static void chromeManifest()
     CHECK(held && held->catalog->icon == 0x30 && held->catalog->pack == "a.rpack" && held->catalog->textures == "ui_{name}.dds" && held->give->remove == "Move");
     CHECK(held && held->carried->sections == std::vector<std::vector<std::size_t>>({{0x8}, {0x10, 0x18}}) && held->carried->list == 0x20 &&
           held->carried->item == 0x28 && held->carried->count == 0x30 && held->carried->place.base == "Hero");
+    // The items' numbers and colours, and which were ever collected: the map's +done, a mark's rare=.
+    const std::string numbered = "position Hero 0\nteleport Move\ngroup Tools ThingTool\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A";
+    const std::string keeping = "\ncarried Hero 40 0 sections=8 list=20 item=28 count=30 taken=18>2C\n" + swap;
+    const std::string town = "worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\nmap pins b.pak:x\n"
+                             "map pin Mill types=7 icon=leaf +done\n";
+    const std::string rare = "mark Fine icon=sword class=Drop rare=1C4:3 *\n";
+    const auto known = chromeLines(numbered + " number=34 colour=3C bundle=ThingBox:1D0" + keeping + town + rare);
+    CHECK(known && known->catalog->number == 0x34 && known->catalog->colour == 0x3C && known->catalog->bundleClass == "ThingBox" && known->catalog->bundle == 0x1D0 &&
+          known->catalog->icon == 0 && known->carried->taken == std::vector<std::size_t>({0x18, 0x2C}) && known->mapPins->kinds[0].ends);
+    CHECK(known && known->marks[0].item == 0x1C4 && known->marks[0].leastColour == 3 && held && held->carried->taken.empty());
+    const auto rareIs = [&](const std::string& catalog, const std::string& given) {
+        return chromeLines(numbered + catalog + keeping + "mark Fine icon=sword class=Drop rare=" + given + " *\n").has_value();
+    };
+    CHECK(rareIs(" number=34 colour=3C", "1C4:1") && !rareIs(" number=34", "1C4:1"));
+    for (const char* wrong : {"1C4", "1C4:0", "0:1", "x:1"})
+        CHECK(!rareIs(" number=34 colour=3C", wrong) && !error.empty());
+    for (const std::string& wrong : {numbered + keeping + town, numbered + " number=34 colour=3C\n" + bag + swap + town, numbered + " colour=3C" + keeping,
+                                     numbered + " bundle=ThingBox:1D0" + keeping, numbered + " number=34 bundle=1D0" + keeping, numbered + " number=0" + keeping,
+                                     numbered + " number=34\ncarried Hero 40 0 sections=8 list=20 item=28 count=30 taken=18>x\n" + swap})
+        CHECK(!chromeLines(wrong) && !error.empty());
     for (const std::string& wrong : {bag + "give Move holder=88\n", swap, bag + bag + swap, bag + "give Move holder=88 remove=Gone\n",
                                      "carried Hero 40 0 sections=8>x list=20 item=28 count=30\n" + swap, "carried Hero 40 0 list=20 item=28 count=30\n" + swap,
                                      "carried Gone 40 0 sections=8 list=20 item=28 count=30\n" + swap})
@@ -6628,6 +6653,12 @@ void overlayRules()
     unset.next({{point("chest", kNone)}, read, {0, 0, 0}, 50, 0, 1500, fromIds});
     unset.next({{}, read, {0, 0, 0}, 50, 0, 2000, fromIds});
     CHECK((unset.done() == std::vector<int>{0}));
+
+    overlay::Session dropped; // things the game stops saying from afar: only one gone at hand is done
+    const auto lying = [](std::string id, double x) { return overlay::Point{.x = x, .id = std::move(id), .countedWithin = 10}; };
+    dropped.next({{lying("near", 9), lying("far", 11)}, read, {0, 0, 0}, 80, 0, 1000, fromIds});
+    dropped.next({{}, read, {0, 0, 0}, 80, 0, 1500, fromIds});
+    CHECK((dropped.done() == std::vector<int>{1}));
 }
 
 // An action choice (modules/common/action_choice.hpp): only the option it stays on is done, never one gone past, never a

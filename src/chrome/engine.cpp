@@ -27,6 +27,8 @@
 #include <map>
 #include <mutex>
 #include <span>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace xm::chrome {
 namespace {
@@ -65,6 +67,7 @@ struct Functions {
                         std::int64_t, const EntitySpan*);
     bool (*around)(Object level, ObjectList*, const float* centre, float range, const void* type, bool, int*);
     const char* (*presets)(Object);
+    std::uint32_t (*flags)(Object control);
     const void* (*types)();
     const void* (*type)(const void* types, const char* name, int, bool);
     const void* (*readInt)(Object, const char* field, int*); // none: the object has no such field
@@ -99,6 +102,7 @@ constexpr std::pair<std::size_t, const char*> kExports[] = {
     {offsetof(Functions, around), "?FindObjectsInRadiusNonDestructive@ILevel@@QEAA_NPEAV?$vector@PEAVIControlObject@@V?$heap_allocator@"
                                   "PEAVIControlObject@@@vector_allocators@ttl@@$00@ttl@@AEBVvec3@@MPEBVCRTTI@@_NPEAH@Z"},
     {offsetof(Functions, presets), "?GetPresetsData@IGSObject@@UEBAPEBDXZ"},
+    {offsetof(Functions, flags), "?GetFlags@IControlObject@@QEBA?AW4TYPE@COFlags@@XZ"},
     {offsetof(Functions, types), "GetRTTIManager"},
     {offsetof(Functions, type), "?FindClass@CRTTIManager@@UEBAPEBVCRTTI@@PEBDW4TYPE@FFindClass@1@_N@Z"},
     {offsetof(Functions, readInt), "?GetFieldInt@CRTTIObject@@QEBAPEBV?$CRTTIFieldTyped@H@@V?$string_const@D@ttl@@AEAH@Z"},
@@ -390,6 +394,8 @@ std::optional<std::uintptr_t> readPointer(std::uintptr_t place)
     return pointer ? std::optional(pointer) : std::nullopt;
 }
 
+namespace {
+
 const char* textAt(std::uintptr_t place)
 {
     const auto* text = reinterpret_cast<const char*>(*reinterpret_cast<const std::uintptr_t*>(place) & kAddressBits);
@@ -414,6 +420,14 @@ std::string nameBehind(std::uintptr_t place)
 {
     const auto holder = readPointer(place);
     return holder ? nameAt(*holder) : "";
+}
+
+// Where the pointers lead, the first at that far from the object, the next that far from where it leads; 0 when one leads nowhere.
+std::uintptr_t behind(std::uintptr_t object, std::span<const std::size_t> path)
+{
+    for (const std::size_t at : path)
+        object = object ? readPointer(object + at).value_or(0) : 0;
+    return object;
 }
 
 // An item as its description says it. On the game's thread.
@@ -458,6 +472,8 @@ std::optional<std::span<const Entry>> listAt(std::uintptr_t place)
     return list ? std::optional(std::span(reinterpret_cast<const Entry*>(list->first), list->count)) : std::nullopt;
 }
 
+} // namespace
+
 std::vector<std::uintptr_t> rowsNamed(std::uintptr_t place, std::uint32_t size, const std::vector<std::string>& names)
 {
     std::vector<std::uintptr_t> rows;
@@ -471,28 +487,91 @@ std::vector<std::uintptr_t> rowsNamed(std::uintptr_t place, std::uint32_t size, 
     return rows;
 }
 
-bool readItems(const Catalog& catalog, const std::function<std::uintptr_t()>& lister, std::vector<Item>& items, std::string& why)
+namespace {
+
+// `act` on every description the game lists; what is wrong when it lists none. On the game's thread.
+template <typename Act>
+std::string eachDescription(Act act)
+{
+    struct Entry {
+        std::uintptr_t key, description;
+    };
+    const std::uintptr_t object = g_parts.catalog ? g_parts.items() : 0;
+    if (!object)
+        return "the game's list of items is not there";
+    const auto list = listAt<Entry>(object + g_parts.catalog->list);
+    if (!list)
+        return "the game's list of items does not read";
+    for (const Entry& entry : *list)
+        if (entry.description)
+            act(entry.description);
+    return "";
+}
+
+// What the overlay and the map ask of the items, by the engine's numbers and by their ids.
+struct ItemIndex {
+    std::unordered_map<std::uint32_t, int> colours;
+    std::unordered_map<std::string, std::uint32_t> numbers;
+    std::unordered_map<std::string, std::vector<std::string>> bundles; // the ids of those they hold
+};
+
+ItemIndex readIndex(const Catalog& catalog)
+{
+    constexpr int kColourBits = 4; // the byte's upper half
+    struct Held {
+        std::uintptr_t id;
+        std::uint64_t count;
+    };
+    ItemIndex index;
+    eachDescription([&](std::uintptr_t description) {
+        const std::string id = textAt(description + catalog.id);
+        const auto number = *reinterpret_cast<const std::uint32_t*>(description + catalog.number);
+        index.numbers[id] = number;
+        if (catalog.colour)
+            index.colours[number] = *reinterpret_cast<const std::uint8_t*>(description + catalog.colour) >> kColourBits;
+        if (!catalog.bundle || class_layout::classOf(description) != catalog.bundleClass)
+            return;
+        if (const auto list = listAt<Held>(description + catalog.bundle))
+            for (const Held& held : *list)
+                index.bundles[id].push_back(textAt(reinterpret_cast<std::uintptr_t>(&held.id)));
+    });
+    return index;
+}
+
+// Read once, when the game lists them; empty until then, and for good once a fault stopped the reading: it frees nothing
+// it had read, and each look would start it again. On the game's thread.
+const ItemIndex& itemIndex()
+{
+    static ItemIndex index;
+    static bool reading = false; // still so at the next call: a fault
+    if (index.numbers.empty() && !reading && g_parts.catalog && g_parts.catalog->number) {
+        reading = true;
+        index = readIndex(*g_parts.catalog);
+        reading = false;
+    }
+    return index;
+}
+
+// The colour of rarity of the item of that number, 0 (white) for one the game does not list. On the game's thread.
+int colourOf(std::uint32_t number)
+{
+    const ItemIndex& index = itemIndex();
+    const auto colour = index.colours.find(number);
+    return colour != index.colours.end() ? colour->second : 0;
+}
+
+} // namespace
+
+bool readItems(std::vector<Item>& items, std::string& why)
 {
     return withPlayer( // the game's lists are whole once it has a character
         [&](const Player&) -> std::string {
-            struct Entry {
-                std::uintptr_t key, description;
-            };
-            const std::uintptr_t object = lister();
-            if (!object)
-                return "the game's list of items is not there";
-            const auto list = listAt<Entry>(object + catalog.list);
-            if (!list)
-                return "the game's list of items does not read";
-            for (const Entry& entry : *list)
-                if (entry.description)
-                    items.push_back(itemOf(entry.description, catalog));
-            return "";
+            return eachDescription([&](std::uintptr_t description) { items.push_back(itemOf(description, *g_parts.catalog)); });
         },
         why);
 }
 
-bool readCarried(const Carried& carried, const Catalog& catalog, const std::function<std::uintptr_t()>& holder, std::vector<Item>& items, std::string& why)
+bool readCarried(const Carried& carried, const std::function<std::uintptr_t()>& holder, std::vector<Item>& items, std::string& why)
 {
     return withPlayer(
         [&](const Player&) -> std::string {
@@ -500,9 +579,7 @@ bool readCarried(const Carried& carried, const Catalog& catalog, const std::func
             if (!object)
                 return "what the player carries is not there";
             for (const std::vector<std::size_t>& path : carried.sections) {
-                std::uintptr_t section = object;
-                for (const std::size_t at : path)
-                    section = section ? own_memory::readAs<std::uintptr_t>(section + at).value_or(0) : 0;
+                const std::uintptr_t section = behind(object, path);
                 const auto list = section ? listAt<std::uintptr_t>(section + carried.list) : std::nullopt;
                 if (!list)
                     return "a section of what the player carries does not read";
@@ -510,9 +587,36 @@ bool readCarried(const Carried& carried, const Catalog& catalog, const std::func
                     const std::uintptr_t description = item ? *reinterpret_cast<const std::uintptr_t*>(item + carried.item) : 0;
                     if (!description)
                         continue;
-                    items.push_back(itemOf(description, catalog));
+                    items.push_back(itemOf(description, *g_parts.catalog));
                     items.back().count = *reinterpret_cast<const std::int32_t*>(item + carried.count);
                 }
+            }
+            return "";
+        },
+        why);
+}
+
+bool readTaken(const Carried& carried, const std::function<std::uintptr_t()>& holder, const std::vector<std::string>& ids, std::vector<bool>& taken, std::string& why)
+{
+    return withPlayer(
+        [&](const Player&) -> std::string {
+            const ItemIndex& index = itemIndex();
+            if (index.numbers.empty())
+                return "the game's list of items does not read";
+            const std::uintptr_t at = behind(holder(), std::span(carried.taken).first(carried.taken.size() - 1));
+            const auto list = at ? listAt<std::uint64_t>(at + carried.taken.back()) : std::nullopt; // the number, then how many
+            if (!list)
+                return "what the player collected does not read";
+            std::unordered_set<std::uint32_t> numbers;
+            for (const std::uint64_t entry : *list)
+                numbers.insert(static_cast<std::uint32_t>(entry));
+            const auto had = [&](const std::string& id) {
+                const auto number = index.numbers.find(id);
+                return number != index.numbers.end() && numbers.contains(number->second);
+            };
+            for (const std::string& id : ids) {
+                const auto bundle = index.bundles.find(id);
+                taken.push_back(bundle != index.bundles.end() ? std::ranges::all_of(bundle->second, had) : had(id));
             }
             return "";
         },
@@ -740,6 +844,19 @@ std::optional<Health> healthOf(Object script, const std::optional<HealthPath>& p
     return now && most && *most > 0 ? std::optional(Health{*at, *now, *most}) : std::nullopt;
 }
 
+constexpr std::uint32_t kShown = 0x28; // the engine's flags of an object drawn: both off for one picked up, or too far
+
+// Whether the line leaves out an object of its classes and presets: not drawn, emptied, or too common.
+bool leftOut(const MarkLine& mark, Object script, Object control)
+{
+    if (mark.shown && (g_functions.flags(control) & kShown) != kShown)
+        return true;
+    int value = 0;
+    if (!mark.unlessField.empty() && g_functions.readInt(script, mark.unlessField.c_str(), &value) && value == mark.unlessValue)
+        return true;
+    return mark.leastColour > 0 && colourOf(own_memory::readAs<std::uint32_t>(script + mark.item).value_or(0)) < mark.leastColour;
+}
+
 // `act(script, control, its presets)` for each of the mark line's objects within `range` metres of the player; "" or why
 // not. On the game's thread.
 template <typename Act>
@@ -758,13 +875,12 @@ std::string eachAround(const Player& player, const MarkLine& mark, float range, 
         for (std::uint32_t i = 0; i < list.size; ++i) {
             const Object control = reinterpret_cast<const Object*>(list.items)[i];
             const Object script = class_layout::baseOf(control, "IGSObject");
-            const char* presets = script ? g_functions.presets(script) : nullptr;
-            if (!presets || !mark.names(presets))
+            if (!script)
                 continue;
-            int value = 0;
-            if (!mark.unlessField.empty() && g_functions.readInt(script, mark.unlessField.c_str(), &value) && value == mark.unlessValue)
-                continue;
-            act(script, control, presets);
+            const char* given = g_functions.presets(script); // null: it has none
+            const char* presets = given ? given : "";
+            if (mark.names(presets) && !leftOut(mark, script, control))
+                act(script, control, presets);
         }
     }
     return "";

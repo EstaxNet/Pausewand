@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -36,6 +37,7 @@ struct Point {
     int value = -1;          // its price, said after its title; -1 none
     bool missing = false;    // an ingredient a recipe lacks
     bool pinned = false;     // the map's marker: its arrow always
+    double countedWithin = std::numeric_limits<double>::infinity(); // metres: gone from further, the game only stopped saying it
 };
 
 // Whether a point's place is numbers: one the game had not set yet is not, and nothing can be sorted by its distance.
@@ -181,8 +183,8 @@ private:
     // A thing marked by another line now (a boss, once its line is switched on) is still there.
     void countGone(const Read& read)
     {
-        const double nearEnough = read.range - kGoneMarginMetres;
         for (const Point& point : before_) {
+            const double nearEnough = std::min(read.range - kGoneMarginMetres, point.countedWithin);
             if (point.id.empty() || !placed(point) || !read.lines[point.line] || !linesBefore_[point.line] || metresFrom(here_, point) > nearEnough ||
                 metresFrom(read.here, point) > nearEnough)
                 continue;

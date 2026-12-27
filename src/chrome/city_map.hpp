@@ -65,6 +65,7 @@ private:
 struct Location {
     int type = 0;
     float x = 0, y = 0, z = 0;
+    std::string item; // the id of the item lying there; "": none said
 };
 // The level's list of places (its .location_mgr file); none, with `error`, when it does not read as one.
 std::vector<Location> readLocations(std::string_view file, std::string& error);
