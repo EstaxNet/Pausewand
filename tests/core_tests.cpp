@@ -5000,6 +5000,7 @@ static void memoryManifest()
     CHECK(!memoryLines(patchHead + "patch P Loss+5\n") && error.contains("patch <label>"));
     CHECK(!memoryLines(patchHead + "patch P Missing+5 90\n") && error.contains("no base line names Missing"));
 
+    CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Brews factors=1,2 rows=30:Brew_ World float@18\n") && error.contains("rows="));
     // patch pausewand: the switch on the menu's own page.
     const auto logos = memoryLines("base Logos +code 48 85 D2\npatch pausewand \"Skip intro logos\" Logos+18 90 90\npatch Other Logos 90\n");
     CHECK(logos && logos->patches.size() == 2 && logos->patches[0].pausewand && logos->patches[0].label == "Skip intro logos" &&
@@ -5346,14 +5347,24 @@ static void chromeManifest()
     CHECK(every && every->buttons[0].place.hops == std::vector<std::uint32_t>({0, 8}));
     CHECK(every && every->buttons[1].each->done == 0 && every->buttons[1].each->open == 0);
     const std::string code = "base Cost +code 48 8B C4\n";
-    const auto free = withHero(code + "patch Free Cost+2 B0 01 C3\npatch world Free Cost 90\n");
-    CHECK(free && free->patches.size() == 2 && free->patches[0].label == "Free" && free->patches[0].place.offset == 2 && !free->patches[0].world);
+    const auto free = withHero(code + "patch Free Cost+2 B0 01 C3\npatch world Free Cost 90\npatch pausewand Bars Cost 90\n");
+    CHECK(free && free->patches.size() == 3 && free->patches[2].pausewand && !free->patches[2].world && !free->patches[0].pausewand);
+    CHECK(free && free->patches[0].label == "Free" && free->patches[0].place.offset == 2 && !free->patches[0].world);
     CHECK(free && free->patches[0].bytes == std::vector<std::uint8_t>({0xB0, 0x01, 0xC3}) && free->patches[1].world);
     CHECK(!withHero("patch Free World 90\n") && error.contains("is no code"));
     CHECK(!withHero(code + "hold Free World 8 byte:1\npatch Free Cost 90\n") && error.contains("a hold line has the same label"));
     CHECK(!withHero("patch Free Missing 90\n") && error.contains("no base line named Missing"));
-    for (const char* wrong : {"patch Free Cost\n", "patch Free Cost 9\n", "patch world Free +menuopen Cost 90\n", "patch Free +fullwidth Cost 90\n", "patch pausewand Free Cost 90\n"})
+    for (const char* wrong : {"patch Free Cost\n", "patch Free Cost 9\n", "patch world Free +menuopen Cost 90\n", "patch Free +fullwidth Cost 90\n", "patch pausewand world Free Cost 90\n"})
         CHECK(!withHero(code + wrong) && error.contains("patch <label>"));
+    // rows=: floats of an engine's list's rows, kept by their names.
+    const auto brewed = withHero("choice \"Brews last\" factors=1,2 rows=30:Brew_,Snack_ World+10 float@18 float@1C float@2C\n");
+    CHECK(brewed && brewed->choices.size() == 1 && brewed->choices[0].rows && brewed->choices[0].rows->size == 0x30 && brewed->choices[0].place.offset == 0x10);
+    CHECK(brewed && brewed->choices[0].rows->names == std::vector<std::string>({"Brew_", "Snack_"}) && brewed->choices[0].fields.size() == 3 && brewed->choices[0].fields[2].at == 0x2C);
+    for (const char* wrong : {"rows=30 World float@18", "rows=0:Brew_ World float@18", "rows=x:Brew_ World float@18", "rows=30:Brew_, World float@18", "rows=30:Brew_ World", "rows=30:Brew_ World int@18",
+                              "rows=30:Brew_ World float@2D", "rows=30:Brew_ World float@18 float@18", "rows=30:Brew_ World float@18 float@1A", "rows=30:Brew_ float@18", "rows=30:Brew_ +bonus World float@18",
+                              "from=Table:int@4 rows=30:Brew_ World float@18", "events=9:1:64 rows=30:Brew_ World float@18"})
+        CHECK(!withHero("choice Brews factors=1,2 " + std::string(wrong) + "\n") && error.contains("rows=<hex>:<name>"));
+    CHECK(!chromeLines("choice Brews factors=1,2 rows=30:Brew_ World float@18\n") && error.contains("rows= needs a position line"));
     const std::string reset = "button Reset forget=48 learnt=10,20 skills=30,40 node=18,4 bought=5 kind=C kinds=1,2 World 0\n";
     const auto forgets = withHero(reset);
     CHECK(forgets && forgets->buttons[0].forget && !forgets->buttons[0].call && !forgets->buttons[0].each && !forgets->buttons[0].order);

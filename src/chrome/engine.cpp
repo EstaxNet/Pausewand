@@ -396,18 +396,24 @@ const char* textAt(std::uintptr_t place)
     return text ? text : "";
 }
 
-// A short text two pointers away; "" when it does not read as one: some descriptions keep something else there.
-std::string nameBehind(std::uintptr_t place)
+// The short text of the pointer at a place; "" when it does not read as one.
+std::string nameAt(std::uintptr_t place)
 {
     constexpr std::size_t kLongest = 128, kPage = 4096; // bytes; a name near the end of the memory there is stops at its page's
-    const auto holder = readPointer(place);
-    const auto at = holder ? readPointer(*holder) : std::nullopt;
+    const auto at = readPointer(place);
     char bytes[kLongest + 1] = {}; // its last one stays 0
     if (!at || (!own_memory::readBytes(*at, bytes, kLongest) && !own_memory::readBytes(*at, bytes, std::min(kLongest, kPage - *at % kPage))))
         return "";
     const std::string_view text(bytes);
     const auto ofName = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
     return text.size() < kLongest && std::ranges::all_of(text, ofName) ? std::string(text) : "";
+}
+
+// The same two pointers away: some descriptions keep something else there.
+std::string nameBehind(std::uintptr_t place)
+{
+    const auto holder = readPointer(place);
+    return holder ? nameAt(*holder) : "";
 }
 
 // An item as its description says it. On the game's thread.
@@ -424,10 +430,13 @@ Item itemOf(std::uintptr_t description, const Catalog& catalog)
             *reinterpret_cast<const std::uint8_t*>(description + catalog.rank), catalog.icon ? nameBehind(description + catalog.icon) : ""};
 }
 
-// The engine's list at a place: where it lies, then how many (a short one kept in place: how many and one more in the
-// pointer's highest byte). None when it does not read as one.
-template <typename Entry>
-std::optional<std::span<const Entry>> listAt(std::uintptr_t place)
+// The engine's list at a place: where its entries lie and how many (a short one kept in place: how many and one more in
+// the pointer's highest byte). None when it does not read as one.
+struct List {
+    std::uintptr_t first;
+    std::uint32_t count;
+};
+std::optional<List> listThere(std::uintptr_t place)
 {
     constexpr int kShortCount = 56;
     constexpr std::uint32_t kMost = 200'000; // more is no list: another version of the game
@@ -439,7 +448,27 @@ std::optional<std::span<const Entry>> listAt(std::uintptr_t place)
     const std::uint32_t count = inPlace ? inPlace - 1 : *after;
     if (count > kMost)
         return std::nullopt;
-    return std::span(reinterpret_cast<const Entry*>(*list & kAddressBits), count);
+    return List{*list & kAddressBits, count};
+}
+
+template <typename Entry>
+std::optional<std::span<const Entry>> listAt(std::uintptr_t place)
+{
+    const auto list = listThere(place);
+    return list ? std::optional(std::span(reinterpret_cast<const Entry*>(list->first), list->count)) : std::nullopt;
+}
+
+std::vector<std::uintptr_t> rowsNamed(std::uintptr_t place, std::uint32_t size, const std::vector<std::string>& names)
+{
+    std::vector<std::uintptr_t> rows;
+    const auto list = listThere(place);
+    for (std::uint32_t i = 0; list && i < list->count; ++i) {
+        const std::uintptr_t row = list->first + std::uintptr_t{i} * size;
+        const std::string name = nameAt(row);
+        if (std::ranges::any_of(names, [&](const std::string& start) { return name.starts_with(start); }))
+            rows.push_back(row);
+    }
+    return rows;
 }
 
 bool readItems(const Catalog& catalog, const std::function<std::uintptr_t()>& lister, std::vector<Item>& items, std::string& why)

@@ -64,6 +64,10 @@ bool readCamera(Camera& camera, std::string& why);
 // The pointer kept at a place, without what the engine notes in its highest bits; none for a null one.
 std::optional<std::uintptr_t> readPointer(std::uintptr_t place);
 
+// Where each row of the engine's list at a place lies, of those (`size` bytes each, its name first) whose name starts with
+// one of `names`; none while the list does not read.
+std::vector<std::uintptr_t> rowsNamed(std::uintptr_t place, std::uint32_t size, const std::vector<std::string>& names);
+
 struct Item {
     std::string id, type, title, detail; // its id, its description's class
     int rank = 0;

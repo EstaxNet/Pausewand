@@ -14,6 +14,7 @@
 #include <format>
 #include <array>
 #include <set>
+#include <span>
 #include <map>
 #include <initializer_list>
 #include <limits>
@@ -1033,12 +1034,47 @@ std::optional<Multiplier::Events> eventsOf(std::string_view text)
     return Multiplier::Events{*files, *type, *first};
 }
 
+// The floats of a row of `size` bytes those words name, each on bytes of its own (two on the same ones would multiply each
+// other's at every pass); none when one does not read, or without any.
+static std::optional<std::vector<TableField>> rowFloatsOf(std::span<const std::string> words, std::uint32_t size)
+{
+    std::vector<TableField> floats;
+    for (const std::string& word : words) {
+        const auto field = tableFieldOf(word);
+        const auto shared = [&](const TableField& other) { return std::max(other.at, field->at) - std::min(other.at, field->at) < sizeof(float); };
+        if (!field || field->width != TableField::Width::Float || field->at + sizeof(float) > size || std::ranges::any_of(floats, shared))
+            return std::nullopt;
+        floats.push_back(*field);
+    }
+    return floats.empty() ? std::nullopt : std::optional(std::move(floats));
+}
+
+// rows='s "<hex>:<name>,<name>...", then the list's place and its rows' floats, into a multiplier; false when one does not
+// read.
+static bool ofRows(Multiplier& read, const std::string& rows, const std::vector<std::string>& words)
+{
+    const auto parts = splitAt(rows, ':');
+    const auto size = parts ? wholeNumber<std::uint32_t>(parts->first, 16) : std::nullopt;
+    const auto names = parts ? syntax::commaParts(parts->second) : std::nullopt;
+    if (!size || !names)
+        return false;
+    const auto floatsAt = std::ranges::find_if(words, [](const std::string& word) { return word.contains('@'); });
+    const auto place = placeOf({words.begin(), floatsAt});
+    const auto floats = rowFloatsOf({floatsAt, words.end()}, *size);
+    if (!place || !floats)
+        return false;
+    read.place = *place;
+    read.fields = *floats;
+    read.rows = Multiplier::Rows{*size, {names->begin(), names->end()}};
+    return true;
+}
+
 // A choice line's multiplier, of a place's number, of a table's fields, or of animation events' length; none (with `usage`,
 // and `why` from the row) when it does not read.
 std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usage, std::string& why)
 {
     usage = std::format("choice [world] <label> factors=<1,1.5,2...> [+bonus] {} or <Table> <byte|u16|int|float>@<hex>...", kPlaceUsage);
-    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"from", "factors", "events"}, {"bonus"}, why);
+    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"from", "factors", "events", "rows"}, {"bonus"}, why);
     if (!row)
         return std::nullopt;
     Multiplier read{.world = row->page == syntax::Page::World, .label = row->label, .bonus = row->flags.contains("bonus")};
@@ -1059,6 +1095,12 @@ std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usa
     if (!factors || !std::ranges::contains(*factors, 1.0f) || std::ranges::any_of(*factors, [](float factor) { return factor <= 0; }))
         return std::nullopt; // above 0, and one of them the game's own
     read.factors = *factors;
+    if (const std::string rows = row->option("rows"); !rows.empty()) {
+        usage = "choice [world] <label> factors=<factors> rows=<hex>:<name>,<name>... <base>[+<hex>] [<hex>...] float@<hex>...";
+        if (read.bonus || !row->option("from").empty() || !row->option("events").empty() || !filters.empty() || !ofRows(read, rows, words))
+            return std::nullopt;
+        return read;
+    }
     const auto fields = tableFieldsOf(words);
     const std::string from = row->option("from"), events = row->option("events");
     if (!events.empty()) {
@@ -1834,6 +1876,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto multiplier = multiplierOf(rest, usage, why);
             if (!multiplier)
                 return bad(usage);
+            if (multiplier->rows)
+                return bad("choice: rows= is the chrome kit's"); // its lists are that engine's
             if (multiplier->table.empty())
                 placeBases.emplace_back(line.number, multiplier->place.base);
             manifest.multipliers.push_back(std::move(*multiplier));

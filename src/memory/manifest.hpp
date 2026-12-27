@@ -386,6 +386,13 @@ struct Multiplier {
         std::int32_t first = 0;
     };
     std::optional<Events> events;
+    // rows=<hex>:<name>,<name>...: the place is an engine's list, each row that many bytes and its name first: the
+    // fields of the rows whose name starts with one of those.
+    struct Rows {
+        std::uint32_t size = 0;
+        std::vector<std::string> names;
+    };
+    std::optional<Rows> rows;
 };
 
 // A field a summoner, summoner keep or summoner remove line writes, or an if condition reads.

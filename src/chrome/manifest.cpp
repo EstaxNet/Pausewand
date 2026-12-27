@@ -450,6 +450,8 @@ std::string missing(const Manifest& manifest)
         return "a carried line and a give line with remove= come together";
     if ((items || !manifest.amounts.empty()) && !manifest.position)
         return "amount and give lines need a position line";
+    if (!manifest.position && std::ranges::any_of(manifest.choices, [](const memory::Multiplier& choice) { return choice.rows.has_value(); }))
+        return "a choice's rows= needs a position line";
     if (manifest.kill && std::ranges::none_of(manifest.marks, [&](const MarkLine& mark) { return mark.label == manifest.kill->mark && mark.hostile && mark.health; }))
         return "kill: no +hostile mark line with a health= named " + manifest.kill->mark;
     for (const memory::Hold& a : manifest.holds) // lines of one label make one switch
@@ -521,7 +523,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.holds.push_back(std::move(*hold));
         } else if (line.kind == "patch") {
             auto patch = memory::patchOf(line.rest, why);
-            if (!patch || patch->menuOpen || patch->fullWidth || patch->pausewand)
+            if (!patch || patch->menuOpen || patch->fullWidth)
                 return bad(std::string(memory::kPatchUsage));
             names(patch->place.base);
             manifest.patches.push_back(std::move(*patch));

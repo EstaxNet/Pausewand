@@ -11,7 +11,7 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
-- A sixth kit, for Techland's C-Engine (Chrome): switches, multipliers, saved positions, characters summoned, the overlay, the time of day and the weather, the game speed, the field of view, the free camera, the nearby enemies killed, every item to add with its picture, the items carried, amounts of money and experience to add, the skills bought reset, bytes of the game's code changed (`patch`), values shown, the map with its places and the minimap, the logo at the title screen, from a manifest (`engine chrome`, `docs/chrome.md`).
+- A sixth kit, for Techland's C-Engine (Chrome): switches, multipliers (of a list's rows too), saved positions, characters summoned, the overlay, the time of day and the weather, the game speed, the field of view, the free camera, the nearby enemies killed, every item to add with its picture, the items carried, amounts of money and experience to add, the skills bought reset, bytes of the game's code changed (`patch`), values shown, the map with its places and the minimap, the logo at the title screen, from a manifest (`engine chrome`, `docs/chrome.md`).
 - CryEngine kit: a `switch` can raise a flag the game's Lua can only ask about (`+flag <class> <ask>/<set> <Lua>`).
 - Unreal kit: a button's argument can be one object of a list, by its place (`{object:Class>List[2]}`).
 - Unreal kit: an `each` line can call the game's own code by its address in the executable (`exe:0x...`), with numbers kept in the object acted on (`{this>+0x...}`).
