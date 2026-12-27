@@ -279,7 +279,7 @@ void readPictures(Catalog catalog, Names names)
     const xm::memory::Manifest::Pictures& line = *g_manifest->pictures;
     const std::filesystem::path folder = xm::modules::executablePath().parent_path();
     xm::memory::packed::Archives archives;
-    if (const std::string failed = archives.open(folder, g_manifest->archives); !failed.empty()) {
+    if (const std::string failed = archives.open(folder, g_manifest->archives, g_manifest->addOnArchive); !failed.empty()) {
         say("pictures: " + failed);
         return;
     }

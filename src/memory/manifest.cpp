@@ -738,6 +738,9 @@ std::string overlayError(const Manifest& manifest)
     if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table && (mark.table->nameAt || mark.table->regionAt); }) &&
         !manifest.messages)
         return "mark +table name= or region=: needs a messages line (the game's texts)";
+    if (std::ranges::any_of(manifest.marks, [](const MarkLine& mark) { return mark.table && mark.table->listed(); }) &&
+        !(manifest.messages && manifest.eventFlags))
+        return "mark +table rows=: needs messages and eventflags lines (the rows' names, and whether each is done with)";
     if (manifest.assets && !(manifest.tile && manifest.located && manifest.position))
         return "assets: needs position, area with tile= and located lines (each map's frame turned into the character's)";
     // A camera line alone serves the free camera (the view it turns as).
@@ -1271,6 +1274,55 @@ std::optional<std::pair<std::uint32_t, std::uint32_t>> offsetIsOf(std::string_vi
     return value ? std::optional(std::pair{*at, *value}) : std::nullopt;
 }
 
+// Pairs of whole numbers, "<n>=<n>,..."; none when one does not read.
+std::optional<std::vector<std::pair<std::uint32_t, std::uint32_t>>> numberPairs(const std::string& text)
+{
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+    for (const std::string& part : partsOf(text, ',')) {
+        const auto pair = splitAt(part, '=');
+        const auto first = pair ? wholeNumber<std::uint32_t>(pair->first) : std::nullopt;
+        const auto second = pair ? wholeNumber<std::uint32_t>(pair->second) : std::nullopt;
+        if (!first || !second)
+            return std::nullopt;
+        pairs.emplace_back(*first, *second);
+    }
+    return pairs;
+}
+
+// A treasures line's entity= and given= values, "<entity>=<lot>,...": both, with the line's position= (a lot's place is
+// its part's); false when they do not read.
+bool readGiven(const std::string& entity, const std::string& given, Treasures& treasures)
+{
+    const auto at = wholeNumber<std::uint32_t>(entity, 16);
+    auto pairs = numberPairs(given);
+    if (!at || *at == 0 || !pairs || treasures.position == 0 ||
+        std::ranges::contains(*pairs, 0u, &std::pair<std::uint32_t, std::uint32_t>::first)) // 0: a part without an entity number
+        return false;
+    treasures.entity = *at;
+    treasures.given = std::move(*pairs);
+    return true;
+}
+
+// A treasures line's names= value, "<item at>@<kind at>:<kind>=<category>,..."; false when it does not read.
+bool readLotNames(const std::string& value, Treasures& treasures)
+{
+    const auto parts = splitAt(value, ':');
+    const auto offsets = parts ? splitAt(parts->first, '@') : std::nullopt;
+    const auto itemAt = offsets ? wholeNumber<std::uint32_t>(offsets->first, 16) : std::nullopt;
+    const auto kindAt = offsets ? wholeNumber<std::uint32_t>(offsets->second, 16) : std::nullopt;
+    const auto pairs = parts ? numberPairs(parts->second) : std::nullopt;
+    if (!itemAt || !kindAt || !pairs)
+        return false;
+    treasures.itemAt = *itemAt;
+    treasures.itemKindAt = *kindAt;
+    for (const auto& [kind, category] : *pairs) {
+        if (category > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
+            return false;
+        treasures.itemTexts.emplace_back(kind, static_cast<int>(category));
+    }
+    return true;
+}
+
 // A treasures line, "magic=<text> lists=<hex> events=<n> parts=<n> kind=<hex>:<n> data=<hex> part=<hex> lot=<hex>
 // <Table>@<hex>"; none when it does not read.
 std::optional<Treasures> treasuresOf(std::vector<std::string> words)
@@ -1280,7 +1332,8 @@ std::optional<Treasures> treasuresOf(std::vector<std::string> words)
     const auto lists = takeHex(words, "lists"), data = takeHex(words, "data"), part = takeHex(words, "part"), lot = takeHex(words, "lot");
     const auto events = takeOption(words, "events"), parts = takeOption(words, "parts"), kind = takeOption(words, "kind");
     const auto positionText = takeOption(words, "position"); // optional: map files read only with it
-    const auto namesText = takeOption(words, "names");       // optional: "<item at>@<kind at>:<kind>=<category>,..."
+    const auto names = takeOption(words, "names");           // optional
+    const auto entity = takeOption(words, "entity"), given = takeOption(words, "given"); // optional, together
     const auto position = positionText ? wholeNumber<std::uint32_t>(*positionText, 16) : std::optional<std::uint32_t>(0);
     const auto eventList = events ? wholeNumber<std::uint32_t>(*events) : std::nullopt;
     const auto partList = parts ? wholeNumber<std::uint32_t>(*parts) : std::nullopt;
@@ -1291,26 +1344,8 @@ std::optional<Treasures> treasuresOf(std::vector<std::string> words)
         return std::nullopt;
     Treasures treasures{*magic, *lists, *eventList, *partList, kindIs->first, kindIs->second, *data, *part, *lot, words[0].substr(0, at), *flag,
                         *position};
-    if (namesText) {
-        const std::size_t sign = namesText->find('@'), colon = namesText->find(':');
-        if (sign == std::string::npos || colon == std::string::npos || colon < sign)
-            return std::nullopt;
-        treasures.itemAt = wholeNumber<std::uint32_t>(namesText->substr(0, sign), 16);
-        const auto kindAt = wholeNumber<std::uint32_t>(namesText->substr(sign + 1, colon - sign - 1), 16);
-        if (!treasures.itemAt || !kindAt)
-            return std::nullopt;
-        treasures.itemKindAt = *kindAt;
-        const std::string pairs = namesText->substr(colon + 1);
-        for (std::size_t start = 0; start <= pairs.size();) {
-            const std::size_t end = std::min(pairs.find(',', start), pairs.size()), equal = pairs.find('=', start);
-            const auto itemKind = equal < end ? wholeNumber<std::uint32_t>(pairs.substr(start, equal - start)) : std::nullopt;
-            const auto category = equal < end ? wholeNumber<int>(pairs.substr(equal + 1, end - equal - 1)) : std::nullopt;
-            if (!itemKind || !category || *category < 0)
-                return std::nullopt;
-            treasures.itemTexts.emplace_back(*itemKind, *category);
-            start = end + 1;
-        }
-    }
+    if (((entity || given) && !readGiven(entity.value_or(""), given.value_or(""), treasures)) || (names && !readLotNames(*names, treasures)))
+        return std::nullopt;
     return treasures;
 }
 
@@ -1422,50 +1457,85 @@ bool takeRest(std::vector<std::string>& prefixes)
     return !std::ranges::contains(prefixes, kTheRest);
 }
 
+// A +table mark's rows= value, "<category>[,<category>...]:<row>=<text>[:<flag>],...": its rows, the flag the row's own id
+// without one; false when it does not read.
+bool readRows(const std::string& value, MarkLine::Table& table)
+{
+    const auto parts = splitAt(value, ':');
+    auto categories = parts ? categoriesOf(parts->first) : std::nullopt;
+    if (!categories)
+        return false;
+    table.rowsCategories = std::move(*categories);
+    for (const std::string& part : partsOf(parts->second, ',')) {
+        const auto row = splitAt(part, '=');
+        const auto id = row ? wholeNumber<std::uint32_t>(row->first) : std::nullopt;
+        const auto flagged = row ? splitAt(row->second, ':') : std::nullopt;
+        const auto text = row ? wholeNumber<std::int32_t>(flagged ? flagged->first : row->second) : std::nullopt;
+        const auto flag = flagged ? wholeNumber<std::uint32_t>(flagged->second) : id;
+        if (!id || !text || !flag)
+            return false;
+        table.rows.push_back({*id, *text, *flag});
+    }
+    return !table.rows.empty();
+}
+
+constexpr std::string_view kTableMarkUsage =
+    "+table map=<hex> position=<hex> [name=<hex>:<category>[,<category>...]] [region=<hex>:<category>[,...]] "
+    "[rows=<category>[,...]:<row>=<text>[:<flag>],...] "
+    "[+landmark] <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
+
+// A +table mark, `mark` its label and icon: a table's rows, each a place on the maps (map=, position=, then the table and
+// filters on its rows); none with `why` when it does not read.
+std::optional<MarkLine> tableMarkOf(const syntax::Row& row, MarkLine mark, std::string& why)
+{
+    const auto map = wholeNumber<std::uint32_t>(row.option("map"), 16);
+    const auto position = wholeNumber<std::uint32_t>(row.option("position"), 16);
+    const std::vector<std::string> words = syntax::wordsOf(row.payload);
+    // name= and region=: a text id's place and its categories; none without the option, false when it is wrong.
+    const auto textAt = [&](const char* option, std::optional<std::uint32_t>& at, std::vector<int>& into) {
+        const std::string text = row.option(option);
+        if (text.empty())
+            return true;
+        const auto parts = splitAt(text, ':');
+        at = parts ? wholeNumber<std::uint32_t>(parts->first, 16) : std::nullopt;
+        const auto categories = parts ? categoriesOf(parts->second) : std::nullopt;
+        into = categories.value_or(std::vector<int>{});
+        return at && categories;
+    };
+    MarkLine::Table table{words.empty() ? std::string() : words.front(), map.value_or(0), position.value_or(0)};
+    table.landmark = row.flags.contains("landmark");
+    const std::size_t flags = table.landmark ? 2 : 1; // +table, and it
+    if (row.flags.size() != flags || mark.icon.empty() || !map || !position || words.empty() || !textAt("name", table.nameAt, table.nameCategories) ||
+        !textAt("region", table.regionAt, table.regionCategories) || (table.landmark && (!table.nameAt || !row.option("rows").empty())) ||
+        (!row.option("rows").empty() && (table.nameAt || !readRows(row.option("rows"), table)))) {
+        why = std::string(kTableMarkUsage);
+        return std::nullopt;
+    }
+    mark.table = std::move(table);
+    for (std::size_t k = 1; k < words.size(); ++k) {
+        const auto filter = filterOf(words[k]); // on the row: its bytes, u16 and id
+        if (!filter || filter->field == ItemFilter::Field::Digit) {
+            why = std::format("{}: {}", words[k], kTableMarkUsage);
+            return std::nullopt;
+        }
+        mark.filters.push_back(*filter);
+    }
+    return mark;
+}
+
 // A mark line's switch; none with `why` when it does not read.
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "map", "position", "name", "region"},
-                                 {"hostile", "named", "unnamed", "asset", "gather", "treasure", "table"}, why);
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "map", "position", "name", "region", "rows"},
+                                 {"hostile", "named", "unnamed", "asset", "gather", "treasure", "table", "landmark"}, why);
     if (!row)
         return std::nullopt;
     MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
     const bool placed = !row->option("map").empty() || !row->option("position").empty();
-    if (row->flags.contains("table")) { // a table's rows, each a place on the maps: map=, position=, then the table and filters
-        const std::string usage = "+table map=<hex> position=<hex> [name=<hex>:<category>] [region=<hex>:<category>] <Table> [byte@<hex>=<n>,...|u16@<hex>=<n>,...|id%<n>=<n>,...] with an icon, and no other flag";
-        const auto map = wholeNumber<std::uint32_t>(row->option("map"), 16);
-        const auto position = wholeNumber<std::uint32_t>(row->option("position"), 16);
-        const std::vector<std::string> words = syntax::wordsOf(row->payload);
-        // name= and region=: a text id's place and its category; none without the option, false when it is wrong.
-        const auto textAt = [&](const char* option, std::optional<std::uint32_t>& at, int& category) {
-            const std::string text = row->option(option);
-            if (text.empty())
-                return true;
-            const auto parts = splitAt(text, ':');
-            at = parts ? wholeNumber<std::uint32_t>(parts->first, 16) : std::nullopt;
-            const auto number = parts ? wholeNumber<int>(parts->second) : std::nullopt;
-            category = number.value_or(-1);
-            return at && category >= 0;
-        };
-        MarkLine::Table table{words.empty() ? std::string() : words.front(), map.value_or(0), position.value_or(0)};
-        if (row->flags.size() != 1 || mark.icon.empty() || !map || !position || words.empty() || !textAt("name", table.nameAt, table.nameCategory) ||
-            !textAt("region", table.regionAt, table.regionCategory)) {
-            why = usage;
-            return std::nullopt;
-        }
-        mark.table = std::move(table);
-        for (std::size_t k = 1; k < words.size(); ++k) {
-            const auto filter = filterOf(words[k]); // on the row: its bytes, u16 and id
-            if (!filter || filter->field == ItemFilter::Field::Digit) {
-                why = words[k] + ": " + usage;
-                return std::nullopt;
-            }
-            mark.filters.push_back(*filter);
-        }
-        return mark;
-    }
-    if (placed) {
-        why = "map= and position= go with +table";
+    if (row->flags.contains("table"))
+        return tableMarkOf(*row, std::move(mark), why);
+    if (placed || !row->option("rows").empty() || row->flags.contains("landmark")) {
+        why = "map=, position=, rows= and +landmark go with +table";
         return std::nullopt;
     }
     if (row->flags.contains("asset")) { // objects, not characters: their names' prefixes, none of the characters' flags
@@ -1554,11 +1624,11 @@ std::optional<std::vector<std::uint32_t>> numbersOf(std::string_view text, std::
 }
 
 constexpr std::string_view kWorldMapUsage = "worldmap <label> area=<hex> world=<x>,<z>,<scale> tiles=<index>,<data> "
-                                            "masks=<path>:<n> levels=<f>[:<du>:<dv>],... pieces=<Table>:<ids> flag=<hex> <name with {level} {x} {y} {mask}>";
+                                            "masks=<path>:<n> levels=<f>[:<du>:<dv>],... pieces=<Table>:<ids> flag=<hex> [only=<hex>,...] [+addon] <name with {level} {x} {y} {mask}>";
 
 std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, {"area", "world", "tiles", "masks", "levels", "pieces", "flag", "only"}, {}, why);
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"area", "world", "tiles", "masks", "levels", "pieces", "flag", "only"}, {"addon"}, why);
     if (!row)
         return std::nullopt;
     Manifest::WorldMap map{.label = row->label, .name = row->payload};
@@ -1609,6 +1679,7 @@ std::optional<Manifest::WorldMap> worldMapOf(const std::string& rest, std::strin
     }
     map.area = *area;
     map.flag = *flag;
+    map.addOn = row->flags.contains("addon");
     map.x = (*world)[0], map.z = (*world)[1], map.scale = (*world)[kScale];
     map.levels = *levels;
     map.index = tiles->first, map.data = tiles->second;
@@ -1723,6 +1794,11 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return summon;
     if (!manifest.worldMaps.empty() && (manifest.archives.empty() || !manifest.params || !manifest.eventFlags || !manifest.tile))
         return "worldmap needs the archives, params and eventflags lines, and an area line with tile=";
+    for (const Manifest::WorldMap& map : manifest.worldMaps)
+        if (map.addOn && manifest.addOnArchive.empty())
+            return std::format("worldmap {}: +addon needs the archives line's addon=", map.label);
+    if (!manifest.worldMaps.empty() && manifest.worldMaps.front().addOn) // left out for who lacks it: the page is named by the first
+        return "worldmap: the first one is the game's own, without +addon";
     if (manifest.mapFrames && manifest.worldMaps.empty())
         return "map frames goes with worldmap lines";
     if (manifest.mapMarker && (manifest.worldMaps.empty() || !manifest.position || !manifest.characters))
@@ -2167,9 +2243,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             inventory->first.entries = *place;
             manifest.inventory = inventory->first;
         } else if (key == "archives") {
-            manifest.archives = syntax::wordsOf(rest);
-            if (manifest.archives.empty())
-                return bad("archives <name>...");
+            auto words = syntax::wordsOf(rest);
+            const auto addOn = takeOption(words, "addon");
+            if (words.empty() || (addOn && addOn->empty()))
+                return bad("archives <name>... [addon=<name>]");
+            manifest.addOnArchive = addOn.value_or("");
+            manifest.archives = std::move(words);
         } else if (key == "worldmap") {
             auto map = worldMapOf(rest, why);
             if (!map)

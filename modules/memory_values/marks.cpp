@@ -221,7 +221,8 @@ struct Asset {
     Point3 local{};        // in that map's frame
     std::uintptr_t id = 0;
     std::uintptr_t data = 0; // a +table mark's row: its data
-    std::string name = {};   // a +gather mark's: what it gives, in the game's language
+    std::string name = {};   // a +gather mark's: what it gives, in the game's language; a rows= mark's row's
+    std::optional<bool> done = {}; // a rows= mark's row: whether its flag is set, none when it does not read
 };
 std::mutex g_assetsLock;
 std::vector<std::vector<Asset>> g_assets;           // under g_assetsLock: by mark line (empty for a characters' mark)
@@ -544,8 +545,20 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
     }
 }
 
-// A +table mark's places: each row its filters keep, at its map (the map, the tile's column and row: three bytes) and
-// position (three floats); the rows' id as theirs.
+// The text of that id in the first of the categories that has it, "" when none does (or they are not loaded yet).
+std::string textOf(const std::vector<int>& categories, std::int32_t id)
+{
+    for (const int category : categories) {
+        const Texts& texts = keptTexts(category);
+        const auto found = texts.find(id);
+        if (found != texts.end() && !xm::memory::unnamed(found->second))
+            return xm::narrowed(found->second);
+    }
+    return {};
+}
+
+// A +table mark's places: each row its filters keep (rows=: those listed alone), at its map (the map, the tile's column
+// and row: three bytes) and position (three floats); the rows' id as theirs.
 void readTablePlaces(std::size_t line, std::vector<Asset>& out)
 {
     const xm::memory::MarkLine& mark = g_manifest->marks[line];
@@ -561,7 +574,15 @@ void readTablePlaces(std::size_t line, std::vector<Asset>& out)
         asset.map = areaOf(map);
         asset.id = static_cast<std::uintptr_t>(id);
         asset.data = data;
-        out.push_back(asset);
+        if (mark.table->listed()) {
+            const auto& listed = mark.table->rows;
+            const auto row = std::ranges::find(listed, id, &xm::memory::MarkLine::Table::Row::id);
+            if (row == listed.end())
+                continue;
+            asset.name = textOf(mark.table->rowsCategories, row->text);
+            asset.done = eventFlag(row->flag);
+        }
+        out.push_back(std::move(asset));
     }
 }
 
@@ -571,8 +592,11 @@ std::vector<std::vector<Asset>> readAssets()
 {
     std::vector<std::vector<Asset>> out(g_manifest->marks.size());
     for (std::size_t i = 0; i < g_manifest->marks.size(); ++i)
-        if (g_manifest->marks[i].table)
+        if (const auto& table = g_manifest->marks[i].table; table && !table->landmark) {
             readTablePlaces(i, out[i]);
+            if (table->listed()) // as the treasures: only what is known to be left
+                std::erase_if(out[i], [](const Asset& row) { return row.done != false; });
+        }
     if (!g_manifest->assets)
         return out;
     if (std::ranges::any_of(g_manifest->marks, &xm::memory::MarkLine::gather))
@@ -805,17 +829,19 @@ std::vector<TablePlace> tablePlaces()
         std::vector<Asset> rows;
         readTablePlaces(line, rows);
         // A row's text (its name=, its region=): "" without, or unnamed.
-        const auto textOf = [](const Asset& row, const std::optional<std::uint32_t>& at, int category) {
-            if (!at)
-                return std::string();
-            const Texts& texts = keptTexts(category);
-            const auto id = readAs<std::int32_t>(row.data + *at);
-            const auto found = id ? texts.find(*id) : texts.end();
-            return found != texts.end() && !xm::memory::unnamed(found->second) ? xm::narrowed(found->second) : std::string();
+        const auto textAt = [](const Asset& row, const std::optional<std::uint32_t>& at, const std::vector<int>& categories) {
+            const auto id = at ? readAs<std::int32_t>(row.data + *at) : std::nullopt;
+            return id ? textOf(categories, *id) : std::string();
         };
-        for (const Asset& row : rows)
-            places.push_back({line, row.map, row.local[0], row.local[1], row.local[2], textOf(row, table->nameAt, table->nameCategory),
-                              textOf(row, table->regionAt, table->regionCategory)});
+        for (const Asset& row : rows) {
+            if (table->listed() && !row.done)
+                continue; // its flag does not read
+            std::string name = table->listed() ? row.name : textAt(row, table->nameAt, table->nameCategories);
+            if (table->landmark && name.empty())
+                continue; // a landmark is its name
+            places.push_back({line, row.map, row.local[0], row.local[1], row.local[2], std::move(name),
+                              textAt(row, table->regionAt, table->regionCategories), row.done.value_or(false)});
+        }
     }
     return places;
 }
@@ -830,8 +856,10 @@ void start(const PwHost* host, std::function<bool()> ready, std::function<std::v
 {
     g_markers = std::move(markers);
     overlay::Source source;
-    for (const xm::memory::MarkLine& mark : g_manifest->marks)
+    for (const xm::memory::MarkLine& mark : g_manifest->marks) {
         source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
+        source.marks.back().mapOnly = mark.table && mark.table->landmark;
+    }
     if (g_manifest->mapMarker)
         source.marks.push_back(overlay::mapMarkerMark());
     source.view = view;

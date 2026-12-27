@@ -4551,31 +4551,57 @@ static void memoryCatalog()
     CHECK(!memoryLines(assetsHead + "mark G icon=flame +table position=24 PlaceTable\n") && error.contains("+table map="));
     const auto namedGraces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
                                                       "mark G icon=flame +table map=20 position=24 name=30:19 PlaceTable\n");
-    CHECK(namedGraces && namedGraces->marks[1].table->nameAt == 0x30u && namedGraces->marks[1].table->nameCategory == 19 &&
+    CHECK(namedGraces && namedGraces->marks[1].table->nameAt == 0x30u && namedGraces->marks[1].table->nameCategories == std::vector<int>({19}) &&
           !namedGraces->marks[1].table->regionAt);
     const auto regionGraces = memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
                                                        "mark G icon=flame +table map=20 position=24 name=30:19 region=14:19 PlaceTable\n");
-    CHECK(regionGraces && regionGraces->marks[1].table->regionAt == 0x14u && regionGraces->marks[1].table->regionCategory == 19);
+    CHECK(regionGraces && regionGraces->marks[1].table->regionAt == 0x14u && regionGraces->marks[1].table->regionCategories == std::vector<int>({19}));
     CHECK(!memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
                                     "mark G icon=flame +table map=20 position=24 region=14 PlaceTable\n") && error.contains("region=<hex>:<category>"));
     CHECK(!memoryLines(placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n"
                                     "mark G icon=flame +table map=20 position=24 name=30 PlaceTable\n") && error.contains("name=<hex>:<category>"));
+    // rows=: some rows alone, named by a text and gone once their flag is set, the row's own id without one.
+    const std::string foesHead = placesHead + "mark Enemies icon=swords +hostile byte@6C=6\n", flagsLines = "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n";
+    const std::string listed = "mark Giants icon=sword +table map=20 position=24 rows=18:7100=900,7200=901:7255 PlaceTable\n";
+    const auto giants = memoryLines(foesHead + flagsLines + listed);
+    CHECK(giants && giants->marks[1].table->rowsCategories == std::vector<int>({18}) && giants->marks[1].table->rows.size() == 2);
+    if (giants && giants->marks[1].table->rows.size() == 2) {
+        const auto &first = giants->marks[1].table->rows[0], &second = giants->marks[1].table->rows[1];
+        CHECK(first.id == 7100 && first.text == 900 && first.flag == 7100 && second.id == 7200 && second.text == 901 && second.flag == 7255);
+    }
+    CHECK(!memoryLines(foesHead + listed) && error.contains("rows=: needs messages and eventflags"));
+    for (const char* wrong : {"rows=7100=900", "rows=18:", "rows=18:7100", "rows=18:7100=900:x", "rows=18:7100=900,", "name=30:19 rows=18:7100=900"})
+        CHECK(!memoryLines(foesHead + flagsLines + "mark G icon=sword +table map=20 position=24 " + wrong + " PlaceTable\n") && error.contains("+table map="));
+    CHECK(!memoryLines(foesHead + flagsLines + "mark G icon=sword rows=18:7100=900 byte@6C=6\n") && error.contains("go with +table"));
     CHECK(!memoryLines(assetsHead + "mark G icon=flame +table map=20 position=24 PlaceTable\n") && error.contains("assets line go together"));
     CHECK(!memoryLines(assetsHead + "mark G icon=flame map=20 byte@6C=6\n") && error.contains("go with +table"));
+    // +landmark: places known by name, not travelled to; a name in several text categories, the first that has it.
+    const auto churches = memoryLines(foesHead + "mark Churches icon=drop +table +landmark map=20 position=24 name=30:19,329 PlaceTable u16@C=3,20\n");
+    CHECK(churches && churches->marks[1].table->landmark && !churches->marks[1].table->travels() && churches->marks[1].filters.size() == 1 &&
+          churches->marks[1].table->nameCategories == std::vector<int>({19, 329}));
+    CHECK(graces && graces->marks[1].table->travels() && giants && !giants->marks[1].table->travels());
+    for (const char* wrong : {"+landmark", "+landmark +hostile name=30:19", "name=30:19,", "name=30:,19", "name=30:19,x"}) // unnamed, another flag, a category
+        CHECK(!memoryLines(foesHead + "mark G icon=drop +table map=20 position=24 " + wrong + " PlaceTable\n") && error.contains("+table map="));
+    CHECK(!memoryLines(foesHead + "mark G icon=drop +landmark byte@6C=6\n") && error.contains("go with +table"));
     // Treasure marks: the maps' files' treasure events, their lots' taken flags.
-    const std::string treasuresHead = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
-                                                   "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 LotTable_map@80\n";
+    const std::string treasuresHead = assetsHead + flagsLines + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 LotTable_map@80\n";
     // names=: a lot's first item (its id at 0, its kind's byte at 20) named by its kind's text category.
-    const auto namedLots = memoryLines(assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
-                                                "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 position=20 "
+    const auto namedLots = memoryLines(assetsHead + flagsLines + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 position=20 "
                                                 "names=0@20:1=10,2=11 LotTable_map@80\nmark Items icon=bag +treasure *\n");
     CHECK(namedLots && namedLots->treasures && namedLots->treasures->itemAt == 0u && namedLots->treasures->itemKindAt == 0x20 &&
           namedLots->treasures->position == 0x20 && namedLots->treasures->itemTexts.size() == 2 && namedLots->treasures->itemTexts[1].second == 11);
-    CHECK(!memoryLines(assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
-                                    "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0:20 LotTable_map@80\n"));
+    CHECK(!memoryLines(assetsHead + flagsLines + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0:20 LotTable_map@80\n"));
+    // given=: lots the scripts give, each where the part of its entity number stands.
+    const std::string givenHead = assetsHead + flagsLines + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 ";
+    const auto givenLots = memoryLines(givenHead + "position=20 entity=60 given=7300=900,7301=901 LotTable_map@80\nmark Items icon=bag +treasure *\n");
+    CHECK(givenLots && givenLots->treasures->entity == 0x60 &&
+          (givenLots->treasures->given == std::vector<std::pair<std::uint32_t, std::uint32_t>>({{7300, 900}, {7301, 901}})));
+    for (const char* wrong : {"position=20 entity=60", "position=20 given=7300=900", "entity=60 given=7300=900", "position=20 entity=60 given=7300",
+                              "position=20 entity=60 given=0=900", "position=20 entity=60 given=7300=x",
+                              "position=20 entity=60 given=x=900", "position=20 entity=0 given=7300=900"})
+        CHECK(!memoryLines(givenHead + wrong + " LotTable_map@80\nmark Items icon=bag +treasure *\n"));
     // names= without a messages line: no texts to name the items with.
-    std::string noTexts = assetsHead + "base Flags 48 8B 3D ?? ?? ?? ??\neventflags Flags 0 divisor=1C size=20 blocks=28 tree=38\n"
-                                       "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0@20:1=10 "
+    std::string noTexts = assetsHead + flagsLines + "treasures magic=MSB lists=10 events=1 parts=5 kind=C:4 data=20 part=8 lot=10 names=0@20:1=10 "
                                        "LotTable_map@80\nmark Items icon=bag +treasure *\n";
     noTexts.erase(noTexts.find("messages Texts 8 0\n"), std::string_view("messages Texts 8 0\n").size());
     CHECK(!memoryLines(noTexts) && error.contains("names="));
@@ -4612,6 +4638,15 @@ static void memoryCatalog()
         CHECK(xm::memory::mapTileName(map.name, 2, 5, 10, 0xC9800) == "MENU_AtlasPart_M00_L2_05_10_000c9800.tpf.dcx");
     }
     CHECK(!memoryLines(treasuresHead + "mark Items icon=bag +treasure *\n" + mapLine) && error.contains("worldmap needs")); // no archives
+    // +addon: a paid add-on's land, shown with the add-on's archive alone.
+    std::string addOnLine = mapLine, addOnHead = mapHead;
+    addOnLine.replace(addOnLine.find("flag=4 "), 7, "flag=4 +addon ");
+    CHECK(!memoryLines(mapHead + addOnLine) && error.contains("+addon needs the archives line"));
+    addOnHead.replace(addOnHead.find("Data0 Data1"), 11, "Data0 Data1 addon=Extra");
+    CHECK(!memoryLines(addOnHead + addOnLine) && error.contains("the first one is the game's own"));
+    const auto addOn = memoryLines(addOnHead + mapLine + addOnLine);
+    CHECK(addOn && addOn->worldMaps.size() == 2 && addOn->worldMaps[1].addOn && addOn->addOnArchive == "Extra" && addOn->archives.size() == 2 && mapped && !mapped->worldMaps[0].addOn);
+    CHECK(!memoryLines("archives addon=Extra\n") && error.contains("[addon=<name>]"));
     std::string noMask = mapLine;
     noMask.replace(noMask.find("_{mask}"), 7, "");
     CHECK(!memoryLines(mapHead + noMask) && error.contains("worldmap <label>"));
@@ -4917,6 +4952,20 @@ static void memoryMapFiles()
     CHECK(found.size() == 1);
     if (found.size() == 1)
         CHECK(found[0].part == "OBJ012_630_9000" && found[0].lot == 1042360010 && found[0].position[0] == 1.5f && found[0].position[2] == 3);
+    // A part the scripts give a lot at, by its entity number: beside the event's own.
+    put64(kPart + 0x60, 0xC0); // the offset of its data... over its name's first letters: moved
+    put64(kPart, 0x80);
+    std::memcpy(file.data() + kPart + 0x80, name, sizeof name);
+    put32(kPart + 0xC0, 7300);
+    line.entity = 0x60;
+    line.given = {{7299, 1}, {7300, 900}};
+    const auto withGiven = xm::memory::fileTreasures(file, line);
+    CHECK(withGiven.size() == 2 && withGiven[1].lot == 900 && withGiven[1].part == "OBJ012_630_9000" && withGiven[1].position[1] == -2);
+    line.given = {{7299, 1}};
+    CHECK(xm::memory::fileTreasures(file, line).size() == 1);
+    put64(kPart + 0x60, 0); // a part without entity data: given nothing, whatever its start reads as
+    line.given = {{0x80, 900}, {1, 900}};
+    CHECK(xm::memory::fileTreasures(file, line).size() == 1);
     line.position = 0; // no position: not read from files
     CHECK(xm::memory::fileTreasures(file, line).empty());
     // The same part a character: its data from the part, there its AI and its character.
@@ -5439,6 +5488,11 @@ static void chromeManifest()
           stock->groups.size() == 1 && stock->groups[0].classes.size() == 2 && stock->excluded.size() == 2 && stock->give && stock->give->holder == 0x88);
     CHECK(stock && stock->amounts.size() == 1 && stock->amounts[0].call == 0x18 && stock->amounts[0].at == 0x2C && stock->amounts[0].with == 2 &&
           stock->amounts[0].amount == "50" && stock->amounts[0].label == "Coins");
+    const auto looks = chromeLines(items + "group \"Fine looks\" ThingBook ids=Look_Red,Look_Blue\n");
+    CHECK(looks && looks->groups[1].label == "Fine looks" && looks->groups[1].takes("ThingBook", "Look_Blue") && !looks->groups[1].takes("ThingBook", "Look_Green") &&
+          !looks->groups[1].takes("ThingKey", "Look_Red") && looks->groups[0].takes("ThingKey", "Any") && !looks->groups[0].takes("ThingBook", "Any"));
+    for (const char* wrong : {"group Looks ThingBook ids=a,,b\n", "group Looks ThingBook id=a\n", "group Looks ThingBook +all\n", "group Looks ids=a\n"})
+        CHECK(!chromeLines(items + wrong));
     const std::string stocked = "position Hero 0\ngroup Tools ThingTool\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A icon=30 icons=a.rpack:ui_{name}.dds\n";
     const std::string bag = "carried Hero 40 0 sections=8,10>18 list=20 item=28 count=30\n", swap = "give Move holder=88 remove=Move\n";
     const auto held = chromeLines(stocked + bag + swap);

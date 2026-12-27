@@ -84,8 +84,8 @@
 //                                       list of items; in an item, its description and how many (with give's remove=);
 //                                       taken=, from that object, the list of the numbers of what was ever collected (>: in
 //                                       what the pointer before leads to), for the map's +done
-//     group <Group> <class>[,<class>...]   the Add items page's items of those classes, under that group; one tile a name,
-//                                       its best rank
+//     group <Group> <class>[,<class>...] [ids=<id>[,<id>...]]   the Add items page's items of those classes (ids=: these
+//                                       alone), under that group; one tile a name, its best rank
 //     exclude <text>[,<text>...]        the items whose id holds one of the texts left out
 //     show <label> <byte|int|float> <place>   a value at the top of the Player page, as the memory kit's
 //     give <function> holder=<hex> [remove=<function>]   gives an item: the base's function, called with the object the
@@ -239,6 +239,9 @@ struct Catalog {
 struct Group {
     std::string label;
     std::vector<std::string> classes; // of the descriptions
+    std::vector<std::string> ids;     // of these items alone; empty: all those of the classes
+
+    bool takes(std::string_view type, std::string_view id) const;
 };
 
 struct Give {

@@ -185,10 +185,10 @@ struct Framed {
 };
 
 // `place` turned into the frame of a worldmap line: as it is on a tiled frame (its tile's corner added), else through
-// the mapframes rows, two hops at most; none when no row leads to one.
+// the mapframes rows, three hops at most; none when no row leads to one.
 std::optional<Framed> framed(const Where& place, const std::vector<Conversion>& conversions, int hops = 0)
 {
-    constexpr int kMostHops = 2;
+    constexpr int kMostHops = 3;
     const std::uint32_t map = place.area >> kMapShift;
     if (std::ranges::any_of(g_maps, [&](const auto& layer) { return layer->line->area == map; })) { // a frame itself
         // A tile of level L (the area's last byte: m60_XX_YY_01, _02) is 2^L tiles wide, its column and row counted in
@@ -253,15 +253,23 @@ Framed inDungeon(const Where& place)
                   place.z + rowOf(place.area) * size, true};
 }
 
-// `made` (its name, kind... set) added to the layers it shows on: its worldmap layer (framed), and the dungeon's plan
-// when it lies in the character's dungeon.
-void addPlace(std::vector<std::vector<mappage::Place>>& places, std::vector<std::vector<std::uint32_t>>& areas, mappage::Place made,
-              const Where& where, const std::vector<Conversion>& conversions, const std::optional<std::uint32_t>& dungeon)
+// The places of every layer, the dungeon's plan last, and beside each its area int (its map, tile or block, part).
+struct Placed {
+    std::vector<std::vector<mappage::Place>> places;
+    std::vector<std::vector<std::uint32_t>> areas;
+    explicit Placed(std::size_t layers) : places(layers), areas(layers) {}
+};
+
+// `made` (its name, kind... set) added to the layers it shows on: its worldmap layer (framed), and the plan of `dungeon`,
+// the character's, when it lies in it. `reachable`: the character may be sent there (no landmark).
+void addPlace(Placed& placed, mappage::Place made, const Where& where, const std::vector<Conversion>& conversions,
+              const std::optional<std::uint32_t>& dungeon, bool reachable = true)
 {
+    auto& [places, areas] = placed;
     const auto there = framed(where, conversions);
     if (const auto layer = there ? layerOf(where.area >> kMapShift, there->frame) : std::nullopt) {
         made.at = pixelOf(*g_maps[*layer]->line, there->x, there->z);
-        made.x = there->x, made.y = there->y, made.z = there->z, made.direct = there->direct;
+        made.x = there->x, made.y = there->y, made.z = there->z, made.direct = there->direct && reachable;
         places[*layer].push_back(made);
         areas[*layer].push_back(where.area);
     }
@@ -369,9 +377,7 @@ bool nameFoes()
 }
 
 // The treasures not taken yet, as places on their layers (a mark's name, the treasures' colour).
-// `areas` beside `places`: each place's area int (its map, tile or block, part), for its region.
-void treasurePlaces(const std::vector<Conversion>& conversions, std::vector<std::vector<mappage::Place>>& places,
-                    std::vector<std::vector<std::uint32_t>>& areas, const std::optional<std::uint32_t>& dungeon)
+void treasurePlaces(const std::vector<Conversion>& conversions, Placed& placed, const std::optional<std::uint32_t>& dungeon)
 {
     for (MapTreasure& at : g_treasures) {
         if (!at.marked) {
@@ -391,14 +397,15 @@ void treasurePlaces(const std::vector<Conversion>& conversions, std::vector<std:
         const auto& [x, y, z] = at.treasure.position;
         mappage::Place made{{}, 0, 0, 0, false, at.mark->name.empty() ? xm::tr(g_manifest->marks[at.mark->line].label.c_str()) : at.mark->name,
                             at.groupKind.value_or(g_kindOf[at.mark->line].value_or(0)), at.picture, true, *taken};
-        addPlace(places, areas, std::move(made), {at.area, x, y, z}, conversions, dungeon);
+        addPlace(placed, std::move(made), {at.area, x, y, z}, conversions, dungeon);
     }
 }
 
 // Each place's region: a row with its own (a site of grace, region=) keeps it; any other place gets the nearest one's
 // on its layer, in a dungeon (a map no layer owns) one of that same dungeon (map and block), in the open world one of it.
-void placeRegions(std::vector<std::vector<mappage::Place>>& places, const std::vector<std::vector<std::uint32_t>>& areas)
+void placeRegions(Placed& placed)
 {
+    auto& [places, areas] = placed;
     for (std::size_t i = 0; i < places.size(); ++i) {
         std::vector<std::size_t> regions; // the places saying their region
         for (std::size_t k = 0; k < places[i].size(); ++k)
@@ -420,8 +427,8 @@ void placeRegions(std::vector<std::vector<mappage::Place>>& places, const std::v
     }
 }
 
-// The pieces each layer's player has (their rows' event flags), the +table marks' places on it.
-void readPieces(const std::vector<Conversion>& conversions)
+// The pieces the player has of each layer (their rows' event flags), bit k the line's k-th.
+std::vector<std::uint32_t> obtainedPieces()
 {
     std::vector<std::uint32_t> obtained(g_maps.size(), 0);
     for (std::size_t i = 0; i < g_maps.size(); ++i) {
@@ -436,28 +443,30 @@ void readPieces(const std::vector<Conversion>& conversions)
                 obtained[i] |= 1u << bit;
         }
     }
-    std::optional<std::uint32_t> dungeon;
-    {
-        const std::lock_guard lock(g_lock);
-        dungeon = g_dungeonArea;
-    }
-    std::vector<std::vector<mappage::Place>> places(g_maps.size() + 1); // the dungeon's plan last
-    std::vector<std::vector<std::uint32_t>> areas(g_maps.size() + 1);   // beside each place: its area int
+    return obtained;
+}
+
+// The +table marks' places. Gives the name of the character's dungeon: its site of grace's, as the game says it there;
+// "" out of one, or without.
+std::string tablePlaces(const std::vector<Conversion>& conversions, Placed& placed, const std::optional<std::uint32_t>& dungeon)
+{
     std::string dungeonName;
     for (const marks::TablePlace& place : marks::tablePlaces()) {
-        mappage::Place made{{}, 0, 0, 0, false, place.name.empty() ? xm::tr(g_manifest->marks[place.line].label.c_str()) : place.name,
-                            g_kindOf[place.line].value_or(0)};
+        const xm::memory::MarkLine& mark = g_manifest->marks[place.line];
+        mappage::Place made{{}, 0, 0, 0, false, place.name.empty() ? xm::tr(mark.label.c_str()) : place.name, g_kindOf[place.line].value_or(0)};
         made.region = place.region;
-        if (dungeon && dungeonOf(place.area) == dungeonOf(*dungeon) && dungeonName.empty())
-            dungeonName = place.name; // its site of grace's name: the dungeon's, as the game says it there
-        addPlace(places, areas, std::move(made), {place.area, place.x, place.y, place.z}, conversions, dungeon);
+        made.taken = place.done;
+        if (dungeon && mark.table->travels() && dungeonOf(place.area) == dungeonOf(*dungeon) && dungeonName.empty())
+            dungeonName = place.name;
+        addPlace(placed, std::move(made), {place.area, place.x, place.y, place.z}, conversions, dungeon, !mark.table->landmark);
     }
-    treasurePlaces(conversions, places, areas, dungeon);
-    placeRegions(places, areas);
-    if (dungeonName.empty() && !places[dungeonLayer()].empty())
-        dungeonName = places[dungeonLayer()].front().region;
-    // Uncovered: on a first-level tile the player's pieces draw (its mask meets them); a tile no piece draws (the sea)
-    // shows from the start.
+    return dungeonName;
+}
+
+// Uncovered: on a first-level tile the player's pieces draw (its mask meets them); a tile no piece draws (the sea) shows
+// from the start.
+void sayUncovered(std::vector<std::vector<mappage::Place>>& places, const std::vector<std::uint32_t>& obtained)
+{
     for (std::size_t i = 0; i < g_maps.size(); ++i)
         for (mappage::Place& place : places[i]) {
             const auto x = static_cast<std::int64_t>(std::floor(place.at.u / kTileSide)), y = static_cast<std::int64_t>(std::floor(place.at.v / kTileSide));
@@ -466,9 +475,27 @@ void readPieces(const std::vector<Conversion>& conversions)
             const auto mask = g_maps[i]->masks.find(xm::memory::archives::tileId({0, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)}));
             place.uncovered = mask == g_maps[i]->masks.end() || (mask->second & obtained[i]) != 0;
         }
+}
+
+// The pieces the player has and every layer's places, read again for the page.
+void readPieces(const std::vector<Conversion>& conversions)
+{
+    std::vector<std::uint32_t> obtained = obtainedPieces();
+    std::optional<std::uint32_t> dungeon;
+    {
+        const std::lock_guard lock(g_lock);
+        dungeon = g_dungeonArea;
+    }
+    Placed placed(g_maps.size() + 1); // the dungeon's plan last
+    std::string dungeonName = tablePlaces(conversions, placed, dungeon);
+    treasurePlaces(conversions, placed, dungeon);
+    placeRegions(placed);
+    if (dungeonName.empty() && !placed.places[dungeonLayer()].empty())
+        dungeonName = placed.places[dungeonLayer()].front().region;
+    sayUncovered(placed.places, obtained);
     const std::lock_guard lock(g_lock);
     g_obtained = std::move(obtained);
-    g_places = std::move(places);
+    g_places = std::move(placed.places);
     g_dungeonName = std::move(dungeonName);
 }
 
@@ -523,7 +550,7 @@ void run()
     Reader& reader = g_reader;
     reader.tiles.resize(g_maps.size()); // never moved after: the loader reads the first maps' while the next are read
     reader.folder = xm::modules::executablePath().parent_path();
-    if (const std::string failed = reader.archives.open(reader.folder, g_manifest->archives); !failed.empty()) {
+    if (const std::string failed = reader.archives.open(reader.folder, g_manifest->archives, g_manifest->addOnArchive); !failed.empty()) {
         say("map: " + failed);
         const std::lock_guard lock(g_lock);
         g_foesNamed = true; // none will come: the Summon page stops waiting for them
@@ -632,6 +659,16 @@ std::optional<std::uint32_t> mapOf(std::size_t layer)
     return g_dungeonArea ? std::optional(*g_dungeonArea >> kMapShift) : std::nullopt;
 }
 
+// The +table mark a kind of places comes from; null for the others' (treasures, items).
+const xm::memory::MarkLine::Table* tableOf(std::size_t kind)
+{
+    const auto mark = std::ranges::find(g_kindOf, std::optional(kind));
+    if (mark == g_kindOf.end())
+        return nullptr;
+    const auto& table = g_manifest->marks[static_cast<std::size_t>(mark - g_kindOf.begin())].table;
+    return table ? &*table : nullptr;
+}
+
 // A place clicked twice: the character moved there on the worker, in the layer's map.
 void go(std::size_t layer, const mappage::Place& place)
 {
@@ -639,6 +676,76 @@ void go(std::size_t layer, const mappage::Place& place)
     if (!map)
         return;
     mappage::sendTo(g_character, Where{*map << kMapShift, place.x, place.y, place.z}, place.name);
+}
+
+// The page's layers: a worldmap line's each, a paid add-on's only once it is installed, then the dungeon's plan.
+void addLayers(mappage::Source& source)
+{
+    // A kept route's numbers for the layers, the same with the add-on or without: the game's own, the dungeon's, the add-on's.
+    const auto own = static_cast<std::size_t>(std::ranges::count(g_manifest->worldMaps, false, &Line::addOn));
+    std::size_t ownNumber = 0, addOnNumber = own + 1;
+    for (const Line& line : g_manifest->worldMaps) {
+        if (line.addOn && !xm::memory::packed::present(xm::modules::executablePath().parent_path(), g_manifest->addOnArchive))
+            continue; // a paid add-on's land, not installed
+        auto map = std::make_unique<Map>();
+        map->line = &line;
+        g_maps.push_back(std::move(map));
+        mappage::Layer layer{line.label, {}, kTileSide, kTileSide};
+        for (const auto& level : line.levels)
+            layer.levels.push_back({level.scale, level.du, level.dv});
+        layer.number = line.addOn ? addOnNumber++ : ownNumber++;
+        source.layers.push_back(std::move(layer));
+    }
+    source.layers.push_back({"Dungeon", {{1, 0, 0}}, kTileSide, kTileSide, true, 1.0, own}); // dungeonLayer(): only while in one
+}
+
+// The kind of places a mark line puts on the map: travel points, landmarks, foes to defeat (a rows= mark's) or treasures;
+// the last two say when they are done with.
+mappage::Kind kindOf(const xm::memory::MarkLine& mark, std::uint32_t colour)
+{
+    if (!mark.table)
+        return {mark.label, colour, false, mark.icon, "Treasures", true};
+    if (mark.table->landmark)
+        return {mark.label, colour, false, mark.icon, "Places", false};
+    return {mark.label, colour, mark.table->travels(), mark.icon, mark.table->travels() ? "Travel" : "", !mark.table->travels()};
+}
+
+// The page's kinds of places, and which a mark line's or an items line's are (g_kindOf, g_groupKinds).
+void addKinds(mappage::Source& source)
+{
+    // A kind per mark line placing things on the map (its sites of grace, its treasures' categories), in its order.
+    g_kindOf.assign(g_manifest->marks.size(), std::nullopt);
+    for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
+        const xm::memory::MarkLine& mark = g_manifest->marks[i];
+        const bool placed = mark.table || (mark.treasure && !g_manifest->treasureFiles.empty());
+        if (!placed)
+            continue;
+        g_kindOf[i] = source.kinds.size();
+        source.kinds.push_back(kindOf(mark, kindColour(source.kinds.size())));
+    }
+    // Then a kind per items line, for the treasures a catch-all mark takes (its item's line: crafting materials...).
+    for (const xm::memory::ItemGroup& group : g_manifest->treasureFiles.empty() ? std::vector<xm::memory::ItemGroup>{} : g_manifest->items)
+        if (g_groupKinds.try_emplace(group.group, source.kinds.size()).second)
+            source.kinds.push_back({group.group, kindColour(source.kinds.size()), false, group.mapIcon.empty() ? "bag" : group.mapIcon, "Items", true});
+}
+
+// Where the overlay sees a stop of the route; none on another map than the character's.
+std::optional<std::array<double, 3>> guideTo(std::size_t layer, const mappage::Place& place)
+{
+    const auto map = mapOf(layer);
+    if (!map)
+        return std::nullopt;
+    if (layer == dungeonLayer()) { // a stop of another dungeon's plan (its map byte may be this one's): no way to it
+        const std::lock_guard lock(g_lock);
+        if (layer >= g_places.size() || std::ranges::none_of(g_places[layer], [&](const mappage::Place& p) { return p.x == place.x && p.z == place.z; }))
+            return std::nullopt;
+    }
+    auto at = g_character.seen(Where{*map << kMapShift, place.x, place.y, place.z});
+    // A landmark's height may be anything: the character's instead, or the route would never end there.
+    if (const auto* table = at ? tableOf(place.kind) : nullptr; table && table->landmark)
+        if (const auto standing = g_character.standing())
+            (*at)[2] = (*standing)[2];
+    return at;
 }
 
 } // namespace
@@ -657,7 +764,12 @@ std::optional<Nearest> nearestPlace(double x, double z)
     startOnce();
     if (!g_placesRead || g_places.empty()) // some thirty seconds of map files: the nearest is not known before
         return std::nullopt;
-    const auto best = mappage::nearestTo(g_places.front(), x, z, &mappage::Place::z);
+    std::vector<mappage::Place> known = g_places.front();
+    std::erase_if(known, [](const mappage::Place& place) { // a rows= mark's (a foe): never dropped onto one unasked
+        const auto* table = tableOf(place.kind);
+        return table && !table->travels();
+    });
+    const auto best = mappage::nearestTo(known, x, z, &mappage::Place::z);
     if (!best)
         return std::nullopt;
     return Nearest{{g_maps.front()->line->area << kMapShift, best->place.x, best->place.y, best->place.z}, mappage::saidFromMarker(*best)};
@@ -670,49 +782,16 @@ void add(const PwHost* host, PwPage* parent, Character character)
         return;
     g_loader.emplace(host, "memorymap", kTileSide, kTileSide, readTile);
     mappage::Source source;
-    for (const Line& line : g_manifest->worldMaps) {
-        auto map = std::make_unique<Map>();
-        map->line = &line;
-        g_maps.push_back(std::move(map));
-        mappage::Layer layer{line.label, {}, kTileSide, kTileSide};
-        for (const auto& level : line.levels)
-            layer.levels.push_back({level.scale, level.du, level.dv});
-        source.layers.push_back(std::move(layer));
-    }
-    // A kind per mark line placing things on the map (its sites of grace, its treasures' categories), in its order.
-    g_kindOf.assign(g_manifest->marks.size(), std::nullopt);
-    for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
-        const xm::memory::MarkLine& mark = g_manifest->marks[i];
-        const bool placed = mark.table || (mark.treasure && !g_manifest->treasureFiles.empty());
-        if (!placed)
-            continue;
-        g_kindOf[i] = source.kinds.size();
-        source.kinds.push_back({mark.label, kindColour(source.kinds.size()), mark.table.has_value(), mark.icon, // a table's rows: travel points
-                                mark.table ? "Travel" : "Treasures", !mark.table}); // treasures say when they are taken
-    }
-    // Then a kind per items line, for the treasures a catch-all mark takes (its item's line: crafting materials...).
-    for (const xm::memory::ItemGroup& group : g_manifest->treasureFiles.empty() ? std::vector<xm::memory::ItemGroup>{} : g_manifest->items)
-        if (g_groupKinds.try_emplace(group.group, source.kinds.size()).second)
-            source.kinds.push_back({group.group, kindColour(source.kinds.size()), false, group.mapIcon.empty() ? "bag" : group.mapIcon, "Items", true});
+    addLayers(source);
+    addKinds(source);
     source.picture = catalog::itemPicture;
     source.uncovers = true; // the pieces of the map the player has
     source.tile = tilePicture;
-    source.layers.push_back({"Dungeon", {{1, 0, 0}}, kTileSide, kTileSide, true, 1.0}); // dungeonLayer(): only while in one
     source.ready = [](std::size_t index) { return index == dungeonLayer() || g_maps[index]->masksRead.load(); };
     source.middle = [](std::size_t index) { return index == dungeonLayer() ? Point{} : middleOf(*g_maps[index]); };
     source.snapshot = snapshot;
     source.go = go;
-    source.guide = [](std::size_t layer, const mappage::Place& place) -> std::optional<std::array<double, 3>> {
-        const auto map = mapOf(layer);
-        if (!map)
-            return std::nullopt;
-        if (layer == dungeonLayer()) { // a stop of another dungeon's plan (its map byte may be this one's): no way to it
-            const std::lock_guard lock(g_lock);
-            if (layer >= g_places.size() || std::ranges::none_of(g_places[layer], [&](const mappage::Place& p) { return p.x == place.x && p.z == place.z; }))
-                return std::nullopt;
-        }
-        return g_character.seen(Where{*map << kMapShift, place.x, place.y, place.z});
-    };
+    source.guide = guideTo;
     mappage::add(host, parent, g_maps.front()->line->label, std::move(source)); // the first layer names it
 }
 

@@ -37,6 +37,7 @@ struct Mark {
     std::string label, icon;
     bool minimum = false;
     std::string description;
+    bool mapOnly = false; // a line of the Map tab alone: no switch here, never asked for
 };
 
 // A mark line's switch, its row said by its describe line, if any.

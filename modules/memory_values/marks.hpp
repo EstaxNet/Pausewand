@@ -32,7 +32,7 @@ void addKill(const PwHost* host, PwPage* page);
 // Whether that event flag is set (the eventflags line); none when it does not read. The worker's.
 std::optional<bool> flagSet(std::uint32_t flag);
 
-// The +table marks' places (the sites of grace): their mark line, their area int (the map, then a tiled map's column and
+// The +table marks' places (the sites of grace, the foes to defeat): their mark line, their area int (the map, then a tiled map's column and
 // row, a dungeon's block), and x, y and z in that area's frame. Read now: the worker's.
 struct TablePlace {
     std::size_t line = 0;
@@ -40,6 +40,7 @@ struct TablePlace {
     double x = 0, y = 0, z = 0;
     std::string name;   // its name= text, "" without
     std::string region; // its region= text, "" without
+    bool done = false;  // a rows= row whose flag is set (a foe defeated); one whose flag does not read is left out
 };
 std::vector<TablePlace> tablePlaces();
 

@@ -224,13 +224,15 @@ void pick(View& view, const Place* clicked, bool reachable)
         view.picked.reset();
         return;
     }
+    const bool possible = reachable && clicked->direct; // a move is in the map's own frame: from or to a dungeon it would be wrong
     if (!(view.picked && samePlace(*view.picked, *clicked))) {
         view.picked = *clicked;
-        g_host->notify(xm::tr("Click it again to teleport there"));
+        if (possible)
+            g_host->notify(xm::tr("Click it again to teleport there"));
         return;
     }
     view.picked.reset();
-    if (!reachable || !clicked->direct) { // a move is in the map's own frame: from or to a dungeon it would be wrong
+    if (!possible) {
         g_host->notify(xm::tr(g_source.unreachable.c_str()));
         return;
     }
@@ -270,6 +272,12 @@ const char* const kRouteFile = "map-route.txt";
 constexpr std::size_t kRouteNumbers = 6, kRouteFields = 10;
 constexpr float kPinRise = 18, kPinRadius = 9, kPinText = 12; // a stop's pin: its numbered disc this high over the place
 
+// What a kept route calls that layer (Layer::number).
+std::size_t layerNumber(std::size_t layer)
+{
+    return g_source.layers[layer].number.value_or(layer);
+}
+
 // Under g_routeLock.
 void saveRoute()
 {
@@ -278,7 +286,7 @@ void saveRoute()
         const Place& p = stop.place;
         const Kind* const known = kindAt(p.kind);
         const std::string kind = known ? known->label : "";
-        text += std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", stop.layer, p.x, p.y, p.z, p.at.u, p.at.v, p.direct ? 1 : 0, kind, p.picture,
+        text += std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", layerNumber(stop.layer), p.x, p.y, p.z, p.at.u, p.at.v, p.direct ? 1 : 0, kind, p.picture,
                             oneLine(p.name));
     }
     g_host->fileWrite(kRouteFile, text.data(), text.size());
@@ -293,9 +301,12 @@ std::optional<Stop> stopOf(const std::vector<std::string>& fields)
     for (std::size_t i = 0; i < kRouteNumbers; ++i)
         if (std::from_chars(fields[i].data(), fields[i].data() + fields[i].size(), numbers[i]).ec != std::errc{})
             return std::nullopt;
-    if (!(numbers[0] >= 0 && numbers[0] < static_cast<double>(g_source.layers.size()))) // "nan" is read as a number: refused too
+    std::size_t layer = 0;
+    while (layer < g_source.layers.size() && static_cast<double>(layerNumber(layer)) != numbers[0])
+        ++layer;
+    if (layer == g_source.layers.size()) // "nan" is read as a number: refused too
         return std::nullopt;
-    Stop stop{static_cast<std::size_t>(numbers[0]), {}};
+    Stop stop{layer, {}};
     Place& p = stop.place;
     p.x = numbers[1], p.y = numbers[2], p.z = numbers[3], p.at = {numbers[4], numbers[5]};
     p.direct = fields[6] == "1";

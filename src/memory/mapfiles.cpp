@@ -55,6 +55,22 @@ std::optional<std::vector<std::vector<std::uint64_t>>> lists(std::span<const std
     return out;
 }
 
+// The treasure of the part at `part` (its position at `position` in it); none when its name or position does not read.
+std::optional<FileTreasure> treasureAt(std::span<const std::uint8_t> file, std::uint64_t part, std::uint32_t position, std::uint32_t lot)
+{
+    const auto name = at<std::uint64_t>(file, part);
+    FileTreasure treasure{name ? nameAt(file, part + *name) : std::string{}, {}, lot};
+    if (treasure.part.empty())
+        return std::nullopt;
+    for (std::size_t k = 0; k < treasure.position.size(); ++k) {
+        const auto value = at<float>(file, part + position + sizeof(float) * k);
+        if (!value)
+            return std::nullopt;
+        treasure.position[k] = *value;
+    }
+    return treasure;
+}
+
 } // namespace
 
 std::vector<FileFoe> fileFoes(std::span<const std::uint8_t> file, const Foes& line)
@@ -83,6 +99,10 @@ std::vector<FileTreasure> fileTreasures(std::span<const std::uint8_t> file, cons
     if (!all || all->size() <= std::max(line.events, line.parts))
         return found;
     const auto& parts = (*all)[line.parts];
+    const auto add = [&](std::uint64_t part, std::uint32_t lot) {
+        if (auto treasure = treasureAt(file, part, line.position, lot))
+            found.push_back(std::move(*treasure));
+    };
     for (const std::uint64_t event : (*all)[line.events]) {
         const auto data = at<std::uint64_t>(file, event + line.data);
         if (at<std::uint32_t>(file, event + line.kindAt) != line.kind || !data)
@@ -91,17 +111,14 @@ std::vector<FileTreasure> fileTreasures(std::span<const std::uint8_t> file, cons
         const auto lot = at<std::int32_t>(file, event + *data + line.lot);
         if (!index || !lot || *index < 0 || static_cast<std::size_t>(*index) >= parts.size() || *lot <= 0)
             continue;
-        const std::uint64_t part = parts[static_cast<std::size_t>(*index)];
-        const auto name = at<std::uint64_t>(file, part);
-        FileTreasure treasure{name ? nameAt(file, part + *name) : std::string{}, {}, static_cast<std::uint32_t>(*lot)};
-        bool placed = true;
-        for (std::size_t k = 0; k < 3; ++k) {
-            const auto value = at<float>(file, part + line.position + 4 * k);
-            placed = placed && value;
-            treasure.position[k] = value.value_or(0);
-        }
-        if (placed && !treasure.part.empty())
-            found.push_back(std::move(treasure));
+        add(parts[static_cast<std::size_t>(*index)], static_cast<std::uint32_t>(*lot));
+    }
+    for (const std::uint64_t part : line.given.empty() ? std::vector<std::uint64_t>{} : parts) {
+        const auto data = at<std::uint64_t>(file, part + line.entity);
+        const auto number = data && *data ? at<std::uint32_t>(file, part + *data) : std::nullopt;
+        const auto given = std::ranges::find(line.given, number.value_or(0), &std::pair<std::uint32_t, std::uint32_t>::first);
+        if (given != line.given.end())
+            add(part, given->second);
     }
     return found;
 }

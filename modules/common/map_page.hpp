@@ -68,6 +68,7 @@ struct Layer {
     int tileWidth = 256, tileHeight = 256; // a tile's size in its level's pixels
     bool onlyThere = false; // shown only while the character is on it (a dungeon's plan): Tab passes it otherwise
     double zoom = 0;        // its first zoom (screen pixels per first-level pixel), 0 the page's
+    std::optional<std::size_t> number; // what a kept route calls it, when a layer before it may come or go (a paid add-on's); none: its index
 };
 
 // The places one travels to (fast travel points, signposts), first in a kit's Source::kinds.

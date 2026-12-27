@@ -774,6 +774,8 @@ const Entry kTable[] = {
       "Nenhum", "Nic", "Semmi", "Нічого", "Ништа", "Hiçbiri", "لا شيء", "ไม่มี", "Không có", "無"}},
     {"Travel only", {nullptr, "Voyage seul", "Nur Reisen", "Solo viaje", "Solo viaggio", "Tylko podróż", "Только перемещение", "移動のみ", "이동만", "仅传送",
       "Só viagem", "Jen cestování", "Csak utazás", "Лише подорожі", "Само путовање", "Yalnızca seyahat", "السفر فقط", "เฉพาะการเดินทาง", "Chỉ di chuyển nhanh", "僅傳送"}},
+    {"Places", {nullptr, "Lieux", "Orte", "Lugares", "Luoghi", "Miejsca", "Места", "場所", "장소", "地点",
+      "Lugares", "Místa", "Helyek", "Місця", "Места", "Yerler", "الأماكن", "สถานที่", "Địa điểm", "地點"}},
     {"Travel", {nullptr, "Voyage", "Reisen", "Viaje", "Viaggio", "Podróż", "Перемещение", "移動", "이동", "传送",
       "Viagem", "Cestování", "Utazás", "Подорожі", "Путовање", "Seyahat", "السفر", "การเดินทาง", "Di chuyển nhanh", "傳送"}},
     {"Treasures", {nullptr, "Trésors", "Schätze", "Tesoros", "Tesori", "Skarby", "Сокровища", "宝", "보물", "宝物",

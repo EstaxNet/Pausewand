@@ -518,6 +518,11 @@ std::string withoutMarks(std::string_view text)
     return kept;
 }
 
+bool Group::takes(std::string_view type, std::string_view id) const
+{
+    return std::ranges::contains(classes, type) && (ids.empty() || std::ranges::contains(ids, id));
+}
+
 bool MarkLine::names(std::string_view objectPresets) const
 {
     return std::ranges::any_of(presets, [&](const std::string& text) { return text == "*" || objectPresets.contains(text); });
@@ -631,12 +636,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             names(carried->place.base);
             manifest.carried = std::move(carried);
         } else if (line.kind == "group") {
-            Group group;
-            std::string classes;
-            const auto parts = syntax::firstWord(line.rest, group.label, classes) ? syntax::commaParts(classes) : std::nullopt;
-            if (!parts || classes.find(' ') != std::string::npos)
-                return bad("group <Group> <class>[,<class>...]");
-            group.classes.assign(parts->begin(), parts->end());
+            const auto given = syntax::setting(line.rest, why);
+            const auto classes = given && given->words.size() == 2 ? syntax::commaParts(given->words[1]) : std::nullopt;
+            const std::string ids = given ? given->option("ids") : "";
+            const auto alone = ids.empty() ? std::nullopt : syntax::commaParts(ids);
+            if (!classes || !given->flags.empty() || given->options.size() != (alone ? 1u : 0u))
+                return bad("group <Group> <class>[,<class>...] [ids=<id>[,<id>...]]");
+            Group group{.label = given->words[0], .classes = {classes->begin(), classes->end()}};
+            if (alone)
+                group.ids.assign(alone->begin(), alone->end());
             manifest.groups.push_back(std::move(group));
         } else if (line.kind == "exclude") {
             const auto parts = syntax::commaParts(line.rest);

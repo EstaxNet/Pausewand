@@ -3,6 +3,7 @@
 
 #include "packed.hpp"
 #include "../common/executable_path.hpp"
+#include "../common/module.hpp"
 
 #include "core/mod_loader.hpp"
 #include "cry/pak.hpp"
@@ -181,7 +182,19 @@ std::optional<std::vector<std::uint8_t>> readAt(const std::filesystem::path& dat
     return bytes;
 }
 
+// An archive's index beside the executable, by the archive's name.
+std::string indexFile(const std::string& name)
+{
+    return name + ".bhd";
+}
+
 } // namespace
+
+bool present(const std::filesystem::path& folder, const std::string& name)
+{
+    std::error_code error;
+    return std::filesystem::exists(folder / indexFile(name), error);
+}
 
 Archives::Located Archives::locate(const std::string& path) const
 {
@@ -201,7 +214,7 @@ std::optional<std::filesystem::path> Archives::replaced(const std::string& path)
     return std::nullopt;
 }
 
-std::string Archives::open(const std::filesystem::path& folder, const std::vector<std::string>& names)
+std::string Archives::open(const std::filesystem::path& folder, const std::vector<std::string>& names, const std::string& addOn)
 {
     if (const auto loader = modLoader())
         for (const std::string& package : loader->packages)
@@ -209,11 +222,11 @@ std::string Archives::open(const std::filesystem::path& folder, const std::vecto
     const std::vector<RsaKey> keys = executableKeys();
     if (keys.empty())
         return "no RSA public key in the executable";
-    for (const std::string& name : names) {
-        const auto encrypted = readAll(folder / (name + ".bhd"));
+    const auto openOne = [&](const std::string& name) -> std::string {
+        const std::string file = indexFile(name);
+        const auto encrypted = readAll(folder / file);
         if (!encrypted || encrypted->size() > kMostIndex)
-            return name + ".bhd not read";
-        bool found = false;
+            return file + " not read";
         for (const RsaKey& key : keys) {
             // The first block tells the key: it gives the index's magic.
             const auto first = decryptIndex(key, std::span<const std::uint8_t>(*encrypted).first(std::min(encrypted->size(), kRsaBlock)));
@@ -222,14 +235,18 @@ std::string Archives::open(const std::filesystem::path& folder, const std::vecto
             auto index = decryptIndex(key, *encrypted);
             auto files = index ? archives::archiveFiles(*index) : std::nullopt;
             if (!files)
-                return name + ".bhd: its index does not read";
+                return file + ": its index does not read";
             archives_.push_back({folder / (name + ".bdt"), std::move(*index), std::move(*files)});
-            found = true;
-            break;
+            return {};
         }
-        if (!found)
-            return name + ".bhd: none of the executable's keys decrypts it";
-    }
+        return file + ": none of the executable's keys decrypts it";
+    };
+    for (const std::string& name : names)
+        if (std::string failed = openOne(name); !failed.empty())
+            return failed;
+    if (!addOn.empty() && present(folder, addOn)) // failing, it takes nothing from the game's own
+        if (const std::string failed = openOne(addOn); !failed.empty())
+            xm::modules::say("add-on's archive: " + failed);
     return {};
 }
 

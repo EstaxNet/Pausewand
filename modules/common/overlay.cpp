@@ -364,7 +364,7 @@ void start(const PwHost* host, Source source)
     const bool sounds = PW_HAS(host, tone);
     screen::Page page;
     for (const Mark& mark : g_source.marks)
-        page.lines.push_back({mark.label, mark.description});
+        page.lines.push_back(mark.mapOnly ? screen::Line{} : screen::Line{mark.label, mark.description});
     page.extras = g_source.extras;
     page.minimum = std::ranges::any_of(g_source.marks, &Mark::minimum);
     page.minimumAtFirst = g_source.minimumAtFirst;

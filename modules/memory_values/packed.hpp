@@ -18,11 +18,15 @@
 
 namespace xm::memory::packed {
 
+// Whether the archive `name` (its index, <name>.bhd) is in `folder`: a paid add-on's may not be.
+bool present(const std::filesystem::path& folder, const std::string& name);
+
 class Archives {
 public:
     // The archives named (`<folder>/<name>.bhd` and `.bdt`), each index decrypted with the first of the executable's
-    // keys that gives one. "" when all opened, else what failed.
-    std::string open(const std::filesystem::path& folder, const std::vector<std::string>& names);
+    // keys that gives one; `addOn`, a paid add-on's ("" none), only when it is there (failing, it is said in the log and
+    // left out). "" when all the others opened, else what failed.
+    std::string open(const std::filesystem::path& folder, const std::vector<std::string>& names, const std::string& addOn);
 
     // A file of the archives by its path, decrypted, or the one a mod puts in its place (me3's packages: core/mod_loader);
     // none when no archive holds it or it cannot be read.

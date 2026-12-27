@@ -556,15 +556,11 @@ ItemsPage g_catalog; // Add items: read once
 ItemsPage g_carried; // Inventory
 xm::modules::pictures::Store g_pictures;
 
-// The menu's group of each class of descriptions.
-using Groups = std::map<std::string_view, const std::string*>;
-Groups groupsByClass()
+// The group line that takes an item, null for one no line takes.
+const xm::chrome::Group* groupOf(const xm::chrome::Item& item)
 {
-    Groups groups;
-    for (const xm::chrome::Group& group : g_manifest->groups)
-        for (const std::string& name : group.classes)
-            groups.emplace(name, &group.label);
-    return groups;
+    const auto group = std::ranges::find_if(g_manifest->groups, [&](const xm::chrome::Group& line) { return line.takes(item.type, item.id); });
+    return group != g_manifest->groups.end() ? &*group : nullptr;
 }
 
 // The pictures the catalog names, on a thread of their own: the game's resource pack is only read.
@@ -588,13 +584,13 @@ void loadPictures(std::vector<std::string> icons)
 }
 
 // The pictures of every item a group names: those left out of the catalog too, they can be carried.
-void askPictures(const std::vector<xm::chrome::Item>& items, const Groups& groups)
+void askPictures(const std::vector<xm::chrome::Item>& items)
 {
     if (g_manifest->catalog->pack.empty())
         return;
     std::set<std::string> icons;
     for (const xm::chrome::Item& item : items)
-        if (!item.icon.empty() && groups.contains(item.type))
+        if (!item.icon.empty() && groupOf(item))
             icons.insert(item.icon);
     std::thread(loadPictures, std::vector(icons.begin(), icons.end())).detach();
 }
@@ -611,15 +607,14 @@ void readCatalog()
         sayChanged(lastWhy, "catalog: " + why);
         return;
     }
-    const auto groups = groupsByClass();
     std::map<std::pair<std::string, std::string>, const xm::chrome::Item*> best;
     const auto order = [](const xm::chrome::Item& item) { return std::tuple(-item.rank, item.id.size(), std::string_view(item.id)); };
     for (const xm::chrome::Item& item : items) {
-        const auto group = groups.find(item.type);
-        if (group == groups.end() || item.title.empty() ||
+        const xm::chrome::Group* group = groupOf(item);
+        if (!group || item.title.empty() ||
             std::ranges::any_of(g_manifest->excluded, [&](const std::string& text) { return item.id.find(text) != std::string::npos; }))
             continue;
-        const xm::chrome::Item*& kept = best[{*group->second, item.title}];
+        const xm::chrome::Item*& kept = best[{group->label, item.title}];
         if (!kept || order(item) < order(*kept))
             kept = &item;
     }
@@ -627,7 +622,7 @@ void readCatalog()
     for (const auto& [shown, item] : best)
         catalog.push_back({item->id, shown.second, shown.first, item->detail, item->icon});
     say(std::format("catalog: {} items described, {} shown", items.size(), catalog.size()));
-    askPictures(items, groups);
+    askPictures(items);
     g_catalog.fill(std::move(catalog));
 }
 
@@ -642,12 +637,11 @@ void readCarried()
         sayChanged(lastWhy, "inventory: " + why);
         return;
     }
-    const auto groups = groupsByClass();
     std::map<std::tuple<std::string, std::string, std::string>, CatalogItem> byName; // group, name, id
     for (const xm::chrome::Item& item : items)
-        if (const auto group = groups.find(item.type); group != groups.end()) {
+        if (const xm::chrome::Group* group = groupOf(item)) {
             const std::string& title = item.title.empty() ? item.id : item.title;
-            CatalogItem& tile = byName.try_emplace({*group->second, title, item.id}, item.id, title, *group->second, item.detail, item.icon).first->second;
+            CatalogItem& tile = byName.try_emplace({group->label, title, item.id}, item.id, title, group->label, item.detail, item.icon).first->second;
             tile.count += std::max(item.count, 1);
         }
     std::vector<CatalogItem> carried;

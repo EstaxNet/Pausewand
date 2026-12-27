@@ -92,9 +92,9 @@
 //          [addon=<n> [icons=<n>[-<n>],...] [ids=<hex>[-<hex>],...]]   the Add items page keeps the items of the game's
 //                                       paid add-on of that number on Steam to who owns it and has it installed: those
 //                                       whose picture's number (icon=), or whose own (kind and row), is one of these
-//     archives <name>...                the game's archives beside its executable, each an index (<name>.bhd) whose blocks
+//     archives <name>... [addon=<name>] the game's archives beside its executable, each an index (<name>.bhd) whose blocks
 //                                       its RSA public key (PEM, in the executable: tried in turn) decrypts, and its data
-//                                       (<name>.bdt)
+//                                       (<name>.bdt); addon= a paid add-on's, there only once it is installed
 //     pictures <index> <data> <name>    the items' pictures: a container (its index and data's paths in the archives),
 //                                       each picture a compressed texture file named so, {icon} its items line's icon
 //                                       number ({icon:5}: padded with zeros to 5 digits)
@@ -115,11 +115,13 @@
 //                                       level's pixel ((x - <x>) * scale, (z - <z>) * scale) from the bottom left.
 //                                       Several lines: the layers of one Map page (Tab changes it, it opens on the
 //                                       character's); only=<hex>,... the map bytes a layer shows (an underground's),
-//                                       each place of another map shown on the layer without only= of its frame
+//                                       each place of another map shown on the layer without only= of its frame;
+//                                       +addon a paid add-on's land: no layer without the archives line's addon=
+//                                       (never the first worldmap line)
 //     map frames <Table> from=<hex>:<hex> to=<hex>:<hex>  the game's conversions between frames: each row of the table
 //                                       a place in one map (an area int at the first offset, three floats at the
 //                                       second) and the same place in another: a place in a map of no worldmap line
-//                                       (a dungeon) turned into a worldmap's frame through them, two hops at most
+//                                       (a dungeon) turned into a worldmap's frame through them, three hops at most
 // The Inventory page (with the Add items page's lines):
 //     inventory size=<n> item=<hex> quantity=<hex> [levels=<n>] <place>   what the character carries: the place holds a
 //                                       pointer to its entries, n bytes each, the item's id (as give takes it) and its
@@ -190,7 +192,10 @@
 //                                       lists= (each a version int, a count plus one, a name, the entries' pointers,
 //                                       the next list's), events= and parts= which ones; an event whose int at kind's
 //                                       offset is n is a treasure, its data's pointer at data=, there its part's index
-//                                       and its lot; the lot's row of the table holds the int of its taken flag
+//                                       and its lot; the lot's row of the table holds the int of its taken flag.
+//                                       entity=<hex> given=<entity>=<lot>,...: lots the game's scripts give, on the Map
+//                                       tab where the part of that entity number stands (in a part, the offset of its
+//                                       data that starts with the number): a creature that drops its item once
 //     mark <label> icon=<icon> +treasure <prefix>...|* [<byte|u16>@<hex>=<n>,...]   a switch of the page over the
 //                                       treasures not taken yet (eventflags line), their object's name starting with
 //                                       one of the prefixes; with *, or filters alone, every treasure an earlier
@@ -486,10 +491,25 @@ struct MarkLine {
     struct Table {
         std::string name;
         std::uint32_t map = 0, position = 0;
+        // Text categories, one or several: the first that has the text names it (an expansion's texts lie apart).
         std::optional<std::uint32_t> nameAt;
-        int nameCategory = 0;
+        std::vector<int> nameCategories;
         std::optional<std::uint32_t> regionAt;
-        int regionCategory = 0;
+        std::vector<int> regionCategories;
+        // rows=: these rows alone, each done with (a foe defeated, left out then) once its event flag is set, and named by
+        // a text id of `rowsCategories`, the table naming none. Empty: every row.
+        struct Row {
+            std::uint64_t id = 0;
+            std::int32_t text = 0;
+            std::uint32_t flag = 0;
+        };
+        std::vector<Row> rows;
+        std::vector<int> rowsCategories;
+        // +landmark: places known by name alone (a church, a ruin), on the Map tab only: their height may be anything, so
+        // the character is never sent there.
+        bool landmark = false;
+        bool listed() const { return !rows.empty(); }             // rows= alone, each until it is done with
+        bool travels() const { return !listed() && !landmark; }   // each row a place one travels to (a site of grace)
     };
     std::optional<Table> table;
     bool objects() const { return !assets.empty() || gather || treasure || table; } // the maps' objects or places, not characters
@@ -515,6 +535,10 @@ struct Treasures {
     std::optional<std::uint32_t> itemAt;
     std::uint32_t itemKindAt = 0;
     std::vector<std::pair<std::uint32_t, int>> itemTexts;
+    // given=: lots no event of the map's files holds, the game's scripts giving them where a part of that entity number
+    // stands (a creature that drops its item once); `entity`: in a part, the offset of its data starting with that number.
+    std::uint32_t entity = 0;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> given; // the entity's number, its lot
 };
 
 // A treasurefiles line: the map files to read the treasures of, from the game's archives (the Map tab's). Their path with
@@ -602,6 +626,7 @@ struct Manifest : syntax::ManifestHeader {
     };
     std::string tick;                     // the tick line's base (+code), "" without
     std::vector<std::string> archives;    // archives line
+    std::string addOnArchive;             // its addon=: a paid add-on's, there only once installed
     struct Pictures {
         std::string index, data, name;
     };
@@ -621,6 +646,7 @@ struct Manifest : syntax::ManifestHeader {
         std::string table;                    // pieces=
         std::vector<std::uint32_t> pieces;    // bit k: the k-th row id
         std::uint32_t flag = 0;               // where a piece's row holds its event flag
+        bool addOn = false;                   // +addon: a paid add-on's land, no layer without the add-on's archive
         std::vector<std::uint32_t> only;      // only=: the map bytes drawn on it (through the map frames line); all others if empty
     };
     std::vector<WorldMap> worldMaps;      // worldmap lines: the layers of the Map page
