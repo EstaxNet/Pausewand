@@ -3,7 +3,8 @@
 
 #include "memory/timeact.hpp"
 
-#include <cstring>
+#include "core/bytes.hpp"
+
 #include <optional>
 
 namespace xm::memory {
@@ -17,11 +18,7 @@ struct Loaded {
     template <typename T>
     std::optional<T> read(std::uint64_t address) const
     {
-        T value{};
-        if (address < at || address - at > data.size() || data.size() - (address - at) < sizeof(T))
-            return std::nullopt;
-        std::memcpy(&value, data.data() + (address - at), sizeof(T));
-        return value;
+        return address < at ? std::nullopt : bytes::at<T>(data, address - at);
     }
 };
 

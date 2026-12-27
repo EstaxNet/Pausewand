@@ -3,22 +3,15 @@
 
 #include "memory/archives.hpp"
 
+#include "core/bytes.hpp"
+
 #include <charconv>
 #include <cstring>
 
 namespace xm::memory::archives {
 namespace {
 
-// The value of that type at `at` in `bytes`, little-endian; none past its end.
-template <typename T>
-std::optional<T> at(std::span<const std::uint8_t> bytes, std::uint64_t offset)
-{
-    T value{};
-    if (offset > bytes.size() || sizeof(T) > bytes.size() - offset)
-        return std::nullopt;
-    std::memcpy(&value, bytes.data() + offset, sizeof(T));
-    return value;
-}
+using bytes::at;
 
 // The same, big-endian (a DCX header's sizes).
 std::optional<std::uint32_t> bigEndian(std::span<const std::uint8_t> bytes, std::uint64_t offset)

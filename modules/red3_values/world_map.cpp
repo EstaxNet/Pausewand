@@ -107,7 +107,7 @@ std::vector<mappage::Place> readPlaces(const Line& line, const std::unordered_ma
                                       : std::vector<xm::red3::MapPins::Kind>::const_iterator{};
             if (!g_pins || shown == g_pins->kinds.end())
                 continue;
-            kind = 1 + static_cast<std::size_t>(shown - g_pins->kinds.begin());
+            kind = mappage::kFirstPinKind + static_cast<std::size_t>(shown - g_pins->kinds.begin());
             name = shown->label;
         }
         const auto text = texts.find(xm::red3::keyHash(line.names + (kind ? pin.type : pin.name)));

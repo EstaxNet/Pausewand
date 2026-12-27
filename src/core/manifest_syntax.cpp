@@ -475,14 +475,23 @@ std::string at(int number, std::string_view text)
 std::vector<std::string> listed(const Setting& line, const std::string& name)
 {
     std::vector<std::string> items;
-    const auto option = line.options.find(name);
-    if (option == line.options.end())
+    const std::string option = line.option(name);
+    if (option.empty())
         return items;
-    for (const auto part : std::views::split(option->second, ','))
+    for (const auto part : std::views::split(option, ','))
         items.emplace_back(part.begin(), part.end());
     if (std::ranges::any_of(items, &std::string::empty))
         items.clear();
     return items;
+}
+
+bool halves(const std::string& text, std::string& file, std::string& inside)
+{
+    const std::size_t colon = text.find(':');
+    if (colon == std::string::npos || colon == 0 || colon + 1 == text.size())
+        return false;
+    file = text.substr(0, colon), inside = text.substr(colon + 1);
+    return true;
 }
 
 std::optional<PinKind> pinKind(const Setting& line)

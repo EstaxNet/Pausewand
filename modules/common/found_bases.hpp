@@ -71,10 +71,10 @@ public:
     }
 
     // Where a place lies now; none before its base is found, or while the game has not made it.
-    std::optional<std::uintptr_t> addressOf(const memory::Place& place) const
+    std::optional<std::uintptr_t> addressOf(const memory::Place& place, std::optional<std::uintptr_t> (*read)(std::uintptr_t) = own_memory::readPointer) const
     {
         const std::uintptr_t base = named(place.base);
-        return base ? memory::follow(base, place, own_memory::readPointer) : std::nullopt;
+        return base ? memory::follow(base, place, read) : std::nullopt;
     }
 
 private:

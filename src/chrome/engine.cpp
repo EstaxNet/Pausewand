@@ -18,11 +18,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <format>
 #include <mutex>
+#include <span>
 
 namespace xm::chrome {
 namespace {
@@ -366,17 +368,24 @@ bool readCamera(Camera& camera, std::string& why)
 
 // ---- Items.
 
+constexpr std::uintptr_t kEmptyText = std::uintptr_t{1} << 61; // the engine's empty text
+
 // The text of a key ("&thing_n&") in the game's language; "" when the game has none (it gives a blank, or the key back).
 // On the game's thread.
 std::string textOf(const std::string& key)
 {
-    constexpr std::uintptr_t kEmpty = std::uintptr_t{1} << 61; // the engine's empty text
-    static std::uintptr_t text = kEmpty;                       // the engine's memory, kept for the next one
+    static std::uintptr_t text = kEmptyText; // the engine's memory, kept for the next one
     g_functions.localized(key.c_str(), &text);
     const auto* wide = reinterpret_cast<const wchar_t*>(text & kAddressBits);
     if (!wide || *wide == L'&' || std::wstring_view(wide).find_first_not_of(L" \u00A0") == std::wstring_view::npos)
         return "";
-    return narrowed(std::wstring_view(wide));
+    return withoutMarks(narrowed(std::wstring_view(wide)));
+}
+
+std::optional<std::uintptr_t> readPointer(std::uintptr_t place)
+{
+    const std::uintptr_t pointer = own_memory::readAs<std::uintptr_t>(place).value_or(0) & kAddressBits;
+    return pointer ? std::optional(pointer) : std::nullopt;
 }
 
 const char* textAt(std::uintptr_t place)
@@ -385,37 +394,109 @@ const char* textAt(std::uintptr_t place)
     return text ? text : "";
 }
 
+// A short text two pointers away; "" when it does not read as one: some descriptions keep something else there.
+std::string nameBehind(std::uintptr_t place)
+{
+    constexpr std::size_t kLongest = 128, kPage = 4096; // bytes; a name near the end of the memory there is stops at its page's
+    const auto holder = readPointer(place);
+    const auto at = holder ? readPointer(*holder) : std::nullopt;
+    char bytes[kLongest + 1] = {}; // its last one stays 0
+    if (!at || (!own_memory::readBytes(*at, bytes, kLongest) && !own_memory::readBytes(*at, bytes, std::min(kLongest, kPage - *at % kPage))))
+        return "";
+    const std::string_view text(bytes);
+    const auto ofName = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
+    return text.size() < kLongest && std::ranges::all_of(text, ofName) ? std::string(text) : "";
+}
+
+// An item as its description says it. On the game's thread.
+Item itemOf(std::uintptr_t description, const Catalog& catalog)
+{
+    // A name's key: the description's own, else the id's ("&thing_n&"); its detail's the same way ("&thing_d&").
+    const std::string id = textAt(description + catalog.id);
+    const auto text = [&](std::size_t at, const char* ending) {
+        const std::uintptr_t key = *reinterpret_cast<const std::uintptr_t*>(description + at);
+        const std::string own = key ? textAt(key) : "";
+        return textOf(own.empty() ? "&" + id + ending : own);
+    };
+    return {id, std::string(class_layout::classOf(description)), text(catalog.title, "_n&"), text(catalog.detail, "_d&"),
+            *reinterpret_cast<const std::uint8_t*>(description + catalog.rank), catalog.icon ? nameBehind(description + catalog.icon) : ""};
+}
+
+// The engine's list at a place: where it lies, then how many (a short one kept in place: how many and one more in the
+// pointer's highest byte). None when it does not read as one.
+template <typename Entry>
+std::optional<std::span<const Entry>> listAt(std::uintptr_t place)
+{
+    constexpr int kShortCount = 56;
+    constexpr std::uint32_t kMost = 200'000; // more is no list: another version of the game
+    const auto list = own_memory::readAs<std::uintptr_t>(place);
+    const auto after = own_memory::readAs<std::uint32_t>(place + sizeof(std::uintptr_t));
+    if (!list || !after)
+        return std::nullopt;
+    const auto inPlace = static_cast<std::uint32_t>(*list >> kShortCount);
+    const std::uint32_t count = inPlace ? inPlace - 1 : *after;
+    if (count > kMost)
+        return std::nullopt;
+    return std::span(reinterpret_cast<const Entry*>(*list & kAddressBits), count);
+}
+
 bool readItems(const Catalog& catalog, const std::function<std::uintptr_t()>& lister, std::vector<Item>& items, std::string& why)
 {
     return withPlayer( // the game's lists are whole once it has a character
         [&](const Player&) -> std::string {
-            const std::uintptr_t object = lister();
-            if (!object)
-                return "the game's list of items is not there";
             struct Entry {
                 std::uintptr_t key, description;
             };
-            const auto list = own_memory::readAs<std::uintptr_t>(object + catalog.list);
-            const auto count = own_memory::readAs<std::uint32_t>(object + catalog.list + sizeof(std::uintptr_t));
-            constexpr std::uint32_t kMost = 200'000; // more is no list of items: another version of the game
-            if (!list || !count || *count > kMost)
+            const std::uintptr_t object = lister();
+            if (!object)
+                return "the game's list of items is not there";
+            const auto list = listAt<Entry>(object + catalog.list);
+            if (!list)
                 return "the game's list of items does not read";
-            const auto* entries = reinterpret_cast<const Entry*>(*list & kAddressBits);
-            for (std::uint32_t i = 0; i < *count; ++i) {
-                const std::uintptr_t item = entries[i].description;
-                if (!item)
-                    continue;
-                // A name's key: the description's own, else the id's ("&thing_n&"); its detail's the same way ("&thing_d&").
-                const std::string id = textAt(item + catalog.id);
-                const auto text = [&](std::size_t at, const char* ending) {
-                    const std::uintptr_t key = *reinterpret_cast<const std::uintptr_t*>(item + at);
-                    const std::string own = key ? textAt(key) : "";
-                    return textOf(own.empty() ? "&" + id + ending : own);
-                };
-                items.push_back({id, std::string(class_layout::classOf(item)), text(catalog.title, "_n&"), text(catalog.detail, "_d&"),
-                                 *reinterpret_cast<const std::uint8_t*>(item + catalog.rank)});
+            for (const Entry& entry : *list)
+                if (entry.description)
+                    items.push_back(itemOf(entry.description, catalog));
+            return "";
+        },
+        why);
+}
+
+bool readCarried(const Carried& carried, const Catalog& catalog, const std::function<std::uintptr_t()>& holder, std::vector<Item>& items, std::string& why)
+{
+    return withPlayer(
+        [&](const Player&) -> std::string {
+            const std::uintptr_t object = holder();
+            if (!object)
+                return "what the player carries is not there";
+            for (const std::vector<std::size_t>& path : carried.sections) {
+                std::uintptr_t section = object;
+                for (const std::size_t at : path)
+                    section = section ? own_memory::readAs<std::uintptr_t>(section + at).value_or(0) : 0;
+                const auto list = section ? listAt<std::uintptr_t>(section + carried.list) : std::nullopt;
+                if (!list)
+                    return "a section of what the player carries does not read";
+                for (const std::uintptr_t item : *list) {
+                    const std::uintptr_t description = item ? *reinterpret_cast<const std::uintptr_t*>(item + carried.item) : 0;
+                    if (!description)
+                        continue;
+                    items.push_back(itemOf(description, catalog));
+                    items.back().count = *reinterpret_cast<const std::int32_t*>(item + carried.count);
+                }
             }
             return "";
+        },
+        why);
+}
+
+bool removeItem(const std::string& id, int count, std::string& why)
+{
+    return withPlayer(
+        [&](const Player& player) -> std::string {
+            using Remove = bool (*)(Object player, const char* const* id, int count, bool, void*);
+            if (!g_parts.remove)
+                return "the game's own way of removing an item was not found";
+            const char* name = id.c_str();
+            return reinterpret_cast<Remove>(g_parts.remove)(player.object, &name, count, false, nullptr) ? "" : "the game refused it";
         },
         why);
 }
@@ -443,8 +524,11 @@ bool addAmount(const Amount& line, const std::function<std::uintptr_t()>& object
             if (!now || *now < 0)
                 return "what there is does not read";
             added = amountAdded(*now, amount) - *now;
+            if (added < 0 && line.gain)
+                return "the game only adds some";
+            const std::uintptr_t noText = kEmptyText; // a reason some of these functions take
             if (added)
-                virtualOf<void*(Object, int amount, int with)>(holder, line.call)(holder, added, line.with);
+                virtualOf<void*(Object, long long amount, int with, const std::uintptr_t* reason)>(holder, line.call)(holder, added, line.with, &noText);
             return "";
         },
         why);
@@ -506,7 +590,7 @@ std::string eachAround(const Player& player, const MarkLine& mark, float range, 
             const Object control = reinterpret_cast<const Object*>(list.items)[i];
             const Object script = class_layout::baseOf(control, "IGSObject");
             const char* presets = script ? g_functions.presets(script) : nullptr;
-            if (!presets || std::ranges::none_of(mark.presets, [&](const std::string& text) { return std::string_view(presets).contains(text); }))
+            if (!presets || !mark.names(presets))
                 continue;
             int value = 0;
             if (!mark.unlessField.empty() && g_functions.readInt(script, mark.unlessField.c_str(), &value) && value == mark.unlessValue)

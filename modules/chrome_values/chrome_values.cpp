@@ -5,6 +5,7 @@
 // signatures and lists, the rest asked of the engine by its functions' names (chrome/engine, chrome/manifest). The
 // counterpart of the other engines' modules.
 
+#include "chrome/city_map.hpp"
 #include "chrome/engine.hpp"
 #include "chrome/manifest.hpp"
 #include "core/game_window.hpp"
@@ -14,6 +15,7 @@
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
+
 #include "../common/action_choice.hpp"
 #include "../common/found_bases.hpp"
 #include "../common/fov.hpp"
@@ -27,6 +29,8 @@
 #include "../common/overlay.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/positions.hpp"
+#include "../common/title_state.hpp"
+#include "world_map.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -43,6 +47,7 @@
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -63,7 +68,7 @@ xm::modules::FoundBases g_bases; // looked for in the game's library once it is 
 
 std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place)
 {
-    return g_bases.addressOf(place);
+    return g_bases.addressOf(place, xm::chrome::readPointer);
 }
 
 // The same asked each time, for the engine's thread: 0 while nothing is there. The place lives as long as the manifest.
@@ -262,6 +267,7 @@ void startOverlay(const PwHost* host)
     source.ready = [] { return worldNow() != 0; };
     source.hidesNow = [] { return g_gameStopped.load(); };
     source.threat = std::ranges::any_of(g_manifest->marks, &xm::chrome::MarkLine::hostile);
+    source.minimap = g_manifest->worldMap.has_value();
     overlay::start(host, std::move(source));
 }
 
@@ -377,11 +383,13 @@ void addButtons(const PwHost* host, PwPage* page, bool world)
                             [](const xm::chrome::Button& line, bool again) { press(line, again); });
 }
 
-// ---- The Add items page (catalog, group, exclude and give lines) and the amounts typed (amount lines).
+// ---- The Add items page (catalog, group, exclude and give lines), the Inventory's (carried) and the amounts typed
+// (amount lines).
 
 struct CatalogItem {
     std::string id, title, group, detail;
-    std::string picture; // shortcut: always none, until the game's packed textures are read
+    std::string picture;
+    int count = 0; // of a carried one
 };
 std::mutex g_catalogLock;
 std::vector<CatalogItem> g_catalog;      // under g_catalogLock, by group then name; the worker's to fill, once
@@ -389,6 +397,53 @@ bool g_catalogRead = false;              // under g_catalogLock; written by the 
 xm::modules::GridRefresh g_catalogRefresh; // the page is open: its first reading asked, then again while the game refuses
 std::vector<CatalogItem> g_catalogShown; // what the grid's tiles were filled from (render thread)
 xm::modules::pictures::Store g_pictures;
+std::vector<CatalogItem> g_carried;      // under g_catalogLock, by group then name; the worker's to fill
+bool g_carriedRead = false;              // under g_catalogLock
+xm::modules::GridRefresh g_carriedRefresh;
+std::vector<CatalogItem> g_carriedShown; // what the grid's tiles were filled from (render thread)
+
+// The menu's group of each class of descriptions.
+using Groups = std::map<std::string_view, const std::string*>;
+Groups groupsByClass()
+{
+    Groups groups;
+    for (const xm::chrome::Group& group : g_manifest->groups)
+        for (const std::string& name : group.classes)
+            groups.emplace(name, &group.label);
+    return groups;
+}
+
+// The pictures the catalog names, on a thread of their own: the game's resource pack is only read.
+void loadPictures(std::vector<std::string> icons)
+{
+    constexpr int kPictureSize = 128; // pixels each way: a thousand of them held
+    const xm::chrome::Catalog& line = *g_manifest->catalog;
+    g_pictures.expect(icons.size());
+    xm::chrome::ResourcePack pack;
+    std::string error;
+    if (!pack.open(xm::modules::besideExecutable(line.pack), error))
+        say("pictures: " + error); // each is then said missing
+    for (const std::string& icon : icons) {
+        int width = 0, height = 0;
+        error.clear();
+        std::vector<std::uint8_t> rgba = pack.picture(xm::syntax::fill(line.textures, {{"name", icon}}), 0, width, height, error);
+        xm::modules::pictures::shrink(rgba, width, height, kPictureSize);
+        g_pictures.add(icon, std::move(rgba), width, height, error);
+    }
+    say("pictures: " + g_pictures.tally());
+}
+
+// The pictures of every item a group names: those left out of the catalog too, they can be carried.
+void askPictures(const std::vector<xm::chrome::Item>& items, const Groups& groups)
+{
+    if (g_manifest->catalog->pack.empty())
+        return;
+    std::set<std::string> icons;
+    for (const xm::chrome::Item& item : items)
+        if (!item.icon.empty() && groups.contains(item.type))
+            icons.insert(item.icon);
+    std::thread(loadPictures, std::vector(icons.begin(), icons.end())).detach();
+}
 
 // On the worker, once the page is open. The items a group names, one a name: the best rank (the shortest id among equals: the item itself, not a variant of it).
 void readCatalog()
@@ -401,10 +456,7 @@ void readCatalog()
         sayChanged(lastWhy, "catalog: " + why);
         return;
     }
-    std::map<std::string_view, const std::string*> groups;
-    for (const xm::chrome::Group& group : g_manifest->groups)
-        for (const std::string& name : group.classes)
-            groups.emplace(name, &group.label);
+    const auto groups = groupsByClass();
     std::map<std::pair<std::string, std::string>, const xm::chrome::Item*> best;
     const auto order = [](const xm::chrome::Item& item) { return std::tuple(-item.rank, item.id.size(), std::string_view(item.id)); };
     for (const xm::chrome::Item& item : items) {
@@ -418,11 +470,39 @@ void readCatalog()
     }
     std::vector<CatalogItem> catalog;
     for (const auto& [shown, item] : best)
-        catalog.push_back({item->id, shown.second, shown.first, item->detail, ""});
+        catalog.push_back({item->id, shown.second, shown.first, item->detail, item->icon});
     say(std::format("catalog: {} items described, {} shown", items.size(), catalog.size()));
+    askPictures(items, groups);
     const std::lock_guard lock(g_catalogLock);
     g_catalog = std::move(catalog);
     g_catalogRead = true;
+}
+
+// On the worker, while the page is open: what is carried of the catalog's groups, one tile an id.
+void readCarried()
+{
+    g_carriedRefresh.read();
+    std::vector<xm::chrome::Item> items;
+    std::string why;
+    static std::string lastWhy; // the worker's
+    if (!xm::chrome::readCarried(*g_manifest->carried, *g_manifest->catalog, whereIs(g_manifest->carried->place), items, why)) {
+        sayChanged(lastWhy, "inventory: " + why);
+        return;
+    }
+    const auto groups = groupsByClass();
+    std::map<std::tuple<std::string, std::string, std::string>, CatalogItem> byName; // group, name, id
+    for (const xm::chrome::Item& item : items)
+        if (const auto group = groups.find(item.type); group != groups.end()) {
+            const std::string& title = item.title.empty() ? item.id : item.title;
+            CatalogItem& tile = byName.try_emplace({*group->second, title, item.id}, item.id, title, *group->second, item.detail, item.icon).first->second;
+            tile.count += std::max(item.count, 1);
+        }
+    std::vector<CatalogItem> carried;
+    for (auto& [name, tile] : byName)
+        carried.push_back(std::move(tile));
+    const std::lock_guard lock(g_catalogLock);
+    g_carried = std::move(carried);
+    g_carriedRead = true;
 }
 
 void fillCatalog(PwPage* page, void*)
@@ -441,15 +521,58 @@ void fillCatalog(PwPage* page, void*)
                            [](const CatalogItem& item) { return xm::modules::ItemTile{item.title, item.group, "", item.detail, item.picture}; });
 }
 
-void giveItems(void*, const size_t* tiles, size_t count, int quantity)
+void fillCarried(PwPage* page, void*)
 {
-    xm::modules::eachPicked(tiles, count, g_catalogShown, [&](const CatalogItem& item) {
+    g_carriedRefresh.ask();
+    {
+        const std::lock_guard lock(g_catalogLock);
+        if (!g_catalogRead) // its reading brings the pictures
+            g_catalogRefresh.ask();
+        if (!g_carriedRead) {
+            xm::modules::showReading(g_host, page, "inventory", "Reading the items carried");
+            return;
+        }
+        g_carriedShown = g_carried;
+    }
+    xm::modules::showItems(g_host, page, g_pictures, "inventory", xm::later("Items carried: {}", g_carriedShown.size()), g_carriedShown,
+                           [](const CatalogItem& item) {
+                               return xm::modules::ItemTile{item.title, item.group, xm::modules::tileCount(item.count), item.detail, item.picture};
+                           });
+}
+
+void removeItems(void*, const size_t* tiles, size_t count, int quantity)
+{
+    xm::modules::eachPicked(tiles, count, g_carriedShown, [&](const CatalogItem& item) {
+        later([id = item.id, title = item.title, n = std::clamp(quantity, 1, item.count)] {
+            std::string why;
+            const bool done = xm::chrome::removeItem(id, n, why);
+            tell(done, "Inventory", xm::trf("Removed {}", xm::modules::counted(title, n)), "remove " + id, why);
+            g_carriedRefresh.readAtOnce();
+        });
+    });
+}
+
+void giveTiles(const std::vector<CatalogItem>& shown, const size_t* tiles, size_t count, int quantity)
+{
+    xm::modules::eachPicked(tiles, count, shown, [&](const CatalogItem& item) {
         later([id = item.id, title = item.title, n = std::max(quantity, 1)] {
             std::string why;
             const bool done = xm::chrome::giveItem(id, n, g_manifest->give->holder, why);
             tell(done, "Add items", xm::trf("Added {}", xm::modules::counted(title, n)), "give " + id, why);
+            g_carriedRefresh.readAtOnce();
         });
     });
+}
+
+void giveItems(void*, const size_t* tiles, size_t count, int quantity)
+{
+    giveTiles(g_catalogShown, tiles, count, quantity);
+}
+
+// The Inventory's Enter, as in the other kits: more of the carried items picked.
+void giveCarried(void*, const size_t* tiles, size_t count, int quantity)
+{
+    giveTiles(g_carriedShown, tiles, count, quantity);
 }
 
 void giveAmount(const xm::chrome::Amount& line, int amount)
@@ -492,8 +615,10 @@ void findGame()
     xm::chrome::GameParts parts;
     parts.teleport = g_bases.named(g_manifest->teleport);
     parts.summoner = g_bases.named(g_manifest->summoner);
-    if (g_manifest->give)
-        parts.give = g_bases.named(g_manifest->give->function);
+    if (const auto& give = g_manifest->give) {
+        parts.give = g_bases.named(give->function);
+        parts.remove = g_bases.named(give->remove);
+    }
     if (const auto& clock = g_manifest->clock) {
         parts.setHour = g_bases.named(clock->setHour);
         parts.clock = whereIs(clock->place);
@@ -504,16 +629,48 @@ void findGame()
     xm::chrome::setGameParts(std::move(parts));
 }
 
+// ---- Shown values (show lines).
+
+xm::modules::ShownValues g_shown;
+
+void readShown()
+{
+    static std::chrono::steady_clock::time_point next; // the worker's
+    const auto now = std::chrono::steady_clock::now();
+    if (g_manifest->shows.empty() || now < next)
+        return;
+    next = now + xm::modules::kShownEvery;
+    g_shown.read(g_manifest->shows, [](const xm::memory::Show& show) {
+        std::uint32_t bits = 0;
+        const auto at = addressOf(show.place);
+        const bool read = at && xm::own_memory::readBytes(*at, &bits, xm::memory::sizeOf(show.kind));
+        return read ? xm::memory::valueText(show.kind, bits) : std::string();
+    });
+}
+
+// The title screen (the title line) told to the menu, for its logo.
+void tellTitle()
+{
+    static xm::modules::TitleState title; // the worker's
+    const auto at = g_manifest->title ? addressOf(*g_manifest->title) : std::nullopt;
+    if (const auto session = at ? xm::own_memory::readAs<std::uintptr_t>(*at) : std::nullopt)
+        title.tell(g_host, *session == 0);
+}
+
 void work()
 {
     constexpr auto kPass = std::chrono::milliseconds(200); // the switches looked at, the values held written again
     findGame();
     for (;;) {
         g_work.runNext(kPass);
+        tellTitle();
+        readShown();
         applyHolds();
         applyChoices();
         if (!g_catalogRead && g_catalogRefresh.due())
             readCatalog();
+        if (g_manifest->carried && g_carriedRefresh.due())
+            readCarried();
         xm::chrome::setSpeed(xm::modules::speedWanted(g_host, g_speed));
     }
 }
@@ -523,6 +680,7 @@ void addPages(const PwHost* host)
     const xm::chrome::Manifest& manifest = *g_manifest;
     g_held = std::make_unique<HeldState[]>(manifest.holds.size());
     PwPage* player = xm::modules::playerPage(host, manifest.game, manifest.sections);
+    g_shown.add(host, player, manifest.shows);
     if (manifest.kill) {
         host->action(player, "Kill nearby enemies", killNearby, nullptr);
         host->describe(player, xm::tr(xm::modules::kKillNearbyLine));
@@ -533,6 +691,8 @@ void addPages(const PwHost* host)
     addButtons(host, player, false);
     for (const xm::chrome::Amount& line : manifest.amounts)
         xm::modules::addAmount(host, player, line.label, line.amount, xm::modules::kGivesAmount, [&line](int amount) { giveAmount(line, amount); });
+    if (manifest.carried)
+        xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, giveCarried, removeItems);
     if (manifest.give)
         xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, giveItems);
     if (!manifest.summons.empty())
@@ -569,6 +729,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         std::thread(driveView).detach();
     }
     startOverlay(host);
+    worldmap::add(host, host->root, {later, xm::modules::positions::moveOnMap}, *g_manifest);
     std::thread(work).detach();
     return true;
 }

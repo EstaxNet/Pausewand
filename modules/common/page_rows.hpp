@@ -85,6 +85,8 @@ inline constexpr const char* kKillNearbyLine = "Every enemy within 40 m dies, th
 
 // ---- Shown values (show lines): read by the module's worker, shown by the menu's thread. One set per module.
 
+inline constexpr auto kShownEvery = std::chrono::seconds(1); // read again
+
 class ShownValues {
 public:
     // A row for each of `shows` (their labels outlive the module), empty until read.
@@ -100,9 +102,13 @@ public:
             }, &rows_.emplace_back(Row{this, i}));
     }
 
-    // The values as just read, one per row in the rows' order. Any thread.
-    void set(std::vector<std::string> values)
+    // Each row's text now, as `textOf` gives its line's ("" when it does not read). Any thread.
+    template <typename Show, typename TextOf>
+    void read(const std::vector<Show>& shows, TextOf textOf)
     {
+        std::vector<std::string> values;
+        for (const Show& show : shows)
+            values.push_back(textOf(show));
         const std::lock_guard lock(lock_);
         read_ = std::move(values);
     }

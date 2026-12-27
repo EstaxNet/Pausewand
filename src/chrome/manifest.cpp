@@ -6,6 +6,7 @@
 #include "core/read_number.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace xm::chrome {
@@ -123,10 +124,10 @@ struct Numbered {
     std::size_t* into;
 };
 std::optional<syntax::Setting> numbered(const std::string& rest, std::initializer_list<Numbered> wanted, std::initializer_list<std::string_view> spare,
-                                        std::string& why)
+                                        std::string& why, std::string_view flag = {})
 {
     auto line = syntax::setting(rest, why);
-    if (!line || !line->flags.empty())
+    if (!line || line->flags.size() > 1 || (line->flags.size() == 1 && *line->flags.begin() != flag))
         return std::nullopt;
     for (const Numbered& number : wanted) {
         const auto given = line->options.find(std::string(number.name));
@@ -146,32 +147,53 @@ bool isVirtual(std::size_t offset)
     return offset % sizeof(void*) == 0;
 }
 
-constexpr const char* kAmountUsage = "amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <base>[+<hex>] [<hex>...]";
+// How long the game's mark a text starts with is ("%COLOR(red)", "%COLOR_END"); 0 without one, a plain percent sign too.
+std::size_t markLength(std::string_view text)
+{
+    if (!text.starts_with('%'))
+        return 0;
+    constexpr std::string_view kEnd = "_END"; // what follows it is the text's own, a capital letter or a parenthesis too
+    const std::size_t after = std::min(text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_", 1), text.size());
+    const std::string_view word = text.substr(1, after - 1);
+    if (!word.empty() && !word.ends_with(kEnd) && text.substr(after).starts_with('('))
+        if (const std::size_t closed = text.find(')', after); closed != std::string_view::npos)
+            return closed + 1;
+    const std::size_t end = word.find(kEnd);
+    return end == std::string_view::npos ? 0 : 1 + end + kEnd.size();
+}
+
+constexpr const char* kAmountUsage = "amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <base>[+<hex>] [<hex>...] [+gain]";
 std::optional<Amount> amountOf(const std::string& rest, std::string& why)
 {
     Amount amount;
-    auto line = numbered(rest, {{"call", &amount.call}, {"at", &amount.at}}, {"default", "with"}, why);
+    auto line = numbered(rest, {{"call", &amount.call}, {"at", &amount.at}}, {"default", "with"}, why, "gain");
     if (!line || line->words.empty() || !isVirtual(amount.call))
         return std::nullopt;
     amount.label = line->words.front();
     line->words.erase(line->words.begin());
     const auto place = memory::placeOf(line->words);
     amount.amount = line->options["default"];
-    const auto with = line->options.find("with");
+    const std::string with = line->option("with");
     int first = 0;
-    if (!place || !readNumber(amount.amount, first) || first <= 0 || (with != line->options.end() && !readNumber(with->second, amount.with)))
+    if (!place || !readNumber(amount.amount, first) || first <= 0 || (!with.empty() && !readNumber(with, amount.with)))
         return std::nullopt;
     amount.place = *place;
+    amount.gain = !line->flags.empty();
     return amount;
 }
 
-constexpr const char* kCatalogUsage = "catalog <base>[+<hex>] [<hex>...] list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex>";
+constexpr const char* kCatalogUsage = "catalog <base>[+<hex>] [<hex>...] list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex> "
+                                      "[icon=<hex> icons=<pack>:<texture with {name}>]";
 std::optional<Catalog> catalogOf(const std::string& rest, std::string& why)
 {
     Catalog catalog;
-    const auto line = numbered(rest, {{"list", &catalog.list}, {"id", &catalog.id}, {"title", &catalog.title}, {"detail", &catalog.detail}, {"rank", &catalog.rank}}, {}, why);
+    const auto line = numbered(rest, {{"list", &catalog.list}, {"id", &catalog.id}, {"title", &catalog.title}, {"detail", &catalog.detail}, {"rank", &catalog.rank}},
+                               {"icon", "icons"}, why);
     const auto place = line ? memory::placeOf(line->words) : std::nullopt;
     if (!place)
+        return std::nullopt;
+    if (!line->options.empty() && (!readNumber(line->option("icon"), catalog.icon, 16) || !syntax::halves(line->option("icons"), catalog.pack, catalog.textures) ||
+                                   !catalog.textures.contains("{name}")))
         return std::nullopt;
     catalog.place = *place;
     return catalog;
@@ -190,11 +212,31 @@ std::optional<Kill> killOf(const std::string& rest, std::string& why)
 std::optional<Give> giveOf(const std::string& rest, std::string& why)
 {
     Give give;
-    const auto line = numbered(rest, {{"holder", &give.holder}}, {}, why);
+    const auto line = numbered(rest, {{"holder", &give.holder}}, {"remove"}, why);
     if (!line || line->words.size() != 1)
         return std::nullopt;
     give.function = line->words.front();
+    give.remove = line->option("remove");
     return give;
+}
+
+constexpr const char* kCarriedUsage = "carried <base>[+<hex>] [<hex>...] sections=<hex>[><hex>],... list=<hex> item=<hex> count=<hex>";
+std::optional<Carried> carriedOf(const std::string& rest, std::string& why)
+{
+    Carried carried;
+    const auto line = numbered(rest, {{"list", &carried.list}, {"item", &carried.item}, {"count", &carried.count}}, {"sections"}, why);
+    const auto place = line ? memory::placeOf(line->words) : std::nullopt;
+    if (!place)
+        return std::nullopt;
+    carried.place = *place;
+    for (const std::string& section : syntax::listed(*line, "sections")) {
+        const std::size_t in = section.find('>');
+        std::vector<std::size_t>& path = carried.sections.emplace_back(in == std::string::npos ? 1 : 2);
+        if (!readNumber(std::string_view(section).substr(0, in), path.front(), 16) ||
+            (path.size() == 2 && !readNumber(std::string_view(section).substr(in + 1), path.back(), 16)))
+            return why = "sections: " + section, std::nullopt;
+    }
+    return carried.sections.empty() ? std::nullopt : std::optional(std::move(carried));
 }
 
 constexpr const char* kButtonUsage = "button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>";
@@ -225,6 +267,63 @@ std::optional<Button> buttonOf(const std::string& rest, std::string& why)
     return button;
 }
 
+constexpr const char* kWorldMapUsage = "worldmap <label> level=<name> tiles=<pack>:<texture with {n}> grid=<columns>x<rows> "
+                                       "area=<west>,<north>,<east>,<south> detail=<pixels a metre> levels=<n> tile=<pixels>, once";
+std::optional<WorldMap> worldMapOf(const std::string& rest, std::string& why)
+{
+    const auto line = syntax::setting(rest, why);
+    if (!line || line->words.size() != 1 || !line->flags.empty() || line->options.size() != 7)
+        return std::nullopt;
+    WorldMap map{.label = line->words.front(), .level = line->option("level")};
+    const std::string grid = line->option("grid");
+    const std::size_t x = grid.find('x');
+    const std::vector<std::string> area = syntax::listed(*line, "area");
+    double* const edges[] = {&map.west, &map.north, &map.east, &map.south};
+    if (map.level.empty() || !syntax::halves(line->option("tiles"), map.pack, map.tiles) || !map.tiles.contains("{n}") ||
+        x == std::string::npos || !readNumber(std::string_view(grid).substr(0, x), map.columns) ||
+        !readNumber(std::string_view(grid).substr(x + 1), map.rows) || area.size() != std::size(edges) || !readNumber(line->option("detail"), map.detail) ||
+        !readNumber(line->option("levels"), map.levels) || !readNumber(line->option("tile"), map.tile))
+        return std::nullopt;
+    for (std::size_t i = 0; i < area.size(); ++i)
+        if (!readNumber(area[i], *edges[i]) || !std::isfinite(*edges[i]))
+            return std::nullopt;
+    constexpr int kMostSquares = 64, kMostLevels = 8, kLeastTile = 64; // each way
+    const auto within = [](int value, int least, int most) { return value >= least && value <= most; };
+    if (!within(map.columns, 1, kMostSquares) || !within(map.rows, 1, kMostSquares) || !within(map.levels, 1, kMostLevels) || map.tile < kLeastTile ||
+        !(map.detail > 0) || !std::isfinite(map.detail) || map.east <= map.west || map.south <= map.north)
+        return std::nullopt;
+    if (!syntax::tileFits(map.tile, std::vector<WorldMap>{}))
+        return why = std::string(syntax::kTileUsage), std::nullopt;
+    return map;
+}
+
+// A map line after the worldmap's: the list of places, or one of the kinds shown. False when it is neither.
+bool readMapLine(const std::string& rest, Manifest& manifest, std::string& usage, std::string& why)
+{
+    const auto line = syntax::setting(rest, why);
+    const std::string aspect = line && !line->words.empty() ? line->words.front() : "";
+    if (aspect == "pin") {
+        usage = syntax::kPinKindUsage;
+        const auto kind = syntax::pinKind(*line);
+        if (!kind || kind->ends || !manifest.mapPins)
+            return false;
+        std::vector<int> types;
+        for (const std::string& type : kind->types)
+            if (!readNumber(type, types.emplace_back()))
+                return why = "types=" + type, false;
+        manifest.mapPins->kinds.push_back(*kind);
+        manifest.mapPins->types.push_back(std::move(types));
+        return true;
+    }
+    usage = "map pins <pak>:<file>, once, after the worldmap line";
+    MapPins pins;
+    if (aspect != "pins" || line->words.size() != 2 || !line->options.empty() || !line->flags.empty() || !manifest.worldMap || manifest.mapPins ||
+        !syntax::halves(line->words.back(), pins.pak, pins.file))
+        return false;
+    manifest.mapPins = std::move(pins);
+    return true;
+}
+
 // What the lines need of each other; "" when all is there.
 std::string missing(const Manifest& manifest)
 {
@@ -237,9 +336,13 @@ std::string missing(const Manifest& manifest)
         return "summon lines and a summoner line go together";
     if (!manifest.clock && std::ranges::any_of(manifest.buttons, [](const Button& button) { return button.hour.has_value(); }))
         return "a button's hour= needs a position hour= line";
+    if (manifest.worldMap && (!manifest.position || manifest.teleport.empty()))
+        return "a worldmap line needs the position and teleport lines";
     const int items = manifest.catalog.has_value() + !manifest.groups.empty() + manifest.give.has_value();
     if ((items != 0 && items != 3) || (items == 0 && !manifest.excluded.empty()))
         return "catalog, group and give lines come together";
+    if (manifest.carried.has_value() != (manifest.give && !manifest.give->remove.empty()))
+        return "a carried line and a give line with remove= come together";
     if ((items || !manifest.amounts.empty()) && !manifest.position)
         return "amount and give lines need a position line";
     if (manifest.kill && std::ranges::none_of(manifest.marks, [&](const MarkLine& mark) { return mark.label == manifest.kill->mark && mark.hostile && mark.health; }))
@@ -261,6 +364,23 @@ std::string_view characterName(std::string_view presets)
         return {};
     presets.remove_prefix(at + (at ? 1 : 0) + kKey.size());
     return presets.substr(0, presets.find(';'));
+}
+
+std::string withoutMarks(std::string_view text)
+{
+    std::string kept;
+    while (!text.empty()) {
+        const std::size_t mark = markLength(text);
+        if (!mark)
+            kept += text.front();
+        text.remove_prefix(mark ? mark : 1);
+    }
+    return kept;
+}
+
+bool MarkLine::names(std::string_view objectPresets) const
+{
+    return std::ranges::any_of(presets, [&](const std::string& text) { return objectPresets.contains(text); });
 }
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
@@ -307,6 +427,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             } else {
                 return bad("position [hour=<function> day=<hex>/<hex>] <base>[+<hex>] [<hex>...]");
             }
+        } else if (line.kind == "title") {
+            manifest.title = memory::placeOf(syntax::wordsOf(line.rest));
+            if (!manifest.title)
+                return bad("title <base>[+<hex>] [<hex>...]");
+            named.emplace_back(line.number, manifest.title->base);
         } else if (line.kind == "teleport" || line.kind == "summoner") {
             std::string& function = line.kind == "teleport" ? manifest.teleport : manifest.summoner;
             if (line.rest.empty() || line.rest.find(' ') != std::string::npos)
@@ -324,6 +449,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!button)
                 return bad(kButtonUsage);
             manifest.buttons.push_back(std::move(*button));
+        } else if (line.kind == "show") {
+            std::string usage;
+            auto show = memory::showOf(line.rest, usage, why);
+            if (!show)
+                return bad(usage);
+            named.emplace_back(line.number, show->place.base);
+            manifest.shows.push_back(std::move(*show));
         } else if (line.kind == "amount") {
             auto amount = amountOf(line.rest, why);
             if (!amount)
@@ -336,6 +468,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(kCatalogUsage);
             named.emplace_back(line.number, catalog->place.base);
             manifest.catalog = std::move(catalog);
+        } else if (line.kind == "carried") {
+            auto carried = manifest.carried ? std::nullopt : carriedOf(line.rest, why);
+            if (!carried)
+                return bad(kCarriedUsage);
+            named.emplace_back(line.number, carried->place.base);
+            manifest.carried = std::move(carried);
         } else if (line.kind == "group") {
             Group group;
             std::string classes;
@@ -352,8 +490,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (line.kind == "give") {
             auto give = giveOf(line.rest, why);
             if (!give)
-                return bad("give <function> holder=<hex>");
+                return bad("give <function> holder=<hex> [remove=<function>]");
             named.emplace_back(line.number, give->function);
+            if (!give->remove.empty())
+                named.emplace_back(line.number, give->remove);
             manifest.give = std::move(give);
         } else if (line.kind == "summon") {
             auto summon = summonOf(line.rest, why);
@@ -370,6 +510,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!mark)
                 return bad(kMarkUsage);
             manifest.marks.push_back(std::move(*mark));
+        } else if (line.kind == "worldmap") {
+            auto map = manifest.worldMap ? std::nullopt : worldMapOf(line.rest, why);
+            if (!map)
+                return bad(kWorldMapUsage);
+            manifest.worldMap = std::move(map);
+        } else if (line.kind == "map") {
+            std::string usage;
+            if (!readMapLine(line.rest, manifest, usage, why))
+                return bad(usage);
         } else {
             return bad("unknown line: " + line.kind);
         }

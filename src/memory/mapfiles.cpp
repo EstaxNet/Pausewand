@@ -3,7 +3,8 @@
 
 #include "memory/mapfiles.hpp"
 
-#include <cstring>
+#include "core/bytes.hpp"
+
 #include <format>
 #include <optional>
 
@@ -14,15 +15,7 @@ constexpr std::size_t kListCount = 4, kListName = 8, kListEntries = 0x10; // a l
 constexpr std::size_t kMostLists = 16;                                    // a file with more is no map's
 constexpr std::size_t kMostNameChars = 128;                               // a part's name, UTF-16
 
-template <typename T>
-std::optional<T> at(std::span<const std::uint8_t> file, std::uint64_t offset)
-{
-    T value{};
-    if (offset > file.size() || file.size() - offset < sizeof(T))
-        return std::nullopt;
-    std::memcpy(&value, file.data() + offset, sizeof(T));
-    return value;
-}
+using bytes::at;
 
 // A UTF-16 name at `offset`, its ASCII kept (an asset's name is ASCII); "" when unread.
 std::string nameAt(std::span<const std::uint8_t> file, std::uint64_t offset)

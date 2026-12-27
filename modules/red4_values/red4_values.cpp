@@ -104,7 +104,6 @@ constexpr auto kTogglesEvery = std::chrono::milliseconds(500); // the switches l
 
 // ---- Shown values (show lines): each row's last result, read once a second while the game has its character.
 
-constexpr auto kShownEvery = std::chrono::seconds(1);
 xm::modules::ShownValues g_shown;
 
 // A shown value: whole when it is, else one decimal ("296.8").
@@ -120,15 +119,13 @@ void readShown()
     const auto now = std::chrono::steady_clock::now();
     if (g_manifest->shows.empty() || now < next)
         return;
-    next = now + kShownEvery;
-    std::vector<std::string> values;
-    for (const xm::red4::Line& show : g_manifest->shows) {
+    next = now + xm::modules::kShownEvery;
+    g_shown.read(g_manifest->shows, [](const xm::red4::Line& show) {
         std::string out;
         std::optional<double> last;
         const bool read = xm::red4::run(xm::red4::calls(show.call), out, kCallWaitMs, nullptr, &last);
-        values.push_back(read && last ? numberText(*last) : "");
-    }
-    g_shown.set(std::move(values));
+        return read && last ? numberText(*last) : std::string();
+    });
 }
 
 // ---- The game's speed (the speed line): the same choice, texts and values as the other engines' World page.

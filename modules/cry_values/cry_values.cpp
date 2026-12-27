@@ -1497,10 +1497,7 @@ void hold(const xm::cry::Manifest& manifest)
 void readShown(const xm::cry::Manifest& manifest)
 {
     std::string out;
-    std::vector<std::string> values;
-    for (const xm::cry::Line& show : manifest.shows)
-        values.push_back(lua(show.lua, out) ? out : "?");
-    g_shown.set(std::move(values));
+    g_shown.read(manifest.shows, [&](const xm::cry::Line& show) { return lua(show.lua, out) ? out : std::string("?"); });
 }
 
 // The catalog, once: its pictures then read on a thread of their own, the held values going on meanwhile.
@@ -1653,7 +1650,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                            return place ? std::optional(worldmap::Where{place->map, place->x, place->y, place->z}) : std::nullopt;
                        },
                        [](const worldmap::Where& where, std::string& why) {
-                           return xm::modules::positions::standsOn(where.level, why) && moveCharacter({where.level, where.x, where.y, where.z}, why);
+                           return xm::modules::positions::moveOnMap({where.level, where.x, where.y, where.z}, why);
                        },
                        [](std::function<void()> job) {
                            if (g_ready) // a move asked while no save is in is dropped, unsaid

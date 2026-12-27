@@ -4,6 +4,7 @@
 #include "core/anticheat.hpp"
 #include "core/mod_loader.hpp"
 #include "core/build.hpp"
+#include "core/bytes.hpp"
 #include "core/executable.hpp"
 #include "core/i18n.hpp"
 #include "core/log_codes.hpp"
@@ -58,6 +59,7 @@
 #include "../modules/common/work_queue.hpp"
 #include "../modules/unreal_values/place_bytes.hpp"
 #include "../modules/unreal_values/rows.hpp"
+#include "chrome/city_map.hpp"
 #include "chrome/manifest.hpp"
 #include "core/amount.hpp"
 #include "core/class_layout.hpp"
@@ -5224,6 +5226,92 @@ static void multipliedValue()
     CHECK(now() == -0.5f);
 }
 
+// A Chrome game's map: its resource pack's squares put together as tiles, its list of places, the manifest's lines.
+static // The values read out of a file's bytes, and a line's "<file>:<inside>".
+void fileBytes()
+{
+    const std::string data("\x01\x02\x03\x04\x05", 5);
+    CHECK(xm::bytes::at<std::uint16_t>(data, 0) == 0x0201 && xm::bytes::at<std::uint32_t>(data, 1) == 0x05040302u);
+    CHECK(!xm::bytes::at<std::uint32_t>(data, 2) && !xm::bytes::at<std::uint8_t>(data, 5) && !xm::bytes::at<std::uint16_t>(data, ~std::uint64_t{0}));
+    std::string file = "kept", inside = "too";
+    CHECK(!xm::syntax::halves("a", file, inside) && !xm::syntax::halves(":b", file, inside) && !xm::syntax::halves("a:", file, inside) && file == "kept" && inside == "too");
+    CHECK(xm::syntax::halves("a:b:c", file, inside) && file == "a" && inside == "b:c");
+}
+
+void chromeMap()
+{
+    std::string error;
+    const std::string start = "game G\nexe G.exe\nengine chrome\nbase Hero 48 8B 05 ?? ?? ?? ??\nbase Move +code 48 89\n"
+                              "position Hero 0\nteleport Move\n";
+    const std::string map = "worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\n";
+    const auto read = [&](const std::string& lines) { return xm::chrome::parseManifest(start + lines, error); };
+    const auto manifest = read(map + "map pins b.pak:town/places.bin\nmap pin Mill types=7,9 icon=leaf\n");
+    CHECK(manifest && manifest->worldMap->pack == "a.rpack" && manifest->worldMap->tiles == "sky_{n}.dds" && manifest->worldMap->south == 14);
+    CHECK(manifest && manifest->mapPins->file == "town/places.bin" && manifest->mapPins->types[0] == std::vector<int>({7, 9}));
+    for (const std::string wrong : {map + map, map + "map pin Mill types=7 icon=leaf\n", map + "map pins b.pak:x\nmap pin Mill types=seven icon=leaf\n",
+                                    map + "map pins b.pak\n", map + "map roads b.pak:x\n", std::string("map pins b.pak:x\n"),
+                                    std::string("worldmap Town level=Town tiles=a.rpack:sky.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\n"),
+                                    std::string("worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=228,-50,100,14 detail=1 levels=1 tile=64\n")})
+        CHECK(!read(wrong) && !error.empty());
+
+    // A pack of two squares of 4 x 4 pixels, one block each: red, then blue.
+    std::string pack = "RP6L";
+    const auto put8 = [&](int v) { pack += static_cast<char>(v); };
+    const auto put16 = [&](int v) { put8(v & 0xFF), put8(v >> 8); };
+    const auto put32 = [&](std::uint32_t v) { pack.append(reinterpret_cast<const char*>(&v), 4); };
+    const std::string names("sky_0.dds\0sky_1.dds\0", 20);
+    for (const std::uint32_t v : {4u, 0u, 4u, 2u, 2u, 20u, 2u, 1u}) // version, flags, parts, sections, resources, names' bytes, names, unit
+        put32(v);
+    const std::uint32_t headers = 16, pixels = 32; // where the two sections start, in units of 16 bytes
+    for (const std::uint32_t at : {headers, pixels}) {
+        put32(0x20);
+        put32(at), put32(0), put32(0), put32(2);
+    }
+    for (int i = 0; i < 4; ++i) { // each square's header, then its pixels
+        put8(i % 2), put8(0), put16(i / 2);
+        put32(static_cast<std::uint32_t>(i / 2) * (i % 2 ? 1 : 5)), put32(i % 2 ? 8 : 80), put32(0);
+    }
+    for (int i = 0; i < 2; ++i) {
+        put8(2), put8(0), put8(0x20), put8(1);
+        put32(static_cast<std::uint32_t>(i)), put32(static_cast<std::uint32_t>(i) * 2);
+    }
+    put32(0), put32(10);
+    pack += names;
+    for (int i = 0; i < 2; ++i) {
+        pack.resize((headers + static_cast<std::size_t>(i) * 5) * 16 + 0x40);
+        put16(4), put16(4), put16(1), put8(0x3B), put8(4);
+    }
+    for (int i = 0; i < 2; ++i) {
+        pack.resize((pixels + static_cast<std::size_t>(i)) * 16);
+        put16(i ? 0x001F : 0xF800), put16(0), put32(0);
+    }
+    const auto file = std::filesystem::temp_directory_path() / "pausewand_test.rpack";
+    std::ofstream(file, std::ios::binary).write(pack.data(), static_cast<std::streamsize>(pack.size()));
+    xm::chrome::ResourcePack opened;
+    CHECK(opened.open(file, error));
+    if (manifest) {
+        xm::chrome::CityPicture town(opened, *manifest->worldMap);
+        const auto west = town.tile(0, 0, 0, error), east = town.tile(0, 1, 0, error);
+        CHECK(west.size() == 64 * 64 * 4 && west[0] == 255 && west[2] == 0 && west[3] == 255);
+        CHECK(east.size() == west.size() && !east.empty() && east[east.size() - 4] == 0 && east[east.size() - 2] == 255);
+        CHECK(town.tile(0, 2, 0, error).empty() && town.tile(0, 0, 1, error).empty()); // past its edges
+    }
+    int width = 0, height = 0;
+    CHECK(opened.picture("sky_2.dds", 0, width, height, error).empty() && opened.picture("sky_0.dds", 1, width, height, error).empty());
+    std::ofstream(file, std::ios::binary).write(pack.data(), 60);
+    CHECK(!xm::chrome::ResourcePack().open(file, error) && error.contains("cut short"));
+    std::filesystem::remove(file);
+
+    // One place, its list right after the file's start.
+    std::string places(0x20 + 0xD8, '\0');
+    const auto set = [&](std::size_t at, auto value) { std::memcpy(places.data() + at, &value, sizeof(value)); };
+    set(0, std::uint64_t{0x0039000000000011}), set(8, std::uint32_t{1}), set(0x10, std::uint64_t{0x21});
+    set(0x20 + 0x5C, 150.0f), set(0x20 + 0x6C, 3.0f), set(0x20 + 0x7C, -20.0f), set(0x20 + 0xD4, std::uint16_t{9});
+    const auto found = xm::chrome::readLocations(places, error);
+    CHECK(found.size() == 1 && found[0].type == 9 && found[0].x == 150 && found[0].y == 3 && found[0].z == -20);
+    CHECK(xm::chrome::readLocations(std::string_view(places).substr(0, 0x80), error).empty() && xm::chrome::readLocations("", error).empty());
+}
+
 static void chromeManifest()
 {
     std::string error;
@@ -5272,6 +5360,27 @@ static void chromeManifest()
           stock->groups.size() == 1 && stock->groups[0].classes.size() == 2 && stock->excluded.size() == 2 && stock->give && stock->give->holder == 0x88);
     CHECK(stock && stock->amounts.size() == 1 && stock->amounts[0].call == 0x18 && stock->amounts[0].at == 0x2C && stock->amounts[0].with == 2 &&
           stock->amounts[0].amount == "50" && stock->amounts[0].label == "Coins");
+    const std::string stocked = "position Hero 0\ngroup Tools ThingTool\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A icon=30 icons=a.rpack:ui_{name}.dds\n";
+    const std::string bag = "carried Hero 40 0 sections=8,10>18 list=20 item=28 count=30\n", swap = "give Move holder=88 remove=Move\n";
+    const auto held = chromeLines(stocked + bag + swap);
+    CHECK(held && held->catalog->icon == 0x30 && held->catalog->pack == "a.rpack" && held->catalog->textures == "ui_{name}.dds" && held->give->remove == "Move");
+    CHECK(held && held->carried->sections == std::vector<std::vector<std::size_t>>({{0x8}, {0x10, 0x18}}) && held->carried->list == 0x20 &&
+          held->carried->item == 0x28 && held->carried->count == 0x30 && held->carried->place.base == "Hero");
+    for (const std::string& wrong : {bag + "give Move holder=88\n", swap, bag + bag + swap, bag + "give Move holder=88 remove=Gone\n",
+                                     "carried Hero 40 0 sections=8>x list=20 item=28 count=30\n" + swap, "carried Hero 40 0 list=20 item=28 count=30\n" + swap,
+                                     "carried Gone 40 0 sections=8 list=20 item=28 count=30\n" + swap})
+        CHECK(!chromeLines(stocked + wrong));
+    for (const char* wrong : {"icon=30", "icons=a.rpack:ui_{name}.dds", "icon=30 icons=a.rpack", "icon=30 icons=a.rpack:ui.dds", "icon=x icons=a.rpack:ui_{name}.dds"})
+        CHECK(!chromeLines("position Hero 0\ngroup Tools ThingTool\ngive Move holder=88\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A " + std::string(wrong) + "\n"));
+    const auto level = chromeLines("show Level int World 40 C\n");
+    CHECK(level && level->shows.size() == 1 && level->shows[0].label == "Level" && level->shows[0].kind == xm::memory::Kind::Int);
+    CHECK(!chromeLines("show Level int Gone 40\n") && !chromeLines("show Level World 40\n") && !chromeLines("show Level int\n"));
+    CHECK(xm::memory::valueText(xm::memory::Kind::Byte, 0x1FF) == "255" && xm::memory::valueText(xm::memory::Kind::Int, 0xFFFFFFFF) == "-1" &&
+          xm::memory::valueText(xm::memory::Kind::Float, 0x3FC00000) == "1.5");
+    const auto screen = chromeLines("title World 40\n");
+    CHECK(screen && screen->title->base == "World" && !chromeLines("title Gone 40\n") && !chromeLines("title\n"));
+    const auto gain = chromeLines("position Hero 0\namount Coins default=5 call=18 at=2C World 40 8 0 +gain\n");
+    CHECK(gain && gain->amounts[0].gain && stock && !stock->amounts[0].gain && !chromeLines("position Hero 0\namount Coins default=5 call=18 at=2C World 40 8 0 +more\n"));
     for (const char* wrong : {"catalog World 90 0 list=1C id=4 title=C rank=2A\n", "catalog World 90 0 list=1C id=4 title=C detail=14 rank=2A size=4\n",
                               "catalog Gone 90 0 list=1C id=4 title=C detail=14 rank=2A\n", "group Tools\n", "group Tools A, B\n", "exclude a,,b\n",
                               "give Move\n", "give Gone holder=88\n", "amount Coins default=0 call=18 at=2C World 40 8 0\n",
@@ -5348,6 +5457,13 @@ static void chromeManifest()
     for (const char* wrong : {"game G\nexe G.exe\nengine memory\n", "game G\nengine chrome\n", "exe G.exe\nengine chrome\n"})
         CHECK(!xm::chrome::parseManifest(wrong, error) && error.contains("chrome"));
 
+    const auto ranked = chromeLines("position Hero 0\nmark Kings icon=sword class=Creature health=10/14 +hostile _King\n"
+                                    "mark Foes icon=swords class=Creature health=10/14 +hostile Danger\nmark All icon=pin class=Creature Danger\n");
+    CHECK(ranked && ranked->marks[0].names("Wolf_King;Danger") && !ranked->marks[0].names("Wolf;Danger") &&
+          ranked->marks[1].names("Wolf_King;Danger")); // left to the enemies' line once the kings' is off
+    CHECK(xm::chrome::withoutMarks("For %STYLE(BOLD)%COLOR(key)HEALERS%COLOR_END%STYLE_END%IMG(role), +5% HP, 10%") == "For HEALERS, +5% HP, 10%");
+    CHECK(xm::chrome::withoutMarks("%COLOR(red)A%COLOR_END(+5)") == "A(+5)");
+    CHECK(xm::chrome::withoutMarks("%COLOR(red)A%COLOR_ENDB") == "AB" && xm::chrome::withoutMarks("%DAMAGE and %(x) %A(b") == "%DAMAGE and %(x) %A(b");
     CHECK(xm::chrome::characterName("Character;Bear") == "Bear" && xm::chrome::characterName("Bear").empty());
     CHECK(xm::chrome::characterName("!Danger;Two;Character;Wolf;Tier;Two") == "Wolf" && xm::chrome::characterName("Tier;Two;Kind;Man").empty());
 }
@@ -6734,7 +6850,7 @@ void sharedPageRows()
     values.add(&host, nullptr, shows);
     g_pressed["age"]();
     CHECK(g_keptFiles["age"].empty()); // not read yet
-    values.set({"3", "41"});
+    values.read(shows, [](const Show& show) { return std::string(show.label == "level" ? "3" : "41"); });
     g_pressed["level"](), g_pressed["age"]();
     CHECK((g_keptFiles["level"] == "3" && g_keptFiles["age"] == "41"));
 
@@ -6916,6 +7032,8 @@ int main()
     cryManifest();
     multipliedValue();
     chromeManifest();
+    fileBytes();
+    chromeMap();
     tickQueue();
     classLayout();
     cryPakAndPictures();

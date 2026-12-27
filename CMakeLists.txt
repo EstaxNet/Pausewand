@@ -178,14 +178,14 @@ pausewand_player_module(memory_values modules/memory_values/memory_values.cpp mo
 target_link_libraries(memory_values PRIVATE xm_core xm_memory xm_pack xm_cry) # xm_cry: its decoder of pixels, for the pictures
 
 # Chrome Engine kit: the functions the engine's library exports, called on the game's thread, and its manifests (src/chrome).
-add_library(xm_chrome STATIC src/chrome/manifest.cpp src/chrome/engine.cpp)
+add_library(xm_chrome STATIC src/chrome/manifest.cpp src/chrome/engine.cpp src/chrome/city_map.cpp)
 target_include_directories(xm_chrome PUBLIC src)
-target_link_libraries(xm_chrome PUBLIC xm_core xm_memory) # xm_memory: the base and hold lines, read the same
+target_link_libraries(xm_chrome PUBLIC xm_core xm_memory PRIVATE xm_cry) # xm_memory: the base and hold lines, read the same; xm_cry: its decoder of pixels
 target_compile_definitions(xm_chrome PRIVATE NOMINMAX)
 
 # Player module for Chrome Engine games: the same pages, from a manifest of a few signatures and lists.
-pausewand_player_module(chrome_values modules/chrome_values/chrome_values.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
-target_link_libraries(chrome_values PRIVATE xm_core xm_chrome xm_pack)
+pausewand_player_module(chrome_values modules/chrome_values/chrome_values.cpp modules/chrome_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+target_link_libraries(chrome_values PRIVATE xm_core xm_chrome xm_cry xm_pack) # xm_cry: its reader of zip archives, the game's .pak files
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
 pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/cry_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)

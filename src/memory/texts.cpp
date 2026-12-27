@@ -3,8 +3,9 @@
 
 #include "memory/texts.hpp"
 
+#include "core/bytes.hpp"
+
 #include <algorithm>
-#include <cstring>
 
 namespace xm::memory {
 namespace {
@@ -33,10 +34,7 @@ std::map<std::int32_t, std::u16string> parseTexts(std::span<const std::uint8_t> 
 {
     std::map<std::int32_t, std::u16string> texts;
     const auto at = [&](std::size_t offset, auto type) {
-        decltype(type) value{};
-        if (offset <= data.size() && sizeof(value) <= data.size() - offset) // no wrap on a wrong file's offset
-            std::memcpy(&value, data.data() + offset, sizeof(value));
-        return value;
+        return bytes::at<decltype(type)>(data, offset).value_or(0); // a wrong file's offset: past its end
     };
     const auto relative = [&](std::uint64_t offset) { return offset >= loadedAt ? offset - loadedAt : offset; };
     const std::uint32_t groups = at(kGroupsAt, std::uint32_t{});

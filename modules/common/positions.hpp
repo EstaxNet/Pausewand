@@ -290,6 +290,12 @@ inline bool standsOn(const std::string& map, std::string& why)
     return false;
 }
 
+// The character moved to a place of the map it stands on; false, with `why`, elsewhere. The module's worker.
+inline bool moveOnMap(const Place& place, std::string& why)
+{
+    return standsOn(place.map, why) && detail::g_engine.go(place, why);
+}
+
 // Adds the rows to the World page and reads the positions kept in `file`; `more` adds the module's own after the first.
 // `host` lives as long as the game.
 inline void add(const PwHost& host, PwPage* world, std::string file, Engine engine, const std::function<void()>& more = {})

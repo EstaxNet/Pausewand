@@ -293,7 +293,6 @@ void applyToggles()
 // ---- Shown values: the show lines, read from the game's objects by the worker once a second
 
 constexpr auto kObjectsRetry = std::chrono::seconds(30);
-constexpr auto kShownEvery = std::chrono::seconds(1);
 
 // The game's objects found (objects::install): tried again 30 s after a failure, each try seconds of reading the
 // executable, said once. The worker's, for the shown values, the Inventory page and the positions alike.
@@ -325,15 +324,13 @@ void readShown()
     const auto now = std::chrono::steady_clock::now();
     if (manifest.shows.empty() || now < g_nextRead)
         return;
-    g_nextRead = now + kShownEvery;
+    g_nextRead = now + xm::modules::kShownEvery;
     if (!objectsReady())
         return;
-    std::vector<std::string> values;
-    for (const xm::red3::Line& show : manifest.shows) {
+    g_shown.read(manifest.shows, [&](const xm::red3::Line& show) {
         const std::optional<long long> value = xm::red3::objects::value(show.command, manifest.items);
-        values.push_back(value ? std::to_string(*value) : "");
-    }
-    g_shown.set(std::move(values));
+        return value ? std::to_string(*value) : std::string();
+    });
 }
 
 void readCarried();     // the Inventory page's, below
@@ -1342,7 +1339,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                            return texts.empty() ? textsIn("en") : texts;
                        },
                        [](const worldmap::Where& where, std::string& why) {
-                           return xm::modules::positions::standsOn(where.world, why) && moveCharacter({where.world, where.x, where.y, where.z}, why);
+                           return xm::modules::positions::moveOnMap({where.world, where.x, where.y, where.z}, why);
                        }},
                       g_manifest->worldMaps, g_manifest->mapPins ? &*g_manifest->mapPins : nullptr);
     std::thread(work).detach();

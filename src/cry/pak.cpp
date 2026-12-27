@@ -3,6 +3,7 @@
 
 #include "cry/pak.hpp"
 
+#include "core/bytes.hpp"
 #include "core/lower_case.hpp"
 #include "core/path_text.hpp"
 
@@ -33,22 +34,11 @@ constexpr std::uint16_t kStored = 0, kDeflated = 8; // the methods read
 // A DDS file's headers, before its pixels: "DDS " and its header, then the "DX10" one for the newer formats.
 constexpr std::size_t kDdsHeader = 128, kDx10Header = 20;
 
+// The value there; 0 past the end.
 template <class T>
-T at(std::string_view bytes, std::size_t offset)
+T at(std::string_view data, std::size_t offset)
 {
-    T value{};
-    if (offset + sizeof(T) <= bytes.size())
-        std::memcpy(&value, bytes.data() + offset, sizeof(T));
-    return value;
-}
-
-std::string readAt(const std::filesystem::path& file, std::uint64_t offset, std::size_t size)
-{
-    std::ifstream in(file, std::ios::binary);
-    std::string bytes(size, '\0');
-    if (!in.seekg(static_cast<std::streamoff>(offset)) || !in.read(bytes.data(), static_cast<std::streamsize>(size)))
-        return {};
-    return bytes;
+    return bytes::at<T>(data, offset).value_or(T{});
 }
 
 } // namespace
@@ -63,7 +53,7 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
     }
     // The end of central directory record, within the last 64 KB (its comment).
     const std::size_t tailSize = static_cast<std::size_t>(std::min<std::uint64_t>(length, kEndSize + kLongestComment));
-    const std::string tail = readAt(file, length - tailSize, tailSize);
+    const std::string tail = bytes::ofFile(file, length - tailSize, tailSize);
     std::size_t end = std::string::npos;
     for (std::size_t i = tail.size() >= kEndSize ? tail.size() - kEndSize + 1 : 0; i-- > 0;)
         if (at<std::uint32_t>(tail, i) == kEndSignature) {
@@ -85,7 +75,7 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
         error = utf8(file.filename()) + ": its table of contents lies past its end";
         return false;
     }
-    const std::string directory = readAt(file, directoryOffset, directorySize);
+    const std::string directory = bytes::ofFile(file, directoryOffset, directorySize);
     std::size_t p = 0;
     for (std::uint16_t i = 0; i < count && p + kEntrySize <= directory.size(); ++i) {
         if (at<std::uint32_t>(directory, p) != kEntrySignature)
@@ -126,11 +116,11 @@ std::optional<std::string> Pak::read(std::string_view name) const
     const Entry& entry = found->second;
     if (entry.size > kLargest || entry.packed > kLargest)
         return std::nullopt;
-    const std::string header = readAt(file_, entry.offset, kFileSize);
+    const std::string header = bytes::ofFile(file_, entry.offset, kFileSize);
     if (at<std::uint32_t>(header, 0) != kFileSignature)
         return std::nullopt;
     const std::uint64_t data = std::uint64_t{entry.offset} + kFileSize + at<std::uint16_t>(header, 26) + at<std::uint16_t>(header, 28);
-    const std::string packed = readAt(file_, data, entry.packed);
+    const std::string packed = bytes::ofFile(file_, data, entry.packed);
     if (packed.size() != entry.packed)
         return std::nullopt;
     if (entry.method == kStored)

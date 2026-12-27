@@ -491,31 +491,14 @@ void applyMultipliers()
 
 // ---- Shown values (show lines), read once a second by the worker.
 
-constexpr auto kShownEvery = std::chrono::seconds(1);
 xm::modules::ShownValues g_shown;
-
-std::string shownText(const xm::memory::Show& show)
-{
-    const auto bits = valueAt(show.place, show.kind);
-    if (!bits)
-        return "";
-    switch (show.kind) {
-    case xm::memory::Kind::Byte:
-        return std::to_string(static_cast<std::uint8_t>(*bits)); // the one byte read, the rest 0
-    case xm::memory::Kind::Int:
-        return std::to_string(static_cast<std::int32_t>(*bits));
-    case xm::memory::Kind::Float:
-        return std::format("{:.1f}", std::bit_cast<float>(*bits));
-    }
-    return "";
-}
 
 void readShown()
 {
-    std::vector<std::string> values;
-    for (const xm::memory::Show& show : g_manifest->shows)
-        values.push_back(shownText(show));
-    g_shown.set(std::move(values));
+    g_shown.read(g_manifest->shows, [](const xm::memory::Show& show) {
+        const auto bits = valueAt(show.place, show.kind);
+        return bits ? xm::memory::valueText(show.kind, *bits) : std::string();
+    });
 }
 
 // ---- Amounts (amount lines): the amount typed added to the int there, at each Enter.
@@ -1013,7 +996,7 @@ void work()
         applyFieldOfView();
         applyMultipliers();
         if (const auto now = std::chrono::steady_clock::now(); now >= nextShown) {
-            nextShown = now + kShownEvery;
+            nextShown = now + xm::modules::kShownEvery;
             readShown();
             tellTitle();
         }

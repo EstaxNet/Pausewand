@@ -992,6 +992,32 @@ std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::str
     return Hold{row->page == syntax::Page::World, row->label, *place, value->first, value->second, *bits, row->flags.contains("menuopen"), off};
 }
 
+std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why)
+{
+    usage = std::format("show <label> <byte|int|float> {}", kPlaceUsage);
+    const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+    std::vector<std::string> words = row ? syntax::wordsOf(row->payload) : std::vector<std::string>{};
+    const auto kind = words.empty() ? std::nullopt : kindOf(words.front());
+    if (!kind)
+        return std::nullopt;
+    words.erase(words.begin());
+    const auto place = placeOf(words);
+    return place ? std::optional(Show{row->label, *kind, *place}) : std::nullopt;
+}
+
+std::string valueText(Kind kind, std::uint32_t bits)
+{
+    switch (kind) {
+    case Kind::Byte:
+        return std::to_string(static_cast<std::uint8_t>(bits));
+    case Kind::Int:
+        return std::to_string(static_cast<std::int32_t>(bits));
+    case Kind::Float:
+        return std::format("{:.1f}", std::bit_cast<float>(bits));
+    }
+    return "";
+}
+
 // An events= option, "<files>:<type>:<first int>"; none when it does not read.
 std::optional<Multiplier::Events> eventsOf(std::string_view text)
 {
@@ -1792,15 +1818,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             placeBases.emplace_back(line.number, patch->place.base);
             manifest.patches.push_back(std::move(*patch));
         } else if (key == "show") {
-            const std::string usage = std::format("show <label> <byte|int|float> {}", kPlaceUsage);
-            auto row = placeRow({});
-            const auto kind = !row || row->second.empty() ? std::nullopt : kindOf(row->second.front());
-            if (kind)
-                row->second.erase(row->second.begin());
-            const auto place = kind ? placed(row->second) : std::nullopt;
-            if (!place)
+            std::string usage;
+            auto show = showOf(rest, usage, why);
+            if (!show)
                 return bad(usage);
-            manifest.shows.push_back({row->first.label, *kind, *place});
+            placeBases.emplace_back(line.number, show->place.base);
+            manifest.shows.push_back(std::move(*show));
         } else if (key == "choice") {
             std::string usage;
             auto multiplier = multiplierOf(rest, usage, why);

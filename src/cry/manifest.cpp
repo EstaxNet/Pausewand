@@ -51,20 +51,13 @@ std::optional<WorldMap> worldMapOf(const std::string& rest)
             return std::nullopt;
     }
     const auto take = [&](const std::string& key) {
-        const auto found = options.find(key);
-        std::string value = found == options.end() ? std::string() : found->second;
+        std::string value = syntax::valueOf(options, key);
         options.erase(key);
         return value;
     };
     // "<pak>:<file>": both halves, or none when the option is absent; false when it is malformed.
     const auto pair = [](const std::string& text, std::string& pak, std::string& file) {
-        if (text.empty())
-            return true;
-        const std::size_t colon = text.find(':');
-        if (colon == std::string::npos || colon == 0 || colon + 1 == text.size())
-            return false;
-        pak = text.substr(0, colon), file = text.substr(colon + 1);
-        return true;
+        return text.empty() || syntax::halves(text, pak, file);
     };
     map.level = take("level");
     const std::string tiles = take("tiles"), grid = take("grid"), tile = take("tile"), affine = take("affine"), first = take("first");

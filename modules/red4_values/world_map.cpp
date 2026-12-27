@@ -99,7 +99,7 @@ Points readPoints()
         if (kind == pins->kinds.end())
             continue;
         mappage::Place place{pointOf(point.x, point.y), point.x, point.y, point.z + mappage::kAboveGround, true, kind->label};
-        place.kind = 1 + static_cast<std::size_t>(kind - pins->kinds.begin()); // see lineOf
+        place.kind = mappage::kFirstPinKind + static_cast<std::size_t>(kind - pins->kinds.begin()); // see lineOf
         place.uncovered = false; // until the journal tells
         read.places.push_back(std::move(place));
         read.entries.push_back(point.entry);

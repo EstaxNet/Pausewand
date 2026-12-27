@@ -31,33 +31,46 @@
 //          <text>[,<text>...] [unless <field>=<number>]   a switch of the Overlay page: the objects of those classes around
 //                                       whose presets hold one of the texts, but those whose field is that number (a chest
 //                                       emptied). health=: a character's health, the last offset of a path from its script
-//                                       (30.8.10: +10 of what lies at +8 of...), and its most's after the '/'. +hostile: enemies (health bars, the threat alert); +treasure:
+//                                       (30.8.10: +10 of what lies at +8 of...), and its most's after the '/'. +hostile: enemies (health bars, the threat alert); an object is marked by the first line switched on that takes it; +treasure:
 //                                       what the treasure detector looks for
 //     kill <mark label> call=<hex>      the Player page's Kill nearby enemies: the characters of that +hostile mark line,
 //                                       with a health=, within 40 m, by the game's function at that offset in the virtual
 //                                       functions of what their health lies in
+//     title <place>                     where the game keeps the session played: its title screen while that is null (the logo)
 //     position hour=<function> day=<hex>/<hex> <place>   the button lines' hour: the base's function setting it, and where the
 //                                       game's clock object lies; day=, the clock's day in it, then the day its last change
 //                                       was made, put back to the first after a change (else the game counts a night gone by)
 //     button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>   a button setting the time of day, or the weather
 //                                       (foggy, clear, overcast, cloudy, rainy, stormy, or natural: the game's own again);
 //                                       with pick=, one option of that choice row
-//     amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <place>   an amount typed on the Player page: the object at the
-//                                       place asked to add it by the function at that offset in its virtual functions,
-//                                       called with it and `with` (0); at=, the int in it that holds what there is
-//     catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex>   every item the game describes: in the object
+//     amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <place> [+gain]   an amount typed on the Player page: the
+//                                       object at the place asked to add it by the function at that offset in its virtual
+//                                       functions, called with it, `with` (0) and an empty text; at=, the int in it that
+//                                       holds what there is; +gain, the function only adds: a negative amount is refused
+//     catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex> [icon=<hex> icons=<pack>:<texture>]   every item the game describes: in the object
 //                                       at the place, its list of them (two pointers each, the second the description, then
 //                                       how many); in a description, its id, the text keys of its name and its detail, the
-//                                       byte of its rank
+//                                       byte of its rank, its picture's name: {name} of a texture of that resource pack
+//     carried <place> sections=<hex>[><hex>],... list=<hex> item=<hex> count=<hex>   the Inventory page: the object at the
+//                                       place holds the pointers to its sections (>: one in a section); in a section, its
+//                                       list of items; in an item, its description and how many (with give's remove=)
 //     group <Group> <class>[,<class>...]   the Add items page's items of those classes, under that group; one tile a name,
 //                                       its best rank
 //     exclude <text>[,<text>...]        the items whose id holds one of the texts left out
-//     give <function> holder=<hex>      gives an item: the base's function, called with the object the player's object holds
-//                                       there, the player's object, the item's id and how many
+//     show <label> <byte|int|float> <place>   a value at the top of the Player page, as the memory kit's
+//     give <function> holder=<hex> [remove=<function>]   gives an item: the base's function, called with the object the
+//                                       player's object holds there, the player's object, the item's id and how many;
+//                                       remove=: the one taking some away (the player's object, the id, how many)
 //     freecamera <place> forward=<n>:<hex> back=<n>:<hex> left=<n>:<hex> right=<n>:<hex> up=<n>:<hex> down=<n>:<hex>
 //          [fast=<n>:<hex>]             the World page's Free camera, moved by the player's own keys: the place of the game's
 //                                       list of them (keyboard codes), each key's number in it, and its code while the
 //                                       player has not changed it (nothing in the list)
+//     worldmap <label> level=<name> tiles=<pack>:<texture with {n}> grid=<columns>x<rows> area=<west>,<north>,<east>,<south>
+//          detail=<pixels a metre> levels=<n> tile=<pixels>   the Map tab, for that level: its picture seen from above, in
+//                                       squares of a resource pack beside the executable ({n}: 0 at the north-west, row by
+//                                       row), the area it covers in the game's metres (x to the east, z to the south)
+//     map pins <pak>:<file>             after it: the level's list of places (its .location_mgr file)
+//     map pin <label> types=<n>[,<n>...] icon=<icon>   those of these kinds, by the engine's numbers
 //     describe <row text> <line> | section <title> <row text>...
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
@@ -65,6 +78,7 @@
 #include "core/manifest_syntax.hpp"
 #include "memory/manifest.hpp"
 
+#include <cmath>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -98,6 +112,8 @@ struct MarkLine {
     std::optional<HealthPath> health;
     std::string unlessField;                      // "" none: an object whose field is unlessValue is left out
     int unlessValue = 0;
+
+    bool names(std::string_view objectPresets) const; // one of `presets` in them
 };
 
 struct Button {
@@ -129,13 +145,23 @@ struct Amount {
     std::string label, amount; // the amount shown until another is typed
     std::size_t call = 0, at = 0;
     int with = 0;
+    bool gain = false; // the function only adds
     memory::Place place;
+};
+
+// Every option of the carried line, in the game's objects.
+struct Carried {
+    memory::Place place; // the object holding the sections
+    std::vector<std::vector<std::size_t>> sections; // each: the pointer to it, then to one in it
+    std::size_t list = 0, item = 0, count = 0;
 };
 
 struct Catalog {
     memory::Place place;                             // the object that lists them
     std::size_t list = 0;                            // in it
     std::size_t id = 0, title = 0, detail = 0, rank = 0; // in a description
+    std::size_t icon = 0;                                // in a description: its picture's name
+    std::string pack, textures;                          // the resource pack of the pictures, their textures' name with {name}
 };
 
 struct Group {
@@ -146,6 +172,7 @@ struct Group {
 struct Give {
     std::string function;   // a base
     std::size_t holder = 0; // in the player's object
+    std::string remove;     // the base of the function taking some away; "" for none
 };
 
 struct Kill {
@@ -153,15 +180,37 @@ struct Kill {
     std::size_t call = 0; // the function's offset in the health's holder's virtual functions
 };
 
+// The Map tab.
+struct WorldMap {
+    std::string label, level;
+    std::string pack, tiles; // the resource pack beside the executable, its textures' name with {n}
+    int columns = 0, rows = 0;
+    double west = 0, north = 0, east = 0, south = 0; // what the picture covers: x, z, x, z
+    double detail = 0;                               // the first level's pixels a metre
+    int levels = 0, tile = 0;                        // how many levels, a tile's side in pixels
+
+    double width() const { return east - west; } // metres
+    double height() const { return south - north; }
+    double tileMetres(int at) const { return std::ldexp(tile / detail, at); } // a level's: a tile's side
+};
+
+struct MapPins {
+    std::string pak, file;
+    std::vector<syntax::PinKind> kinds;
+    std::vector<std::vector<int>> types; // by kind: the engine's numbers
+};
+
 struct Manifest : syntax::ManifestHeader {
     std::vector<memory::Base> bases;
     std::vector<memory::Hold> holds;
     std::vector<memory::Multiplier> choices;
+    std::optional<memory::Place> title; // where the game keeps the session played: null at its title screen
     std::optional<memory::Place> position; // the player's object
     std::string teleport, summoner;         // bases, "" without
     std::optional<Clock> clock;             // the position hour= line's
     std::optional<FreeCamera> freeCamera;
     std::vector<Button> buttons;
+    std::vector<memory::Show> shows;
     std::vector<Amount> amounts;
     std::optional<Catalog> catalog; // with give and groups, or none of the three
     std::vector<Group> groups;
@@ -169,7 +218,10 @@ struct Manifest : syntax::ManifestHeader {
     std::optional<Give> give;
     std::vector<Summon> summons;
     std::vector<MarkLine> marks;
+    std::optional<Carried> carried; // with a give line that removes
     std::optional<Kill> kill;
+    std::optional<WorldMap> worldMap;
+    std::optional<MapPins> mapPins; // with worldMap
 };
 
 // The manifest, or none with `error` ("line 4: ..."): an unknown line, a row missing its parts, a base no line gives, a
@@ -179,5 +231,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 // The character's name in its presets as the game says them ("Character;Guard;Tier;Tier_2"): what ties one met in the world
 // to its summon line's tile; "" when none is said.
 std::string_view characterName(std::string_view presets);
+
+// A text of the game without its marks: "%COLOR(red)", "%COLOR_END", "%IMG(key)".
+std::string withoutMarks(std::string_view text);
 
 } // namespace xm::chrome

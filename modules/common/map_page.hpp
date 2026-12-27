@@ -113,6 +113,8 @@ inline constexpr std::uint32_t kPinColour = 0xFFE8C070; // ABGR: the game's own 
 inline constexpr std::uint32_t kThingColour = 0xFF5FC8F0; // ABGR: the things to take (chests), apart from the pins
 inline constexpr std::uint32_t kRouteColour = 0xFF2080FF; // ABGR: the route's orange, apart from the character's yellow
 
+inline constexpr std::size_t kFirstPinKind = 1; // of pinKinds: the first map pin line's, after the travel points'
+
 // The kinds of a map with the game's own pins: the travel points' (one legend line hides them), then each map pin line's,
 // counted "done/all" when it says they are done.
 inline std::vector<Kind> pinKinds(const std::vector<xm::syntax::PinKind>& lines)

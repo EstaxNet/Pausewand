@@ -65,6 +65,13 @@ enum class Page { Player, World };
 enum class Pages { Player, PlayerOrWorld };
 
 // A row line's parts after its kind.
+// What a line's options say of `name`, "" without it.
+inline std::string valueOf(const std::map<std::string, std::string>& options, const std::string& name)
+{
+    const auto found = options.find(name);
+    return found == options.end() ? std::string() : found->second;
+}
+
 struct Row {
     Page page = Page::Player;
     std::string label;
@@ -74,11 +81,7 @@ struct Row {
     std::string payload;
 
     // The value of option `name`, "" without it (an option's value is never empty).
-    std::string option(const std::string& name) const
-    {
-        const auto found = options.find(name);
-        return found == options.end() ? std::string() : found->second;
-    }
+    std::string option(const std::string& name) const { return valueOf(options, name); }
 };
 
 // A setting line's parts after its kind ("map regions Subsystem.GetRegion table=/Game/T.T text=Name +flag"): its
@@ -89,12 +92,18 @@ struct Setting {
     std::vector<std::string> words;
     std::map<std::string, std::string> options;
     std::set<std::string> flags;
+
+    // The value of option `name`, "" without it (an option's value is never empty).
+    std::string option(const std::string& name) const { return valueOf(options, name); }
 };
 // A setting line's rest; none, with `error`, when a quote is not closed, an option is empty or given twice.
 std::optional<Setting> setting(std::string_view rest, std::string& error);
 
 // The items of option `name` ("types=a,b"); none without it or when one is empty ("a,,b", "a,").
 std::vector<std::string> listed(const Setting& line, const std::string& name);
+
+// "<file>:<what is in it>", its halves; false, both left as they were, when one is missing.
+bool halves(const std::string& text, std::string& file, std::string& inside);
 
 // A kind of the map's pins ("map pin <label> types=<type>[,<type>...] icon=<icon> [+done]"), the same in the kits reading
 // the game's files: which types it shows, and whether they end (+done: they leave the map once done, counted).

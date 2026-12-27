@@ -76,8 +76,7 @@ mappage::KeptMap g_map{run, pointOn}; // the places and the character
 // level: the parts halve from the highest down); empty when absent, smaller, or not decoded.
 std::vector<std::uint8_t> readTile(const xm::cry::Pak& pak, const Line& line, int number)
 {
-    std::string path = line.tiles;
-    path.replace(path.find("{n}"), 3, std::to_string(number));
+    const std::string path = xm::syntax::fill(line.tiles, {{"n", std::to_string(number)}});
     const auto header = pak.read(path);
     constexpr std::size_t kHeader = 128, kFourCcAt = 84, kHeightAt = 12, kWidthAt = 16;
     if (!header || header->size() < kHeader)
@@ -226,7 +225,7 @@ std::vector<mappage::Place> readPlaces(const Line& line)
             const auto shown = g_pins && !type.empty() ? std::ranges::find_if(g_pins->kinds, shows) : std::vector<xm::syntax::PinKind>::const_iterator{};
             if (!g_pins || type.empty() || shown == g_pins->kinds.end())
                 return;
-            kind = 1 + static_cast<std::size_t>(shown - g_pins->kinds.begin());
+            kind = mappage::kFirstPinKind + static_cast<std::size_t>(shown - g_pins->kinds.begin());
             unnamed = shown->label;
         }
         double xyz[3] = {};

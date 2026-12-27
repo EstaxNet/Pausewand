@@ -32,7 +32,7 @@ std::uintptr_t findInGame(const std::string& signature);
 // and asking for a character (0: not there). Set once; until then, what is asked below finds no character.
 struct GameParts {
     std::function<std::uintptr_t()> player;
-    std::uintptr_t teleport = 0, summoner = 0, setHour = 0, give = 0;
+    std::uintptr_t teleport = 0, summoner = 0, setHour = 0, give = 0, remove = 0;
     std::function<std::uintptr_t()> clock;   // the game's clock object
     std::size_t clockDay = 0, clockChangedDay = 0; // offsets in it (chrome/manifest, Clock)
 };
@@ -61,13 +61,22 @@ struct Camera {
 };
 bool readCamera(Camera& camera, std::string& why);
 
-// Every item the game describes, in its language ("" the name of one it does not name). `catalog` says where the object that
-// lists them is now, 0: none.
+// The pointer kept at a place, without what the engine notes in its highest bits; none for a null one.
+std::optional<std::uintptr_t> readPointer(std::uintptr_t place);
+
 struct Item {
     std::string id, type, title, detail; // its id, its description's class
     int rank = 0;
+    std::string icon;  // its picture's name, "" for none
+    int count = 0;     // of a carried one
 };
+// Every item the game describes, in its language ("" the name of one it does not name). `lister` says where the object that
+// lists them is now, 0: none.
 bool readItems(const Catalog& catalog, const std::function<std::uintptr_t()>& lister, std::vector<Item>& items, std::string& why);
+// What the player carries, one entry a stack; `holder` gives the object of the carried line.
+bool readCarried(const Carried& carried, const Catalog& catalog, const std::function<std::uintptr_t()>& holder, std::vector<Item>& items, std::string& why);
+// `count` of the item taken from the player, by the game's own function; false when it refused.
+bool removeItem(const std::string& id, int count, std::string& why);
 // `count` of the item given to the player, as the game gives one.
 bool giveItem(const std::string& id, int count, std::size_t holder, std::string& why);
 // `amount` added through the object's own function (an amount line): `added` is what was, what there is kept from 0 up.

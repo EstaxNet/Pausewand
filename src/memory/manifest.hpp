@@ -702,6 +702,9 @@ std::optional<Place> placeOf(const std::vector<std::string>& words);
 inline constexpr std::string_view kBaseUsage = "base <name> [disp=<n>] [next=<n>] [+code] <signature>";
 std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bases, std::string& why);
 std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why);
+std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why);
+// A value read as its bits, as a show row says it.
+std::string valueText(Kind kind, std::uint32_t bits);
 std::optional<Multiplier> multiplierOf(const std::string& rest, std::string& usage, std::string& why);
 // Lines of one label make one choice; "" when theirs agree, else what does not.
 std::string multipliersDiffer(const std::vector<Multiplier>& lines);
