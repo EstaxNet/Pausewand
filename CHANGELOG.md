@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
 ### Added
 
 - A sixth kit, for Techland's C-Engine (Chrome): switches, multipliers (of a list's rows too), saved positions, characters summoned, the overlay, the time of day and the weather, the game speed, the field of view, the free camera, the nearby enemies killed, every item to add with its picture, the items carried, amounts of money and experience to add, the skills bought reset, bytes of the game's code changed (`patch`), values shown, the map with its places and the minimap, the logo at the title screen, from a manifest (`engine chrome`, `docs/chrome.md`).
@@ -16,6 +18,9 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: a button's argument can be one object of a list, by its place (`{object:Class>List[2]}`).
 - Unreal kit: an `each` line can call the game's own code by its address in the executable (`exe:0x...`), with numbers kept in the object acted on (`{this>+0x...}`).
 - Unreal kit: a choice of factors on a table of the executable reads floats too (`:float`), and those the game divides by (`:1/float`); a `scale` line can hold a number the executable leads to (`exe +0x...`), and a `hold` row can go to the World page (`hold world`).
+- C-Engine kit: an item's picture found where its kind keeps it, a blueprint shown by what it makes (`icon=`), those kept together in a larger one (`atlas=`).
+- C-Engine kit: summons with their pictures (`picture=`).
+- Items' and creatures' pictures keep their proportions.
 - Memory kit: the items of a game's paid add-on, offered only to the players who own it and have it installed (`give ... addon=`).
 - Memory kit: the Map tab shows more of a game: a table's rows listed one by one, gone once done (`rows=`: the foes to defeat), its places by name (`+landmark`, their own family in the filters), the items its scripts give where a creature stands (`treasures ... entity= given=`), and a paid add-on's land for who has it installed (`archives ... addon=`, `worldmap ... +addon`).
 - Memory kit: a choice can multiply a bonus the game adds to 1 (`+bonus`).
