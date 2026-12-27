@@ -91,18 +91,9 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
     auto& ofStructure = known[structure];
     if (const auto found = ofStructure.find(std::string(name)); found != ofStructure.end())
         return found->second;
-    std::optional<xm::unreal::Field> result;
-    for (const bool exact : {true, false}) { // the exact name first
-        std::uintptr_t c = structure;
-        for (int depth = 0; c && !result && depth < xm::unreal::kMaxClassDepth; ++depth, c = ue.superOf(c)) // a damaged chain ends
-            for (const auto& field : ue.fields(c))
-                if (exact ? field.name == name : spells(name, field.name)) {
-                    result = field;
-                    break;
-                }
-        if (result || name.find('_') == std::string_view::npos)
-            break;
-    }
+    auto result = ue.fieldWhere(structure, [&](const auto& field) { return field.name == name; });
+    if (!result && name.contains('_')) // the exact name first
+        result = ue.fieldWhere(structure, [&](const auto& field) { return spells(name, field.name); });
     return ofStructure[std::string(name)] = result;
 }
 

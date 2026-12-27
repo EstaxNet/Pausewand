@@ -215,8 +215,6 @@ bool askedHostile(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintpt
     return hostile;
 }
 
-// `hits`: the hits seen since the last look kill (super damage); without, the sets are only listed (Kill nearby: what a
-// character lost since a look long ago is not the player's doing).
 // The characters' sets, again every 2 s: a slice of the object table walked per call, the whole of it if `whole`.
 void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std::chrono::steady_clock::time_point now)
 {
@@ -246,11 +244,8 @@ void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std
             if (!type)
                 continue;
             auto [known, added] = s.derives.try_emplace(type, false);
-            if (added) {
-                int depth = 0;
-                for (std::uintptr_t c = type; c && depth < xm::unreal::kMaxClassDepth && !known->second; c = ue.superOf(c), ++depth)
-                    known->second = c == s.baseClass || ue.nameOf(c) == g_line.setClass; // a second class of that name too
-            }
+            if (added) // a second class of that name too
+                known->second = ue.firstOfChain(type, [&](std::uintptr_t c) { return c == s.baseClass || ue.nameOf(c) == g_line.setClass; }) != 0;
             // Not a template: an object named Default__, or a part of one (its outer a default object).
             if (known->second && characterOf(ue, object) != pawn && !objects::isDefault(ue, object) &&
                 !objects::isDefault(ue, ue.outerOf(object)))
@@ -270,6 +265,8 @@ void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std
     }
 }
 
+// `hits`: the hits seen since the last look kill (super damage); without, the sets are only listed (Kill nearby: what a
+// character lost since a look long ago is not the player's doing).
 void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false, bool hits = true)
 {
     State& s = g_state;

@@ -40,6 +40,7 @@ struct Group {
     bool* on = nullptr; // the switch, written by the menu
     std::vector<xm::ManifestStop> lines;
     std::vector<Stopped> stopped; // under g_lock
+    std::vector<std::uintptr_t> refused; // under g_lock: functions that cannot be written, left until the switch is off
     std::atomic<bool> queued = false;
 };
 std::deque<Group> g_groups;
@@ -70,6 +71,7 @@ void runAgain(Group& group)
     if (!group.stopped.empty())
         say(std::format("{}: running again", group.label));
     group.stopped.clear();
+    group.refused.clear();
 }
 
 void apply(Group& group, const xm::unreal::Reader& ue)
@@ -81,11 +83,15 @@ void apply(Group& group, const xm::unreal::Reader& ue)
     }
     for (const xm::ManifestStop& line : group.lines) {
         const std::uintptr_t code = codeOf(ue, line);
-        if (!code || std::ranges::contains(group.stopped, code, &Stopped::code))
-            continue; // no object of the class yet, or stopped already
+        if (!code || std::ranges::contains(group.stopped, code, &Stopped::code) || std::ranges::contains(group.refused, code))
+            continue; // no object of the class yet, stopped already, or never
         Stopped stop{code, {}};
-        if (!g_host->read(code, stop.original.data(), stop.original.size()) ||
-            !calls::patchCode(code, kReturnZero.data(), kReturnZero.size())) {
+        using xm::detour::Patched;
+        const Patched patched = g_host->read(code, stop.original.data(), stop.original.size())
+                                    ? calls::patchCode(code, kReturnZero.data(), kReturnZero.size()) : Patched::Busy;
+        if (patched != Patched::Written) {
+            if (patched == Patched::Refused)
+                group.refused.push_back(code);
             say(std::format("{}: {} at 0x{:X} cannot be stopped", group.label, line.objectClass, line.offset));
             continue;
         }

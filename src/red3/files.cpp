@@ -104,7 +104,7 @@ std::vector<BundleEntry> bundleTable(const std::filesystem::path& bundle)
 
 std::optional<std::string> unpacked(const std::filesystem::path& bundle, const BundleEntry& entry)
 {
-    if (entry.size > kMostFile)
+    if (entry.size > kMostFile || entry.packedSize > kMostFile)
         return std::nullopt;
     auto packed = fileBytes(bundle, entry.offset, entry.packedSize);
     if (!packed || entry.packing == 0 || entry.size == entry.packedSize)

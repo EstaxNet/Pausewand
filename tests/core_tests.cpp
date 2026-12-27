@@ -82,6 +82,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <format>
 #include <filesystem>
@@ -1516,6 +1517,14 @@ static void unrealReflection()
     CHECK(fields.size() == 2 && fields[1].name == "Stamina" && fields[1].offset == 0x80 && fields[1].type == "StructProperty");
     CHECK(reader.offsetOf(statsClass, "RootComponent") == 0x1B8);
     CHECK(reader.offsetOf(statsClass, "Mana") == -1);
+    // A class and its parents: its own first; a damaged chain, parents in a circle, ends.
+    CHECK(reader.firstOfChain(statsClass, [&](std::uintptr_t c) { return c != statsClass; }) == actorClass);
+    CHECK(reader.fieldWhere(statsClass, [](const unreal::Field& f) { return f.offset != 0x40; })->name == "Stamina");
+    put64(objectClass + 0x40, statsClass);
+    int climbed = 0;
+    CHECK(reader.firstOfChain(statsClass, [&](std::uintptr_t) { ++climbed; return false; }) == 0 && climbed == unreal::kMaxClassDepth);
+    CHECK(!reader.fieldWhere(statsClass, [](const unreal::Field& f) { return f.name == "Mana"; }));
+    put64(objectClass + 0x40, 0);
     CHECK(reader.playerPawn() == hero);
     CHECK(reader.playerController() == controller && reader.pawnOf(controller) == hero);
 
@@ -4192,6 +4201,11 @@ static void detourCallBefore()
     CHECK(integer(41) == 42 && g_beforeCalls == 1);
     CHECK(floating(1.0f, 2.0f) == 5.0f && g_beforeCalls == 2);
     CHECK(code[0] == 0xE9); // the start is now a jump
+    // Memory Windows lets nobody write (reserved only): refused, neither a crash nor a matter of timing.
+    void* const reserved = VirtualAlloc(nullptr, kPage, MEM_RESERVE, PAGE_NOACCESS);
+    const std::uint8_t ret = 0xC3;
+    CHECK(reserved && xm::detour::writePatch(reinterpret_cast<std::uintptr_t>(reserved), &ret, sizeof(ret)) == xm::detour::Patched::Refused);
+    VirtualFree(reserved, 0, MEM_RELEASE);
 }
 
 static void* g_afterFirst = nullptr;
@@ -4442,6 +4456,16 @@ static void memoryCatalog()
         CHECK(xm::memory::holdsAll(catalog->items[1].filters, 1010000, dagByte, dagWord) && !xm::memory::holdsAll(catalog->items[1].filters, 1010100, dagByte, dagWord));
         CHECK(xm::memory::holdsAll(catalog->items[2].filters, 40000, dagByte, dagWord) && !xm::memory::holdsAll(catalog->items[2].filters, 40100, dagByte, dagWord));
     }
+    // addon=: a paid add-on's items, by their pictures or their own numbers.
+    const std::string noGive = catalogHead.substr(0, catalogHead.find("give Spawn")), swords = "items Swords names=11 kind=0 Weapons\n";
+    const auto paid = memoryLines(noGive + "give Spawn Items addon=480 icons=7,20-29 ids=40000010-4000001F\n" + swords);
+    CHECK(paid && paid->giveManager->base == "Items" && paid->addOn && paid->addOn->app == 480);
+    if (paid && paid->addOn)
+        CHECK(paid->addOn->has(1, 7) && paid->addOn->has(1, 20) && paid->addOn->has(1, 29) && !paid->addOn->has(1, 30) && !paid->addOn->has(1, std::nullopt) &&
+              paid->addOn->has(0x40000010, std::nullopt) && paid->addOn->has(0x4000001F, 1) && !paid->addOn->has(0x40000020, 1));
+    CHECK(catalog && !catalog->addOn);
+    for (const char* wrong : {"addon=480", "icons=7", "addon=x icons=7", "addon=480 icons=9-7", "addon=480 icons=7,,8", "addon=480 icons=7 ids=4G"})
+        CHECK(!memoryLines(noGive + "give Spawn Items " + wrong + "\n" + swords) && error.contains("addon="));
     const auto expanded = memoryLines(catalogHead + "items Swords names=11,310 captions=25,312 kind=0 Weapons\n");
     // mapicon=: a drawn icon for the Map tab, another name refused.
     const auto iconed = memoryLines(catalogHead + "items Keys names=10 kind=40000000 mapicon=key Goods\n");
@@ -5256,6 +5280,7 @@ static void chromeManifest()
         CHECK(!chromeLines(items + wrong));
     CHECK(!chromeLines("position Hero 0\ngroup Tools ThingTool\n") && !chromeLines("position Hero 0\nexclude Test_\n"));
     CHECK(!chromeLines("amount Coins default=5 call=18 at=2C World 40 8 0\n")); // no position
+    CHECK(xm::wholeOf(2.5) == 3 && xm::wholeOf(-2.5) == -3 && xm::wholeOf(1e10) == INT32_MAX && xm::wholeOf(-1e10) == INT32_MIN); // never wrapped
     CHECK(xm::amountAdded(5, -9) == 0 && xm::amountAdded(5, 4) == 9 && xm::amountAdded(INT32_MAX - 1, 9) == INT32_MAX);
 
     const std::string moves = "forward=5:11 back=6:1F left=7:1E right=8:20 up=9:39 down=10:2E";
@@ -6325,6 +6350,11 @@ void overlayRules()
     CHECK((!overlay::mayShow({.playing = true, .hidden = true}))); // nothing over the game's menus
     CHECK((!overlay::mayShow({.playing = true, .cursor = true}))); // nothing under a cursor
 
+    // A place the game has not set yet is no place.
+    constexpr double kNone = std::numeric_limits<double>::quiet_NaN(), kFar = std::numeric_limits<double>::infinity();
+    CHECK((overlay::placed({1, -2, 3})));
+    CHECK((!overlay::placed({kNone, 2, 3}) && !overlay::placed({1, kFar, 3}) && !overlay::placed({1, 2, kNone})));
+
     using overlay::Row;
     const auto spot = [](int choice, bool left, Row row) {
         const overlay::Spot at = overlay::spotOf(choice);
@@ -6389,6 +6419,12 @@ void overlayRules()
     CHECK((lines.done() == std::vector<int>{0, 0})); // marked by another line now: still there
     lines.next({{}, both, {0, 0, 0}, 50, 0, 2000, fromIds});
     CHECK((lines.done() == std::vector<int>{1, 0}));
+
+    overlay::Session unset; // a thing without a place for one read is still there, and tells nothing when it goes then
+    unset.next({{point("chest", 5)}, read, {0, 0, 0}, 50, 0, 1000, fromIds});
+    unset.next({{point("chest", kNone)}, read, {0, 0, 0}, 50, 0, 1500, fromIds});
+    unset.next({{}, read, {0, 0, 0}, 50, 0, 2000, fromIds});
+    CHECK((unset.done() == std::vector<int>{0}));
 }
 
 // An action choice (modules/common/action_choice.hpp): only the option it stays on is done, never one gone past, never a

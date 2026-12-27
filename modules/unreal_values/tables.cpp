@@ -11,6 +11,7 @@
 #include "../common/factor_choice.hpp"
 #include "../common/module.hpp"
 #include "objects.hpp"
+#include "core/amount.hpp"
 
 #include <pausewand.h>
 
@@ -18,10 +19,8 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <deque>
 #include <format>
-#include <limits>
 #include <string>
 #include <unordered_map>
 
@@ -82,10 +81,7 @@ bool writeField(Table& table, std::uintptr_t at, bool isInt, float factor)
         const auto value = static_cast<float>(wanted);
         return value != real && g_host->write(at, &value, kFieldSize);
     }
-    // clamped: a product past the int's range would wrap to a negative amount
-    const double kept = std::clamp(wanted, static_cast<double>(std::numeric_limits<std::int32_t>::min()),
-                                   static_cast<double>(std::numeric_limits<std::int32_t>::max()));
-    const auto value = static_cast<std::int32_t>(std::llround(kept));
+    const std::int32_t value = xm::wholeOf(wanted);
     return value != whole && g_host->write(at, &value, kFieldSize);
 }
 

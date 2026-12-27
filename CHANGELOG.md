@@ -16,6 +16,7 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: a button's argument can be one object of a list, by its place (`{object:Class>List[2]}`).
 - Unreal kit: an `each` line can call the game's own code by its address in the executable (`exe:0x...`), with numbers kept in the object acted on (`{this>+0x...}`).
 - Unreal kit: a choice of factors on a table of the executable reads floats too (`:float`), and those the game divides by (`:1/float`); a `scale` line can hold a number the executable leads to (`exe +0x...`), and a `hold` row can go to the World page (`hold world`).
+- Memory kit: the items of a game's paid add-on, offered only to the players who own it and have it installed (`give ... addon=`).
 - Memory kit: a choice can multiply a bonus the game adds to 1 (`+bonus`).
 - REDengine 3 kit: under the enemies' health on the overlay, a second bar for another of their stats (`health ... posture=<kind>@<property>`).
 - REDengine 4 kit: under the enemies' health on the overlay, what is left of their poise before they stagger.
@@ -25,6 +26,7 @@ date; until then, everything is under "Unreleased".
 - The keyboard no longer reaches the game behind the open menu or the free camera where an overlay wraps DirectInput (Epic's), or where the game's engine, in a library of its own, reads it.
 - Unreal kit: a multiplier turned off last could stay in the game; one kept on while the character changed could be multiplied again.
 - Unreal kit: a switch that stops several of the game's functions gives them all back when only some were found.
+- Unreal kit: a very large whole number multiplied past what the game can hold stays at the most instead of turning negative.
 - Unreal kit: the speed chosen is given again when the character changes in the same world.
 - Unreal kit: after a load, objects of the world left are no longer taken for the new one's.
 - REDengine 4 kit: a bonus given just before a long pause of the game is no longer added twice.
@@ -68,6 +70,10 @@ date; until then, everything is under "Unreleased".
 - A key or a click held as the game comes back in front no longer acts in the menu.
 - A number below 0 can be typed on a slider that goes below 0.
 - An explanation given to a dynamic page goes to its own row in a menu whose pages are ordered.
+- A function of the game Windows keeps read-only is left alone, instead of closing the game.
+- Memory and REDengine 3 kits: a damaged or modified archive's oversized file is refused, instead of filling the memory.
+- A mark the game has not placed yet no longer disturbs the overlay's other marks.
+- The map no longer keeps in memory the tiles scrolled past before they were shown.
 
 ## [0.10.2] - 2026-12-25
 

@@ -155,6 +155,10 @@ bool CityMap::readMesh(const Archives& archives, const WorldMap::Model& model, s
             error = "cut short";
             return false;
         }
+        if (model.part == WorldMap::Part::Rails && used > 0 && !vertices) { // draw() reads a width for each triangle
+            error = "a piece without vertices";
+            return false;
+        }
         const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
         for (std::size_t i = 0; i < count; ++i) {
             std::int16_t raw[3];

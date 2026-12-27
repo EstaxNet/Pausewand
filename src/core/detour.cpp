@@ -16,11 +16,14 @@
 
 namespace xm::detour {
 
-// Suspends every other thread; false (all resumed) if one is executing the bytes about to be replaced.
+// Suspends every other thread; false if one is executing the bytes about to be replaced, or if they could not be listed.
+// Those suspended are in `threads` either way: resumeAll.
 bool suspendOthers(std::uintptr_t begin, std::size_t size, Thread* threads, int& count, int capacity)
 {
     count = 0;
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return false;
     THREADENTRY32 entry{sizeof(entry)};
     bool safe = true;
     for (BOOL more = Thread32First(snapshot, &entry); more && count < capacity; more = Thread32Next(snapshot, &entry)) {
@@ -159,25 +162,21 @@ std::string buildTrampoline(const std::uint8_t* code, std::size_t size, std::uin
 }
 
 // Writes `patch` over the first `length` bytes at `target`, all other threads suspended, once none of them is running
-// those bytes. False if one kept running them.
-bool writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t length)
+// those bytes. Busy: one kept running them, a later try may pass; Refused: Windows keeps them read-only, none will.
+Patched writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t length)
 {
     HANDLE threads[1024];
     int count = 0;
     for (int attempt = 0; attempt < 50; ++attempt) {
         if (suspendOthers(target, length, threads, count, 1024)) {
-            DWORD protection = 0;
-            VirtualProtect(reinterpret_cast<void*>(target), length, PAGE_EXECUTE_READWRITE, &protection);
-            std::memcpy(reinterpret_cast<void*>(target), patch, length);
-            VirtualProtect(reinterpret_cast<void*>(target), length, protection, &protection);
-            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(target), length);
+            const bool written = writeCode(reinterpret_cast<std::uint8_t*>(target), patch, length);
             resumeAll(threads, count);
-            return true;
+            return written ? Patched::Written : Patched::Refused;
         }
         resumeAll(threads, count);
         Sleep(1);
     }
-    return false;
+    return Patched::Busy;
 }
 
 namespace {
@@ -247,9 +246,11 @@ std::string detourThrough(std::uintptr_t target, const std::function<void(std::u
         return giveBack("error: cannot write the relay");
     std::uint8_t patch[kPatchMost];
     patchToRelay(target, relay, patch);
-    if (writePatch(target, patch, length))
+    const Patched patched = writePatch(target, patch, length);
+    if (patched == Patched::Written)
         return "";
-    return giveBack("error: a thread kept running the function's first bytes");
+    return giveBack(patched == Patched::Busy ? "error: a thread kept running the function's first bytes"
+                                             : "error: the function's first bytes cannot be written");
 }
 
 // Bytes written one after the other into a stub.

@@ -90,11 +90,9 @@ std::optional<Field> fieldNamed(const Reader& ue, std::uintptr_t structure, cons
 {
     std::string spaced = name;
     std::ranges::replace(spaced, '_', ' ');
-    for (int depth = 0; structure && depth < kMaxClassDepth; ++depth, structure = ue.superOf(structure))
-        for (const Field& field : ue.fields(structure))
-            if (field.name == name || field.name == spaced || field.name.starts_with(name + "_"))
-                return field;
-    return std::nullopt;
+    return ue.fieldWhere(structure, [&](const Field& field) {
+        return field.name == name || field.name == spaced || field.name.starts_with(name + "_");
+    });
 }
 
 // A definition's title, or its object's name when it has none.

@@ -20,6 +20,7 @@ namespace maptiles {
 namespace {
 constexpr auto kIdle = std::chrono::milliseconds(50); // the thread's wait when no tile is wanted
 constexpr std::size_t kMostWanted = 96;               // tiles waiting: the oldest let go (scrolled past)
+constexpr std::size_t kMostReady = 96;                // tiles read and not shown yet: more were scrolled past
 constexpr std::size_t kPictureBudget = 256u << 20;    // the pictures' pixels kept: past it, those shown longest ago go
 } // namespace
 
@@ -90,8 +91,20 @@ struct Loader::State {
             if (rgba.size() != static_cast<std::size_t>(width) * height * 4)
                 rgba.clear(); // not of the loader's size: none
             const std::lock_guard guard(lock);
+            letGoUnshown();
             ready[next.key] = std::move(rgba);
         }
+    }
+
+    // Under lock: past kMostReady, one of the tiles read that no frame took, asked again if seen again.
+    void letGoUnshown()
+    {
+        const auto holds = [](const auto& tile) { return !tile.second.empty(); };
+        if (static_cast<std::size_t>(std::ranges::count_if(ready, holds)) < kMostReady)
+            return;
+        const auto left = std::ranges::find_if(ready, holds);
+        asked.erase(left->first);
+        ready.erase(left);
     }
 };
 

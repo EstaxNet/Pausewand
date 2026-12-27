@@ -170,6 +170,31 @@ public:
     {
         firstObject([&](std::uintptr_t object) { each(object); return false; });
     }
+    // The first of a class and its parents `is` takes, or 0. The walk is bounded: a damaged chain, or one pointing to
+    // itself, would hold the thread for ever.
+    template <class Is>
+    std::uintptr_t firstOfChain(std::uintptr_t structure, Is is) const
+    {
+        for (int depth = 0; structure && depth < kMaxClassDepth; ++depth, structure = superOf(structure))
+            if (is(structure))
+                return structure;
+        return 0;
+    }
+    // The first field `is` takes, a class's own before its parents'; none without one.
+    template <class Is>
+    std::optional<Field> fieldWhere(std::uintptr_t structure, Is is) const
+    {
+        std::optional<Field> found;
+        firstOfChain(structure, [&](std::uintptr_t declaring) {
+            for (Field& field : fields(declaring))
+                if (is(field)) {
+                    found = std::move(field);
+                    return true;
+                }
+            return false;
+        });
+        return found;
+    }
     // isA(object, className) for a walk's many objects: each class is asked for once (comparing every object's chain of
     // classes by name took 13 s in a large game).
     auto ofClass(std::string className) const

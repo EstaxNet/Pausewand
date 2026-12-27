@@ -293,7 +293,7 @@ std::optional<Stop> stopOf(const std::vector<std::string>& fields)
     for (std::size_t i = 0; i < kRouteNumbers; ++i)
         if (std::from_chars(fields[i].data(), fields[i].data() + fields[i].size(), numbers[i]).ec != std::errc{})
             return std::nullopt;
-    if (numbers[0] < 0 || numbers[0] >= static_cast<double>(g_source.layers.size()))
+    if (!(numbers[0] >= 0 && numbers[0] < static_cast<double>(g_source.layers.size()))) // "nan" is read as a number: refused too
         return std::nullopt;
     Stop stop{static_cast<std::size_t>(numbers[0]), {}};
     Place& p = stop.place;

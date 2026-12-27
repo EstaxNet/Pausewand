@@ -322,6 +322,7 @@ using xm::detour::resumeAll;
 using xm::detour::suspendOthers;
 using xm::detour::writeCode;
 using xm::detour::writePatch;
+using xm::detour::Patched;
 
 // Already detoured by someone else (another of our modules, UE4SS...): the function starts with jmp [rip+disp32],
 // whose address sits in a slot, right after the jump or elsewhere (UE4SS). Their trampoline comes back right after
@@ -354,6 +355,7 @@ bool integerProperty(const std::string& type)
 
 // The one install error a later try may not get: a thread happened to be in ProcessEvent's first bytes 50 times.
 constexpr const char* kBusy = "error: a thread kept running the first bytes of ProcessEvent";
+constexpr const char* kRefused = "error: the first bytes of ProcessEvent cannot be written";
 constexpr const char* kNotTaken = "error: the game thread did not run the call within 3 s (game paused or loading?)";
 
 } // namespace
@@ -418,12 +420,13 @@ std::string install(const xm::unreal::Reader& ue, int slot)
 
     g_gameThread = mainThread();
     g_original = reinterpret_cast<ProcessEvent>(trampoline);
-    if (writePatch(target, patch, length))
+    const Patched patched = writePatch(target, patch, length);
+    if (patched == Patched::Written)
         return std::format("ok, ProcessEvent 0x{:X} detoured ({} bytes moved), game thread {}", target, length, g_gameThread);
     g_original = nullptr;
     VirtualFree(trampoline, 0, MEM_RELEASE);
     xm::detour::releaseRelay(relay);
-    return kBusy;
+    return patched == Patched::Busy ? kBusy : kRefused;
 }
 
 // Whether `pending` is done within `ms` milliseconds: woken by the game thread as soon as it is (WaitOnAddress).
@@ -620,9 +623,9 @@ constexpr auto kThunks = thunks(std::make_integer_sequence<int, kMaxAnswers>{});
 
 } // namespace
 
-bool patchCode(std::uintptr_t at, const std::uint8_t* bytes, std::size_t size)
+Patched patchCode(std::uintptr_t at, const std::uint8_t* bytes, std::size_t size)
 {
-    return at && executable(at) && writePatch(at, bytes, size);
+    return at && executable(at) ? writePatch(at, bytes, size) : Patched::Refused;
 }
 
 bool answer(std::uintptr_t function, std::uint64_t value, int size, const bool* active)

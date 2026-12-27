@@ -623,7 +623,6 @@ mappage::Snapshot snapshot()
     return {g_player, g_playerLayer, g_playerDirect, g_places, std::move(names)};
 }
 
-// A place clicked twice: the character moved there on the worker, in the layer's map.
 // The map a layer's places are moved in: its line's, the dungeon's the character is in for the plan; none out of it.
 std::optional<std::uint32_t> mapOf(std::size_t layer)
 {
@@ -633,6 +632,7 @@ std::optional<std::uint32_t> mapOf(std::size_t layer)
     return g_dungeonArea ? std::optional(*g_dungeonArea >> kMapShift) : std::nullopt;
 }
 
+// A place clicked twice: the character moved there on the worker, in the layer's map.
 void go(std::size_t layer, const mappage::Place& place)
 {
     const auto map = mapOf(layer);

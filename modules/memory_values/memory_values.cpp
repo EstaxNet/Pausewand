@@ -269,6 +269,7 @@ struct PatchState {
     bool on = false;                    // the menu's switch (read through atomic_ref)
     bool applied = false;               // the worker's: the line's bytes are in the code
     bool looked = false;                // the worker's: the switch seen once, as the game starts
+    bool refused = false;               // the worker's: the code cannot be written, not tried again until the switch goes back
     std::vector<std::uint8_t> original; // the worker's: the code's own bytes, read before the first write
 };
 std::unique_ptr<PatchState[]> g_patches;
@@ -281,6 +282,8 @@ void applyPatches()
         const bool on = std::atomic_ref(g_patches[switchOf(g_manifest->patches, i)].on).load() && (!line.menuOpen || g_menuHolds);
         const bool first = !std::exchange(state.looked, true);
         if (on == state.applied)
+            state.refused = false;
+        if (on == state.applied || state.refused)
             continue;
         const auto at = addressOf(line.place);
         if (!at)
@@ -297,9 +300,13 @@ void applyPatches()
             }
         }
         const std::vector<std::uint8_t>& bytes = on ? line.bytes : state.original;
-        if (xm::detour::writePatch(*at, bytes.data(), bytes.size())) {
+        const xm::detour::Patched patched = xm::detour::writePatch(*at, bytes.data(), bytes.size());
+        if (patched == xm::detour::Patched::Written) {
             state.applied = on;
             say(std::format("patch {}: {}", line.label, on ? "written" : "given back"));
+        } else if (patched == xm::detour::Patched::Refused) {
+            state.refused = true;
+            say(std::format("patch {}: the game's code cannot be written", line.label));
         }
     }
 }

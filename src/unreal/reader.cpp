@@ -400,11 +400,7 @@ std::uintptr_t Reader::superOf(std::uintptr_t structure) const
 
 bool Reader::isA(std::uintptr_t object, std::string_view className) const
 {
-    std::uintptr_t structure = classOf(object);
-    for (int depth = 0; structure && depth < kMaxClassDepth; ++depth, structure = superOf(structure))
-        if (nameOf(structure) == className)
-            return true;
-    return false;
+    return firstOfChain(classOf(object), [&](std::uintptr_t structure) { return nameOf(structure) == className; }) != 0;
 }
 
 bool Reader::isClass(std::uintptr_t object) const
@@ -675,20 +671,21 @@ std::vector<std::uintptr_t> Reader::functions(std::uintptr_t structure) const
 
 std::uintptr_t Reader::findFunction(std::uintptr_t structure, std::string_view name) const
 {
-    for (int depth = 0; structure && depth < kMaxClassDepth; ++depth, structure = superOf(structure))
-        for (const std::uintptr_t function : functions(structure))
-            if (nameOf(function) == name)
-                return function;
-    return 0;
+    std::uintptr_t found = 0;
+    firstOfChain(structure, [&](std::uintptr_t declaring) {
+        const auto declared = functions(declaring);
+        const auto named = std::ranges::find_if(declared, [&](std::uintptr_t function) { return nameOf(function) == name; });
+        if (named != declared.end())
+            found = *named;
+        return found != 0;
+    });
+    return found;
 }
 
 std::int32_t Reader::offsetOf(std::uintptr_t structure, std::string_view field) const
 {
-    for (int depth = 0; structure && depth < kMaxClassDepth; ++depth, structure = superOf(structure))
-        for (const Field& candidate : fields(structure))
-            if (candidate.name == field)
-                return candidate.offset;
-    return -1;
+    const auto found = fieldWhere(structure, [&](const Field& candidate) { return candidate.name == field; });
+    return found ? found->offset : -1;
 }
 
 // The Pawn field is looked up from the controller's own class: a game may have another class named "Controller"

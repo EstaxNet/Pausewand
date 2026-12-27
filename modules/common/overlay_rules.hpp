@@ -38,6 +38,12 @@ struct Point {
     bool pinned = false;     // the map's marker: its arrow always
 };
 
+// Whether a point's place is numbers: one the game had not set yet is not, and nothing can be sorted by its distance.
+inline bool placed(const Point& point)
+{
+    return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
+}
+
 // How far `point` is from `place`.
 inline double metresFrom(const Place& place, const Point& point)
 {
@@ -177,7 +183,7 @@ private:
     {
         const double nearEnough = read.range - kGoneMarginMetres;
         for (const Point& point : before_) {
-            if (point.id.empty() || !read.lines[point.line] || !linesBefore_[point.line] || metresFrom(here_, point) > nearEnough ||
+            if (point.id.empty() || !placed(point) || !read.lines[point.line] || !linesBefore_[point.line] || metresFrom(here_, point) > nearEnough ||
                 metresFrom(read.here, point) > nearEnough)
                 continue;
             if (std::ranges::none_of(read.points, [&](const Point& p) { return p.id == point.id; }))

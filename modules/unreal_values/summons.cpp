@@ -189,10 +189,7 @@ bool isCharacter(const xm::unreal::Reader& ue, std::uintptr_t object)
     if (const auto known = byClass.find(structure); known != byClass.end() && known->second.first == classIndex)
         return known->second.second;
     const std::uintptr_t pawn = objects::classNamed(ue, *g_host, "Pawn");
-    bool character = false;
-    int depth = 0;
-    for (std::uintptr_t c = structure; pawn && c && !character && depth < xm::unreal::kMaxClassDepth; c = ue.superOf(c), ++depth)
-        character = c == pawn;
+    const bool character = pawn && ue.firstOfChain(structure, [&](std::uintptr_t c) { return c == pawn; });
     byClass[structure] = {classIndex, character};
     return character;
 }

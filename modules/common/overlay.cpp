@@ -21,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -139,6 +140,8 @@ void followGoal()
 // What a look found, kept for the drawing and the sounds, its enemies given to the minimap. The thread it was read on.
 void take(const Asked& asked, Look look)
 {
+    const std::vector<Point> read = look.points; // the session's: a thing without a place this time is still there
+    std::erase_if(look.points, std::not_fn(placed));
     const auto centre = look.here ? look.here : cameraPlace();
     const auto nearest = [&](bool Point::*kind) { // metres to the closest of a kind, -1 none
         float best = -1;
@@ -155,7 +158,7 @@ void take(const Asked& asked, Look look)
     mappage::foes(std::move(foes));
     const std::lock_guard lock(g_lock);
     if (asked.points && centre)
-        g_session.next({look.points, look.read, *centre, asked.range, asked.minimum, nowMs(), look.done});
+        g_session.next({read, look.read, *centre, asked.range, asked.minimum, nowMs(), look.done});
     g_points = std::move(look.points);
     g_here = look.here;
     g_treasureMetres = treasure;

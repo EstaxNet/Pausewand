@@ -8,6 +8,7 @@
 // queued by the pipe, then the game's own. Creator tool: the detour stays until the game exits.
 // Also what is done in-process to the game's objects outside a call: keeping one from garbage collection.
 
+#include "core/detour.hpp"
 #include "unreal/reader.hpp"
 #include "unreal/location.hpp"
 
@@ -87,8 +88,8 @@ std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<v
 std::string callForEach(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t object, std::uintptr_t function,
                         const std::vector<std::vector<std::string>>& argLists, std::vector<std::vector<std::uint8_t>>& blocks);
 // Writes `size` bytes of code at `at` (a function's first bytes), every other thread suspended, once none of them is
-// running those bytes; false if it cannot (not executable code, or a thread kept running them).
-bool patchCode(std::uintptr_t at, const std::uint8_t* bytes, std::size_t size);
+// running those bytes; Busy if a thread kept running them, Refused if it cannot (not executable code, or kept read-only).
+xm::detour::Patched patchCode(std::uintptr_t at, const std::uint8_t* bytes, std::size_t size);
 // Counters of the detour, to check that it runs and on which thread.
 std::string stats();
 

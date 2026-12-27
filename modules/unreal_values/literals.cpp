@@ -11,6 +11,7 @@
 #include "factor_rows.hpp"
 #include "objects.hpp"
 #include "switch_groups.hpp"
+#include "core/amount.hpp"
 #include "unreal/calls.hpp"
 #include "../common/module.hpp"
 
@@ -21,7 +22,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <cmath>
 #include <cstring>
 #include <deque>
 #include <format>
@@ -122,7 +122,7 @@ std::uint32_t numberBytes(const xm::ManifestLiteral& line, float factor, bool wh
 {
     const float own = whole ? static_cast<float>(std::bit_cast<std::int32_t>(original)) : std::bit_cast<float>(original);
     const float value = line.number ? *line.number : own * factor;
-    return whole ? std::bit_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(value))) : std::bit_cast<std::uint32_t>(value);
+    return whole ? std::bit_cast<std::uint32_t>(xm::wholeOf(value)) : std::bit_cast<std::uint32_t>(value);
 }
 
 std::string textOf(std::uint8_t opcode, std::uint32_t bytes)

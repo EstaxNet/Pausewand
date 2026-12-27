@@ -272,6 +272,14 @@ std::optional<ItemGroup> itemGroupOf(const syntax::Row& row, std::string& why)
 
 } // namespace
 
+bool Manifest::AddOn::has(std::uint32_t item, std::optional<std::uint32_t> icon) const
+{
+    const auto within = [](const std::vector<Range>& ranges, std::uint32_t n) {
+        return std::ranges::any_of(ranges, [n](const Range& range) { return range.first <= n && n <= range.second; });
+    };
+    return within(items, item) || (icon && within(icons, *icon));
+}
+
 bool Manifest::drawsMap(std::uint32_t map) const
 {
     return std::ranges::any_of(worldMaps, [map](const WorldMap& line) { return line.area == map || std::ranges::contains(line.only, map); });
@@ -1112,6 +1120,38 @@ std::optional<std::uint32_t> takeHex(std::vector<std::string>& words, std::strin
     return text ? wholeNumber<std::uint32_t>(*text, 16) : std::nullopt;
 }
 
+// Whole numbers and ranges of them, "3,10-19", in that base; none when one does not read or ends before it starts.
+std::optional<std::vector<Manifest::AddOn::Range>> rangesOf(const std::string& text, int base)
+{
+    const auto parts = syntax::commaParts(text);
+    if (!parts)
+        return std::nullopt;
+    std::vector<Manifest::AddOn::Range> ranges;
+    for (const std::string_view part : *parts) {
+        const std::size_t dash = part.find('-');
+        const auto first = wholeNumber<std::uint32_t>(part.substr(0, dash), base);
+        const auto last = dash == std::string_view::npos ? first : wholeNumber<std::uint32_t>(part.substr(dash + 1), base);
+        if (!first || !last || *last < *first)
+            return std::nullopt;
+        ranges.emplace_back(*first, *last);
+    }
+    return ranges;
+}
+
+// A give line's addon=, icons= and ids=, taken out of its words: false when one is wrong or misses the others.
+bool takeAddOn(std::vector<std::string>& words, std::optional<Manifest::AddOn>& addOn)
+{
+    const auto app = takeOption(words, "addon"), icons = takeOption(words, "icons"), items = takeOption(words, "ids");
+    if (!app)
+        return !icons && !items;
+    const auto number = wholeNumber<std::uint32_t>(*app);
+    const auto byIcon = rangesOf(icons.value_or(""), 10), byItem = rangesOf(items.value_or(""), 16);
+    if (!number || (!icons && !items) || (icons && !byIcon) || (items && !byItem))
+        return false;
+    addOn = Manifest::AddOn{*number, byIcon.value_or(std::vector<Manifest::AddOn::Range>{}), byItem.value_or(std::vector<Manifest::AddOn::Range>{})};
+    return true;
+}
+
 // An assets line, "<place> list=<hex> part=<hex> position=<hex>"; none when it does not read.
 std::optional<Assets> assetsOf(std::vector<std::string> words)
 {
@@ -1831,9 +1871,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::format("{} {}", key, kPlaceUsage));
             (key == "messages" ? manifest.messages : manifest.params) = *place;
         } else if (key == "give") {
-            const std::string usage = std::format("give <function> {}", kPlaceUsage);
+            const std::string usage = std::format("give <function> {} [addon=<n> [icons=<n>[-<n>],...] [ids=<hex>[-<hex>],...]]", kPlaceUsage);
             std::vector<std::string> words = syntax::wordsOf(rest);
-            if (words.size() < 2)
+            if (!takeAddOn(words, manifest.addOn) || words.size() < 2)
                 return bad(usage);
             manifest.giveFunction = words.front();
             words.erase(words.begin());

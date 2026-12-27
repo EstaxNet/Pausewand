@@ -18,6 +18,7 @@
 #include "../common/module.hpp"
 #include "../common/page_rows.hpp"
 
+#include "core/amount.hpp"
 #include "unreal/calls.hpp"
 
 #include <pausewand.h>
@@ -30,7 +31,6 @@
 #include <bit>
 #include <charconv>
 #include <chrono>
-#include <cmath>
 #include <cstring>
 #include <deque>
 #include <format>
@@ -185,12 +185,14 @@ std::uint64_t valueOf(Group& group, const Line& line, const Target& target, std:
             constexpr float kLeast = 1e-4f; // x0: next to nothing, and no infinite number given to the game
             return bitsOfFloat(floatOf(original) / std::max(times, kLeast));
         }
-        if (target.half)
-            return XMConvertFloatToHalf(XMConvertHalfToFloat(static_cast<HALF>(original)) * times);
+        if (target.half) {
+            constexpr float kMostHalf = 65504; // a half float's most: past it, an infinite number given to the game
+            return XMConvertFloatToHalf(std::clamp(XMConvertHalfToFloat(static_cast<HALF>(original)) * times, -kMostHalf, kMostHalf));
+        }
         if (target.wide)
             return std::bit_cast<std::uint64_t>(std::bit_cast<double>(original) * times);
         if (target.whole)
-            return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(static_cast<std::int32_t>(original) * times)));
+            return static_cast<std::uint32_t>(xm::wholeOf(static_cast<double>(static_cast<std::int32_t>(original)) * times));
         return bitsOfFloat(floatOf(original) * times);
     }
     return line.adds ? bitsOfFloat(floatOf(original) + degreesOf(group)) : target.value;
@@ -200,7 +202,7 @@ const std::vector<bool>& kindOf(Group& group, const xm::unreal::Reader& ue, std:
 {
     if (const auto known = group.kinds.find(structure); known != group.kinds.end())
         return known->second.lines;
-    const std::uintptr_t parent = depth < 64 ? ue.superOf(structure) : 0;
+    const std::uintptr_t parent = depth < xm::unreal::kMaxClassDepth ? ue.superOf(structure) : 0;
     std::vector<bool> kind = parent ? kindOf(group, ue, parent, depth + 1) : std::vector<bool>(group.lines.size());
     const std::string name = ue.nameOf(structure);
     for (std::size_t l = 0; l < group.lines.size(); ++l)
@@ -366,12 +368,8 @@ Target targetOf(Line& line, const xm::unreal::Reader& ue, std::uintptr_t structu
     for (std::size_t start = 0; structure;) {
         const std::size_t dot = line.set.field.find('.', start);
         const std::string name = line.set.field.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
-        std::optional<xm::unreal::Field> found;
-        for (std::uintptr_t c = structure; c && !found; c = ue.superOf(c)) {
-            const auto fields = ue.fields(c);
-            if (const auto field = std::ranges::find(fields, name, &xm::unreal::Field::name); field != fields.end())
-                found = *field;
-        }
+        // Not objects::fieldOf: it keeps its answers by address, and a class freed by a load is read again here (forgetFreed).
+        const auto found = ue.fieldWhere(structure, [&](const auto& field) { return field.name == name; });
         if (!found)
             break;
         if (dot != std::string::npos) { // into the structure the field holds
@@ -753,10 +751,11 @@ void sayWalk(Group& group, long long ms)
 std::uint64_t ownOfTemplate(Group& group, const Line& line, const xm::unreal::Reader& ue, std::uintptr_t structure, const Target& target,
                             std::uint64_t now)
 {
-    for (std::uintptr_t parent = ue.superOf(structure); parent; parent = ue.superOf(parent))
-        if (const auto made = line.templates.find(parent); made != line.templates.end())
-            return now == bitsOf(target, valueOf(group, line, target, made->second)) ? made->second : now;
-    return now;
+    const std::uintptr_t parent = ue.firstOfChain(ue.superOf(structure), [&](std::uintptr_t c) { return line.templates.contains(c); });
+    if (!parent)
+        return now;
+    const std::uint64_t made = line.templates.at(parent);
+    return now == bitsOf(target, valueOf(group, line, target, made)) ? made : now;
 }
 
 // One walk of the object table for all the lines; the objects already set looked at first.

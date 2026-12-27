@@ -400,17 +400,16 @@ void findCursor(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     if (const std::uintptr_t structure = ue.classOf(controller); structure != knownClass) {
         knownClass = structure;
         offset = -1;
-        for (std::uintptr_t c = structure; c && offset < 0; c = ue.superOf(c)) {
+        ue.firstOfChain(structure, [&](std::uintptr_t c) {
             const auto fields = ue.fields(c);
             const auto cursor = std::ranges::find(fields, std::string("bShowMouseCursor"), &xm::unreal::Field::name);
             if (cursor == fields.end())
-                continue;
-            int rank = 0;
-            for (auto f = fields.begin(); f != cursor; ++f)
-                rank += f->type == "BoolProperty" && f->offset == cursor->offset;
+                return false;
+            const auto rank = std::ranges::count_if(fields.begin(), cursor, [&](const auto& f) { return f.type == "BoolProperty" && f.offset == cursor->offset; });
             offset = rank < 8 ? cursor->offset : -1;
             mask = static_cast<std::uint8_t>(1u << rank);
-        }
+            return offset >= 0;
+        });
     }
     g_cursorMask = mask;
     g_cursorAt = offset >= 0 ? controller + static_cast<std::uintptr_t>(offset) : 0;

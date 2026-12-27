@@ -113,12 +113,12 @@ struct Group {
     // "Class+" line names; 0 without one.
     std::uintptr_t lineClass(const xm::unreal::Reader& ue, std::uintptr_t objectClass) const
     {
-        std::uintptr_t parent = objectClass;
-        for (int depth = 0; parent && depth < xm::unreal::kMaxClassDepth; ++depth, parent = ue.superOf(parent))
+        return ue.firstOfChain(objectClass, [&](std::uintptr_t parent) {
             for (std::size_t i = 0; i < lineClasses.size(); ++i)
                 if (takes(i, parent, parent == objectClass))
-                    return parent;
-        return 0;
+                    return true;
+            return false;
+        });
     }
     // ">": its object not found then, or a call failed (each look walks a table, the objects' or the names')
     std::chrono::steady_clock::time_point missedAt;

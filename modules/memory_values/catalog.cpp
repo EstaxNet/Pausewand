@@ -15,6 +15,7 @@
 #include "../common/grid_refresh.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/pictures.hpp"
+#include "../common/steam_addon.hpp"
 #include "packed.hpp"
 #include "cry/pak.hpp"
 
@@ -78,7 +79,6 @@ void sayCatalogWaits(const std::string& why)
         say("catalog not read yet: " + why);
 }
 
-// The catalog from the game's tables and texts; none while they are not there yet (why said once).
 // The game's texts by category (the messages line's table), each read once, for one reading of the catalog.
 class GameTexts {
 public:
@@ -135,10 +135,11 @@ std::string fieldText(std::uintptr_t data, const std::optional<xm::memory::Table
     }
 }
 
-// A group's items among its table's rows: named, kept by its filters, a name once. Every named row also goes to
-// `names` (the Inventory page's), its group the first items line keeping it.
-void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTexts& texts, std::vector<Item>& items,
-              std::unordered_map<std::uint32_t, Item>& names)
+// A group's items among its table's rows: named, kept by its filters, a name once, none of `missing` (an add-on the player
+// does not have; null: none). Every named row also goes to `names` (the Inventory page's), its group the first items line
+// keeping it.
+void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTexts& texts, const xm::memory::Manifest::AddOn* missing,
+              std::vector<Item>& items, std::unordered_map<std::uint32_t, Item>& names)
 {
     std::set<std::u16string> seen; // a name twice in a group: one tile
     for (const auto& [id, data] : rows) {
@@ -159,6 +160,8 @@ void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTex
             continue;
         if (known.group.empty())
             known.group = group.group; // a leveled one too: carried, it shows on the Inventory page
+        if (missing && missing->has(item.id, item.icon))
+            continue;
         if ((group.noLevels && xm::memory::leveled(*name)) || !seen.insert(*name).second)
             continue;
         item.group = group.group;
@@ -166,6 +169,7 @@ void addGroup(const xm::memory::ItemGroup& group, const ParamRows& rows, GameTex
     }
 }
 
+// The catalog from the game's tables and texts; none while they are not there yet (why said once).
 std::optional<std::pair<std::vector<Item>, std::unordered_map<std::uint32_t, Item>>> readCatalog()
 {
     const xm::memory::Manifest& manifest = *g_manifest;
@@ -177,6 +181,8 @@ std::optional<std::pair<std::vector<Item>, std::unordered_map<std::uint32_t, Ite
         return std::nullopt;
     }
     GameTexts texts(*table);
+    const bool hasAddOn = manifest.addOn && xm::modules::steamAddOnInstalled(manifest.addOn->app);
+    const xm::memory::Manifest::AddOn* missing = manifest.addOn && !hasAddOn ? &*manifest.addOn : nullptr;
     std::vector<Item> items;
     std::unordered_map<std::uint32_t, Item> names;
     for (const xm::memory::ItemGroup& group : manifest.items) {
@@ -189,8 +195,10 @@ std::optional<std::pair<std::vector<Item>, std::unordered_map<std::uint32_t, Ite
             sayCatalogWaits(std::format("no texts in category {}", group.names.front()));
             return std::nullopt;
         }
-        addGroup(group, *rows, texts, items, names);
+        addGroup(group, *rows, texts, missing, items, names);
     }
+    if (manifest.addOn)
+        say(std::format("the add-on {} {}", manifest.addOn->app, hasAddOn ? "is installed: its items offered" : "is not there: its items left out"));
     return std::pair{std::move(items), std::move(names)};
 }
 
@@ -556,7 +564,7 @@ void keepSummon(void* first)
 // ---- Foes (foes and foesummon lines): a character of the maps summoned through a spirit's own summon, its ash's row
 // holding the foe's character and AI for the summon; hostile as the game made it, or an ally (the World page's switch).
 
-bool g_foesAllied = false; // the switch: written by the menu, read on the game's thread
+bool g_foesAllied = false; // the switch: written by the menu, read on the game's thread (through atomic_ref)
 constexpr auto kFoeLoads = std::chrono::seconds(10); // of the game running: the ash's row given back after it, the foe made by then
 
 // What a foe's summon changed, given back on the game's thread (its own fields' values before).
@@ -605,7 +613,7 @@ void summonFoe(const Summonable& through)
         g_host->notify(xm::trf("{} cannot be summoned", through.foe->name).c_str());
         return;
     }
-    const bool ally = g_foesAllied;
+    const bool ally = std::atomic_ref(g_foesAllied).load();
     g_foeChange = FoeChange{*buddy, ally ? *npc : 0, *buddyNpc, *buddyThink, *team};
     writeBytes(*buddy + line.buddyNpc, &through.foe->npc, sizeof(std::uint32_t));
     writeBytes(*buddy + line.buddyThink, &through.foe->think, sizeof(std::uint32_t));
@@ -788,7 +796,7 @@ std::optional<Item> carriedItem(const std::unordered_map<std::uint32_t, Item>& n
     return item;
 }
 
-// The entries carried, named; none while they cannot be read.
+// An entry of the game's list.
 struct Entry {
     std::uint32_t id = 0, quantity = 0;
 };
@@ -836,6 +844,7 @@ std::optional<std::uint64_t> heldQuantity(std::uint32_t id)
     return total;
 }
 
+// The entries carried, named; none while they cannot be read.
 std::optional<std::vector<Held>> readEntries(const std::unordered_map<std::uint32_t, Item>& names)
 {
     const auto entries = entriesOf(g_manifest->inventory->entries, *g_manifest->inventoryCount);

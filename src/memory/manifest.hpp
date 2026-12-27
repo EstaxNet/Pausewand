@@ -89,6 +89,9 @@
 //                                       one switch (a table each)
 //     give <function> <place>           gives items: the base's function (+code) called with the pointer the place
 //                                       holds, a request (1, the item, its quantity, -1, -1), a word to write and 0
+//          [addon=<n> [icons=<n>[-<n>],...] [ids=<hex>[-<hex>],...]]   the Add items page keeps the items of the game's
+//                                       paid add-on of that number on Steam to who owns it and has it installed: those
+//                                       whose picture's number (icon=), or whose own (kind and row), is one of these
 //     archives <name>...                the game's archives beside its executable, each an index (<name>.bhd) whose blocks
 //                                       its RSA public key (PEM, in the executable: tried in turn) decrypts, and its data
 //                                       (<name>.bdt)
@@ -577,6 +580,14 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<ItemGroup> items;          // items lines, in the page's order
     std::string giveFunction;               // the give line's base (+code)
     std::optional<Place> giveManager;       // and its place
+    // The give line's addon=: the items of a paid add-on of the game's, offered only to who has it.
+    struct AddOn {
+        using Range = std::pair<std::uint32_t, std::uint32_t>; // both ends in
+        std::uint32_t app = 0;          // its number on Steam
+        std::vector<Range> icons, items; // its items: by their picture's number, by their own (kind and row)
+        bool has(std::uint32_t item, std::optional<std::uint32_t> icon) const;
+    };
+    std::optional<AddOn> addOn;
     bool catalog() const { return messages && params && giveManager && !items.empty(); }
     struct Inventory {
         Place entries;

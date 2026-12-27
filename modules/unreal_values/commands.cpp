@@ -138,43 +138,27 @@ std::optional<std::string> readField(const xm::unreal::Reader& ue, std::uintptr_
 {
     std::string spaced = name;
     std::ranges::replace(spaced, '_', ' ');
-    // Bounded: a class read wrongly, or pointing to itself, would keep the holder's thread here forever.
-    std::uintptr_t structure = ue.classOf(object);
-    for (int depth = 0; structure && depth < xm::unreal::kMaxClassDepth; ++depth, structure = ue.superOf(structure))
-        for (const auto& f : ue.fields(structure)) {
-            if (f.name != name && f.name != spaced)
-                continue;
-            // A field read wrongly, or a value that cannot be read (the character gone): said, never shown as 0.
-            const std::string unreadable = f.name + ": unreadable";
-            if (f.offset < 0)
-                return unreadable;
-            const std::uintptr_t at = object + static_cast<std::uintptr_t>(f.offset);
-            if (f.type == "IntProperty") {
-                std::int32_t v = 0;
-                if (!g_host->read(at, &v, 4))
-                    return unreadable;
-                result = std::to_string(v);
-            } else if (f.type == "FloatProperty") {
-                float v = 0;
-                if (!g_host->read(at, &v, 4))
-                    return unreadable;
-                result = xm::unreal::decimal(v);
-            } else if (f.type == "DoubleProperty") {
-                double v = 0;
-                if (!g_host->read(at, &v, 8))
-                    return unreadable;
-                result = xm::unreal::decimal(v);
-            } else if (f.type == "StructProperty" && f.size == 16) { // a gameplay attribute: its current value
-                float v = 0;
-                if (!g_host->read(at + xm::unreal::kAttributeCurrentValue, &v, 4))
-                    return unreadable;
-                result = xm::unreal::decimal(v);
-            } else {
-                return f.name + ": " + f.type + " not shown";
-            }
-            return std::string{}; // shown (not nullopt: that says there is no such field)
-        }
-    return std::nullopt;
+    const auto field = ue.fieldWhere(ue.classOf(object), [&](const auto& f) { return f.name == name || f.name == spaced; });
+    if (!field)
+        return std::nullopt;
+    const xm::unreal::Field& f = *field;
+    // Its value there, as text; a field read wrongly, or a value that cannot be read (the character gone): said, never shown as 0.
+    const auto shown = [&]<class Value>(Value value, std::int32_t offset, auto text) -> std::string {
+        if (f.offset < 0 || !g_host->read(object + static_cast<std::uintptr_t>(offset), &value, sizeof(value)))
+            return f.name + ": unreadable";
+        result = text(value);
+        return {}; // not nullopt: that says there is no such field
+    };
+    const auto decimal = [](auto value) { return xm::unreal::decimal(value); };
+    if (f.type == "IntProperty")
+        return shown(std::int32_t{}, f.offset, [](std::int32_t value) { return std::to_string(value); });
+    if (f.type == "FloatProperty")
+        return shown(float{}, f.offset, decimal);
+    if (f.type == "DoubleProperty")
+        return shown(double{}, f.offset, decimal);
+    if (f.type == "StructProperty" && f.size == 16) // a gameplay attribute: its current value
+        return shown(float{}, f.offset + static_cast<std::int32_t>(xm::unreal::kAttributeCurrentValue), decimal);
+    return f.name + (f.offset < 0 ? ": unreadable" : ": " + f.type + " not shown");
 }
 
 // The return value of `function`, in the parameters the call filled, as text in `result`; unchanged for a type not shown.

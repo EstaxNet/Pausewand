@@ -27,6 +27,7 @@ constexpr std::size_t kRsaBlock = 256;   // an index's encrypted block: one RSA-
 constexpr std::size_t kRsaPlain = 255;   // what each gives: the block's value less its leading zero byte
 constexpr std::size_t kAesBlock = 16;
 constexpr std::size_t kMostIndex = 64u << 20; // no index is this large
+constexpr std::uint64_t kMostFile = 256u << 20; // nor a file, packed or not: a damaged size is refused before it is allocated
 
 // An RSA public key (PKCS#1 DER: modulus, exponent) as BCrypt imports it.
 struct RsaKey {
@@ -170,6 +171,8 @@ std::optional<std::vector<std::uint8_t>> readAll(const std::filesystem::path& fi
 // `size` bytes of `data` from `offset`; none when they are not there.
 std::optional<std::vector<std::uint8_t>> readAt(const std::filesystem::path& data, std::uint64_t offset, std::uint64_t size)
 {
+    if (size > kMostFile)
+        return std::nullopt;
     std::ifstream in(data, std::ios::binary);
     std::vector<std::uint8_t> bytes(size);
     if (!in.seekg(static_cast<std::streamoff>(offset)) ||
@@ -289,7 +292,7 @@ std::optional<std::vector<std::uint8_t>> unpack(const std::filesystem::path& fol
     constexpr std::string_view kOodleFormat = "KRAK", kZlibFormat = "DFLT";
     if (packed && packed->format == kZlibFormat)
         return cry::unzlib(packed->body, packed->size);
-    if (!packed || packed->format != kOodleFormat)
+    if (!packed || packed->format != kOodleFormat || packed->size > kMostFile)
         return std::nullopt;
     // The game's own Oodle library, loaded once from its folder.
     using Decompress = long long (*)(const void* in, long long inSize, void* out, long long outSize, int fuzzSafe, int checkCrc,

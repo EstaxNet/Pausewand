@@ -1051,8 +1051,6 @@ std::vector<Item> catalogIn(const std::unordered_map<std::uint32_t, std::string>
     return items;
 }
 
-// On the worker. Whatever the game's files hold, it ends: a damaged file (an allocation it asks for, a read that fails)
-// leaves the page empty rather than ending the game, and the page asks again only when the language changes.
 // The creatures the manifest offers, by their names in the texts (one the texts lack is left out, said).
 std::vector<Item> creaturesIn(const std::unordered_map<std::uint32_t, std::string>& texts)
 {
@@ -1065,6 +1063,8 @@ std::vector<Item> creaturesIn(const std::unordered_map<std::uint32_t, std::strin
     return creatures;
 }
 
+// On the worker. Whatever the game's files hold, it ends: a damaged file (an allocation it asks for, a read that fails)
+// leaves the page empty rather than ending the game, and the page asks again only when the language changes.
 void readCatalog(const std::string& language)
 {
     std::vector<Item> items, creatures;

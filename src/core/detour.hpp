@@ -15,7 +15,8 @@ namespace xm::detour {
 inline constexpr std::uint8_t kJumpAbsolute[6] = {0xFF, 0x25, 0, 0, 0, 0};             // jmp [rip+0], address follows
 inline constexpr std::uint8_t kCallAbsolute[8] = {0xFF, 0x15, 2, 0, 0, 0, 0xEB, 8}; // call [rip+2]; jmp over the address
 
-// Suspends every other thread; false (all resumed by the caller) if one is executing the bytes about to be replaced.
+// Suspends every other thread; false if one is executing the bytes about to be replaced, or if they could not be listed.
+// The caller resumes them either way (resumeAll).
 using Thread = void*; // a HANDLE (windows.h left out of this header: its min and max macros)
 bool suspendOthers(std::uintptr_t begin, std::size_t size, Thread* threads, int& count, int capacity);
 void resumeAll(Thread* threads, int count);
@@ -54,8 +55,9 @@ void patchToRelay(std::uintptr_t target, const Relay& relay, std::uint8_t (&patc
 std::string buildTrampoline(const std::uint8_t* code, std::size_t size, std::uintptr_t target, std::size_t patchSize,
                             std::uint8_t* trampoline, std::size_t& length);
 // Writes `patch` over the first `length` bytes at `target`, all other threads suspended, once none of them is running
-// those bytes. False if one kept running them.
-bool writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t length);
+// those bytes. Busy: one kept running them, a later try may pass; Refused: Windows keeps them read-only, none will.
+enum class Patched { Written, Busy, Refused };
+Patched writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t length);
 
 // Makes the game's function at `target` call `before()` first, on the thread that calls it, then run as it was: its
 // arguments (integer and floating) untouched. For the process's life. "" on success, else what failed.
