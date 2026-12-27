@@ -53,6 +53,12 @@
 //                                       function on each component of that class in the engine's pool, which starts at
 //                                       the place, but those whose byte at done= is set already, or whose byte at open=
 //                                       is not (every place of the map made known, but those the game keeps closed)
+//     button [world] <label> forget=<hex> learnt=<hex>,<hex> skills=<hex>,<hex> node=<hex>,<hex> bought=<hex> kind=<hex>
+//                                       kinds=<n>,... <place>   a button forgetting the skills bought with points, by the
+//                                       function at that offset in the virtual functions of what keeps those learnt; from the
+//                                       object at the place, the pointer to it then its tree, the pointer to the manager then
+//                                       its list of skills; before a node, a skill's number and how it was learnt (0: bought);
+//                                       in a skill, the byte set when points buy it, and its kind, one of kinds=
 //     amount <label> default=<n> call=<hex> [with=<n>] at=<hex> <place> [+gain]   an amount typed on the Player page: the
 //                                       object at the place asked to add it by the function at that offset in its virtual
 //                                       functions, called with it, `with` (0) and an empty text; at=, the int in it that
@@ -142,6 +148,19 @@ struct Each {
     std::size_t done = 0, open = 0; // a byte of each: left out when done's is set already, or open's is not (0: not read)
 };
 
+// The skills bought with points forgotten, those the story gave kept; the game counts the points left by itself.
+struct Forget {
+    struct Held {
+        std::size_t holder = 0, in = 0; // from the object at the button's place: the pointer to what holds it; then where in that
+    };
+    std::size_t call = 0;                   // of what holds the skills learnt: its virtual function forgetting one (its number, every level)
+    Held learnt;                            // the tree of the skills learnt
+    Held skills;                            // the list of every skill, by number
+    std::size_t number = 0, how = 0;        // before a node of the tree: the skill's number, how it was learnt (0: bought)
+    std::size_t bought = 0, kind = 0;       // in a skill: the byte set when points buy it, its kind
+    std::vector<int> kinds;                 // the kinds forgotten
+};
+
 struct Button {
     bool world = false; // on the World page
     std::string label;
@@ -151,7 +170,8 @@ struct Button {
     std::size_t call = 0;            // or else the object at `place` asked to do it: the offset of its virtual function
     std::optional<Order> order;      // or else
     std::optional<Each> each;        // or else
-    memory::Place place;             // of the last three
+    std::optional<Forget> forget;    // or else
+    memory::Place place;             // of a call or forget
 };
 
 struct Clock {

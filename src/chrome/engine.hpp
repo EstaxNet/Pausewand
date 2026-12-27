@@ -86,6 +86,8 @@ bool callWith(std::uintptr_t function, std::uintptr_t ask, const std::function<s
 // The game's function at `function` called on each component of the class in the engine's pool at `pool`, but those
 // done= and open= leave out. False too when the pool holds none of that class.
 bool callOnAll(std::uintptr_t function, const std::function<std::uintptr_t()>& pool, const Each& each, std::string& why);
+// The skills bought with points forgotten through the game's own function. False too when there is none.
+bool forgetBought(const Forget& line, const std::function<std::uintptr_t()>& object, std::string& why);
 // `amount` added through the object's own function (an amount line): `added` is what was, what there is kept from 0 up.
 bool addAmount(const Amount& line, const std::function<std::uintptr_t()>& object, int amount, int& added, std::string& why);
 

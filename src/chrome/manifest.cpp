@@ -241,7 +241,8 @@ std::optional<Carried> carriedOf(const std::string& rest, std::string& why)
 
 constexpr const char* kButtonUsage = "button [world] <label> [pick=time|weather] hour=<0-24>|weather=<name>, "
                                      "or button [world] <label> call=<hex>|call=<function> with=<n> [ask=<function>]|"
-                                     "call=<function> all=<class> [done=<hex>] [open=<hex>] <base>[+<hex>] [<hex>...]";
+                                     "call=<function> all=<class> [done=<hex>] [open=<hex>]|forget=<hex> learnt=<hex>,<hex> skills=<hex>,<hex> "
+                                     "node=<hex>,<hex> bought=<hex> kind=<hex> kinds=<n>,... <base>[+<hex>] [<hex>...]";
 
 // A button's call=<function> with=<n> [ask=<function>]; none when they do not read.
 std::optional<Order> orderOf(const syntax::Setting& line)
@@ -261,6 +262,25 @@ std::optional<Each> eachOf(const syntax::Setting& line)
     return known && named && offset("done", each.done) && offset("open", each.open) ? std::optional(each) : std::nullopt;
 }
 
+// A button's forget= and the options that go with it; none when they do not read.
+std::optional<Forget> forgetOf(const syntax::Setting& line)
+{
+    Forget forget;
+    const auto offset = [&](const char* name, std::size_t& at) { return readNumber(line.option(name), at, 16); };
+    const auto two = [&](const char* name, std::size_t& first, std::size_t& second) {
+        const std::vector<std::string> both = syntax::listed(line, name);
+        return both.size() == 2 && readNumber(both[0], first, 16) && readNumber(both[1], second, 16);
+    };
+    for (const std::string& kind : syntax::listed(line, "kinds"))
+        if (!readNumber(kind, forget.kinds.emplace_back()))
+            return std::nullopt;
+    constexpr std::size_t kOptions = 7; // each of them, and no other
+    const bool reads = line.options.size() == kOptions && offset("forget", forget.call) && offset("bought", forget.bought) && offset("kind", forget.kind) &&
+                       two("learnt", forget.learnt.holder, forget.learnt.in) && two("skills", forget.skills.holder, forget.skills.in) &&
+                       two("node", forget.number, forget.how);
+    return reads && forget.call && isVirtual(forget.call) && !forget.kinds.empty() ? std::optional(std::move(forget)) : std::nullopt;
+}
+
 // `button` calling a function with what lies at the place, the words left on its line; none when they do not read.
 std::optional<Button> callButton(const syntax::Setting& line, Button button)
 {
@@ -269,7 +289,9 @@ std::optional<Button> callButton(const syntax::Setting& line, Button button)
         return std::nullopt;
     button.place = *place;
     bool reads = false;
-    if (line.options.contains("all"))
+    if (line.options.contains("forget"))
+        reads = (button.forget = forgetOf(line)).has_value();
+    else if (line.options.contains("all"))
         reads = (button.each = eachOf(line)).has_value();
     else if (line.options.contains("with"))
         reads = (button.order = orderOf(line)).has_value();
@@ -291,7 +313,7 @@ std::optional<Button> buttonOf(const std::string& rest, std::string& why)
         return std::nullopt;
     Button button{world, line->words.front()};
     line->words.erase(line->words.begin()); // left: the place of a call
-    if (line->options.contains("call"))
+    if (line->options.contains("call") || line->options.contains("forget"))
         return callButton(*line, std::move(button));
     if (!line->words.empty())
         return std::nullopt;

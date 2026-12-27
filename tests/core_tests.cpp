@@ -64,6 +64,7 @@
 #include "core/amount.hpp"
 #include "core/class_layout.hpp"
 #include "core/tick_queue.hpp"
+#include "core/tree_nodes.hpp"
 #include "unreal/attachment.hpp"
 #include "unreal/outline.hpp"
 #include "unreal/containers.hpp"
@@ -5344,6 +5345,19 @@ static void chromeManifest()
     CHECK(every && every->buttons[0].each->done == 0x2A && every->buttons[0].each->open == 0x3C);
     CHECK(every && every->buttons[0].place.hops == std::vector<std::uint32_t>({0, 8}));
     CHECK(every && every->buttons[1].each->done == 0 && every->buttons[1].each->open == 0);
+    const std::string reset = "button Reset forget=48 learnt=10,20 skills=30,40 node=18,4 bought=5 kind=C kinds=1,2 World 0\n";
+    const auto forgets = withHero(reset);
+    CHECK(forgets && forgets->buttons[0].forget && !forgets->buttons[0].call && !forgets->buttons[0].each && !forgets->buttons[0].order);
+    if (forgets && forgets->buttons[0].forget) {
+        const auto& forget = *forgets->buttons[0].forget;
+        CHECK(forget.call == 0x48 && forget.learnt.holder == 0x10 && forget.learnt.in == 0x20 && forget.skills.holder == 0x30 && forget.skills.in == 0x40);
+        CHECK(forget.number == 0x18 && forget.how == 4 && forget.bought == 5 && forget.kind == 0xC && forget.kinds == std::vector<int>({1, 2}));
+    }
+    for (const auto& [from, to] : {std::pair{"forget=48", "forget=4"}, {"forget=48", "forget=0"}, {"learnt=10,20", "learnt=10"}, {"skills=30,40", "skills=30,x"}, {"node=18,4", "node=18,4,2"},
+                                   {"bought=5 ", ""}, {"kind=C", "kind=G"}, {"kinds=1,2", "kinds=1,x"}, {"kinds=1,2", "call=50"}}) {
+        std::string wrong = reset;
+        CHECK(!withHero(wrong.replace(wrong.find(from), std::strlen(from), to)) && !error.empty());
+    }
     const auto kept = withHero("button world Keep call=Move with=7 ask=Hero World 0 8\nbutton Go call=Move with=0 World 0\n");
     CHECK(kept && kept->buttons[0].order && !kept->buttons[0].each && !kept->buttons[0].call);
     CHECK(kept && kept->buttons[0].order->function == "Move" && kept->buttons[0].order->ask == "Hero" && kept->buttons[0].order->with == 7);
@@ -5552,6 +5566,18 @@ static void classLayout()
     CHECK(xm::class_layout::classOf(first) == "WholeObject" && xm::class_layout::classOf(second) == "WholeObject" && xm::class_layout::classOf(0).empty());
     CHECK(xm::class_layout::startsObject(first) && !xm::class_layout::startsObject(second) && !xm::class_layout::startsObject(0));
     CHECK(xm::class_layout::baseOf(second, "Unknown") == 0 && xm::class_layout::baseOf(0, "FirstPart") == 0);
+}
+
+static void treeOfNodes()
+{
+    xm::TreeSides leaf, low{.right = reinterpret_cast<std::uintptr_t>(&leaf)}, high;
+    const xm::TreeSides top{.left = reinterpret_cast<std::uintptr_t>(&low), .right = reinterpret_cast<std::uintptr_t>(&high)};
+    const auto root = reinterpret_cast<std::uintptr_t>(&top);
+    const auto nodes = xm::treeNodes(root, 10);
+    CHECK(nodes.size() == 4 && std::set(nodes.begin(), nodes.end()).size() == 4 && nodes.front() == root);
+    CHECK(xm::treeNodes(root, 2).size() == 2 && xm::treeNodes(0, 10).empty());
+    leaf.left = root; // a tree going round, changed while it was read
+    CHECK(xm::treeNodes(root, 10).size() == 10);
 }
 
 static void red3Manifest()
@@ -6980,6 +7006,7 @@ int main()
     fieldOfViewBlend();
     sdkFieldsAdded();
     manifestSyntax();
+    treeOfNodes();
     red3Manifest();
     memoryManifest();
     memoryMapFiles();

@@ -434,6 +434,8 @@ bool act(const xm::chrome::Button& line, std::string& why)
         const std::uintptr_t function = functionNamed(line.each->function, why);
         return function && xm::chrome::callOnAll(function, whereIs(line.place), *line.each, why);
     }
+    if (line.forget)
+        return xm::chrome::forgetBought(*line.forget, whereIs(line.place), why);
     if (line.order) {
         const std::uintptr_t function = functionNamed(line.order->function, why);
         const std::uintptr_t ask = line.order->ask.empty() ? 0 : functionNamed(line.order->ask, why);

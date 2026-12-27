@@ -12,6 +12,7 @@
 #include "core/own_memory.hpp"
 #include "core/pattern.hpp"
 #include "core/tick_queue.hpp"
+#include "core/tree_nodes.hpp"
 #include "core/utf16_text.hpp"
 
 #include <windows.h>
@@ -552,6 +553,31 @@ struct Component {
     std::uintptr_t table = 0; // its virtual functions when found: others there since, the slot is another component's
 };
 
+// The pointer at an offset of an object; 0 when it does not read, or without the object.
+std::uintptr_t pointerIn(std::uintptr_t object, std::size_t offset)
+{
+    return object ? readPointer(object + offset).value_or(0) : 0;
+}
+
+// The numbers of the skills learnt with points, of the kinds of a forget line: all read before any is forgotten, which
+// changes the tree.
+std::vector<std::int16_t> boughtSkills(const Forget& line, std::uintptr_t tree, std::uintptr_t skills)
+{
+    constexpr std::size_t kMostLearnt = 1000; // far above any game's skills
+    const auto withPoints = [&](std::int16_t number) {
+        const std::uintptr_t skill = number < 0 ? 0 : pointerIn(skills, number * sizeof(void*));
+        return skill && own_memory::readAs<std::uint8_t>(skill + line.bought).value_or(0) != 0 &&
+               std::ranges::contains(line.kinds, own_memory::readAs<std::int32_t>(skill + line.kind));
+    };
+    std::vector<std::int16_t> numbers;
+    for (const std::uintptr_t node : treeNodes(tree, kMostLearnt)) {
+        const auto number = own_memory::readAs<std::int16_t>(node - line.number);
+        if (number && own_memory::readAs<std::int32_t>(node - line.how) == 0 && withPoints(*number))
+            numbers.push_back(*number);
+    }
+    return numbers;
+}
+
 // The components of that class in the engine's pool: one block of memory they lie in side by side, each on a slot's start.
 std::vector<Component> componentsOf(std::uintptr_t pool, const std::string& type)
 {
@@ -607,6 +633,24 @@ bool callOnAll(std::uintptr_t function, const std::function<std::uintptr_t()>& p
                 faults += !guarded(call); // each apart: one the game cannot take leaves the others theirs
             }
             return faults ? std::format("a fault in the game's code, caught, for {} of {}; the others done", faults, components.size()) : "";
+        },
+        why);
+}
+
+bool forgetBought(const Forget& line, const std::function<std::uintptr_t()>& object, std::string& why)
+{
+    return withPlayer(
+        [&](const Player&) -> std::string {
+            const std::uintptr_t from = object();
+            const std::uintptr_t keeper = pointerIn(from, line.learnt.holder);
+            const std::uintptr_t skills = pointerIn(pointerIn(from, line.skills.holder), line.skills.in);
+            if (!keeper || !skills)
+                return "its object does not read";
+            const std::vector<std::int16_t> numbers = boughtSkills(line, pointerIn(keeper, line.learnt.in), skills);
+            constexpr int kEveryLevel = -1;
+            for (const std::int16_t number : numbers)
+                virtualOf<bool(Object, int number, int levels)>(keeper, line.call)(keeper, number, kEveryLevel);
+            return numbers.empty() ? "no skill bought with points" : "";
         },
         why);
 }
