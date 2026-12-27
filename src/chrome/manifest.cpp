@@ -385,31 +385,39 @@ std::optional<Button> buttonOf(const std::string& rest, std::string& why)
     return button;
 }
 
-constexpr const char* kWorldMapUsage = "worldmap <label> level=<name> tiles=<pack>:<texture with {n}> grid=<columns>x<rows> "
-                                       "area=<west>,<north>,<east>,<south> detail=<pixels a metre> levels=<n> tile=<pixels>, once";
+constexpr const char* kWorldMapUsage = "worldmap <label> level=<name> tiles=<pack>:<texture with {x} and {y}> grid=<columns>x<rows> "
+                                       "area=<left>,<top>,<right>,<bottom> detail=<pixels a metre> water=<height> levels=<n> tile=<pixels>, once";
 std::optional<WorldMap> worldMapOf(const std::string& rest, std::string& why)
 {
     const auto line = syntax::setting(rest, why);
-    if (!line || line->words.size() != 1 || !line->flags.empty() || line->options.size() != 7)
+    if (!line || line->words.size() != 1 || !line->flags.empty() || line->options.size() != 8)
         return std::nullopt;
     WorldMap map{.label = line->words.front(), .level = line->option("level")};
     const std::string grid = line->option("grid");
     const std::size_t x = grid.find('x');
     const std::vector<std::string> area = syntax::listed(*line, "area");
-    double* const edges[] = {&map.west, &map.north, &map.east, &map.south};
-    if (map.level.empty() || !syntax::halves(line->option("tiles"), map.pack, map.tiles) || !map.tiles.contains("{n}") ||
+    double* const edges[] = {&map.left, &map.top, &map.right, &map.bottom};
+    if (map.level.empty() || !syntax::halves(line->option("tiles"), map.pack, map.tiles) || !map.tiles.contains("{x}") || !map.tiles.contains("{y}") ||
         x == std::string::npos || !readNumber(std::string_view(grid).substr(0, x), map.columns) ||
         !readNumber(std::string_view(grid).substr(x + 1), map.rows) || area.size() != std::size(edges) || !readNumber(line->option("detail"), map.detail) ||
-        !readNumber(line->option("levels"), map.levels) || !readNumber(line->option("tile"), map.tile))
+        !readNumber(line->option("water"), map.water) || !readNumber(line->option("levels"), map.levels) || !readNumber(line->option("tile"), map.tile))
         return std::nullopt;
     for (std::size_t i = 0; i < area.size(); ++i)
         if (!readNumber(area[i], *edges[i]) || !std::isfinite(*edges[i]))
             return std::nullopt;
-    constexpr int kMostSquares = 64, kMostLevels = 8, kLeastTile = 64; // each way
+    constexpr int kMostSquares = 64, kMostLevels = 8, kLeastTile = 64, kMostHeight = 254; // each way; a height is a byte
+    constexpr double kMostPixels = 8192; // each way: drawn whole
     const auto within = [](int value, int least, int most) { return value >= least && value <= most; };
     if (!within(map.columns, 1, kMostSquares) || !within(map.rows, 1, kMostSquares) || !within(map.levels, 1, kMostLevels) || map.tile < kLeastTile ||
-        !(map.detail > 0) || !std::isfinite(map.detail) || map.east <= map.west || map.south <= map.north)
+        !within(map.water, 0, kMostHeight) || !(map.detail > 0) || map.right == map.left || map.bottom == map.top)
         return std::nullopt;
+    if (map.turned() != (map.bottom < map.top)) // seen from below
+        return std::nullopt;
+    if (!(map.width() * map.detail <= kMostPixels) || !(map.height() * map.detail <= kMostPixels) || map.pixelsAcross() < map.columns ||
+        map.pixelsDown() < map.rows)
+        return std::nullopt;
+    if (map.pixelsAcross() % map.columns || map.pixelsDown() % map.rows)
+        return why = "area= and detail= do not give each square of the grid whole pixels", std::nullopt;
     if (!syntax::tileFits(map.tile, std::vector<WorldMap>{}))
         return why = std::string(syntax::kTileUsage), std::nullopt;
     return map;

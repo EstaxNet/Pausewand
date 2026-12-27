@@ -34,11 +34,12 @@ const xm::chrome::Manifest* g_manifest = nullptr; // alive as long as the game
 Character g_character;
 std::optional<maptiles::Loader> g_loader;
 
-// The page's axes: x to the east, y the game's z, to the south; the map's own go up to the north.
+// Where the map shows x and y, the game's z: to the right and down, or half a turn of it.
 mappage::Point pointOf(double x, double y)
 {
     const xm::chrome::WorldMap& line = *g_manifest->worldMap;
-    return {(x - line.west) * line.detail, (line.south - y) * line.detail};
+    const double pixels = line.turned() ? -line.detail : line.detail;
+    return {(x - line.left) * pixels, (line.bottom - y) * pixels};
 }
 
 void run();
@@ -192,7 +193,7 @@ void add(const PwHost* host, PwPage* root, Character character, const xm::chrome
     g_map.giveTo(source);
     source.middle = [](std::size_t) {
         const xm::chrome::WorldMap& map = *g_manifest->worldMap;
-        return pointOf((map.west + map.east) / 2, (map.north + map.south) / 2);
+        return pointOf((map.left + map.right) / 2, (map.top + map.bottom) / 2);
     };
     source.go = go;
     source.kinds = mappage::pinKinds(manifest.mapPins ? manifest.mapPins->kinds : std::vector<xm::syntax::PinKind>{});

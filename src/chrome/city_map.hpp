@@ -3,15 +3,14 @@
 
 #pragma once
 
-// The map of a Chrome Engine game (C-Engine), read from its own files: the level's picture seen from above, which the
-// engine shows for what is far away, cut in squares in a resource pack (.rpack), and the level's list of places. Only
-// read, never written; the game keeps them open too.
+// The map of a Chrome Engine game (C-Engine), read from its own files: the level's relief seen from above, buildings
+// and all, cut in squares in a resource pack (.rpack) and drawn here as a map, and the level's list of places. Only read,
+// never written; the game keeps them open too.
 
 #include "chrome/manifest.hpp"
 
 #include <cstdint>
 #include <filesystem>
-#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -28,6 +27,8 @@ public:
     // A texture's picture at a level of detail (0 the whole, each next one half as wide), 8-bit RGBA, rows packed; empty
     // with `error` when there is none, or its pixels are of a kind not read (BC1 and BC7 are).
     std::vector<std::uint8_t> picture(const std::string& name, int level, int& width, int& height, std::string& error) const;
+    // A relief's heights at its first level, a byte a pixel, rows packed; empty with `error` when it is not one.
+    std::string heights(const std::string& name, int& width, int& height, std::string& error) const;
 
 private:
     struct Part {
@@ -37,6 +38,13 @@ private:
     struct Resource {
         Part header, pixels;
     };
+    struct Size {
+        int width = 0, height = 0;
+        std::uint8_t format = 0; // the engine's number
+        int levels = 0;
+    };
+    // A texture and what its header says; null with `error` when there is none, or its size is not one.
+    const Resource* texture(const std::string& name, Size& size, std::string& error) const;
     std::filesystem::path file_;
     std::unordered_map<std::string, Resource> textures_;
 };
@@ -52,24 +60,36 @@ std::unordered_map<std::string, Cut> readAtlas(std::string_view file);
 // That part of a picture of 8-bit RGBA, rows packed; empty when it is not all within.
 std::vector<std::uint8_t> cutOut(const std::vector<std::uint8_t>& rgba, int width, int height, const Cut& cut);
 
-// The level's picture as the Map tab's tiles. One thread's.
+// A relief drawn as a map, 8-bit RGBA, rows packed: what stands on the ground pale, its shadow to the right and down, the
+// ground dark, the water (that height and lower) darker. `heights`: a byte a pixel, the map's upper row first.
+std::vector<std::uint8_t> drawRelief(const std::vector<std::uint8_t>& heights, int width, int height, int water);
+
+// The level's relief as the Map tab's tiles, drawn whole at the first one asked. One thread's.
 class CityPicture {
 public:
     CityPicture(ResourcePack pack, const WorldMap& map) : pack_(std::move(pack)), map_(map) {}
-    // The tile `x` to the east and `y` up from the map's south-west corner, at a level (its pixel 2^level of the first's),
-    // 8-bit RGBA, rows packed from the north; clear past the picture's edges, empty when it is all past them.
+    // The tile `x` to the right and `y` up from the map's lower left corner, at a level (its pixel 2^level of the first's),
+    // 8-bit RGBA, rows packed from the top; fading to clear at the picture's edges, clear where a square does not read, empty
+    // when it is all past them. `error`: what of the relief did not read, said once.
     std::vector<std::uint8_t> tile(int level, std::uint32_t x, std::uint32_t y, std::string& error);
 
 private:
-    struct Square {
-        int side = 0; // 0: none could be read
+    struct Level {
+        int width = 0, height = 0;
         std::vector<std::uint8_t> rgba;
     };
-    const Square& square(int number, int level, std::string& error);
+    struct Relief {
+        std::vector<std::uint8_t> heights; // the whole's, a byte a pixel, from the lowest x and z
+        std::vector<Cut> holes;            // the squares that do not read
+    };
+    static Level halved(const Level& from);
+    Relief readRelief(std::string& error) const;
+    void draw(std::string& error);
 
     ResourcePack pack_;
     const WorldMap& map_;
-    std::map<std::pair<int, int>, Square> squares_; // those read lately, by number and level
+    bool drawn_ = false;
+    std::vector<Level> levels_; // shortcut: kept for good (about 40 MB for a city of 8 km2), tiles on disk if a larger one comes
 };
 
 // A place of the level, in the game's axes (y up), and the engine's number for its kind.

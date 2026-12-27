@@ -5294,10 +5294,14 @@ static void chromeMap()
     std::string error;
     const std::string start = "game G\nexe G.exe\nengine chrome\nbase Hero 48 8B 05 ?? ?? ?? ??\nbase Move +code 48 89\n"
                               "position Hero 0\nteleport Move\n";
-    const std::string map = "worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\n";
+    const auto town = [](const std::string& area, const std::string& more = "detail=1 water=3 levels=2", const std::string& texture = "h_{x}_{y}.png") {
+        return "worldmap Town level=Town tiles=a.rpack:" + texture + " grid=2x1 area=" + area + " " + more + " tile=64\n";
+    };
+    const std::string map = town("100,-50,228,14");
     const auto read = [&](const std::string& lines) { return xm::chrome::parseManifest(start + lines, error); };
     const auto manifest = read(map + "map pins b.pak:town/places.bin\nmap pin Mill types=7,9 icon=leaf\nmap pin Cart types=8 icon=chest up=2.5\n");
-    CHECK(manifest && manifest->worldMap->pack == "a.rpack" && manifest->worldMap->tiles == "sky_{n}.dds" && manifest->worldMap->south == 14);
+    CHECK(manifest && manifest->worldMap->pack == "a.rpack" && manifest->worldMap->tiles == "h_{x}_{y}.png" && manifest->worldMap->bottom == 14 &&
+          manifest->worldMap->water == 3 && !manifest->worldMap->turned());
     CHECK(manifest && manifest->mapPins->file == "town/places.bin" && manifest->mapPins->types[0] == std::vector<int>({7, 9}) && manifest->mapPins->up == std::vector<double>({0, 2.5}));
     const std::string pinned = map + "map pins b.pak:x\nmap pin Mill types=7 icon=leaf\n";
     const std::string marked = "mark Foes icon=swords class=Creature Danger\n";
@@ -5315,54 +5319,121 @@ static void chromeMap()
     CHECK(!xm::chrome::parseManifest("game G\nexe G.exe\nengine chrome\nbase Hero 48 8B 05 ?? ?? ?? ??\nposition Hero 0\n" + marked + pinned + "map marker Hero at=8 shown=C\n", error)); // no teleport
     for (const std::string wrong : {map + map, map + "map pin Mill types=7 icon=leaf\n", map + "map pins b.pak:x\nmap pin Mill types=7 icon=leaf up=high\n", map + "map pins b.pak:x\nmap pin Mill types=seven icon=leaf\n",
                                     map + "map pins b.pak\n", map + "map roads b.pak:x\n", std::string("map pins b.pak:x\n"),
-                                    std::string("worldmap Town level=Town tiles=a.rpack:sky.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\n"),
-                                    std::string("worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=228,-50,100,14 detail=1 levels=1 tile=64\n")})
+                                    town("100,-50,228,14", "detail=1 water=3 levels=2", "h_{x}.png"), town("100,-50,228,14", "detail=1 water=3 levels=2", "h_{y}.png"),
+                                    town("228,-50,100,14"), town("100,14,228,-50"), town("100,-50,100,14"), town("100,-50,228,-50"), // seen from below, or nothing
+                                    town("100,-50,228,14", "detail=1 levels=2"), town("100,-50,228,14", "detail=1 water=-1 levels=2"), town("100,-50,228,14", "detail=1 water=255 levels=2"),
+                                    town("100,-50,228,14", "detail=0 water=3 levels=2"),
+                                    town("0,0,8193,64"), town("0,0,64,8193"), town("0,0,1,64"), // too large, or less than a pixel a square
+                                    town("0,0,65,64")}) // half a pixel left to each square
         CHECK(!read(wrong) && !error.empty());
 
-    // A pack of two squares of 4 x 4 pixels, one block each: red, then blue.
-    std::string pack = "RP6L";
-    const auto put8 = [&](int v) { pack += static_cast<char>(v); };
-    const auto put16 = [&](int v) { put8(v & 0xFF), put8(v >> 8); };
-    const auto put32 = [&](std::uint32_t v) { pack.append(reinterpret_cast<const char*>(&v), 4); };
-    const std::string names("sky_0.dds\0sky_1.dds\0", 20);
-    for (const std::uint32_t v : {4u, 0u, 4u, 2u, 2u, 20u, 2u, 1u}) // version, flags, parts, sections, resources, names' bytes, names, unit
-        put32(v);
-    const std::uint32_t headers = 16, pixels = 32; // where the two sections start, in units of 16 bytes
-    for (const std::uint32_t at : {headers, pixels}) {
-        put32(0x20);
-        put32(at), put32(0), put32(0), put32(2);
+    CHECK(read(town("0,0,8192,8192")) && read(town("0,0,2,1", "detail=1 water=0 levels=2")) && read(town("0,0,2,1", "detail=1 water=254 levels=2")));
+
+    // A pack of a picture of one block, red, and of two squares of a relief, each with the first row and column of the next
+    // one: a tower on the west one's flat ground, the east one under water.
+    constexpr int kSquare = 65;
+    std::string west(kSquare * kSquare, 10);
+    for (int y = 20; y < 30; ++y)
+        west.replace(static_cast<std::size_t>(y) * kSquare + 40, 10, 10, 60);
+    struct Texture {
+        std::string name;
+        int side, format;
+        std::string pixels;
+    };
+    const Texture textures[] = {{"sky.dds", 4, 0x3B, std::string("\x00\xF8\0\0\0\0\0\0", 8)}, {"h_0_0.png", kSquare, 0, west}, {"h_1_0.png", kSquare, 0, std::string(kSquare * kSquare, 2)}};
+    std::string pack = "RP6L", names, starts, headers, pixels, parts, resources;
+    const auto put = [](std::string& to, auto v) { to.append(reinterpret_cast<const char*>(&v), sizeof v); };
+    const auto padded = [](std::string& to) { to.resize((to.size() + 15) / 16 * 16); };
+    for (std::uint32_t i = 0; const Texture& texture : textures) {
+        for (const bool second : {false, true}) { // its header, then its pixels
+            put(parts, static_cast<std::uint16_t>(second)), put(parts, static_cast<std::uint16_t>(i));
+            put(parts, static_cast<std::uint32_t>((second ? pixels : headers).size() / 16));
+            put(parts, second ? static_cast<std::uint32_t>(texture.pixels.size()) : 80u), put(parts, 0u);
+        }
+        put(resources, 0x01200002u), put(resources, i), put(resources, i * 2);
+        put(starts, static_cast<std::uint32_t>(names.size()));
+        names += texture.name + '\0';
+        headers.resize(headers.size() + 0x40);
+        put(headers, static_cast<std::uint16_t>(texture.side)), put(headers, static_cast<std::uint16_t>(texture.side)), put(headers, std::uint16_t{1});
+        put(headers, static_cast<std::uint16_t>(0x0400 | texture.format)), padded(headers);
+        pixels += texture.pixels, padded(pixels);
+        ++i;
     }
-    for (int i = 0; i < 4; ++i) { // each square's header, then its pixels
-        put8(i % 2), put8(0), put16(i / 2);
-        put32(static_cast<std::uint32_t>(i / 2) * (i % 2 ? 1 : 5)), put32(i % 2 ? 8 : 80), put32(0);
-    }
-    for (int i = 0; i < 2; ++i) {
-        put8(2), put8(0), put8(0x20), put8(1);
-        put32(static_cast<std::uint32_t>(i)), put32(static_cast<std::uint32_t>(i) * 2);
-    }
-    put32(0), put32(10);
-    pack += names;
-    for (int i = 0; i < 2; ++i) {
-        pack.resize((headers + static_cast<std::size_t>(i) * 5) * 16 + 0x40);
-        put16(4), put16(4), put16(1), put8(0x3B), put8(4);
-    }
-    for (int i = 0; i < 2; ++i) {
-        pack.resize((pixels + static_cast<std::size_t>(i)) * 16);
-        put16(i ? 0x001F : 0xF800), put16(0), put32(0);
-    }
+    // version, flags, parts, sections, resources, names' bytes, names, unit; then the two sections, in units of 16 bytes
+    for (const std::uint32_t v : {4u, 0u, 6u, 2u, 3u, static_cast<std::uint32_t>(names.size()), 3u, 1u})
+        put(pack, v);
+    const std::uint32_t from = 32;
+    for (const std::uint32_t v : {0x20u, from, 0u, 0u, 3u, 0x20u, from + static_cast<std::uint32_t>(headers.size() / 16), 0u, 0u, 3u})
+        put(pack, v);
+    pack += parts + resources + starts + names;
+    CHECK(pack.size() <= from * 16);
+    pack.resize(from * 16);
+    pack += headers + pixels;
     const auto file = std::filesystem::temp_directory_path() / "pausewand_test.rpack";
     std::ofstream(file, std::ios::binary).write(pack.data(), static_cast<std::streamsize>(pack.size()));
     xm::chrome::ResourcePack opened;
     CHECK(opened.open(file, error));
+    // How light a tile is at a pixel; the tower's roof, its shadow to the right and down, the ground, the water.
+    const auto light = [](const std::vector<std::uint8_t>& tile, int x, int y) { return tile.size() == 64 * 64 * 4 ? tile[(y * 64 + x) * 4] : -1; };
+    const auto alpha = [](const std::vector<std::uint8_t>& tile, int x, int y) { return tile.size() == 64 * 64 * 4 ? tile[(y * 64 + x) * 4 + 3] : -1; };
     if (manifest) {
-        xm::chrome::CityPicture town(opened, *manifest->worldMap);
-        const auto west = town.tile(0, 0, 0, error), east = town.tile(0, 1, 0, error);
-        CHECK(west.size() == 64 * 64 * 4 && west[0] == 255 && west[2] == 0 && west[3] == 255);
-        CHECK(east.size() == west.size() && !east.empty() && east[east.size() - 4] == 0 && east[east.size() - 2] == 255);
-        CHECK(town.tile(0, 2, 0, error).empty() && town.tile(0, 0, 1, error).empty()); // past its edges
+        xm::chrome::CityPicture picture(opened, *manifest->worldMap);
+        error.clear();
+        const auto left = picture.tile(0, 0, 0, error), right = picture.tile(0, 1, 0, error);
+        const int ground = light(left, 10, 50), roof = light(left, 45, 25), shadow = light(left, 55, 35), water = light(right, 30, 30);
+        CHECK(error.empty() && roof > 2 * ground && shadow > 0 && shadow < ground * 2 / 3 && water > 0 && water < ground && light(left, 35, 15) == ground);
+        CHECK(light(left, 40, 25) > roof && light(left, 49, 26) < roof); // the edges to the light and away from it
+        CHECK(alpha(left, 32, 32) == 255 && alpha(left, 63, 32) == 255 && alpha(right, 0, 32) == 255 && alpha(left, 0, 32) == 0 && alpha(right, 63, 32) == 0); // its own edges only
+        CHECK(alpha(left, 32, 0) == 0 && alpha(left, 32, 63) == 0 && alpha(left, 8, 32) == 127 && alpha(left, 16, 32) == 255);
+        CHECK(picture.tile(0, 2, 0, error).empty() && picture.tile(0, 0, 1, error).empty() && picture.tile(2, 0, 0, error).empty() && picture.tile(-1, 0, 0, error).empty());
+        const auto far = picture.tile(1, 0, 0, error); // half as large: the lower half of the tile, the rest clear
+        CHECK(light(far, 22, 32 + 12) == roof && light(far, 5, 32 + 25) == ground && alpha(far, 32, 16) == 0 && alpha(far, 32, 32 + 16) == 255);
     }
+    if (const auto turned = read(town("228,14,100,-50"))) { // half a turn: the west square to the right, upside down
+        xm::chrome::CityPicture picture(opened, *turned->worldMap);
+        const auto left = picture.tile(0, 0, 0, error), right = picture.tile(0, 1, 0, error);
+        CHECK(turned->worldMap->turned() && light(right, 63 - 45, 63 - 25) > 2 * light(right, 50, 10) && light(left, 30, 30) < light(right, 50, 10));
+    } else
+        CHECK(false);
+    if (const auto holed = read(town("100,-50,228,14", "detail=1 water=3 levels=2", "h_{x}_0.png{y}"))) { // no such squares
+        xm::chrome::CityPicture picture(opened, *holed->worldMap);
+        CHECK(picture.tile(0, 0, 0, error).empty() && error.contains("not in the pack"));
+    } else
+        CHECK(false);
+    if (const auto coarse = read(town("100,-50,228,14", "detail=2 water=3 levels=2"))) { // more pixels than the squares hold
+        xm::chrome::CityPicture picture(opened, *coarse->worldMap);
+        CHECK(picture.tile(0, 0, 0, error).empty() && error.contains("65 x 65 pixels"));
+    } else
+        CHECK(false);
+    if (const auto fine = read(town("100,-50,228,14", "detail=0.5 water=3 levels=2"))) { // fewer: only their corners would show
+        xm::chrome::CityPicture picture(opened, *fine->worldMap);
+        CHECK(picture.tile(0, 0, 0, error).empty() && error.contains("65 x 65 pixels"));
+    } else
+        CHECK(false);
+    for (const bool turned : {false, true}) { // a third square, not in the pack: clear, the others as they are
+        std::string line = town(turned ? "292,14,100,-50" : "100,-50,292,14");
+        const auto gap = read(line.replace(line.find("2x1"), 3, "3x1"));
+        CHECK(gap);
+        if (!gap)
+            continue;
+        xm::chrome::CityPicture picture(opened, *gap->worldMap);
+        error.clear();
+        const auto missing = picture.tile(0, turned ? 0 : 2, 0, error), middle = picture.tile(0, 1, 0, error);
+        CHECK(error.contains("h_2_0.png") && missing.size() == 64 * 64 * 4 && std::ranges::all_of(missing, [](std::uint8_t v) { return !v; }));
+        CHECK(alpha(middle, 32, 32) == 255 && alpha(middle, 0, 32) == 255 && alpha(middle, 63, 32) == 255);
+    }
+    // Hills are no roofs: a slope, however high, stays the ground's colour.
+    std::vector<std::uint8_t> hill(256 * 64);
+    for (std::size_t i = 0; i < hill.size(); ++i)
+        hill[i] = static_cast<std::uint8_t>(20 + i % 256 / 4);
+    const auto drawn = xm::chrome::drawRelief(hill, 256, 64, 3);
+    CHECK(drawn.size() == hill.size() * 4 && drawn[(32 * 256 + 128) * 4] < drawn[(32 * 256 + 128) * 4 + 2]); // bluish
+    CHECK(xm::chrome::drawRelief(hill, 255, 64, 3).empty() && xm::chrome::drawRelief({}, 0, 0, 3).empty());
     int width = 0, height = 0;
-    CHECK(opened.picture("sky_2.dds", 0, width, height, error).empty() && opened.picture("sky_0.dds", 1, width, height, error).empty());
+    const auto sky = opened.picture("sky.dds", 0, width, height, error);
+    CHECK(sky.size() == 4 * 4 * 4 && width == 4 && height == 4 && sky[0] == 255 && sky[2] == 0 && sky[3] == 255);
+    CHECK(opened.picture("sky_2.dds", 0, width, height, error).empty() && opened.picture("sky.dds", 1, width, height, error).empty());
+    CHECK(opened.picture("h_0_0.png", 0, width, height, error).empty() && opened.heights("sky.dds", width, height, error).empty());
     std::ofstream(file, std::ios::binary).write(pack.data(), 60);
     CHECK(!xm::chrome::ResourcePack().open(file, error) && error.contains("cut short"));
     std::filesystem::remove(file);
@@ -5521,7 +5592,7 @@ static void chromeManifest()
     // The items' numbers and colours, and which were ever collected: the map's +done, a mark's rare=.
     const std::string numbered = "position Hero 0\nteleport Move\ngroup Tools ThingTool\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A";
     const std::string keeping = "\ncarried Hero 40 0 sections=8 list=20 item=28 count=30 taken=18>2C\n" + swap;
-    const std::string town = "worldmap Town level=Town tiles=a.rpack:sky_{n}.dds grid=2x1 area=100,-50,228,14 detail=1 levels=1 tile=64\nmap pins b.pak:x\n"
+    const std::string town = "worldmap Town level=Town tiles=a.rpack:h_{x}_{y}.png grid=2x1 area=100,-50,228,14 detail=1 water=3 levels=1 tile=64\nmap pins b.pak:x\n"
                              "map pin Mill types=7 icon=leaf +done\n";
     const std::string rare = "mark Fine icon=sword class=Drop rare=1C4:3 *\n";
     const auto known = chromeLines(numbered + " number=34 colour=3C bundle=ThingBox:1D0" + keeping + town + rare);

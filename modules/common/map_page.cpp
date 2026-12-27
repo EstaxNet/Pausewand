@@ -333,16 +333,20 @@ std::optional<std::size_t> stopIndex(std::size_t layer, const Place& place)
     return std::nullopt;
 }
 
-// The stops' names as the places have them now: kept in the language they were picked in otherwise. Several places at one
-// spot (a chest's two treasures): nothing says which was picked, its name stays. Under g_routeLock.
-void nameStops(const std::vector<std::vector<Place>>& places)
+// The stops' points and names as the places have them now: kept otherwise as they were picked, on a map drawn differently
+// since (an update) and in that time's language. Several places at one spot (a chest's two treasures): nothing says which was
+// picked, its name stays. Under g_routeLock.
+void refreshStops(const std::vector<std::vector<Place>>& places)
 {
     for (Stop& stop : g_route) {
         if (stop.layer >= places.size())
             continue;
         const auto isIt = [&](const Place& place) { return samePlace(place, stop.place); };
         const auto end = places[stop.layer].end(), same = std::ranges::find_if(places[stop.layer], isIt);
-        if (same != end && std::find_if(std::next(same), end, isIt) == end)
+        if (same == end)
+            continue;
+        stop.place.at = same->at;
+        if (std::find_if(std::next(same), end, isIt) == end)
             stop.place.name = same->name;
     }
 }
@@ -1297,7 +1301,7 @@ void draw(PwCanvas* canvas, void*)
     g_last = g_source.snapshot();
     {
         const std::lock_guard lock(g_routeLock);
-        nameStops(g_last.places);
+        refreshStops(g_last.places);
     }
     followCharacterOnOpening(g_last);
     readTyped(canvas);

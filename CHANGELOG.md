@@ -9,6 +9,10 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Changed
+
+- C-Engine kit: the Map tab draws the level's relief, its buildings with their shadows and its water, in place of the ground's flat picture, and can be turned by half to lie as the game's own map (`worldmap`: `{x}` and `{y}`, `water=`).
+
 ## [0.11.0] - 2026-12-27
 
 ### Added

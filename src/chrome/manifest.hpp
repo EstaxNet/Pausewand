@@ -99,10 +99,12 @@
 //          [fast=<n>:<hex>]             the World page's Free camera, moved by the player's own keys: the place of the game's
 //                                       list of them (keyboard codes), each key's number in it, and its code while the
 //                                       player has not changed it (nothing in the list)
-//     worldmap <label> level=<name> tiles=<pack>:<texture with {n}> grid=<columns>x<rows> area=<west>,<north>,<east>,<south>
-//          detail=<pixels a metre> levels=<n> tile=<pixels>   the Map tab, for that level: its picture seen from above, in
-//                                       squares of a resource pack beside the executable ({n}: 0 at the north-west, row by
-//                                       row), the area it covers in the game's metres (x to the east, z to the south)
+//     worldmap <label> level=<name> tiles=<pack>:<texture with {x} and {y}> grid=<columns>x<rows>
+//          area=<left>,<top>,<right>,<bottom> detail=<pixels a metre> water=<height> levels=<n> tile=<pixels>   the Map tab,
+//                                       for that level: its relief drawn from above, in squares of a resource pack beside
+//                                       the executable ({x} and {y}: 0 for the lowest x and z), a byte of height a pixel;
+//                                       the x and z of the map's edges (half a turn: left and top the higher); the height
+//                                       of the water
 //     map pins <pak>:<file>             after it: the level's list of places (its .location_mgr file)
 //     map marker <base> at=<hex>[,<hex>]... shown=<hex>   the marker the player sets on the game's map: its place (three
 //                                       floats) through the base's hops, and how far after it lies the byte saying it is set
@@ -271,14 +273,18 @@ struct Kill {
 // The Map tab.
 struct WorldMap {
     std::string label, level;
-    std::string pack, tiles; // the resource pack beside the executable, its textures' name with {n}
+    std::string pack, tiles; // the resource pack beside the executable, its textures' name with {x} and {y}
     int columns = 0, rows = 0;
-    double west = 0, north = 0, east = 0, south = 0; // what the picture covers: x, z, x, z
-    double detail = 0;                               // the first level's pixels a metre
+    double left = 0, top = 0, right = 0, bottom = 0; // the x and z of the map's edges
+    double detail = 0;                               // the relief's pixels a metre
+    int water = 0;                                   // the relief's height of the water
     int levels = 0, tile = 0;                        // how many levels, a tile's side in pixels
 
-    double width() const { return east - west; } // metres
-    double height() const { return south - north; }
+    bool turned() const { return right < left; } // half a turn: x to the left, z up
+    double width() const { return std::abs(right - left); } // metres
+    double height() const { return std::abs(bottom - top); }
+    int pixelsAcross() const { return static_cast<int>(std::lround(width() * detail)); }
+    int pixelsDown() const { return static_cast<int>(std::lround(height() * detail)); }
     double tileMetres(int at) const { return std::ldexp(tile / detail, at); } // a level's: a tile's side
 };
 
