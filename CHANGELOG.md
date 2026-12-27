@@ -9,9 +9,15 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-27
+
 ### Changed
 
 - C-Engine kit: the Map tab draws the level's relief, its buildings with their shadows and its water, in place of the ground's flat picture, and can be turned by half to lie as the game's own map (`worldmap`: `{x}` and `{y}`, `water=`).
+
+### Fixed
+
+- Map tab: a route's stops kept from an earlier version follow a map that is drawn differently since.
 
 ## [0.11.0] - 2026-12-27
 
