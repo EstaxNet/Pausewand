@@ -4,11 +4,13 @@
 #include "chrome/city_map.hpp"
 
 #include "core/bytes.hpp"
+#include "core/lower_case.hpp"
 #include "core/path_text.hpp"
 #include "cry/pak.hpp"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -54,6 +56,13 @@ struct PixelFormat {
 };
 constexpr PixelFormat kFormats[] = {{0x3B, cry::PixelKind::Bc1, 8}, {0x44, cry::PixelKind::Bc7, 16}};
 constexpr int kMostSide = 4096; // pixels: more is a damaged size
+constexpr std::size_t kPixel = 4; // bytes of a decoded pixel: 8-bit RGBA
+
+// Whether a part of a picture can be one: it starts within, and holds pixels.
+bool real(const Cut& cut)
+{
+    return cut.x >= 0 && cut.y >= 0 && cut.width > 0 && cut.height > 0;
+}
 
 // The colour between four pixels (the upper two, then the lower two), `a` of the way to the right and `b` down; opaque.
 void blend(const std::array<const std::uint8_t*, 4>& corners, double a, double b, std::uint8_t* out)
@@ -179,13 +188,13 @@ std::vector<std::uint8_t> CityPicture::tile(int level, std::uint32_t x, std::uin
     const double stepX = metres * across / map_.tile, stepY = metres * down / map_.tile;
     if (left >= map_.columns || top + metres * down <= 0)
         return {};
-    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(map_.tile) * map_.tile * 4);
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(map_.tile) * map_.tile * kPixel);
     // A pixel of the whole picture at that level, the nearest one past an edge.
     int side = 0;
     const auto pixel = [&](int px, int py) -> const std::uint8_t* {
         px = std::clamp(px, 0, map_.columns * side - 1), py = std::clamp(py, 0, map_.rows * side - 1);
         const Square& in = square(py / side * map_.columns + px / side, level, error);
-        return in.side == side ? in.rgba.data() + (static_cast<std::size_t>(py % side) * side + px % side) * 4 : nullptr;
+        return in.side == side ? in.rgba.data() + (static_cast<std::size_t>(py % side) * side + px % side) * kPixel : nullptr;
     };
     side = square(0, level, error).side; // every square is one size
     if (!side)
@@ -205,10 +214,55 @@ std::vector<std::uint8_t> CityPicture::tile(int level, std::uint32_t x, std::uin
             const std::array corners = {pixel(px, py), pixel(px + 1, py), pixel(px, py + 1), pixel(px + 1, py + 1)};
             if (std::ranges::contains(corners, nullptr))
                 continue; // a square that does not read: a hole, not no map
-            blend(corners, fx - px, fy - py, rgba.data() + (static_cast<std::size_t>(row) * map_.tile + column) * 4);
+            blend(corners, fx - px, fy - py, rgba.data() + (static_cast<std::size_t>(row) * map_.tile + column) * kPixel);
         }
     }
     return rgba;
+}
+
+std::unordered_map<std::string, Cut> readAtlas(std::string_view file)
+{
+    std::unordered_map<std::string, Cut> cuts;
+    std::string texture; // the one the lines are in
+    for (std::size_t from = 0; from < file.size();) {
+        const std::string_view line = file.substr(from, file.find('\n', from) - from);
+        from += line.size() + 1;
+        const auto number = [&](std::string_view key) { // its first there: the picture's own, before its borders'
+            const std::size_t at = line.find(key);
+            int value = 0;
+            if (at == std::string_view::npos || std::from_chars(line.data() + at + key.size(), line.data() + line.size(), value).ec != std::errc{})
+                return 0;
+            return value;
+        };
+        const std::size_t open = line.find('"'), close = line.find("\":{", open + 1);
+        if (open == std::string_view::npos || close == std::string_view::npos)
+            continue;
+        const std::string name = lowered(line.substr(open + 1, close - open - 1));
+        if (line.contains("\"rectangles\":")) {
+            texture = name;
+            continue;
+        }
+        // Its clear edges are cut off, and said: top, bottom, left, right.
+        const Cut cut{texture, number("\"x\":"), number("\"y\":"), number("\"w\":") - number("\"lco\":") - number("\"rco\":"),
+                      number("\"h\":") - number("\"tco\":") - number("\"bco\":")};
+        if (!texture.empty() && real(cut))
+            cuts[name] = cut;
+    }
+    return cuts;
+}
+
+std::vector<std::uint8_t> cutOut(const std::vector<std::uint8_t>& rgba, int width, int height, const Cut& cut)
+{
+    std::vector<std::uint8_t> part;
+    if (!real(cut) || cut.width > width - cut.x || cut.height > height - cut.y ||
+        rgba.size() < static_cast<std::size_t>(width) * height * kPixel)
+        return part;
+    part.reserve(static_cast<std::size_t>(cut.width) * cut.height * kPixel);
+    for (int y = cut.y; y < cut.y + cut.height; ++y) {
+        const auto row = rgba.begin() + static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * width + cut.x) * kPixel);
+        part.insert(part.end(), row, row + static_cast<std::ptrdiff_t>(cut.width * kPixel));
+    }
+    return part;
 }
 
 std::vector<Location> readLocations(std::string_view file, std::string& error)

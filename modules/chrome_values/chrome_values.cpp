@@ -10,7 +10,9 @@
 #include "chrome/manifest.hpp"
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
+#include "core/lower_case.hpp"
 #include "core/own_memory.hpp"
+#include "cry/pak.hpp"
 #include "pack/pack.hpp"
 #ifdef XM_PACK_KEYS
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
@@ -44,6 +46,7 @@
 #include <cmath>
 #include <deque>
 #include <format>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -53,6 +56,8 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -216,11 +221,14 @@ bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 
 // ---- Summon (summon lines): their tiles, each character asked of the game in front of the view.
 
+xm::modules::pictures::Store g_pictures; // the summons' and the items'
+
 void fillSummons(PwPage* page, void*)
 {
     g_host->decorate(page, "summon", "");
     for (const xm::chrome::Summon& line : g_manifest->summons) {
         g_host->tile(page, xm::tr(line.label.c_str()), xm::tr(line.group.c_str()), "", "", false);
+        g_pictures.show(g_host, page, line.picture);
         g_host->describe(page, xm::tr(describedOr("Summon a character", "Comes a few metres in front of you.")));
     }
 }
@@ -554,7 +562,6 @@ struct ItemsPage {
 };
 ItemsPage g_catalog; // Add items: read once
 ItemsPage g_carried; // Inventory
-xm::modules::pictures::Store g_pictures;
 
 // The group line that takes an item, null for one no line takes.
 const xm::chrome::Group* groupOf(const xm::chrome::Item& item)
@@ -563,24 +570,75 @@ const xm::chrome::Group* groupOf(const xm::chrome::Item& item)
     return group != g_manifest->groups.end() ? &*group : nullptr;
 }
 
-// The pictures the catalog names, on a thread of their own: the game's resource pack is only read.
-void loadPictures(std::vector<std::string> icons)
+// The pictures kept in larger textures, by name; none without the catalog's atlas=, or when it does not read (said).
+std::unordered_map<std::string, xm::chrome::Cut> atlasCuts(const xm::chrome::Catalog& line)
 {
+    if (line.atlas.empty())
+        return {};
+    xm::cry::Pak pak;
+    std::string error;
+    const auto file = pak.open(xm::modules::besideExecutable(line.atlasPak), error) ? pak.read(line.atlas) : std::nullopt;
+    if (!file)
+        say("pictures: " + line.atlas + " not read " + error);
+    return file ? xm::chrome::readAtlas(*file) : std::unordered_map<std::string, xm::chrome::Cut>{};
+}
+
+// What takes a picture read: empty, with the error, when it could not be.
+using TakePicture = std::function<void(const std::string& icon, std::vector<std::uint8_t> rgba, int width, int height, std::string& error)>;
+
+// Pictures by their names among the catalog's, made small. On a thread of the caller's: the game's resource pack is only
+// read, and an exception, said, stops there (it would close the game).
+void readPictures(const std::vector<std::string>& icons, const TakePicture& take)
+try {
     constexpr int kPictureSize = 128; // pixels each way: a thousand of them held
+    const auto give = [&](const std::string& icon, std::vector<std::uint8_t> rgba, int width, int height, std::string& error) {
+        xm::modules::pictures::shrink(rgba, width, height, kPictureSize);
+        take(icon, std::move(rgba), width, height, error);
+    };
     const xm::chrome::Catalog& line = *g_manifest->catalog;
-    g_pictures.expect(icons.size());
     xm::chrome::ResourcePack pack;
     std::string error;
     if (!pack.open(xm::modules::besideExecutable(line.pack), error))
         say("pictures: " + error); // each is then said missing
+    const auto cuts = atlasCuts(line);
+    std::map<std::string, std::vector<std::pair<std::string, xm::chrome::Cut>>> shared; // those without a texture of their own, by the larger one
     for (const std::string& icon : icons) {
         int width = 0, height = 0;
         error.clear();
         std::vector<std::uint8_t> rgba = pack.picture(xm::syntax::fill(line.textures, {{"name", icon}}), 0, width, height, error);
-        xm::modules::pictures::shrink(rgba, width, height, kPictureSize);
-        g_pictures.add(icon, std::move(rgba), width, height, error);
+        if (const auto cut = cuts.find(xm::lowered(icon)); rgba.empty() && cut != cuts.end())
+            shared[cut->second.texture].emplace_back(icon, cut->second);
+        else
+            give(icon, std::move(rgba), width, height, error);
     }
+    for (const auto& [texture, parts] : shared) { // each read once
+        int width = 0, height = 0;
+        error.clear();
+        const std::vector<std::uint8_t> whole = pack.picture(texture, 0, width, height, error);
+        for (const auto& [icon, cut] : parts)
+            give(icon, xm::chrome::cutOut(whole, width, height, cut), cut.width, cut.height, error);
+    }
+} catch (const std::exception& failure) {
+    say(std::string("pictures not read: ") + failure.what());
+}
+
+// The items' pictures, on a thread of their own.
+void loadPictures(std::vector<std::string> icons)
+{
+    g_pictures.expect(icons.size());
+    readPictures(icons, [](const std::string& icon, std::vector<std::uint8_t> rgba, int width, int height, const std::string& error) {
+        g_pictures.add(icon, std::move(rgba), width, height, error);
+    });
     say("pictures: " + g_pictures.tally());
+}
+
+// The summons', on a thread of their own: the tiles show them once there.
+void loadSummonPictures(std::vector<std::string> names)
+{
+    readPictures(names, [](const std::string& name, std::vector<std::uint8_t> rgba, int width, int height, std::string& error) {
+        if (!g_pictures.keep(name, std::move(rgba), width, height, error))
+            say("summon picture " + name + ": " + error);
+    });
 }
 
 // The pictures of every item a group names: those left out of the catalog too, they can be carried.
@@ -848,6 +906,12 @@ void addPages(const PwHost* host)
         xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, giveItems);
     if (!manifest.summons.empty())
         xm::modules::addGrid(host, "Summon", "Summon", "summon", fillSummons, summonTiles);
+    std::set<std::string> pictures; // the summons', each once
+    for (const xm::chrome::Summon& line : manifest.summons)
+        if (!line.picture.empty())
+            pictures.insert(line.picture);
+    if (!pictures.empty())
+        std::thread(loadSummonPictures, std::vector(pictures.begin(), pictures.end())).detach();
     if (!manifest.position && std::ranges::none_of(manifest.holds, &xm::memory::Hold::world) &&
         std::ranges::none_of(manifest.patches, &xm::memory::CodePatch::world) &&
         std::ranges::none_of(manifest.choices, &xm::memory::Multiplier::world))

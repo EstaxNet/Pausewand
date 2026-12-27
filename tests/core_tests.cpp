@@ -5367,6 +5367,25 @@ static void chromeMap()
     CHECK(!xm::chrome::ResourcePack().open(file, error) && error.contains("cut short"));
     std::filesystem::remove(file);
 
+    // Small pictures in a larger one: their texture's line, then theirs, the clear edges cut off taken from their size.
+    const auto cuts = xm::chrome::readAtlas("{\"All_0_PC.dds\":{\"w\":3,\"h\":2,\"rectangles\":{\n"
+                                            "\"Bolt\":{\"x\":1,\"y\":0,\"w\":4,\"h\":5,\"tco\":2,\"bco\":1,\"lco\":1,\"rco\":1,\"glyph\":{\"adv\":9}},\n"
+                                            "\"flat\":{\"x\":0,\"y\":0,\"w\":2,\"h\":2,\"lco\":2},\n"
+                                            "\"left\":{\"x\":-1,\"y\":0,\"w\":2,\"h\":2},\n\"above\":{\"x\":0,\"y\":-1,\"w\":2,\"h\":2},\n"
+                                            "\"low\":{\"x\":0,\"y\":0,\"w\":2},\n\"cut sho");
+    CHECK(cuts.size() == 1 && cuts.contains("bolt"));
+    if (const auto bolt = cuts.find("bolt"); bolt != cuts.end()) {
+        CHECK(bolt->second.texture == "all_0_pc.dds" && bolt->second.x == 1 && bolt->second.y == 0 && bolt->second.width == 2 && bolt->second.height == 2);
+        std::vector<std::uint8_t> whole(3 * 2 * 4);
+        for (std::size_t i = 0; i < whole.size(); ++i)
+            whole[i] = static_cast<std::uint8_t>(i / 4); // each pixel its number
+        const auto part = xm::chrome::cutOut(whole, 3, 2, bolt->second);
+        CHECK(part.size() == 2 * 2 * 4 && part[0] == 1 && part[4] == 2 && part[8] == 4 && part[12] == 5);
+        CHECK(xm::chrome::cutOut(whole, 2, 3, bolt->second).empty() && xm::chrome::cutOut(whole, 3, 1, bolt->second).empty() &&
+              xm::chrome::cutOut({}, 3, 2, bolt->second).empty());
+    }
+    CHECK(xm::chrome::readAtlas("").empty() && xm::chrome::readAtlas("\"lone\":{\"x\":0,\"y\":0,\"w\":2,\"h\":2}").empty());
+
     // One place, its list right after the file's start.
     std::string places(0x20 + 0x108, '\0');
     const auto set = [&](std::size_t at, auto value) { std::memcpy(places.data() + at, &value, sizeof(value)); };
@@ -5496,7 +5515,7 @@ static void chromeManifest()
     const std::string stocked = "position Hero 0\ngroup Tools ThingTool\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A icon=30 icons=a.rpack:ui_{name}.dds\n";
     const std::string bag = "carried Hero 40 0 sections=8,10>18 list=20 item=28 count=30\n", swap = "give Move holder=88 remove=Move\n";
     const auto held = chromeLines(stocked + bag + swap);
-    CHECK(held && held->catalog->icon == 0x30 && held->catalog->pack == "a.rpack" && held->catalog->textures == "ui_{name}.dds" && held->give->remove == "Move");
+    CHECK(held && held->catalog->iconOf("Any")->at == 0x30 && held->catalog->pack == "a.rpack" && held->catalog->textures == "ui_{name}.dds" && held->give->remove == "Move");
     CHECK(held && held->carried->sections == std::vector<std::vector<std::size_t>>({{0x8}, {0x10, 0x18}}) && held->carried->list == 0x20 &&
           held->carried->item == 0x28 && held->carried->count == 0x30 && held->carried->place.base == "Hero");
     // The items' numbers and colours, and which were ever collected: the map's +done, a mark's rare=.
@@ -5507,7 +5526,7 @@ static void chromeManifest()
     const std::string rare = "mark Fine icon=sword class=Drop rare=1C4:3 *\n";
     const auto known = chromeLines(numbered + " number=34 colour=3C bundle=ThingBox:1D0" + keeping + town + rare);
     CHECK(known && known->catalog->number == 0x34 && known->catalog->colour == 0x3C && known->catalog->bundleClass == "ThingBox" && known->catalog->bundle == 0x1D0 &&
-          known->catalog->icon == 0 && known->carried->taken == std::vector<std::size_t>({0x18, 0x2C}) && known->mapPins->kinds[0].ends);
+          !known->catalog->iconOf("Any") && known->carried->taken == std::vector<std::size_t>({0x18, 0x2C}) && known->mapPins->kinds[0].ends);
     CHECK(known && known->marks[0].item == 0x1C4 && known->marks[0].leastColour == 3 && held && held->carried->taken.empty());
     const auto rareIs = [&](const std::string& catalog, const std::string& given) {
         return chromeLines(numbered + catalog + keeping + "mark Fine icon=sword class=Drop rare=" + given + " *\n").has_value();
@@ -5523,6 +5542,23 @@ static void chromeManifest()
                                      "carried Hero 40 0 sections=8>x list=20 item=28 count=30\n" + swap, "carried Hero 40 0 list=20 item=28 count=30\n" + swap,
                                      "carried Gone 40 0 sections=8 list=20 item=28 count=30\n" + swap})
         CHECK(!chromeLines(stocked + wrong));
+    const auto byAtlas = [&](const std::string& catalog) { return chromeLines(numbered + catalog + keeping).has_value(); };
+    CHECK(byAtlas(" icon=30 icons=a.rpack:ui_{name}.dds atlas=b.pak:ui/all.atlas") && !byAtlas(" atlas=b.pak:ui/all.atlas") &&
+          !byAtlas(" icon=30 icons=a.rpack:ui_{name}.dds atlas=b.pak"));
+    // A summon's picture, one of the catalog's.
+    const std::string bear = "position Hero 0\nsummoner Move\nsummon Beasts \"Big bear\" picture=bear_face Bear;Tier;Two\n";
+    const auto pictured = chromeLines(numbered + " icon=30 icons=a.rpack:ui_{name}.dds" + keeping + bear);
+    CHECK(pictured && pictured->summons.size() == 1 && pictured->summons[0].picture == "bear_face" && pictured->summons[0].label == "Big bear" &&
+          pictured->summons[0].character == "Bear;Tier;Two");
+    CHECK(!chromeLines(numbered + keeping + bear) && error.contains("picture="));
+    // Pictures' names kept elsewhere by some classes, and another item's shown.
+    const std::string pictures = " icons=a.rpack:ui_{name}.dds" + keeping;
+    const auto byClass = chromeLines(numbered + " number=34 icon=30,ThingBook:A8,ThingPlan:>F8" + pictures);
+    CHECK(byClass && byClass->catalog->iconOf("ThingBook")->at == 0xA8 && !byClass->catalog->iconOf("ThingBook")->ofItem &&
+          byClass->catalog->iconOf("ThingPlan")->at == 0xF8 && byClass->catalog->iconOf("ThingPlan")->ofItem && byClass->catalog->iconOf("Any")->at == 0x30);
+    for (const char* wrong : {" number=34 icon=30,A8", " number=34 icon=30,ThingBook:x", " number=34 icon=30,ThingBook:>", " number=34 icon=ThingBook:A8",
+                              " number=34 icon=>30", " number=34 icon=30,", " icon=30,ThingPlan:>F8"})
+        CHECK(!chromeLines(numbered + wrong + pictures) && !error.empty());
     for (const char* wrong : {"icon=30", "icons=a.rpack:ui_{name}.dds", "icon=30 icons=a.rpack", "icon=30 icons=a.rpack:ui.dds", "icon=x icons=a.rpack:ui_{name}.dds"})
         CHECK(!chromeLines("position Hero 0\ngroup Tools ThingTool\ngive Move holder=88\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A " + std::string(wrong) + "\n"));
     const auto level = chromeLines("show Level int World 40 C\n");
@@ -6440,6 +6476,7 @@ static void cryPakAndPictures()
     put16(static_cast<std::uint16_t>(name.size())); put16(0); put16(0); put16(0); put16(0); put32(0); put32(0);
     zip += name;
     const auto directorySize = static_cast<std::uint32_t>(zip.size()) - directory;
+    const std::string files = zip;
     put32(0x06054b50); put16(0); put16(0); put16(1); put16(1); put32(directorySize); put32(directory); put16(0);
     const auto file = std::filesystem::temp_directory_path() / "pausewand_test.pak";
     std::ofstream(file, std::ios::binary).write(zip.data(), static_cast<std::streamsize>(zip.size()));
@@ -6449,6 +6486,33 @@ static void cryPakAndPictures()
     CHECK(pak.read("icons/sword_ICON.dds") == data);
     CHECK(!pak.read("icons/axe_icon.dds"));
     CHECK(pak.names("ICONS/").size() == 1 && pak.names("ICONS/")[0] == "icons/sword_icon.dds" && pak.names("maps/").empty());
+
+    // The same as one of more than 65535 files ends: the numbers in a wider record, found by the one before the usual end.
+    const auto put64 = [&](std::uint64_t v) { zip.append(reinterpret_cast<const char*>(&v), 8); };
+    const auto wide = [&](std::uint32_t signature, std::uint64_t size) {
+        zip = files;
+        const std::uint64_t place = zip.size();
+        put32(signature); put64(44); put16(45); put16(45); put32(0); put32(0); put64(1); put64(1); put64(size); put64(directory);
+        put32(0x07064b50); put32(0); put64(place); put32(1);
+        put32(0x06054b50); put16(0); put16(0); put16(0xFFFF); put16(0xFFFF); put32(0xFFFFFFFF); put32(0xFFFFFFFF); put16(0);
+        std::ofstream(file, std::ios::binary).write(zip.data(), static_cast<std::streamsize>(zip.size()));
+        cry::Pak large;
+        return large.open(file, error) && large.size() == 1 && large.read(name) == data;
+    };
+    CHECK(wide(0x06064b50, directorySize));
+    CHECK(!wide(0x06064b51, directorySize) && error.contains("zip64"));
+    CHECK(!wide(0x06064b50, ~std::uint64_t{0}) && error.contains("past its end"));
+
+    // A file past the first 4 GB, or an encrypted one, is left out.
+    const auto without = [&](std::size_t at, char byte, std::size_t many) {
+        zip = files;
+        zip.replace(directory + at, many, many, byte);
+        put32(0x06054b50); put16(0); put16(0); put16(1); put16(1); put32(directorySize); put32(directory); put16(0);
+        std::ofstream(file, std::ios::binary).write(zip.data(), static_cast<std::streamsize>(zip.size()));
+        cry::Pak left;
+        return !left.open(file, error) && error.contains("no file read");
+    };
+    CHECK(without(42, '\xFF', 4) && without(8, 1, 1));
     std::filesystem::remove(file);
 
     // A DDS header: 2x1 BGRA, then 4x4 BC1 of a single red (color 0 = red in 5:6:5, all indices 0).

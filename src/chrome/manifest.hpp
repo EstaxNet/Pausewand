@@ -31,8 +31,9 @@
 //                                       entity, no callback, a reason)
 //     summoner <function>               the base's function asking the game for a character: (the requests kept, its name,
 //                                       a placement, 0)
-//     summon <Group> <label> <character>[;<preset>;<value>...]   a tile of the Summon page: the character of that name, with
-//                                       the presets given ("Guard;Scenario;General")
+//     summon <Group> <label> [picture=<name>] <character>[;<preset>;<value>...]   a tile of the Summon page: the character of
+//                                       that name, with the presets given ("Guard;Scenario;General"); picture=: its picture,
+//                                       named as the catalog's icons= and atlas= have them
 //     mark <label> icon=<icon> class=<class>[,<class>...] [health=<hex>[.<hex>...]/<hex>] [rare=<hex>:<n>] [+hostile] [+treasure]
 //          [+shown] <text>[,<text>...] [unless <field>=<number>]   a switch of the Overlay page: the objects of those classes around
 //                                       whose presets hold one of the texts (*: all), but those whose field is that number (a chest
@@ -72,11 +73,14 @@
 //                                       object at the place asked to add it by the function at that offset in its virtual
 //                                       functions, called with it, `with` (0) and an empty text; at=, the int in it that
 //                                       holds what there is; +gain, the function only adds: a negative amount is refused
-//     catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex> [icon=<hex> icons=<pack>:<texture>]
+//     catalog <place> list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex>
+//          [icon=<hex>[,<class>:[>]<hex>]... icons=<pack>:<texture> [atlas=<pak>:<file>]]
 //          [number=<hex> [colour=<hex>] [bundle=<class>:<hex>]]   every item the game describes: in the object
 //                                       at the place, its list of them (two pointers each, the second the description, then
 //                                       how many); in a description, its id, the text keys of its name and its detail, the
-//                                       byte of its rank, its picture's name: {name} of a texture of that resource pack;
+//                                       byte of its rank, its picture's name (elsewhere in those of a class named; `>`: there,
+//                                       the id of another item, whose picture it shows: a blueprint's): {name} of a texture
+//                                       of that resource pack, else a part of one (atlas=: the .atlas file listing them);
 //                                       the engine's number of the item, its colour of rarity (a byte's upper half), and in
 //                                       those of that class, the list of the items they hold
 //     carried <place> sections=<hex>[><hex>],... list=<hex> item=<hex> count=<hex> [taken=<hex>[><hex>...]]
@@ -129,6 +133,7 @@ inline constexpr float kHours = 24; // of a day: past the last hour a button can
 
 struct Summon {
     std::string group, label;
+    std::string picture;   // its name among the catalog's; "": none
     std::string character; // as the game's spawner takes it: its name, then its presets
 };
 
@@ -229,11 +234,19 @@ struct Catalog {
     memory::Place place;                             // the object that lists them
     std::size_t list = 0;                            // in it
     std::size_t id = 0, title = 0, detail = 0, rank = 0; // in a description
-    std::size_t icon = 0;                                // in a description: its picture's name
+    // Where a description keeps its picture's name, by class; or, `ofItem`, the id of the item whose picture it shows.
+    struct Icon {
+        std::string type; // "" for every other class: the first one
+        std::size_t at = 0;
+        bool ofItem = false;
+    };
+    std::vector<Icon> icons; // empty: no pictures
     std::size_t number = 0, colour = 0;                  // in it: the engine's number of the item, the byte of its colour (0: not said)
+    const Icon* iconOf(std::string_view type) const;     // null without pictures
     std::string bundleClass;                             // the descriptions of several items in one...
     std::size_t bundle = 0;                              // ...and in them, the list of those
     std::string pack, textures;                          // the resource pack of the pictures, their textures' name with {name}
+    std::string atlasPak, atlas;                         // the list of those kept in larger textures: a file of a .pak; "": none
 };
 
 struct Group {

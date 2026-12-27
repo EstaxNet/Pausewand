@@ -1422,11 +1422,14 @@ void picture(ImDrawList& draw, const Pen& pen, const Box& box, const Tile& tile,
     ImTextureRef ref;
     const bool shown = textureOf(tile.image, ref);
     draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, shown && (th().tilePicture >> 24) ? th().tilePicture : th().well, radius);
-    // The picture, square, as large as the box allows.
+    // The picture, as large as a square in the box allows: a module's own in its proportions (a game's texture tells none).
     if (shown) {
         const float side = std::min(box.width(), box.height()) - 8.0f;
-        const float x = (box.x0 + box.x1 - side) / 2.0f, y = (box.y0 + box.y1 - side) / 2.0f;
-        draw.AddImage(ref, {x, y}, {x + side, y + side});
+        const ImVec2 own = ref._TexData ? ImVec2(static_cast<float>(ref._TexData->Width), static_cast<float>(ref._TexData->Height)) : ImVec2(1.0f, 1.0f);
+        const float scale = side / std::max({own.x, own.y, 1.0f});
+        const float width = own.x * scale, height = own.y * scale;
+        const float x = (box.x0 + box.x1 - width) / 2.0f, y = (box.y0 + box.y1 - height) / 2.0f;
+        draw.AddImage(ref, {x, y}, {x + width, y + height});
         return;
     }
     const ImU32 color = colors[std::hash<std::string>{}(tile.group) % std::size(colors)];

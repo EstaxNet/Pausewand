@@ -71,14 +71,19 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
     return mark;
 }
 
-constexpr const char* kSummonUsage = "summon <Group> <label> <character>[;<preset>;<value>...]";
+constexpr const char* kSummonUsage = "summon <Group> <label> [picture=<name>] <character>[;<preset>;<value>...]";
 std::optional<Summon> summonOf(const std::string& rest, std::string& why)
 {
-    const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
     Summon summon;
-    if (!row || !syntax::firstWord(row->payload, summon.label, summon.character))
+    std::string after;
+    if (!syntax::firstWord(rest, summon.group, after))
         return std::nullopt;
-    summon.group = row->label;
+    const auto row = syntax::row(after, syntax::Pages::Player, {"picture"}, {}, why);
+    if (!row)
+        return std::nullopt;
+    summon.label = row->label;
+    summon.picture = row->option("picture");
+    summon.character = row->payload;
     // Its name, then presets two by two: an odd number of parts.
     if (summon.character.empty() || summon.character.find(' ') != std::string::npos || std::ranges::count(summon.character, ';') % 2 != 0)
         return std::nullopt;
@@ -192,21 +197,42 @@ std::optional<Amount> amountOf(const std::string& rest, std::string& why)
     return amount;
 }
 
+// A catalog line's icon=: where every description keeps its picture's name, then those of some classes; false when it does not read.
+bool readIcons(const std::string& value, std::vector<Catalog::Icon>& icons)
+{
+    const auto parts = syntax::commaParts(value);
+    if (!parts)
+        return false;
+    for (const std::string_view part : *parts) {
+        Catalog::Icon& icon = icons.emplace_back();
+        std::string at(part);
+        if (icons.size() > 1 && !syntax::halves(std::string(part), icon.type, at))
+            return false;
+        icon.ofItem = !icon.type.empty() && at.starts_with('>');
+        if (!readNumber(std::string_view(at).substr(icon.ofItem ? 1 : 0), icon.at, 16))
+            return false;
+    }
+    return !icons.empty();
+}
+
 constexpr const char* kCatalogUsage = "catalog <base>[+<hex>] [<hex>...] list=<hex> id=<hex> title=<hex> detail=<hex> rank=<hex> "
-                                      "[icon=<hex> icons=<pack>:<texture with {name}>] [number=<hex> [colour=<hex>] [bundle=<class>:<hex>]]";
+                                      "[icon=<hex>[,<class>:[>]<hex>]... icons=<pack>:<texture with {name}> [atlas=<pak>:<file>]] "
+                                      "[number=<hex> [colour=<hex>] [bundle=<class>:<hex>]]";
 std::optional<Catalog> catalogOf(const std::string& rest, std::string& why)
 {
     Catalog catalog;
     const auto line = numbered(rest, {{"list", &catalog.list}, {"id", &catalog.id}, {"title", &catalog.title}, {"detail", &catalog.detail}, {"rank", &catalog.rank}},
-                               {"icon", "icons", "number", "colour", "bundle"}, why);
+                               {"icon", "icons", "atlas", "number", "colour", "bundle"}, why);
     const auto place = line ? memory::placeOf(line->words) : std::nullopt;
     if (!place)
         return std::nullopt;
     const auto given = [&](const char* name) { return line->options.contains(name); };
     if ((given("icon") || given("icons")) &&
-        (!readNumber(line->option("icon"), catalog.icon, 16) || !syntax::halves(line->option("icons"), catalog.pack, catalog.textures) ||
+        (!readIcons(line->option("icon"), catalog.icons) || !syntax::halves(line->option("icons"), catalog.pack, catalog.textures) ||
          !catalog.textures.contains("{name}")))
         return std::nullopt;
+    if (given("atlas") && (catalog.icons.empty() || !syntax::halves(line->option("atlas"), catalog.atlasPak, catalog.atlas)))
+        return why = "atlas=" + line->option("atlas"), std::nullopt;
     for (const auto& [name, into] : {std::pair{"number", &catalog.number}, {"colour", &catalog.colour}})
         if (given(name) && (!readNumber(line->option(name), *into, 16) || *into == 0))
             return why = std::string(name) + "=" + line->option(name), std::nullopt;
@@ -214,6 +240,8 @@ std::optional<Catalog> catalogOf(const std::string& rest, std::string& why)
         return std::nullopt;
     if (catalog.number == 0 && (given("colour") || given("bundle")))
         return why = "colour= and bundle= need number=", std::nullopt;
+    if (catalog.number == 0 && std::ranges::contains(catalog.icons, true, &Catalog::Icon::ofItem))
+        return why = "icon= with > needs number=", std::nullopt;
     catalog.place = *place;
     return catalog;
 }
@@ -456,6 +484,9 @@ std::string missing(const Manifest& manifest)
     if (!manifest.position && (!manifest.teleport.empty() || !manifest.summoner.empty() || !manifest.marks.empty() || !manifest.buttons.empty() ||
                                manifest.freeCamera))
         return "teleport, summoner, mark, button and freecamera lines need a position line";
+    if ((!manifest.catalog || manifest.catalog->pack.empty()) &&
+        std::ranges::any_of(manifest.summons, [](const Summon& summon) { return !summon.picture.empty(); }))
+        return "a summon's picture= needs the catalog line's icons=";
     if ((manifest.overlayHide || manifest.mapMarker) && manifest.marks.empty())
         return "overlayhide and map marker lines need mark lines (the Overlay page)";
     if (manifest.mapMarker && manifest.teleport.empty())
@@ -516,6 +547,14 @@ std::string withoutMarks(std::string_view text)
         text.remove_prefix(mark ? mark : 1);
     }
     return kept;
+}
+
+const Catalog::Icon* Catalog::iconOf(std::string_view type) const
+{
+    if (icons.empty())
+        return nullptr;
+    const auto own = std::ranges::find(icons, type, &Icon::type);
+    return own != icons.end() ? &*own : &icons.front();
 }
 
 bool Group::takes(std::string_view type, std::string_view id) const

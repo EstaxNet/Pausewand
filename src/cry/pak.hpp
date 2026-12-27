@@ -19,8 +19,8 @@ namespace xm::cry {
 
 class Pak {
 public:
-    // Reads the archive's table of contents. false with `error` if it is not a zip this reader handles (zip64,
-    // encrypted, damaged).
+    // Reads the archive's table of contents. false with `error` if it is not a zip this reader handles
+    // (encrypted, damaged).
     bool open(const std::filesystem::path& file, std::string& error);
     // A file's bytes (stored or deflated), by its name inside the archive in any case; nullopt if absent or damaged.
     std::optional<std::string> read(std::string_view name) const;

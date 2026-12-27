@@ -29,6 +29,11 @@ constexpr std::uint32_t kLargest = 256u << 20;
 constexpr std::uint32_t kEndSignature = 0x06054b50, kEntrySignature = 0x02014b50, kFileSignature = 0x04034b50;
 constexpr std::size_t kEndSize = 22, kEntrySize = 46, kFileSize = 30;
 constexpr std::size_t kLongestComment = 0xFFFF; // after the end record
+// An archive of more than 65535 files (zip64): a second end record, with wider numbers, and right before the usual one
+// where it lies.
+constexpr std::uint32_t kWideEndSignature = 0x06064b50, kWidePlaceSignature = 0x07064b50;
+constexpr std::size_t kWideEndSize = 56, kWidePlaceSize = 20;
+constexpr std::uint32_t kElsewhere = 0xFFFFFFFF; // a number too large for its place
 constexpr std::uint16_t kStored = 0, kDeflated = 8; // the methods read
 
 // A DDS file's headers, before its pixels: "DDS " and its header, then the "DX10" one for the newer formats.
@@ -64,28 +69,33 @@ bool Pak::open(const std::filesystem::path& file, std::string& error)
         error = utf8(file.filename()) + ": not a zip archive";
         return false;
     }
-    const auto count = at<std::uint16_t>(tail, end + 10);
-    const auto directorySize = at<std::uint32_t>(tail, end + 12), directoryOffset = at<std::uint32_t>(tail, end + 16);
-    // shortcut: no zip64 (archives over 4 GB or 65535 files), add it when a game's pictures are in one.
-    if (count == 0xFFFF || directoryOffset == 0xFFFFFFFF) {
-        error = utf8(file.filename()) + ": a zip64 archive, not read";
+    std::uint64_t count = at<std::uint16_t>(tail, end + 10);
+    std::uint64_t directorySize = at<std::uint32_t>(tail, end + 12), directoryOffset = at<std::uint32_t>(tail, end + 16);
+    if (end >= kWidePlaceSize && at<std::uint32_t>(tail, end - kWidePlaceSize) == kWidePlaceSignature) {
+        // Signature, sizes and versions, then 64-bit numbers: the files, those of the table, its size, its place.
+        const std::string wide = bytes::ofFile(file, at<std::uint64_t>(tail, end - kWidePlaceSize + 8), kWideEndSize);
+        if (at<std::uint32_t>(wide, 0) != kWideEndSignature) {
+            error = utf8(file.filename()) + ": a zip64 archive whose end does not read";
+            return false;
+        }
+        count = at<std::uint64_t>(wide, 32), directorySize = at<std::uint64_t>(wide, 40), directoryOffset = at<std::uint64_t>(wide, 48);
+    }
+    if (directorySize > kLargest || directoryOffset > length || directorySize > length - directoryOffset) {
+        error = utf8(file.filename()) + ": its table of contents is too large, or lies past its end";
         return false;
     }
-    if (std::uint64_t{directoryOffset} + directorySize > length) {
-        error = utf8(file.filename()) + ": its table of contents lies past its end";
-        return false;
-    }
-    const std::string directory = bytes::ofFile(file, directoryOffset, directorySize);
+    const std::string directory = bytes::ofFile(file, directoryOffset, static_cast<std::size_t>(directorySize));
     std::size_t p = 0;
-    for (std::uint16_t i = 0; i < count && p + kEntrySize <= directory.size(); ++i) {
+    for (std::uint64_t i = 0; i < count && p + kEntrySize <= directory.size(); ++i) {
         if (at<std::uint32_t>(directory, p) != kEntrySignature)
             break;
         const auto flags = at<std::uint16_t>(directory, p + 8), method = at<std::uint16_t>(directory, p + 10);
         const auto nameSize = at<std::uint16_t>(directory, p + 28), extraSize = at<std::uint16_t>(directory, p + 30),
                    commentSize = at<std::uint16_t>(directory, p + 32);
-        if (!(flags & 1) && (method == kStored || method == kDeflated)) // encrypted entries left out
-            entries_[lowered(std::string_view(directory).substr(p + kEntrySize, nameSize))] = {at<std::uint32_t>(directory, p + 42),
-                                                                                     at<std::uint32_t>(directory, p + 20),
+        // shortcut: files past an archive's first 4 GB left out, read their wider numbers when a game's pictures are there.
+        const auto offset = at<std::uint32_t>(directory, p + 42);
+        if (offset != kElsewhere && !(flags & 1) && (method == kStored || method == kDeflated)) // encrypted entries left out
+            entries_[lowered(std::string_view(directory).substr(p + kEntrySize, nameSize))] = {offset, at<std::uint32_t>(directory, p + 20),
                                                                                      at<std::uint32_t>(directory, p + 24), method};
         p += kEntrySize + nameSize + extraSize + commentSize;
     }

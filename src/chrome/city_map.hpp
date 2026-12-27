@@ -41,6 +41,17 @@ private:
     std::unordered_map<std::string, Resource> textures_;
 };
 
+// A small picture kept in a larger one with others: that texture, and where it lies there, in pixels.
+struct Cut {
+    std::string texture;
+    int x = 0, y = 0, width = 0, height = 0;
+};
+// The small pictures an .atlas file lists (JSON, a line each after their texture's), by their names in lower case; a line
+// that does not read is left out.
+std::unordered_map<std::string, Cut> readAtlas(std::string_view file);
+// That part of a picture of 8-bit RGBA, rows packed; empty when it is not all within.
+std::vector<std::uint8_t> cutOut(const std::vector<std::uint8_t>& rgba, int width, int height, const Cut& cut);
+
 // The level's picture as the Map tab's tiles. One thread's.
 class CityPicture {
 public:

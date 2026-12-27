@@ -430,6 +430,15 @@ std::uintptr_t behind(std::uintptr_t object, std::span<const std::size_t> path)
     return object;
 }
 
+// The name of the picture a description keeps itself; "" for one that shows another item's.
+std::string ownPicture(std::uintptr_t description, const Catalog& catalog)
+{
+    const Catalog::Icon* icon = catalog.iconOf(class_layout::classOf(description));
+    return icon && !icon->ofItem ? nameBehind(description + icon->at) : "";
+}
+
+std::string pictureOf(std::uintptr_t description, const Catalog& catalog); // below: it asks the items' index
+
 // An item as its description says it. On the game's thread.
 Item itemOf(std::uintptr_t description, const Catalog& catalog)
 {
@@ -441,7 +450,7 @@ Item itemOf(std::uintptr_t description, const Catalog& catalog)
         return textOf(own.empty() ? "&" + id + ending : own);
     };
     return {id, std::string(class_layout::classOf(description)), text(catalog.title, "_n&"), text(catalog.detail, "_d&"),
-            *reinterpret_cast<const std::uint8_t*>(description + catalog.rank), catalog.icon ? nameBehind(description + catalog.icon) : ""};
+            *reinterpret_cast<const std::uint8_t*>(description + catalog.rank), pictureOf(description, catalog)};
 }
 
 // The engine's list at a place: where its entries lie and how many (a short one kept in place: how many and one more in
@@ -513,6 +522,7 @@ struct ItemIndex {
     std::unordered_map<std::uint32_t, int> colours;
     std::unordered_map<std::string, std::uint32_t> numbers;
     std::unordered_map<std::string, std::vector<std::string>> bundles; // the ids of those they hold
+    std::unordered_map<std::string, std::string> pictures;             // their own, by name
 };
 
 ItemIndex readIndex(const Catalog& catalog)
@@ -527,6 +537,8 @@ ItemIndex readIndex(const Catalog& catalog)
         const std::string id = textAt(description + catalog.id);
         const auto number = *reinterpret_cast<const std::uint32_t*>(description + catalog.number);
         index.numbers[id] = number;
+        if (std::string picture = ownPicture(description, catalog); !picture.empty())
+            index.pictures[id] = std::move(picture);
         if (catalog.colour)
             index.colours[number] = *reinterpret_cast<const std::uint8_t*>(description + catalog.colour) >> kColourBits;
         if (!catalog.bundle || class_layout::classOf(description) != catalog.bundleClass)
@@ -550,6 +562,17 @@ const ItemIndex& itemIndex()
         reading = false;
     }
     return index;
+}
+
+// The picture an item shows: its own, or the one of the item its description names.
+std::string pictureOf(std::uintptr_t description, const Catalog& catalog)
+{
+    const Catalog::Icon* icon = catalog.iconOf(class_layout::classOf(description));
+    if (!icon || !icon->ofItem)
+        return ownPicture(description, catalog);
+    const auto& pictures = itemIndex().pictures;
+    const auto shown = pictures.find(nameAt(description + icon->at));
+    return shown != pictures.end() ? shown->second : "";
 }
 
 // The colour of rarity of the item of that number, 0 (white) for one the game does not list. On the game's thread.
