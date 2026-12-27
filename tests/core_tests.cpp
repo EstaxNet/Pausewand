@@ -5345,6 +5345,15 @@ static void chromeManifest()
     CHECK(every && every->buttons[0].each->done == 0x2A && every->buttons[0].each->open == 0x3C);
     CHECK(every && every->buttons[0].place.hops == std::vector<std::uint32_t>({0, 8}));
     CHECK(every && every->buttons[1].each->done == 0 && every->buttons[1].each->open == 0);
+    const std::string code = "base Cost +code 48 8B C4\n";
+    const auto free = withHero(code + "patch Free Cost+2 B0 01 C3\npatch world Free Cost 90\n");
+    CHECK(free && free->patches.size() == 2 && free->patches[0].label == "Free" && free->patches[0].place.offset == 2 && !free->patches[0].world);
+    CHECK(free && free->patches[0].bytes == std::vector<std::uint8_t>({0xB0, 0x01, 0xC3}) && free->patches[1].world);
+    CHECK(!withHero("patch Free World 90\n") && error.contains("is no code"));
+    CHECK(!withHero(code + "hold Free World 8 byte:1\npatch Free Cost 90\n") && error.contains("a hold line has the same label"));
+    CHECK(!withHero("patch Free Missing 90\n") && error.contains("no base line named Missing"));
+    for (const char* wrong : {"patch Free Cost\n", "patch Free Cost 9\n", "patch world Free +menuopen Cost 90\n", "patch Free +fullwidth Cost 90\n", "patch pausewand Free Cost 90\n"})
+        CHECK(!withHero(code + wrong) && error.contains("patch <label>"));
     const std::string reset = "button Reset forget=48 learnt=10,20 skills=30,40 node=18,4 bought=5 kind=C kinds=1,2 World 0\n";
     const auto forgets = withHero(reset);
     CHECK(forgets && forgets->buttons[0].forget && !forgets->buttons[0].call && !forgets->buttons[0].each && !forgets->buttons[0].order);

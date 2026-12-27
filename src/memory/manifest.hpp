@@ -701,6 +701,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 std::optional<Place> placeOf(const std::vector<std::string>& words);
 inline constexpr std::string_view kBaseUsage = "base <name> [disp=<n>] [next=<n>] [+code] <signature>";
 std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bases, std::string& why);
+// A patch line's switch; none (with `why` when a byte is wrong) when it does not read.
+inline constexpr std::string_view kPatchUsage = "patch <label> <base>[+<hex>] <hex byte>...";
+std::optional<CodePatch> patchOf(const std::string& rest, std::string& why);
+// What is wrong with those patches' bases: one that is no code. "" when nothing is.
+std::string patchedNoCode(const std::vector<CodePatch>& patches, const std::vector<Base>& bases);
 std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why);
 std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why);
 // A value read as its bits, as a show row says it.

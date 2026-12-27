@@ -59,6 +59,7 @@ mark Chests icon=chest class=Chest +treasure Loot unless opened=3
 |---|---|
 | `base <name> [disp=<n>] [next=<n>] [+code] <signature>` | An address in the game's library, by a signature of its code (see [Memory manifests](memory.md)): a global the code reads; `disp=1 next=5`, the function a call goes to; `+code`, the match itself |
 | `hold [world] <label> [off=<n>] <place> <byte:<n>\|int:<n>\|float:<x>\|bit:<n>[,<n>...]>` | A switch keeping that value at the place while on, the game's own given back when off. Several lines of one label make one switch |
+| `patch [world] <label> <base>[+<hex>] <hex byte>...` | A switch writing those bytes into the game's code while on, at a `+code` base's match (plus the offset); the code's own given back when off. Several lines of one label make one switch, each writing its own place; a `hold` line cannot have the same label |
 | `choice [world] <label> factors=<factors> [+bonus] <place>` | A choice multiplying the float there by the one chosen, as the memory kit's (see [Memory manifests](memory.md)); `+bonus`: the float is what the game adds to 1. Several lines of one label make one choice |
 | `title <place>` | Where the game keeps the session being played: while it is null, the game is at its title screen and the menu shows its logo |
 | `overlayhide <place>` | The Overlay page draws nothing while the number there is not 0 (how many of the game's menus are open). With `mark` lines |

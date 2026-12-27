@@ -267,7 +267,7 @@ each kit's `Manifest` derives from (game, engine, versions, theme, descriptions,
 - **Item pictures and details** (`pictures`, `item_details`): pictures decoded once and handed to the menu the first
   time a tile shows them; the text beside a tile, weight, value and description.
 - **What a grid shows and what a switch holds** (`grid_refresh`, `held_value`): the items carried, read again while their
-  grid is open; a value kept at a line's while its switch is on, the game's own given back after (`held_place`: at an
+  grid is open; a value kept at a line's while its switch is on, the game's own given back after (`code_patches`: bytes of its code; `held_place`: at an
   address in memory, for the kits whose lines give places, counted from the bases `found_bases` finds by signature).
 - **Choices given through a command** (`given_choice`): when the game's speed or a factor is given, given again after a
   load, and tried again once refused.

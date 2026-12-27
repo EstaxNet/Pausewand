@@ -17,6 +17,7 @@
 #endif
 
 #include "../common/action_choice.hpp"
+#include "../common/code_patches.hpp"
 #include "../common/found_bases.hpp"
 #include "../common/fov.hpp"
 #include "../common/free_camera.hpp"
@@ -59,6 +60,7 @@ namespace {
 using xm::modules::describedOr;
 using xm::modules::g_host;
 using xm::modules::g_work;
+using xm::modules::labelOn;
 using xm::modules::later;
 using xm::modules::say;
 using xm::modules::sayChanged;
@@ -97,16 +99,25 @@ std::unique_ptr<HeldState[]> g_held;
 void applyHolds()
 {
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i)
-        xm::modules::holdAt(g_manifest->holds[i], g_held[i].value, std::atomic_ref(g_held[switchOf(g_manifest->holds, i)].on).load(), addressOf);
+        xm::modules::holdAt(g_manifest->holds[i], g_held[i].value, labelOn(g_manifest->holds, g_held.get(), i), addressOf);
 }
 
-void addHolds(const PwHost* host, PwPage* page, bool world)
+// ---- Code patches (patch lines).
+
+std::unique_ptr<xm::modules::PatchState[]> g_patches;
+
+void applyPatches()
 {
-    for (std::size_t i = 0; i < g_manifest->holds.size(); ++i)
-        if (const xm::memory::Hold& line = g_manifest->holds[i]; line.world == world && switchOf(g_manifest->holds, i) == i) {
-            host->toggle(page, line.label.c_str(), &g_held[i].on);
-            host->describe(page, describedOr(line.label, xm::modules::kHeldLine));
-        }
+    for (std::size_t i = 0; i < g_manifest->patches.size(); ++i)
+        xm::modules::applyPatch(g_manifest->patches[i], g_patches[i], labelOn(g_manifest->patches, g_patches.get(), i), addressOf);
+}
+
+// The switches of both, on the Player page or (`world`) the World page; their states made before.
+void addSwitches(const PwHost* host, PwPage* page, bool world)
+{
+    const auto here = [&](const auto& line) { return line.world == world ? page : nullptr; };
+    xm::modules::addLabelSwitches(host, here, g_manifest->holds, g_held.get());
+    xm::modules::addLabelSwitches(host, here, g_manifest->patches, g_patches.get());
 }
 
 // ---- Factors (choice lines): the float there kept at the game's own times the factor chosen.
@@ -749,6 +760,7 @@ void work()
         tellTitle();
         readShown();
         applyHolds();
+        applyPatches();
         applyChoices();
         if (!g_catalogRead && g_catalogRefresh.due())
             readCatalog();
@@ -762,13 +774,14 @@ void addPages(const PwHost* host)
 {
     const xm::chrome::Manifest& manifest = *g_manifest;
     g_held = std::make_unique<HeldState[]>(manifest.holds.size());
+    g_patches = std::make_unique<xm::modules::PatchState[]>(manifest.patches.size());
     PwPage* player = xm::modules::playerPage(host, manifest.game, manifest.sections);
     g_shown.add(host, player, manifest.shows);
     if (manifest.kill) {
         host->action(player, "Kill nearby enemies", killNearby, nullptr);
         host->describe(player, xm::tr(xm::modules::kKillNearbyLine));
     }
-    addHolds(host, player, false);
+    addSwitches(host, player, false);
     g_choices = std::make_unique<ChoiceState[]>(manifest.choices.size());
     addChoices(host, player, false);
     addButtons(host, player, false);
@@ -781,6 +794,7 @@ void addPages(const PwHost* host)
     if (!manifest.summons.empty())
         xm::modules::addGrid(host, "Summon", "Summon", "summon", fillSummons, summonTiles);
     if (!manifest.position && std::ranges::none_of(manifest.holds, &xm::memory::Hold::world) &&
+        std::ranges::none_of(manifest.patches, &xm::memory::CodePatch::world) &&
         std::ranges::none_of(manifest.choices, &xm::memory::Multiplier::world))
         return; // the other rows of the world need the character
     PwPage* world = xm::modules::worldPage(host, manifest.sections);
@@ -795,7 +809,7 @@ void addPages(const PwHost* host)
     if (manifest.mapMarker)
         mappage::addGoToMarker(host, world, goToMarker);
     addButtons(host, world, true);
-    addHolds(host, world, true);
+    addSwitches(host, world, true);
     addChoices(host, world, true);
 }
 

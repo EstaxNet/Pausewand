@@ -16,6 +16,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/action_choice.hpp"
+#include "../common/code_patches.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
 #include "../common/map_page.hpp"
@@ -60,7 +61,10 @@ namespace {
 
 using namespace game;
 
+using xm::modules::addLabelSwitches;
 using xm::modules::describedOr;
+using xm::modules::labelOn;
+using xm::modules::PatchState;
 using xm::modules::switchOf;
 
 // Whether the +menuopen lines act at this pass (the worker's): the menu open, but for a moment after something is asked of
@@ -199,7 +203,7 @@ void applyRaises()
     for (std::size_t i = 0; i < g_manifest->raises.size(); ++i) {
         const xm::memory::Raise& line = g_manifest->raises[i];
         RaiseState& state = g_raised[i];
-        const bool on = std::atomic_ref(g_raised[switchOf(g_manifest->raises, i)].on).load();
+        const bool on = labelOn(g_manifest->raises, g_raised.get(), i);
         if (on && !state.applied) {
             state.applied = raiseTable(line, state);
             if (!state.applied && !state.saidMissing) {
@@ -266,49 +270,22 @@ void applyFieldOfView()
 // ---- Code patches (patch lines): the bytes written into the game's code while on, its own read first and given back
 // when off; the game's code stays where it is, so once each way is enough.
 
-struct PatchState {
-    bool on = false;                    // the menu's switch (read through atomic_ref)
-    bool applied = false;               // the worker's: the line's bytes are in the code
-    bool looked = false;                // the worker's: the switch seen once, as the game starts
-    bool refused = false;               // the worker's: the code cannot be written, not tried again until the switch goes back
-    std::vector<std::uint8_t> original; // the worker's: the code's own bytes, read before the first write
+struct StartPatchState : PatchState {
+    bool looked = false; // the worker's: the switch seen once, as the game starts
 };
-std::unique_ptr<PatchState[]> g_patches;
+std::unique_ptr<StartPatchState[]> g_patches;
 
 void applyPatches()
 {
     for (std::size_t i = 0; i < g_manifest->patches.size(); ++i) {
         const xm::memory::CodePatch& line = g_manifest->patches[i];
-        PatchState& state = g_patches[i];
-        const bool on = std::atomic_ref(g_patches[switchOf(g_manifest->patches, i)].on).load() && (!line.menuOpen || g_menuHolds);
-        const bool first = !std::exchange(state.looked, true);
-        if (on == state.applied)
-            state.refused = false;
-        if (on == state.applied || state.refused)
-            continue;
-        const auto at = addressOf(line.place);
-        if (!at)
-            continue; // its base not found yet
+        StartPatchState& state = g_patches[i];
+        const bool on = labelOn(g_manifest->patches, g_patches.get(), i) && (!line.menuOpen || g_menuHolds);
         // shortcut: the game sizes its picture as it starts; one resized later (its resolution changed with the switch
         // changed since) is followed only from the next start.
-        if (first && line.fullWidth && on)
+        if (!std::exchange(state.looked, true) && line.fullWidth && on && addressOf(line.place))
             g_fullWidth = true;
-        if (state.original.empty()) {
-            state.original.resize(line.bytes.size());
-            if (!readBytes(*at, state.original.data(), state.original.size())) {
-                state.original.clear();
-                continue;
-            }
-        }
-        const std::vector<std::uint8_t>& bytes = on ? line.bytes : state.original;
-        const xm::detour::Patched patched = xm::detour::writePatch(*at, bytes.data(), bytes.size());
-        if (patched == xm::detour::Patched::Written) {
-            state.applied = on;
-            say(std::format("patch {}: {}", line.label, on ? "written" : "given back"));
-        } else if (patched == xm::detour::Patched::Refused) {
-            state.refused = true;
-            say(std::format("patch {}: the game's code cannot be written", line.label));
-        }
+        xm::modules::applyPatch(line, state, on, addressOf);
     }
 }
 
@@ -1005,21 +982,6 @@ void work()
     }
 }
 
-// The switches of lines whose label makes one switch (raise and patch lines): the first line of each label gives it, on
-// the page `pageOf` gives for it.
-template <typename Line, typename State, typename PageOf>
-void addLabelSwitches(const PwHost* host, PageOf pageOf, const std::vector<Line>& lines, State* states)
-{
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        if (switchOf(lines, i) != i)
-            continue; // its label's switch already given
-        const std::string& label = lines[i].label;
-        PwPage* page = pageOf(lines[i]);
-        host->toggle(page, label.c_str(), &states[i].on);
-        host->describe(page, describedOr(label, xm::modules::kHeldLine));
-    }
-}
-
 // Whether a line of the manifest is on the World page.
 bool hasWorldPage(const xm::memory::Manifest& manifest)
 {
@@ -1087,7 +1049,7 @@ void addPages(const PwHost* host)
     addRegens(host, player);
     addHoldMaxes(host, player);
     addWrites(host, player, false);
-    g_patches = std::make_unique<PatchState[]>(manifest.patches.size());
+    g_patches = std::make_unique<StartPatchState[]>(manifest.patches.size());
     const auto patchPage = [&](const xm::memory::CodePatch& patch) {
         return patch.pausewand ? host->page(host->root, "Pausewand") : patch.world ? host->page(host->root, "World") : player;
     };

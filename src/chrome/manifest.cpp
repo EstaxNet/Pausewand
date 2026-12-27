@@ -456,6 +456,11 @@ std::string missing(const Manifest& manifest)
         for (const memory::Hold& b : manifest.holds)
             if (a.label == b.label && a.world != b.world)
                 return "hold " + a.label + ": its lines give different pages";
+    for (const memory::CodePatch& patch : manifest.patches) // each kind makes its own switch: two rows of one name
+        if (std::ranges::contains(manifest.holds, patch.label, &memory::Hold::label))
+            return "patch " + patch.label + ": a hold line has the same label";
+    if (const std::string wrong = memory::patchedNoCode(manifest.patches, manifest.bases); !wrong.empty())
+        return wrong;
     return memory::multipliersDiffer(manifest.choices);
 }
 
@@ -514,6 +519,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(usage);
             names(hold->place.base);
             manifest.holds.push_back(std::move(*hold));
+        } else if (line.kind == "patch") {
+            auto patch = memory::patchOf(line.rest, why);
+            if (!patch || patch->menuOpen || patch->fullWidth || patch->pausewand)
+                return bad(std::string(memory::kPatchUsage));
+            names(patch->place.base);
+            manifest.patches.push_back(std::move(*patch));
         } else if (line.kind == "choice") {
             std::string usage;
             auto choice = memory::multiplierOf(line.rest, usage, why);

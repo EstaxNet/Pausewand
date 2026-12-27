@@ -17,8 +17,11 @@
 //                                       there goes to (disp=1 next=5: "E8 ?? ?? ?? ??..."), or with +code the match itself
 //     hold [world] <label> [off=<n>] <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   a switch keeping that value there
 //                                       while on, as the memory kit's hold line
+//     patch [world] <label> <base>[+<hex>] <hex byte>...   a switch writing those bytes into the game's code while on, as the
+//                                       memory kit's patch line, without its flags
 //     choice [world] <label> factors=<1,1.5,2...> [+bonus] <place>   a choice multiplying the float there, as the memory kit's
-//                                       choice line. Hold lines of one label make one switch, choice lines one choice
+//                                       choice line. Hold lines of one label make one switch, patch lines too (never
+//                                       a hold and a patch), choice lines one choice
 //     position <place>                  where the player's object lies ("Player 0": the one the global Player points at):
 //                                       the World page's saved positions (with a teleport line), the Overlay, the summons
 //     teleport <function>               the base's function moving the player's object: (object, its placement, true, no
@@ -259,6 +262,7 @@ struct MapMarker {
 struct Manifest : syntax::ManifestHeader {
     std::vector<memory::Base> bases;
     std::vector<memory::Hold> holds;
+    std::vector<memory::CodePatch> patches;
     std::vector<memory::Multiplier> choices;
     std::optional<memory::Place> title; // where the game keeps the session played: null at its title screen
     std::optional<memory::Place> position; // the player's object

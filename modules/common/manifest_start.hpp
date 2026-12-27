@@ -16,6 +16,7 @@
 
 #include <pausewand.h>
 
+#include <atomic>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -23,8 +24,32 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace xm::modules {
+
+// The switches of lines whose label makes one switch: the first line of each label gives it, on the page `pageOf` gives
+// for it (none: another pass's).
+template <typename Line, typename State, typename PageOf>
+void addLabelSwitches(const PwHost* host, PageOf pageOf, const std::vector<Line>& lines, State* states)
+{
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (switchOf(lines, i) != i)
+            continue; // its label's switch already given
+        const std::string& label = lines[i].label;
+        if (PwPage* page = pageOf(lines[i])) {
+            host->toggle(page, label.c_str(), &states[i].on);
+            host->describe(page, describedOr(label, kHeldLine));
+        }
+    }
+}
+
+// Whether the switch of line `i` is on, its label's first line's. Any thread.
+template <typename Line, typename State>
+bool labelOn(const std::vector<Line>& lines, State* states, std::size_t i)
+{
+    return std::atomic_ref(states[switchOf(lines, i)].on).load();
+}
 
 inline void sayTo(const PwHost* host, const std::string& text)
 {

@@ -1100,8 +1100,16 @@ std::string multipliersDiffer(const std::vector<Multiplier>& lines)
     return {};
 }
 
-// A patch line's switch, "<label> <base>[+<hex>] <hex byte>..."; none (with `why` when a byte is wrong) when it does
-// not read.
+std::string patchedNoCode(const std::vector<CodePatch>& patches, const std::vector<Base>& bases)
+{
+    for (const CodePatch& patch : patches) {
+        const auto base = std::ranges::find(bases, patch.place.base, &Base::name);
+        if (base != bases.end() && !base->code)
+            return std::format("patch {}: base {} is no code (+code)", patch.label, patch.place.base);
+    }
+    return {};
+}
+
 std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
 {
     constexpr std::size_t kMostBytes = 64; // a longer patch is no switch's: a typo
@@ -1636,11 +1644,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "storage and storagecount go together, with the inventory lines (their entries' layout)";
     if (!manifest.items.empty() && !manifest.catalog())
         return "items lines need messages, params and give lines";
-    for (const CodePatch& patch : manifest.patches) {
-        const auto base = std::ranges::find(manifest.bases, patch.place.base, &Base::name);
-        if (base != manifest.bases.end() && !base->code)
-            return std::format("patch {}: base {} is no code (+code)", patch.label, patch.place.base);
-    }
+    if (const std::string wrong = patchedNoCode(manifest.patches, manifest.bases); !wrong.empty())
+        return wrong;
     for (const auto& [use, name] : {std::pair{"give", manifest.giveFunction}, std::pair{"tick", manifest.tick}}) {
         const auto function = std::ranges::find(manifest.bases, name, &Base::name);
         if (!name.empty() && function != manifest.bases.end() && !function->code)
@@ -1814,7 +1819,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "patch") {
             auto patch = patchOf(rest, why);
             if (!patch)
-                return bad("patch <label> <base>[+<hex>] <hex byte>...");
+                return bad(std::string(kPatchUsage));
             placeBases.emplace_back(line.number, patch->place.base);
             manifest.patches.push_back(std::move(*patch));
         } else if (key == "show") {
