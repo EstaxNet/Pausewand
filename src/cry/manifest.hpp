@@ -22,8 +22,8 @@
 //                                       pick=weather choice again (the game's clock by slices: it draws its own)
 // Rows follow the grammar every engine shares (core/manifest_syntax): <kind> [world] <label> [options] <Lua>.
 //
-//     hold <label> <Lua>                a switch "Infinite <label>" (a quoted label: its whole text); the Lua runs four
-//                                       times a second while it is on
+//     hold [pausewand] <label> <Lua>    a switch "Infinite <label>" (a quoted label: its whole text); the Lua runs four
+//                                       times a second while it is on; with pausewand, on the menu's own page
 //     button [world] <label> [pick=time|weather|season] <Lua>   a button, on the Player page or the World page; with
 //                                       pick=, one option of that choice row instead (the time of day, the weather):
 //                                       done once the choice stays on it a moment (modules/common/action_choice)
@@ -77,7 +77,9 @@
 // The Overlay page (marks need the camera line):
 //     camera <Lua>                      the view: "x y z  fx fy fz  ux uy uz  fov", its place, the direction it looks,
 //                                       its up, and its vertical field of view in radians
-//     overlayhide <Lua>                 true while nothing may be drawn over the game (its photo mode, its pauses)
+//     overlayhide [object=<class>+<hex>] <Lua>   true while nothing may be drawn over the game (its photo mode, its
+//                                       pauses); with object=, also while the number (64 bits) at that offset of the
+//                                       engine's one object of that class is not 0 (a film playing, which no Lua tells)
 //     freecamera [keys=<pak>:<file> saved=<file>] <Lua> / <Lua>   the World page's Free camera (needs the camera
 //                                       line, its start): the first Lua puts the view at {x} {y} {z} looking along
 //                                       {dx} {dy} {dz}, about 60 times a second while it is on; the second gives the game
@@ -132,19 +134,24 @@
 
 namespace xm::cry {
 
+// A number (64 bits) of the engine's one object of a class: the class by its RTTI name, the number's place in it (bytes).
+struct ObjectNumber {
+    std::string name;
+    std::uint32_t offset = 0;
+};
+
 struct Line {
     std::string label;
     bool whole = false; // the label was quoted: the row's whole text
     std::string lua;
     bool onPlayerPage = false; // a switch line without world: on the Player page
+    bool pausewand = false;    // a hold line on the menu's own page
     bool place = false; // a button +place: its Lua returns where the character goes, as the position line does
     std::string pick; // a button's pick= (time, weather, season): one option of that action choice rather than a row
     bool console = false;      // a switch +console: `lua` and `off` are console commands, run with the dev mode on
     std::string off;           // a switch +console's command when switched off
-    // A switch +object: a number of the one object of that class the engine's library keeps, held at `value` while on.
-    struct Object {
-        std::string name;
-        std::uint32_t offset = 0;
+    // A switch +object: that number of the engine's, held at `value` while on.
+    struct Object : ObjectNumber {
         std::uint64_t value = 0;
     };
     std::optional<Object> object;
@@ -266,6 +273,7 @@ struct Manifest : syntax::ManifestHeader {
     std::string speed, position, teleport;
     std::string fov, setFov;
     std::string camera, overlayHide;
+    std::optional<ObjectNumber> overlayHideObject; // overlayhide's object=: hidden while it is not 0
     std::string freeCamera; // `freecamera <place> / <back>`: the Lua that puts the view somewhere, then the one giving it back
     std::string freeCameraKeys, freeCameraSaved; // its keys= ("<pak>:<file>") and saved= options, "" without
     std::string fly; // `fly <take off> / <land>`

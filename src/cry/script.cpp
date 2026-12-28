@@ -5,6 +5,7 @@
 
 #include "core/executable.hpp"
 #include "core/guarded.hpp"
+#include "core/own_memory.hpp"
 
 #include <windows.h>
 
@@ -467,27 +468,55 @@ std::uintptr_t paramsGlobal(std::size_t offset)
     return found;
 }
 
-// The object of class `name` (RTTI, without its marks) kept in the image's writable memory, its zero-filled end included:
-// 0 when none or several.
+// Each pointer-sized place of the image's writable memory, its zero-filled end included.
+template <typename Visit>
+void eachWritablePlace(const Visit& visit)
+{
+    constexpr std::size_t kPlace = sizeof(std::uintptr_t);
+    for (const IMAGE_SECTION_HEADER& section : executable::sections(g_image.base)) {
+        const std::uintptr_t begin = g_image.base + section.VirtualAddress, end = begin + section.Misc.VirtualSize;
+        if (!(section.Characteristics & IMAGE_SCN_MEM_WRITE) || !readable(reinterpret_cast<const std::uint8_t*>(begin), end - begin))
+            continue;
+        for (std::uintptr_t at = begin; at + kPlace <= end; at += kPlace)
+            visit(at);
+    }
+}
+
+// The virtual table of class `name` (RTTI, without its marks): 0 when none, nothing hooked yet included.
+std::uintptr_t tableOfClass(const std::string& name)
+{
+    return vtableOf(g_image, ".?AV" + name + "@@");
+}
+
+// The object of class `name` kept in the image's writable memory: 0 when none or several.
 std::uintptr_t onlyObject(const std::string& name)
 {
-    const std::uintptr_t vtable = vtableOf(g_image, ".?AV" + name + "@@");
-    if (!vtable) // nothing hooked yet included: no image to read
+    const std::uintptr_t vtable = tableOfClass(name);
+    if (!vtable)
         return 0;
     std::uintptr_t found = 0;
-    for (const IMAGE_SECTION_HEADER& section : executable::sections(g_image.base)) {
-        const std::uintptr_t begin = g_image.base + section.VirtualAddress;
-        if (!(section.Characteristics & IMAGE_SCN_MEM_WRITE) || !readable(reinterpret_cast<const std::uint8_t*>(begin), section.Misc.VirtualSize))
-            continue;
-        for (std::uintptr_t at = begin; at + 8 <= begin + section.Misc.VirtualSize; at += 8) {
-            if (*reinterpret_cast<const std::uintptr_t*>(at) != vtable)
-                continue;
-            if (found)
-                return 0;
-            found = at;
-        }
-    }
-    return found;
+    std::size_t count = 0;
+    eachWritablePlace([&](std::uintptr_t at) {
+        if (*reinterpret_cast<const std::uintptr_t*>(at) == vtable)
+            found = at, ++count;
+    });
+    return count == 1 ? found : 0;
+}
+
+// Where the image's writable memory keeps a pointer to the one object, out of the image, whose virtual table is `vtable`:
+// 0 when none, or when several objects have it.
+std::uintptr_t onlyPointer(std::uintptr_t vtable)
+{
+    std::uintptr_t found = 0, object = 0;
+    bool several = false;
+    eachWritablePlace([&](std::uintptr_t at) {
+        const std::uintptr_t to = *reinterpret_cast<const std::uintptr_t*>(at);
+        if (!own_memory::couldPoint(to) || g_image.inData(to, sizeof(to)) || own_memory::readPointer(to) != vtable)
+            return;
+        several |= object && object != to;
+        found = at, object = to;
+    });
+    return several ? 0 : found;
 }
 
 // ---- Running chunks
@@ -738,9 +767,39 @@ std::string holdObject(const std::string& name, std::size_t offset, std::optiona
     return ran ? failed : failed.empty() ? "the write failed" : failed;
 }
 
+std::optional<bool> objectHolds(const std::string& name, std::size_t offset)
+{
+    using namespace std::chrono_literals;
+    constexpr auto kSearchEvery = 10s; // the object may be made after the first question, or kept elsewhere since
+    struct Known {
+        std::uintptr_t vtable = 0, pointer = 0;
+        std::optional<std::chrono::steady_clock::time_point> searched;
+    };
+    static std::map<std::string, Known> all; // the calling thread's only
+    Known& known = all[name];
+    const auto objectNow = [&]() -> std::uintptr_t { // where the pointer lies, 0 when it is no such object (freed)
+        const auto object = known.pointer ? own_memory::readPointer(known.pointer) : std::nullopt;
+        return object && own_memory::readPointer(*object) == known.vtable ? *object : 0;
+    };
+    std::uintptr_t object = objectNow();
+    if (const auto now = std::chrono::steady_clock::now(); !object && (!known.searched || now - *known.searched >= kSearchEvery)) {
+        known.searched = now;
+        if (!known.vtable)
+            known.vtable = tableOfClass(name);
+        // None found: the place known is kept, the engine may put its next object there.
+        if (const std::uintptr_t pointer = known.vtable ? onlyPointer(known.vtable) : 0)
+            known.pointer = pointer;
+        object = objectNow();
+    }
+    if (!object)
+        return std::nullopt;
+    const auto held = own_memory::readAs<std::uint64_t>(object + offset);
+    return held ? std::optional(*held != 0) : std::nullopt;
+}
+
 std::string setFlag(const std::string& name, std::size_t ask, std::size_t set, std::string_view chunk, bool on)
 {
-    const std::uintptr_t vtable = vtableOf(g_image, ".?AV" + name + "@@"); // on this thread, as holdObject's search
+    const std::uintptr_t vtable = tableOfClass(name); // on this thread, as holdObject's search
     if (!vtable)
         return "no class " + name;
     auto** const asks = reinterpret_cast<void**>(vtable + ask);

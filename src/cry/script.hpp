@@ -61,6 +61,11 @@ float* rpgParam(std::string_view name);
 // moment), the number written on the main one, at the next script update.
 std::string holdObject(const std::string& name, std::size_t offset, std::optional<std::uint64_t> value);
 
+// Whether the number (64 bits) at `offset` of the engine's one object of class `name`, which its library keeps a pointer
+// to (a player of films), is not 0: what the object holds just now. None while there is no such object, or several. From
+// one thread only: where the pointer lies is kept, searched again every few seconds while no object is there.
+std::optional<bool> objectHolds(const std::string& name, std::size_t offset);
+
 // A flag the game's Lua can only ask about, raised or lowered. `chunk` asks: it ends in the virtual function at `ask`
 // (bytes in the table of class `name`, its RTTI name without its marks), bool(owner, flag); the one at `set`,
 // void(bool, owner, flag), is then called on the same object, for the same owner and flag. "" once the flag reads so,

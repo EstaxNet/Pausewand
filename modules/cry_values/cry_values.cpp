@@ -509,9 +509,10 @@ void addPlayerPage(const PwHost* host)
         const xm::cry::Line& hold = manifest.holds[i];
         // In English: the menu translates the phrase when it knows it, and keeps the player's choice under this name.
         const std::string text = hold.whole ? hold.label : "Infinite " + hold.label;
-        host->toggle(page, text.c_str(), &g_holding[i]);
-        host->describe(page, describedOr(text, hold.whole ? xm::modules::kGameKeepsLine
-                                                          : xm::later("Keeps {} at its maximum.", hold.label).c_str()));
+        PwPage* const where = hold.pausewand ? xm::modules::menuPage(host) : page;
+        host->toggle(where, text.c_str(), &g_holding[i]);
+        host->describe(where, describedOr(text, hold.whole ? xm::modules::kGameKeepsLine
+                                                           : xm::later("Keeps {} at its maximum.", hold.label).c_str()));
     }
     for (std::size_t i = 0; i < manifest.switches.size(); ++i)
         if (manifest.switches[i].onPlayerPage)

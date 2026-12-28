@@ -52,6 +52,12 @@ inline void later(WorkQueue::Job job)
     g_work.push(std::move(job));
 }
 
+// The menu's own page, made before the modules start.
+inline PwPage* menuPage(const PwHost* host)
+{
+    return host->page(host->root, "Pausewand");
+}
+
 // A row's explanation: its describe line's, else `fallback`.
 inline const char* describedOr(const std::string& row, const char* fallback)
 {

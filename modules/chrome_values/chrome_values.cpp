@@ -137,7 +137,7 @@ void addSwitches(const PwHost* host, PwPage* page, bool world)
 // The patches of the menu's own page (`patch pausewand`).
 void addMenuSwitches(const PwHost* host)
 {
-    const auto menu = [&](const xm::memory::CodePatch& line) { return line.pausewand ? host->page(host->root, "Pausewand") : nullptr; };
+    const auto menu = [&](const xm::memory::CodePatch& line) { return line.pausewand ? xm::modules::menuPage(host) : nullptr; };
     xm::modules::addLabelSwitches(host, menu, g_manifest->patches, g_patches.get());
 }
 

@@ -639,7 +639,7 @@ void addWorldPage(const PwHost* host, const std::string& exe, int processEventSl
 // more to the sides; watched, as cutscenes make their cameras anew. Then the field of view.
 void addPictureRows(const PwHost* host, const std::vector<xm::ManifestSet>& fovs)
 {
-    PwPage* own = host->page(host->root, "Pausewand"); // the menu's own, made before the modules start
+    PwPage* own = xm::modules::menuPage(host);
     const std::string bars = "Remove black bars";
     sets::add(host,
               {{bars, "CameraComponent", "bConstrainAspectRatio", "false", true},

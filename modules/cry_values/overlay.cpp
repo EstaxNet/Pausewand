@@ -8,6 +8,7 @@
 
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
+#include "cry/script.hpp"
 
 #include <algorithm>
 #include <format>
@@ -92,6 +93,8 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
     source.ready = [shared] { return shared->ready(); };
     if (!manifest.overlayHide.empty())
         source.hides = [&manifest, shared] {
+            if (const auto& object = manifest.overlayHideObject; object && xm::cry::objectHolds(object->name, object->offset) == true)
+                return true;
             static std::string lastError; // an error said when it changes, not at each read
             std::string hide;
             const bool answered = shared->lua(manifest.overlayHide, hide);

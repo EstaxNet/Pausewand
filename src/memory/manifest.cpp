@@ -1159,9 +1159,9 @@ std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
 {
     constexpr std::size_t kMostBytes = 64; // a longer patch is no switch's: a typo
     // `pausewand` first: the switch on the menu's own page (what the game does before any save: its logos).
-    constexpr std::string_view kMenuPage = "pausewand ";
-    const bool pausewand = rest.starts_with(kMenuPage);
-    const auto row = syntax::row(pausewand ? rest.substr(kMenuPage.size()) : rest, pausewand ? syntax::Pages::Player : syntax::Pages::PlayerOrWorld, why);
+    std::string_view after = rest;
+    const bool pausewand = syntax::takeMenuPage(after);
+    const auto row = syntax::row(after, pausewand ? syntax::Pages::Player : syntax::Pages::PlayerOrWorld, why);
     const std::vector<std::string> words = row ? syntax::wordsOf(row->payload) : std::vector<std::string>{};
     if (!row || !syntax::onlyKnown(*row, {}, {"menuopen", "fullwidth"}, why) || words.size() < 2 || words.size() - 1 > kMostBytes)
         return std::nullopt;

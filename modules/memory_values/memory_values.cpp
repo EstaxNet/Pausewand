@@ -1051,7 +1051,7 @@ void addPages(const PwHost* host)
     addWrites(host, player, false);
     g_patches = std::make_unique<StartPatchState[]>(manifest.patches.size());
     const auto patchPage = [&](const xm::memory::CodePatch& patch) {
-        return patch.pausewand ? host->page(host->root, "Pausewand") : patch.world ? host->page(host->root, "World") : player;
+        return patch.pausewand ? xm::modules::menuPage(host) : patch.world ? host->page(host->root, "World") : player;
     };
     addLabelSwitches(host, patchPage, manifest.patches, g_patches.get());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i)

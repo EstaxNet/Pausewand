@@ -6514,7 +6514,18 @@ static void cryManifest()
     CHECK(!cryLines("hold Health size=2 player.health = 100\n") &&
           error.find("unknown option size") != std::string::npos);
     const auto hiding = cryLines("overlayhide return paused()\n");
-    CHECK(hiding && hiding->overlayHide == "return paused()");
+    CHECK(hiding && hiding->overlayHide == "return paused()" && !hiding->overlayHideObject);
+    // Its object=: an object of the engine's that hides the overlay too; the Lua stays.
+    const auto film = cryLines("overlayhide object=C_Films+50 return paused()\n");
+    CHECK(film && film->overlayHide == "return paused()" && film->overlayHideObject && film->overlayHideObject->name == "C_Films" &&
+          film->overlayHideObject->offset == 0x50);
+    for (const char* line : {"overlayhide object=C_Films return p()\n", "overlayhide object=+50 return p()\n", "overlayhide object=C_Films+zz return p()\n",
+                             "overlayhide object=C_Films+50\n"})
+        CHECK(!cryLines(line) && error.find("object=<class>+<hex>") != std::string::npos);
+    // A hold on the menu's own page.
+    const auto held = cryLines("hold pausewand \"No bars\" bars()\nhold Health heal()\n");
+    CHECK(held && held->holds.size() == 2 && held->holds[0].pausewand && held->holds[0].label == "No bars" && held->holds[0].lua == "bars()" &&
+          !held->holds[1].pausewand);
     const auto view = cry::parseView("1 2 3 0 1 0 0 0 1 0.76");
     CHECK(view && view->place[2] == 3 && view->ahead[1] == 1 && view->up[2] == 1 && view->fov == 0.76);
     CHECK(!cry::parseView("1 2 3 0 1 0 0 0 1") && !cry::parseView("1 2 3 0 1 0 0 0 1 0"));

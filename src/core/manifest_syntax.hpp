@@ -64,7 +64,16 @@ enum class Page { Player, World };
 // Where a kind of row may go: the Player page only (no page word read), or the World page too (with `world`).
 enum class Pages { Player, PlayerOrWorld };
 
-// A row line's parts after its kind.
+// Whether a row's words (after its kind) start with `pausewand`, taken off them: the row goes on the menu's own page.
+inline bool takeMenuPage(std::string_view& rest)
+{
+    constexpr std::string_view kMenuPage = "pausewand ";
+    if (!rest.starts_with(kMenuPage))
+        return false;
+    rest.remove_prefix(kMenuPage.size());
+    return true;
+}
+
 // What a line's options say of `name`, "" without it.
 inline std::string valueOf(const std::map<std::string, std::string>& options, const std::string& name)
 {
@@ -72,6 +81,7 @@ inline std::string valueOf(const std::map<std::string, std::string>& options, co
     return found == options.end() ? std::string() : found->second;
 }
 
+// A row line's parts after its kind.
 struct Row {
     Page page = Page::Player;
     std::string label;

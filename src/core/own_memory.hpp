@@ -34,6 +34,13 @@ std::optional<T> readAs(std::uintptr_t address)
     return readBytes(address, &value, sizeof(value)) ? std::optional(value) : std::nullopt;
 }
 
+// Whether `value` could be where an object lies: aligned, in the addresses a process has.
+inline bool couldPoint(std::uintptr_t value)
+{
+    constexpr std::uintptr_t kLowest = 0x10000, kHighest = 0x7FFFFFFFFFFF;
+    return value >= kLowest && value <= kHighest && value % alignof(void*) == 0;
+}
+
 inline std::optional<std::uintptr_t> readPointer(std::uintptr_t address)
 {
     return readAs<std::uintptr_t>(address);

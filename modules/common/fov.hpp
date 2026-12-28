@@ -36,10 +36,10 @@ inline int g_chosen = kNone; // the menu's, which keeps the player's
 // The choice made in the menu. Any thread.
 inline int chosen() { return std::atomic_ref(g_chosen).load(); }
 
-// The choice on the menu's own page (Pausewand, made before the modules start).
+// The choice on the menu's own page (Pausewand).
 inline void addRow(const PwHost* host)
 {
-    PwPage* page = host->page(host->root, "Pausewand");
+    PwPage* page = menuPage(host);
     host->choice(page, "Field of view", &g_chosen, kNames, static_cast<int>(std::size(kNames)));
     host->describe(page, describedOr("Field of view", kRowLine));
 }

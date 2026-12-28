@@ -102,6 +102,35 @@ std::optional<Line::Object> objectOf(const std::string& payload)
     return readNumber(std::string_view(place).substr(equal + 1), object.value) ? std::optional(std::move(object)) : std::nullopt;
 }
 
+// What `words` still holds after the words read: a line's Lua, with its spaces and line ends.
+std::string restOf(std::istringstream& words)
+{
+    std::string rest;
+    std::getline(words >> std::ws, rest, '\0');
+    return rest;
+}
+
+// An overlayhide line's object=<class>+<hex>, taken off `payload`, which keeps the Lua: true without one, false when it
+// does not read or leaves no Lua.
+bool takeHidingObject(std::string& payload, std::optional<ObjectNumber>& object)
+{
+    constexpr std::string_view kOption = "object=";
+    if (!payload.starts_with(kOption))
+        return true;
+    std::istringstream words(payload.substr(kOption.size()));
+    std::string place;
+    words >> place;
+    std::string lua = restOf(words);
+    const std::size_t plus = place.find('+');
+    ObjectNumber read;
+    if (plus == std::string::npos || plus == 0 || lua.empty() || !hex(std::string_view(place).substr(plus + 1), read.offset))
+        return false;
+    read.name = place.substr(0, plus);
+    object = std::move(read);
+    payload = std::move(lua);
+    return true;
+}
+
 // A switch +flag's class and functions, taken off `payload` ("<class> <ask>/<set> <Lua>"), which keeps the Lua; none when
 // it does not read.
 std::optional<Line::Flag> takeFlag(std::string& payload)
@@ -109,9 +138,9 @@ std::optional<Line::Flag> takeFlag(std::string& payload)
     constexpr std::uint32_t kEntry = 8; // bytes: a virtual table's
     Line::Flag flag;
     std::istringstream words(payload);
-    std::string places, rest;
-    words >> flag.name >> places >> std::ws;
-    std::getline(words, rest, '\0');
+    std::string places;
+    words >> flag.name >> places;
+    std::string rest = restOf(words);
     const std::size_t slash = places.find('/');
     if (slash == std::string::npos || rest.empty() || !hex(std::string_view(places).substr(0, slash), flag.ask) ||
         !hex(std::string_view(places).substr(slash + 1), flag.set) || flag.ask % kEntry || flag.set % kEntry || flag.ask == flag.set)
@@ -186,11 +215,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (key == "currency" && !syntax::currencyWord(rest))
                 return bad("currency <one word of letters>");
             *single = rest;
+            if (key == "overlayhide" && !takeHidingObject(manifest.overlayHide, manifest.overlayHideObject))
+                return bad("overlayhide [object=<class>+<hex>] <Lua>");
         } else if (rows) {
-            const auto row = syntax::row(rest, syntax::Pages::Player, {}, {}, why);
+            std::string_view words = rest;
+            const bool isHold = key == "hold", pausewand = isHold && syntax::takeMenuPage(words);
+            const auto row = syntax::row(words, syntax::Pages::Player, {}, {}, why);
             if (!row)
-                return said(key + " <label> <Lua>");
-            rows->push_back({row->label, row->quoted, row->payload, false});
+                return said(key + (isHold ? " [pausewand]" : "") + " <label> <Lua>");
+            rows->push_back({row->label, row->quoted, row->payload, false, pausewand});
         } else if (key == "button") {
             // +console: one of the game's console commands rather than Lua, on the World page; +place: its Lua gives where
             // the character goes.

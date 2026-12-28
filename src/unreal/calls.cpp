@@ -4,6 +4,7 @@
 #include "unreal/calls.hpp"
 
 #include "core/detour.hpp"
+#include "core/own_memory.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -130,9 +131,9 @@ void trace(void* function, void* params)
             found = true;
             continue;
         }
-        // Behind it, when it looks like a pointer into user space.
+        // Behind it, when it looks like a pointer.
         std::uintptr_t inner[kTraceWords] = {};
-        if (words[i] < 0x10000 || words[i] > 0x7FFFFFFFFFFF || (words[i] & 7) || !readWords(reinterpret_cast<const void*>(words[i]), inner))
+        if (!xm::own_memory::couldPoint(words[i]) || !readWords(reinterpret_cast<const void*>(words[i]), inner))
             continue;
         for (int j = 0; j < kTraceWords; ++j)
             if (isWatched(inner[j])) {
