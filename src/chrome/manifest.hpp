@@ -47,7 +47,9 @@
 //                                       with a health=, within 40 m, by the game's function at that offset in the virtual
 //                                       functions of what their health lies in
 //     title <place>                     where the game keeps the session played: its title screen while that is null (the logo)
-//     overlayhide <place>               the Overlay page draws nothing while the number there is not 0 (the game's menus open)
+//     overlayhide <place> [+byte]       the Overlay page draws nothing while the number there is not 0 (the game's menus
+//                                       open), four bytes, or that byte alone with +byte (a bool); as many lines as
+//                                       there are such numbers
 //     position hour=<function> day=<hex>/<hex> <place>   the button lines' hour: the base's function setting it, and where the
 //                                       game's clock object lies; day=, the clock's day in it, then the day its last change
 //                                       was made, put back to the first after a change (else the game counts a night gone by)
@@ -307,7 +309,11 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<memory::Multiplier> choices;
     std::optional<memory::Place> title; // where the game keeps the session played: null at its title screen
     std::optional<memory::Place> position; // the player's object
-    std::optional<memory::Place> overlayHide; // not 0: nothing drawn over the game
+    struct OverlayHide {
+        memory::Place place;
+        bool byte = false; // one byte there (a bool), not four
+    };
+    std::vector<OverlayHide> overlayHides; // one of them not 0: nothing drawn over the game
     std::optional<MapMarker> mapMarker;
     std::string teleport, summoner;         // bases, "" without
     std::optional<Clock> clock;             // the position hour= line's

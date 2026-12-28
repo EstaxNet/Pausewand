@@ -74,8 +74,9 @@
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
 //     title <calls>                          true (not 0) while the game shows its title screen: Pausewand's logo
 //                                            shown there, the menu and its shortcuts waiting for a game
-//     inmenu <calls>                         true (not 0) while one of the game's menus shows over play (its stash,
-//                                            its inventory): the overlay hidden, as in its pauses
+//     inmenu [from=<n>] <calls>              true (not 0, or from= up) while one of the game's menus shows over play
+//                                            (its stash, its inventory) or a scene plays: the overlay hidden, as in its
+//                                            pauses; as many lines as there are such questions
 //     speed <calls>                          the World page's Game speed, {speed} the factor chosen (0.25 to 4)
 //     position <calls>                       where the character stands: the last call's result, x, y and z floats
 //                                            first ("player.GetWorldPosition()")
@@ -225,7 +226,13 @@ struct Manifest : syntax::ManifestHeader {
     std::optional<WorldMap> worldMap; // the worldmap line and its map mesh and map blocks lines
     std::optional<MapPins> mapPins;   // the map pins line and its map pin lines
     std::string title;  // the title line's calls
-    std::string inMenu; // the inmenu line's calls
+    // The inmenu lines: nothing is drawn over the game while the calls' last value is `from` or more; any but 0 without it.
+    struct InMenu {
+        std::string calls;
+        std::optional<double> from;
+        bool hides(double value) const { return from ? value >= *from : value != 0; }
+    };
+    std::vector<InMenu> inMenus;
     std::string addresses, gold, speed, position, teleport,
         fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;

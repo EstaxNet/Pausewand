@@ -10,6 +10,7 @@
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
 #include "core/i18n.hpp"
+#include "unreal/calls.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -23,6 +24,7 @@
 #include <format>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -118,6 +120,30 @@ bool shown(const xm::unreal::Reader& ue, std::uintptr_t object, std::int32_t ind
     return objects::alive(ue, *g_host, object, index) && !(entry && g_host->read(entry, &internal, 4) && (internal & kUnreachable));
 }
 
+// What the player looks through: where the camera manager keeps it (ViewTarget.Target), and the last one seen that was no
+// film camera. A cutscene (a level sequence) shows its own CineCameraActor; play, the character or a camera of the game's.
+std::atomic<std::uintptr_t> g_targetAt = 0, g_playedThrough = 0;
+
+void findViewTarget(const xm::unreal::Reader& ue, std::uintptr_t manager)
+{
+    const auto view = fieldOf(ue, ue.classOf(manager), "ViewTarget");
+    const auto target = view && view->structure ? fieldOf(ue, view->structure, "Target") : std::nullopt;
+    const std::uintptr_t at = target ? manager + static_cast<std::uintptr_t>(view->offset + target->offset) : 0;
+    std::uintptr_t through = 0;
+    if (at && readGame(at, &through, sizeof(through)))
+        g_playedThrough = through && !ue.isA(through, "CineCameraActor") ? through : 0;
+    g_targetAt = at;
+}
+
+// Whether a cutscene shows, asked at each frame. A view through something the last look has not seen yet counts as one:
+// nothing of the overlay flashes over a cutscene's start, and a view new in play waits for the next look.
+bool filmed()
+{
+    const std::uintptr_t at = g_targetAt;
+    std::uintptr_t through = 0;
+    return at && readGame(at, &through, sizeof(through)) && through && through != g_playedThrough;
+}
+
 // The camera's view: PlayerCameraManager.CameraCachePrivate.POV, looked for at each look (a level loaded makes another
 // camera manager), and how its field of view is kept (the local player's setting).
 void findCamera(const xm::unreal::Reader& ue, std::uintptr_t pawn)
@@ -127,6 +153,7 @@ void findCamera(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     std::uintptr_t manager = 0;
     if (!managerAt || !readGame(managerAt, &manager, 8) || !manager)
         return;
+    findViewTarget(ue, manager);
     const auto cache = fieldOf(ue, ue.classOf(manager), "CameraCachePrivate");
     const auto pov = cache && cache->structure ? fieldOf(ue, cache->structure, "POV") : std::nullopt;
     if (!pov || !pov->structure)
@@ -423,6 +450,31 @@ bool gameCursorShown()
     return g_sources.hideWithCursor && at && g_host->read(at, &byte, 1) && (byte & g_cursorMask);
 }
 
+// Whether a function of the character's ("overlayhide <Function>()") said at the last look that nothing may be drawn.
+std::atomic<bool> g_characterHides{false};
+
+// What the character's function answers, a bool; false when it cannot, said once for each function.
+bool characterSays(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::string& name)
+{
+    const std::uintptr_t function = calls::findFunction(ue, ue.classOf(pawn), name);
+    const auto fields = function ? ue.fields(function) : std::vector<xm::unreal::Field>{};
+    const auto answer = std::ranges::find_if(fields, [](const auto& p) { return (p.flags & xm::unreal::kReturnParm) && p.type == "BoolProperty"; });
+    std::vector<std::uint8_t> params;
+    const std::string failed = answer == fields.end() ? "no such function giving a bool" : objects::callFilled(ue, *g_host, pawn, function, {}, params);
+    if (calls::notTaken(failed)) // the game paused or loading: as it answered at the last look
+        return g_characterHides;
+    static std::set<std::string> told; // the holder's thread only
+    if (!failed.empty() && told.insert(name).second)
+        say(std::format("overlayhide {}(): {}", name, failed));
+    return failed.empty() && params[static_cast<std::size_t>(answer->offset)] != 0;
+}
+
+void askCharacter(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    g_characterHides = pawn && objects::settled(*g_host, pawn) &&
+                       std::ranges::any_of(g_sources.hideWhile, [&](const std::string& name) { return characterSays(ue, pawn, name); });
+}
+
 // The game's own list of enemies, asked once per look and only when a line shown needs it.
 std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn, const overlay::Asked& asked)
 {
@@ -451,6 +503,7 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     findCamera(ue, pawn);
     if (g_sources.hideWithCursor)
         findCursor(ue, pawn);
+    askCharacter(ue, pawn);
     const unsigned long long cameraAt = GetTickCount64();
     const auto here = pawn ? objects::placeOf(ue, *g_host, pawn) : std::nullopt;
     if (!here)
@@ -913,7 +966,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     source.every = std::chrono::seconds(1);
     source.fresh = std::chrono::seconds(10); // the holder's thread is shared: a look may wait a few seconds
     source.ready = g_sources.playing;
-    source.hidesNow = gameCursorShown;
+    source.hidesNow = [] { return gameCursorShown() || filmed() || g_characterHides; };
     source.windowsCursorHides = !g_sources.hideWithCursor; // with overlayhide cursor, the game's own cursor tells
     source.minimap = g_sources.minimap;
     source.threat = std::ranges::any_of(lines, &xm::ManifestDetect::hostile);

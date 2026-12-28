@@ -12,6 +12,11 @@ date; until then, everything is under "Unreleased".
 ### Added
 
 - CryEngine kit: a `hold` line can go to the Pausewand page (`hold pausewand`), and the overlay can also hide while an object of the engine's holds something, a film playing (`overlayhide object=<class>+<hex>`).
+- REDengine 4 kit: several `inmenu` lines, and a number from which one hides the overlay (`from=`). Chrome kit: several `overlayhide` lines, and `+byte` for a bool. Unreal kit: `overlayhide <Function>()`, a yes or no the character answers.
+
+### Fixed
+
+- Unreal kit: the overlay, the radar and the minimap no longer show during cutscenes (a view through a cinematic camera).
 
 ## [0.11.1] - 2026-12-27
 

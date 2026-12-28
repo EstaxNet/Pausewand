@@ -495,7 +495,7 @@ std::string missing(const Manifest& manifest)
     if ((!manifest.catalog || manifest.catalog->pack.empty()) &&
         std::ranges::any_of(manifest.summons, [](const Summon& summon) { return !summon.picture.empty(); }))
         return "a summon's picture= needs the catalog line's icons=";
-    if ((manifest.overlayHide || manifest.mapMarker) && manifest.marks.empty())
+    if ((!manifest.overlayHides.empty() || manifest.mapMarker) && manifest.marks.empty())
         return "overlayhide and map marker lines need mark lines (the Overlay page)";
     if (manifest.mapMarker && manifest.teleport.empty())
         return "map marker needs a teleport line";
@@ -626,12 +626,21 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             } else {
                 return bad("position [hour=<function> day=<hex>/<hex>] <base>[+<hex>] [<hex>...]");
             }
-        } else if (line.kind == "title" || line.kind == "overlayhide") {
-            auto& place = line.kind == "title" ? manifest.title : manifest.overlayHide;
-            place = memory::placeOf(syntax::wordsOf(line.rest));
+        } else if (line.kind == "title") {
+            manifest.title = memory::placeOf(syntax::wordsOf(line.rest));
+            if (!manifest.title)
+                return bad("title <base>[+<hex>] [<hex>...]");
+            names(manifest.title->base);
+        } else if (line.kind == "overlayhide") {
+            std::vector<std::string> words = syntax::wordsOf(line.rest);
+            const bool byte = !words.empty() && words.back() == "+byte";
+            if (byte)
+                words.pop_back();
+            auto place = memory::placeOf(words);
             if (!place)
-                return bad(line.kind + " <base>[+<hex>] [<hex>...]");
+                return bad("overlayhide <base>[+<hex>] [<hex>...] [+byte]");
             names(place->base);
+            manifest.overlayHides.push_back({std::move(*place), byte});
         } else if (line.kind == "teleport" || line.kind == "summoner") {
             std::string& function = line.kind == "teleport" ? manifest.teleport : manifest.summoner;
             if (line.rest.empty() || line.rest.find(' ') != std::string::npos)

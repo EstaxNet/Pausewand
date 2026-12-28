@@ -762,25 +762,30 @@ bool overlayReady()
     return ready;
 }
 
-// A line's calls (title, inmenu) asked: whether their last value is not 0; none when they gave no number (the game
+// A line's calls (title, inmenu) asked: their last value, a bool's 0 or 1; none when they gave no number (the game
 // busy), its error said once in the log under `line` (`lastError`, the caller's thread's, keeps the last one said).
-std::optional<bool> askTrue(const std::string& lineCalls, std::string_view line, std::string& lastError)
+std::optional<double> askNumber(const std::string& lineCalls, std::string_view line, std::string& lastError)
 {
     std::string out;
     std::optional<double> last;
     if (xm::red4::run(xm::red4::calls(lineCalls), out, kCallWaitMs, nullptr, &last) && last) {
         lastError.clear();
-        return *last != 0;
+        return last;
     }
     sayChanged(lastError, std::format("{}: {}", line, out.empty() ? "no number returned" : out));
     return std::nullopt;
 }
 
-// The inmenu line's calls: true while one of the game's menus shows over play (none: never).
-bool gameMenuShown()
+// The inmenu lines' calls: true while one of the game's menus shows over play, or a scene plays (none: never).
+bool gameHides()
 {
-    static std::string lastError; // the overlay's thread only
-    return !g_manifest->inMenu.empty() && askTrue(g_manifest->inMenu, "inmenu", lastError).value_or(false);
+    static std::vector<std::string> lastErrors(g_manifest->inMenus.size()); // the overlay's thread only
+    for (std::size_t i = 0; i < lastErrors.size(); ++i) {
+        const auto& line = g_manifest->inMenus[i];
+        if (const auto said = askNumber(line.calls, "inmenu", lastErrors[i]); said && line.hides(*said))
+            return true;
+    }
+    return false;
 }
 
 void startOverlay(const PwHost* host)
@@ -793,7 +798,7 @@ void startOverlay(const PwHost* host)
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = overlayReady;
-    source.hides = [] { return xm::red4::gamePaused(kCallWaitMs) || gameMenuShown(); }; // its menus: nothing over them
+    source.hides = [] { return xm::red4::gamePaused(kCallWaitMs) || gameHides(); }; // its menus, its scenes: nothing over them
     source.minimap = g_manifest->worldMap.has_value();
     overlay::start(host, std::move(source));
 }
@@ -1566,10 +1571,11 @@ void tellTitle(xm::modules::TitleState& title)
     constexpr int kUnansweredGiveUp = 30; // asks, one a second
     static std::string lastError; // worker only
     static int unanswered = 0;    // worker only
-    if (const std::optional<bool> shown = askTrue(g_manifest->title, "title", lastError)) {
+    if (const std::optional<double> shown = askNumber(g_manifest->title, "title", lastError)) {
         unanswered = 0;
-        g_atTitle = shown;
-        title.tell(g_host, *shown);
+        const bool atTitle = *shown != 0;
+        g_atTitle = atTitle;
+        title.tell(g_host, atTitle);
     } else if (xm::red4::ticking() && ++unanswered == kUnansweredGiveUp && !g_atTitle) {
         say(std::format("title: no answer for {} s while the game runs: switches given without it", kUnansweredGiveUp));
         g_atTitle = false;

@@ -3075,7 +3075,12 @@ static void markerLine()
     // The Overlay page's marks hidden while the game shows its mouse cursor.
     const auto hidden = parseManifest("overlayhide cursor\n", error);
     CHECK(hidden && hidden->overlayHidesWithCursor && toText(*hidden).contains("overlayhide cursor\n"));
-    CHECK(!parseManifest("overlayhide menus\n", error) && error.starts_with("line 1: overlayhide"));
+    // Or while functions of the character answer true.
+    const auto talks = parseManifest("overlayhide IsTalking()\noverlayhide Is_Seated2()\n", error);
+    CHECK(talks && !talks->overlayHidesWithCursor && talks->overlayHidesWhile == std::vector<std::string>({"IsTalking", "Is_Seated2"}) &&
+          toText(*talks).contains("overlayhide IsTalking()\noverlayhide Is_Seated2()\n"));
+    for (const char* wrong : {"overlayhide menus\n", "overlayhide ()\n", "overlayhide Hero.IsTalking()\n", "overlayhide IsTalking(1)\n", "overlayhide\n"})
+        CHECK(!parseManifest(wrong, error) && error.starts_with("line 1: overlayhide"));
     // The version the game shows, from a text of its main menu.
     const auto version = parseManifest("gameversion TextBlock:VersionLabel Text\n", error);
     CHECK(version && version->gameVersion == (std::pair<std::string, std::string>{"TextBlock:VersionLabel", "Text"}));
@@ -3945,7 +3950,16 @@ static void red4Manifest()
     // An inmenu line: its calls, as written, checked as calls.
     const std::string inMenuCalls = "$d = GetAllBlackboardDefs(); $bb = gameBlackboardSystem.Get($d); ?$bb.GetBool(none)";
     const auto inMenu = red4Lines("inmenu " + inMenuCalls + "\n");
-    CHECK(inMenu && inMenu->inMenu == inMenuCalls);
+    CHECK(inMenu && inMenu->inMenus.size() == 1 && inMenu->inMenus[0].calls == inMenuCalls && !inMenu->inMenus[0].from);
+    // A second one, a number from which it hides.
+    const auto scenes = red4Lines("inmenu " + inMenuCalls + "\ninmenu from=3 ?$bb.GetInt(1)\n");
+    CHECK(!scenes && error.find("not kept") != std::string::npos); // each line keeps its own values
+    const auto scene = red4Lines("inmenu A.Menu(1)\ninmenu from=3 A.Scene(1)\n");
+    CHECK(scene && scene->inMenus.size() == 2 && scene->inMenus[1].calls == "A.Scene(1)" && scene->inMenus[1].from == 3.0);
+    CHECK(scene && scene->inMenus[0].hides(1) && scene->inMenus[0].hides(-1) && !scene->inMenus[0].hides(0) && // any but 0
+          scene->inMenus[1].hides(3) && scene->inMenus[1].hides(4) && !scene->inMenus[1].hides(2));
+    for (const char* wrong : {"inmenu from=x A.Scene(1)\n", "inmenu from=3\n", "inmenu from=inf A.Scene(1)\n", "inmenu\n"})
+        CHECK(!red4Lines(wrong) && error.find("inmenu") != std::string::npos);
     CHECK(!red4Lines("inmenu Give(1,,2)\n") && error.find("empty argument") != std::string::npos);
     // A describe line's text quoted whole: read without its quotes, as the Unreal kit reads it.
     const auto quoted = red4Lines("describe \"Reset perks\" \"Every perk point comes back.\"\n");
@@ -5305,16 +5319,18 @@ static void chromeMap()
     CHECK(manifest && manifest->mapPins->file == "town/places.bin" && manifest->mapPins->types[0] == std::vector<int>({7, 9}) && manifest->mapPins->up == std::vector<double>({0, 2.5}));
     const std::string pinned = map + "map pins b.pak:x\nmap pin Mill types=7 icon=leaf\n";
     const std::string marked = "mark Foes icon=swords class=Creature Danger\n";
-    const auto placed = read(marked + pinned + "overlayhide Hero 40 8\nmap marker Hero at=10,30,5C0 shown=1C\n");
+    const auto placed = read(marked + pinned + "overlayhide Hero 40 8\noverlayhide Hero 1E8 +byte\nmap marker Hero at=10,30,5C0 shown=1C\n");
     CHECK(placed && placed->mapMarker && placed->mapMarker->shown == 0x1C && placed->mapMarker->at.base == "Hero" &&
-          placed->mapMarker->at.hops == std::vector<std::uint32_t>({0x10, 0x30, 0x5C0}) && placed->overlayHide->hops == std::vector<std::uint32_t>({0x40, 8}));
+          placed->mapMarker->at.hops == std::vector<std::uint32_t>({0x10, 0x30, 0x5C0}) && placed->overlayHides.size() == 2 &&
+          placed->overlayHides[0].place.hops == std::vector<std::uint32_t>({0x40, 8}) && !placed->overlayHides[0].byte &&
+          placed->overlayHides[1].place.hops == std::vector<std::uint32_t>({0x1E8}) && placed->overlayHides[1].byte);
     for (const std::string& wrong : {marked + map + "map marker Hero at=8 shown=C\n", pinned + "map marker Hero at=8 shown=C\n", marked + pinned + "map marker Hero at=8\n",
                                      marked + pinned + "map marker Hero shown=C\n",
                                      marked + pinned + "map marker Hero at=8 shown=q\n", marked + pinned + "map marker Hero at=x shown=C\n",
                                      marked + pinned + "map marker Hero 4 at=8 shown=C\n", marked + pinned + "map marker Hero at=8 shown=C +more\n",
                                      marked + pinned + "map marker Hero at=, shown=C\n", marked + map + "map pins b.pak:x icon=leaf\n", marked + map + "map pins b.pak:x +more\n", marked + pinned + "map marker Gone at=8 shown=C\n",
                                      marked + pinned + "map marker Hero at=8 shown=C\nmap marker Hero at=8 shown=C\n", marked + "overlayhide Gone 4\n",
-                                     marked + "overlayhide\n", std::string("overlayhide Hero 4\n")})
+                                     marked + "overlayhide\n", marked + "overlayhide +byte\n", marked + "overlayhide Hero 4 +bit\n", std::string("title Hero 4 +byte\n"), std::string("overlayhide Hero 4\n")})
         CHECK(!read(wrong) && !error.empty());
     CHECK(!xm::chrome::parseManifest("game G\nexe G.exe\nengine chrome\nbase Hero 48 8B 05 ?? ?? ?? ??\nposition Hero 0\n" + marked + pinned + "map marker Hero at=8 shown=C\n", error)); // no teleport
     for (const std::string wrong : {map + map, map + "map pin Mill types=7 icon=leaf\n", map + "map pins b.pak:x\nmap pin Mill types=7 icon=leaf up=high\n", map + "map pins b.pak:x\nmap pin Mill types=seven icon=leaf\n",

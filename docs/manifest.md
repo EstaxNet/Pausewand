@@ -1161,12 +1161,17 @@ arguments after it: a game may keep the place of one taken away.
 
 ```
 overlayhide cursor
+overlayhide IsTalking()
 ```
 
 The Overlay page's marks are not drawn while the game shows its mouse cursor: its map, its inventory, its menus,
 where they would cover the game's own. It reads the game's own setting instead of Windows' cursor, which the page
 follows without the line: a game that keeps Windows' cursor shown while it is played needs it, or nothing of the page
 is drawn or heard there. For a game whose own cursor shows while playing (a tactics game), leave it out.
+
+`overlayhide <Function>()` hides them while that function of the player's character, without arguments, answers true: a
+talk the game keeps in first person. It is asked once a second; as many lines as there are such functions. A cutscene
+seen through a cinematic camera (`CineCameraActor`) needs no line.
 
 ## Versions
 

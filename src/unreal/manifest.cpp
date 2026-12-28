@@ -223,8 +223,8 @@ std::optional<std::vector<int>> byteList(std::string_view text)
     }
 }
 
-// Whether a table's or a column's name may go into a query: letters, digits and _ only.
-bool databaseName(const std::string& name)
+// A function's name, or a table's or a column's that may go into a query: letters, digits and _ only.
+bool plainName(const std::string& name)
 {
     return !name.empty() && std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) || c == '_'; });
 }
@@ -252,7 +252,7 @@ bool parseMapPins(const std::string& rest, ManifestWorldMap& map)
             map.pinsSaveImage = w[1], map.pinsSaveTable = w[2], map.pinsSlotsClass = w[3];
             for (const auto function : std::views::split(w[4], ','))
                 map.pinsSlotsFunctions.emplace_back(std::string_view(function));
-            if (!databaseName(map.pinsSaveTable) || std::ranges::contains(map.pinsSlotsFunctions, std::string()))
+            if (!plainName(map.pinsSaveTable) || std::ranges::contains(map.pinsSlotsFunctions, std::string()))
                 return false;
         }
         map.pinsTable = w[0];
@@ -292,7 +292,7 @@ std::vector<ManifestWorldMap::PinTable> pinTables(std::string_view text)
         if (const std::size_t colon = one.find(':'); colon != std::string_view::npos)
             table.prefix = one.substr(colon + 1), one = one.substr(0, colon);
         table.table = one;
-        if (!databaseName(table.table) || !(table.column.empty() || databaseName(table.column)))
+        if (!plainName(table.table) || !(table.column.empty() || plainName(table.column)))
             return {};
         tables.push_back(std::move(table));
         start = end + 1;
@@ -1943,9 +1943,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!syntax::labels(rest, manifest.order, why))
                 return bad("order <row text> [row text...]: " + why);
         } else if (key == "overlayhide") {
-            if (rest != "cursor")
-                return bad("overlayhide cursor");
-            manifest.overlayHidesWithCursor = true;
+            constexpr std::string_view kCall = "()";
+            const std::string function = rest.ends_with(kCall) ? rest.substr(0, rest.size() - kCall.size()) : "";
+            if (rest == "cursor")
+                manifest.overlayHidesWithCursor = true;
+            else if (plainName(function))
+                manifest.overlayHidesWhile.push_back(function);
+            else
+                return bad("overlayhide cursor, or overlayhide <Function>()");
         } else if (key == "mark") {
             ManifestDetect detect;
             detect.label = row->label;
@@ -2644,6 +2649,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += "requires " + manifest.requiredMenu + "\n";
     if (manifest.overlayHidesWithCursor)
         text += "overlayhide cursor\n";
+    for (const std::string& function : manifest.overlayHidesWhile)
+        text += "overlayhide " + function + "()\n";
     if (manifest.gameVersion)
         text += std::format("gameversion {} {}\n", manifest.gameVersion->first, manifest.gameVersion->second);
     if (!manifest.titleWorld.empty())

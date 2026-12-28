@@ -882,6 +882,9 @@ struct Manifest : syntax::ManifestHeader {
     // "overlayhide cursor": the Overlay page's marks are not drawn while the game shows its mouse cursor (its map, its
     // menus). Not for a game that always shows one (a tactics game).
     bool overlayHidesWithCursor = false;
+    // "overlayhide <Function>()": nor while that function of the player's character, without arguments, answers true (a
+    // talk the game keeps in first person); as many lines as there are such functions.
+    std::vector<std::string> overlayHidesWhile;
     std::optional<ManifestRecipes> recipes;
     std::optional<ManifestCall> summoner;
     // summoner remove <path from the creature> <function> [arguments]: called once a summoned creature is dead or gone, on an

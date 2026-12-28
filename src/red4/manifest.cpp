@@ -28,13 +28,12 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings}, {"fly", &Manifest::fly},
     {"facing", &Manifest::facing},   {"summonercharacter", &Manifest::summonCharacter},
     {"summoner", &Manifest::summon}, {"title", &Manifest::title},
-    {"inmenu", &Manifest::inMenu},
 };
 
 // The single keys whose value is calls, checked as the rows' are.
 constexpr std::string_view kCallKeys[] = {"gold",   "speed",      "position", "teleport", "fov",    "setfov",         "give",
                                           "remove", "freecamera", "summoner", "fly",      "facing", "summonercharacter",
-                                          "title",  "inmenu"};
+                                          "title"};
 
 // The keys that only work as a pair, and what the pair is for.
 constexpr std::tuple<std::string Manifest::*, std::string Manifest::*, std::string_view> kPairs[] = {
@@ -384,6 +383,20 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (key == "freecamera" && !keptByRow(rest).contains("$camera")) // the module moves $camera
                 return bad("freecamera <calls keeping $camera, the camera component>");
             *single = rest;
+        } else if (key == "inmenu") {
+            constexpr std::string_view kFrom = "from=";
+            constexpr const char* kUsage = "inmenu [from=<n>] <calls>";
+            Manifest::InMenu asked{rest, {}};
+            std::string option, calls;
+            if (rest.starts_with(kFrom)) {
+                double from = 0;
+                if (!syntax::firstWord(rest, option, calls) || !readNumber(std::string_view(option).substr(kFrom.size()), from) || !std::isfinite(from))
+                    return bad(kUsage);
+                asked = {calls, from};
+            }
+            if (!callsRead(asked.calls, why))
+                return said(kUsage);
+            manifest.inMenus.push_back(std::move(asked));
         } else if (key == "button" || key == "hold") {
             const bool hold = key == "hold";
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);

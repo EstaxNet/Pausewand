@@ -331,10 +331,12 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
     return true;
 }
 
-// Whether the game says one of its menus is open: a plain memory read.
-bool gameMenuOpen()
+// Whether the game says that one of its menus is open or a cutscene plays (overlayhide lines): plain memory reads.
+bool gameHides()
 {
-    return g_manifest->overlayHide && valueAt<std::uint32_t>(*g_manifest->overlayHide).value_or(0) != 0;
+    return std::ranges::any_of(g_manifest->overlayHides, [](const xm::chrome::Manifest::OverlayHide& line) {
+        return (line.byte ? valueAt<std::uint8_t>(line.place).value_or(0) : valueAt<std::uint32_t>(line.place).value_or(0)) != 0;
+    });
 }
 
 // ---- Which world the character is in: another number after each load, 0 in none (a load, the title screen). Asked of the
@@ -385,7 +387,7 @@ void startOverlay(const PwHost* host)
     source.view = overlayView;
     source.points = overlayPoints;
     source.ready = [] { return worldNow() != 0; };
-    source.hidesNow = [] { return g_gameStopped.load() || gameMenuOpen(); };
+    source.hidesNow = [] { return g_gameStopped.load() || gameHides(); };
     source.threat = std::ranges::any_of(g_manifest->marks, &xm::chrome::MarkLine::hostile);
     source.minimap = g_manifest->worldMap.has_value();
     overlay::start(host, std::move(source));
@@ -496,8 +498,8 @@ std::uintptr_t functionNamed(const std::string& base, std::string& why)
 // What the button asks of the game; false, with `why`, when it did not.
 bool act(const xm::chrome::Button& line, std::string& why)
 {
-    if (line.call && gameMenuOpen()) { // the call may open one more, over it
-        why = "one of the game's menus is open";
+    if (line.call && gameHides()) { // the call may open one more, over it
+        why = "one of the game's menus is open, or a cutscene plays";
         return false;
     }
     if (line.each) {

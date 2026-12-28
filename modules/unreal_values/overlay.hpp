@@ -43,6 +43,8 @@ struct Sources {
     std::function<bool()> playing;
     // The marks hidden while the game shows its mouse cursor (its map, its menus): a manifest's "overlayhide cursor".
     bool hideWithCursor = false;
+    // Nor while one of these functions of the character answers true: "overlayhide <Function>()".
+    std::vector<std::string> hideWhile;
     // The game has a world map (worldmap lines): the "Radar / minimap" choice can offer the minimap.
     bool minimap = false;
 };

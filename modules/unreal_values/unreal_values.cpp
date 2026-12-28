@@ -1072,6 +1072,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         .missing = manifest->recipes && manifest->inventory ? unrealoverlay::Missing(missingIngredients) : unrealoverlay::Missing{},
                         .playing = [] { return g_worldPlayed.load(); },
                         .hideWithCursor = manifest->overlayHidesWithCursor,
+                        .hideWhile = manifest->overlayHidesWhile,
                         .minimap = !manifest->worldMaps.empty()});
         worldmap::start(host, host->root, *g_holder, manifest->worldMaps, detects, // a tab of its own, below the Overlay's
                         [](std::uintptr_t definition) -> void* {
