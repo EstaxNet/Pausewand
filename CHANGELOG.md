@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-28
+
 ### Added
 
 - CryEngine kit: a `hold` line can go to the Pausewand page (`hold pausewand`), and the overlay can also hide while an object of the engine's holds something, a film playing (`overlayhide object=<class>+<hex>`).
