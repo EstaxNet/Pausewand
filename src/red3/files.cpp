@@ -137,7 +137,7 @@ std::uint16_t u16(const std::string& bytes, std::size_t at)
     return value;
 }
 
-// A count as the texts file packs it: 6 bits first, then 7 per byte; from the third byte, one under 128 ends it.
+// A count as the texts file packs it: 6 bits first, then 7 per byte; from the second byte, one under 128 ends it.
 std::uint32_t packedCount(const std::string& data, std::size_t& at)
 {
     std::uint32_t result = 0;
@@ -156,7 +156,7 @@ std::uint32_t packedCount(const std::string& data, std::size_t& at)
         if (shift < 32)
             result |= static_cast<std::uint32_t>(b & mask) << shift;
         shift += bits;
-        if (b < 64 || (i >= 3 && b < 128))
+        if (b < 64 || (i >= 2 && b < 128))
             break;
     }
     return result;

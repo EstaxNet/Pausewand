@@ -147,7 +147,8 @@ std::uintptr_t modifierIn(const xm::unreal::Reader& ue, std::uintptr_t manager)
     } params{g_modifierClass, 0};
     const std::string error = add ? calls::call(manager, add, &params) : "no AddNewCameraModifier";
     const std::uintptr_t added = error.empty() ? params.returned : 0;
-    say(added ? std::format("a modifier added to {}", ue.nameOf(manager)) : "none added: " + (error.empty() ? "none returned" : error));
+    static std::string lastSaid; // asked again each second while none is given
+    xm::modules::sayChanged(lastSaid, added ? std::format("a modifier added to {}", ue.nameOf(manager)) : "none added: " + (error.empty() ? "none returned" : error));
     return added;
 }
 
@@ -161,9 +162,11 @@ void fit(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const std::uintptr_t manager = managerAt >= 0 ? readAt<std::uintptr_t>(controller + managerAt) : 0;
     if (!manager || (manager == g_manager && objects::alive(ue, *g_host, g_modifier, g_modifierIndex)))
         return;
-    g_fittedAt = GetTickCount64();
-    if (g_misses != kMisses)
-        g_misses = 0;
+    if (manager != g_manager || !g_fittedAt) { // the same one, no modifier given yet: the wait goes on
+        g_fittedAt = GetTickCount64();
+        if (g_misses != kMisses)
+            g_misses = 0;
+    }
     g_modifier = 0;
     findBarsBits(ue, manager);
     g_manager = manager; // after its bytes: the event compares it before it writes them

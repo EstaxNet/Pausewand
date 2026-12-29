@@ -103,7 +103,7 @@ std::optional<std::unordered_map<std::uint64_t, ArchiveFile>> archiveFiles(std::
 std::optional<AesRanges> aesRanges(std::span<const std::uint8_t> index, std::uint64_t where)
 {
     const auto count = at<std::int32_t>(index, where + kRangesCountAt);
-    if (!count || *count < 0 || *count > kMostRanges || where + kAesKeySize > index.size())
+    if (!count || *count < 0 || *count > kMostRanges || where > index.size() || index.size() - where < kAesKeySize)
         return std::nullopt;
     AesRanges aes;
     std::memcpy(aes.key, index.data() + where, kAesKeySize);

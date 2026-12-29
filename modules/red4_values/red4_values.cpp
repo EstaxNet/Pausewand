@@ -115,11 +115,8 @@ std::string numberText(double value)
 
 void readShown()
 {
-    static std::chrono::steady_clock::time_point next;
-    const auto now = std::chrono::steady_clock::now();
-    if (g_manifest->shows.empty() || now < next)
+    if (g_manifest->shows.empty() || !g_shown.due())
         return;
-    next = now + xm::modules::kShownEvery;
     g_shown.read(g_manifest->shows, [](const xm::red4::Line& show) {
         std::string out;
         std::optional<double> last;
@@ -1091,8 +1088,10 @@ void loadGarage()
     g_vehiclesRefresh.read();
     std::vector<xm::red4::Vehicle> vehicles;
     std::string error;
-    if (!xm::red4::readVehicles(vehicles, error)) {
-        say("garage: " + error);
+    static std::string lastError; // the worker's: read again every few seconds
+    const bool read = xm::red4::readVehicles(vehicles, error);
+    sayChanged(lastError, read ? "" : "garage: " + error);
+    if (!read) {
         return;
     }
     std::vector<SummonTile> tiles;
@@ -1395,6 +1394,7 @@ bool worldChangedSince(unsigned world)
 void driveFreeCamera()
 {
     freecam::Frames frames;
+    std::string lastError;
     for (;;) {
         const float seconds = frames.next();
         long dx = 0, dy = 0;
@@ -1413,8 +1413,8 @@ void driveFreeCamera()
         }
         std::string why;
         const std::lock_guard place(g_placeLock);
-        if (g_cameraActive && !worldChangedSince(g_cameraWorld) && !placeCamera(moved, why))
-            say("free camera: " + why);
+        if (g_cameraActive && !worldChangedSince(g_cameraWorld))
+            sayChanged(lastError, placeCamera(moved, why) ? "" : "free camera: " + why);
     }
 }
 

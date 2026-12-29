@@ -5,6 +5,7 @@
 
 #include "core/detour.hpp"
 #include "core/own_memory.hpp"
+#include "core/read_number.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -663,12 +664,12 @@ std::string answer(const xm::unreal::Reader& ue, std::uintptr_t function, const 
         size = 1;
     } else if (type == "IntProperty") {
         std::int32_t number = 0;
-        if (std::from_chars(text.data(), text.data() + text.size(), number).ec != std::errc{})
+        if (!xm::readNumber(text, number))
             return "an int function answers a whole number";
         std::memcpy(&value, &number, 4);
     } else if (type == "FloatProperty") {
         float number = 0;
-        if (std::from_chars(text.data(), text.data() + text.size(), number).ec != std::errc{})
+        if (!xm::readNumber(text, number))
             return "a float function answers a number";
         std::memcpy(&value, &number, 4);
     } else {

@@ -586,8 +586,10 @@ std::optional<Call> parseCall(std::string_view text, std::string& error)
     };
     for (const char c : inside) {
         if (c == '"') {
-            if (!quoted && !trimmed(argument).empty())
-                break; // a quote inside a word: refused below
+            if (!quoted && (wasQuoted || !trimmed(argument).empty())) {
+                error = "a quote inside an argument: " + call;
+                return std::nullopt;
+            }
             if (!quoted)
                 argument.clear();
             quoted = !quoted;

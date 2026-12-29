@@ -41,6 +41,7 @@ struct Group {
     std::vector<xm::ManifestStop> lines;
     std::vector<Stopped> stopped; // under g_lock
     std::vector<std::uintptr_t> refused; // under g_lock: functions that cannot be written, left until the switch is off
+    unsigned long long tried = 0; // under g_lock: when its lines were last looked for (GetTickCount64); 0 not since it went on
     std::atomic<bool> queued = false;
 };
 std::deque<Group> g_groups;
@@ -58,20 +59,19 @@ std::uintptr_t codeOf(const xm::unreal::Reader& ue, const xm::ManifestStop& line
     return code;
 }
 
-void restore(const Stopped& stop)
+// Whether the function has its own bytes again; not while a thread runs them.
+bool restore(const Stopped& stop)
 {
-    calls::patchCode(stop.code, stop.original.data(), stop.original.size());
+    return calls::patchCode(stop.code, stop.original.data(), stop.original.size()) == xm::detour::Patched::Written;
 }
 
-// Every function of the group running again. Under g_lock.
+// Every function of the group running again; one that could not be written back is kept, for the next pass. Under g_lock.
 void runAgain(Group& group)
 {
-    for (const Stopped& stop : group.stopped)
-        restore(stop);
-    if (!group.stopped.empty())
+    if (std::erase_if(group.stopped, restore) && group.stopped.empty())
         say(std::format("{}: running again", group.label));
-    group.stopped.clear();
     group.refused.clear();
+    group.tried = 0;
 }
 
 void apply(Group& group, const xm::unreal::Reader& ue)
@@ -155,6 +155,13 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
                 // Off, one stopped is enough to act: a line whose class never came leaves the others to give back.
                 if (group.queued || (on ? group.stopped.size() == group.lines.size() : group.stopped.empty()))
                     continue;
+                // A line without its function (no object of its class yet, or never one): the object table is walked again
+                // for it now and then only.
+                constexpr unsigned long long kLookAgainMs = 5000;
+                const unsigned long long now = GetTickCount64();
+                if (on && group.tried && now - group.tried < kLookAgainMs)
+                    continue;
+                group.tried = on ? now : 0;
                 applyOnHolder(holder, group, apply);
             }
         }

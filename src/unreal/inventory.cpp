@@ -1203,7 +1203,8 @@ void Inventory::remove(const CarriedItem& item, int count)
             readCarried(ue);
         const auto now = carried();
         const auto current = std::ranges::find(now, item.object, &CarriedItem::object);
-        if (current == now.end() || current->locked) {
+        // Another item at its place (a row freed, the array packed): not the one asked.
+        if (current == now.end() || current->locked || current->definition != item.definition) {
             notify_(trf("Could not remove {}", item.title));
             return;
         }

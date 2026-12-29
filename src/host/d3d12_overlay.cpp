@@ -2065,6 +2065,13 @@ const FactoryClass* classOf(const void* factory)
     return nullptr;
 }
 
+// The class whose originals a call goes to: the first one's for a factory whose table was copied from a patched one.
+const FactoryClass& originalsOf(const void* factory)
+{
+    const FactoryClass* const known = classOf(factory);
+    return known ? *known : g_classes[0];
+}
+
 void wrap(IUnknown* device, HWND window, const void* caller, void** out)
 {
     auto* created = static_cast<IUnknown*>(*out);
@@ -2107,7 +2114,7 @@ HRESULT STDMETHODCALLTYPE createSwapChain(IDXGIFactory* factory, IUnknown* devic
 {
     const void* caller = _ReturnAddress();
     ++t_depth;
-    const HRESULT hr = classOf(factory)->legacy(factory, device, desc, out);
+    const HRESULT hr = originalsOf(factory).legacy(factory, device, desc, out);
     --t_depth;
     if (t_depth == 0 && SUCCEEDED(hr) && device && desc && out && *out)
         wrap(device, desc->OutputWindow, caller, reinterpret_cast<void**>(out));
@@ -2120,7 +2127,7 @@ HRESULT STDMETHODCALLTYPE createForHwnd(IDXGIFactory2* factory, IUnknown* device
 {
     const void* caller = _ReturnAddress();
     ++t_depth;
-    const HRESULT hr = classOf(factory)->forHwnd(factory, device, window, desc, fullscreen, output, out);
+    const HRESULT hr = originalsOf(factory).forHwnd(factory, device, window, desc, fullscreen, output, out);
     --t_depth;
     if (t_depth == 0 && SUCCEEDED(hr) && device && out && *out)
         wrap(device, window, caller, reinterpret_cast<void**>(out));
@@ -2154,6 +2161,8 @@ void patchClass(IUnknown* object)
     constexpr int kCreateSwapChain = 10;
     constexpr int kCreateSwapChainForHwnd = 15;
     auto** vtable = *reinterpret_cast<void***>(factory.Get());
+    if (vtable[kCreateSwapChainForHwnd] == reinterpret_cast<void*>(&createForHwnd))
+        return; // copied from a patched table: ours taken as its originals would call itself for ever
     // The entry is published before the patches: a concurrent call always finds it.
     g_classes[count] = {vtable, reinterpret_cast<CreateLegacy>(vtable[kCreateSwapChain]),
                         reinterpret_cast<CreateForHwnd>(vtable[kCreateSwapChainForHwnd])};

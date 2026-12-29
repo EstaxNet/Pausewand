@@ -19,6 +19,7 @@
 #include "../common/page_rows.hpp"
 
 #include "core/amount.hpp"
+#include "core/read_number.hpp"
 #include "unreal/calls.hpp"
 
 #include <pausewand.h>
@@ -298,7 +299,7 @@ template <typename Number>
 void numberInto(Target& target, const std::string& text)
 {
     Number number{};
-    if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{})
+    if (xm::readNumber(text, number))
         std::memcpy(&target.value, &number, target.size = sizeof(number));
 }
 
@@ -313,7 +314,7 @@ Target encode(const xm::unreal::Field& field, const std::string& text)
         target.value = text == "true" ? field.boolMask : 0;
     } else if ((field.type == "ByteProperty" || field.type == "EnumProperty") && (field.size == 1 || field.size == 4)) {
         std::int64_t number = 0; // an enum's value, by its number
-        if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{} && number >= 0 &&
+        if (xm::readNumber(text, number) && number >= 0 &&
             number < (field.size == 1 ? 256 : 0x80000000ll))
             std::memcpy(&target.value, &number, target.size = static_cast<std::size_t>(field.size));
     } else if (field.type == "IntProperty") {

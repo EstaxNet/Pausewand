@@ -2251,6 +2251,17 @@ static void reviewedMenuCases()
         menu.refill();
         CHECK(menu.current().checks().empty());
     }
+    // Two copies of one item: a refill keeps the check and the focus on the one chosen, not on both.
+    {
+        Menu menu("Pausewand");
+        menu.root().grid("Items", "Remove", [](Page& page) { page.tile({"Sword", "Weapons"}), page.tile({"Sword", "Weapons"}); },
+                         [](const std::vector<std::size_t>&, int) {});
+        menu.toggleOpen();
+        CHECK(menu.play("sc") == '\0' && menu.current().checks().size() == 1);
+        const std::size_t chosen = menu.current().checks().front();
+        menu.refill();
+        CHECK(menu.current().checks().size() == 1 && menu.current().checks().front() == chosen && menu.current().selected() == chosen);
+    }
     // A page made by a dynamic page's fill comes and goes: no pin, no shortcut on its rows.
     {
         bool go = false;
@@ -2806,7 +2817,7 @@ static void statArrayEntries()
     // The key in a field's name: "Stats[10]" is Stats and 10; none without one, or with a bad one.
     const auto keyed = xm::unreal::keyedName("Stats[10]");
     CHECK(keyed && keyed->first == "Stats" && keyed->second == 10);
-    CHECK(!xm::unreal::keyedName("Stats") && !xm::unreal::keyedName("Stats[x]") && !xm::unreal::keyedName("Stats[-1]"));
+    CHECK(!xm::unreal::keyedName("Stats") && !xm::unreal::keyedName("Stats[x]") && !xm::unreal::keyedName("Stats[-1]") && !xm::unreal::keyedName("Stats[6x]"));
     // An array of objects, by place: only the places it has.
     const std::uintptr_t objects[] = {0x1000, 0x2000};
     const struct {
@@ -4080,6 +4091,7 @@ static void red4Manifest()
     CHECK(xm::red4::parseCall("GetPlayer()", error)->arguments.empty());
     CHECK(!xm::red4::parseCall("Say(\"open)", error) && error.find("quote") != std::string::npos);
     CHECK(!xm::red4::parseCall("Say(\"a\" b)", error));
+    CHECK(!xm::red4::parseCall("Give(player, Items.\"money\", 5)", error) && !xm::red4::parseCall("Say(\"a\"\"b\", 2)", error));
     CHECK(xm::red4::calls("A(\"x; y\"); B()\n  C()") == std::vector<std::string>({"A(\"x; y\")", "B()", "C()"}));
     CHECK(xm::syntax::fill("G({count})", {{"count", "5"}}) == "G(5)");
     const auto guarded = xm::red4::parseGuarded("T.Give(player, Ammo.X, 999) if T.Count(player, Ammo.X) < 999", error);
@@ -4316,6 +4328,8 @@ static void memoryArchives()
     const auto firstRange = std::pair<std::uint64_t, std::uint64_t>(0x10, 0x40);
     CHECK(aes && aes->key[15] == 15 && aes->ranges.size() == 1 && aes->ranges[0] == firstRange);
     CHECK(!archives::archiveFiles(std::span<const std::uint8_t>(bytes.data(), 8)));
+    for (const std::uint64_t beyond : {std::uint64_t{bytes.size()}, ~std::uint64_t{7}}) // a damaged index's: one past 64 bits once added
+        CHECK(!archives::aesRanges(bytes, beyond));
 
     // BHF4: one file named "A.tpf", 36-byte headers, UTF-16 names.
     bytes.assign(0x80, 0);
@@ -5585,7 +5599,7 @@ static void chromeManifest()
     const auto kill = chromeLines(foes + "kill Foes call=1A8\n");
     CHECK(kill && kill->kill && kill->kill->mark == "Foes" && kill->kill->call == 0x1A8);
     for (const char* wrong : {"kill Calm call=1A8\n", "kill Bare call=1A8\n", "kill Gone call=1A8\n", "kill Foes now call=1A8\n", "kill Foes\n",
-                              "kill call=1A8\n", "kill Foes call=1A9\n", "kill Foes call=x\n", "kill Foes call=1A8 +all\n", "kill Foes call=1A8 at=1\n"})
+                              "kill call=1A8\n", "kill Foes call=1A9\n", "kill Foes call=0\n", "kill Foes call=x\n", "kill Foes call=1A8 +all\n", "kill Foes call=1A8 at=1\n"})
         CHECK(!chromeLines(foes + wrong));
     const std::string items = "position Hero 0\ncatalog World 90 0 list=1C id=4 title=C detail=14 rank=2A\n"
                               "group Tools ThingTool,ThingKey\nexclude Test_,_old\ngive Move holder=88\n";
@@ -5854,6 +5868,8 @@ static void red3Manifest()
     CHECK(pinned && pinned->worldMaps[0].pinsBundle == "b.bundle" && pinned->worldMaps[0].pinsFile == "game\\pins.w2em" &&
           (pinned->worldMaps[0].travel == std::vector<std::string>{"RoadSign", "Harbor"}) && pinned->worldMaps[0].names == "map_spot_");
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p pins=b.bundle:f\n") && error.contains("travel"));
+    for (const char* alone : {"travel=Road", "names=map_spot_", "pins=b.bundle: travel=Road", "pins=:f travel=Road"})
+        CHECK(!red3Lines(std::format("worldmap V world=n size=10 levels=1-2 tile=8 c p {}\n", alone)));
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p colour=red\n") && error.contains("options"));
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=2048 c p\n") && error.contains("tile="));
     CHECK(!red3Lines("worldmap V world=n size=10 levels=1-2 tile=8 c p\nworldmap W world=m size=10 levels=1-2 tile=16 c p\n") &&
@@ -6268,6 +6284,17 @@ static void red3Files()
         std::ofstream(file, std::ios::binary) << bytes;
         const auto texts = xm::red3::readTexts(file);
         CHECK(texts.size() == 1 && texts.count(xm::red3::keyHash("k")) && texts.at(xm::red3::keyHash("k")) == "Hi");
+        // 4,096 strings: a count of two bytes, the second between 64 and 127.
+        bytes = "RTSW";
+        put32(164);
+        bytes += std::string("\0\0\x40\x40", 4);
+        for (std::uint32_t id = 0; id < 4096; ++id)
+            put32(id), put32(0), put32(2);
+        bytes += '\x01';
+        put32(xm::red3::keyHash("k")), put32(7);
+        bytes += std::string("\x02Hi\0\0", 5);
+        std::ofstream(file, std::ios::binary) << bytes;
+        CHECK(xm::red3::readTexts(file) == texts);
         std::filesystem::remove(file);
     }
 
@@ -6471,6 +6498,7 @@ static void cryManifest()
               hold.kind == 13 && hold.elapsed == 0xE0 && hold.duration == 0xD8 && hold.whose == "return tostring(player.soul.__OwnerId)");
     }
     CHECK(!cryLines("timerhold Potions WHGame.dll+0x5A1B2C0 list=0x30 item=0x18 owner=0x88,0x30 elapsed=0xE0 duration=0xD8 whose return 1\n"));
+    CHECK(!cryLines("timerhold Potions WHGame.dll+0x5A1B2C0 list=0x30 list=0x30 item=0x18 owner=0x88,0x30 kind=0x10,0x20=13 elapsed=0xE0 whose return 1\n"));
     CHECK(!cryLines("timerhold Potions WHGame.dll+0x5A1B2C0 list=0x30 item=0x18 owner=0x88,0x30 kind=0x10,0x20=13 elapsed=0xE0 duration=0xD8\n"));
     // A title line: its Lua, as written.
     const auto titled = cryLines("title return not CryAction.IsGameStarted()\n");

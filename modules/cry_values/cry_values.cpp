@@ -108,6 +108,7 @@ std::atomic<bool> g_ready = false; // a save is loaded (the ready line said so)
 xm::modules::TitleState g_title;   // the title screen (the title line) told to the menu, for its logo (worker only)
 std::atomic<bool> g_playing = false; // and its loading is over (the playing line said so, or ready without one)
 std::atomic<std::uint64_t> g_world = 1; // the number the playing line gave for true, if any
+std::atomic<unsigned> g_stalls = 0;     // the times the game stopped answering for as long as a load within a region
 
 // Work for a button, run on the worker. Without a save, nothing to act on: refused now rather than run on whatever save
 // loads next.
@@ -409,6 +410,7 @@ struct Level {
     std::optional<float> given; // what the worker last wrote in it: another value is the player's (worker only)
     bool known = false;         // the character has it: a row (under g_levelsLock)
     std::string title;          // the row's text: the line's answer, or its label (under g_levelsLock)
+    std::string lastError;      // the line's, said when it changes (worker only)
 };
 std::mutex g_levelsLock;
 std::unique_ptr<Level[]> g_levels; // one per level line
@@ -470,7 +472,7 @@ void readLevels(const xm::cry::Manifest& manifest)
     for (std::size_t i = 0; i < manifest.levels.size() && std::getline(answers, answer); ++i) {
         Level& level = g_levels[i];
         if (answer.starts_with(kLevelError))
-            sayChanged(lastError, "level " + manifest.levels[i].label + ": " + answer.substr(kLevelError.size()));
+            sayChanged(level.lastError, "level " + manifest.levels[i].label + ": " + answer.substr(kLevelError.size()));
         const auto read = xm::cry::parseLevel(answer);
         level.known = read.has_value();
         if (!read)
@@ -762,6 +764,7 @@ void dropFly(const std::string& why)
 void driveFreeCamera()
 {
     bool driven = false; // the view the module's, the keyboard and mouse held
+    unsigned stalls = 0; // g_stalls when it was taken
     CameraView view;
     freecam::Keys keys;
     std::string lastError;
@@ -779,7 +782,7 @@ void driveFreeCamera()
         g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
         const auto window = static_cast<HWND>(g_host->window());
         const bool wanted = std::atomic_ref(g_freeCamera).load();
-        if (driven && !g_playing.load()) { // a load: the game's own view comes back
+        if (driven && (!g_playing.load() || g_stalls != stalls)) { // a load: the game's own view comes back
             giveBack();
             dropFreeCamera("a load", freecam::kTakenBack);
             continue;
@@ -793,6 +796,7 @@ void driveFreeCamera()
             if (std::atomic_ref(g_fly).exchange(false)) // the flight lands at its driver's next frame
                 g_host->notify(xm::tr(freecam::kFlyOff));
             view = *start;
+            stalls = g_stalls;
             keys = movementKeys(window);
             freecam::takeInput(*g_host);
             driven = true;
@@ -818,6 +822,7 @@ void driveFreeCamera()
 void driveFly()
 {
     bool flying = false;
+    unsigned stalls = 0; // g_stalls when it took off
     freecam::Keys keys;
     std::string lastError;
     const auto run = [&](const std::string& chunk) {
@@ -840,9 +845,12 @@ void driveFly()
             dropFly("a load");
             continue;
         }
+        if (flying && g_stalls != stalls) // maybe a load within the region, maybe a long hitch: off again from where it is now
+            land();
         if (wanted && !flying && g_playing.load()) {
             if (std::atomic_ref(g_freeCamera).exchange(false)) // its driver gives the view back at its next frame
                 g_host->notify(xm::tr(freecam::kOffToFly));
+            stalls = g_stalls;
             std::string out;
             const auto at = lua(g_manifest->position, out) ? xm::cry::parsePlace(out) : std::nullopt;
             if (!at || !run(partOf(g_manifest->fly, false))) {
@@ -1417,10 +1425,14 @@ void holdUntilPlaying(const xm::cry::Manifest& manifest)
 // Whether the save's loading is over, by the playing line (ready alone without one). No answer: as it was.
 void checkPlaying(const xm::cry::Manifest& manifest)
 {
+    static std::string lastError;
     std::string out;
     if (manifest.playing.empty())
         g_playing = true;
-    else if (lua(manifest.playing, out)) {
+    else if (!lua(manifest.playing, out))
+        sayChanged(lastError, "playing line: " + out);
+    else {
+        lastError.clear();
         std::uint64_t world = out == "true" ? 1 : 0;
         std::from_chars(out.data(), out.data() + out.size(), world);
         if (world)
@@ -1442,13 +1454,18 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
             xm::modules::sayNoSave();
     };
     std::string out;
-    if (!manifest.ready.empty() && !lua(manifest.ready, out)) {
+    static std::string lastError; // a line the game refuses since an update, or no answer in time
+    const bool answers = manifest.ready.empty() || lua(manifest.ready, out);
+    sayChanged(lastError, answers ? "" : "ready line: " + out);
+    if (!answers) {
         giveAgain(); // a loading screen maybe, one save loaded from another without ready going false
         if (nowMs() - answered > kAnswerMs)
             dropJobs();
         return std::nullopt;
     }
     const bool stalled = nowMs() - std::exchange(answered, nowMs()) > kStallMs;
+    if (stalled)
+        ++g_stalls; // the camera and the flight start afresh: they would take the character back where it was
     const bool ready = manifest.ready.empty() || out == "true";
     if (stalled || ready != g_ready) {
         giveAgain();
@@ -1467,10 +1484,8 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
     }
     if (!ready) {
         g_playing = false;
-        static bool said = false;
-        if (!said && !out.empty() && out != "false")
-            say("ready line: " + out);
-        said = true;
+        static std::string lastAnswer; // an answer that is no yes or no
+        sayChanged(lastAnswer, out.empty() || out == "false" ? "" : "ready line: " + out);
         dropJobs();
     }
     return ready;

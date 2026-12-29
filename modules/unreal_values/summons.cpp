@@ -37,7 +37,6 @@ namespace {
 using xm::modules::g_host;
 using xm::modules::say;
 xm::unreal::Holder* g_holder = nullptr;
-xm::ManifestCall g_summoner;
 std::optional<xm::ManifestCall> g_unsummon; // called on an object reached from a creature once it is dead or gone
 // The summoner's steps: its call, then each one after "then": the object called (a class's; "{made}", what the step
 // before gave, with object fields after it: "{made}/SpawnedActor"), its function and its words.
@@ -923,7 +922,6 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestCal
     g_pictures = std::move(pictures);
     g_looking = g_pictures.table.has_value();
     g_holder = &holder;
-    g_summoner = summoner;
     g_steps = stepsOf(summoner);
     g_madeReachesCreature = g_steps.size() > 1 && g_steps.back().target.starts_with("{made}/");
     g_lines = lines;

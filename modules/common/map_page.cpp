@@ -1322,6 +1322,7 @@ void draw(PwCanvas* canvas, void*)
     g_host->drawRect(canvas, 0, 0, width, height, kLand, 0, 0);
     if (!g_source.ready(index)) {
         drawLoading(canvas);
+        g_press.reset(); // a click there is on nothing: not acted on once the map shows
         return;
     }
     if (!view.centred) { // on the character, else the map's middle until it is known

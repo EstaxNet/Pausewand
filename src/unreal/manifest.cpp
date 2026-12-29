@@ -730,8 +730,9 @@ std::optional<ManifestValue> parseValue(const std::string& rest, std::string reg
     parts >> hold;
     if (hold.starts_with('=')) {
         double held = 0;
-        if (!readNumber(std::string_view(hold).substr(1), held)) {
-            error = std::format("line {}: {} is not a number", number, hold);
+        const bool read = readNumber(std::string_view(hold).substr(1), held) && std::isfinite(held);
+        if (!read || (value.kind == ValueKind::Int32 && held != std::floor(held))) {
+            error = std::format("line {}: {} is not a {}number", number, hold, read ? "whole " : "");
             return std::nullopt;
         }
         value.constant = held;
@@ -1807,6 +1808,142 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
     return {};
 }
 
+// A mark line's row: what it shows, and which objects it shows; none when a word of it does not read.
+std::optional<ManifestDetect> detectOf(const syntax::Row& row)
+{
+    ManifestDetect detect;
+    detect.label = row.label;
+    detect.hostile = row.flags.contains("hostile");
+    detect.treasure = row.flags.contains("treasure");
+    detect.onMap = row.flags.contains("map");
+    detect.held = row.flags.contains("held");
+    detect.icon = row.option("icon");
+    std::istringstream parts{row.payload};
+    bool good = parts >> detect.objectClass && !detect.objectClass.starts_with('|') &&
+                !detect.objectClass.ends_with('|') && !detect.objectClass.contains("||"); // no empty class name
+    const auto byte = [](int value) { return 0 <= value && value <= 255; }; // a state or rarity is a byte's value
+    for (std::string word; good && parts >> word;) {
+        std::string range;
+        ManifestDetect::Condition condition;
+        const auto path = std::ranges::find(kDetectPaths, word, [](const auto& option) { return std::string_view(option.first); });
+        if (path != std::end(kDetectPaths)) {
+            good = static_cast<bool>(parts >> detect.*(path->second));
+        } else if (word == "state" && parts >> condition.path >> range) {
+            const std::size_t dash = range.find('-');
+            // Each bound a whole number, nothing after it: "2-4x" is refused.
+            const std::string_view bounds = range;
+            good = dash != std::string::npos && readNumber(bounds.substr(0, dash), condition.min) &&
+                   readNumber(bounds.substr(dash + 1), condition.max) && byte(condition.min) &&
+                   byte(condition.max) && condition.min <= condition.max;
+            detect.conditions.push_back(std::move(condition));
+        } else if (word == "loot") {
+            good = parts >> detect.lootPath >> detect.lootTable && detect.lootTable.starts_with('/');
+        } else if (word == "lootmoney") {
+            good = static_cast<bool>(parts >> detect.lootMoneyPath >> detect.lootMoneyName);
+        } else if (word == "lootitem") {
+            std::string item;
+            good = static_cast<bool>(parts >> item);
+            detect.lootItems.push_back(std::move(item));
+        } else if (word == "named" && parts >> condition.path >> condition.name) {
+            detect.conditions.push_back(std::move(condition));
+        } else if (word == "tagged" && parts >> condition.path >> condition.tag) {
+            detect.conditions.push_back(std::move(condition));
+        } else if (word == "own" && parts >> condition.path) {
+            condition.own = true;
+            detect.conditions.push_back(std::move(condition));
+        } else if (word == "quest") {
+            good = static_cast<bool>(parts >> detect.rarityQuest) && byte(detect.rarityQuest);
+        } else if (word == "lowest") {
+            good = static_cast<bool>(parts >> detect.rarityLowest) && byte(detect.rarityLowest);
+        } else if (word == "highest") {
+            good = static_cast<bool>(parts >> detect.rarityHighest) && byte(detect.rarityHighest);
+        } else if (word == "bar" && parts >> detect.barPath >> detect.barMaxPath) {
+        } else if (word == "posture" && parts >> detect.posturePath >> detect.postureMaxPath) {
+        } else {
+            good = false;
+        }
+    }
+    if (!detect.posturePath.empty() && detect.barPath.empty()) // drawn under the bar
+        good = false;
+    // the overlay's drawings: another name (a typo) would silently show a ring
+    if (!detect.icon.empty() && !knownIcon(detect.icon))
+        good = false;
+    if (detect.lootPath.empty() != detect.lootItems.empty() || (!detect.lootMoneyPath.empty() && detect.lootPath.empty()))
+        good = false; // loot and its items go together; lootmoney with them
+    // A title by its number in the game's table of texts; what is held is known by that number, or by the loot
+    if ((detect.titlePath.contains(NumberedText::kTable) || (detect.held && detect.lootPath.empty())) && !numberedText(detect.titlePath))
+        good = false;
+    for (const ManifestDetect::Condition& condition : detect.conditions)
+        if (condition.path.contains(NumberedText::kTable) && (condition.name.empty() || !numberedText(condition.path)))
+            good = false; // names only are compared there
+    return good ? std::optional(std::move(detect)) : std::nullopt;
+}
+
+// choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or
+// choice <label> factors=<factors> <class> <field> [where ...]: the field's own value times the factor chosen. None: `why`.
+std::optional<ManifestChoice> choiceOf(std::string_view remaining, std::string& why)
+{
+    const auto refuse = [&](std::string_view usage) {
+        why = usage;
+        return std::nullopt;
+    };
+    ManifestChoice choice;
+    std::string extra;
+    bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option);
+    const bool byFactors = parsed && choice.option.starts_with(kFactorsPrefix);
+    if (byFactors) {
+        choice.option.erase(0, kFactorsPrefix.size());
+        choice.set.value = kTimesChoice;
+    }
+    parsed = parsed && takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
+             (byFactors || (takeWord(remaining, choice.set.value) && choice.set.value != kTimesChoice));
+    // A factors line may choose among a container's elements (where ...); an option's line takes no where.
+    parsed = parsed && (!byFactors || takeWhere(remaining, choice.set)) && !takeWord(remaining, extra);
+    // A field by offset: well formed, and given a whole number (the bytes written).
+    const std::string& value = choice.set.value;
+    std::int64_t given = 0;
+    const bool numeric = readNumber(value, given);
+    // The times form: its option the factors, its field by name, or in a table of the executable (class exe).
+    const bool times = parsed && value == kTimesChoice;
+    if (times) {
+        const auto factors = syntax::factorsDownToZero(choice.option);
+        if (!factors || (choice.set.inExe() ? !exeField(choice.set.field) : choice.set.field.starts_with("0x")))
+            return refuse("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half (or :i32, :float, :1/float)");
+        if (choice.set.nested() && std::ranges::contains(*factors, 0.0f))
+            return refuse("choice: a factor of 0 is not for a field through containers");
+        choice.factors = *factors;
+    }
+    if (!parsed || (!times && (choice.set.inExe() || (choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric)))))
+        return refuse("choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
+                            "choice <label> factors=<factors> <class> <field> [where <field>=<names>]");
+    return choice;
+}
+
+// enemies <class> <health path> [tagged ...] [only] [once] [kill <function> <arguments>]; none when a word does not read.
+std::optional<ManifestEnemies> enemiesOf(const std::string& rest)
+{
+    std::istringstream parts(rest);
+    ManifestEnemies enemies;
+    bool good = static_cast<bool>(parts >> enemies.setClass >> enemies.health);
+    for (std::string word; good && parts >> word;) {
+        if (word == "tagged" && enemies.tag.empty())
+            good = parts >> enemies.tagPath >> enemies.tag && !enemies.tag.empty();
+        else if (word == "only" && enemies.killFunction.empty())
+            enemies.listOnly = true;
+        else if (word == "once" && enemies.killFunction.empty())
+            enemies.killOnce = true;
+        else if (word == "kill" && parts >> enemies.killFunction)
+            for (std::string arg; parts >> arg;)
+                enemies.killArgs.push_back(arg);
+        else
+            good = false;
+    }
+    // once says how kill is called, for summons removed; it needs only, whose line has no Super damage (that hits
+    // a dying enemy again each 300 ms, which would start the game's death over).
+    good = good && !(enemies.killOnce && (enemies.killFunction.empty() || !enemies.listOnly));
+    return good ? std::optional(std::move(enemies)) : std::nullopt;
+}
+
 } // namespace
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
@@ -1952,75 +2089,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             else
                 return bad("overlayhide cursor, or overlayhide <Function>()");
         } else if (key == "mark") {
-            ManifestDetect detect;
-            detect.label = row->label;
-            detect.hostile = row->flags.contains("hostile");
-            detect.treasure = row->flags.contains("treasure");
-            detect.onMap = row->flags.contains("map");
-            detect.held = row->flags.contains("held");
-            detect.icon = row->option("icon");
-            std::istringstream parts{row->payload};
-            bool good = parts >> detect.objectClass && !detect.objectClass.starts_with('|') &&
-                        !detect.objectClass.ends_with('|') && !detect.objectClass.contains("||"); // no empty class name
-            const auto byte = [](int value) { return 0 <= value && value <= 255; }; // a state or rarity is a byte's value
-            for (std::string word; good && parts >> word;) {
-                std::string range;
-                ManifestDetect::Condition condition;
-                const auto path = std::ranges::find(kDetectPaths, word, [](const auto& option) { return std::string_view(option.first); });
-                if (path != std::end(kDetectPaths)) {
-                    good = static_cast<bool>(parts >> detect.*(path->second));
-                } else if (word == "state" && parts >> condition.path >> range) {
-                    const std::size_t dash = range.find('-');
-                    // Each bound a whole number, nothing after it: "2-4x" is refused.
-                    const std::string_view bounds = range;
-                    good = dash != std::string::npos && readNumber(bounds.substr(0, dash), condition.min) &&
-                           readNumber(bounds.substr(dash + 1), condition.max) && byte(condition.min) &&
-                           byte(condition.max) && condition.min <= condition.max;
-                    detect.conditions.push_back(std::move(condition));
-                } else if (word == "loot") {
-                    good = parts >> detect.lootPath >> detect.lootTable && detect.lootTable.starts_with('/');
-                } else if (word == "lootmoney") {
-                    good = static_cast<bool>(parts >> detect.lootMoneyPath >> detect.lootMoneyName);
-                } else if (word == "lootitem") {
-                    std::string item;
-                    good = static_cast<bool>(parts >> item);
-                    detect.lootItems.push_back(std::move(item));
-                } else if (word == "named" && parts >> condition.path >> condition.name) {
-                    detect.conditions.push_back(std::move(condition));
-                } else if (word == "tagged" && parts >> condition.path >> condition.tag) {
-                    detect.conditions.push_back(std::move(condition));
-                } else if (word == "own" && parts >> condition.path) {
-                    condition.own = true;
-                    detect.conditions.push_back(std::move(condition));
-                } else if (word == "quest") {
-                    good = static_cast<bool>(parts >> detect.rarityQuest) && byte(detect.rarityQuest);
-                } else if (word == "lowest") {
-                    good = static_cast<bool>(parts >> detect.rarityLowest) && byte(detect.rarityLowest);
-                } else if (word == "highest") {
-                    good = static_cast<bool>(parts >> detect.rarityHighest) && byte(detect.rarityHighest);
-                } else if (word == "bar" && parts >> detect.barPath >> detect.barMaxPath) {
-                } else if (word == "posture" && parts >> detect.posturePath >> detect.postureMaxPath) {
-                } else {
-                    good = false;
-                }
-            }
-            if (!detect.posturePath.empty() && detect.barPath.empty()) // drawn under the bar
-                good = false;
-            // the overlay's drawings: another name (a typo) would silently show a ring
-            if (!detect.icon.empty() && !knownIcon(detect.icon))
-                good = false;
-            if (detect.lootPath.empty() != detect.lootItems.empty() || (!detect.lootMoneyPath.empty() && detect.lootPath.empty()))
-                good = false; // loot and its items go together; lootmoney with them
-            // A title by its number in the game's table of texts; what is held is known by that number, or by the loot
-            if ((detect.titlePath.contains(NumberedText::kTable) || (detect.held && detect.lootPath.empty())) && !numberedText(detect.titlePath))
-                good = false;
-            for (const ManifestDetect::Condition& condition : detect.conditions)
-                if (condition.path.contains(NumberedText::kTable) && (condition.name.empty() || !numberedText(condition.path)))
-                    good = false; // names only are compared there
-            if (!good)
+            auto detect = detectOf(*row);
+            if (!detect)
                 return bad("mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
                                     "[tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path> [posture <path> <max path>]]");
-            manifest.detects.push_back(std::move(detect));
+            manifest.detects.push_back(std::move(*detect));
         } else if (key == "recipes") {
             std::istringstream parts(rest);
             ManifestRecipes recipes;
@@ -2123,39 +2196,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("refresh <label> <class> <function>");
             manifest.refreshes.push_back(std::move(refresh));
         } else if (key == "choice") {
-            // choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or
-            // choice <label> factors=<factors> <class> <field> [where ...]: the field's own value times the factor chosen.
-            std::string_view remaining = rest;
-            ManifestChoice choice;
-            std::string extra;
-            bool parsed = takeWord(remaining, choice.set.label) && takeWord(remaining, choice.option);
-            const bool byFactors = parsed && choice.option.starts_with(kFactorsPrefix);
-            if (byFactors) {
-                choice.option.erase(0, kFactorsPrefix.size());
-                choice.set.value = kTimesChoice;
-            }
-            parsed = parsed && takeWord(remaining, choice.set.objectClass) && takeWord(remaining, choice.set.field) &&
-                     (byFactors || (takeWord(remaining, choice.set.value) && choice.set.value != kTimesChoice));
-            // A factors line may choose among a container's elements (where ...); an option's line takes no where.
-            parsed = parsed && (!byFactors || takeWhere(remaining, choice.set)) && !takeWord(remaining, extra);
-            // A field by offset: well formed, and given a whole number (the bytes written).
-            const std::string& value = choice.set.value;
-            std::int64_t given = 0;
-            const bool numeric = readNumber(value, given);
-            // The times form: its option the factors, its field by name, or in a table of the executable (class exe).
-            const bool times = parsed && value == kTimesChoice;
-            if (times) {
-                const auto factors = syntax::factorsDownToZero(choice.option);
-                if (!factors || (choice.set.inExe() ? !exeField(choice.set.field) : choice.set.field.starts_with("0x")))
-                    return bad("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half (or :i32, :float, :1/float)");
-                if (choice.set.nested() && std::ranges::contains(*factors, 0.0f))
-                    return bad("choice: a factor of 0 is not for a field through containers");
-                choice.factors = *factors;
-            }
-            if (!parsed || (!times && (choice.set.inExe() || (choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric)))))
-                return bad("choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
-                                    "choice <label> factors=<factors> <class> <field> [where <field>=<names>]");
-            manifest.choices.push_back(std::move(choice));
+            std::string why;
+            auto choice = choiceOf(rest, why);
+            if (!choice)
+                return bad(why);
+            manifest.choices.push_back(std::move(*choice));
         } else if (key == "fov") {
             std::istringstream parts(rest);
             ManifestSet fov{.label = "Field of view"};
@@ -2260,28 +2305,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                                     "alone at the end (tile= then a multiple of 128)");
             manifest.worldMaps.push_back(std::move(*map));
         } else if (key == "enemies") {
-            std::istringstream parts(rest);
-            ManifestEnemies enemies;
-            bool good = static_cast<bool>(parts >> enemies.setClass >> enemies.health);
-            for (std::string word; good && parts >> word;) {
-                if (word == "tagged" && enemies.tag.empty())
-                    good = parts >> enemies.tagPath >> enemies.tag && !enemies.tag.empty();
-                else if (word == "only" && enemies.killFunction.empty())
-                    enemies.listOnly = true;
-                else if (word == "once" && enemies.killFunction.empty())
-                    enemies.killOnce = true;
-                else if (word == "kill" && parts >> enemies.killFunction)
-                    for (std::string arg; parts >> arg;)
-                        enemies.killArgs.push_back(arg);
-                else
-                    good = false;
-            }
-            // once says how kill is called, for summons removed; it needs only, whose line has no Super damage (that hits
-            // a dying enemy again each 300 ms, which would start the game's death over).
-            good = good && !(enemies.killOnce && (enemies.killFunction.empty() || !enemies.listOnly));
-            if (!good)
+            auto enemies = enemiesOf(rest);
+            if (!enemies)
                 return bad("enemies <class> <health path> [tagged <path> <name>] [only] [once] [kill <function> <arguments>]");
-            manifest.enemies = std::move(enemies);
+            manifest.enemies = std::move(*enemies);
         } else if (key == "hostiles") {
             std::istringstream parts(rest);
             ManifestHostiles hostiles;

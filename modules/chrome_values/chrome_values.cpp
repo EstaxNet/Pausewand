@@ -844,11 +844,8 @@ xm::modules::ShownValues g_shown;
 
 void readShown()
 {
-    static std::chrono::steady_clock::time_point next; // the worker's
-    const auto now = std::chrono::steady_clock::now();
-    if (g_manifest->shows.empty() || now < next)
+    if (g_manifest->shows.empty() || !g_shown.due())
         return;
-    next = now + xm::modules::kShownEvery;
     g_shown.read(g_manifest->shows, [](const xm::memory::Show& show) {
         std::uint32_t bits = 0;
         const auto at = addressOf(show.place);

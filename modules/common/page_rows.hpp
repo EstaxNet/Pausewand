@@ -102,6 +102,16 @@ public:
             }, &rows_.emplace_back(Row{this, i}));
     }
 
+    // Whether it is time to read them again: once each kShownEvery. The kit's worker only.
+    bool due()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_)
+            return false;
+        next_ = now + kShownEvery;
+        return true;
+    }
+
     // Each row's text now, as `textOf` gives its line's ("" when it does not read). Any thread.
     template <typename Show, typename TextOf>
     void read(const std::vector<Show>& shows, TextOf textOf)
@@ -121,6 +131,7 @@ private:
     std::deque<Row> rows_; // at stable addresses: the host points to them
     std::mutex lock_;
     std::vector<std::string> read_; // under lock_
+    std::chrono::steady_clock::time_point next_; // the worker's
 };
 
 // Creatures or characters brought by one press on a tile, at most, whatever the quantity: 999 would bring 999.

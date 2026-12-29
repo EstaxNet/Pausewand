@@ -189,12 +189,8 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
                          return readTile(layer, level, x, y);
                      });
     mappage::Source source;
-    for (const Line& line : lines) {
-        mappage::Layer layer{line.label, {}, line.tile, line.tile};
-        for (int l = line.highest; l >= line.lowest; --l) // the most detailed first, each next half the size
-            layer.levels.push_back({std::ldexp(1.0, l - line.highest), 0, 0});
-        source.layers.push_back(std::move(layer));
-    }
+    for (const Line& line : lines)
+        source.layers.push_back(mappage::halvedLayer(line.label, line.highest - line.lowest + 1, line.tile));
     source.tile = [](std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending) {
         const Line& line = (*g_lines)[layer];
         const std::uint32_t count = 1u << (line.highest - static_cast<int>(level));
@@ -206,7 +202,7 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
         return mappage::Point{half, half};
     };
     source.go = go;
-    source.kinds = mappage::pinKinds(pins ? pins->kinds : std::vector<xm::syntax::PinKind>{});
+    source.kinds = mappage::pinKindsOf(pins);
     source.uncovers = pins != nullptr;
     source.unreachable = "No teleport to another world: only within the one the character is in";
     mappage::add(host, root, "Map", std::move(source)); // the layers are the worlds, the tab is the map

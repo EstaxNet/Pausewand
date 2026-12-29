@@ -130,6 +130,22 @@ inline std::vector<Kind> pinKinds(const std::vector<xm::syntax::PinKind>& lines)
     return kinds;
 }
 
+// Those of a manifest's map pins line, null or an empty optional without one.
+template <typename Pins>
+std::vector<Kind> pinKindsOf(const Pins& pins)
+{
+    return pinKinds(pins ? pins->kinds : std::vector<xm::syntax::PinKind>{});
+}
+
+// A layer of square tiles in `levels` levels, the most detailed first, each next half the size.
+inline Layer halvedLayer(const std::string& label, int levels, int tile)
+{
+    Layer layer{label, {}, tile, tile};
+    for (int level = 0; level < levels; ++level)
+        layer.levels.push_back({std::ldexp(1.0, -level), 0, 0});
+    return layer;
+}
+
 // The route's first stop where the overlay sees it (Source::guide), its name and how many stops are left with it.
 struct Goal {
     double x = 0, y = 0, z = 0;

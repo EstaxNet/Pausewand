@@ -159,7 +159,7 @@ std::optional<syntax::Setting> numbered(const std::string& rest, std::initialize
 // Whether an offset can be a virtual function's among its object's.
 bool isVirtual(std::size_t offset)
 {
-    return offset % sizeof(void*) == 0;
+    return offset != 0 && offset % sizeof(void*) == 0; // the first is the destructor, or an offset forgotten
 }
 
 // How long the game's mark a text starts with is ("%COLOR(red)", "%COLOR_END"); 0 without one, a plain percent sign too.
@@ -329,7 +329,7 @@ std::optional<Forget> forgetOf(const syntax::Setting& line)
     const bool reads = line.options.size() == kOptions && offset("forget", forget.call) && offset("bought", forget.bought) && offset("kind", forget.kind) &&
                        two("learnt", forget.learnt.holder, forget.learnt.in) && two("skills", forget.skills.holder, forget.skills.in) &&
                        two("node", forget.number, forget.how);
-    return reads && forget.call && isVirtual(forget.call) && !forget.kinds.empty() ? std::optional(std::move(forget)) : std::nullopt;
+    return reads && isVirtual(forget.call) && !forget.kinds.empty() ? std::optional(std::move(forget)) : std::nullopt;
 }
 
 // `button` calling a function with what lies at the place, the words left on its line; none when they do not read.
@@ -347,7 +347,7 @@ std::optional<Button> callButton(const syntax::Setting& line, Button button)
     else if (line.options.contains("with"))
         reads = (button.order = orderOf(line)).has_value();
     else
-        reads = line.options.size() == 1 && readNumber(line.option("call"), button.call, 16) && button.call && isVirtual(button.call);
+        reads = line.options.size() == 1 && readNumber(line.option("call"), button.call, 16) && isVirtual(button.call);
     return reads ? std::optional(button) : std::nullopt;
 }
 

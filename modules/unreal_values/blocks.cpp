@@ -79,9 +79,11 @@ void registerFunctions(const xm::unreal::Reader& ue)
                 for (const auto& p : at ? decltype(ue.fields(object)){} : ue.fields(object))
                     if (p.name == line.block.parameter && p.type.ends_with("ObjectProperty"))
                         at = xm::unreal::Location{p.offset, -1};
-                if (!at)
-                    continue;
                 line.functions.insert(object);
+                if (!at) {
+                    say(std::format("{}: no object parameter {} in {}.{}", group.label, line.block.parameter, ue.nameOf(ue.outerOf(object)), name));
+                    continue;
+                }
                 if (const auto* counter = calls::block(object, *at, group.on, &line.value)) {
                     line.dropped.push_back(counter);
                     say(std::format("{}: {}.{} at {}", group.label, ue.nameOf(ue.outerOf(object)), name,

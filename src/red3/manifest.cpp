@@ -240,6 +240,68 @@ std::uint32_t ownValue(std::string_view path, std::optional<std::uint32_t> own, 
     return own && (!neverSaved || now == written) ? *own : now;
 }
 
+namespace {
+
+// A worldmap line, its tiles as large as those of the maps `before`; none: `why`.
+std::optional<WorldMap> worldMapOf(const std::string& rest, const std::vector<WorldMap>& before, std::string& why)
+{
+    const auto refuse = [&](std::string_view usage) {
+        why = usage;
+        return std::nullopt;
+    };
+    WorldMap map;
+    std::string after = rest; // the label first, quoted when it has spaces
+    if (after.starts_with('"')) {
+        const std::size_t close = after.find('"', 1);
+        map.label = close == std::string::npos ? std::string() : after.substr(1, close - 1);
+        after = close == std::string::npos ? std::string() : after.substr(close + 1);
+    } else {
+        const std::size_t space = after.find(' ');
+        map.label = after.substr(0, space);
+        after = space == std::string::npos ? std::string() : after.substr(space);
+    }
+    std::istringstream words(after);
+    std::string size, levels, tile, extra;
+    const auto value = [](const std::string& word, std::string_view key, std::string& out) {
+        if (!word.starts_with(key))
+            return false;
+        out = word.substr(key.size());
+        return !out.empty();
+    };
+    std::string w1, w2, w3, w4;
+    const std::size_t dash = (words >> w1 >> w2 >> w3 >> w4 >> map.cache >> map.prefix) ? w3.find('-') : std::string::npos;
+    while (words >> extra) { // the options, after the tiles
+        std::string option;
+        if (value(extra, "pins=", option) && option.find(':') != std::string::npos) {
+            map.pinsBundle = option.substr(0, option.find(':'));
+            map.pinsFile = option.substr(option.find(':') + 1);
+        } else if (value(extra, "travel=", option)) {
+            for (std::size_t from = 0; from <= option.size();) {
+                const std::size_t comma = std::min(option.find(',', from), option.size());
+                if (comma > from)
+                    map.travel.push_back(option.substr(from, comma - from));
+                from = comma + 1;
+            }
+        } else if (!value(extra, "names=", map.names)) {
+            return refuse("worldmap options: pins=<bundle>:<file> travel=<kind>,... names=<key prefix>");
+        }
+        extra.clear();
+    }
+    const bool pins = !map.pinsBundle.empty() && !map.pinsFile.empty() && !map.travel.empty();
+    if (!pins && (!map.pinsBundle.empty() || !map.pinsFile.empty() || !map.travel.empty() || !map.names.empty()))
+        return refuse("worldmap pins=<bundle>:<file>, travel=<kind>,... go together, names= with them");
+    if (map.label.empty() || !extra.empty() || !value(w1, "world=", map.world) || !value(w2, "size=", size) || !value(w3, "levels=", levels) ||
+        !value(w4, "tile=", tile) || dash == std::string::npos || !readNumber(size, map.size) || map.size <= 0 ||
+        !readNumber(levels.substr(0, levels.find('-')), map.lowest) || !readNumber(levels.substr(levels.find('-') + 1), map.highest) ||
+        map.lowest < 0 || map.highest < map.lowest || map.highest > 8 || !readNumber(tile, map.tile) || map.tile <= 0)
+        return refuse("worldmap <label> world=<name> size=<metres> levels=<lowest>-<highest> tile=<pixels> <cache> <prefix>");
+    if (!syntax::tileFits(map.tile, before))
+        return refuse(syntax::kTileUsage);
+    return map;
+}
+
+} // namespace
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     Manifest manifest;
@@ -436,54 +498,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 manifest.freeCameraState.empty() || manifest.freeCameraState.find(' ') != std::string::npos)
                 return bad("freecamera <method> <place getter> <state getter>");
         } else if (key == "worldmap") {
-            WorldMap map;
-            std::string after = rest; // the label first, quoted when it has spaces
-            if (after.starts_with('"')) {
-                const std::size_t close = after.find('"', 1);
-                map.label = close == std::string::npos ? std::string() : after.substr(1, close - 1);
-                after = close == std::string::npos ? std::string() : after.substr(close + 1);
-            } else {
-                const std::size_t space = after.find(' ');
-                map.label = after.substr(0, space);
-                after = space == std::string::npos ? std::string() : after.substr(space);
-            }
-            std::istringstream words(after);
-            std::string size, levels, tile, extra;
-            const auto value = [](const std::string& word, std::string_view key, std::string& out) {
-                if (!word.starts_with(key))
-                    return false;
-                out = word.substr(key.size());
-                return !out.empty();
-            };
-            std::string w1, w2, w3, w4;
-            const std::size_t dash = (words >> w1 >> w2 >> w3 >> w4 >> map.cache >> map.prefix) ? w3.find('-') : std::string::npos;
-            while (words >> extra) { // the options, after the tiles
-                std::string option;
-                if (value(extra, "pins=", option) && option.find(':') != std::string::npos) {
-                    map.pinsBundle = option.substr(0, option.find(':'));
-                    map.pinsFile = option.substr(option.find(':') + 1);
-                } else if (value(extra, "travel=", option)) {
-                    for (std::size_t from = 0; from <= option.size();) {
-                        const std::size_t comma = std::min(option.find(',', from), option.size());
-                        if (comma > from)
-                            map.travel.push_back(option.substr(from, comma - from));
-                        from = comma + 1;
-                    }
-                } else if (!value(extra, "names=", map.names)) {
-                    return bad("worldmap options: pins=<bundle>:<file> travel=<kind>,... names=<key prefix>");
-                }
-                extra.clear();
-            }
-            if (!map.pinsFile.empty() && (map.travel.empty() || map.pinsBundle.empty() || map.pinsFile.empty()))
-                return bad("worldmap pins=<bundle>:<file> needs travel=<kind>,...");
-            if (map.label.empty() || !extra.empty() || !value(w1, "world=", map.world) || !value(w2, "size=", size) || !value(w3, "levels=", levels) ||
-                !value(w4, "tile=", tile) || dash == std::string::npos || !readNumber(size, map.size) || map.size <= 0 ||
-                !readNumber(levels.substr(0, levels.find('-')), map.lowest) || !readNumber(levels.substr(levels.find('-') + 1), map.highest) ||
-                map.lowest < 0 || map.highest < map.lowest || map.highest > 8 || !readNumber(tile, map.tile) || map.tile <= 0)
-                return bad("worldmap <label> world=<name> size=<metres> levels=<lowest>-<highest> tile=<pixels> <cache> <prefix>");
-            if (!syntax::tileFits(map.tile, manifest.worldMaps))
-                return bad(syntax::kTileUsage);
-            manifest.worldMaps.push_back(std::move(map));
+            auto map = worldMapOf(rest, manifest.worldMaps, why);
+            if (!map)
+                return bad(why);
+            manifest.worldMaps.push_back(std::move(*map));
         } else if (key == "map") {
             std::string wrong;
             const auto setting = syntax::setting(rest, wrong);

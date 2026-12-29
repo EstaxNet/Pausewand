@@ -80,7 +80,7 @@ struct Row {
     char name[64];
 };
 
-constexpr std::size_t kKept = 20;
+constexpr std::size_t kKept = 100; // the oldest goes past it: more than one keeps by hand
 constexpr std::string_view kNamed = "Position "; // a position's name until the player gives it another
 inline Engine g_engine;
 inline std::mutex g_lock;
@@ -90,12 +90,12 @@ inline std::uint32_t g_nextId = 1;
 inline std::string g_file;
 inline std::deque<Row> g_rows;               // what the Saved positions page shows, at stable addresses for its pages
 
-inline void save() // under g_lock
+inline bool save() // under g_lock; false when the menu cannot keep it (it says why)
 {
     std::string text;
     for (const Position& p : g_positions)
         text += std::format("{}\t{}\t{}\n", p.place.map, p.name, g_engine.text(p.place));
-    g_host->fileWrite(g_file.c_str(), text.data(), text.size());
+    return g_host->fileWrite(g_file.c_str(), text.data(), text.size());
 }
 
 inline void load()
@@ -130,9 +130,10 @@ inline void savePosition(void*)
         g_positions.push_back({*place, std::format("{}{}", kNamed, number), g_nextId++});
         if (g_positions.size() > kKept)
             g_positions.erase(g_positions.begin());
-        save();
-        say("teleport: " + g_positions.back().name + " saved in " + place->map);
-        g_host->notify(xm::trf("Position saved: {}", g_positions.back().name).c_str());
+        const bool kept = save();
+        say(std::format("teleport: {} {} in {}", g_positions.back().name, kept ? "saved" : "not saved", place->map));
+        if (kept)
+            g_host->notify(xm::trf("Position saved: {}", g_positions.back().name).c_str());
     });
 }
 

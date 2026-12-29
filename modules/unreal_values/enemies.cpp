@@ -62,7 +62,6 @@ struct State {
         std::chrono::steady_clock::time_point since, last;
     };
     std::unordered_map<std::uintptr_t, Dying> dying;
-    std::chrono::steady_clock::time_point lastLook;
     std::uintptr_t pawn = 0; // the player's character at the last look: another one is another world
     std::chrono::steady_clock::time_point setsRead, baseTried;
 };
@@ -236,7 +235,8 @@ void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std
     if (s.walkAt) {
         const auto deadline = now + kWalkBudget;
         std::size_t i = s.walkAt - 1;
-        for (const std::size_t count = ue.objectCount(); i < count; ++i) {
+        const std::size_t count = ue.objectCount(); // of now: an object made during the walk is the next one's
+        for (; i < count; ++i) {
             if (!whole && (i & 1023) == 0 && std::chrono::steady_clock::now() >= deadline)
                 break;
             const std::uintptr_t object = ue.object(i);
@@ -251,7 +251,7 @@ void listSets(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole, std
                 !objects::isDefault(ue, ue.outerOf(object)))
                 s.walking.push_back(object);
         }
-        if (i < ue.objectCount()) {
+        if (i < count) {
             s.walkAt = i + 1;
         } else {
             s.walkAt = 0;
@@ -277,7 +277,6 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false,
         s.previous.clear();
         s.dying.clear();
     }
-    s.lastLook = now;
     // Another character (a load): the sets listed and their health belong to the world gone; an object made since at a
     // freed set's address must not be compared with what was there.
     if (std::exchange(s.pawn, pawn) != pawn) {

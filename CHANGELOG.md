@@ -9,6 +9,26 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Changed
+
+- Saved positions: a hundred are kept, instead of twenty, before the oldest goes.
+
+### Fixed
+
+- Inventory: with two items of the same name, checking one no longer checks the other, and the selection stays on the one chosen.
+- Saved positions, settings: a settings file that cannot be read is said on screen when something would be saved, instead of "Position saved".
+- Map tab: a click made while the map loads no longer moves the view afterwards.
+- The menu no longer fails with a program that copies the graphics library's functions after the menu has hooked them.
+- CryEngine kit: flying and the free camera no longer bring the character or the view back where they were before a load within the same region.
+- CryEngine kit: a `ready`, `playing` or `level` line the game refuses is said in the log, once.
+- Unreal kit: "Kill nearby enemies" no longer misses characters when the game creates some at that moment.
+- Unreal kit: an item is removed only if it is still the one shown at its place.
+- Unreal kit: a function stopped by a switch and in use when the switch goes off is given back a moment later, instead of staying stopped.
+- Unreal kit: the game speed asked for before the game's functions can be called is given once they can.
+- Unreal kit: the field of view is greyed out in a game that takes no camera modifier, as it was meant to be.
+- REDengine 3 kit: the texts of a small text file (4,096 to 8,191 entries) are read.
+- Manifests: mistakes accepted without a word are refused: a quote inside a call's argument, a `worldmap` with only part of its pins, a `timerhold` option given twice, `call=0`, a held whole number with decimals.
+
 ## [0.11.2] - 2026-12-28
 
 ### Added

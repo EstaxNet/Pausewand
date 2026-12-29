@@ -466,7 +466,7 @@ void add(const PwHost* host, PwPage* root, Character character, const std::vecto
         return mappage::Point{line.columns * line.tile / 2.0, line.rows * line.tile / 2.0};
     };
     source.go = go;
-    source.kinds = mappage::pinKinds(pins ? pins->kinds : std::vector<xm::syntax::PinKind>{});
+    source.kinds = mappage::pinKindsOf(pins);
     source.uncovers = pins && pins->states;
     for (const xm::cry::MapThings& line : things) {
         mappage::Kind kind{line.label, mappage::kThingColour, false, line.icon};

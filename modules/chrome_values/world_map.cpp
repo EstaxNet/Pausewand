@@ -181,10 +181,7 @@ void add(const PwHost* host, PwPage* root, Character character, const xm::chrome
     g_loader.emplace(host, "chromemap", line.tile, line.tile,
                      [](std::size_t, std::size_t level, std::uint32_t x, std::uint32_t y, std::uint32_t) { return drawTile(level, x, y); });
     mappage::Source source;
-    mappage::Layer layer{line.label, {}, line.tile, line.tile};
-    for (int level = 0; level < line.levels; ++level)
-        layer.levels.push_back({std::ldexp(1.0, -level), 0, 0});
-    source.layers.push_back(std::move(layer));
+    source.layers.push_back(mappage::halvedLayer(line.label, line.levels, line.tile));
     source.tile = [](std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending) -> void* {
         const xm::chrome::WorldMap& map = *g_manifest->worldMap;
         const double side = map.tileMetres(static_cast<int>(level));
@@ -196,7 +193,7 @@ void add(const PwHost* host, PwPage* root, Character character, const xm::chrome
         return pointOf((map.left + map.right) / 2, (map.top + map.bottom) / 2);
     };
     source.go = go;
-    source.kinds = mappage::pinKinds(manifest.mapPins ? manifest.mapPins->kinds : std::vector<xm::syntax::PinKind>{});
+    source.kinds = mappage::pinKindsOf(manifest.mapPins);
     mappage::add(host, root, "Map", std::move(source));
 }
 

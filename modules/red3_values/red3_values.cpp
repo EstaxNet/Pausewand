@@ -316,16 +316,11 @@ bool objectsReady()
 }
 
 xm::modules::ShownValues g_shown;
-std::chrono::steady_clock::time_point g_nextRead;
 
 void readShown()
 {
     const xm::red3::Manifest& manifest = *g_manifest;
-    const auto now = std::chrono::steady_clock::now();
-    if (manifest.shows.empty() || now < g_nextRead)
-        return;
-    g_nextRead = now + xm::modules::kShownEvery;
-    if (!objectsReady())
+    if (manifest.shows.empty() || !g_shown.due() || !objectsReady())
         return;
     g_shown.read(manifest.shows, [&](const xm::red3::Line& show) {
         const std::optional<long long> value = xm::red3::objects::value(show.command, manifest.items);

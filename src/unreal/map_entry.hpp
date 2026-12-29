@@ -21,8 +21,9 @@ inline std::optional<std::pair<std::string_view, int>> keyedName(std::string_vie
 {
     const std::size_t open = name.find('[');
     int key = -1;
+    const char* const end = name.data() + name.size() - 1; // the closing bracket
     if (open == std::string_view::npos || !name.ends_with(']') ||
-        std::from_chars(name.data() + open + 1, name.data() + name.size() - 1, key).ec != std::errc{} || key < 0)
+        std::from_chars(name.data() + open + 1, end, key) != std::from_chars_result{end, std::errc{}} || key < 0)
         return std::nullopt;
     return std::pair{name.substr(0, open), key};
 }

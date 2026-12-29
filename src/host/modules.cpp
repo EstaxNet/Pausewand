@@ -110,8 +110,10 @@ bool fileWrite(const char* name, const void* data, std::size_t size)
 {
     if (!name || !*name || std::strlen(name) > 0xFFFF || (!data && size > 0)) // the pak keeps names in 16 bits
         return false;
-    if (!filesUsable()) // the player's store damaged: nothing will be saved, the module is told so
+    if (!filesUsable()) { // the player's store damaged: nothing will be saved, the player and the module are told so
+        notify(tr("The settings file is damaged: nothing is saved"));
         return false;
+    }
     files().write(name, {static_cast<const char*>(data), size});
     return true;
 }

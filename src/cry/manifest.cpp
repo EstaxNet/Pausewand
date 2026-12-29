@@ -8,6 +8,7 @@
 #include "core/text_pieces.hpp"
 
 #include <algorithm>
+#include <set>
 #include <sstream>
 #include <iterator>
 #include <tuple>
@@ -192,6 +193,63 @@ std::string crossLineError(const Manifest& manifest)
     return {};
 }
 
+namespace {
+
+// A timerhold line; none: `why`.
+std::optional<TimerHold> timerHoldOf(const std::string& rest, std::string& why)
+{
+    const auto refuse = [&](std::string_view said) {
+        why = said;
+        return std::nullopt;
+    };
+    constexpr const char* usage = "timerhold <label> <module>+<offset> list=<o> item=<o> owner=<o>,<o> kind=<o>,<o>=<n> "
+                                  "elapsed=<o> duration=<o> whose <Lua>";
+    TimerHold hold;
+    std::string after;
+    hold.whole = rest.starts_with('"');
+    if (!syntax::firstWord(rest, hold.label, after))
+        return refuse(usage);
+    const std::size_t whose = after.find(" whose ");
+    if (whose == std::string::npos)
+        return refuse(usage);
+    hold.whose = after.substr(whose + 7);
+    std::istringstream words(after.substr(0, whose));
+    std::string place;
+    words >> place;
+    const std::size_t plus = place.find('+');
+    if (plus == std::string::npos || plus == 0 || !hex(std::string_view(place).substr(plus + 1), hold.offset))
+        return refuse(usage);
+    hold.module = place.substr(0, plus);
+    // "<o>,<o>": two offsets.
+    const auto offsets = [&](std::string_view text, std::uint32_t& first, std::uint32_t& second) {
+        const std::size_t comma = text.find(',');
+        return comma != std::string_view::npos && hex(text.substr(0, comma), first) && hex(text.substr(comma + 1), second);
+    };
+    std::set<std::string> seen; // each named once: one twice would hide one missing
+    for (std::string word; words >> word;) {
+        const std::size_t equal = word.find('=');
+        const std::string name = word.substr(0, equal);
+        const std::string_view value = equal == std::string::npos ? std::string_view() : std::string_view(word).substr(equal + 1);
+        bool fine = false;
+        if (name == "list" || name == "item" || name == "elapsed" || name == "duration")
+            fine = hex(value, name == "list" ? hold.list : name == "item" ? hold.item : name == "elapsed" ? hold.elapsed : hold.duration);
+        else if (name == "owner")
+            fine = offsets(value, hold.ownerAt, hold.ownerId);
+        else if (name == "kind") { // kind=<o>,<o>=<n>: the offsets, then the value after its own '='
+            const std::size_t is = value.find('=');
+            const std::string_view number = is == std::string_view::npos ? std::string_view() : value.substr(is + 1);
+            fine = readNumber(number, hold.kind) && offsets(value.substr(0, is), hold.kindAt, hold.kindField);
+        }
+        if (!fine || !seen.insert(name).second)
+            return refuse(std::string(usage) + ": " + word);
+    }
+    if (seen.size() != 6 || hold.whose.empty())
+        return refuse(usage);
+    return hold;
+}
+
+} // namespace
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     Manifest manifest;
@@ -305,51 +363,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("crosshair <label> <Lua>");
             manifest.crosshairs.push_back(std::move(crosshair));
         } else if (key == "timerhold") {
-            constexpr const char* usage = "timerhold <label> <module>+<offset> list=<o> item=<o> owner=<o>,<o> kind=<o>,<o>=<n> "
-                                          "elapsed=<o> duration=<o> whose <Lua>";
-            TimerHold hold;
-            std::string after;
-            hold.whole = rest.starts_with('"');
-            if (!syntax::firstWord(rest, hold.label, after))
-                return bad(usage);
-            const std::size_t whose = after.find(" whose ");
-            if (whose == std::string::npos)
-                return bad(usage);
-            hold.whose = after.substr(whose + 7);
-            std::istringstream words(after.substr(0, whose));
-            std::string place;
-            words >> place;
-            const std::size_t plus = place.find('+');
-            if (plus == std::string::npos || plus == 0 || !hex(std::string_view(place).substr(plus + 1), hold.offset))
-                return bad(usage);
-            hold.module = place.substr(0, plus);
-            // "<o>,<o>": two offsets.
-            const auto offsets = [&](std::string_view text, std::uint32_t& first, std::uint32_t& second) {
-                const std::size_t comma = text.find(',');
-                return comma != std::string_view::npos && hex(text.substr(0, comma), first) && hex(text.substr(comma + 1), second);
-            };
-            int seen = 0;
-            for (std::string word; words >> word;) {
-                const std::size_t equal = word.find('=');
-                const std::string name = word.substr(0, equal);
-                const std::string_view value = equal == std::string::npos ? std::string_view() : std::string_view(word).substr(equal + 1);
-                bool fine = false;
-                if (name == "list" || name == "item" || name == "elapsed" || name == "duration")
-                    fine = hex(value, name == "list" ? hold.list : name == "item" ? hold.item : name == "elapsed" ? hold.elapsed : hold.duration);
-                else if (name == "owner")
-                    fine = offsets(value, hold.ownerAt, hold.ownerId);
-                else if (name == "kind") { // kind=<o>,<o>=<n>: the offsets, then the value after its own '='
-                    const std::size_t is = value.find('=');
-                    const std::string_view number = is == std::string_view::npos ? std::string_view() : value.substr(is + 1);
-                    fine = readNumber(number, hold.kind) && offsets(value.substr(0, is), hold.kindAt, hold.kindField);
-                }
-                if (!fine)
-                    return bad(std::string(usage) + ": " + word);
-                ++seen;
-            }
-            if (seen != 6 || hold.whose.empty())
-                return bad(usage);
-            manifest.timerHolds.push_back(std::move(hold));
+            auto hold = timerHoldOf(rest, why);
+            if (!hold)
+                return bad(why);
+            manifest.timerHolds.push_back(std::move(*hold));
         } else if (key == "choice") {
             // choice <label> factors=<factors> <key>|/<key>...: the engine's RPG parameters multiplied; +lua, a Lua run.
             constexpr const char* usage = "choice <label> factors=<1,2,...> <key>|/<key>...  or  ... +lua <Lua with {factor}>";

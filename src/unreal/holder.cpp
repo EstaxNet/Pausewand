@@ -421,7 +421,7 @@ void Holder::pinWorldTime(const Reader& ue, std::uintptr_t controller, float spe
     access_.write(settings + static_cast<std::uintptr_t>(maxAt), &high, 4);
 }
 
-// False when the game took none of the call (its thread held for a while): to be asked again.
+// False when the game took none of the call (its thread held for a while, or not detoured yet): to be asked again.
 bool Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
 {
     if (!dilate_) { // one walk, by name: by class, the first pause took 2.3 s in one game
@@ -442,11 +442,13 @@ bool Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
     }
     if (pinSpeed_)
         pinWorldTime(ue, controller, speed);
+    const bool callable = dilate_ && statics_ && processEventSlot_ >= 0;
+    const bool hooked = callable && hook(ue);
     const std::string failed = !dilate_ || !statics_ ? "SetGlobalTimeDilation not found"
-                               : processEventSlot_ < 0 ? "no ProcessEvent slot"
-                               : !hook(ue)             ? "ProcessEvent cannot be detoured"
+                               : !callable             ? "no ProcessEvent slot"
+                               : !hooked               ? "ProcessEvent cannot be detoured"
                                                        : calls::call(statics_, dilate_, params.data());
-    const bool taken = !calls::notTaken(failed);
+    const bool taken = callable && !hooked ? hookFailed_ : !calls::notTaken(failed); // the detour is tried again in a moment
     if (taken || !std::exchange(speedNotTaken_, true)) // said once, not at each try
         access_.log(failed.empty() ? std::format("game speed: x{}", speed) : "game speed: " + failed);
     if (taken)
@@ -744,7 +746,7 @@ void Holder::removeEffects(const Reader& ue, std::uintptr_t pawn, unsigned tick)
             continue; // tried again later, or never if it cannot be done (hook says so once in the log)
         std::vector<std::uint8_t> params = item->params; // the call may write into them
         if (const std::string failed = calls::call(item->owner, item->function, params.data()); !failed.empty())
-            access_.log(std::format("{}: {}", item->effect->label, failed));
+            report(access_, item->lastReport, std::format("{}: {}", item->effect->label, failed));
     }
 }
 
@@ -811,7 +813,7 @@ void Holder::grantEffect(const Reader& ue, std::uintptr_t pawn, Item& item, unsi
     }
     std::vector<std::uint8_t> params = item.apply.params;
     if (const std::string failed = calls::call(item.owner, item.apply.function, params.data()); !failed.empty()) {
-        access_.log(std::format("{}: {}", item.effect->label, failed));
+        report(access_, item.lastReport, std::format("{}: {}", item.effect->label, failed));
         return;
     }
     item.grantedOn = item.owner;

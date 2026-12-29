@@ -384,17 +384,30 @@ void Page::rebuild(bool keepState)
     if (!fill_)
         return;
     // Remembered by content: indices change when the list does.
-    const auto key = [](const Tile& tile) { return tile.group + '\n' + tile.title; };
-    std::vector<std::string> checks;
+    // Two copies of one item have the same group and title: told apart by their order.
+    const auto keysNow = [this] {
+        std::unordered_map<std::string, int> alike;
+        std::vector<std::string> keys;
+        keys.reserve(tiles_.size());
+        for (const Tile& tile : tiles_) {
+            std::string key = tile.group + '\n' + tile.title;
+            if (const int before = alike[key]++; before > 0)
+                key += '\n' + std::to_string(before);
+            keys.push_back(std::move(key));
+        }
+        return keys;
+    };
+    std::unordered_set<std::string> checks;
     std::string focus, group;
     const std::size_t oldSelected = selected_;
     shown_.clear();
     if (keepState) {
         shown_.assign(visible_.begin() + static_cast<std::ptrdiff_t>(std::min(firstShown_, visible_.size())), visible_.end());
+        const std::vector<std::string> keys = keysNow();
         for (const std::size_t i : checked_)
-            checks.push_back(key(tiles_[i]));
+            checks.insert(keys[i]);
         if (const Tile* tile = focused())
-            focus = key(*tile);
+            focus = keys[static_cast<std::size_t>(tile - tiles_.data())];
         if (group_ > 0 && group_ < groups_.size())
             group = groups_[group_].first;
     } else {
@@ -414,8 +427,9 @@ void Page::rebuild(bool keepState)
             selected_ = std::min(oldSelected, rows_.size() - 1);
         return;
     }
+    const std::vector<std::string> keys = keepState ? keysNow() : std::vector<std::string>(tiles_.size());
     for (std::size_t i = 0; i < tiles_.size(); ++i)
-        if (!tiles_[i].locked && std::ranges::find(checks, key(tiles_[i])) != checks.end()) // locked since: not acted on
+        if (!tiles_[i].locked && checks.contains(keys[i])) // locked since: not acted on
             checked_.push_back(i);
     filter();
     for (std::size_t i = 1; i < groups_.size() && !group.empty(); ++i)
@@ -424,7 +438,7 @@ void Page::rebuild(bool keepState)
     selected_ = keepState ? oldSelected : 0;
     filter();
     for (std::size_t i = 0; i < visible_.size() && !focus.empty(); ++i)
-        if (key(tiles_[visible_[i]]) == focus)
+        if (keys[visible_[i]] == focus)
             selected_ = i;
 }
 
