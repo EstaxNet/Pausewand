@@ -80,6 +80,7 @@ public:
     // Snapshots, from any thread. The catalog is built once, with the first game loaded.
     std::vector<CatalogItem> catalog() const;
     std::vector<CarriedItem> carried() const;
+    std::chrono::steady_clock::time_point carriedAt() const; // when the reading of that list began; none when it could not be read
     // Whether the game can take this item back: its catalog (main one or section) has a remove line.
     bool removable(const CarriedItem& item) const
     {
@@ -131,6 +132,7 @@ private:
     void readCarried(Reader& ue);
     std::unordered_map<std::uintptr_t, std::string> titlesCopy() const;
     void publishCarried(std::vector<CarriedItem> list); // sorted by title, then shown
+    void forgetCarried();                               // not readable now: none shown, nor counted
     std::uintptr_t owner(Reader& ue); // the inventory of the character controlled, or 0
     bool sameOwner(Reader& ue) const; // owner_ still holds
     std::uintptr_t instance(Reader& ue, const std::string& className); // firstInstance, remembered
@@ -235,6 +237,8 @@ private:
     std::vector<std::vector<std::uint8_t>> countParams_;
     std::uintptr_t countPawn_ = 0; // the character countParams_ were made for ({pawn}): made again for another
     std::vector<std::vector<std::uint8_t>> listedPictures_; // pictures by path: each soft reference's parameter block, kept
+    std::chrono::steady_clock::time_point readBegan_{}; // of the list carried (worker only)
+    std::chrono::steady_clock::time_point carriedAt_{}; // the same for the one published (lock_)
     std::chrono::steady_clock::time_point listedRead_{}; // when they were last counted, none since an add: long to count
     std::unordered_map<std::uintptr_t, std::string> rowTags_; // names model: row -> its id, the texts' cache key (worker)
     std::vector<CarriedItem> sectionCarried_; // the sections' items, as last asked of the game

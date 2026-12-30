@@ -82,17 +82,24 @@ struct LootItem {
     std::vector<std::string> tags;
     std::optional<float> weight; // of one
     std::optional<int> quality;
+    int count = 0;
 };
 struct Looted {
     int items = 0;     // lots moved
     bool full = false; // stopped: the character carries too much
 };
-// The things' items that `takes` lets through (asked twice: on what is read in place, then with their weight and quality)
-// moved to the inventory at `bag`, then the line's methods on each thing something was taken from; all on the game's
-// thread at its next tick. `stopFull`: nothing once the character carries too much. Nothing when it could not be done,
-// `why` saying it; `why` too for the first of the calls that failed.
+// Who decides what is taken: whether an item is (asked twice: on what is read in place, then with its weight and quality);
+// told, before each thing, the weight the character may still take (none: no limit, or not known), and each item moved.
+struct Looter {
+    std::function<bool(const LootItem&)> takes;
+    std::function<void(std::optional<float> room)> spare;
+    std::function<void(const LootItem&)> took;
+};
+// The things' items the looter takes moved to the inventory at `bag`, then the line's methods on each thing something was
+// taken from; all on the game's thread at its next tick. `stopFull`: nothing once the character carries too much, and the
+// room told. Nothing when it could not be done, `why` saying it; `why` too for the first of the calls that failed.
 std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const CallEach& line, const LootCalls& calls, std::string_view bag,
-                           const ItemLayout& items, bool stopFull, const std::function<bool(const LootItem&)>& takes, std::string& why);
+                           const ItemLayout& items, bool stopFull, const Looter& looter, std::string& why);
 // Whether one of these flags is true of the object.
 bool anyFlag(std::uintptr_t object, const std::vector<CallEach::Flag>& flags);
 

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -38,11 +39,14 @@ void* itemPicture(const std::string& key);
 // (none without). By its id as the game's pick-ups give it (its kind and row), or as a lot's. None when no line names it.
 // Any thread.
 struct Known {
+    std::uint32_t id = 0; // its row's, the same for each of its upgrade levels
     std::string group;
     std::optional<float> value, weight;
 };
 std::optional<Known> known(std::uint32_t item);
 std::optional<Known> known(const LotItem& item);
 bool isRead(); // the catalog is there. Any thread
+// How many of each item the character carries, by Known's id; none without the inventory line or while it is unread.
+std::optional<std::map<std::uint32_t, int>> carriedCounts();
 
 } // namespace catalog

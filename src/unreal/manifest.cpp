@@ -1790,6 +1790,16 @@ std::optional<EachLoot::ByteIs> byteIs(std::string_view word)
     return read ? std::optional(std::move(asked)) : std::nullopt;
 }
 
+// full=, load= and limit=: "{pawn>+0x..}", "{exe>+0x..>+0x..}", or a field of the character's; none when it does not read.
+std::optional<EachLoot::Number> lootNumber(std::string_view value)
+{
+    if (!value.starts_with('{'))
+        return value.empty() ? std::nullopt : std::optional(EachLoot::Number{.field = std::string(value)});
+    const bool exe = value.starts_with(ManifestEach::kExePath) && value.ends_with('}');
+    const auto path = exe ? exePath(value.substr(ManifestEach::kExePath.size(), value.size() - ManifestEach::kExePath.size() - 1)) : pawnPath(value);
+    return path ? std::optional(EachLoot::Number{.exe = exe, .path = *path}) : std::nullopt;
+}
+
 // One word of an each line's loot (EachLoot), into `loot`; false when it does not read.
 bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
 {
@@ -1861,22 +1871,24 @@ bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
     }
     if (name == "needs")
         return bitsInto(loot.needs);
+    if (name == "load" || name == "limit")
+        return ((name == "load" ? loot.load : loot.limit) = lootNumber(value)).has_value();
+    if (name == "count") {
+        const auto path = offsetSteps(value);
+        loot.count = path ? EachLoot::Number{.path = *path} : EachLoot::Number{.field = std::string(value)};
+        return path ? path->size() == 1 : !value.empty() && !value.starts_with('+');
+    }
     if (name == "quest")
         return (loot.allQuest = value == EachLoot::kAlways) || (loot.questIs = byteIs(value)) || bitsInto(loot.quest);
-    if (!value.starts_with('{')) { // full=
-        loot.fullField = value;
-        return !value.empty();
-    }
-    const auto full = pawnPath(value);
-    loot.full = full.value_or(std::vector<std::int32_t>{});
-    return full.has_value();
+    loot.full = lootNumber(value); // full=
+    return loot.full && !loot.full->exe;
 }
 
 // The words of a line with loot=, taken from its arguments. "", or what the line should be.
 std::string takeLoot(std::vector<std::string>& args, ManifestEach& each)
 {
     constexpr std::string_view kWords[] = {"loot", "item", "type", "types", "owned", "grades", "combat", "items", "entries", "id", "needs", "quest", "full",
-                                             "money", "leave", "at", "open"};
+                                             "money", "leave", "at", "open", "count", "load", "limit"};
     if (std::ranges::none_of(args, [](const std::string& w) { return w.starts_with("loot="); }))
         return {};
     EachLoot loot;
@@ -1892,6 +1904,8 @@ std::string takeLoot(std::vector<std::string>& args, ManifestEach& each)
         return true;
     });
     const auto any = [&](std::initializer_list<std::string_view> names) { return std::ranges::any_of(names, [&](auto n) { return given.contains(n); }); };
+    good = good && loot.load.has_value() == loot.limit.has_value() && (!loot.load || loot.full) &&
+           (!loot.count || loot.count->native() == !loot.items.empty()); // from a native entry, or a field
     const bool one = given.contains("item") + given.contains("type") + loot.allQuest == 1; // what tells the item
     const bool item = one && !any({"items", "entries", "id", "needs", "money", "leave", "at", "open"}) && !loot.quest && !(loot.questIs && !given.contains("item")) &&
                       (given.contains("item") || !any({"types", "grades"})) && !each.function.starts_with("exe:");
@@ -1909,22 +1923,23 @@ std::string takeLoot(std::vector<std::string>& args, ManifestEach& each)
                                    [&](auto opening) { return word.starts_with(opening) && !ManifestEach::inWord(word, opening); });
     };
     const bool rows = !loot.rows.empty() && std::ranges::none_of(args, cut) && given.contains("item") && !any({"type", "entries", "id", "needs"}) && !loot.allQuest && !loot.quest &&
-                      loot.full.empty() && arrow > 0 && arrow != std::string::npos && arrow + 1 < each.function.size() &&
+                      !(loot.full && loot.full->native()) && arrow > 0 && arrow != std::string::npos && arrow + 1 < each.function.size() &&
                       std::ranges::count_if(args, itemWord) == 1;
-    const bool bag = !loot.items.empty() && given.contains("entries") && given.contains("id") && !loot.allQuest && !loot.questIs && loot.fullField.empty() &&
+    const bool bag = !loot.items.empty() && given.contains("entries") && given.contains("id") && !loot.allQuest && !loot.questIs && !(loot.full && !loot.full->native()) &&
                      !any({"item", "type", "types", "owned", "grades", "money", "leave", "at", "open"}) &&
                      each.function.starts_with(ManifestEach::kExe);
     if (!good || (!item && !rows && !bag))
         return "each <label> <class> <function> [arguments] loot=<ground|bodies|plants|chests> item=<field> [types=<group>,...] "
                "[grades=<field>:<name>,...] [quest=<field>:<value>] or type=<group>, or quest=always, [owned=<field>] [combat=<field of the "
-               "character>] [full=<field of the character>] near <metres>; or "
+               "character>] [full=<field of the character> [load=<number> limit=<number>]] [count=<field>] near <metres>; or "
                "each <label> <class> <field of the character, or class>><function> <arguments, or with=<a>,<b>, {item} or {item><function>} among them, {bag}, "
                "{item/<field>}, {pawn/<field>}> loot=<ground|bodies|plants|chests> items=<field>/<list, or function()> item=<field of a row> "
                "[open=<function>,<argument>...] [types=...] [grades=...] [money=<field>:<value>] [quest=<field>:<value>] [owned=...] "
-               "[leave=<field>,...] [at=<field>] [combat=...] [full=<field of the character>] near <metres>; or "
+               "[leave=<field>,...] [at=<field>] [combat=...] [full=<field of the character> [load=... limit=...]] [count=<field of a row>] near <metres>; or "
                "each <label> <class> exe:0x<address> with=<..., {item} among them> loot=<ground|bodies|plants|chests> items={this>+0x..}/<bytes apart> "
                "entries=0x<table>&0x<mask>[<entries a block>/<bytes each>].0x<first> id=+0x<at>@0x<table>/<bytes each> "
-               "[needs=+0x<at>&<bits>] [quest=+0x<at>&<bits>] [full={pawn>+0x..}] near <metres>";
+               "[needs=+0x<at>&<bits>] [quest=+0x<at>&<bits>] [full={pawn>+0x..} [load=... limit=...]] [count=+0x<at>] near <metres>, "
+               "a number: {pawn>+0x..}, {exe>+0x..>+0x..} or a field of the character";
     each.withWord = !with.empty();
     each.loot = std::move(loot);
     return {};

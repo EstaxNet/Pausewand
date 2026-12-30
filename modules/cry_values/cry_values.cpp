@@ -1513,37 +1513,67 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
     return ready;
 }
 
-// What a loot= line lists around the player and their choices let through, taken; how many items were. `asked`: "Loot
-// around me", in a fight or overloaded too.
-int lootLine(const xm::cry::Line& line, const xm::loot::Rules& rules, bool asked, std::string& lastError)
+// The weight still to spare, by the line's limit= and load=; none when the character may be overloaded, or when the game
+// does not tell (`why`).
+std::optional<float> roomOf(const xm::cry::Line& line, const xm::loot::Rules& rules, std::string& why)
+{
+    const xm::cry::Loot& loot = *line.loot;
+    std::string out;
+    float room = 0;
+    if (rules.whenFull || loot.limit.empty())
+        return std::nullopt;
+    if (lua(std::format("return ({}) - ({})", loot.limit, loot.load), out) && xm::readNumber(out, room))
+        return room;
+    why = line.label + ": limit= less load=: " + out;
+    return std::nullopt;
+}
+
+// A row of the line's list, as the rules take it.
+xm::loot::Item itemOf(const xm::cry::LootRow& row, const xm::cry::Loot& loot)
+{
+    xm::loot::Item item{.type = xm::loot::kOtherItems, .grade = row.quality, .quest = row.quest, .count = row.count};
+    if (const auto known = g_lootKinds.find(row.key); known != g_lootKinds.end())
+        item.type = known->second.type, item.value = known->second.value, item.weight = known->second.weight;
+    else if (std::ranges::contains(loot.types, row.key))
+        item.type = row.key;
+    return item;
+}
+
+// What a loot= line lists around the player and their choices let through, taken; how many items were.
+int lootLine(const xm::cry::Line& line, const xm::loot::Rules& rules, std::string& lastError)
 {
     const xm::cry::Loot& loot = *line.loot;
     std::string chunk, out;
     for (const auto& [allowed, stops] : {std::pair{rules.inCombat, &loot.combat}, std::pair{rules.whenFull, &loot.full}})
-        if (!asked && !allowed && !stops->empty())
+        if (!allowed && !stops->empty())
             chunk += std::format("if {} then return '' end\n", *stops);
     chunk += xm::syntax::fill(line.lua, {{"range", std::format("{}", rules.distance)}});
     if (!lua(chunk, out)) {
         sayChanged(lastError, line.label + ": " + out);
         return 0;
     }
+    const std::vector<xm::cry::LootRow> rows = xm::cry::lootRows(out);
+    xm::loot::Bag<std::string> bag;
+    std::string unweighed; // why the room is not known: the rest is taken all the same
+    if (!rows.empty())
+        bag.room = roomOf(line, rules, unweighed);
     std::string ids;
-    for (const xm::cry::LootRow& row : xm::cry::lootRows(out)) {
-        const auto known = g_lootKinds.find(row.key);
-        const bool listed = known != g_lootKinds.end();
-        xm::loot::Item item{.type = xm::loot::kOtherItems, .grade = row.quality, .quest = row.quest};
-        if (listed)
-            item.type = known->second.type, item.value = known->second.value, item.weight = known->second.weight;
-        else if (std::ranges::contains(loot.types, row.key))
-            item.type = row.key;
-        if ((!row.theft || rules.theft) && rules.takes(item))
-            ids += std::format("{}\"{}\"", ids.empty() ? "" : ", ", row.id);
+    for (const xm::cry::LootRow& row : rows) {
+        bag.counts.try_emplace(row.key, row.carried);
+        const xm::loot::Item item = itemOf(row, loot);
+        if ((row.theft && !rules.theft) || !bag.lets(rules, item, row.key))
+            continue;
+        bag.took(item, row.key);
+        ids += std::format("{}\"{}\"", ids.empty() ? "" : ", ", row.id);
     }
     int taken = 0;
     const bool worked = ids.empty() || lua(xm::syntax::fill(loot.take, {{"items", ids}}), out);
     if (!ids.empty() && worked)
         xm::readNumber(out, taken);
-    sayChanged(lastError, worked ? "" : line.label + ": " + out);
+    if (!worked)
+        sayChanged(lastError, line.label + ": " + out);
+    else if (!rows.empty()) // nothing there: the weights not asked, what they answered last kept
+        sayChanged(lastError, unweighed);
     return taken;
 }
 
@@ -1557,11 +1587,11 @@ void applyAutoLoot(const xm::cry::Manifest& manifest)
     const bool asked = g_lootAround.exchange(false);
     if (!asked && ++passes % kPassesALook)
         return;
-    const xm::loot::Rules rules = g_autoLoot.rules();
+    const xm::loot::Rules chosen = g_autoLoot.rules(), rules = asked ? chosen.around() : chosen;
     int taken = 0;
     for (std::size_t i = 0; i < manifest.holds.size(); ++i)
-        if (const auto& loot = manifest.holds[i].loot; loot && (asked || rules.on) && rules.sources[loot->source])
-            taken += lootLine(manifest.holds[i], rules, asked, lastErrors[i]);
+        if (const auto& loot = manifest.holds[i].loot; loot && rules.on && rules.sources[loot->source])
+            taken += lootLine(manifest.holds[i], rules, lastErrors[i]);
     if (asked)
         g_autoLoot.answer(taken);
     else
@@ -1580,6 +1610,7 @@ void addAutoLoot(const PwHost* host)
         offer.line(loot.source, loot.owned, loot.quest, loot.within);
         offer.combat = offer.combat || !loot.combat.empty();
         offer.full = offer.full || !loot.full.empty();
+        offer.room = offer.room || !loot.limit.empty();
         for (const std::string& type : loot.types)
             offer.addType(type);
         if (!loot.grades.empty())
@@ -1590,6 +1621,7 @@ void addAutoLoot(const PwHost* host)
     offer.addType(xm::loot::kOtherItems);
     offer.sortTypes();
     offer.value = offer.weight = true; // the catalog's own fields
+    offer.carried = true;
     g_autoLoot.add(host, std::move(offer), [] { onWorker([] { g_lootAround = true; }); });
 }
 

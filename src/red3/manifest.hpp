@@ -267,8 +267,13 @@ struct LootCalls {
     std::vector<std::string> grades, graded; // the qualities' names, the lowest first; the groups the quality limit is for
     std::vector<std::string> left, quest;    // the tags of the items always left; of a quest's
     std::string combat;                      // the flag saying the character fights
-    std::string fullOf;                      // the object asked whether it carries too much, and its method, a bool
-    ScriptCall full;
+    struct Asked {                           // an object's path and its method; both empty: not told
+        std::string of;
+        ScriptCall call;
+    };
+    Asked full;        // whether the character carries too much, a bool
+    Asked load, limit; // the weight carried and the most without being overloaded, floats: together, with full
+    std::string unlimited; // the label of the switch that lifts that limit; "": none does
 };
 
 // An inventory's items, in the component's C++ part (no property names them): offsets, in bytes. The last three for auto

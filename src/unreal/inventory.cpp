@@ -158,6 +158,20 @@ void Inventory::publishCarried(std::vector<CarriedItem> list)
     std::ranges::stable_sort(list, {}, &CarriedItem::title);
     const std::lock_guard guard(lock_);
     carried_ = std::move(list);
+    carriedAt_ = readBegan_;
+}
+
+void Inventory::forgetCarried()
+{
+    const std::lock_guard guard(lock_);
+    carried_.clear();
+    carriedAt_ = {};
+}
+
+std::chrono::steady_clock::time_point Inventory::carriedAt() const
+{
+    const std::lock_guard guard(lock_);
+    return carriedAt_;
 }
 
 std::vector<CarriedItem> Inventory::carried() const
@@ -1024,7 +1038,10 @@ std::unordered_map<std::uintptr_t, std::string> Inventory::titlesCopy() const
 
 void Inventory::readCarried(Reader& ue)
 {
+    readBegan_ = std::chrono::steady_clock::now();
     const std::uintptr_t inventory = owner(ue);
+    if (!inventory)
+        readBegan_ = {};
     if (manifest_.handles()) {
         readEntries(ue, inventory);
         return;
@@ -1043,8 +1060,7 @@ void Inventory::readCarried(Reader& ue)
     }
     const std::int32_t arrayOffset = inventory ? ue.offsetOf(ue.classOf(inventory), manifest_.array) : -1;
     if (arrayOffset < 0) {
-        const std::lock_guard guard(lock_);
-        carried_.clear();
+        forgetCarried();
         return;
     }
     std::uintptr_t data = 0;
@@ -1104,9 +1120,12 @@ void Inventory::readEntries(Reader& ue, std::uintptr_t inventory)
     std::vector<std::uint8_t> array;
     const std::string failed = inventory ? call(ue, inventory, {{}, manifest_.itemsFunction, {}}, {}, &array) : "no character";
     std::vector<CarriedItem> list;
-    if (!failed.empty())
+    if (!failed.empty()) {
         access_.log("inventory: reading the items carried: " + failed);
-    if (failed.empty() && array.size() >= 12) {
+        forgetCarried();
+        return;
+    }
+    if (array.size() >= 12) {
         // shortcut: the array the game returns is its allocation and is never freed (a few KB each time the
         // inventory page opens); upgrade by reading the owner's item field once its layout is known.
         std::uintptr_t data = 0;

@@ -38,6 +38,8 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kMostNodes = 4096;     // a longer list is none: a wrong place
 constexpr std::uint32_t kMostItems = 64;     // of one node, the same
 constexpr std::size_t kMostChained = 64;     // nodes taken together, the same
+constexpr std::uint32_t kQuantityAfter = 4;  // bytes from an item's id in a node to how many of it
+constexpr std::uint32_t kMostStacked = 1000; // of one item in a node, the same: more, or none, is counted as one
 constexpr std::size_t kMostPerLook = 16;     // taken by auto loot in one frame of the game, the rest at its next look
 constexpr auto kToldGathered = std::chrono::seconds(5); // a plant tried and still to gather after that was not gathered
 constexpr auto kAnswerWait = std::chrono::seconds(6); // a job the game has not run by then was dropped (a load)
@@ -95,8 +97,15 @@ std::optional<std::uintptr_t> managerOf(const Loot& line)
     return manager && *manager ? manager : std::nullopt;
 }
 
-// Whether the rules let an item through; one no items line names is of the type of the others.
-bool takes(const xm::loot::Rules& rules, const Loot& line, const std::optional<catalog::Known>& known)
+// The player's choices at one look, and what the character carries by catalog::Known's id.
+struct Choices {
+    xm::loot::Rules rules;
+    xm::loot::Bag<std::uint32_t> bag;
+};
+
+// What tells an item of the game's lists in the bag, when the choices let it through; none when they do not. One no items
+// line names is of the type of the others, told by the game's number for it.
+std::optional<std::uint32_t> letThrough(const Choices& choices, const Loot& line, const std::optional<catalog::Known>& known, std::uint32_t number)
 {
     xm::loot::Item item{.type = xm::loot::kOtherItems};
     if (known) {
@@ -106,7 +115,8 @@ bool takes(const xm::loot::Rules& rules, const Loot& line, const std::optional<c
         item.weight = known->weight;
         item.quest = std::ranges::contains(line.quest, known->group);
     }
-    return rules.takes(item);
+    const std::uint32_t id = known ? known->id : number;
+    return choices.bag.lets(choices.rules, item, id) ? std::optional(id) : std::nullopt;
 }
 
 // The first node of that one's chain.
@@ -121,29 +131,38 @@ std::uintptr_t chainStart(const Loot& line, std::uintptr_t node)
     return node;
 }
 
-// How many items the game takes with that node: its own and its chain's. None when the rules hold one of them back, or
-// when they do not read.
-std::optional<int> takenWith(const Loot& line, const xm::loot::Rules& rules, std::uintptr_t node)
+// Some of one item, by Known's id.
+struct Stack {
+    std::uint32_t id = 0;
+    int count = 1;
+};
+
+// The items the game takes with that node, its own and its chain's. None when the choices hold one of them back, or when
+// they do not read.
+std::vector<Stack> takenWith(const Loot& line, const Choices& choices, std::uintptr_t node)
 {
     node = chainStart(line, node);
-    int items = 0;
+    std::vector<Stack> items;
     for (std::size_t seen = 0; node && seen < kMostChained; ++seen) {
         const auto count = readAs<std::uint32_t>(node + line.count);
         if (!count || *count > kMostItems)
-            return std::nullopt;
+            return {};
         for (std::uint32_t i = 0; i < *count; ++i) {
-            const auto item = readAs<std::uint32_t>(node + line.items + i * line.itemSize);
-            if (!item || !takes(rules, line, catalog::known(*item)))
-                return std::nullopt;
+            const std::uintptr_t at = node + line.items + i * line.itemSize;
+            const auto item = readAs<std::uint32_t>(at);
+            const auto id = item ? letThrough(choices, line, catalog::known(*item), *item) : std::nullopt;
+            if (!id)
+                return {};
+            const std::uint32_t quantity = readAs<std::uint32_t>(at + kQuantityAfter).value_or(1);
+            items.push_back({*id, quantity > 0 && quantity <= kMostStacked ? static_cast<int>(quantity) : 1});
         }
-        items += static_cast<int>(*count);
         node = line.chain ? readPointer(node + line.chain->second).value_or(0) : 0;
     }
-    return items > 0 ? std::optional(items) : std::nullopt;
+    return items;
 }
 
-// The nodes within reach the rules let through.
-void findNodes(const Loot& line, const xm::loot::Rules& rules, const Tried& tried, There& there, std::vector<Find>& found)
+// The nodes within reach the choices let through.
+void findNodes(const Loot& line, Choices& choices, const Tried& tried, There& there, std::vector<Find>& found)
 {
     const auto manager = managerOf(line);
     if (!manager)
@@ -156,19 +175,27 @@ void findNodes(const Loot& line, const xm::loot::Rules& rules, const Tried& trie
             return;
         there.nodes.insert(*id);
         const auto metres = !own || tried.nodes.contains(*id) ? std::nullopt : marks::metresFrom(*own, *area, *place);
-        if (!metres || *metres > rules.distance)
+        if (!metres || *metres > choices.rules.distance)
             return;
-        if (const auto items = takenWith(line, rules, node))
-            found.push_back({.line = &line, .node = *id, .items = *items});
+        const auto items = takenWith(line, choices, node);
+        for (const Stack& stack : items)
+            choices.bag.took({.count = stack.count}, stack.id);
+        if (!items.empty())
+            found.push_back({.line = &line, .node = *id, .items = static_cast<int>(items.size())});
     });
 }
 
-void findPlants(const Loot& line, const xm::loot::Rules& rules, const Tried& tried, There& there, std::vector<Find>& found)
+void findPlants(const Loot& line, Choices& choices, const Tried& tried, There& there, std::vector<Find>& found)
 {
-    for (const marks::Plant& plant : marks::plantsNear(rules.distance)) {
+    for (const marks::Plant& plant : marks::plantsNear(choices.rules.distance)) {
         there.plants.insert(plant.object);
-        if (!tried.plants.contains(plant.object) && takes(rules, line, catalog::known(plant.item)))
-            found.push_back({.line = &line, .plant = plant.object});
+        if (tried.plants.contains(plant.object))
+            continue;
+        const auto id = letThrough(choices, line, catalog::known(plant.item), static_cast<std::uint32_t>(plant.item.id));
+        if (!id)
+            continue;
+        choices.bag.took({}, *id);
+        found.push_back({.line = &line, .plant = plant.object});
     }
 }
 
@@ -267,6 +294,9 @@ bool fighting(const Loot& line)
 // What the player's choices let through within reach. What was tried is forgotten once it is no longer there.
 std::vector<Find> look(const xm::loot::Rules& rules, bool asked)
 {
+    auto counts = rules.mostEach > 0 ? catalog::carriedCounts() : std::map<std::uint32_t, int>{};
+    if (!counts) // not counted: nothing taken, rather than past the most of each
+        return {};
     Tried tried;
     {
         const std::lock_guard lock(g_triedLock);
@@ -277,14 +307,15 @@ std::vector<Find> look(const xm::loot::Rules& rules, bool asked)
         tried = g_tried;
     }
     There there;
+    Choices choices{rules, {.counts = std::move(*counts)}};
     std::vector<Find> found;
     for (const Loot& line : g_manifest->loots) {
-        if (!rules.sources[line.source] || (!asked && !rules.inCombat && fighting(line)))
+        if (!rules.sources[line.source] || (!rules.inCombat && fighting(line)))
             continue;
         if (line.manager)
-            findNodes(line, rules, tried, there, found);
+            findNodes(line, choices, tried, there, found);
         else if (canGather(line))
-            findPlants(line, rules, tried, there, found);
+            findPlants(line, choices, tried, there, found);
     }
     {
         const std::lock_guard lock(g_triedLock);
@@ -323,6 +354,7 @@ void addPage(const PwHost* host, std::function<bool()> saveLoaded)
         offer.value = offer.value || group.value.has_value();
         offer.weight = offer.weight || group.weight.has_value();
     }
+    offer.carried = g_manifest->inventory.has_value();
     offer.addType(xm::loot::kOtherItems);
     offer.sortTypes();
     g_page.add(host, std::move(offer), [] { g_around = true; });
@@ -337,8 +369,8 @@ void pass()
     // The menu open: the game may be paused, and each job would let it run a moment.
     if (Clock::now() < g_busyUntil.load() || (!asked && g_host->menuOpen()))
         return;
-    const xm::loot::Rules rules = g_page.rules();
-    if (!asked && !rules.on)
+    const xm::loot::Rules chosen = g_page.rules(), rules = asked ? chosen.around() : chosen;
+    if (!rules.on)
         return;
     const bool loaded = g_saveLoaded();
     if (!loaded)

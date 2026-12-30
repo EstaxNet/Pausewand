@@ -517,8 +517,15 @@ struct EachLoot {
     } entries;
     NumberedText id;                         // from the entry: the catalog's id
     std::optional<NativeBits> needs, quest;  // from the entry: only an item with one of these bits; one with these is a quest's
-    std::vector<std::int32_t> full;          // from the character: a number there (not -1) while they carry too much; empty: not told
-    std::string fullField;                   // or a bool of theirs
+    struct Number { // a field, or offsets followed from where it is kept (with `exe`, the executable's base)
+        bool exe = false;
+        std::vector<std::int32_t> path;
+        std::string field;
+        bool native() const { return !path.empty(); }
+    };
+    std::optional<Number> full; // from the character: a number there (not -1), or a bool of theirs, while they carry too much
+    std::optional<Number> load, limit; // the weight they carry and the most without that, floats
+    std::optional<Number> count; // how many lie there together: from an item's entry, or a field of its row, or of the object; none: one
     std::vector<std::string> words;          // as written
     bool bag() const { return !items.empty() || !rows.empty(); }
 };
@@ -552,6 +559,7 @@ struct ManifestEach {
     // the last a pointer followed (the number of the item worn). None (-1, or a step unread): the call is not made.
     static constexpr std::string_view kPawnPath = "{pawn>";
     static constexpr std::string_view kThisPath = "{this>"; // the same from the object acted on
+    static constexpr std::string_view kExePath = "{exe>";   // the same from the executable's base
     // A function written "exe:0x<address>": the game's native code at that address of its executable (needs a build line),
     // for what no reflected function does. Its arguments, one word "with=<a>,<b>", kMostNative at most: whole numbers, true or
     // false, "{pawn}" and the paths above, "exe:0x<address>" the pointer kept there, "out" a place for an answer nobody reads.

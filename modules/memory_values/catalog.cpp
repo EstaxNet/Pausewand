@@ -973,16 +973,20 @@ std::string groupOf(const Names& names, const Item& item)
 
 Known knownOf(const Names& names, const Item& item)
 {
-    return {groupOf(names, item), fieldNumber(item.value), fieldNumber(item.weight)};
+    return {item.id, groupOf(names, item), fieldNumber(item.value), fieldNumber(item.weight)};
+}
+
+// That item among `names`, its id its kind and row; null when no line names it.
+const Item* itemNumbered(const Names& names, std::uint32_t item)
+{
+    const std::uint32_t kind = kindUnder(item);
+    return names ? rowNamed(names, kind, static_cast<std::int32_t>(item - kind)) : nullptr;
 }
 
 std::optional<Known> known(std::uint32_t item)
 {
     const Names names = currentNames();
-    if (!names)
-        return std::nullopt;
-    const std::uint32_t kind = kindUnder(item);
-    const Item* found = rowNamed(names, kind, static_cast<std::int32_t>(item - kind));
+    const Item* found = itemNumbered(names, item);
     return found ? std::optional(knownOf(names, *found)) : std::nullopt;
 }
 
@@ -991,6 +995,20 @@ std::optional<Known> known(const LotItem& item)
     const Names names = currentNames();
     const Item* found = itemNamed(names, item);
     return found ? std::optional(knownOf(names, *found)) : std::nullopt;
+}
+
+std::optional<std::map<std::uint32_t, int>> carriedCounts()
+{
+    const auto entries = g_manifest->inventory ? entriesOf(g_manifest->inventory->entries, *g_manifest->inventoryCount) : std::nullopt;
+    if (!entries)
+        return std::nullopt;
+    std::map<std::uint32_t, int> counts;
+    const Names names = currentNames();
+    for (const Entry& entry : *entries) {
+        const Item* item = itemNumbered(names, entry.id);
+        counts[item ? item->id : entry.id] += static_cast<int>(entry.quantity);
+    }
+    return counts;
 }
 
 bool isRead()

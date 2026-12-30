@@ -155,11 +155,12 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
 bool runEach(const TargetSearch& search, const std::vector<std::string>& calls, std::string& out);
 
 // Auto loot: `calls` run for each item `takes` accepts of what each thing `search` finds holds, kEachThing the thing, {item}
-// and {count} the item; those with one of `told`'s tags never. `takes` is called on the game's thread, the
-// item's price what told.value's call says it sells for (asked when `priced`), else its own stat. How many lots
+// and {count} the item; those with one of `told`'s tags never. `takes`, then `took` once the item was taken, are called on the
+// game's thread, the item's price what told.value's call says it sells for (asked when `priced`), else its own stat. How many lots
 // were taken; none, `out` saying why, when the search or every call failed (one refused: said in `out`, the others taken).
 std::optional<int> loot(const TargetSearch& search, const std::string& calls, const LootRules& told, bool priced,
-                        const std::function<bool(const Carried&)>& takes, std::string& out);
+                        const std::function<bool(const Carried&)>& takes, const std::function<void(const Carried&)>& took,
+                        std::string& out);
 
 // A fast travel point the player knows: its name in the game's language, where its pin stands on the game's map.
 struct TravelPoint {

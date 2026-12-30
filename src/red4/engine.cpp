@@ -2004,7 +2004,8 @@ static std::optional<bool> tagged(std::uintptr_t rtti, std::uintptr_t data, cons
 }
 
 std::optional<int> loot(const TargetSearch& search, const std::string& text, const LootRules& told, bool priced,
-                        const std::function<bool(const Carried&)>& takes, std::string& out)
+                        const std::function<bool(const Carried&)>& takes, const std::function<void(const Carried&)>& took,
+                        std::string& out)
 {
     // The calls of `text` with this item in them, for one thing; `last` their last value, `ran` whether the last one was made.
     const auto runFor = [](const std::string& filled, Variables variables, std::string& error, std::optional<double>* last,
@@ -2022,9 +2023,9 @@ std::optional<int> loot(const TargetSearch& search, const std::string& text, con
         if (!targetsNow(rtti, search, targets, out))
             return false;
         for (const Target& target : targets) {
-            // Chosen first, taken after: a list is not read while what it lists leaves.
+            // Listed first, taken after: a list is not read while what it lists leaves.
             const Variables::value_type each{std::string(kEachThing), {target.handle, 0, false}}; // without a reference, as runEach's
-            std::vector<Carried> chosen;
+            std::vector<Carried> listed;
             std::string error;
             eachItem(rtti, target.handle, error, [&](const Carried& found, const Bytes& data) {
                 if (found.quantity <= 0)
@@ -2040,15 +2041,19 @@ std::optional<int> loot(const TargetSearch& search, const std::string& text, con
                 if (std::optional<double> price; priced && !told.value.empty() &&
                                                  runFor(told.value, {each, {std::string(kEachItem), {data, 0, false}}}, why, &price) && price)
                     item.price = static_cast<float>(*price);
-                if (takes(item))
-                    chosen.push_back(item);
+                listed.push_back(item);
             });
-            for (const Carried& item : chosen) {
+            for (const Carried& item : listed) {
+                if (!takes(item))
+                    continue;
                 const std::string filled = syntax::fill(text, {{"item", item.item()}, {"count", std::to_string(item.quantity)}});
                 bool ran = false; // not when the calls' own condition holds it back: a locked container
                 if (!runFor(filled, {each}, error, nullptr, &ran))
                     break; // this thing's others would be refused too
-                taken += ran;
+                if (!ran)
+                    continue;
+                ++taken;
+                took(item);
             }
             if (!error.empty() && out.empty())
                 out = error; // the first refused, the other things looted all the same

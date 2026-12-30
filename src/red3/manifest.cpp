@@ -231,18 +231,24 @@ std::optional<LootCalls> lootCalls(const syntax::Setting& line)
 {
     LootCalls loot{.weight = line.option("weight"), .quality = line.option("quality"), .grades = syntax::listed(line, "grades"),
                    .graded = syntax::listed(line, "graded"), .left = syntax::listed(line, "leaves"), .quest = syntax::listed(line, "quest"),
-                   .combat = line.option("combat")};
-    std::vector<ScriptCall> take, full;
+                   .combat = line.option("combat"), .unlimited = line.option("unlimited")};
+    std::vector<ScriptCall> take;
     if (!parseCalls(line.option("take"), take) || take.size() != 1 || !std::ranges::contains(take[0].arguments, "{item}"))
         return std::nullopt;
     loot.take = take[0];
-    if (const std::string asked = line.option("full"); !asked.empty()) { // "player.HasEffect(Kind)"
+    for (const auto& [name, into] : {std::pair{"full", &loot.full}, std::pair{"load", &loot.load}, std::pair{"limit", &loot.limit}}) {
+        const std::string asked = line.option(name); // "player.HasEffect(Kind)"
+        if (asked.empty())
+            continue;
         const std::size_t dot = asked.rfind('.', asked.find('('));
-        if (dot == 0 || dot == std::string::npos || !parseCalls(asked.substr(dot + 1), full) || full.size() != 1)
+        std::vector<ScriptCall> calls;
+        if (dot == 0 || dot == std::string::npos || !parseCalls(asked.substr(dot + 1), calls) || calls.size() != 1)
             return std::nullopt;
-        loot.fullOf = asked.substr(0, dot);
-        loot.full = full[0];
+        *into = {asked.substr(0, dot), calls[0]};
     }
+    if (loot.load.of.empty() != loot.limit.of.empty() || (!loot.load.of.empty() && loot.full.of.empty()) ||
+        (!loot.unlimited.empty() && loot.limit.of.empty()))
+        return std::nullopt;
     for (const auto& [name, list] : {std::pair{"grades", &loot.grades}, std::pair{"graded", &loot.graded}, std::pair{"leaves", &loot.left},
                                      std::pair{"quest", &loot.quest}})
         if (list->empty() && line.options.contains(name))
@@ -288,6 +294,9 @@ std::string crossLineError(const Manifest& manifest)
         if (each.source && std::ranges::any_of(manifest.callEaches, [&](const CallEach& other) { return !other.source && other.things.label == each.things.label; }))
             return "holdeach " + each.things.label + ": a line without loot= has the auto loot lines' label";
     }
+    if (const std::string label = manifest.loot ? manifest.loot->unlimited : ""; !label.empty() &&
+        std::ranges::none_of(manifest.toggles, [&](const Line& toggle) { return toggle.label == label; }))
+        return "inventory unlimited=" + label + ": no switch line of the Player page has that label";
     if (!manifest.remove.empty() && manifest.inventory.empty())
         return "the remove line needs the inventory line: it acts on the Inventory page";
     if (!manifest.inventory.empty() && (manifest.root.empty() || manifest.items.size == 0 || !manifest.catalog()))
@@ -678,11 +687,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.items = *layout;
         } else if (key == "inventory") {
             constexpr const char* usage = "inventory <path> [take=\"<Method>({to}, {item}, {count})\" [weight=<Method>] [quality=<Method> grades=<names> graded=<groups>] "
-                                          "[leaves=<tags>] [quest=<tags>] [combat=<flag>] [full=<path>.<Method>(<arguments>)]]";
+                                          "[leaves=<tags>] [quest=<tags>] [combat=<flag>] [full=<path>.<Method>(<arguments>) [load=<path>.<Method>() limit=<path>.<Method>() [unlimited=<switch>]]]]";
             const auto bag = syntax::setting(rest, why);
             if (!bag)
                 return said(usage);
-            static const std::set<std::string_view> kOptions{"take", "weight", "quality", "grades", "graded", "leaves", "quest", "combat", "full"};
+            static const std::set<std::string_view> kOptions{"take", "weight", "quality", "grades", "graded", "leaves", "quest", "combat", "full",
+                                                              "load", "limit", "unlimited"};
             if (bag->words.size() != 1 || !bag->flags.empty() ||
                 std::ranges::any_of(bag->options, [](const auto& option) { return !kOptions.contains(option.first); }))
                 return bad(usage);

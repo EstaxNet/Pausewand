@@ -286,7 +286,7 @@ bool lootRead(const syntax::Row& row, const std::string& calls, Line& hold)
 // The remove line, its options (LootRules) and its calls, into `manifest`; false and `why` when it is not that.
 bool removeRead(const std::string& rest, Manifest& manifest, std::string& why)
 {
-    const auto line = syntax::row("remove " + rest, syntax::Pages::Player, {"quest", "graded", "value", "combat", "full"}, {}, why);
+    const auto line = syntax::row("remove " + rest, syntax::Pages::Player, {"quest", "graded", "value", "combat", "full", "limit"}, {}, why);
     if (!line || !callsRead(line->payload, why))
         return false;
     LootRules& loot = manifest.loot;
@@ -295,7 +295,8 @@ bool removeRead(const std::string& rest, Manifest& manifest, std::string& why)
         if (words->empty() && line->options.contains(name))
             return false;
     }
-    for (const auto& [name, calls] : {std::pair{"value", &loot.value}, std::pair{"combat", &loot.combat}, std::pair{"full", &loot.full}}) {
+    for (const auto& [name, calls] : {std::pair{"value", &loot.value}, std::pair{"combat", &loot.combat}, std::pair{"full", &loot.full},
+                                      std::pair{"limit", &loot.limit}}) {
         std::set<std::string> known;
         if (calls == &loot.value)
             known = {std::string(kEachThing), std::string(kEachItem)};
@@ -303,7 +304,7 @@ bool removeRead(const std::string& rest, Manifest& manifest, std::string& why)
             return false;
     }
     manifest.remove = line->payload;
-    return loot.value.empty() || loot.value.contains(kEachItem);
+    return (loot.value.empty() || loot.value.contains(kEachItem)) && (loot.limit.empty() || !loot.full.empty());
 }
 
 // A hold's or a held choice's each= ("WeaponRight,WeaponLeft"): its calls written once for each of those words, {each} the

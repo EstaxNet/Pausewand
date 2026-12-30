@@ -41,13 +41,14 @@ bool lootRead(const syntax::Row& row, bool pausewand, Line& hold)
         return row.options.empty() && row.flags.empty();
     const syntax::Setting lists{.options = row.options};
     Loot loot{.source = *source, .owned = row.flags.contains("owned"), .quest = row.flags.contains("quest"), .types = syntax::listed(lists, "types"),
-              .grades = syntax::listed(lists, "grades"), .combat = row.option("combat"), .full = row.option("full")};
+              .grades = syntax::listed(lists, "grades"), .combat = row.option("combat"), .full = row.option("full"),
+              .load = row.option("load"), .limit = row.option("limit")};
     for (std::string& type : loot.types)
         std::ranges::replace(type, '_', ' ');
     const auto luas = syntax::onOff(row.payload);
     if (pausewand || !readNumber(row.option("near"), loot.within) || loot.within <= 0 || !luas || !luas->first.contains("{range}") ||
         !luas->second.contains("{items}") || (loot.types.empty() && row.options.contains("types")) ||
-        (loot.grades.empty() && row.options.contains("grades")))
+        (loot.grades.empty() && row.options.contains("grades")) || loot.load.empty() != loot.limit.empty() || (!loot.load.empty() && loot.full.empty()))
         return false;
     std::tie(hold.lua, loot.take) = *luas;
     hold.loot = std::move(loot);
@@ -302,7 +303,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (rows) {
             std::string_view words = rest;
             const bool isHold = key == "hold", pausewand = isHold && syntax::takeMenuPage(words);
-            const auto row = isHold ? syntax::row(words, syntax::Pages::Player, {"near", "loot", "types", "grades", "combat", "full"}, {"owned", "quest"}, why)
+            const auto row = isHold ? syntax::row(words, syntax::Pages::Player, {"near", "loot", "types", "grades", "combat", "full", "load", "limit"}, {"owned", "quest"}, why)
                                     : syntax::row(words, syntax::Pages::Player, {}, {}, why);
             Line made;
             if (!row || (isHold && !lootRead(*row, pausewand, made)))
@@ -534,9 +535,11 @@ std::optional<std::pair<int, std::string>> parseLevel(std::string_view text)
     return std::pair{level, number.size() < text.size() ? std::string(text.substr(number.size() + 1)) : std::string()};
 }
 
-std::array<std::string, kMarkFields> markFields(std::string_view row)
+// The fields of a row, split by tabs; empty past its last one.
+template <std::size_t N>
+static std::array<std::string, N> tabbed(std::string_view row)
 {
-    std::array<std::string, kMarkFields> fields;
+    std::array<std::string, N> fields;
     for (std::string& field : fields) {
         const std::size_t tab = row.find('\t');
         field = row.substr(0, tab);
@@ -547,17 +550,25 @@ std::array<std::string, kMarkFields> markFields(std::string_view row)
     return fields;
 }
 
+std::array<std::string, kMarkFields> markFields(std::string_view row)
+{
+    return tabbed<kMarkFields>(row);
+}
+
 std::vector<LootRow> lootRows(std::string_view text)
 {
     std::vector<LootRow> rows;
     std::istringstream lines{std::string(text)};
     for (std::string line; std::getline(lines, line);) {
-        const auto [id, key, flags, quality, unused] = markFields(line);
+        const auto [id, key, flags, quality, carried, count] = tabbed<6>(line);
         if (id.empty() || id.find_first_of("\"\\") != std::string::npos) // given back between quotes
             continue;
         LootRow row{.id = id, .key = key, .theft = flags.contains('s'), .quest = flags.contains('q')};
         if (int grade = 0; readNumber(quality, grade) && grade > 0)
             row.quality = grade;
+        readNumber(carried, row.carried);
+        if (int several = 0; readNumber(count, several) && several > 0)
+            row.count = several;
         rows.push_back(std::move(row));
     }
     return rows;

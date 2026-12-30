@@ -2611,7 +2611,7 @@ static void eachLines()
     // Auto loot's own: each item of a bag, by the game's table of items.
     const std::string bag = "each \"Auto loot\" Item_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{item},true loot=bodies "
                             "items={this>+0x310>+0x90}/24 entries=0xABCD20&0xFFFFFF[1024/96].0x8 id=+0x28@0xABCD30/32 needs=+0x30&4 "
-                            "quest=+0x31&8 full={pawn>+0x230>+0x1A4} near 5 unless IsAlive\n";
+                            "quest=+0x31&8 full={pawn>+0x230>+0x1A4} load={pawn>+0x230>+0x1A8} limit={exe>+0xABCD40>+0x18} count=+0x34 near 5 unless IsAlive\n";
     const auto looting = parseManifest("build 1234-5678\n" + bag, error);
     CHECK(looting && looting->eaches[0].loot && toText(*looting).contains(bag));
     if (looting && looting->eaches[0].loot) {
@@ -2620,12 +2620,14 @@ static void eachLines()
         CHECK(loot.entries.table == 0xABCD20 && loot.entries.mask == 0xFFFFFF && loot.entries.block == 1024 && loot.entries.stride == 96 &&
               loot.entries.first == 0x8);
         CHECK(loot.id.table == 0xABCD30 && loot.id.path == std::vector<std::int32_t>{0x28} && loot.needs && loot.needs->mask == 4 && loot.quest &&
-              loot.quest->path == std::vector<std::int32_t>{0x31} && loot.full.size() == 2);
+              loot.quest->path == std::vector<std::int32_t>{0x31} && loot.full && loot.full->path.size() == 2);
+        CHECK(loot.load && !loot.load->exe && loot.load->path == (std::vector<std::int32_t>{0x230, 0x1A8}) && loot.limit && loot.limit->exe &&
+              loot.limit->path == (std::vector<std::int32_t>{0xABCD40, 0x18}) && loot.count && loot.count->path == std::vector<std::int32_t>{0x34});
     }
     for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
              {"loot=bodies", "loot=pockets"}, {"{item},", ""}, {"{item}", "{item},{item}"}, {" near 5", ""}, {"/24 ", " "}, {"&0xFFFFFF", ""},
              {"[1024/96]", "[96]"}, {"id=+0x28@0xABCD30/32 ", ""}, {"needs=+0x30&4", "needs=+0x30"}, {"needs=+0x30&4", "loot=ground"}, {"quest=+0x31&8", "quest=always"},
-             {"full={pawn>", "full={this>"}}) {
+             {"full={pawn>", "full={this>"}, {"full={pawn>", "full={exe>"}, {"full={pawn>+0x230>+0x1A4} ", ""}, {"load={pawn>+0x230>+0x1A8} ", ""}, {"{exe>+0xABCD40>", "{exe>+0xABCD40"}, {"count=+0x34", "count=Many"}}) {
         std::string wrong = bag;
         wrong.replace(wrong.find(from), from.size(), to);
         CHECK(!parseManifest("build 1234-5678\n" + wrong, error) && error.contains("loot="));
@@ -2666,13 +2668,13 @@ static void eachLines()
     }
     // The same, its list a function's answer once what it holds is drawn, taken by a class's function.
     const std::string cask = "each \"Auto loot\" Cask_C+ Stores>Move with=1,{bag},{pawn/Pack},{item>Find},{item/Count} loot=chests items=Inside/Listed() "
-                             "open=Draw,2 item=Kind money=Sort:7 quest=Rarity:8 owned=Theirs leave=Locked,Hook/Quests combat=Fights>Any full=Pack/TooMuch near 5 if Hook/Enabled\n";
+                             "open=Draw,2 item=Kind money=Sort:7 quest=Rarity:8 owned=Theirs leave=Locked,Hook/Quests combat=Fights>Any full=Pack/TooMuch load=Pack/Held limit=Pack/Most count=Many near 5 if Hook/Enabled\n";
     const auto casks = parseManifest(cask, error);
     CHECK(casks && casks->eaches[0].loot && toText(*casks).contains(cask));
     if (casks && casks->eaches[0].loot) {
         const EachLoot& loot = *casks->eaches[0].loot;
         CHECK(loot.bag() && loot.answered() && loot.open == (std::vector<std::string>{"Draw", "2"}) && loot.questIs && loot.questIs->field == "Rarity" &&
-              loot.questIs->value == 8 && loot.fullField == "Pack/TooMuch" && loot.owned == "Theirs" && casks->eaches[0].onArgs.size() == 5 && !crates->eaches[0].loot->answered());
+              loot.questIs->value == 8 && loot.full && loot.full->field == "Pack/TooMuch" && loot.load && loot.load->field == "Pack/Held" && loot.limit && loot.count && loot.count->field == "Many" && loot.owned == "Theirs" && casks->eaches[0].onArgs.size() == 5 && !crates->eaches[0].loot->answered());
     }
     CHECK(ManifestEach::inWord("{item>Find}", ManifestEach::kItemAsked) == "Find" && !ManifestEach::inWord("{item>}", ManifestEach::kItemAsked) &&
           !ManifestEach::inWord("{item>Find", ManifestEach::kItemAsked) && !ManifestEach::inWord("{item/Find}", ManifestEach::kItemAsked));
@@ -6045,6 +6047,23 @@ static void lootRules()
     Rules worth{.leastPerWeight = 10}; // worth its weight: 10 for each unit
     CHECK(!worth.takes({.type = "Food", .value = 19.0f, .weight = 2.0f}) && worth.takes({.type = "Food", .value = 20.0f, .weight = 2.0f}) &&
           worth.takes({.type = "Food", .value = 1.0f, .weight = 0.0f}) && worth.takes({.type = "Food", .value = 1.0f}));
+    // How many of one are carried, and the weight still to spare: what is taken counts for the next ones.
+    Rules few{.quest = true, .always = {"Parts"}, .mostEach = 3};
+    xm::loot::Bag<std::string> bag{.counts = {{"apple", 1}, {"arrow", 3}, {"coin", 9}}, .room = 5.0f};
+    const xm::loot::Item apples{.type = "Food", .weight = 1.0f, .count = 2};
+    CHECK(!bag.lets(few, {.type = "Ammo"}, "arrow") && bag.lets(few, {.type = "Parts"}, "arrow") && bag.lets(few, {.type = kMoney}, "coin") &&
+          bag.lets(few, {.type = "Food"}, "pear"));
+    CHECK(bag.lets(few, apples, "apple"));
+    bag.took(apples, "apple");
+    CHECK(!bag.lets(few, apples, "apple") && bag.room == 3.0f);
+    CHECK(bag.lets(few, {.type = "Armor", .weight = 3.0f}, "helmet") && !bag.lets(few, {.type = "Parts", .weight = 2.0f, .count = 2}, "plate") &&
+          !bag.lets(few, {.weight = 3.5f, .quest = true}, "idol") && bag.lets(few, {.type = "Armor"}, "mask"));
+    bag.room = -0.5f; // a little over the limit, not overloaded yet
+    CHECK(bag.lets(few, {.type = "Herbs", .weight = 0.0f, .count = 4}, "mint") && !bag.lets(few, {.type = "Armor", .weight = 0.1f}, "ring"));
+    const Rules around = few.around(); // the button's: the player's choices, whatever the moment
+    CHECK(!few.on && around.on && around.inCombat && around.whenFull && around.quest && around.mostEach == 3 && !around.theft);
+    bag.room.reset(); // they may be overloaded
+    CHECK(bag.lets(few, {.type = "Armor", .weight = 50.0f}, "helmet"));
 }
 
 static void red3Manifest()
@@ -6091,7 +6110,7 @@ static void red3Manifest()
     // Auto loot's: where the things lie, whose they are, and how the scripts take one item.
     const std::string bag = around + "texts t\nitembundle b\nitemfiles f\ngive add('{key}',{count})\nitems 140 98 58 54 id=60 category=5c tags=24\n"
                                      "inventory player.bag take=\"Give({to}, {item}, {count}, true)\" weight=Weigh quality=Rate grades=Plain,\"Very fine\" "
-                                     "graded=Weapons leaves=Hidden quest=Quest,Errand combat=player.fights full=player.Has(TooMuch)\n";
+                                     "graded=Weapons leaves=Hidden quest=Quest,Errand combat=player.fights full=player.Has(TooMuch) load=player.Load() limit=player.Limit()\n";
     const auto looting = red3Lines(bag + "holdeach \"Auto loot\" near=5 loot=chests from=bag owned=!free skip=locked,!enabled,fact# MyChest OnClosed()\n");
     CHECK(looting && looting->loot && looting->callEaches.size() == 1);
     if (looting && looting->loot && looting->callEaches.size() == 1) {
@@ -6102,7 +6121,7 @@ static void red3Manifest()
         const auto& take = *looting->loot;
         CHECK(looting->inventory == "player.bag" && take.take.method == "Give" && take.take.arguments.size() == 4 && take.weight == "Weigh" &&
               take.quality == "Rate" && take.grades.back() == "Very fine" && take.left.size() == 1 && take.quest.size() == 2 && take.combat == "player.fights" &&
-              take.fullOf == "player" && take.full.method == "Has" && looting->items.id == 0x60 && looting->items.tags == 0x24);
+              take.full.of == "player" && take.full.call.method == "Has" && take.load.call.method == "Load" && take.limit.of == "player" && looting->items.id == 0x60 && looting->items.tags == 0x24);
     }
     CHECK(!red3Lines(bag + "holdeach \"Auto loot\" near=5 loot=chests from=bag MyChest OnClosed()\nholdeach \"Auto loot\" near=5 MyPlant Gather()\n") &&
           error.contains("without loot="));
@@ -6693,23 +6712,23 @@ static void cryManifest()
     CHECK(xm::cry::markFields("1 2 3\t\th")[2] == "h" && xm::cry::markFields("1 2 3\t\th")[4].empty());
     // Auto loot: what a line lists, then what it takes; it needs the catalog.
     const std::string bag = "carried return bag()\ncatalog return all()\ngive add()\nremove drop()\n";
-    const std::string lies = "loot=ground +owned +quest types=Weapons,Odd_things grades=Poor,Fine combat=fights() full=heavy() return lies({range}) / return take({items})\n";
+    const std::string lies = "loot=ground +owned +quest types=Weapons,Odd_things grades=Poor,Fine combat=fights() full=heavy() load=held() limit=most() return lies({range}) / return take({items})\n";
     const auto loots = cryLines((bag + "hold \"Auto loot\" near=4 " + lies).c_str());
     CHECK(loots && loots->holds[0].loot && loots->holds[0].lua == "return lies({range})");
     if (loots && loots->holds[0].loot) {
         const auto& loot = *loots->holds[0].loot;
         const std::vector<std::string> types{"Weapons", "Odd things"};
         CHECK(loot.within == 4 && loot.source == 0 && loot.owned && loot.quest && loot.types == types &&
-              loot.grades.size() == 2 && loot.combat == "fights()" && loot.full == "heavy()" && loot.take == "return take({items})");
+              loot.grades.size() == 2 && loot.combat == "fights()" && loot.full == "heavy()" && loot.load == "held()" && loot.limit == "most()" && loot.take == "return take({items})");
     }
     CHECK(!cryLines(("hold \"Auto loot\" near=4 " + lies).c_str()) && error.contains("catalog"));
     for (const char* wrong : {"near=4 loot=roof return a({range}) / b({items})", "loot=ground return a({range}) / b({items})", "near=0 loot=ground return a({range}) / b({items})",
                               "near=4 loot=ground return a({range})", "near=4 loot=ground return a() / b({items})", "near=4 loot=ground return a({range}) / b()",
-                              "near=4 loot=ground types=a,,b return a({range}) / b({items})", "near=4 heal()", "+quest heal()"})
+                              "near=4 loot=ground types=a,,b return a({range}) / b({items})", "near=4 loot=ground full=f() load=l() return a({range}) / b({items})", "near=4 heal()", "+quest heal()"})
         CHECK(!cryLines((bag + "hold \"Auto loot\" " + wrong + "\n").c_str()));
-    const auto lying = xm::cry::lootRows("7\tsword\tsq\t3\n8\tcoin\n\tnothing\n9\"\tsword\n");
-    CHECK(lying.size() == 2 && lying[0].id == "7" && lying[0].key == "sword" && lying[0].theft && lying[0].quest && lying[0].quality == 3 &&
-          lying[1].key == "coin" && !lying[1].theft && !lying[1].quest && !lying[1].quality);
+    const auto lying = xm::cry::lootRows("7\tsword\tsq\t3\t4\t2\n8\tcoin\n\tnothing\n9\"\tsword\n");
+    CHECK(lying.size() == 2 && lying[0].id == "7" && lying[0].key == "sword" && lying[0].theft && lying[0].quest && lying[0].quality == 3 && lying[0].carried == 4 &&
+          lying[0].count == 2 && lying[1].count == 1 && lying[1].key == "coin" && !lying[1].theft && !lying[1].quest && !lying[1].quality);
     const auto playing = cryLines("ready return ok()\nplaying return not paused()\n");
     CHECK(playing && playing->ready == "return ok()" && playing->playing == "return not paused()");
     const auto switches = cryLines("switch world \"Hide the interface\" hud({on})\n");

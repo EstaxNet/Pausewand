@@ -32,6 +32,8 @@ struct LootOffer {
     std::vector<std::string> types;  // Add items' groups
     std::vector<std::string> grades; // the qualities' names, the lowest first
     bool theft = false, quest = false, value = false, weight = false, combat = false, full = false;
+    bool carried = false; // how many of an item the character has
+    bool room = false;    // with `full`, the weight still to spare: what would overload is left too
     float distance = 5; // metres, until the player says otherwise
 
     // A line taking from a source, `within` metres; whether it says what belongs to someone, and what is a quest's.
@@ -91,59 +93,10 @@ public:
         if (around_)
             toggle(kTitle, "Say what is picked up", says_, "A short message with how many items were picked up.");
 
-        constexpr const char* kWhere = "Where to take from";
-        for (std::size_t i = 0; i < loot::kSources.size(); ++i) {
-            sources_[i] = loot::kSources[i].atFirst;
-            if (offer_.sources[i])
-                toggle(kWhere, loot::kSources[i].label, sources_[i], "");
-        }
-        if (offer_.theft)
-            toggle(kWhere, "Things that belong to someone", theft_, "Off: what would be stealing is left alone.");
-        if (offer_.quest)
-            toggle(kWhere, "Quest items", quest_, "Off: they are left for you. On: taken whatever their type, value or weight.");
-
-        constexpr const char* kTypes = "Item types";
-        // The choices before the buttons that fill them: a host's pointer never moves.
-        types_ = std::make_unique<int[]>(offer_.types.size());
-        setTypes(true);
-        host->action(page_, "Take every type", [](void* user) { static_cast<AutoLootPage*>(user)->setTypes(true); }, this);
-        row(kTypes, "Take every type", "");
-        host->action(page_, "Take no type", [](void* user) { static_cast<AutoLootPage*>(user)->setTypes(false); }, this);
-        row(kTypes, "Take no type", "");
-        const bool limits = offer_.value || offer_.weight || !offer_.grades.empty();
-        for (std::size_t i = 0; i < offer_.types.size(); ++i)
-            if (limits && offer_.types[i] != loot::kMoney)
-                choice(kTypes, offer_.types[i].c_str(), types_[i], std::array{kNever, "Within the limits", kAlways},
-                       "Within the limits: those set below. Always: whatever the value, weight and quality.");
-            else
-                choice(kTypes, offer_.types[i].c_str(), types_[i], std::array{kNever, kAlways}, "");
-
-        constexpr const char* kLimits = "Limits";
-        if (offer_.value)
-            choice(kLimits, "Minimum value", value_, kValueNames, "Items worth less are left, except money.");
-        if (offer_.weight)
-            choice(kLimits, "Maximum weight", weight_, kWeightNames, "Heavier items are left.");
-        if (offer_.value && offer_.weight)
-            choice(kLimits, "Minimum value for the weight", perWeight_, kValueNames,
-                   "Items worth less than this for each unit of weight are left.");
-        if (!offer_.grades.empty()) {
-            std::vector<const char*> names{kAny};
-            for (const std::string& grade : offer_.grades)
-                names.push_back(grade.c_str());
-            choice(kLimits, "Minimum quality", grade_, names, "Items of a lower quality are left.");
-            names.front() = kNever;
-            choice(kLimits, "Always take from quality", alwaysGrade_, names,
-                   "From this quality, no limit on value or weight. A type on Never is still left.");
-        }
-
-        constexpr const char* kWhen = "Conditions";
-        distance_ = offer_.distance;
-        host->slider(page_, "Pick-up distance", &distance_, 1, kFurthest, 1);
-        row(kWhen, "Pick-up distance", "In metres around you.");
-        if (offer_.combat)
-            toggle(kWhen, "Loot during combat", inCombat_, "Off: nothing is picked up until the fight is over.");
-        if (offer_.full)
-            toggle(kWhen, "Loot when overloaded", whenFull_, "Off: nothing more is picked up while you carry too much.");
+        addSources();
+        addTypes();
+        addLimits();
+        addConditions();
     }
 
     // What the player chose, now. Any thread.
@@ -164,6 +117,7 @@ public:
         rules.leastPerWeight = kValues[static_cast<std::size_t>(now(perWeight_))];
         rules.leastGrade = now(grade_); // 0 is Any, 1 the lowest quality
         rules.alwaysGrade = now(alwaysGrade_);
+        rules.mostEach = kCounts[static_cast<std::size_t>(now(mostEach_))];
         return rules;
     }
 
@@ -201,6 +155,9 @@ private:
     static constexpr std::array<float, 7> kWeights{0, 0.5f, 1, 2, 5, 10, 20};
     static constexpr std::array<const char*, kWeights.size()> kWeightNames{kAny, "0.5", "1", "2", "5", "10", "20"};
 
+    static constexpr std::array<int, 9> kCounts{0, 1, 3, 5, 10, 20, 50, 100, 200};
+    static constexpr std::array<const char*, kCounts.size()> kCountNames{kAny, "1", "3", "5", "10", "20", "50", "100", "200"};
+
     static std::string pickedUp(int items) { return std::format("{}: {}", xm::tr("Items picked up"), items); }
 
     // The last row added, filed under its section and explained.
@@ -225,6 +182,76 @@ private:
         row(section, label, about);
     }
 
+    void addSources()
+    {
+        constexpr const char* kWhere = "Where to take from";
+        for (std::size_t i = 0; i < loot::kSources.size(); ++i) {
+            sources_[i] = loot::kSources[i].atFirst;
+            if (offer_.sources[i])
+                toggle(kWhere, loot::kSources[i].label, sources_[i], "");
+        }
+        if (offer_.theft)
+            toggle(kWhere, "Things that belong to someone", theft_, "Off: what would be stealing is left alone.");
+        if (offer_.quest)
+            toggle(kWhere, "Quest items", quest_, "Off: they are left for you. On: taken whatever their type, value or weight.");
+    }
+
+    void addTypes()
+    {
+        constexpr const char* kTypes = "Item types";
+        // The choices before the buttons that fill them: a host's pointer never moves.
+        types_ = std::make_unique<int[]>(offer_.types.size());
+        setTypes(true);
+        host_->action(page_, "Take every type", [](void* user) { static_cast<AutoLootPage*>(user)->setTypes(true); }, this);
+        row(kTypes, "Take every type", "");
+        host_->action(page_, "Take no type", [](void* user) { static_cast<AutoLootPage*>(user)->setTypes(false); }, this);
+        row(kTypes, "Take no type", "");
+        const bool limits = offer_.value || offer_.weight || offer_.carried || !offer_.grades.empty();
+        for (std::size_t i = 0; i < offer_.types.size(); ++i)
+            if (limits && offer_.types[i] != loot::kMoney)
+                choice(kTypes, offer_.types[i].c_str(), types_[i], std::array{kNever, "Within the limits", kAlways},
+                       "Within the limits: those set below. Always: whatever the value, weight and quality.");
+            else
+                choice(kTypes, offer_.types[i].c_str(), types_[i], std::array{kNever, kAlways}, "");
+    }
+
+    void addLimits()
+    {
+        constexpr const char* kLimits = "Limits";
+        if (offer_.value)
+            choice(kLimits, "Minimum value", value_, kValueNames, "Items worth less are left, except money.");
+        if (offer_.weight)
+            choice(kLimits, "Maximum weight", weight_, kWeightNames, "Heavier items are left.");
+        if (offer_.value && offer_.weight)
+            choice(kLimits, "Minimum value for the weight", perWeight_, kValueNames,
+                   "Items worth less than this for each unit of weight are left.");
+        if (!offer_.grades.empty()) {
+            std::vector<const char*> names{kAny};
+            for (const std::string& grade : offer_.grades)
+                names.push_back(grade.c_str());
+            choice(kLimits, "Minimum quality", grade_, names, "Items of a lower quality are left.");
+            names.front() = kNever;
+            choice(kLimits, "Always take from quality", alwaysGrade_, names,
+                   "From this quality, no limit on value or weight. A type on Never is still left.");
+        }
+
+        if (offer_.carried)
+            choice(kLimits, "Maximum of each item", mostEach_, kCountNames, "Once you carry that many of an item, the others are left, except money.");
+    }
+
+    void addConditions()
+    {
+        constexpr const char* kWhen = "Conditions";
+        distance_ = offer_.distance;
+        host_->slider(page_, "Pick-up distance", &distance_, 1, kFurthest, 1);
+        row(kWhen, "Pick-up distance", "In metres around you.");
+        if (offer_.combat)
+            toggle(kWhen, "Loot during combat", inCombat_, "Off: nothing is picked up until the fight is over.");
+        if (offer_.full)
+            toggle(kWhen, "Loot when overloaded", whenFull_,
+                   offer_.room ? "Off: nothing that would make you carry too much is picked up." : "Off: nothing more is picked up while you carry too much.");
+    }
+
     void setTypes(bool taken)
     {
         for (std::size_t i = 0; i < offer_.types.size(); ++i)
@@ -240,7 +267,7 @@ private:
     mutable std::array<bool, loot::kSources.size()> sources_{};
     std::unique_ptr<int[]> types_; // a TypeChoice each
     mutable float distance_ = 0;
-    mutable int value_ = 0, weight_ = 0, perWeight_ = 0, grade_ = 0, alwaysGrade_ = 0;
+    mutable int value_ = 0, weight_ = 0, perWeight_ = 0, grade_ = 0, alwaysGrade_ = 0, mostEach_ = 0;
     int untold_ = 0; // items tell() has not said yet, the last taken at
     std::chrono::steady_clock::time_point takenAt_{};
 };

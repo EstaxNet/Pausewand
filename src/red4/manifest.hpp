@@ -243,6 +243,7 @@ struct LootRules {
     std::vector<std::string> quest, graded; // the tags of a quest's items; the groups whose quality counts
     std::string value;                       // calls: what kEachItem sells for; "" not told
     std::string combat, full;                // calls: true in a fight, true while too much is carried; "" not told
+    std::string limit;                       // calls: the most weight carried without that; "" not told
 };
 
 struct Manifest : syntax::ManifestHeader {

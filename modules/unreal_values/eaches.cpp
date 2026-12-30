@@ -409,11 +409,10 @@ bool lootTakes(const xm::EachLoot& loot, std::uintptr_t entry, const xm::loot::R
     const auto quest = loot.quest ? any(*loot.quest) : false;
     if ((loot.needs && !any(*loot.needs).value_or(false)) || !quest)
         return false;
-    if (*quest)
-        return rules.takes({.quest = true});
     const auto id = objects::numberThrough(*g_host, entry, loot.id.path);
     const std::string name = id ? objects::numberedName(*g_host, *id, loot.id) : std::string();
-    return !name.empty() && rules.takes(autoloot::itemOf(name));
+    const auto count = loot.count ? objects::numberThrough(*g_host, entry, loot.count->path) : std::nullopt;
+    return (*quest || !name.empty()) && autoloot::takesListed(name, *quest, std::max(1, count.value_or(1)), rules);
 }
 
 // What auto loot takes of one object, on the game thread: the line's call for each item let through.
@@ -431,7 +430,10 @@ void runLoot(void* context)
         if (!entry || !lootTakes(line, entry, loot.rules))
             continue;
         loot.call.item = item;
-        loot.taken += madeNative(loot.call);
+        if (!madeNative(loot.call))
+            continue;
+        ++loot.taken;
+        autoloot::took();
     }
 }
 
@@ -505,6 +507,17 @@ struct RowList {
     std::vector<std::uintptr_t> rows() const { return at ? objects::arrayElements(*g_host, at->address, at->field.elementSize) : std::vector<std::uintptr_t>{}; }
 };
 
+// The number a row's field holds; none without it, or for a field larger than a number.
+std::optional<double> rowNumber(const xm::unreal::Reader& ue, std::uintptr_t structure, std::uintptr_t row, const std::string& name)
+{
+    const auto field = rowField(ue, structure, name);
+    std::uint8_t bytes[8] = {}; // the largest number's
+    if (!field || field->size > static_cast<std::int32_t>(sizeof bytes) ||
+        !g_host->read(row + static_cast<std::uintptr_t>(field->offset), bytes, static_cast<std::size_t>(field->size)))
+        return std::nullopt;
+    return answerOf(bytes, field->type);
+}
+
 // One item let through: its row, its class or definition, the bag it is in and the structure of its rows.
 struct RowItem {
     std::uintptr_t row, item, bag, structure;
@@ -523,12 +536,8 @@ std::optional<std::string> rowWord(const xm::unreal::Reader& ue, const std::stri
         return held ? std::optional(std::format("{:X}", held)) : std::nullopt;
     }
     if (const auto name = Each::inWord(word, Each::kItemField)) {
-        const auto field = rowField(ue, of.structure, *name);
-        std::uint8_t bytes[8] = {}; // the largest number's
-        if (!field || field->size > static_cast<std::int32_t>(sizeof bytes) ||
-            !g_host->read(of.row + static_cast<std::uintptr_t>(field->offset), bytes, static_cast<std::size_t>(field->size)))
-            return std::nullopt;
-        return std::format("{}", answerOf(bytes, field->type));
+        const auto number = rowNumber(ue, of.structure, of.row, *name);
+        return number ? std::optional(std::format("{}", *number)) : std::nullopt;
     }
     const auto asked = Each::inWord(word, Each::kItemAsked);
     if (!asked)
@@ -559,12 +568,16 @@ bool callRows(const xm::unreal::Reader& ue, const xm::ManifestEach& line, const 
     const auto itemField = list.structure() ? rowField(ue, list.structure(), loot.item) : std::nullopt;
     if (!itemField)
         return false;
+    const auto together = [&](std::uintptr_t row) {
+        const auto count = loot.count ? rowNumber(ue, list.structure(), row, loot.count->field) : std::nullopt;
+        return std::max(1, static_cast<int>(count.value_or(1)));
+    };
     std::uintptr_t taker = 0; // looked for once there is something to take
     for (std::size_t i = list.rows().size(); i-- > 0;) {
         const auto now = list.rows();
         std::uintptr_t item = 0; // none: a place left empty
         if (i >= now.size() || !g_host->read(now[i] + static_cast<std::uintptr_t>(itemField->offset), &item, sizeof item) || !item ||
-            !autoloot::takesNamed(ue, loot, item, rules))
+            !autoloot::takesNamed(ue, loot, item, together(now[i]), rules))
             continue;
         if (!taker && !(taker = objectThrough(ue, g_pawn, std::string_view(line.function).substr(0, arrow))) &&
             !(taker = classObject(ue, line.function.substr(0, arrow + 1), line.label)))
@@ -581,7 +594,10 @@ bool callRows(const xm::unreal::Reader& ue, const xm::ManifestEach& line, const 
             return false;
         list.read(ue, loot, object, bag);
         // Refused: a full bag. A function's list tells it by the row still there, its answer being a code.
-        g_taken += loot.answered() ? list.rows().size() < now.size() : done != 0;
+        if (!(loot.answered() ? list.rows().size() < now.size() : done != 0))
+            continue;
+        ++g_taken;
+        autoloot::took();
     }
     return true;
 }
@@ -607,18 +623,36 @@ bool fighting(const xm::unreal::Reader& ue, const xm::ManifestEach& line)
     return autoloot::says(ue, asked.object, asked.name);
 }
 
-// Whether the player's choices let the line act on the object: its source, not in a fight nor while they carry too much
-// ("Loot around me" takes all the same), and the item itself (a bag's are looked at one by one, as they are taken).
-bool lootAllowed(const xm::unreal::Reader& ue, const xm::ManifestEach& line, std::uintptr_t object, const xm::loot::Rules& rules, bool around)
+// A weight of the character's, by the line's load= or limit=.
+std::optional<float> weightOf(const xm::unreal::Reader& ue, const std::optional<xm::EachLoot::Number>& number)
+{
+    if (!number)
+        return std::nullopt;
+    if (!number->native())
+        return objects::numberOf(ue, *g_host, g_pawn, number->field);
+    const auto bits = objects::numberThrough(*g_host, number->exe ? loadedAt(0) : g_pawn, number->path);
+    return bits ? std::optional(std::bit_cast<float>(*bits)) : std::nullopt;
+}
+
+// Whether the character carries too much, by the line's full=.
+bool overloaded(const xm::unreal::Reader& ue, const std::optional<xm::EachLoot::Number>& full)
+{
+    return full && (full->native() ? numberAt({g_pawn, full->path}).has_value() : autoloot::says(ue, g_pawn, full->field));
+}
+
+// Whether the player's choices let the line act on the object: its source, not in a fight nor while they carry too much,
+// and the item itself (a bag's are looked at one by one, as they are taken).
+bool lootAllowed(const xm::unreal::Reader& ue, const xm::ManifestEach& line, std::uintptr_t object, const xm::loot::Rules& rules)
 {
     const xm::EachLoot& loot = *line.loot;
     if (!rules.sources[loot.source] || autoloot::leaves(ue, loot, object))
         return false;
     if (!rules.theft && autoloot::theft(ue, loot, object))
         return false;
-    const bool full = !around && !rules.whenFull && ((!loot.full.empty() && numberAt({g_pawn, loot.full})) || autoloot::says(ue, g_pawn, loot.fullField));
-    if (full || (!around && !rules.inCombat && fighting(ue, line)))
+    if ((!rules.whenFull && overloaded(ue, loot.full)) || (!rules.inCombat && fighting(ue, line)))
         return false;
+    const auto load = weightOf(ue, loot.load), limit = weightOf(ue, loot.limit);
+    autoloot::spare(!rules.whenFull && load && limit ? std::optional(*limit - *load) : std::nullopt);
     return loot.bag() || autoloot::takes(ue, loot, object, rules);
 }
 
@@ -824,7 +858,7 @@ bool actsNow(const Group& group, const xm::unreal::Reader& ue, std::uintptr_t ob
     // Where it lies: a body may be away from the object that holds its things; none there, nothing to take.
     const std::uintptr_t lies = first.loot->at.empty() ? object : objectThrough(ue, object, first.loot->at);
     return lies && nearEnough(ue, lies, pawn, static_cast<double>(rules.distance)) && objectWanted(group, ue, object, first) &&
-           lootAllowed(ue, first, object, rules, group.looking);
+           lootAllowed(ue, first, object, rules);
 }
 
 // The lines' calls on the objects queued, as many as kBudget allows.
@@ -832,7 +866,9 @@ void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t paw
 {
     // shortcut: an object freed and another of the class made at its address counts as done; tell them apart by
     // the object table's serial number if a game turns out to reuse addresses that fast.
-    const xm::loot::Rules rules = group.loot ? autoloot::rules() : xm::loot::Rules{};
+    const xm::loot::Rules chosen = group.loot ? autoloot::rules() : xm::loot::Rules{}, rules = group.looking ? chosen.around() : chosen;
+    if (group.loot && !group.pending.empty())
+        autoloot::count(ue, rules, group.looking);
     const auto deadline = std::chrono::steady_clock::now() + kBudget;
     while (!group.pending.empty() && std::chrono::steady_clock::now() < deadline) {
         const std::uintptr_t object = group.pending.front();
@@ -848,8 +884,12 @@ void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t paw
             if (group.acts(l, objectClass) && lineWanted(group, ue, object, group.lines[l]) && !act(ue, object, group.lines[l], true, option))
                 group.missedAt = now; // read for ">" only: the next round later
         // An item still there after its call (a full bag) is called again at each look, but counted once.
-        if (group.loot && !first->loot->bag() && g_taken > before && !group.counted.insert(object).second)
-            g_taken = before;
+        if (group.loot && !first->loot->bag() && g_taken > before) {
+            if (group.counted.insert(object).second)
+                autoloot::took();
+            else
+                g_taken = before;
+        }
         group.applied.insert(object);
     }
 }

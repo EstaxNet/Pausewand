@@ -152,15 +152,18 @@ struct Loot {
     bool owned = false, quest = false; // the list tells what is someone's (+owned), what is a quest's (+quest)
     std::vector<std::string> types, grades; // the catalog's groups, '_' for a space; the qualities' names, the lowest first
     std::string combat, full; // Lua without spaces, true in a fight, true while too much is carried; "" not told
+    std::string load, limit;  // the same: the weight carried and the most without being overloaded, numbers; "" not told
     std::string take;
 };
 
-// One item a loot= line's Lua lists: "<id>\t<key>\t<flags>\t<quality>": its key in the catalog (or one of types=, for what
-// the catalog lacks: money), flags s for a theft and q for a quest's, its quality from 1 (nothing: none).
+// One item a loot= line's Lua lists: "<id>\t<key>\t<flags>\t<quality>\t<how many are carried>\t<how many lie there>": its key in the catalog (or one of types=, for what
+// the catalog lacks: money), flags s for a theft and q for a quest's, its quality from 1 (nothing: none);
+// the last two may be left out.
 struct LootRow {
     std::string id, key;
     bool theft = false, quest = false;
     std::optional<int> quality;
+    int carried = 0, count = 1;
 };
 std::vector<LootRow> lootRows(std::string_view text);
 

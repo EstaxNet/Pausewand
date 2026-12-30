@@ -13,6 +13,7 @@
 #include "red3/image.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cctype>
@@ -827,7 +828,6 @@ bool gives(std::uintptr_t function, std::string_view type)
 struct Lot {
     LootItem item;
     std::uint32_t id = 0;
-    std::int32_t count = 0;
 };
 
 std::vector<Lot> lotsOf(std::uintptr_t inventory, const ItemLayout& items)
@@ -838,7 +838,7 @@ std::vector<Lot> lotsOf(std::uintptr_t inventory, const ItemLayout& items)
         Lot lot;
         std::uint32_t name = 0, category = 0;
         if (!readAt(at + items.name, name) || !readAt(at + items.category, category) || !readAt(at + items.id, lot.id) ||
-            !readAt(at + items.quantity, lot.count) || lot.count <= 0)
+            !readAt(at + items.quantity, lot.item.count) || lot.item.count <= 0)
             return;
         const std::optional<Array> tags = arrayAt(at + items.tags, kMostTags);
         if (!tags) // a quest's item could not be told: left
@@ -859,7 +859,7 @@ bool stillThere(std::uintptr_t inventory, const ItemLayout& items, const Lot& lo
     eachItemAt(inventory, items, [&](std::uintptr_t at) {
         std::uint32_t id = 0;
         std::int32_t count = 0;
-        whole = whole || (readAt(at + items.id, id) && id == lot.id && readAt(at + items.quantity, count) && count >= lot.count);
+        whole = whole || (readAt(at + items.id, id) && id == lot.id && readAt(at + items.quantity, count) && count >= lot.item.count);
     });
     return whole;
 }
@@ -873,7 +873,7 @@ bool anyFlag(std::uintptr_t object, const std::vector<CallEach::Flag>& flags)
 }
 
 std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const CallEach& line, const LootCalls& calls, std::string_view bag,
-                           const ItemLayout& items, bool stopFull, const std::function<bool(const LootItem&)>& takes, std::string& why)
+                           const ItemLayout& items, bool stopFull, const Looter& looter, std::string& why)
 {
     const Call call = scriptCall(); // before g_lock, as callEach
     if (!call) {
@@ -888,19 +888,27 @@ std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const Call
         std::vector<Lot> lots;
     };
     std::vector<From> all;
-    Target owner, carrier; // whose property the character's inventory is, who is asked whether it carries too much
+    Target owner; // whose property the character's inventory is
+    // Asked of the character, or of what it holds, before each thing is taken from.
+    struct Asked {
+        const LootCalls::Asked& line;
+        const char* gives;
+        Target of;
+    };
+    Asked full{calls.full, "Bool", {}}, load{calls.load, "Float", {}}, limit{calls.limit, "Float", {}};
     std::uintptr_t bagProperty = 0;
     {
         std::lock_guard lock(g_lock); // the names' caches
         const std::vector<std::string_view> names = split(bag, ".");
         owner = Target::of(installed() ? walk(names, names.size() - 1) : 0, {});
         bagProperty = propertyNamed(owner.object, names.back());
-        if (stopFull && !calls.fullOf.empty())
-            carrier = Target::of(objectAt(calls.fullOf), {calls.full});
+        for (Asked* asked : {&full, &load, &limit})
+            if (stopFull && !asked->line.of.empty())
+                asked->of = Target::of(objectAt(asked->line.of), {asked->line.call});
         for (const std::uintptr_t thing : things) {
             From from{Target::of(thing, line.calls), Target::of(objectOf(pointerAt(propertyAt(thing, line.from))), methods), {}};
             from.lots = lotsOf(from.inventory.object, items);
-            std::erase_if(from.lots, [&](const Lot& lot) { return !takes(lot.item); });
+            std::erase_if(from.lots, [&](const Lot& lot) { return !looter.takes(lot.item); });
             if (from.lots.empty())
                 continue;
             if ((!calls.weight.empty() && !gives(from.inventory.functions[kWeight], "Float")) ||
@@ -910,10 +918,11 @@ std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const Call
             }
             all.push_back(std::move(from));
         }
-        if (!all.empty() && !carrier.functions.empty() && !gives(carrier.functions[0], "Bool")) {
-            why = calls.full.method + ": no method giving a bool";
-            return std::nullopt;
-        }
+        for (const Asked* asked : {&full, &load, &limit})
+            if (!all.empty() && !asked->of.functions.empty() && !gives(asked->of.functions[0], asked->gives)) {
+                why = asked->line.call.method + ": no method giving a " + asked->gives;
+                return std::nullopt;
+            }
     }
     Looted looted;
     if (all.empty())
@@ -925,14 +934,20 @@ std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const Call
             failed = error;
         return error.empty();
     };
+    const auto answer = [&](const Asked& asked) {
+        std::uint32_t bits = 0;
+        const Target& of = asked.of;
+        return of.there() && made(callOne(call, of.functions[0], of.object, asked.line.call, {}, &bits)) ? std::optional(bits) : std::nullopt;
+    };
     const bool ran = runNative([&] {
         started = true;
         for (From& from : all) {
-            std::uint32_t full = 0;
-            if (carrier.there() && made(callOne(call, carrier.functions[0], carrier.object, calls.full, {}, &full)) && (full & 0xFF)) {
+            if (answer(full).value_or(0) & 0xFF) {
                 looted.full = true;
                 return;
             }
+            const auto held = answer(load), most = answer(limit);
+            looter.spare(held && most ? std::optional(std::bit_cast<float>(*most) - std::bit_cast<float>(*held)) : std::nullopt);
             const int before = looted.items;
             for (Lot& lot : from.lots) {
                 if (!owner.there() || !from.thing.there() || !from.inventory.there()) // the one before may have ended it
@@ -940,15 +955,18 @@ std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const Call
                 const Given given{keptAt(owner.object, bagProperty), bagProperty, lot.id};
                 std::uint32_t weight = 0, quality = 0;
                 if (!calls.weight.empty() && made(callOne(call, from.inventory.functions[kWeight], from.inventory.object, methods[kWeight], given, &weight)))
-                    lot.item.weight = std::bit_cast<float>(weight) / static_cast<float>(lot.count);
+                    lot.item.weight = std::bit_cast<float>(weight) / static_cast<float>(lot.item.count);
                 if (!calls.quality.empty() && made(callOne(call, from.inventory.functions[kQuality], from.inventory.object, methods[kQuality], given, &quality)))
                     lot.item.quality = static_cast<int>(quality);
-                if (!takes(lot.item))
+                if (!looter.takes(lot.item))
                     continue;
                 ScriptCall take = calls.take;
-                std::ranges::replace(take.arguments, "{count}", std::to_string(lot.count));
-                looted.items += made(callOne(call, from.inventory.functions[kTake], from.inventory.object, take, given)) &&
-                                !(from.inventory.there() && stillThere(from.inventory.object, items, lot));
+                std::ranges::replace(take.arguments, "{count}", std::to_string(lot.item.count));
+                if (!made(callOne(call, from.inventory.functions[kTake], from.inventory.object, take, given)) ||
+                    (from.inventory.there() && stillThere(from.inventory.object, items, lot)))
+                    continue;
+                ++looted.items;
+                looter.took(lot.item);
             }
             for (std::size_t c = 0; looted.items > before && c < line.calls.size() && from.thing.there(); ++c)
                 if (!made(callOne(call, from.thing.functions[c], from.thing.object, line.calls[c])))

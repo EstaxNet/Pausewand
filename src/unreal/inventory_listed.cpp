@@ -348,8 +348,7 @@ std::string Inventory::listedId(std::uintptr_t definition) const
 void Inventory::readListed(Reader& ue, std::uintptr_t inventory)
 {
     if (!inventory) {
-        const std::lock_guard guard(lock_);
-        carried_.clear();
+        forgetCarried();
         return;
     }
     const std::vector<CatalogItem> items = catalog();

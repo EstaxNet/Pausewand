@@ -956,6 +956,50 @@ bool lootState(const std::string& calls, std::string_view name)
     return !calls.empty() && askNumber(calls, name, lastErrors[std::string(name)]).value_or(0) != 0;
 }
 
+// Whether what is carried counts for those rules: the most of each item, or the weight still to spare.
+bool weighsBag(const xm::loot::Rules& rules)
+{
+    return rules.mostEach > 0 || (!rules.whenFull && !g_manifest->loot.limit.empty());
+}
+
+// What the character carries, by record; its room (the limit= calls' answer less the weights carried) unless it may be
+// overloaded. None when the game did not answer.
+std::optional<xm::loot::Bag<std::uint64_t>> bagNow(const xm::loot::Rules& rules)
+{
+    static std::string lastError, lastLimitError; // worker only
+    xm::loot::Bag<std::uint64_t> bag;
+    std::vector<xm::red4::Carried> carried;
+    std::string error;
+    const bool read = xm::red4::readCarried(carried, error);
+    sayChanged(lastError, read ? "" : "auto loot: what is carried: " + error);
+    if (!read)
+        return std::nullopt;
+    double load = 0;
+    for (const xm::red4::Carried& item : carried) {
+        bag.counts[item.record()] += item.quantity;
+        load += std::max(item.weight, 0.0f) * static_cast<float>(item.quantity); // -1: it has none
+    }
+    if (!rules.whenFull && !g_manifest->loot.limit.empty())
+        if (const auto limit = askNumber(g_manifest->loot.limit, "limit", lastLimitError))
+            bag.room = static_cast<float>(*limit - load);
+    return bag;
+}
+
+// An item found, as the rules take it.
+xm::loot::Item itemOf(const xm::red4::Carried& found)
+{
+    const auto group = g_groupOf.find(found.record());
+    xm::loot::Item item{.type = group == g_groupOf.end() ? std::string_view(xm::loot::kOtherItems) : group->second,
+                        .quest = found.quest, .count = found.quantity};
+    if (found.price >= 0)
+        item.value = found.price;
+    if (found.weight >= 0)
+        item.weight = found.weight;
+    if (found.quality >= 0 && std::ranges::contains(g_manifest->loot.graded, item.type))
+        item.grade = static_cast<int>(found.quality) + 1; // the rules' lowest is 1
+    return item;
+}
+
 // On the worker, once the character and the catalog (each item's group) are there.
 void applyAutoLoot()
 {
@@ -968,24 +1012,25 @@ void applyAutoLoot()
     if (g_groupOf.empty()) // read a moment later: "Loot around me" waits for it
         return;
     g_lootAround = false;
-    const xm::loot::Rules rules = g_autoLoot.rules();
+    const xm::loot::Rules chosen = g_autoLoot.rules(), rules = asked ? chosen.around() : chosen;
     const xm::red4::LootRules& told = g_manifest->loot;
     const bool priced = rules.leastValue > 0 || rules.leastPerWeight > 0;
-    if (!asked && (xm::red4::gamePaused(kCallWaitMs) || (!rules.inCombat && lootState(told.combat, "combat")) ||
-                   (!rules.whenFull && lootState(told.full, "full"))))
+    if ((!asked && xm::red4::gamePaused(kCallWaitMs)) || (!rules.inCombat && lootState(told.combat, "combat")) ||
+        (!rules.whenFull && lootState(told.full, "full")))
         return;
+    const bool limited = weighsBag(rules);
+    static bool wanted = false; // worker only: the last look let something through, what is carried aside
+    std::optional<xm::loot::Bag<std::uint64_t>> bag;
+    if (!limited)
+        bag.emplace();
+    else if (std::exchange(wanted, false) || asked) // every item carried asked for its weight: not at each look
+        bag = bagNow(rules);
     const auto takes = [&](const xm::red4::Carried& found) {
-        const auto group = g_groupOf.find(found.record());
-        xm::loot::Item item{.type = group == g_groupOf.end() ? std::string_view(xm::loot::kOtherItems) : group->second};
-        if (found.price >= 0)
-            item.value = found.price;
-        if (found.weight >= 0)
-            item.weight = found.weight;
-        if (found.quality >= 0 && std::ranges::contains(told.graded, item.type))
-            item.grade = static_cast<int>(found.quality) + 1; // the rules' lowest is 1
-        item.quest = found.quest;
-        return rules.takes(item);
+        const xm::loot::Item item = itemOf(found);
+        wanted = wanted || (limited && rules.takes(item));
+        return bag && bag->lets(rules, item, found.record());
     };
+    const auto took = [&](const xm::red4::Carried& found) { bag->took(itemOf(found), found.record()); };
     int taken = 0;
     static std::map<std::size_t, std::string> lastErrors; // worker only, by line
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i) {
@@ -995,7 +1040,7 @@ void applyAutoLoot()
         std::string out;
         const xm::red4::TargetSearch search{.things = line.things, .range = rules.distance,
                                             .unlessToo = {rules.theft ? "" : line.owned, rules.quest ? "" : line.quest}};
-        taken += xm::red4::loot(search, line.call, told, priced, takes, out).value_or(0);
+        taken += xm::red4::loot(search, line.call, told, priced, takes, took, out).value_or(0);
         if (!out.empty())
             sayChanged(lastErrors[i], std::format("{}: {}", line.label, out));
     }
@@ -1020,6 +1065,8 @@ void addAutoLoot(const PwHost* host)
     offer.weight = true; // each item's own stat
     offer.combat = !g_manifest->loot.combat.empty();
     offer.full = !g_manifest->loot.full.empty();
+    offer.room = !g_manifest->loot.limit.empty();
+    offer.carried = true;
     g_autoLoot.add(host, std::move(offer), [] { g_lootAround = true; });
 }
 

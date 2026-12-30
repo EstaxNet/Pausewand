@@ -832,19 +832,42 @@ std::shared_ptr<const std::unordered_map<std::string, float>> itemPrices()
     return prices;
 }
 
-// One look of an auto loot line at what `rules` let through; how many lots were taken. `stopFull`: none while overloaded.
-int lootEach(const xm::red3::CallEach& line, CallEachState& state, const xm::loot::Rules& rules, bool stopFull,
+// Whether that switch is on; the worker's.
+bool toggleOn(const std::string& label)
+{
+    return std::ranges::any_of(g_toggles, [&](const auto& toggle) { return toggle->line->label == label && std::atomic_ref(toggle->shown).load(); });
+}
+
+// What the character carries, by name, read when the most of each item asks for it; none while it cannot be.
+std::optional<xm::loot::Bag<std::string>> bagNow(const xm::loot::Rules& rules)
+{
+    xm::loot::Bag<std::string> bag;
+    if (rules.mostEach == 0)
+        return bag;
+    const auto carried = xm::red3::objects::carried(g_manifest->inventory, g_manifest->items);
+    if (!carried)
+        return std::nullopt;
+    for (const auto& [name, count] : *carried)
+        bag.counts.emplace(name, static_cast<int>(count));
+    return bag;
+}
+
+// One look of an auto loot line at what `rules` let through; how many lots were taken, added to `bag`.
+int lootEach(const xm::red3::CallEach& line, CallEachState& state, const xm::loot::Rules& rules, xm::loot::Bag<std::string>& bag,
              const std::shared_ptr<const std::unordered_map<std::string, float>>& prices)
 {
     const xm::red3::LootCalls& calls = *g_manifest->loot;
+    const bool unlimited = toggleOn(calls.unlimited);
+    bool held = false; // something left only for what is carried: that changes, the player's choices staying the same
     // Called on the game's thread too: nothing here waits on a lock.
-    const auto takes = [&](const xm::red3::objects::LootItem& found) {
+    xm::red3::objects::Looter looter;
+    looter.takes = [&](const xm::red3::objects::LootItem& found) {
         const auto tagged = [&](const std::vector<std::string>& tags) {
             return std::ranges::any_of(tags, [&](const std::string& tag) { return std::ranges::contains(found.tags, tag); });
         };
         if (tagged(calls.left))
             return false;
-        xm::loot::Item item{.type = groupOf(*g_manifest, found.category), .weight = found.weight};
+        xm::loot::Item item{.type = groupOf(*g_manifest, found.category), .weight = found.weight, .count = found.count};
         const bool graded = std::ranges::contains(calls.graded, item.type);
         if (graded)
             item.grade = found.quality;
@@ -853,8 +876,12 @@ int lootEach(const xm::red3::CallEach& line, CallEachState& state, const xm::loo
         if (const auto price = prices->find(found.name); price != prices->end() && !waits)
             item.value = price->second;
         item.quest = tagged(calls.quest);
-        return rules.takes(item);
+        const bool lets = bag.lets(rules, item, found.name);
+        held = held || (!lets && rules.takes(item));
+        return lets;
     };
+    looter.spare = [&](std::optional<float> room) { bag.room = unlimited ? std::nullopt : room; };
+    looter.took = [&](const xm::red3::objects::LootItem& found) { bag.took({.weight = found.weight, .count = found.count}, found.name); };
     int taken = 0;
     const auto place = xm::red3::objects::place(g_manifest->position, g_manifest->world);
     lookEach(line, state, place ? std::optional(xm::red3::objects::Near{place->x, place->y, place->z, rules.distance}) : std::nullopt,
@@ -862,9 +889,9 @@ int lootEach(const xm::red3::CallEach& line, CallEachState& state, const xm::loo
                  std::erase_if(things, [&](std::uintptr_t thing) {
                      return xm::red3::objects::anyFlag(thing, line.skipped) || (!rules.theft && xm::red3::objects::anyFlag(thing, line.owned));
                  });
-                 const auto looted = xm::red3::objects::loot(things, line, calls, g_manifest->inventory, g_manifest->items, stopFull, takes, why);
+                 const auto looted = xm::red3::objects::loot(things, line, calls, g_manifest->inventory, g_manifest->items, !rules.whenFull, looter, why);
                  taken = looted ? looted->items : 0;
-                 return looted && !looted->full; // overloaded: looked at again, for when it is over
+                 return looted && !looted->full && !held; // looked at again, for when there is room
              });
     return taken;
 }
@@ -874,24 +901,26 @@ void applyAutoLoot()
     static xm::loot::Rules last; // the worker's
     if (!g_manifest->loot)
         return;
-    const xm::loot::Rules rules = g_autoLoot.rules();
+    const xm::loot::Rules chosen = g_autoLoot.rules();
     const bool asked = g_lootAround.exchange(false);
-    const bool changed = std::exchange(last, rules) != rules;
-    const auto prices = rules.on || asked ? itemPrices() : nullptr;
+    const bool changed = std::exchange(last, chosen) != chosen;
+    const xm::loot::Rules rules = asked ? chosen.around() : chosen;
+    const auto prices = rules.on ? itemPrices() : nullptr;
     if (asked && !prices)
         g_lootAround = true; // once they are read
     const std::string& combat = g_manifest->loot->combat;
     const bool paused = rules.on && !rules.inCombat && !combat.empty() && flagOf(combat) == true;
+    auto bag = prices && !paused ? bagNow(rules) : std::nullopt; // not counted: nothing taken, rather than past the most of each
     int taken = 0;
     for (std::size_t i = 0; i < g_manifest->callEaches.size(); ++i) {
         const xm::red3::CallEach& line = g_manifest->callEaches[i];
         if (!line.source)
             continue;
-        const bool looks = prices && (asked || (rules.on && !paused)) && rules.sources[*line.source];
+        const bool looks = bag && rules.sources[*line.source];
         if (changed || asked || !looks)
             g_callEaches[i].there.clear(); // what was left may be taken now
         if (looks)
-            taken += lootEach(line, g_callEaches[i], rules, !asked && !rules.whenFull, prices); // asked: in a fight or overloaded too
+            taken += lootEach(line, g_callEaches[i], rules, *bag, prices);
     }
     if (!asked)
         g_autoLoot.tell(taken);
@@ -910,7 +939,9 @@ void addAutoLoot(const PwHost* host)
     offer.value = true;
     offer.weight = !g_manifest->loot->weight.empty();
     offer.combat = !g_manifest->loot->combat.empty();
-    offer.full = !g_manifest->loot->fullOf.empty();
+    offer.full = !g_manifest->loot->full.of.empty();
+    offer.room = !g_manifest->loot->limit.of.empty();
+    offer.carried = true;
     g_autoLoot.add(host, std::move(offer), [] { g_lootAround = true; });
 }
 

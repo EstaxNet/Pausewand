@@ -409,6 +409,10 @@ each "Auto loot" BP_Crate_C+ Pack>Move_Item {item} - 0 {bag} false loot=chests i
 - `leave=`: bools, numbers and lists of the object: one true, not 0, or holding something, and it is left alone (a lock, what its opening
   sets off).
 - `owned=`, `combat=`: as above; `full=` a bool of the character's, true while they carry too much.
+- `load=`, `limit=`: with `full=`, the weight the character carries and the most without that: numbers of theirs (`Pack/Held`), or read
+  natively (`{pawn>+0x230>+0x1A8}`, or `{exe>+0xABCD40>+0x18}` from the executable's base, both floats).
+- `count=`: how many a row stands for, a number of its own (without a bag, a number of the object's); below the most of each item, a
+  stack is taken whole.
 - `at=`: the object that lies there when the things are kept apart from it (a body); without one there, nothing is taken.
 
 The list may be the answer of a function of the inventory's, and the function a class's (a subsystem's); `with=` then keeps its
@@ -435,7 +439,8 @@ each "Auto loot" BP_Hunter_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x
 - `id=`: in an entry, the number of the item's id in the game's table of texts (as a `mark` line's title). The listed catalog gives its
   type, and its `detail` lines `Weight` and `"Base price"` the limits; an id it does not list is Miscellaneous.
 - `needs=`, `quest=`: bits of an entry, only an item with one of the first; one with one of the second is a quest's.
-- `full=`: a number kept there (not -1) while the character carries too much.
+- `full=`: a number kept there (not -1) while the character carries too much; `load=`, `limit=` as above.
+- `count=`: in an entry, how many it stands for.
 
 So a stock is kept topped up, one added every 2 s while fewer are carried:
 

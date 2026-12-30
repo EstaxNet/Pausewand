@@ -339,7 +339,7 @@ struct Loot {
     std::optional<Place> combat;  // combat=: a byte not 0 in a fight
     std::optional<Place> manager; // none for plants
     std::vector<std::uint32_t> lists; // in the manager's object: each list's first node, a node starting with the next one's
-    std::uint32_t id = 0, area = 0, position = 0, count = 0, items = 0, itemSize = 0; // in a node; an entry starts with its item's id
+    std::uint32_t id = 0, area = 0, position = 0, count = 0, items = 0, itemSize = 0; // in a node; an entry starts with its item's id, then how many (ints)
     // chain=: the node before and the one after of those taken together, each a pointer; none without.
     std::optional<std::pair<std::uint32_t, std::uint32_t>> chain;
     std::uint32_t readyAt = 0;    // ready=: the byte and the mask of its bit set when it can be taken
