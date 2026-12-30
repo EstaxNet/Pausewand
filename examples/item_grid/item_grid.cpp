@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT (examples/LICENSE): copy it into a module of any license.
-// Example module: an item grid with two commands, a live value, a decorated page and a setting kept in Pausewand.pak.
+// Example module: an item grid with two commands, a live value, a decorated page and a setting kept in player.pak.
 // Its "inventory" is a table of its own: it touches no game data. See docs/sdk.md.
 
 #include <pausewand.h>
@@ -24,7 +24,7 @@ Item g_items[] = {
 };
 constexpr std::size_t kItems = sizeof(g_items) / sizeof(g_items[0]);
 
-char g_name[32] = "Hero";           // a text the player types, kept in Pausewand.pak
+char g_name[32] = "Hero";           // a text the player types, kept in player.pak
 constexpr const char* kSettings = "settings/item_grid.txt";
 
 // The grid's tiles, in the order the commands get their indexes back.
@@ -85,7 +85,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     host->decorate(page, "inventory", "A grid, a live value, a kept setting");
     host->info(page, "Items carried", carriedCount, nullptr);
     host->text(page, "Hero name", g_name, sizeof(g_name), saveName, nullptr);
-    host->describe(page, "Kept in Pausewand.pak for the next session.");
+    host->describe(page, "Kept in player.pak for the next session.");
     PwPage* grid = host->grid(page, "Items", "Add", fillItems, addItems, nullptr);
     host->alternate(grid, "Remove", removeItems, nullptr);
     return true;

@@ -23,8 +23,13 @@ namespace xm {
 
 class Store {
 public:
+    static constexpr std::uint32_t kMaxContent = 256u << 20; // a file's bytes: far above a module's; a larger claim is damage
+
     // Reads `path`; an absent file is an empty store. False, with the reason, if it is unreadable or damaged.
     bool open(const std::filesystem::path& path, std::string& error);
+    // The same for a store that must not be lost: one another program holds is waited for (2 s at most), one that opens is
+    // copied beside it (.bak), a damaged one is kept as .damaged and that copy opened instead, `error` saying so.
+    bool openKept(const std::filesystem::path& path, std::string& error);
     const std::filesystem::path& path() const { return path_; }
 
     // A file's content, or nullopt if there is none.
@@ -42,6 +47,8 @@ public:
     bool save(std::string& error);
 
 private:
+    enum class Opened { Whole, Unreadable, Damaged, OtherVersion };
+    Opened load(const std::filesystem::path& path, std::string& error);
     struct Entry {
         std::uint8_t method = 0;
         std::uint32_t size = 0;

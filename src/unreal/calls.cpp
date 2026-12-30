@@ -758,6 +758,12 @@ T whole(std::string_view text, int base = 10)
     return value;
 }
 
+// A float's or a double's text; a whole number in hex too, as a script gives its large ones.
+double real(std::string_view text)
+{
+    return text.starts_with("0x") ? static_cast<double>(whole<std::uint64_t>(text, 0)) : whole<double>(text);
+}
+
 } // namespace
 
 std::optional<std::pair<std::int32_t, std::int32_t>> keyedTextParts(const xm::unreal::Reader& ue, std::uintptr_t structure)
@@ -899,10 +905,10 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
                 }
                 tagLists.emplace_back(p.offset, std::move(names));
             } else if (p.type == "FloatProperty") {
-                const float value = whole<float>(arg);
+                const auto value = static_cast<float>(real(arg));
                 std::memcpy(at, &value, 4);
             } else if (p.type == "DoubleProperty") {
-                const double value = whole<double>(arg);
+                const double value = real(arg);
                 std::memcpy(at, &value, 8);
             } else if (p.type == "BoolProperty") {
                 *at = arg == "true" || arg == "1";

@@ -151,7 +151,7 @@ public:
     void info(std::string label, std::function<std::string()> get);
     // A line saying what the last row added does. Ignored on an empty page.
     void describe(std::string text);
-    // The page's icon, by name (player, inventory, add, world, settings, status, search, radar, summon), and a line
+    // The page's icon, by name (player, inventory, add, world, settings, status, search, map, radar, summon), and a line
     // under its title.
     void decorate(std::string icon, std::string subtitle);
     // Files the row of that label under the section `title` (made the first time; a title given again adds to it), shown
@@ -364,6 +364,9 @@ public:
     // Puts back what settings() wrote. A line naming nothing now (a module gone, a row renamed, an option removed) is
     // skipped. Returns how many values were set.
     int applySettings(std::string_view text);
+    // What settings() wrote before some rows took the name they have in the other games, under the names of now: value,
+    // shortcut, pin and typed multipliers follow. Only for a row this menu has under its new name and not under the old.
+    std::string renamedSettings(std::string_view text) const;
 
 private:
     Page root_;

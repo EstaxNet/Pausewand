@@ -1098,11 +1098,14 @@ void eachPage(P& page, const std::string& path, F each)
             eachPage(*link->page, path.empty() ? link->page->title() : path + "/" + link->page->title(), each);
 }
 
-// Titles in one setting's value, between kTitleSeparator (a grid's favorites, a page's closed sections), and back.
+// Titles in one setting's value, between kTitleSeparator (a grid's favorites, a page's closed sections), and back. One that
+// holds the separator or a line break is not kept: it would spoil the others.
 std::string joinedTitles(const std::vector<std::string>& titles)
 {
     std::string text;
     for (const std::string& title : titles) {
+        if (title.contains(kTitleSeparator) || title.contains('\n') || title.contains('\r'))
+            continue;
         text += text.empty() ? std::string_view{} : kTitleSeparator;
         text += title;
     }
@@ -1302,6 +1305,56 @@ int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordere
         [](auto&) {},
     }, row.kind);
     return applied;
+}
+
+std::string Menu::renamedSettings(std::string_view text) const
+{
+    // Old and new, 2026-12-30: one name for one option in every game.
+    static constexpr std::pair<std::string_view, std::string_view> kRenamed[] = {
+        {"Damage multiplier", "Damage dealt"},
+        {"Infinite ammunition", "Infinite ammo"},
+        {"Learn every crafting recipe", "Learn every recipe"},
+        {"Travel from anywhere", "Fast travel from anywhere"},
+        {"Potion duration", "Consumable effects duration"},
+        {"No debuffs", "Immune to status effects"},
+        {"Stealth", "Invisibility"},
+        {"Invisible", "Invisibility"},
+    };
+    std::unordered_set<std::string> rows; // by their keys
+    eachPage(root_, "", [&](const Page& page, const std::string& path) {
+        if (!page.isGrid() && !page.fill_)
+            for (const Row& row : page.rows())
+                rows.insert((path.empty() ? "" : path + "/") + row.label);
+    });
+    const auto keyOf = [](std::string_view line) { return line.substr(0, line.find('\t')); };
+    // The key under its new name; the same when it has none here.
+    const auto renamed = [&](std::string_view key) {
+        const std::string_view base = rowKey(key);
+        if (!rows.contains(std::string(base)))
+            for (const auto& [old, now] : kRenamed)
+                if (base.ends_with(old) && (base.size() == old.size() || base[base.size() - old.size() - 1] == '/'))
+                    if (const std::string row = std::string(base.substr(0, base.size() - old.size())).append(now); rows.contains(row))
+                        return row + std::string(key.substr(base.size()));
+        return std::string(key);
+    };
+    std::vector<std::string_view> lines;
+    std::unordered_set<std::string_view> kept;
+    for (const auto part : std::views::split(text, '\n'))
+        if (const std::string_view line(part); !line.empty()) {
+            lines.push_back(line);
+            kept.insert(keyOf(line));
+        }
+    std::string out;
+    for (const std::string_view line : lines) {
+        const std::string_view key = keyOf(line);
+        const std::string now = renamed(key);
+        if (now != key && kept.contains(now))
+            continue; // chosen under the new name since
+        out += now;
+        out += line.substr(key.size());
+        out += '\n';
+    }
+    return out;
 }
 
 int Menu::applySettings(std::string_view text)

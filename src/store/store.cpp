@@ -18,7 +18,6 @@ namespace {
 constexpr char kMagic[4] = {'P', 'W', 'F', 'S'};
 constexpr std::uint32_t kVersion = 1;
 constexpr std::uint8_t kStored = 0, kXpress = 1;
-constexpr std::uint32_t kMaxContent = 256u << 20; // far above a module's size; a larger claim is a damaged pak
 
 std::uint32_t fnv1a(std::string_view bytes)
 {
@@ -78,6 +77,44 @@ std::optional<std::string> decompress(std::string_view stored, std::uint32_t siz
 
 bool Store::open(const std::filesystem::path& path, std::string& error)
 {
+    return load(path, error) == Opened::Whole;
+}
+
+bool Store::openKept(const std::filesystem::path& path, std::string& error)
+{
+    constexpr int kTries = 10;
+    constexpr DWORD kBetweenTriesMs = 200;
+    const auto beside = [&path](const wchar_t* suffix) { return std::filesystem::path(path) += suffix; };
+    Opened opened = load(path, error);
+    for (int i = 1; i < kTries && opened == Opened::Unreadable; ++i) {
+        Sleep(kBetweenTriesMs);
+        opened = load(path, error);
+    }
+    std::error_code failed; // no copy made: the store itself is whole
+    if (opened == Opened::Whole) {
+        error.clear();
+        if (std::filesystem::exists(path, failed))
+            std::filesystem::copy_file(path, beside(L".bak"), std::filesystem::copy_options::overwrite_existing, failed);
+        return true;
+    }
+    std::string why;
+    if (opened != Opened::Damaged || !std::filesystem::exists(beside(L".bak"), failed) || load(beside(L".bak"), why) != Opened::Whole)
+        return false;
+    // Copied, not moved: until the next save the damaged one stays there, and a game closed before that finds the copy again.
+    if (!std::filesystem::copy_file(path, beside(L".damaged"), std::filesystem::copy_options::overwrite_existing, failed)) {
+        const std::lock_guard guard(lock_);
+        files_.clear(); // nothing loaded from a store that is not usable
+        return false;
+    }
+    error += ": kept as .damaged, the copy made at the last start is used";
+    const std::lock_guard guard(lock_);
+    path_ = path;
+    dirty_ = true;
+    return true;
+}
+
+Store::Opened Store::load(const std::filesystem::path& path, std::string& error)
+{
     const std::lock_guard guard(lock_);
     path_ = path;
     files_.clear();
@@ -86,38 +123,38 @@ bool Store::open(const std::filesystem::path& path, std::string& error)
     if (!std::filesystem::exists(path, refused)) {
         if (refused) // there maybe: taken for a new one, it would be written over
             error = "cannot be looked at: " + std::to_string(refused.value());
-        return !refused;
+        return refused ? Opened::Unreadable : Opened::Whole;
     }
     std::ifstream file(path, std::ios::binary);
     const std::string bytes(std::istreambuf_iterator<char>(file), {});
-    if (!file && !file.eof()) {
+    if ((!file && !file.eof()) || bytes.size() != std::filesystem::file_size(path, refused)) {
         error = "cannot be read";
-        return false;
+        return Opened::Unreadable;
     }
     if (bytes.size() < 16 || std::memcmp(bytes.data(), kMagic, 4) != 0) {
         error = "not a Pausewand store";
-        return false;
+        return Opened::Damaged;
     }
     std::uint32_t check = 0;
     std::memcpy(&check, bytes.data() + bytes.size() - 4, 4);
     if (fnv1a(std::string_view(bytes).substr(0, bytes.size() - 4)) != check) {
         error = "damaged (checksum)";
-        return false;
+        return Opened::Damaged;
     }
     std::string_view in(bytes.data() + 4, bytes.size() - 8);
     std::uint32_t version = 0, count = 0;
     if (!take(in, version) || version != kVersion || !take(in, count)) {
         error = "unknown version";
-        return false;
+        return Opened::OtherVersion; // a later Pausewand's, maybe: never replaced
     }
     // Read apart, kept only whole: nothing of a damaged pak is loaded.
     std::map<std::string, Entry, std::less<>> loaded;
     if (std::string damaged = readEntries(in, count, loaded); !damaged.empty()) {
         error = std::move(damaged);
-        return false;
+        return Opened::Damaged;
     }
     files_ = std::move(loaded);
-    return true;
+    return Opened::Whole;
 }
 
 // The `count` entries after the header: each name, then its method, sizes and stored bytes, checked against what is left.

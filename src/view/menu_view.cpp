@@ -1456,8 +1456,9 @@ void searchBox(ImDrawList& draw, const Pen& body, float left, float right, float
     icon(draw, "search", left + 22.0f * s, y + searchHeight / 2.0f, 17.0f * s, th().muted);
     draw.PushClipRect({left, y}, {right - 8.0f * s, y + searchHeight}, true);
     if (searching) {
-        body.left(left + 42.0f * s, y, searchHeight, th().text, page.search());
-        const float caret = left + 44.0f * s + body.width(page.search());
+        const std::string shown = endFitted(body, page.search(), right - left - 54.0f * s); // its caret stays in the box
+        body.left(left + 42.0f * s, y, searchHeight, th().text, shown);
+        const float caret = left + 44.0f * s + body.width(shown);
         draw.AddLine({caret, y + 13.0f * s}, {caret, y + searchHeight - 13.0f * s}, th().accent, 1.5f * s);
     } else {
         body.left(left + 42.0f * s, y, searchHeight, th().faint, tr("Type to search"));
@@ -1617,7 +1618,7 @@ float gridHeader(const Pen& heading, const Pen& small, const Box& box, float pad
     heading.left(box.x0 + pad + 4.0f * s, box.y0 + pad, 28.0f * s, th().title, group);
     std::string about = trf("Items: {}", page.visible().size());
     if (!page.search().empty())
-        about = std::format("\"{}\"  /  {}", page.search(), about);
+        about = std::format("\"{}\"  /  {}", fitted(small, page.search(), box.width() / 4.0f), about);
     small.left(box.x0 + pad + 16.0f * s + heading.width(group), box.y0 + pad, 28.0f * s, th().muted, about);
     float right = box.x1 - pad - 4.0f * s;
     if (page.sort() != std::string(kSorts[0])) { // the order chosen, when it is not the game's
@@ -1885,7 +1886,7 @@ ImFont* loadFont(const std::string& path, const std::optional<std::string>& byte
     if (!font)
         return nullptr;
     // A theme's face may lack Vietnamese's letters: Windows' own then, rather than a word in two faces.
-    if (constexpr ImWchar kVietnamese = 0x1EA1; language() == std::string_view("vi") && !font->IsGlyphInFont(kVietnamese)) {
+    if (constexpr ImWchar kVietnamese = 0x1EA1; language() == std::string_view("vi") && path != windowsFace && !font->IsGlyphInFont(kVietnamese)) {
         atlas.RemoveFont(font);
         return loadFont(windowsFace);
     }

@@ -288,7 +288,7 @@ DWORD WINAPI start(LPVOID module)
     xm::startSavingFiles();
     // What the player set last time, per game. The language first, before the modules make their pages.
     const std::string settings = "settings/" + xm::utf8(std::filesystem::path(exe).stem()) + ".txt";
-    const std::string saved = xm::files().read(settings).value_or("");
+    std::string saved = xm::files().read(settings).value_or("");
     g_languageChoice = savedLanguageChoice(saved);
     applyLanguageChoice(g_languageChoice);
 
@@ -303,6 +303,11 @@ DWORD WINAPI start(LPVOID module)
     if (started == 0)
         xm::log("no module started from Pausewand.pak");
     addOwnTools(*menu, dir);
+    // Written back at once: the overlay keeps the lines of no row as they were read, the old names' would come back.
+    if (std::string renamed = menu->renamedSettings(saved); renamed != saved) {
+        xm::files().write(settings, renamed);
+        saved = std::move(renamed);
+    }
     if (!saved.empty())
         xm::log("settings: {} values put back from {}", menu->applySettings(saved), settings);
     playDebugScript(*menu, dir);

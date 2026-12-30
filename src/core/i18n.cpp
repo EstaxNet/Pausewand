@@ -1096,17 +1096,18 @@ const char* tr(const char* english)
 {
     if (!english)
         return "";
+    const auto now = current(); // read once: the player may change it meanwhile
     const auto found = table().find(english);
     if (found == table().end()) {
         if (!g_anyAdded.load(std::memory_order_acquire))
             return english;
         const std::shared_lock guard(g_addedLock);
         const auto added = g_added.find(std::string_view(english));
-        if (added == g_added.end() || added->second[current()].empty())
+        if (added == g_added.end() || added->second[now].empty())
             return english;
-        return added->second[current()].c_str();
+        return added->second[now].c_str();
     }
-    const char* text = found->second->text[current()];
+    const char* text = found->second->text[now];
     return text ? text : found->second->text[0] ? found->second->text[0] : english;
 }
 

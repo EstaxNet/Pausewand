@@ -60,16 +60,20 @@ PwPage* addDynamic(PwPage* parent, const char* title, void (*fill)(PwPage*, void
 
 void addToggle(PwPage* handle, const char* label, bool* value)
 {
-    page(handle).toggle(text(label), value);
+    if (value)
+        page(handle).toggle(text(label), value);
 }
 
 void addSlider(PwPage* handle, const char* label, float* value, float min, float max, float step)
 {
-    page(handle).slider(text(label), value, min, max, step);
+    if (value)
+        page(handle).slider(text(label), value, min, max, step);
 }
 
 void addChoice(PwPage* handle, const char* label, int* index, const char* const* options, int count)
 {
+    if (!index)
+        return;
     std::vector<std::string> names;
     for (int i = 0; options && i < count; ++i)
         names.push_back(text(options[i]));
@@ -108,7 +112,8 @@ std::size_t fileRead(const char* name, void* buffer, std::size_t capacity)
 
 bool fileWrite(const char* name, const void* data, std::size_t size)
 {
-    if (!name || !*name || std::strlen(name) > 0xFFFF || (!data && size > 0)) // the pak keeps names in 16 bits
+    // The pak keeps names in 16 bits; one file too long would keep every other from being saved.
+    if (!name || !*name || std::strlen(name) > 0xFFFF || size > Store::kMaxContent || (!data && size > 0))
         return false;
     return keepFile(name, {static_cast<const char*>(data), size});
 }

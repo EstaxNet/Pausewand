@@ -112,7 +112,7 @@ typedef struct PwHost {
     /* a line saying what the last row added to `page` does, shown under its label and in its detail. In an item grid's
      * fill: the last tile's description, shown beside the grid when it is focused and on hover. */
     void (*describe)(PwPage* page, const char* text);
-    /* the page's icon (player, inventory, add, world, settings, status, search; radar and summon since 1.2) and a line
+    /* the page's icon (player, inventory, add, world, settings, status, search, map; radar and summon since 1.2) and a line
      * under its title; either may be null or empty. */
     void (*decorate)(PwPage* page, const char* icon, const char* subtitle);
     /* item grid: a page rebuilt when it opens and about once a second while open, whose `fill` adds tiles.
@@ -153,7 +153,8 @@ typedef struct PwHost {
      * Returns false if the text is malformed (the reason goes to the log), and the look stays. Any thread; in place at
      * the next frame. */
     bool (*theme)(const char* text, const char* folder);
-    /* the menu's language: "en", "fr", "de", "es", "it", "pl", "ru", "ja", "ko" or "zh". It may change while the
+    /* the menu's language: "en", "fr", "de", "es", "it", "pl", "ru", "ja", "ko", "zh", "pt", "cs", "hu", "uk",
+     * "sr", "tr", "ar", "th", "vi" or "zh-Hant" (compare it whole, never its first two letters). It may change while the
      * game runs (the player's choice): ask it when it matters. */
     const char* (*language)(void);
     /* an English text of the menu's vocabulary in the menu's language ("Add items", "Items: {}"), or the text

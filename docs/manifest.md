@@ -486,7 +486,7 @@ the inventory's: see below).
 ```
 section Character Level Experience "Gain a level"
 section Survival "Infinite Health" "No fall damage"
-section Combat "Damage multiplier" "Kill nearby enemies"
+section Combat "Damage dealt" "Kill nearby enemies"
 ```
 
 ## Setting a field everywhere

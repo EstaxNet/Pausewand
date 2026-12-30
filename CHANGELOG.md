@@ -11,12 +11,17 @@ date; until then, everything is under "Unreleased".
 
 ### Changed
 
+- The same option has the same name in every game; its value, shortcut and pin follow.
 - Saved positions: a hundred are kept, instead of twenty, before the oldest goes.
 
 ### Fixed
 
 - Inventory: with two items of the same name, checking one no longer checks the other, and the selection stays on the one chosen.
-- Saved positions, settings: a settings file that cannot be read is said on screen, once, when something would be saved, and in place of "Position saved" or "Forgotten".
+- Saved positions, settings: a settings file that cannot be read is said on screen, once at each opening of the menu, when something would be saved, and in place of "Position saved" or "Forgotten".
+- Settings and saved positions: a file held by another program at the start is waited for; a damaged one is put aside and the copy made at the previous start is used.
+- Settings and saved positions: a game that lingers after it was closed no longer writes over those of the game started again.
+- Item grid: a long search stays inside its box.
+- Unreal kit: held values and the inventory no longer stay off for the whole session when the game is slow to start.
 - Map tab: a click made while the map loads no longer moves the view afterwards.
 - Memory kit: the Map tab says "Not available" when the game's archives cannot be opened, instead of loading for ever.
 - Log: a drawing error that lasts, or a value that cannot be read, is written once instead of at each try.

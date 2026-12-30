@@ -88,12 +88,12 @@ void apply(Group& group, const xm::unreal::Reader& ue)
             continue; // no object of the class yet, stopped already, or never
         Stopped stop{code, {}};
         using xm::detour::Patched;
-        const Patched patched = g_host->read(code, stop.original.data(), stop.original.size())
-                                    ? calls::patchCode(code, kReturnZero.data(), kReturnZero.size()) : Patched::Busy;
+        const bool read = g_host->read(code, stop.original.data(), stop.original.size());
+        const Patched patched = read ? calls::patchCode(code, kReturnZero.data(), kReturnZero.size()) : Patched::Busy;
         if (patched != Patched::Written) {
             if (patched == Patched::Refused)
                 group.refused.push_back(code);
-            else
+            else if (read)
                 group.tried = 0; // in use just now: again at the next pass
             xm::modules::sayChanged(group.said, std::format("{}: {} at 0x{:X} cannot be stopped{}", group.label, line.objectClass, line.offset,
                                                             patched == Patched::Refused ? "" : " yet"));

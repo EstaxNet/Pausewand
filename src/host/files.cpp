@@ -18,6 +18,24 @@ Store g_player;
 Layers g_files(g_shipped, g_player);
 std::atomic<bool> g_usable = false;
 
+// The id of the process that opened the player's store last, shared by those of the same game: the only one that saves it.
+// A game that lingers after it was closed would write its old copy over the new session's. Null: not shared, saved.
+DWORD* g_owner = nullptr;
+
+void ownStore(const std::filesystem::path& playerDir)
+{
+    const std::wstring name = L"Local\\Pausewand-player-" + playerDir.filename().wstring();
+    if (const HANDLE shared = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(DWORD), name.c_str()))
+        g_owner = static_cast<DWORD*>(MapViewOfFile(shared, FILE_MAP_WRITE, 0, 0, sizeof(DWORD))); // kept until the game closes
+    if (g_owner)
+        std::atomic_ref(*g_owner).store(GetCurrentProcessId());
+}
+
+bool ownsStore()
+{
+    return !g_owner || std::atomic_ref(*g_owner).load() == GetCurrentProcessId();
+}
+
 } // namespace
 
 bool openFiles(const std::filesystem::path& dir, const std::filesystem::path& playerDir)
@@ -34,7 +52,12 @@ bool openFiles(const std::filesystem::path& dir, const std::filesystem::path& pl
 
     std::filesystem::create_directories(playerDir, ignored);
     const std::filesystem::path player = playerDir / L"player.pak";
-    if (!g_player.open(player, error)) {
+    ownStore(playerDir); // before it is read: what the other process saves from now on would be lost
+    error.clear();
+    const bool opened = g_player.openKept(player, error);
+    if (opened && !error.empty())
+        log("{}: {}", utf8(player), error);
+    if (!opened) {
         log("{}: {}; it is left as it is, nothing is loaded from it nor saved to it", utf8(player), error);
         return false;
     }
@@ -53,7 +76,7 @@ Layers& files()
 
 bool filesUsable()
 {
-    return g_usable;
+    return g_usable && ownsStore();
 }
 
 namespace {
@@ -96,6 +119,10 @@ void startSavingFiles()
     std::thread([] {
         std::string lastError;
         for (;; Sleep(1000)) {
+            if (!ownsStore()) {
+                log("the game was started again: this one no longer saves {}", utf8(g_player.path()));
+                return;
+            }
             if (!g_player.dirty())
                 continue;
             std::string error;

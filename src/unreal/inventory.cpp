@@ -27,6 +27,7 @@
 #include <regex>
 #include <unordered_set>
 #include <thread>
+#include <utility>
 #include <unordered_map>
 
 namespace xm::unreal {
@@ -1513,6 +1514,7 @@ std::uintptr_t Inventory::followIcon(std::uintptr_t texture) const
 void Inventory::loop()
 {
     std::optional<Reader> ue;
+    bool attachFailed = false; // said once
     for (;;) {
         std::function<void(Reader&)> task;
         {
@@ -1528,10 +1530,21 @@ void Inventory::loop()
         if (!ue) {
             ue = attach(access_.read, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
             if (!ue) {
-                access_.log("inventory: no Unreal object table found");
-                setStatus(tr("Not an Unreal game"));
-                return;
+                // Not made yet, maybe: looked for again, the request taken kept for then.
+                if (!std::exchange(attachFailed, true)) {
+                    access_.log("inventory: no Unreal object table found yet");
+                    setStatus(tr("Not an Unreal game"));
+                }
+                if (task) {
+                    const std::lock_guard guard(lock_);
+                    tasks_.push_front(std::move(task));
+                }
+                constexpr DWORD kAttachAgainMs = 5000;
+                Sleep(kAttachAgainMs);
+                continue;
             }
+            if (std::exchange(attachFailed, false))
+                setStatus(tr("Waiting for a game to be loaded"));
             const std::string hooked = calls::install(*ue, processEventSlot_);
             if (hooked.starts_with("error")) {
                 access_.log("inventory: " + hooked);

@@ -106,6 +106,7 @@ struct Holder::Item {
 
 namespace {
 
+constexpr auto kAttachAgain = std::chrono::seconds(5); // the game's object table not made yet: looked for again after this
 constexpr DWORD kPassMs = 50;          // a pass: held values written 20 times a second
 constexpr DWORD kNoCharacterMs = 2000; // no character yet (menus, loading screen): looked for again after this
 constexpr unsigned kEffectPasses = 5;  // effects removed four times a second: each call waits for the game thread
@@ -898,6 +899,7 @@ void Holder::loop()
     unsigned tick = 0;
     bool checked = false; // what the manifest names was looked for once, to report what this game version lacks
     float appliedSpeed = 1.0f; // what the world was last set to
+    std::chrono::steady_clock::time_point attachAgain{}; // no other look for the object table before
     bool speedAgain = false;   // given once more: another character, maybe in another world at its own speed, or a call not taken
     for (;; Sleep(kPassMs)) {
         const std::lock_guard guard(lock_);
@@ -921,11 +923,17 @@ void Holder::loop()
             std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->toGiveBack() || (item->value && (item->value->off || item->value->saved)); }) &&
             std::ranges::none_of(retired_, [](const auto& item) { return item->grantedOn != 0; }))
             continue;
-        if (!ue) {
-            ue = attach(access_.read, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
+        if (!ue) { // no Sleep here: lock_ is held, and the menu draws with it
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= attachAgain)
+                ue = attach(access_.read, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
             if (!ue) {
-                access_.log("no Unreal object table found: nothing can be held");
-                return;
+                keepJobs();
+                if (attachAgain == std::chrono::steady_clock::time_point{})
+                    access_.log("no Unreal object table found yet: nothing can be held until it is");
+                if (now >= attachAgain)
+                    attachAgain = now + kAttachAgain;
+                continue;
             }
         }
 

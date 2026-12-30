@@ -798,6 +798,27 @@ static void reviewedStoreCases()
     write(1, one + "zz");
     xm::Store second;
     CHECK(!second.open(path, error) && second.list().empty());
+    { // A store that must not be lost: its copy at the last start replaces a damaged one, never a later version's.
+        const auto beside = [&](const char* suffix) { return std::filesystem::path(path) += suffix; };
+        const auto clean = [&] { std::filesystem::remove(path), std::filesystem::remove(beside(".bak")), std::filesystem::remove(beside(".damaged")); };
+        clean();
+        write(1, one);
+        xm::Store kept, damaged, later, none;
+        CHECK(kept.openKept(path, error) && error.empty() && std::filesystem::exists(beside(".bak")));
+        std::ofstream(path, std::ios::binary) << "";
+        CHECK(damaged.openKept(path, error) && !error.empty() && damaged.read("a") == "x" && damaged.dirty() && damaged.path() == path);
+        CHECK(std::filesystem::exists(beside(".damaged")) && damaged.save(error) && later.open(path, error) && later.read("a") == "x");
+        std::string next("PWFS", 4);
+        put(next, std::uint32_t{99});
+        put(next, std::uint32_t{0});
+        put(next, fnv(next));
+        std::ofstream(path, std::ios::binary).write(next.data(), static_cast<std::streamsize>(next.size()));
+        CHECK(!later.openKept(path, error) && std::filesystem::file_size(path) == next.size());
+        std::filesystem::remove(beside(".bak"));
+        std::ofstream(path, std::ios::binary) << "junk";
+        CHECK(!none.openKept(path, error) && none.list().empty() && std::filesystem::exists(path)); // no copy: left as it is
+        clean();
+    }
     // A compressed entry that claims 4 GB: refused when opened, not an allocation that would end the game.
     std::string huge;
     entry(huge, "big", 1, 0xFFFFFFFFu, "abcd");
@@ -1145,6 +1166,17 @@ static void keptSettings()
     CHECK(again.applySettings(saved + "Gone/Row\ton\nbroken line\n") == 5);
     CHECK(god2 && stamina2 && speed2 == 1.25f && weather2 == 0 && grid2.quantity() == 10);
     CHECK(again.applySettings("Player/Infinite health\tmaybe\n") == 0 && god2);
+
+    // A row that changed name takes what was kept under the old one; a menu that has the old name keeps it.
+    bool hidden = false, sneaking = false;
+    Menu renamed("Pausewand"), both("Pausewand");
+    renamed.page("Player").toggle("Invisibility", &hidden);
+    both.page("Player").toggle("Invisibility", &hidden);
+    both.page("Player").toggle("Stealth", &sneaking);
+    const std::string old = "Player/Stealth\ton\nPlayer/Stealth#pinned\ton\nPlayer/Stealthier\t×2\nWorld/Stealth\ton\n";
+    CHECK(renamed.renamedSettings(old) == "Player/Invisibility\ton\nPlayer/Invisibility#pinned\ton\nPlayer/Stealthier\t×2\nWorld/Stealth\ton\n");
+    CHECK(renamed.renamedSettings("Player/Invisibility\toff\nPlayer/Stealth\ton\n") == "Player/Invisibility\toff\n");
+    CHECK(both.renamedSettings(old) == old && renamed.applySettings(renamed.renamedSettings(old)) == 2 && hidden);
 }
 
 static void writings()

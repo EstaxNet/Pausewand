@@ -233,6 +233,9 @@ struct Renderer {
     std::string notice;
     std::map<std::string, std::string> unavailable; // label: reason, see setUnavailable
     bool unavailableChanged = false;
+    // Said that nothing is kept (keepFile): once at each opening of the menu. Not before the first: the settings are written
+    // as the game starts, when nobody has changed any.
+    std::atomic<bool> lossTold = true;
     std::atomic<bool> menuOpen = false; // menu->isOpen() for the modules' threads, set by the render thread
     std::atomic<void*> artwork = nullptr; // a module's game picture for the right panel, see setArtwork
     ImTextureData* themeArtwork = nullptr; // the theme's picture for it (render thread)
@@ -980,8 +983,10 @@ std::optional<FrameUi> prepareFrame(HWND window)
             log("menu opened (asked while the game loaded)");
         }
     }
-    if (menu->isOpen() && !g.menuOpen)
+    if (menu->isOpen() && !g.menuOpen) {
         g.compositeHeapStale = true; // opened, whatever was drawn while it was closed: the composite's view made anew
+        g.lossTold = false;
+    }
     g.menuOpen = menu->isOpen();
     stepLogoFade(menu->isOpen(), frame.delta);
     // Menu closed: drawn only for a banner, the pinned options, a module's overlay or the title screen's logo (fading).
@@ -2303,8 +2308,7 @@ bool keepFile(const std::string& name, std::string_view content)
         files().write(name, content);
         return true;
     }
-    static std::atomic<bool> told = false; // some are written every few seconds
-    if (!told.exchange(true))
+    if (!g.lossTold.exchange(true))
         notify(tr(kNothingSaved));
     return false;
 }
@@ -2392,6 +2396,8 @@ void drawCanvasPage(void* list, float x0, float y0, float x1, float y1, float sc
     Canvas canvas{static_cast<ImDrawList*>(list), x1 - x0, y1 - y0, scale, x0, y0};
     g.canvasTyping = false; // said again by the page's draw (canvasText): a page that never asks takes no text
     draw(reinterpret_cast<PwCanvas*>(&canvas), user);
+    if (Menu* const menu = g.menu)
+        menu->takeCanvasTyped(); // what the page did not ask for: never given to the next one
     g.canvasClicks = 0; // given once
     g.canvasWheel = 0;
 }
