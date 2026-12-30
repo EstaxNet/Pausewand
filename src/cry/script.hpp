@@ -34,6 +34,13 @@ bool ready();
 // runs, and only then: the game's cheat-protected console commands ([VF_CHEAT]) work in it.
 bool run(std::string_view chunk, std::string& out, int timeoutMs = 3000, bool devMode = false);
 
+// How many times the game's main thread stayed away from its script update for over 1.5 s (our own chunks not counted):
+// maybe a load, one within a region included, maybe a long hitch. Any thread.
+unsigned stalls();
+
+// run(), for a chunk that only holds for the world it was asked in: never run once stalls() is no longer `asked`.
+bool runBefore(unsigned asked, std::string_view chunk, std::string& out);
+
 // Runs `work` (native code: the engine's own functions) on the game's main thread at its next script update, as run()
 // does a chunk. false when it did not run within `timeoutMs` (it is then dropped), nothing is hooked, or it faulted (an
 // access violation inside is caught: the game goes on).

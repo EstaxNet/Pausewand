@@ -1864,6 +1864,85 @@ bool innerKind(std::string& key, std::string& rest, std::string& why)
     return true;
 }
 
+// A talk line's words: a function, the event, then its numbers (a real one has a point); none: `why`, when it is a number's.
+std::optional<Manifest::TalkButton> talkOf(const syntax::Row& row, const std::vector<std::string>& words, std::string& why)
+{
+    constexpr std::size_t kLeastWords = 2; // a function, the event
+    const auto event = words.size() >= kLeastWords && words.size() <= kLeastWords + kMostTalkNumbers ? wholeNumber<std::int32_t>(words[1]) : std::nullopt;
+    if (!event)
+        return std::nullopt;
+    Manifest::TalkButton button{row.page == syntax::Page::World, row.label, words.front(), *event, {}, row.flags.contains("player")};
+    for (std::size_t k = kLeastWords; k < words.size(); ++k) {
+        const bool real = words[k].contains('.');
+        const auto number = real ? wholeNumber<float>(words[k]).transform([](float f) { return std::bit_cast<std::uint32_t>(f); })
+                                 : wholeNumber<std::int32_t>(words[k]).transform([](std::int32_t i) { return std::bit_cast<std::uint32_t>(i); });
+        if (!number) {
+            why = words[k] + " is no number";
+            return std::nullopt;
+        }
+        button.args.push_back({real, *number});
+    }
+    return button;
+}
+
+// A summoner keep line's words: a function, its fields, "if", the conditions; none when one does not read.
+std::optional<SummonKeep> summonKeepOf(const std::vector<std::string>& words, std::string& why)
+{
+    const auto ifAt = std::ranges::find(words, "if");
+    SummonKeep keep;
+    if (words.size() < 2 || ifAt == words.end() || !summonFieldsOf(std::vector<std::string>(words.begin(), ifAt), 1, keep.fields, why) ||
+        !summonFieldsOf(std::vector<std::string>(ifAt + 1, words.end()), 0, keep.conditions, why))
+        return std::nullopt;
+    keep.function = words.front();
+    return keep;
+}
+
+// "tile=<size> [open=<hex>,...]" taken off the front of an area line's words, when there; false: `said`.
+bool takeTile(std::vector<std::string>& words, Manifest& manifest, std::string& said)
+{
+    constexpr std::string_view kTile = "tile=";
+    if (words.empty() || !words.front().starts_with(kTile))
+        return true;
+    const auto size = wholeNumber<std::uint32_t>(std::string_view(words.front()).substr(kTile.size()));
+    if (!size || *size == 0) {
+        said = std::format("area [tile=<size> [open=<hex>,...]] {}: a tile's size is a whole number above 0", kPlaceUsage);
+        return false;
+    }
+    manifest.tile = *size;
+    words.erase(words.begin());
+    if (const auto open = takeOption(words, "open"))
+        for (const std::string_view part : syntax::commaParts(*open).value_or(std::vector<std::string_view>{""})) {
+            const auto map = wholeNumber<std::uint32_t>(part, 16);
+            if (!map) {
+                said = "area tile=<size> open=<hex>,...: maps' numbers, in hexadecimal";
+                return false;
+            }
+            manifest.openMaps.push_back(*map);
+        }
+    return true;
+}
+
+// The "up:<bit> down:<bit> fast:<bit>" that end a freecamera actions line, any of them, taken off; false: `said`.
+bool takeActionBits(std::vector<std::string>& words, FreeCamera& camera, std::string& said)
+{
+    constexpr int kBitsInRequests = 64;
+    const std::pair<std::string_view, int*> named[] = {{"up:", &camera.up}, {"down:", &camera.down}, {"fast:", &camera.fast}};
+    while (!words.empty()) {
+        const std::string& word = words.back();
+        const auto found = std::ranges::find_if(named, [&](const auto& pair) { return word.starts_with(pair.first); });
+        if (found == std::ranges::end(named))
+            break;
+        const auto bit = wholeNumber<int>(std::string_view(word).substr(found->first.size()));
+        if (!bit || *bit < 0 || *bit >= kBitsInRequests) {
+            said = std::format("freecameraactions: {}: a bit is 0 to 63", word);
+            return false;
+        }
+        *found->second = *bit;
+        words.pop_back();
+    }
+    return true;
+}
+
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
     Manifest manifest;
@@ -1974,21 +2053,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                                                      : key == "title"   ? &manifest.title
                                                                         : nullptr) {
             std::vector<std::string> words = syntax::wordsOf(rest);
-            constexpr std::string_view kTile = "tile=";
-            if (key == "area" && !words.empty() && words.front().starts_with(kTile)) {
-                const auto size = wholeNumber<std::uint32_t>(std::string_view(words.front()).substr(kTile.size()));
-                if (!size || *size == 0)
-                    return bad(std::format("area [tile=<size> [open=<hex>,...]] {}: a tile's size is a whole number above 0", kPlaceUsage));
-                manifest.tile = *size;
-                words.erase(words.begin());
-                if (const auto open = takeOption(words, "open"))
-                    for (const std::string_view part : syntax::commaParts(*open).value_or(std::vector<std::string_view>{""})) {
-                        const auto map = wholeNumber<std::uint32_t>(part, 16);
-                        if (!map)
-                            return bad("area tile=<size> open=<hex>,...: maps' numbers, in hexadecimal");
-                        manifest.openMaps.push_back(*map);
-                    }
-            }
+            if (std::string said; key == "area" && !takeTile(words, manifest, said))
+                return bad(said);
             const auto optionPlace = [&](const std::string& text) { // "<base>,<hop>,<hop>..."
                 const auto path = splitAt(text, ',');
                 auto place = path ? hopsOf(path->second) : std::nullopt;
@@ -2040,19 +2106,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             // <place> up:<bit> down:<bit> fast:<bit>, each bit 0 to 63, any of them.
             std::vector<std::string> words = syntax::wordsOf(rest);
             FreeCamera& camera = manifest.freeCamera ? *manifest.freeCamera : manifest.freeCamera.emplace();
-            constexpr int kBitsInRequests = 64;
-            const std::pair<std::string_view, int*> kNamed[] = {{"up:", &camera.up}, {"down:", &camera.down}, {"fast:", &camera.fast}};
-            while (!words.empty()) {
-                const std::string& word = words.back();
-                const auto named = std::ranges::find_if(kNamed, [&](const auto& pair) { return word.starts_with(pair.first); });
-                if (named == std::ranges::end(kNamed))
-                    break;
-                const auto bit = wholeNumber<int>(std::string_view(word).substr(named->first.size()));
-                if (!bit || *bit < 0 || *bit >= kBitsInRequests)
-                    return bad(std::format("freecameraactions: {}: a bit is 0 to 63", word));
-                *named->second = *bit;
-                words.pop_back();
-            }
+            if (std::string said; !takeActionBits(words, camera, said))
+                return bad(said);
             const auto place = placed(words);
             if (!place)
                 return bad(std::format("freecamera actions {} [up:<bit>] [down:<bit>] [fast:<bit>]", kPlaceUsage));
@@ -2147,25 +2202,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             placeBases.emplace_back(line.number, words.front());
         } else if (key == "talk") {
             const auto row = placeRow({}, syntax::Pages::PlayerOrWorld, {"player"});
-            constexpr std::size_t kLeastWords = 2; // a function, the event
-            if (!row || row->second.size() < kLeastWords || row->second.size() > kLeastWords + kMostTalkNumbers)
+            auto button = row ? talkOf(row->first, row->second, why) : std::nullopt;
+            if (!button)
                 return bad(std::string(kTalkUsage));
-            const std::vector<std::string>& words = row->second;
-            const auto event = wholeNumber<std::int32_t>(words[1]);
-            if (!event)
-                return bad(std::string(kTalkUsage));
-            Manifest::TalkButton button{row->first.page == syntax::Page::World, row->first.label, words.front(), *event, {},
-                                        row->first.flags.contains("player")};
-            for (std::size_t k = kLeastWords; k < words.size(); ++k) {
-                const bool real = words[k].contains('.');
-                const auto number = real ? wholeNumber<float>(words[k]).transform([](float f) { return std::bit_cast<std::uint32_t>(f); })
-                                         : wholeNumber<std::int32_t>(words[k]).transform([](std::int32_t i) { return std::bit_cast<std::uint32_t>(i); });
-                if (!number)
-                    return bad(std::format("{}: {} is no number", kTalkUsage, words[k]));
-                button.args.push_back({real, *number});
-            }
-            manifest.talkButtons.push_back(std::move(button));
-            placeBases.emplace_back(line.number, words.front());
+            placeBases.emplace_back(line.number, button->function);
+            manifest.talkButtons.push_back(std::move(*button));
         } else if (key == "talkhandle") {
             const auto place = placed(syntax::wordsOf(rest));
             if (!place)
@@ -2192,17 +2233,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::string(kSummonUsage));
             manifest.summons.push_back(std::move(summon));
         } else if (key == "summonkeep") {
-            const std::vector<std::string> words = syntax::wordsOf(rest);
-            const auto whileAt = std::ranges::find(words, "if");
-            SummonKeep keep;
-            const std::vector<std::string> before(words.begin(), whileAt);
-            if (words.size() < 2 || whileAt == words.end() ||
-                !summonFieldsOf(before, 1, keep.fields, why) ||
-                !summonFieldsOf(std::vector<std::string>(whileAt + 1, words.end()), 0, keep.conditions, why))
+            auto keep = summonKeepOf(syntax::wordsOf(rest), why);
+            if (!keep)
                 return bad(std::string(kSummonKeepUsage));
-            keep.function = words.front();
-            placeBases.emplace_back(line.number, keep.function);
-            manifest.summonKeep = std::move(keep);
+            placeBases.emplace_back(line.number, keep->function);
+            manifest.summonKeep = std::move(*keep);
         } else if (key == "write") {
             const std::string usage = std::format("write [world] <label> [pick=time|weather|season] {} <hex>=<byte|int|float>:<number>...", kPlaceUsage);
             const auto row = placeRow({"pick"}, syntax::Pages::PlayerOrWorld);

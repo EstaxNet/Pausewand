@@ -1321,7 +1321,10 @@ void draw(PwCanvas* canvas, void*)
     const bool reachable = g_last.playerDirect && (g_last.playerLayer == index || (index < g_last.reached.size() && g_last.reached[index]));
     g_host->drawRect(canvas, 0, 0, width, height, kLand, 0, 0);
     if (!g_source.ready(index)) {
-        drawLoading(canvas);
+        if (g_source.unreadable && g_source.unreadable())
+            g_host->drawText(canvas, width / 2, height / 2 - kNameSize * scale / 2, xm::tr(kMapUnreadable), kPickedColour, kNameSize * scale, 1);
+        else
+            drawLoading(canvas);
         g_press.reset(); // a click there is on nothing: not acted on once the map shows
         return;
     }

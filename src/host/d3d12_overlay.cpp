@@ -264,9 +264,11 @@ struct Renderer {
 // Never destroyed: nothing is freed during game shutdown, when D3D12 may already be gone.
 Renderer& g = *new Renderer;
 
+// Whether a call went well; a failure is logged, the same one again at each frame only once.
 bool ok(HRESULT hr, const char* what)
 {
-    if (FAILED(hr))
+    static std::atomic<const char*> lastFailed = nullptr;
+    if (FAILED(hr) && lastFailed.exchange(what) != what)
         log("failed: {} (0x{:08X})", what, static_cast<unsigned>(hr));
     return SUCCEEDED(hr);
 }
@@ -732,7 +734,7 @@ void saveSettings(const Menu& menu, Clock::time_point now)
         return;
     g.settingsChecked = now;
     if (std::string current = menu.settings(g.startSettings); current != g.savedSettings) {
-        files().write(g.settingsFile, current);
+        keepFile(g.settingsFile, current);
         g.savedSettings = std::move(current);
     }
 }
@@ -2065,11 +2067,21 @@ const FactoryClass* classOf(const void* factory)
     return nullptr;
 }
 
-// The class whose originals a call goes to: the first one's for a factory whose table was copied from a patched one.
+// The class whose originals a call goes to; for a factory whose table was copied from a patched one, the class it was
+// copied from: the one sharing the most functions with it.
 const FactoryClass& originalsOf(const void* factory)
 {
-    const FactoryClass* const known = classOf(factory);
-    return known ? *known : g_classes[0];
+    if (const FactoryClass* const known = classOf(factory))
+        return *known;
+    constexpr size_t kFunctions = 25; // IDXGIFactory2's
+    void* const* vtable = *static_cast<void* const* const*>(factory);
+    const auto shared = [&](const FactoryClass& one) {
+        size_t same = 0;
+        for (size_t i = 0; i < kFunctions; ++i)
+            same += one.vtable[i] == vtable[i];
+        return same;
+    };
+    return *std::ranges::max_element(g_classes.begin(), g_classes.begin() + g_classCount.load(std::memory_order_acquire), {}, shared);
 }
 
 void wrap(IUnknown* device, HWND window, const void* caller, void** out)
@@ -2161,7 +2173,8 @@ void patchClass(IUnknown* object)
     constexpr int kCreateSwapChain = 10;
     constexpr int kCreateSwapChainForHwnd = 15;
     auto** vtable = *reinterpret_cast<void***>(factory.Get());
-    if (vtable[kCreateSwapChainForHwnd] == reinterpret_cast<void*>(&createForHwnd))
+    if (vtable[kCreateSwapChainForHwnd] == reinterpret_cast<void*>(&createForHwnd) ||
+        vtable[kCreateSwapChain] == reinterpret_cast<void*>(&createSwapChain))
         return; // copied from a patched table: ours taken as its originals would call itself for ever
     // The entry is published before the patches: a concurrent call always finds it.
     g_classes[count] = {vtable, reinterpret_cast<CreateLegacy>(vtable[kCreateSwapChain]),
@@ -2282,6 +2295,18 @@ std::chrono::milliseconds noticeTime(const std::string& text)
     constexpr std::chrono::milliseconds kShortest{4000}, kLongest{10000};
     constexpr std::chrono::milliseconds kPerCharacter{100}; // a reading pace: 80 characters, 8 seconds
     return std::clamp(kPerCharacter * static_cast<long long>(text.size()), kShortest, kLongest);
+}
+
+bool keepFile(const std::string& name, std::string_view content)
+{
+    if (filesUsable()) {
+        files().write(name, content);
+        return true;
+    }
+    static std::atomic<bool> told = false; // some are written every few seconds
+    if (!told.exchange(true))
+        notify(tr(kNothingSaved));
+    return false;
 }
 
 void notify(std::string text)

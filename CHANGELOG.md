@@ -16,8 +16,10 @@ date; until then, everything is under "Unreleased".
 ### Fixed
 
 - Inventory: with two items of the same name, checking one no longer checks the other, and the selection stays on the one chosen.
-- Saved positions, settings: a settings file that cannot be read is said on screen when something would be saved, instead of "Position saved".
+- Saved positions, settings: a settings file that cannot be read is said on screen, once, when something would be saved, and in place of "Position saved" or "Forgotten".
 - Map tab: a click made while the map loads no longer moves the view afterwards.
+- Memory kit: the Map tab says "Not available" when the game's archives cannot be opened, instead of loading for ever.
+- Log: a drawing error that lasts, or a value that cannot be read, is written once instead of at each try.
 - The menu no longer fails with a program that copies the graphics library's functions after the menu has hooked them.
 - CryEngine kit: flying and the free camera no longer bring the character or the view back where they were before a load within the same region.
 - CryEngine kit: a `ready`, `playing` or `level` line the game refuses is said in the log, once.

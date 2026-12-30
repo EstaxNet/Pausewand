@@ -97,6 +97,7 @@ struct Source {
     // A tile's picture for drawImage: null while it is read (`pending` set then), null when the map has none there.
     std::function<void*(std::size_t layer, std::size_t level, std::uint32_t x, std::uint32_t y, bool& pending)> tile;
     std::function<bool(std::size_t layer)> ready; // its tiles can be asked (false: the loading view)
+    std::function<bool()> unreadable; // the game's files do not open: said in place of the loading view; may be empty
     std::function<Point(std::size_t layer)> middle; // where to look until the character is known
     std::function<Snapshot()> snapshot;           // each frame; the first call may start the kit's work
     // The character sent to `place` (clicked twice, on its layer's own map like the character): the kit moves it on
@@ -196,6 +197,7 @@ inline void addGoToMarker(const PwHost* host, PwPage* world, void (*press)(void*
     host->describe(world, xm::tr("To the known place nearest the marker set on the game's map: a travel point, a treasure. The toast says how far."));
 }
 // Said when the map's thread has not read its places yet.
+inline constexpr const char* kMapUnreadable = "Not available";
 inline constexpr const char* kMapNotRead = "The map is being read: try again in a moment";
 
 // Source::go of a kit that moves the character on its worker: `character` is the kit's (its onWorker and go), `target`

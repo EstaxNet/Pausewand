@@ -108,7 +108,6 @@ std::atomic<bool> g_ready = false; // a save is loaded (the ready line said so)
 xm::modules::TitleState g_title;   // the title screen (the title line) told to the menu, for its logo (worker only)
 std::atomic<bool> g_playing = false; // and its loading is over (the playing line said so, or ready without one)
 std::atomic<std::uint64_t> g_world = 1; // the number the playing line gave for true, if any
-std::atomic<unsigned> g_stalls = 0;     // the times the game stopped answering for as long as a load within a region
 
 // Work for a button, run on the worker. Without a save, nothing to act on: refused now rather than run on whatever save
 // loads next.
@@ -733,17 +732,18 @@ std::string partOf(const std::string& line, bool second)
     return second ? line.substr(split + 3) : line.substr(0, split);
 }
 
-// The view put at `view`; its error said once in the log.
-void placeCamera(const CameraView& view, std::string& lastError)
+// The view put at `view`, unless the game stalled since `stalls`; its error said once in the log.
+void placeCamera(const CameraView& view, unsigned stalls, std::string& lastError)
 {
     const freecam::Axes axes = freecam::axesOf(view.yaw, view.pitch);
     const auto number = [](float value) { return std::format("{}", value); };
     std::string out;
-    const bool placed = lua(xm::syntax::fill(partOf(g_manifest->freeCamera, false), {{"x", number(view.x)}, {"y", number(view.y)}, {"z", number(view.z)},
+    const bool placed = xm::cry::runBefore(stalls, xm::syntax::fill(partOf(g_manifest->freeCamera, false), {{"x", number(view.x)}, {"y", number(view.y)}, {"z", number(view.z)},
                                                                     {"dx", number(axes.ahead[0])}, {"dy", number(axes.ahead[1])},
                                                                     {"dz", number(axes.ahead[2])}}),
                             out);
-    sayChanged(lastError, placed ? "" : "freecamera line: " + out);
+    if (placed || xm::cry::stalls() == stalls) // else its driver gives the view back at its next frame
+        sayChanged(lastError, placed ? "" : "freecamera line: " + out);
 }
 
 // The switch off by the module itself, the player told why.
@@ -764,7 +764,7 @@ void dropFly(const std::string& why)
 void driveFreeCamera()
 {
     bool driven = false; // the view the module's, the keyboard and mouse held
-    unsigned stalls = 0; // g_stalls when it was taken
+    unsigned stalls = 0; // the game's stalls when it was taken
     CameraView view;
     freecam::Keys keys;
     std::string lastError;
@@ -782,12 +782,13 @@ void driveFreeCamera()
         g_host->pointerMotion(&dx, &dy); // taken even when unused: no jump when the menu closes
         const auto window = static_cast<HWND>(g_host->window());
         const bool wanted = std::atomic_ref(g_freeCamera).load();
-        if (driven && (!g_playing.load() || g_stalls != stalls)) { // a load: the game's own view comes back
+        if (driven && (!g_playing.load() || xm::cry::stalls() != stalls)) { // a load: the game's own view comes back
             giveBack();
             dropFreeCamera("a load", freecam::kTakenBack);
             continue;
         }
         if (wanted && !driven && g_playing.load()) {
+            stalls = xm::cry::stalls(); // before the view is read: a load meanwhile makes it an old one
             const auto start = cameraNow();
             if (!start) {
                 dropFreeCamera("the camera line gave no view", freecam::kNotAvailable);
@@ -796,11 +797,10 @@ void driveFreeCamera()
             if (std::atomic_ref(g_fly).exchange(false)) // the flight lands at its driver's next frame
                 g_host->notify(xm::tr(freecam::kFlyOff));
             view = *start;
-            stalls = g_stalls;
             keys = movementKeys(window);
             freecam::takeInput(*g_host);
             driven = true;
-            placeCamera(view, lastError);
+            placeCamera(view, stalls, lastError);
             continue;
         }
         if (!wanted && driven)
@@ -811,7 +811,7 @@ void driveFreeCamera()
         if (!motion.any(dx, dy))
             continue;
         freecam::moveView(view, motion, dx, dy, seconds);
-        placeCamera(view, lastError);
+        placeCamera(view, stalls, lastError);
     }
 }
 
@@ -822,7 +822,7 @@ void driveFreeCamera()
 void driveFly()
 {
     bool flying = false;
-    unsigned stalls = 0; // g_stalls when it took off
+    unsigned stalls = 0; // the game's stalls when it took off
     freecam::Keys keys;
     std::string lastError;
     const auto run = [&](const std::string& chunk) {
@@ -845,12 +845,17 @@ void driveFly()
             dropFly("a load");
             continue;
         }
-        if (flying && g_stalls != stalls) // maybe a load within the region, maybe a long hitch: off again from where it is now
+        if (flying && xm::cry::stalls() != stalls) { // maybe a load within the region, maybe a long hitch: off again from where it is now
             land();
+            if (!g_playing.load()) {
+                dropFly("a load");
+                continue;
+            }
+        }
         if (wanted && !flying && g_playing.load()) {
             if (std::atomic_ref(g_freeCamera).exchange(false)) // its driver gives the view back at its next frame
                 g_host->notify(xm::tr(freecam::kOffToFly));
-            stalls = g_stalls;
+            stalls = xm::cry::stalls();
             std::string out;
             const auto at = lua(g_manifest->position, out) ? xm::cry::parsePlace(out) : std::nullopt;
             if (!at || !run(partOf(g_manifest->fly, false))) {
@@ -882,8 +887,12 @@ void driveFly()
             freecam::flyBy(g_flyPlace, motion, ground.ahead, ground.right, seconds);
             place = g_flyPlace;
         }
-        run(xm::syntax::fill(g_manifest->teleport, {{"x", std::format("{}", place[0])}, {"y", std::format("{}", place[1])},
-                                                  {"z", std::format("{}", place[2])}}));
+        std::string out;
+        const bool moved = xm::cry::runBefore(stalls, xm::syntax::fill(g_manifest->teleport, {{"x", std::format("{}", place[0])},
+                                                                                             {"y", std::format("{}", place[1])},
+                                                                                             {"z", std::format("{}", place[2])}}), out);
+        if (moved || xm::cry::stalls() == stalls) // else it lands at the next frame
+            sayChanged(lastError, moved ? "" : "fly line: " + out);
     }
 }
 
@@ -1447,7 +1456,7 @@ void checkPlaying(const xm::cry::Manifest& manifest)
 std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
 {
     constexpr long long kAnswerMs = 5000; // longer than a long frame: a load
-    constexpr long long kStallMs = 1500;  // maybe a load too: one within a region answers again after 2.8 s, ready all along
+    static unsigned stalls = 0;           // as last seen: one more is maybe a load within a region, ready all along
     static long long answered = nowMs();
     const auto dropJobs = [] { // asked for the save that went: not run on the next one, and said so
         if (!g_work.take().empty())
@@ -1463,9 +1472,9 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
             dropJobs();
         return std::nullopt;
     }
-    const bool stalled = nowMs() - std::exchange(answered, nowMs()) > kStallMs;
-    if (stalled)
-        ++g_stalls; // the camera and the flight start afresh: they would take the character back where it was
+    answered = nowMs();
+    const unsigned seen = xm::cry::stalls();
+    const bool stalled = std::exchange(stalls, seen) != seen;
     const bool ready = manifest.ready.empty() || out == "true";
     if (stalled || ready != g_ready) {
         giveAgain();

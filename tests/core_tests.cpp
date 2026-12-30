@@ -1727,6 +1727,8 @@ static void manifestParsing()
     CHECK(manifest->values[1].kind == ValueKind::Int32 && manifest->values[1].maxField.empty());
 
     CHECK(!parseManifest("hold Health HeroAttributeSet\n", error) && error.starts_with("line 1:"));
+    for (const char* wrong : {"int32 =1.5", "int32 =inf", "float =nan", "float =inf"}) // no value the field can hold
+        CHECK(!parseManifest(std::format("hold Coins Wallet Coins {}\n", wrong), error) && error.contains("number"));
     // A regen hold: its percent read and written back; refused without a max field, on an int, out of range, or followed.
     const auto regen = parseManifest("hold \"Health regeneration\" regen=2.5 A Health gas MaxHealth\n", error);
     CHECK(regen && regen->values.size() == 1 && (regen->values[0].regen == std::vector<double>{2.5}) &&

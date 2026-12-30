@@ -79,6 +79,7 @@ std::optional<std::size_t> g_playerLayer;                           // the layer
 bool g_playerDirect = false;                                        // on that layer's own map (not through a conversion)
 std::vector<std::vector<mappage::Place>> g_places;                  // by map: the +table marks' places
 bool g_placesRead = false; // under g_lock: every map file's treasures are among g_places
+std::atomic<bool> g_unreadable = false; // the archives did not open: no map this session
 bool g_started = false;
 std::map<std::uint32_t, std::uint32_t> g_foeRows; // the map's thread: each character row met in the map files, its AI's
 std::vector<Foe> g_foes;                           // named, under g_lock
@@ -552,6 +553,7 @@ void run()
     reader.folder = xm::modules::executablePath().parent_path();
     if (const std::string failed = reader.archives.open(reader.folder, g_manifest->archives, g_manifest->addOnArchive); !failed.empty()) {
         say("map: " + failed);
+        g_unreadable = true;
         const std::lock_guard lock(g_lock);
         g_foesNamed = true; // none will come: the Summon page stops waiting for them
         return;
@@ -775,6 +777,11 @@ std::optional<Nearest> nearestPlace(double x, double z)
     return Nearest{{g_maps.front()->line->area << kMapShift, best->place.x, best->place.y, best->place.z}, mappage::saidFromMarker(*best)};
 }
 
+bool unreadable()
+{
+    return g_unreadable;
+}
+
 void add(const PwHost* host, PwPage* parent, Character character)
 {
     g_character = std::move(character); // without a Map tab too: the Summon page's foes ask it
@@ -788,6 +795,7 @@ void add(const PwHost* host, PwPage* parent, Character character)
     source.uncovers = true; // the pieces of the map the player has
     source.tile = tilePicture;
     source.ready = [](std::size_t index) { return index == dungeonLayer() || g_maps[index]->masksRead.load(); };
+    source.unreadable = unreadable;
     source.middle = [](std::size_t index) { return index == dungeonLayer() ? Point{} : middleOf(*g_maps[index]); };
     source.snapshot = snapshot;
     source.go = go;

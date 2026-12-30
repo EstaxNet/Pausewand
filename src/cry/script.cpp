@@ -52,6 +52,7 @@ struct Job {
     std::string text;
     std::string out;
     bool devMode = false; // run with the engine's dev mode on (its cheat-protected commands allowed), then back
+    std::optional<unsigned> stalls; // when set, not run once g_stalls is another
     bool ok = false;
     bool started = false; // taken by the main thread: it runs to its end
     bool done = false;
@@ -64,6 +65,7 @@ LuaSetTop g_setTop = nullptr;
 Update g_original = nullptr;
 std::atomic<bool> g_updated{false};
 std::atomic<DWORD> g_mainThread{0};
+std::atomic<unsigned> g_stalls{0}; // raised before the queued chunks run
 std::mutex g_mutex;
 std::condition_variable g_doneSignal;
 std::deque<std::shared_ptr<Job>> g_queue;
@@ -553,6 +555,10 @@ bool runChunk(LuaState* lua, const std::string& source, std::string& out)
 
 void execute(void* scriptSystem, LuaState* lua, Job& job)
 {
+    if (job.stalls && *job.stalls != g_stalls) {
+        job.out = "the game stalled meanwhile (a load?)";
+        return;
+    }
     if (job.native) {
         job.ok = guarded(job.native);
         return;
@@ -597,10 +603,15 @@ void runQueued(void* scriptSystem)
 
 void hookedUpdate(void* self, void* a, void* b, void* c)
 {
+    constexpr ULONGLONG kStallMs = 1500; // a load within a region: 2.8 s in one game
+    static ULONGLONG left = 0;           // when the last update was over, our chunks included (main thread only)
     g_original(self, a, b, c);
+    if (left && GetTickCount64() - left > kStallMs)
+        ++g_stalls;
     g_mainThread = GetCurrentThreadId();
     g_updated = true;
     runQueued(self);
+    left = GetTickCount64();
 }
 
 // A virtual table's entry replaced, by one aligned write: false when its page cannot be written.
@@ -899,7 +910,12 @@ bool devModeFound()
     return g_devModeOffset != 0;
 }
 
-bool run(std::string_view chunk, std::string& out, int timeoutMs, bool devMode)
+unsigned stalls()
+{
+    return g_stalls;
+}
+
+static bool runChunkOf(const std::shared_ptr<Job>& job, std::string& out, int timeoutMs)
 {
     if (!g_original) {
         out = "no script system hooked";
@@ -909,15 +925,29 @@ bool run(std::string_view chunk, std::string& out, int timeoutMs, bool devMode)
         out = "run from the game's main thread";
         return false;
     }
-    auto job = std::make_shared<Job>();
-    job->text = wrap(chunk);
-    job->devMode = devMode;
     if (!ranInTime(job, timeoutMs)) {
         out = std::format("no script update within {} ms (a loading screen?)", timeoutMs);
         return false;
     }
     out = job->out;
     return job->ok;
+}
+
+bool run(std::string_view chunk, std::string& out, int timeoutMs, bool devMode)
+{
+    auto job = std::make_shared<Job>();
+    job->text = wrap(chunk);
+    job->devMode = devMode;
+    return runChunkOf(job, out, timeoutMs);
+}
+
+bool runBefore(unsigned asked, std::string_view chunk, std::string& out)
+{
+    constexpr int kWaitMs = 3000; // as run()'s
+    auto job = std::make_shared<Job>();
+    job->text = wrap(chunk);
+    job->stalls = asked;
+    return runChunkOf(job, out, kWaitMs);
 }
 
 } // namespace xm::cry

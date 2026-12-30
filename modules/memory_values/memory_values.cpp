@@ -703,7 +703,7 @@ void goToMarker(void*)
         }
         const auto nearest = worldmap::nearestPlace(markers.front().x, markers.front().z);
         if (!nearest) {
-            g_host->notify(xm::tr(mappage::kMapNotRead));
+            g_host->notify(xm::tr(worldmap::unreadable() ? mappage::kMapUnreadable : mappage::kMapNotRead));
             return;
         }
         xm::modules::positions::teleport(placeAt(nearest->where), nearest->name);

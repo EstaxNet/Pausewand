@@ -90,12 +90,18 @@ inline std::uint32_t g_nextId = 1;
 inline std::string g_file;
 inline std::deque<Row> g_rows;               // what the Saved positions page shows, at stable addresses for its pages
 
-inline bool save() // under g_lock; false when the menu cannot keep it (it says why)
+inline bool save() // under g_lock; false when the menu cannot keep it
 {
     std::string text;
     for (const Position& p : g_positions)
         text += std::format("{}\t{}\t{}\n", p.place.map, p.name, g_engine.text(p.place));
     return g_host->fileWrite(g_file.c_str(), text.data(), text.size());
+}
+
+// Said once the positions changed, under g_lock: `done`, or that nothing is kept.
+inline void saveAndSay(const std::string& done)
+{
+    g_host->notify(save() ? done.c_str() : xm::tr(xm::kNothingSaved));
 }
 
 inline void load()
@@ -132,8 +138,7 @@ inline void savePosition(void*)
             g_positions.erase(g_positions.begin());
         const bool kept = save();
         say(std::format("teleport: {} {} in {}", g_positions.back().name, kept ? "saved" : "not saved", place->map));
-        if (kept)
-            g_host->notify(xm::trf("Position saved: {}", g_positions.back().name).c_str());
+        g_host->notify(kept ? xm::trf("Position saved: {}", g_positions.back().name).c_str() : xm::tr(xm::kNothingSaved));
     });
 }
 
@@ -209,7 +214,8 @@ inline void rename(void* user)
         return;
     }
     position->name = name;
-    save();
+    if (!save())
+        g_host->notify(xm::tr(xm::kNothingSaved));
 }
 
 inline void forget(void* user)
@@ -217,16 +223,14 @@ inline void forget(void* user)
     const std::lock_guard lock(g_lock);
     const auto& row = *static_cast<Row*>(user);
     std::erase_if(g_positions, [&](const Position& position) { return position.id == row.id; });
-    save();
-    g_host->notify(xm::trf("Forgotten: {}", row.name).c_str());
+    saveAndSay(xm::trf("Forgotten: {}", row.name));
 }
 
 inline void forgetAll(void*)
 {
     const std::lock_guard lock(g_lock);
     g_positions.clear();
-    save();
-    g_host->notify(xm::tr("Saved positions forgotten"));
+    saveAndSay(xm::tr("Saved positions forgotten"));
 }
 
 // One position's page: go there, its name, forget it.

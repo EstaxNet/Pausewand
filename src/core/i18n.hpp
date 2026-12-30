@@ -36,6 +36,8 @@ std::string checkTranslations();
 
 // `english` in the current language; itself when it has no translation.
 const char* tr(const char* english);
+// Said when the player's own file did not open, so that nothing they change is kept.
+inline constexpr const char* kNothingSaved = "The settings file is damaged: nothing is saved";
 
 // A game's own texts (its places, its items' kinds), from its translations file: each English text alone on a line,
 // then its translations indented, a language code first ("  fr Révéler le bestiaire"); "\n" for a line break, "#"

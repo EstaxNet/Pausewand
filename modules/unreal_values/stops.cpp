@@ -42,6 +42,7 @@ struct Group {
     std::vector<Stopped> stopped; // under g_lock
     std::vector<std::uintptr_t> refused; // under g_lock: functions that cannot be written, left until the switch is off
     unsigned long long tried = 0; // under g_lock: when its lines were last looked for (GetTickCount64); 0 not since it went on
+    std::string said;             // under g_lock: the last refusal, said when it changes
     std::atomic<bool> queued = false;
 };
 std::deque<Group> g_groups;
@@ -92,7 +93,10 @@ void apply(Group& group, const xm::unreal::Reader& ue)
         if (patched != Patched::Written) {
             if (patched == Patched::Refused)
                 group.refused.push_back(code);
-            say(std::format("{}: {} at 0x{:X} cannot be stopped", group.label, line.objectClass, line.offset));
+            else
+                group.tried = 0; // in use just now: again at the next pass
+            xm::modules::sayChanged(group.said, std::format("{}: {} at 0x{:X} cannot be stopped{}", group.label, line.objectClass, line.offset,
+                                                            patched == Patched::Refused ? "" : " yet"));
             continue;
         }
         group.stopped.push_back(stop);

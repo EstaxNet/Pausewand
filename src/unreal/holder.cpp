@@ -440,10 +440,10 @@ bool Holder::setSpeed(const Reader& ue, std::uintptr_t controller, float speed)
         else if (p.name == "TimeDilation")
             std::memcpy(params.data() + p.offset, &speed, 4);
     }
-    if (pinSpeed_)
-        pinWorldTime(ue, controller, speed);
     const bool callable = dilate_ && statics_ && processEventSlot_ >= 0;
     const bool hooked = callable && hook(ue);
+    if (pinSpeed_ && (hooked || !callable || hookFailed_)) // not at each try of the detour
+        pinWorldTime(ue, controller, speed);
     const std::string failed = !dilate_ || !statics_ ? "SetGlobalTimeDilation not found"
                                : !callable             ? "no ProcessEvent slot"
                                : !hooked               ? "ProcessEvent cannot be detoured"

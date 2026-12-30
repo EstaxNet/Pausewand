@@ -67,6 +67,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <map>
 #include <unordered_set>
 #include <vector>
 
@@ -108,10 +109,11 @@ void readShown()
             return;
         }
         std::vector<std::string> values;
+        static std::map<std::string, std::string> lastErrors; // by label, each said when it changes: read every second
         for (const xm::ManifestCommand& show : g_manifest->shows) {
             std::string value = "-";
-            if (const std::string failed = commands::run(ue, show, &value, pawn); !failed.empty())
-                say("character: " + show.label + ": " + failed);
+            const std::string failed = commands::run(ue, show, &value, pawn);
+            xm::modules::sayChanged(lastErrors[show.label], failed.empty() ? "" : "character: " + show.label + ": " + failed);
             values.push_back(value);
         }
         {

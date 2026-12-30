@@ -76,7 +76,10 @@ void registerFunctions(const xm::unreal::Reader& ue)
                 }
                 // A location given by hand ("+0x8>+0x10"), or an object parameter by its name.
                 std::optional<xm::unreal::Location> at = xm::unreal::parseLocation(line.block.parameter);
-                for (const auto& p : at ? decltype(ue.fields(object)){} : ue.fields(object))
+                const auto fields = at ? decltype(ue.fields(object)){} : ue.fields(object);
+                if (!at && fields.empty())
+                    continue; // its class still loading: again at the next character
+                for (const auto& p : fields)
                     if (p.name == line.block.parameter && p.type.ends_with("ObjectProperty"))
                         at = xm::unreal::Location{p.offset, -1};
                 line.functions.insert(object);

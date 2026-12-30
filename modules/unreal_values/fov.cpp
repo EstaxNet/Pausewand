@@ -67,6 +67,8 @@ constexpr std::array kViews{"ViewTarget.POV.bConstrainAspectRatio", "PendingView
 std::atomic<unsigned long long> g_fittedAt = 0;
 std::atomic<int> g_misses = 0;
 
+bool g_noneTaken = false; // greyed out by a manager that takes no modifier: the next one is tried (holder's thread)
+
 constexpr unsigned long long kAwaitMs = 3000; // a camera manager asks its modifiers every frame
 constexpr int kMisses = 3;                    // one may fall during a zoom's change, three in three seconds do not
 constexpr int kSettled = -1;
@@ -164,8 +166,13 @@ void fit(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         return;
     if (manager != g_manager || !g_fittedAt) { // the same one, no modifier given yet: the wait goes on
         g_fittedAt = GetTickCount64();
-        if (g_misses != kMisses)
+        if (std::exchange(g_noneTaken, false)) {
             g_misses = 0;
+            calls::setAdding(true);
+            g_host->unavailable("Field of view", "");
+        } else if (g_misses != kMisses) {
+            g_misses = 0;
+        }
     }
     g_modifier = 0;
     findBarsBits(ue, manager);
@@ -195,6 +202,7 @@ void check(const xm::unreal::Reader& ue)
         return;
     }
     if (++g_misses == kMisses) {
+        g_noneTaken = !g_modifier;
         calls::setAdding(false);
         g_host->unavailable("Field of view", "Not available in this game");
         say(std::format("the camera keeps {:.1f} degrees, not the {:.1f} given ({} calls): greyed out", kept, given, calls::addedCalls()));

@@ -27,6 +27,7 @@
 #include <format>
 #include <string>
 #include <thread>
+#include <unordered_set>
 
 namespace literals {
 namespace {
@@ -200,9 +201,12 @@ void changeCalls(Group& group, const xm::ManifestLiteral& line, const xm::unreal
             continue; // another call of it (a timer of another function)
         if (constant)
             change(group, line, ue, function, script, *constant);
-        else if (line.with.empty())
-            say(std::format("{}: a call to {} in {} passes no constant there", line.label, line.callee,
-                                            ue.nameOf(function)));
+        else if (line.with.empty()) {
+            static std::unordered_set<std::string> said; // the holder's thread, looked at again every 5 s
+            const std::string text = std::format("{}: a call to {} in {} passes no constant there", line.label, line.callee, ue.nameOf(function));
+            if (said.insert(text).second)
+                say(text);
+        }
     }
 }
 

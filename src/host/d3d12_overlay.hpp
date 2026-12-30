@@ -55,6 +55,8 @@ GameShown gameShown();
 void onFrame(std::function<void()> hook);
 // Banner shown for a few seconds, even with the menu closed. Usable from any thread.
 void notify(std::string text);
+// Writes a file of the player's store; false when that store is damaged: nothing is kept, and it is said, once a session.
+bool keepFile(const std::string& name, std::string_view content);
 // The key that opens and closes the menu in place of Insert (Pausewand.ini [keys] menu). Before showMenu.
 void setMenuKey(Shortcut key);
 // The menu is open (any thread; a frame late at most).

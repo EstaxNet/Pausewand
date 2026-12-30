@@ -60,6 +60,8 @@ struct Nearest {
     std::string name;
 };
 std::optional<Nearest> nearestPlace(double x, double z);
+// Whether the game's archives did not open: no map this session. Any thread.
+bool unreadable();
 
 // A drawing page under `parent` (the menu's root: a tab of its own), each worldmap line one of its layers: the map, the
 // character and the +table marks' places on it, those in a dungeon through the mapframes line; a place clicked is
