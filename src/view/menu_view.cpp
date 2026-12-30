@@ -377,6 +377,12 @@ void icon(ImDrawList& draw, const std::string& name, float cx, float cy, float s
         draw.AddRect(p(-0.75f, -0.3f), p(0.75f, 0.85f), color, r * 0.15f, 0, t);
         draw.PathArcTo(p(0, -0.3f), r * 0.38f, 3.14f, 6.28f);
         draw.PathStroke(color, 0, t);
+    } else if (name == "loot") { // the Auto loot page: an arrow going down into a tray
+        line(0, -0.85f, 0, 0.3f);
+        line(-0.4f, -0.1f, 0, 0.3f);
+        line(0.4f, -0.1f, 0, 0.3f);
+        const ImVec2 tray[] = {p(-0.85f, 0.25f), p(-0.85f, 0.8f), p(0.85f, 0.8f), p(0.85f, 0.25f)};
+        draw.AddPolyline(tray, 4, color, 0, t);
     } else if (name == "add") {
         line(-0.75f, 0, 0.75f, 0);
         line(0, -0.75f, 0, 0.75f);

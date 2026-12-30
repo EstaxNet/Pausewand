@@ -335,7 +335,7 @@ A game that draws another weather by itself while playing: `drawn=<class>.<field
 
 `unavailable`
 greys out a row of the menu while a game function or field is true, with the reason, and turns its switch off:
-`unavailable "Free camera" "In combat" CombatComponent IsInCombat`.
+`unavailable "Free camera" "In combat" CombatComponent IsFighting`.
 
 The class is the first live object of that class (its default object for a function library), or a path of object
 fields from the character (`AvatarActor/ExperienceAttributeSet`), or a class then object fields from its object after
@@ -378,6 +378,34 @@ shown. Try the call with a probe of your own first: wrong arguments crash the ga
 ```
 each "Auto loot" BP_Item_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{this>+0x310>+0x40>+0x0},true near 5 unless {this>+0x310>+0x41}&2
 ```
+
+With `loot=<ground|bodies|plants|chests>`, the lines go under the Auto loot page instead of a switch: what the player chose there is asked
+before each call. `near` is the distance until they say otherwise. When the object is itself an item:
+
+```
+each "Auto loot" BP_Item_C+ PickUp {pawn} loot=ground item=RowName types=Weapons,Raw_food owned=Stolen? grades=Rarity:Common,Rare combat=InFight? near 5
+each "Auto loot" BP_Coins_C+ PickUp {pawn} loot=ground type=Money near 5
+```
+
+- `item=`: its field naming it in the catalog (a table's row), which gives its type, and by the `detail` lines `Weight` and `"Base price"`
+  the limits. `types=`: the types the page lists (`_` for a space); an item of another is always taken. Or `type=`: one for all the line's.
+- `owned=`: a bool of its own, true when taking it is a theft.
+- `grades=`: the byte field of the item's definition telling its quality, and the names of its values from 1, the lowest first.
+- `combat=`: from the character, a bool true during a fight, or an array holding something then (a line of either kind).
+
+When it holds items the game keeps natively, the call is made for each one let through, `{item}` its number:
+
+```
+each "Auto loot" BP_Hunter_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{item},true loot=bodies items={this>+0x310>+0x90}/24 entries=0xABCD20&0xFFFFFF[1024/96].0x8 id=+0x28@0xABCD30/32 needs=+0x30&4 leaves=+0x31&8 full={pawn>+0x230>+0x1A4} near 5 unless IsAlive
+```
+
+- `items=`: the bag's list (its pointer, its count) and the bytes from one number to the next.
+- `entries=`: the game's table of items in the executable, the bits of a number that are its place, how many entries a block holds and the
+  bytes of each, and where the first one is in it (a block's first field is the next one's address).
+- `id=`: in an entry, the number of the item's id in the game's table of texts (as a `mark` line's title). The listed catalog gives its
+  type, and its `detail` lines `Weight` and `"Base price"` the limits; an id it does not list is Miscellaneous.
+- `needs=`, `leaves=`: bits of an entry, only an item with one of the first, never one with one of the second (a quest item).
+- `full=`: a number kept there (not -1) while the character carries too much.
 
 So a stock is kept topped up, one added every 2 s while fewer are carried:
 

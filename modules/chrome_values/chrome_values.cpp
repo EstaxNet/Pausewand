@@ -18,6 +18,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 
+#include "../common/auto_loot.hpp"
 #include "../common/action_choice.hpp"
 #include "../common/code_patches.hpp"
 #include "../common/found_bases.hpp"
@@ -42,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -109,10 +111,50 @@ struct HeldState {
 };
 std::unique_ptr<HeldState[]> g_held;
 
+xm::modules::AutoLootPage g_autoLoot; // the hold lines with loot= or type=: the game's own auto loot
+
+// What one of the game's auto loot settings is held at, by the player's choices.
+std::uint32_t lootValue(const xm::memory::Hold& line, const xm::loot::Rules& rules)
+{
+    if (line.loot == xm::memory::Hold::kLootDistance)
+        return std::bit_cast<std::uint32_t>(rules.distance);
+    if (const auto source = xm::loot::sourceNamed(line.loot))
+        return rules.sources[*source];
+    return line.type.empty() || !rules.refused.contains(line.type);
+}
+
 void applyHolds()
 {
-    for (std::size_t i = 0; i < g_manifest->holds.size(); ++i)
-        xm::modules::holdAt(g_manifest->holds[i], g_held[i].value, labelOn(g_manifest->holds, g_held.get(), i), addressOf);
+    const xm::loot::Rules rules = g_autoLoot.rules();
+    for (std::size_t i = 0; i < g_manifest->holds.size(); ++i) {
+        const xm::memory::Hold& line = g_manifest->holds[i];
+        if (!line.autoLoot()) {
+            xm::modules::holdAt(line, g_held[i].value, labelOn(g_manifest->holds, g_held.get(), i), addressOf);
+            continue;
+        }
+        xm::memory::Hold chosen = line;
+        chosen.value = lootValue(line, rules);
+        xm::modules::holdAt(chosen, g_held[i].value, rules.on, addressOf);
+    }
+}
+
+// The Auto loot page, when a hold line is one of its settings.
+void addAutoLoot(const PwHost* host)
+{
+    xm::modules::LootOffer offer;
+    bool any = false;
+    for (const xm::memory::Hold& line : g_manifest->holds) {
+        any = any || line.autoLoot();
+        if (line.loot == xm::memory::Hold::kLootDistance)
+            offer.distance = std::bit_cast<float>(line.value);
+        else if (const auto source = xm::loot::sourceNamed(line.loot))
+            offer.sources[*source] = true;
+        else if (!line.type.empty())
+            offer.types.push_back(line.type);
+    }
+    std::ranges::sort(offer.types);
+    if (any)
+        g_autoLoot.add(host, std::move(offer), {});
 }
 
 // ---- Code patches (patch lines).
@@ -129,7 +171,8 @@ void applyPatches()
 void addSwitches(const PwHost* host, PwPage* page, bool world)
 {
     const auto here = [&](const auto& line) { return line.world == world ? page : nullptr; };
-    xm::modules::addLabelSwitches(host, here, g_manifest->holds, g_held.get());
+    const auto held = [&](const xm::memory::Hold& line) { return line.autoLoot() ? nullptr : here(line); };
+    xm::modules::addLabelSwitches(host, held, g_manifest->holds, g_held.get());
     const auto patched = [&](const xm::memory::CodePatch& line) { return line.pausewand ? nullptr : here(line); };
     xm::modules::addLabelSwitches(host, patched, g_manifest->patches, g_patches.get());
 }
@@ -903,6 +946,7 @@ void addPages(const PwHost* host)
         xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, giveCarried, removeItems);
     if (manifest.give)
         xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, giveItems);
+    addAutoLoot(host);
     if (!manifest.summons.empty())
         xm::modules::addGrid(host, "Summon", "Summon", "summon", fillSummons, summonTiles);
     std::set<std::string> pictures; // the summons', each once

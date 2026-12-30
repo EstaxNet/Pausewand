@@ -9,6 +9,7 @@
 #include "blocks.hpp"
 #include "commands.hpp"
 #include "eaches.hpp"
+#include "loot.hpp"
 #include "sets.hpp"
 #include "switch_groups.hpp"
 #include "factor_rows.hpp"
@@ -1095,6 +1096,9 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     }
 
     addInventory(host, *manifest);
+    if (manifest->processEventSlot >= 0)
+        autoloot::add(host, callableEaches(*manifest), manifest->inventory,
+                      [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; }, eaches::lootAround);
     // After the inventory pages: the Summon page last.
     if (!manifest->summons.empty() && manifest->processEventSlot < 0)
         say("summon lines ignored: the manifest gives no processevent slot");

@@ -9,6 +9,14 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Auto loot has a tab of its own, for the games whose kit gives it: where to take from, which item types, the least value and quality, the most weight, the distance, theft, combat and overload, and a "Loot around me" button. Its switch, shortcut and pin follow from the Player tab.
+- REDengine 3 kit: auto loot takes item by item (`holdeach` with `loot=`, the `inventory` and `items` lines' options).
+- REDengine 4 kit: auto loot takes item by item (`hold` with `loot=`, the `remove` line's options).
+- Chrome kit: a game's own auto loot follows the tab's choices (`hold` with `loot=` or `type=`).
+- Unreal kit: auto loot takes item by item (`each` with `loot=`), things lying around as well as the bags a game keeps natively.
+
 ### Changed
 
 - The same option has the same name in every game; its value, shortcut and pin follow.

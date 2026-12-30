@@ -319,6 +319,11 @@ struct Hold {
     std::uint8_t bits = 0; // bit:<n>[,<n>...]: only those bits of the byte set (value 1); 0 for a whole value
     bool menuOpen = false; // +menuopen: held only while the menu is open too
     std::optional<std::uint32_t> off; // off=: given back when the game held the line's value already
+    // loot= or type= (the chrome kit's): one of the game's own auto loot settings, held as the Auto loot page says while that
+    // is on: `on`; `distance`, a float; a source's word (xm::loot::kSources); or a type of items ('_' written for a space).
+    std::string loot, type;
+    static constexpr std::string_view kLootOn = "on", kLootDistance = "distance";
+    bool autoLoot() const { return !loot.empty() || !type.empty(); }
 };
 
 // A holdmax line: ints in a row kept at their most, each one's read `max` bytes further.

@@ -3,6 +3,7 @@
 
 #include "red3/manifest.hpp"
 
+#include "core/loot_rules.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 
@@ -29,7 +30,6 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"position", &Manifest::position},
     {"world", &Manifest::world},
     {"teleport", &Manifest::teleport},
-    {"inventory", &Manifest::inventory},
     {"bindings", &Manifest::bindings},
     {"texts", &Manifest::texts},
     {"give", &Manifest::give},
@@ -177,6 +177,79 @@ bool parseCallEach(const std::string& payload, std::size_t open, const std::stri
                         : positiveNumber(near, each.within);
 }
 
+// The things' flags of an option ("locked,!enabled,fact#"); false when one has no name.
+bool parseFlags(const std::string& text, std::vector<CallEach::Flag>& flags)
+{
+    if (text.empty())
+        return true; // the option is not given
+    const auto parts = syntax::commaParts(text);
+    if (!parts)
+        return false;
+    for (std::string_view part : *parts) {
+        CallEach::Flag flag;
+        if ((flag.negate = part.starts_with('!')))
+            part.remove_prefix(1);
+        if ((flag.counted = part.ends_with('#')))
+            part.remove_suffix(1);
+        if (part.empty())
+            return false;
+        flags.push_back({std::string(part), flag.negate, flag.counted});
+    }
+    return true;
+}
+
+// A holdeach row's loot options into `each`; false when they do not go together.
+bool parseLoot(const syntax::Row& row, CallEach& each)
+{
+    const std::string source = row.option("loot");
+    each.from = row.option("from");
+    if (source.empty())
+        return each.from.empty() && row.option("owned").empty() && row.option("skip").empty();
+    each.source = loot::sourceNamed(source);
+    return each.source && !each.from.empty() && !each.things.classes.empty() && parseFlags(row.option("owned"), each.owned) &&
+           parseFlags(row.option("skip"), each.skipped);
+}
+
+// The items line: hexadecimal numbers, each whole: the array's offset, an item's size, its name's and quantity's offsets;
+// for auto loot, all three of its options too.
+std::optional<ItemLayout> itemLayout(const syntax::Setting& line)
+{
+    ItemLayout layout;
+    const std::vector<std::string>& words = line.words;
+    if (words.size() != 4 || !line.flags.empty() || !hexNumber(words[0], layout.array) || !hexNumber(words[1], layout.size) || !hexNumber(words[2], layout.name) ||
+        !hexNumber(words[3], layout.quantity) || layout.size == 0)
+        return std::nullopt;
+    if (line.options.empty())
+        return layout;
+    const bool all = line.options.size() == 3 && hexNumber(line.option("id"), layout.id) && hexNumber(line.option("category"), layout.category) &&
+                     hexNumber(line.option("tags"), layout.tags);
+    return all && layout.id ? std::optional(layout) : std::nullopt;
+}
+
+// The inventory line's options, how auto loot takes; nothing when they do not say it.
+std::optional<LootCalls> lootCalls(const syntax::Setting& line)
+{
+    LootCalls loot{.weight = line.option("weight"), .quality = line.option("quality"), .grades = syntax::listed(line, "grades"),
+                   .graded = syntax::listed(line, "graded"), .left = syntax::listed(line, "leaves"), .combat = line.option("combat")};
+    std::vector<ScriptCall> take, full;
+    if (!parseCalls(line.option("take"), take) || take.size() != 1 || !std::ranges::contains(take[0].arguments, "{item}"))
+        return std::nullopt;
+    loot.take = take[0];
+    if (const std::string asked = line.option("full"); !asked.empty()) { // "player.HasEffect(Kind)"
+        const std::size_t dot = asked.rfind('.', asked.find('('));
+        if (dot == 0 || dot == std::string::npos || !parseCalls(asked.substr(dot + 1), full) || full.size() != 1)
+            return std::nullopt;
+        loot.fullOf = asked.substr(0, dot);
+        loot.full = full[0];
+    }
+    for (const auto& [name, list] : {std::pair{"grades", &loot.grades}, std::pair{"graded", &loot.graded}, std::pair{"leaves", &loot.left}})
+        if (list->empty() && line.options.contains(name))
+            return std::nullopt; // "a,,b"
+    if (loot.quality.empty() != loot.grades.empty() || loot.quality.empty() != loot.graded.empty())
+        return std::nullopt; // a quality nobody can name, or that is for nothing
+    return loot;
+}
+
 // What the lines naming things (`key`: mark, holdeach) need of the others; "" when it is all there.
 std::string missingFor(const Manifest& manifest, const MarkLine& things, const std::string& key)
 {
@@ -208,6 +281,10 @@ std::string crossLineError(const Manifest& manifest)
             return "holdeach near= needs the position line: where the character stands";
         if (std::string missing = missingFor(manifest, each.things, "holdeach"); !missing.empty())
             return missing;
+        if (each.source && (!manifest.loot || !manifest.items.id))
+            return "holdeach loot= needs the inventory line's take= and the items line's id=, category= and tags=";
+        if (each.source && std::ranges::any_of(manifest.callEaches, [&](const CallEach& other) { return !other.source && other.things.label == each.things.label; }))
+            return "holdeach " + each.things.label + ": a line without loot= has the auto loot lines' label";
     }
     if (!manifest.remove.empty() && manifest.inventory.empty())
         return "the remove line needs the inventory line: it acts on the Inventory page";
@@ -397,19 +474,20 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             } while (!pairs.empty());
         } else if (key == "holdeach") {
             constexpr const char* usage = "holdeach <label> <array> [if <bool property>] <float property>=<float property>, or "
-                                          "holdeach <label> [near=<metres>] <array, or classes [if|unless <condition>]> <Method>([arguments])[; ...]";
-            const auto row = syntax::row(rest, syntax::Pages::Player, {"near"}, {}, why);
+                                          "holdeach <label> [near=<metres>] [loot=<ground|bodies|plants|chests> from=<inventory> [owned=<flags>] [skip=<flags>]] "
+                                          "<array, or classes [if|unless <condition>]> <Method>([arguments])[; ...]";
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"near", "loot", "from", "owned", "skip"}, {}, why);
             if (!row)
                 return said(usage);
             const std::string near = row->option("near");
             if (const std::size_t open = row->payload.find('('); open != std::string::npos) { // methods called
                 CallEach each{.things = {.label = row->label}};
-                if (!parseCallEach(row->payload, open, near, each))
+                if (!parseCallEach(row->payload, open, near, each) || !parseLoot(*row, each))
                     return bad(usage);
                 manifest.callEaches.push_back(std::move(each));
                 continue;
             }
-            if (!near.empty())
+            if (!row->options.empty())
                 return bad(usage);
             std::istringstream words(row->payload);
             std::vector<std::string> parts;
@@ -587,12 +665,28 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("health <manager> <stats> <kind> <size> <current> <most> <kind at> [posture=<kind>@<property>], the four before it in "
                            "hexadecimal");
         } else if (key == "items") {
-            // Four hexadecimal numbers, each whole: the array's offset, an item's size, its name's and quantity's offsets.
-            ItemLayout layout;
-            std::istringstream words(rest);
-            if (!hexWords(words, {&layout.array, &layout.size, &layout.name, &layout.quantity}) || layout.size == 0)
-                return bad("items <array offset> <item size> <name offset> <quantity offset>, in hexadecimal");
-            manifest.items = layout;
+            constexpr const char* usage = "items <array offset> <item size> <name offset> <quantity offset> "
+                                          "[id=<offset> category=<offset> tags=<offset>], in hexadecimal";
+            const auto offsets = syntax::setting(rest, why);
+            if (!offsets)
+                return said(usage);
+            const auto layout = itemLayout(*offsets);
+            if (!layout)
+                return bad(usage);
+            manifest.items = *layout;
+        } else if (key == "inventory") {
+            constexpr const char* usage = "inventory <path> [take=\"<Method>({to}, {item}, {count})\" [weight=<Method>] [quality=<Method> grades=<names> graded=<groups>] "
+                                          "[leaves=<tags>] [combat=<flag>] [full=<path>.<Method>(<arguments>)]]";
+            const auto bag = syntax::setting(rest, why);
+            if (!bag)
+                return said(usage);
+            static const std::set<std::string_view> kOptions{"take", "weight", "quality", "grades", "graded", "leaves", "combat", "full"};
+            if (bag->words.size() != 1 || !bag->flags.empty() ||
+                std::ranges::any_of(bag->options, [](const auto& option) { return !kOptions.contains(option.first); }))
+                return bad(usage);
+            manifest.inventory = bag->words[0];
+            if (!bag->options.empty() && !(manifest.loot = lootCalls(*bag)))
+                return bad(usage);
         } else {
             return bad("unknown line " + key);
         }

@@ -107,6 +107,29 @@ std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t obj
     return host.read(at + static_cast<std::uintptr_t>(offsets.back()), &number, sizeof number) ? std::optional(number) : std::nullopt;
 }
 
+std::string numberedName(const PwHost& host, std::int32_t number, const xm::NumberedText& text)
+{
+    constexpr std::int32_t kLongest = 128; // characters: an id
+    if (number <= 0)
+        return {};
+    const std::uintptr_t header = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + static_cast<std::uintptr_t>(text.table);
+    std::uintptr_t entries = 0, characters = 0;
+    std::int32_t count = 0, length = 0;
+    if (!host.read(header, &entries, sizeof entries) || !host.read(header + sizeof entries, &count, sizeof count) || number >= count)
+        return {};
+    const std::uintptr_t entry = entries + static_cast<std::uintptr_t>(number) * static_cast<std::uintptr_t>(text.stride);
+    if (!host.read(entry, &characters, sizeof characters) || !host.read(entry + sizeof characters, &length, sizeof length) ||
+        length <= 0 || length > kLongest)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    if (!host.read(characters, wide.data(), wide.size() * sizeof(wchar_t)))
+        return {};
+    std::string id;
+    for (const wchar_t c : wide)
+        id += c < 0x80 ? static_cast<char>(c) : '?'; // an id is plain ASCII: any other names nothing
+    return id;
+}
+
 std::vector<std::uintptr_t> tableEntries(const PwHost& host, std::uintptr_t header, std::int32_t stride)
 {
     constexpr std::int32_t kMostEntries = 4096; // more: not a table's count
@@ -236,6 +259,31 @@ struct ArrayHeader {
     std::int32_t count, max;
 };
 } // namespace
+
+std::optional<float> numberOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path)
+{
+    const auto at = fieldAt(ue, host, object, path);
+    if (!at)
+        return std::nullopt;
+    const auto read = [&]<typename Number>(Number number, std::uintptr_t address) {
+        return host.read(address, &number, sizeof number) ? std::optional(static_cast<float>(number)) : std::nullopt;
+    };
+    const std::string& type = at->field.type;
+    if (type == "StructProperty")
+        return read(float{}, at->address + xm::unreal::kAttributeCurrentValue);
+    if (type == "FloatProperty")
+        return read(float{}, at->address);
+    return type == "DoubleProperty" ? read(double{}, at->address) : read(std::int32_t{}, at->address);
+}
+
+std::optional<bool> boolAt(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field)
+{
+    constexpr std::uint8_t kWholeByte = 0xFF;
+    std::uint8_t byte = 0;
+    if (!host.read(address + static_cast<std::uintptr_t>(field.boolByte), &byte, 1))
+        return std::nullopt;
+    return (byte & (field.boolMask ? field.boolMask : kWholeByte)) != 0;
+}
 
 std::vector<std::string> pathSteps(std::string_view path)
 {

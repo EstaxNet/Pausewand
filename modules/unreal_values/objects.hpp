@@ -68,6 +68,9 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
 // engine does not describe); none when a pointer leads nowhere.
 std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets);
 
+// The text of that number in the executable's table (a title kept out of reflection), "" if none.
+std::string numberedName(const PwHost& host, std::int32_t number, const xm::NumberedText& text);
+
 // Where each entry of a table out of reflection is, its header (data, count) at `header`; none when it reads as no table.
 std::vector<std::uintptr_t> tableEntries(const PwHost& host, std::uintptr_t header, std::int32_t stride);
 
@@ -85,6 +88,12 @@ struct FieldAt {
     xm::unreal::Field field;
 };
 std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
+
+// The number a path of fields ends at: an attribute (its current value), a float, a double, else an int; none if unread.
+std::optional<float> numberOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
+// A bool field's value, its place given without the byte its bit is in; none if unread. Its whole byte when its bit was not
+// read: not for one sharing its byte with others.
+std::optional<bool> boolAt(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field);
 
 // A manifest's path of fields joined by dots ("Sets[].Items[].MostHeld"): its steps, in order.
 std::vector<std::string> pathSteps(std::string_view path);

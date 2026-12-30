@@ -53,6 +53,11 @@
 //     hold [world] <label> near=<metres> [every=<ms>] [each=<words>] <query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls>   its calls
 //                                            run for each thing found that close to the character, named as a mark line's:
 //                                            $each in them; nothing kept from one run to the next, no off calls
+//     hold <label> near=<metres> loot=<ground|bodies|plants|chests> [owned=<Getter>] <query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls>
+//                                            the Auto loot page: its calls, {item} and {count}, for each item the player's
+//                                            choices let through of what those things hold ($each); near= the distance at
+//                                            first; owned= the getter true when taking is stealing; as many lines as there
+//                                            are places to take from, all of one label
 //     choice [world] <label> <options> <on calls> / <off calls>   a choice on the Player page, or the World page, among
 //                                            factors ("1,1.5,2,3": shown ×1, ×1.5..., the first 1) or amounts added
 //                                            ("+0,50,100": shown +0, +50..., the first 0). The first is the game's own:
@@ -107,10 +112,16 @@
 //     give <calls>                           gives {count} of the item {key} (its record's TweakDBID, 0x...); with
 //                                            group lines, the Add items page: TweakDB's item records, named in the
 //                                            game's language
-//     remove <calls>                         takes {count} of the carried item {item} (its gameItemID, 0x...): with
-//                                            give, the Inventory page, what the character carries
+//     remove [leaves=<tag>,...] [graded=<group>,...] [value=<call>] [combat=<calls>] [full=<calls>] <calls>
+//                                            takes {count} of the carried item {item} (its gameItemID, 0x...): with give, the
+//                                            Inventory page, what the character carries. For the Auto loot page: the tags of
+//                                            the items never taken, the groups whose quality counts, what $item (its
+//                                            gameItemData) sells for, and true (not 0) in a fight, or while too much is
+//                                            carried (no space in these calls)
 //     group <item type> <group>              the items of a gamedataItemType ("Wea_AssaultRifle") filed under
-//                                            <group> on the Add items page; an item of a type no line names is left out
+//                                            <group> on the Add items page; an item of a type no line names is left out.
+//                                            A record's name ("Items.x", with a dot) instead of a type: auto loot files
+//                                            that one item so, Add items does not list it
 //     gold <call>                            adds {count} money: the Player page's Gold to add
 //     amount [world] <label> default=<amount> <calls>   an amount typed on the Player page, or the World page, run
 //                                            with {count} at each Enter
@@ -137,6 +148,7 @@
 //
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
 
+#include "core/loot_rules.hpp"
 #include "core/manifest_syntax.hpp"
 
 #include <array>
@@ -178,11 +190,14 @@ struct Line {
     std::string items;  // a button's items=: a group of the Add items page, its calls run for each of its records ({key})
     std::string pick;   // a button's pick= (syntax::knownPick): one option of that choice row rather than a row
     bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
+    std::optional<std::size_t> source; // a hold's loot= (loot::kSources): a line of the Auto loot page, not a switch
+    std::string owned;  // with loot=: the Bool getter true when taking from the thing is stealing; "" never
     float within = 0;   // a hold's near=, in metres: its calls run for each of `things` within it, kEachThing the thing; 0 none
     Things things;
 };
 
 inline constexpr std::string_view kEachThing = "$each"; // in a hold's calls with near=: the thing they run for
+inline constexpr std::string_view kEachItem = "$item";  // in the remove line's value= calls: the item, held by $each
 
 // A choice's on calls for its option of that value, its {factor}, {bonus}, {inverse} and {inverse100}, or {amount}, filled
 // in.
@@ -222,6 +237,13 @@ struct MapPins {
     std::vector<syntax::PinKind> kinds; // their types: variants without "Variant"
 };
 
+// The remove line's options, for the Auto loot page.
+struct LootRules {
+    std::vector<std::string> leaves, graded; // the tags of the items never taken; the groups whose quality counts
+    std::string value;                       // calls: what kEachItem sells for; "" not told
+    std::string combat, full;                // calls: true in a fight, true while too much is carried; "" not told
+};
+
 struct Manifest : syntax::ManifestHeader {
     std::optional<WorldMap> worldMap; // the worldmap line and its map mesh and map blocks lines
     std::optional<MapPins> mapPins;   // the map pins line and its map pin lines
@@ -235,6 +257,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<InMenu> inMenus;
     std::string addresses, gold, speed, position, teleport,
         fov, setFov, give, remove, freeCamera, bindings, fly, facing, summon, summonCharacter;
+    LootRules loot;
     std::vector<Line> calls, worldCalls, amounts, worldAmounts;
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> choices, worldChoices; // call: the on calls, {factor}, {bonus} or {amount} in them
@@ -242,7 +265,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<Line> shows;             // call: the calls whose last result is shown
     std::vector<Line> summonRows;        // the Summon page's own tiles (summon lines)
     std::vector<MarkLine> marks;         // the Overlay page's switches
-    std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group
+    std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group; a record ("Items.x") -> auto loot's
 };
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);

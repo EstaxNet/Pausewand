@@ -21,4 +21,7 @@ namespace eaches {
 // Adds a switch per label to `page` and starts applying them through `holder`, which outlives the module.
 void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm::ManifestEach>& lines, objects::Finder object, PwPage* page);
 
+// "Loot around me": the lines with loot= look once at all there is around. Any thread, after start.
+void lootAround();
+
 } // namespace eaches

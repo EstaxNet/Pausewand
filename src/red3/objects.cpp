@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -195,23 +196,34 @@ bool isNamePool(std::uintptr_t entries)
     return true;
 }
 
-// Where an object keeps that property, 0 if its class has none.
-std::uintptr_t propertyAt(std::uintptr_t object, std::string_view name)
+// The property of that name of an object's class, 0 if it has none.
+std::uintptr_t propertyNamed(std::uintptr_t object, std::string_view name)
 {
     const std::uintptr_t cls = pointerAt(object + kClassAt);
     const std::optional<Array> properties = cls ? arrayAt(cls + kPropertiesAt, kMostProperties) : std::nullopt;
-    if (!properties)
-        return 0;
-    for (std::uint32_t i = 0; i < properties->count; ++i) {
+    for (std::uint32_t i = 0; properties && i < properties->count; ++i) {
         const std::uintptr_t property = pointerIn(*properties, i);
         std::uint32_t index = 0;
-        std::uint64_t place = 0;
-        if (!readAt(property + kPropertyNameAt, index) || !named(index, name) || !readAt(property + kPropertyPlaceAt, place))
-            continue;
-        const std::uintptr_t base = (place >> 32) & kScriptProperty ? pointerAt(object + kScriptBlockAt) : object;
-        return base ? base + static_cast<std::uint32_t>(place) : 0;
+        if (readAt(property + kPropertyNameAt, index) && named(index, name))
+            return property;
     }
     return 0;
+}
+
+// Where an object keeps that property of its class, 0 without one. No name read: no lock needed.
+std::uintptr_t keptAt(std::uintptr_t object, std::uintptr_t property)
+{
+    std::uint64_t place = 0;
+    if (!property || !readAt(property + kPropertyPlaceAt, place))
+        return 0;
+    const std::uintptr_t base = (place >> 32) & kScriptProperty ? pointerAt(object + kScriptBlockAt) : object;
+    return base ? base + static_cast<std::uint32_t>(place) : 0;
+}
+
+// Where an object keeps the property of that name, 0 if its class has none.
+std::uintptr_t propertyAt(std::uintptr_t object, std::string_view name)
+{
+    return keptAt(object, propertyNamed(object, name));
 }
 
 // The x, y, z a transform points to (an entity's place), numbers each; false if not.
@@ -376,21 +388,26 @@ std::uintptr_t listedObject(const Array& list, std::uint32_t index)
     return objectOf(pointerIn(list, index));
 }
 
-// Each item of the inventory component `object`, its name's index and its quantity; false if its array cannot be read.
+// Where each item of the inventory component `object` is; false if its array cannot be read.
+template <class Each>
+bool eachItemAt(std::uintptr_t object, const ItemLayout& items, Each each)
+{
+    const std::optional<Array> array = items.size ? arrayAt(object + items.array, kMostItems) : std::nullopt;
+    for (std::uint32_t i = 0; array && i < array->count; ++i)
+        each(array->items + std::uintptr_t{i} * items.size);
+    return array.has_value();
+}
+
+// Each item's name's index and its quantity; false as eachItemAt.
 template <class Each>
 bool eachItem(std::uintptr_t object, const ItemLayout& items, Each each)
 {
-    const std::optional<Array> array = items.size ? arrayAt(object + items.array, kMostItems) : std::nullopt;
-    if (!array)
-        return false;
-    for (std::uint32_t i = 0; i < array->count; ++i) {
-        const std::uintptr_t at = array->items + std::uintptr_t{i} * items.size;
+    return eachItemAt(object, items, [&](std::uintptr_t at) {
         std::uint32_t index = 0;
         std::int32_t quantity = 0;
         if (readAt(at + items.name, index) && readAt(at + items.quantity, quantity))
             each(index, quantity);
-    }
-    return true;
+    });
 }
 
 // The quantity of an item in the inventory component `object`, its stacks added.
@@ -570,7 +587,7 @@ namespace {
 constexpr std::uintptr_t kBaseClassAt = 0x10, kFunctionsAt = 0x48, kFunctionNameAt = 0x10, kReturnAt = 0x20, kParametersAt = 0x28, kDestroyedAt = 0x40, kBlockSizeAt = 0x58;
 constexpr std::uintptr_t kCodeAt = 0x88, kCodeSizeAt = 0x90; // its bytecode: a native method has none
 constexpr std::uintptr_t kPropertyTypeAt = 8;
-constexpr std::size_t kTypeSizeSlot = 2, kConstructSlot = 11, kDestroySlot = 12, kReleaseSlot = 15, kParseSlot = 18;
+constexpr std::size_t kTypeNameSlot = 1, kTypeSizeSlot = 2, kConstructSlot = 11, kDestroySlot = 12, kCopySlot = 14, kReleaseSlot = 15, kParseSlot = 18;
 constexpr std::uint32_t kMostFunctions = 10000, kMostParameters = 64, kLargestBlock = 0x10000;
 constexpr int kMostBases = 64;
 constexpr std::size_t kSpare = 16; // bytes after a block handed to the engine: never empty, nor written past its end
@@ -647,8 +664,8 @@ std::optional<Placed> placedIn(std::vector<std::uint8_t>& block, const Array& pr
     return placed;
 }
 
-// `function` called with its parameters in `block`, its result made for it and dropped.
-void callWith(Call call, std::uintptr_t function, std::uintptr_t object, std::vector<std::uint8_t>& block)
+// `function` called with its parameters in `block`, its result made for it and dropped, its first four bytes in `first`.
+void callWith(Call call, std::uintptr_t function, std::uintptr_t object, std::vector<std::uint8_t>& block, std::uint32_t* first)
 {
     const std::uintptr_t returned = pointerAt(function + kReturnAt);
     if (!returned) {
@@ -658,12 +675,39 @@ void callWith(Call call, std::uintptr_t function, std::uintptr_t object, std::ve
     std::vector<std::uint8_t> result(std::min(typeCall<std::uint32_t>(returned, kTypeSizeSlot), kLargestBlock) + kSpare);
     typeCall<void>(returned, kConstructSlot, result.data());
     call(function, object, block.data(), result.data());
+    if (first)
+        std::memcpy(first, result.data(), sizeof *first); // kSpare: there are always four
     typeCall<void>(returned, kDestroySlot, result.data());
 }
 
+// What an auto loot call's arguments stand for: {to} the value of a property of the same type, {item} an item's own number.
+struct Given {
+    std::uintptr_t to = 0, toProperty = 0; // where the value is kept now, and its property
+    std::uint32_t item = 0;
+};
+
+// `argument` made in a parameter's place when it stands for something; nothing when it does not, false when it cannot be.
+std::optional<bool> giveArgument(std::uintptr_t property, std::uint8_t* at, std::string_view argument, const Given& given)
+{
+    if (argument == "{to}") { // by the type's own copy, which counts one more reference: the same type or nothing
+        if (!given.to || pointerAt(property + kPropertyTypeAt) != pointerAt(given.toProperty + kPropertyTypeAt))
+            return false;
+        typeCall<void>(property, kCopySlot, at, given.to);
+        return true;
+    }
+    if (argument == "{item}") {
+        if (typeCall<std::uint32_t>(property, kTypeSizeSlot) != sizeof given.item)
+            return false;
+        std::memcpy(at, &given.item, sizeof given.item);
+        return true;
+    }
+    return std::nullopt;
+}
+
 // One call of `function` (functionOf's for the line, 0: none), on the game's thread, as the console's executor makes its own;
-// "" when made, else why not.
-std::string callOne(Call call, std::uintptr_t function, std::uintptr_t object, const ScriptCall& line)
+// "" when made, else why not. `returned`: the first four bytes of what it gives back.
+std::string callOne(Call call, std::uintptr_t function, std::uintptr_t object, const ScriptCall& line, const Given& given = {},
+                    std::uint32_t* returned = nullptr)
 {
 #pragma pack(push, 4)
     struct Text { // the engine's string: its characters, their count with the final zero
@@ -690,16 +734,38 @@ std::string callOne(Call call, std::uintptr_t function, std::uintptr_t object, c
         typeCall<void>(property, kConstructSlot, at);
         if (i < line.arguments.size()) {
             const Text text{line.arguments[i].c_str(), static_cast<std::uint32_t>(line.arguments[i].size() + 1)};
-            if (!typeCall<bool>(property, kParseSlot, at, &text) && unread.empty())
+            const std::optional<bool> stood = giveArgument(property, at, line.arguments[i], given);
+            if (!(stood ? *stood : typeCall<bool>(property, kParseSlot, at, &text)) && unread.empty())
                 unread = std::format("{}: {} is not a value of its parameter {}", line.method, line.arguments[i], i + 1);
         }
     }
     if (unread.empty())
-        callWith(call, function, object, block);
+        callWith(call, function, object, block, returned);
     for (const auto& [property, at] : *released)
         typeCall<void>(property, kReleaseSlot, at);
     return unread;
 }
+
+// An object found on another thread, to call on the game's: its class and its handle's data then. Not there(): passed over.
+struct Target {
+    std::uintptr_t object = 0, cls = 0, handle = 0;
+    std::vector<std::uintptr_t> functions; // one per call: found with the object, the game's thread never waits on g_lock
+
+    static std::uintptr_t handleOf(std::uintptr_t object)
+    {
+        const std::uintptr_t handle = pointerAt(object + kHandleObjectAt);
+        return handle && pointerAt(handle + kHandleObjectAt) == object ? handle : 0;
+    }
+    // Under g_lock, as functionOf. `methods`: an empty one has no function.
+    static Target of(std::uintptr_t object, const std::vector<ScriptCall>& methods)
+    {
+        Target target{object, pointerAt(object + kClassAt), handleOf(object), {}};
+        for (const ScriptCall& line : methods)
+            target.functions.push_back(line.method.empty() ? 0 : functionOf(target.cls, line.method));
+        return target;
+    }
+    bool there() const { return cls && handle && pointerAt(object + kClassAt) == cls && handleOf(object) == handle; }
+};
 
 } // namespace
 
@@ -710,24 +776,11 @@ bool callEach(const std::vector<std::uintptr_t>& objects, const std::vector<Scri
         why = "the engine's script call was not found in the game's code";
         return false;
     }
-    struct Target {
-        std::uintptr_t object = 0, cls = 0, handle = 0; // its class and its handle's data now: still the same at the tick, or passed over
-        std::vector<std::uintptr_t> functions;          // one per call: found here, the game's thread never waits on g_lock
-        bool there() const { return cls && handle && pointerAt(object + kClassAt) == cls && handleOf(object) == handle; }
-        static std::uintptr_t handleOf(std::uintptr_t object)
-        {
-            const std::uintptr_t handle = pointerAt(object + kHandleObjectAt);
-            return handle && pointerAt(handle + kHandleObjectAt) == object ? handle : 0;
-        }
-    };
     std::vector<Target> targets;
     {
         std::lock_guard lock(g_lock); // the names' caches
-        for (const std::uintptr_t object : objects) {
-            Target& target = targets.emplace_back(object, pointerAt(object + kClassAt), Target::handleOf(object));
-            for (const ScriptCall& line : calls)
-                target.functions.push_back(functionOf(target.cls, line.method));
-        }
+        for (const std::uintptr_t object : objects)
+            targets.push_back(Target::of(object, calls));
     }
     bool started = false; // a fault in a call ends the job, not run again either
     std::string failed;   // the first failure; the other objects are called all the same
@@ -745,6 +798,153 @@ bool callEach(const std::vector<std::uintptr_t>& objects, const std::vector<Scri
     if (ran)
         why = failed;
     return started;
+}
+
+namespace {
+
+// A property read as true or not (CallEach::Flag); one the object lacks says nothing.
+bool flagHolds(std::uintptr_t object, const CallEach::Flag& flag)
+{
+    const std::uintptr_t at = propertyAt(object, flag.property);
+    std::uint8_t set = 0;
+    std::uint32_t count = 0;
+    if (!at || !(flag.counted ? readAt(at + kArrayCountAt, count) : readAt(at, set)))
+        return false;
+    // A text's count has its final zero: one alone is an empty one. shortcut: an array of one thing reads as empty too,
+    // until a line needs an array here.
+    return (flag.counted ? count > 1 : set != 0) != flag.negate;
+}
+
+// Whether a script function gives back a value of that type ("Float").
+bool gives(std::uintptr_t function, std::string_view type)
+{
+    const std::uintptr_t returned = function ? pointerAt(function + kReturnAt) : 0;
+    std::uint32_t name = 0;
+    return returned && readAt(typeCall<std::uintptr_t>(returned, kTypeNameSlot), name) && named(name, type);
+}
+
+// An item of a thing's, as read in place.
+struct Lot {
+    LootItem item;
+    std::uint32_t id = 0;
+    std::int32_t count = 0;
+};
+
+std::vector<Lot> lotsOf(std::uintptr_t inventory, const ItemLayout& items)
+{
+    constexpr std::uint32_t kMostTags = 256;
+    std::vector<Lot> lots;
+    eachItemAt(inventory, items, [&](std::uintptr_t at) {
+        Lot lot;
+        std::uint32_t name = 0, category = 0;
+        if (!readAt(at + items.name, name) || !readAt(at + items.category, category) || !readAt(at + items.id, lot.id) ||
+            !readAt(at + items.quantity, lot.count) || lot.count <= 0)
+            return;
+        const std::optional<Array> tags = arrayAt(at + items.tags, kMostTags);
+        if (!tags) // a quest's item could not be told: left
+            return;
+        lot.item.name = textOf(name), lot.item.category = textOf(category);
+        for (std::uint32_t i = 0; i < tags->count; ++i)
+            if (std::uint32_t tag = 0; readAt(tags->items + sizeof tag * i, tag))
+                lot.item.tags.push_back(textOf(tag));
+        lots.push_back(std::move(lot));
+    });
+    return lots;
+}
+
+} // namespace
+
+bool anyFlag(std::uintptr_t object, const std::vector<CallEach::Flag>& flags)
+{
+    std::lock_guard lock(g_lock);
+    return installed() && std::ranges::any_of(flags, [&](const CallEach::Flag& flag) { return flagHolds(object, flag); });
+}
+
+std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const CallEach& line, const LootCalls& calls, std::string_view bag,
+                           const ItemLayout& items, bool stopFull, const std::function<bool(const LootItem&)>& takes, std::string& why)
+{
+    const Call call = scriptCall(); // before g_lock, as callEach
+    if (!call) {
+        why = "the engine's script call was not found in the game's code";
+        return std::nullopt;
+    }
+    enum : std::size_t { kTake, kWeight, kQuality }; // the order of an inventory's methods
+    const std::vector<std::string> ofItem{"{item}"};
+    const std::vector<ScriptCall> methods{calls.take, {calls.weight, ofItem}, {calls.quality, ofItem}};
+    struct From {
+        Target thing, inventory;
+        std::vector<Lot> lots;
+    };
+    std::vector<From> all;
+    Target owner, carrier; // whose property the character's inventory is, who is asked whether it carries too much
+    std::uintptr_t bagProperty = 0;
+    {
+        std::lock_guard lock(g_lock); // the names' caches
+        const std::vector<std::string_view> names = split(bag, ".");
+        owner = Target::of(installed() ? walk(names, names.size() - 1) : 0, {});
+        bagProperty = propertyNamed(owner.object, names.back());
+        if (stopFull && !calls.fullOf.empty())
+            carrier = Target::of(objectAt(calls.fullOf), {calls.full});
+        for (const std::uintptr_t thing : things) {
+            From from{Target::of(thing, line.calls), Target::of(objectOf(pointerAt(propertyAt(thing, line.from))), methods), {}};
+            from.lots = lotsOf(from.inventory.object, items);
+            std::erase_if(from.lots, [&](const Lot& lot) { return !takes(lot.item); });
+            if (from.lots.empty())
+                continue;
+            if ((!calls.weight.empty() && !gives(from.inventory.functions[kWeight], "Float")) ||
+                (!calls.quality.empty() && !gives(from.inventory.functions[kQuality], "Int32"))) {
+                why = calls.weight + ", " + calls.quality + ": not methods giving a number of the kind expected";
+                return std::nullopt;
+            }
+            all.push_back(std::move(from));
+        }
+        if (!all.empty() && !carrier.functions.empty() && !gives(carrier.functions[0], "Bool")) {
+            why = calls.full.method + ": no method giving a bool";
+            return std::nullopt;
+        }
+    }
+    Looted looted;
+    if (all.empty())
+        return looted;
+    bool started = false;
+    std::string failed; // the first failure; the rest is taken all the same
+    const auto made = [&](const std::string& error) {
+        if (failed.empty())
+            failed = error;
+        return error.empty();
+    };
+    const bool ran = runNative([&] {
+        started = true;
+        for (From& from : all) {
+            std::uint32_t full = 0;
+            if (carrier.there() && made(callOne(call, carrier.functions[0], carrier.object, calls.full, {}, &full)) && (full & 0xFF)) {
+                looted.full = true;
+                return;
+            }
+            const int before = looted.items;
+            for (Lot& lot : from.lots) {
+                if (!owner.there() || !from.thing.there() || !from.inventory.there()) // the one before may have ended it
+                    break;
+                const Given given{keptAt(owner.object, bagProperty), bagProperty, lot.id};
+                std::uint32_t weight = 0, quality = 0;
+                if (!calls.weight.empty() && made(callOne(call, from.inventory.functions[kWeight], from.inventory.object, methods[kWeight], given, &weight)))
+                    lot.item.weight = std::bit_cast<float>(weight) / static_cast<float>(lot.count);
+                if (!calls.quality.empty() && made(callOne(call, from.inventory.functions[kQuality], from.inventory.object, methods[kQuality], given, &quality)))
+                    lot.item.quality = static_cast<int>(quality);
+                if (!takes(lot.item))
+                    continue;
+                ScriptCall take = calls.take;
+                std::ranges::replace(take.arguments, "{count}", std::to_string(lot.count));
+                looted.items += made(callOne(call, from.inventory.functions[kTake], from.inventory.object, take, given));
+            }
+            for (std::size_t c = 0; looted.items > before && c < line.calls.size() && from.thing.there(); ++c)
+                if (!made(callOne(call, from.thing.functions[c], from.thing.object, line.calls[c])))
+                    break;
+        }
+    }, why, kNativeWaitMs);
+    if (ran)
+        why = failed;
+    return started ? std::optional(looted) : std::nullopt;
 }
 
 namespace {

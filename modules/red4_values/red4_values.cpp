@@ -15,6 +15,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/action_choice.hpp"
+#include "../common/auto_loot.hpp"
 #include "../common/clock.hpp"
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
@@ -470,6 +471,7 @@ std::mutex g_catalogLock;
 std::vector<CatalogItem> g_catalog;                         // under g_catalogLock
 std::map<std::uint64_t, CatalogItem> g_named;               // every named item of a group, by record (under g_catalogLock)
 bool g_catalogRead = false;                                 // under g_catalogLock
+std::unordered_map<std::uint64_t, std::string_view> g_groupOf; // every record's group (written by the worker, which the game's thread keeps waiting as it reads)
 std::vector<CarriedItem> g_carried;                         // as last read (under g_catalogLock)
 std::map<std::string, int> g_carriedByKey;                  // a catalog tile's key -> how many carried (under g_catalogLock)
 bool g_carriedRead = false;                                 // under g_catalogLock
@@ -800,15 +802,6 @@ void startOverlay(const PwHost* host)
     overlay::start(host, std::move(source));
 }
 
-// A carried item's gameItemID as the remove line takes it: its bytes in memory order, "0x...".
-std::string itemKey(const xm::red4::Bytes& id)
-{
-    std::string text = "0x";
-    for (const std::uint8_t byte : id)
-        text += std::format("{:02X}", byte);
-    return text;
-}
-
 using xm::modules::nowMs;
 
 // The game in front and the menu closed: the keys are the drivers'.
@@ -880,6 +873,12 @@ void readCatalog()
     std::map<std::pair<std::string, std::string>, const xm::red4::Item*> best;
     std::map<std::uint64_t, CatalogItem> named;
     for (const xm::red4::Item& item : items)
+        if (const auto group = groups.find(item.type); group != groups.end())
+            g_groupOf[item.id] = *group->second;
+    for (const auto& [name, group] : g_manifest->groups)
+        if (name.contains('.')) // one record named, not a type: it wins over its type's
+            g_groupOf[xm::red4::tweakDbId(name)] = group;
+    for (const xm::red4::Item& item : items)
         if (const auto group = groups.find(item.type); group != groups.end() && !item.name.empty()) {
             const xm::red4::Item*& kept = best[{*group->second, item.name}];
             if (!kept || item.quality > kept->quality || (item.quality == kept->quality && item.id < kept->id))
@@ -930,13 +929,92 @@ void readCarried()
         const auto named = g_named.find(item.record());
         if (named == g_named.end() || item.quantity <= 0)
             continue; // an item no group names: a quest's, a shard
-        g_carried.push_back({itemKey(item.id), named->second.title, named->second.group,
+        g_carried.push_back({item.item(), named->second.title, named->second.group,
                              details(named->second.kind, qualityOf(item), &item, named->second.description), named->second.key,
                              item.quantity, named->second.picture});
         g_carriedByKey[named->second.key] += item.quantity;
     }
     std::ranges::sort(g_carried, {}, [](const CarriedItem& item) { return std::tie(item.group, item.title, item.id); });
     g_carriedRead = true;
+}
+
+// ---- Auto loot (the hold lines with loot=): what the player's choices let through, item by item.
+
+xm::modules::AutoLootPage g_autoLoot;
+std::atomic<bool> g_lootAround{false}; // "Loot around me" pressed: one look, auto loot off too
+
+bool lootWanted()
+{
+    return std::ranges::any_of(g_manifest->holds, [](const xm::red4::Line& hold) { return hold.source.has_value(); }) &&
+           (g_lootAround || g_autoLoot.rules().on);
+}
+
+// Whether the remove line's combat= or full= calls answer true; false when there are none, or no answer.
+bool lootState(const std::string& calls, std::string_view name)
+{
+    static std::map<std::string, std::string, std::less<>> lastErrors; // worker only
+    return !calls.empty() && askNumber(calls, name, lastErrors[std::string(name)]).value_or(0) != 0;
+}
+
+// On the worker, once the character and the catalog (each item's group) are there.
+void applyAutoLoot()
+{
+    static std::chrono::steady_clock::time_point next; // worker only
+    const auto now = std::chrono::steady_clock::now();
+    const bool asked = g_lootAround;
+    if (!asked && now < next)
+        return;
+    next = now + kTogglesEvery;
+    if (g_groupOf.empty()) // read a moment later: "Loot around me" waits for it
+        return;
+    g_lootAround = false;
+    const xm::loot::Rules rules = g_autoLoot.rules();
+    const xm::red4::LootRules& told = g_manifest->loot;
+    if (!asked && (xm::red4::gamePaused(kCallWaitMs) || (!rules.inCombat && lootState(told.combat, "combat")) ||
+                   (!rules.whenFull && lootState(told.full, "full"))))
+        return;
+    const auto takes = [&](const xm::red4::Carried& found) {
+        const auto group = g_groupOf.find(found.record());
+        xm::loot::Item item{.type = group == g_groupOf.end() ? std::string_view(xm::loot::kOtherItems) : group->second};
+        if (found.price >= 0)
+            item.value = found.price;
+        if (found.weight >= 0)
+            item.weight = found.weight;
+        if (found.quality >= 0 && std::ranges::contains(told.graded, item.type))
+            item.grade = static_cast<int>(found.quality) + 1; // the rules' lowest is 1
+        return rules.takes(item);
+    };
+    int taken = 0;
+    static std::map<std::size_t, std::string> lastErrors; // worker only, by line
+    for (std::size_t i = 0; i < g_manifest->holds.size(); ++i) {
+        const xm::red4::Line& line = g_manifest->holds[i];
+        if (!line.source || !rules.sources[*line.source])
+            continue;
+        std::string out;
+        taken += xm::red4::loot({line.things, rules.distance, false, rules.theft ? "" : line.owned}, line.call, told, rules.leastValue > 0, takes, out).value_or(0);
+        if (!out.empty())
+            sayChanged(lastErrors[i], std::format("{}: {}", line.label, out));
+    }
+    if (asked && taken == 0)
+        g_host->notify(xm::tr(xm::modules::kNothingAround));
+}
+
+void addAutoLoot(const PwHost* host)
+{
+    xm::modules::LootOffer offer;
+    for (const xm::red4::Line& line : g_manifest->holds)
+        if (line.source)
+            offer.line(*line.source, !line.owned.empty(), line.within);
+    if (!offer.any())
+        return;
+    offer.typesOf(g_manifest->groups);
+    if (!g_manifest->loot.graded.empty())
+        offer.grades.assign(std::begin(kQualities), std::end(kQualities));
+    offer.value = !g_manifest->loot.value.empty();
+    offer.weight = true; // each item's own stat
+    offer.combat = !g_manifest->loot.combat.empty();
+    offer.full = !g_manifest->loot.full.empty();
+    g_autoLoot.add(host, std::move(offer), [] { g_lootAround = true; });
 }
 
 void fillCatalog(PwPage* page, void*)
@@ -1223,6 +1301,7 @@ void addItemPages(const PwHost* host)
         return;
     if (!g_manifest->remove.empty())
         xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, giveCarried, removeItems);
+    addAutoLoot(host);
     xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, giveItems);
 }
 
@@ -1531,7 +1610,7 @@ void pass()
     // The game asked once, and only while it ticks: at its start or in a load, each question would wait kCallWaitMs.
     const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted() ||
                         catalogWanted() || carriedWanted() || freeCameraWanted() || flyWanted() || vehiclesWanted() ||
-                        charactersWanted();
+                        charactersWanted() || lootWanted();
     const bool playing = g_manifest->title.empty() || g_atTitle == false;
     const bool ready = wanted && playing && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
     if (ready) {
@@ -1543,6 +1622,8 @@ void pass()
             readCatalog();
         if (carriedWanted())
             readCarried();
+        if (lootWanted())
+            applyAutoLoot();
         if (vehiclesWanted())
             loadGarage();
         if (charactersWanted())
@@ -1700,6 +1781,8 @@ void addSwitches(const PwHost* host, PwPage* page, const std::vector<xm::red4::L
         rows.emplace_back(&line, Kind::Choice);
     std::ranges::stable_sort(rows, {}, [](const auto& row) { return row.first->order; });
     for (const auto& [line, kind] : rows) {
+        if (line->source) // auto loot has its own page
+            continue;
         const bool held = kind == Kind::Hold || line->held; // a hold, or a choice with +hold
         Toggle& toggle = *g_toggles.emplace_back(std::make_unique<Toggle>());
         toggle.line = line;

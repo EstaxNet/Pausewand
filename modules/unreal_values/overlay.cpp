@@ -543,19 +543,7 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
 
 float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path)
 {
-    // The last field's kind: an attribute (FGameplayAttributeData: its current value), a float or an int.
-    const auto at = objects::fieldAt(ue, *g_host, object, path);
-    if (!at)
-        return 0;
-    float f = 0;
-    std::int32_t i = 0;
-    if (at->field.type == "StructProperty")
-        return readGame(at->address + xm::unreal::kAttributeCurrentValue, &f, 4) ? f : 0;
-    if (at->field.type == "FloatProperty")
-        return readGame(at->address, &f, 4) ? f : 0;
-    if (double d = 0; at->field.type == "DoubleProperty")
-        return readGame(at->address, &d, 8) ? static_cast<float>(d) : 0;
-    return readGame(at->address, &i, 4) ? static_cast<float>(i) : 0;
+    return objects::numberOf(ue, *g_host, object, path).value_or(0);
 }
 
 // A loot table's rows by name and its row structure, read once it is there (the holder's thread).
@@ -689,34 +677,10 @@ std::int32_t heldNumber(std::uintptr_t object, const xm::NumberedText& text)
     return objects::numberThrough(*g_host, object, text.path).value_or(0);
 }
 
-// The text of that number in the executable's table, "" if none.
-std::string numberedName(std::int32_t number, const xm::NumberedText& text)
-{
-    constexpr std::int32_t kLongest = 128; // characters: an id
-    if (number <= 0)
-        return {};
-    const std::uintptr_t header = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + static_cast<std::uintptr_t>(text.table);
-    std::uintptr_t entries = 0, characters = 0;
-    std::int32_t count = 0, length = 0;
-    if (!readGame(header, &entries, sizeof entries) || !readGame(header + sizeof entries, &count, sizeof count) || number >= count)
-        return {};
-    const std::uintptr_t entry = entries + static_cast<std::uintptr_t>(number) * static_cast<std::uintptr_t>(text.stride);
-    if (!readGame(entry, &characters, sizeof characters) || !readGame(entry + sizeof characters, &length, sizeof length) ||
-        length <= 0 || length > kLongest)
-        return {};
-    std::wstring wide(static_cast<std::size_t>(length), L'\0');
-    if (!readGame(characters, wide.data(), wide.size() * sizeof(wchar_t)))
-        return {};
-    std::string id;
-    for (const wchar_t c : wide)
-        id += c < 0x80 ? static_cast<char>(c) : '?'; // an id is plain ASCII: any other names nothing
-    return id;
-}
-
 // Whether the name of the object's number is one of these, separated by '|'.
 bool numberedOneOf(std::uintptr_t object, const xm::NumberedText& text, std::string_view names)
 {
-    const std::string name = numberedName(heldNumber(object, text), text);
+    const std::string name = objects::numberedName(*g_host, heldNumber(object, text), text);
     return !name.empty() && std::ranges::any_of(std::views::split(names, '|'), [&](auto part) { return std::string_view(part) == name; });
 }
 
@@ -725,7 +689,7 @@ std::uintptr_t numberedDefinition(std::int32_t number, const xm::NumberedText& t
 {
     if (const auto known = g_byNumber.find(number); known != g_byNumber.end())
         return known->second;
-    const std::string name = numberedName(number, text);
+    const std::string name = objects::numberedName(*g_host, number, text);
     if (name.empty())
         return 0; // not read: asked again at the next look
     const auto found = g_byTag.find(name);

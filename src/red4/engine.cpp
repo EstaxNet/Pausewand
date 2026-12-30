@@ -1279,6 +1279,14 @@ bool askGame(const std::function<void(std::uintptr_t rtti)>& question, int timeo
 
 } // namespace
 
+std::string Carried::item() const
+{
+    std::string text = "0x";
+    for (const std::uint8_t byte : id)
+        text += std::format("{:02X}", byte);
+    return text;
+}
+
 std::uint64_t Carried::record() const
 {
     std::uint64_t record = 0;
@@ -1409,38 +1417,48 @@ bool readEntryStates(const std::vector<std::uint32_t>& entries, std::vector<Entr
     return true;
 }
 
+// What a character or a thing holds (gameTransactionSystem.GetItemList of its handle `holder`), on the game's thread: `visit`
+// given each item and its gameItemData's handle, good during that call only; false and `error` when the game did not answer.
+static bool eachItem(std::uintptr_t rtti, const Bytes& holder, std::string& error,
+                     const std::function<void(const Carried& item, const Bytes& data)>& visit)
+{
+    std::uintptr_t klass = 0;
+    const std::uintptr_t system = rtti ? systemNamed(rtti, "gameTransactionSystem", klass) : 0;
+    const std::uintptr_t list = system ? classFunction(klass, nameHash("GetItemList")) : 0;
+    if (!list || half(list + kFuncParamCount) != 2) {
+        error = "no gameTransactionSystem.GetItemList";
+        return false;
+    }
+    // The list given to be filled (an out parameter): an empty DynArray, destroyed by its type once read.
+    std::vector<Value> values(2);
+    std::memcpy(values[0].data(), holder.data(), holder.size());
+    Bytes answer{};
+    const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[1].data());
+    const std::uintptr_t listType = word(pointers(word(list + kFuncParams), 2)[1]);
+    const bool listed = invoke(rtti, list, system, values, answer, error) && error.empty();
+    const std::uintptr_t entries = listed ? word(array) : 0;
+    const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
+    // The stats' gamedataStatType values, looked up once (the enum has thousands of names).
+    const std::uintptr_t statType = typeNamed(rtti, "gamedataStatType");
+    std::vector<std::optional<std::int64_t>> stats;
+    for (const auto& [name, field] : kCarriedStats)
+        stats.push_back(enumValue(statType, name));
+    for (std::uint32_t i = 0; entries && i < count; ++i) {
+        Bytes data{};
+        std::memcpy(data.data(), reinterpret_cast<const void*>(entries + i * kHandleSize), kHandleSize);
+        if (const std::optional<Carried> item = carriedOf(rtti, objectOf(data), stats))
+            visit(*item, data);
+    }
+    callVirtual(listType, kTypeDestruct, array); // filled even when the call then failed: freed either way
+    return listed;
+}
+
 bool readCarried(std::vector<Carried>& carried, std::string& error)
 {
     return readAtTick(error, [&](std::uintptr_t rtti) {
-        std::uintptr_t klass = 0;
-        const std::uintptr_t system = rtti ? systemNamed(rtti, "gameTransactionSystem", klass) : 0;
-        const std::uintptr_t list = klass ? classFunction(klass, nameHash("GetItemList")) : 0;
-        const std::optional<Bytes> player = system ? playerHandle(rtti, error) : std::nullopt;
-        if (!list || !player || half(list + kFuncParamCount) != 2) {
-            if (error.empty())
-                error = "no gameTransactionSystem.GetItemList";
-            return false;
-        }
-        // The list given to be filled (an out parameter): an empty DynArray, destroyed by its type once read.
-        std::vector<Value> values(2);
-        std::memcpy(values[0].data(), player->data(), player->size());
-        Bytes answer{};
-        const std::uintptr_t array = reinterpret_cast<std::uintptr_t>(values[1].data());
-        const std::uintptr_t listType = word(pointers(word(list + kFuncParams), 2)[1]);
-        const bool listed = invoke(rtti, list, system, values, answer, error) && error.empty();
-        const std::uintptr_t entries = listed ? word(array) : 0;
-        const std::uint32_t count = std::min(half(array + kArrayCount), kMostRecords);
-        // The stats' gamedataStatType values, looked up once (the enum has thousands of names).
-        const std::uintptr_t statType = typeNamed(rtti, "gamedataStatType");
-        std::vector<std::optional<std::int64_t>> stats;
-        for (const auto& [name, field] : kCarriedStats)
-            stats.push_back(enumValue(statType, name));
+        const std::optional<Bytes> player = rtti ? playerHandle(rtti, error) : std::nullopt;
         carried.clear();
-        for (std::uint32_t i = 0; entries && i < count; ++i)
-            if (std::optional<Carried> item = carriedOf(rtti, word(entries + i * kHandleSize), stats))
-                carried.push_back(*item);
-        callVirtual(listType, kTypeDestruct, array); // filled even when the call then failed: freed either way
-        return listed;
+        return player && eachItem(rtti, *player, error, [&](const Carried& item, const Bytes&) { carried.push_back(item); });
     });
 }
 
@@ -1558,7 +1576,7 @@ static Bytes entityOf(std::uintptr_t rtti, std::uintptr_t getComponent, std::uin
 // What `search` finds, on the game's thread; false and `error` as readTargets.
 static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vector<Target>& targets, std::string& error)
 {
-    const auto& [things, range, health] = search;
+    const auto& [things, range, health, unlessToo] = search;
     const auto& [query, classes, only, unless] = things;
     std::uintptr_t klass = 0;
     const std::uintptr_t system = rtti ? systemNamed(rtti, "gametargetingTargetingSystem", klass) : 0;
@@ -1602,7 +1620,7 @@ static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vec
         const std::string& getter;
         bool left;                          // its answer that leaves the entity out
         bool asked = false, answered = false; // of an entity, by one
-    } conditions[] = {{only, false}, {unless, true}};
+    } conditions[] = {{only, false}, {unless, true}, {unlessToo, true}};
     // Whether an entity's answer leaves it out: not a boss, a container emptied. One without the getter is no boss.
     const auto leaves = [&](Condition& condition, std::uintptr_t object) {
         if (condition.getter.empty())
@@ -1961,6 +1979,64 @@ bool runEach(const TargetSearch& search, const std::vector<std::string>& texts, 
         }
         return out.empty();
     });
+}
+
+// Whether an item (a gameItemData) has this tag; true when it cannot be asked: an item not known to be free to take is left.
+static bool tagged(std::uintptr_t rtti, std::uintptr_t data, const std::string& tag)
+{
+    const std::uintptr_t has = methodOf(data, "HasTag");
+    if (!has || half(has + kFuncParamCount) != 1)
+        return true;
+    std::vector<Value> values(1);
+    const std::uint64_t name = nameHash(tag);
+    std::memcpy(values[0].data(), &name, sizeof(name));
+    Bytes result{};
+    std::string error;
+    return !invoke(rtti, has, data, values, result, error) || !error.empty() || result[0] != 0;
+}
+
+std::optional<int> loot(const TargetSearch& search, const std::string& text, const LootRules& told, bool priced,
+                        const std::function<bool(const Carried&)>& takes, std::string& out)
+{
+    // The calls of `text` with this item in them, for one thing; `last` their last value.
+    const auto runFor = [](const std::string& filled, Variables variables, std::string& error, std::optional<double>* last) {
+        const auto guarded = guardedCalls(calls(filled), error);
+        const bool done = guarded && std::ranges::all_of(*guarded, [&](const Guarded& call) { return performGuarded(call, error, variables, last); });
+        giveBackAll(variables);
+        return done;
+    };
+    int taken = 0;
+    const bool looked = readAtTick(out, [&](std::uintptr_t rtti) {
+        std::vector<Target> targets;
+        if (!targetsNow(rtti, search, targets, out))
+            return false;
+        for (const Target& target : targets) {
+            // Chosen first, taken after: a list is not read while what it lists leaves.
+            const Variables::value_type each{std::string(kEachThing), {target.handle, 0, false}}; // without a reference, as runEach's
+            std::vector<Carried> chosen;
+            std::string error;
+            eachItem(rtti, target.handle, error, [&](const Carried& found, const Bytes& data) {
+                if (found.quantity <= 0 || std::ranges::any_of(told.leaves, [&](const std::string& tag) { return tagged(rtti, objectOf(data), tag); }))
+                    return;
+                Carried item = found;
+                std::string why;
+                if (std::optional<double> price; priced && !told.value.empty() &&
+                                                 runFor(told.value, {each, {std::string(kEachItem), {data, 0, false}}}, why, &price) && price)
+                    item.price = static_cast<float>(*price);
+                if (takes(item))
+                    chosen.push_back(item);
+            });
+            for (const Carried& item : chosen) {
+                if (!runFor(syntax::fill(text, {{"item", item.item()}, {"count", std::to_string(item.quantity)}}), {each}, error, nullptr))
+                    break; // this thing's others would be refused too
+                ++taken;
+            }
+            if (!error.empty() && out.empty())
+                out = error; // the first refused, the other things looted all the same
+        }
+        return true;
+    });
+    return looked && (taken > 0 || out.empty()) ? std::optional(taken) : std::nullopt;
 }
 
 bool run(const std::vector<std::string>& texts, std::string& out, int timeoutMs, Kept* kept, std::optional<double>* last,

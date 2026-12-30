@@ -3,6 +3,7 @@
 
 #include "memory/manifest.hpp"
 
+#include "core/loot_rules.hpp"
 #include "core/pattern.hpp"
 #include "core/read_number.hpp"
 #include "core/text_pieces.hpp"
@@ -968,10 +969,20 @@ std::optional<Regen> regenOf(const syntax::Row& row, std::string& why)
 }
 
 // A hold line's value kept at a place; none (with `usage`, and `why` when a part of it is wrong) when it does not read.
+// Whether a hold with loot= or type= is one the Auto loot page can drive: one of the two, a word it knows, the number of its
+// kind, and none of a switch's options.
+static bool goodAutoLoot(const Hold& hold)
+{
+    const bool distance = hold.loot == Hold::kLootDistance;
+    const bool known = hold.loot.empty() || distance || hold.loot == Hold::kLootOn || loot::sourceNamed(hold.loot);
+    const bool plain = !hold.world && !hold.menuOpen && !hold.bits && !hold.off;
+    return known && plain && (hold.loot.empty() || hold.type.empty()) && hold.kind == (distance ? Kind::Float : Kind::Byte);
+}
+
 std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why)
 {
     usage = std::format("hold [world] <label> [off=<n>] {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
-    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"off"}, {"menuopen"}, why);
+    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"off", "loot", "type"}, {"menuopen"}, why);
     std::vector<std::string> words = row ? syntax::wordsOf(row->payload) : std::vector<std::string>{};
     if (words.size() < 2)
         return std::nullopt;
@@ -993,7 +1004,14 @@ std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::str
         usage += ": off= is a number as the value's, for no bit";
         return std::nullopt;
     }
-    return Hold{row->page == syntax::Page::World, row->label, *place, value->first, value->second, *bits, row->flags.contains("menuopen"), off};
+    Hold hold{row->page == syntax::Page::World, row->label, *place, value->first, value->second, *bits, row->flags.contains("menuopen"), off,
+              row->option("loot"), row->option("type")};
+    std::ranges::replace(hold.type, '_', ' ');
+    if (hold.autoLoot() && !goodAutoLoot(hold)) {
+        usage = std::format("hold <label> <loot=<on|ground|bodies|plants|chests>|type=<group>> {0} byte:1, or loot=distance {0} float:<metres>", kPlaceUsage);
+        return std::nullopt;
+    }
+    return hold;
 }
 
 std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why)
@@ -2011,6 +2029,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto held = holdOf(rest, usage, why);
             if (!held)
                 return bad(usage);
+            if (held->autoLoot())
+                return bad("hold: loot= and type= are the chrome kit's"); // its game has such settings
             placeBases.emplace_back(line.number, held->place.base);
             manifest.holds.push_back(std::move(*held));
         } else if (key == "patch") {

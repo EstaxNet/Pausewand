@@ -24,7 +24,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
     {"gold", &Manifest::gold},       {"speed", &Manifest::speed},
     {"position", &Manifest::position}, {"teleport", &Manifest::teleport},
     {"fov", &Manifest::fov},         {"setfov", &Manifest::setFov},
-    {"give", &Manifest::give},       {"remove", &Manifest::remove},
+    {"give", &Manifest::give},
     {"freecamera", &Manifest::freeCamera}, {"bindings", &Manifest::bindings}, {"fly", &Manifest::fly},
     {"facing", &Manifest::facing},   {"summonercharacter", &Manifest::summonCharacter},
     {"summoner", &Manifest::summon}, {"title", &Manifest::title},
@@ -32,7 +32,7 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
 
 // The single keys whose value is calls, checked as the rows' are.
 constexpr std::string_view kCallKeys[] = {"gold",   "speed",      "position", "teleport", "fov",    "setfov",         "give",
-                                          "remove", "freecamera", "summoner", "fly",      "facing", "summonercharacter",
+                                          "freecamera", "summoner", "fly",      "facing", "summonercharacter",
                                           "title"};
 
 // The keys that only work as a pair, and what the pair is for.
@@ -54,6 +54,9 @@ constexpr std::string_view kFactor = "factor", kBonus = "bonus", kInverse = "inv
 constexpr std::string_view kOfAFactor[] = {kFactor, kBonus, kInverse, kInverse100};
 constexpr std::string_view kHeld = "hold"; // a choice's flag: its on calls run at every pass, as a hold's
 constexpr std::string_view kEach = "each"; // an option of a hold or a held choice, and its placeholder: its calls for each word
+constexpr std::string_view kLoot = "loot"; // an option of a hold with near=: a line of the Auto loot page
+constexpr std::string_view kOwned = "owned"; // with loot=: the getter true when taking is stealing
+constexpr std::string_view kItem = "item", kCount = "count"; // {item}, {count}: an auto loot line's calls' one item, how many
 constexpr std::string_view kNear = "near"; // an option of a hold: its calls for each thing that close to the character
 constexpr std::string_view kItems = "items"; // a button's option: its calls run for each record of that group, {key} each one's
 constexpr std::string_view kKey = "key";
@@ -91,6 +94,14 @@ bool identifier(std::string_view text)
         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
             return false;
     return !std::isdigit(static_cast<unsigned char>(text.front()));
+}
+
+// A record's name: identifiers joined by dots ("Items.x").
+bool recordName(std::string_view text)
+{
+    const std::size_t dot = text.find('.');
+    return dot != std::string_view::npos && identifier(text.substr(0, dot)) &&
+           (identifier(text.substr(dot + 1)) || recordName(text.substr(dot + 1)));
 }
 
 // Every call of a row read; each $name it uses kept before by one of its calls (or by the row's on calls, in `known`,
@@ -257,6 +268,42 @@ bool uses(const std::string& calls, std::string_view name)
     return calls.contains(std::format("{{{}}}", name));
 }
 
+// A hold's loot= and owned= (neither: true, nothing changed), once near= and its calls are read; false when they do not go
+// together, or a loot= line's calls do not say which item.
+bool lootRead(const syntax::Row& row, const std::string& calls, Line& hold)
+{
+    const std::string source = row.option(std::string(kLoot));
+    hold.owned = row.option(std::string(kOwned));
+    hold.source = loot::sourceNamed(source);
+    if (source.empty())
+        return hold.owned.empty();
+    return hold.source && hold.within > 0 && row.page == syntax::Page::Player && row.option("every").empty() && row.option(std::string(kEach)).empty() &&
+           (hold.owned.empty() || identifier(hold.owned)) && uses(calls, kItem) && uses(calls, kCount);
+}
+
+// The remove line, its options (LootRules) and its calls, into `manifest`; false and `why` when it is not that.
+bool removeRead(const std::string& rest, Manifest& manifest, std::string& why)
+{
+    const auto line = syntax::row("remove " + rest, syntax::Pages::Player, {"leaves", "graded", "value", "combat", "full"}, {}, why);
+    if (!line || !callsRead(line->payload, why))
+        return false;
+    LootRules& loot = manifest.loot;
+    for (const auto& [name, words] : {std::pair{"leaves", &loot.leaves}, std::pair{"graded", &loot.graded}}) {
+        *words = syntax::listed(syntax::Setting{.options = line->options}, name);
+        if (words->empty() && line->options.contains(name))
+            return false;
+    }
+    for (const auto& [name, calls] : {std::pair{"value", &loot.value}, std::pair{"combat", &loot.combat}, std::pair{"full", &loot.full}}) {
+        std::set<std::string> known;
+        if (calls == &loot.value)
+            known = {std::string(kEachThing), std::string(kEachItem)};
+        if (*calls = line->option(name); !calls->empty() && !callsRead(*calls, why, known))
+            return false;
+    }
+    manifest.remove = line->payload;
+    return loot.value.empty() || loot.value.contains(kEachItem);
+}
+
 // A hold's or a held choice's each= ("WeaponRight,WeaponLeft"): its calls written once for each of those words, {each} the
 // word, what they keep kept apart ("$id", then "$id_2"), but `shared` (near='s $each), the same for all. False when there is
 // {each} without words, or words without it.
@@ -344,6 +391,8 @@ std::string crossLineError(const Manifest& manifest)
             return std::string(why);
     if (manifest.give.empty() != manifest.groups.empty() || (manifest.give.empty() && !manifest.remove.empty()))
         return "the Add items page needs give and group lines together, and the Inventory's remove needs them too";
+    if (manifest.remove.empty() && std::ranges::any_of(manifest.holds, [](const Line& hold) { return hold.source.has_value(); }))
+        return "a hold with loot= needs the give, group and remove lines: what it takes is told apart as their pages do";
     if (std::ranges::any_of(manifest.marks, &MarkLine::pins) &&
         (!manifest.mapPins || std::ranges::none_of(manifest.mapPins->kinds, &syntax::PinKind::ends)))
         return "mark ... pins needs the map pins line and a map pin line with +done";
@@ -383,6 +432,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (key == "freecamera" && !keptByRow(rest).contains("$camera")) // the module moves $camera
                 return bad("freecamera <calls keeping $camera, the camera component>");
             *single = rest;
+        } else if (key == "remove") {
+            if (!removeRead(rest, manifest, why))
+                return said("remove [leaves=<tag>,...] [graded=<group>,...] [value=<call, with $item>] [combat=<calls>] [full=<calls>] <calls>");
         } else if (key == "inmenu") {
             constexpr std::string_view kFrom = "from=";
             constexpr const char* kUsage = "inmenu [from=<n>] <calls>";
@@ -405,19 +457,23 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             // A hold's calls for its turning off, after " / " (maybe none); a button's are all its calls.
             auto [calls, off] = row && hold ? onOff(row->payload) : std::pair{row ? row->payload : "", std::string()};
             Line made;
-            if (!row || !syntax::onlyKnown(*row, {hold ? "every" : "pick", hold ? kEach : kItems, hold ? kNear : ""}, {hold ? "" : kPlace}, why) ||
+            const bool known = row && (hold ? syntax::onlyKnown(*row, {"every", kEach, kNear, kLoot, kOwned}, {}, why)
+                                            : syntax::onlyKnown(*row, {"pick", kItems}, {kPlace}, why));
+            if (!known ||
                 !periodRead || !nearRead(row->option(std::string(kNear)), calls, made) ||
-                !repeated(row->option(std::string(kEach)), calls, off, made.within > 0 ? kEachThing : "") ||
+                !lootRead(*row, calls, made) || !repeated(row->option(std::string(kEach)), calls, off, made.within > 0 ? kEachThing : "") ||
                 !(made.within > 0 ? eachRead(calls, off, why) : onOffRead(calls, off, hold, why)))
                 return said(hold ? "hold [world] <label> [every=<ms>, 50 at least] [each=<words>] <calls, with {each}> [/ <off calls>], or "
-                                   "hold [world] <label> near=<metres> [every=<ms>] [each=<words>] <TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls, with $each>"
+                                   "hold [world] <label> near=<metres> [every=<ms>] [each=<words>] <TSQ_ query> [<Class>,...] [if <Getter>] "
+                                   "[unless <Getter>] <calls, with $each>, or "
+                                   "hold <label> near=<metres> loot=<ground|bodies|plants|chests> [owned=<Getter>] <the same> <calls, with $each, {item} and {count}>"
                                  : "button [world] <label> [+place] [items=<group>] [pick=time|weather|season] <calls>");
             if (const std::string pick = row->option("pick"); !pick.empty() && !syntax::knownPick(pick))
                 return bad(syntax::kPickUsage);
             auto& lines = hold ? onPage(*row, manifest.holds, manifest.worldHolds) : onPage(*row, manifest.calls, manifest.worldCalls);
             lines.push_back({.label = row->label, .call = calls, .off = off, .every = every, .order = order,
                              .place = row->flags.contains(std::string(kPlace)), .items = row->option(std::string(kItems)), .pick = row->option("pick"),
-                             .within = made.within, .things = std::move(made.things)});
+                             .source = made.source, .owned = std::move(made.owned), .within = made.within, .things = std::move(made.things)});
         } else if (key == "switch") {
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);
             const auto [on, off] = row ? onOff(row->payload) : std::pair<std::string, std::string>();
@@ -540,8 +596,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
         } else if (key == "group") {
             std::string type, group;
-            if (!syntax::firstWord(rest, type, group) || group.empty() || !identifier(type))
-                return bad("group <item type> <group>");
+            if (!syntax::firstWord(rest, type, group) || group.empty() || !(identifier(type) || recordName(type)))
+                return bad("group <item type | record, Items.x> <group>");
             manifest.groups[type] = group;
         } else {
             return bad("unknown line " + key);

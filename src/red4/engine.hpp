@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -118,6 +119,7 @@ struct Carried {
     // per second, a garment's armor, its quality (0 Common to 4 Legendary), above 0 when it is a quality's "+".
     float weight = -1, price = -1, dps = -1, armor = -1, quality = -1, plus = -1;
     std::uint64_t record() const; // its record's TweakDBID
+    std::string item() const;     // its id as a line's {item} takes it: its bytes in memory order, "0x..."
 };
 // What the character carries (gameTransactionSystem.GetItemList), at the game's next tick; false and `error` when the
 // game did not answer or has no character.
@@ -140,6 +142,7 @@ struct TargetSearch {
     Things things;
     float range = 0;
     bool health = false;
+    std::string unlessToo; // a Bool getter as Things::unless, asked besides it; "" none
 };
 // What `search` finds, at the game's next tick; false and `error` when the game did not answer, has no targeting
 // system, or none of the entities found has one of the getters asked.
@@ -149,6 +152,13 @@ bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::
 // keep is each one's own, given back after it. One refused stops its thing's calls, not the others'. False, `out` saying the
 // first refused, or why there was no search.
 bool runEach(const TargetSearch& search, const std::vector<std::string>& calls, std::string& out);
+
+// Auto loot: `calls` run for each item `takes` accepts of what each thing `search` finds holds, kEachThing the thing, {item}
+// and {count} the item; those with one of `told`'s tags never. `takes` is called on the game's thread, the
+// item's price what told.value's call says it sells for (asked when `priced`), else its own stat. How many lots
+// were taken; none, `out` saying why, when the search or every call failed (one refused: said in `out`, the others taken).
+std::optional<int> loot(const TargetSearch& search, const std::string& calls, const LootRules& told, bool priced,
+                        const std::function<bool(const Carried&)>& takes, std::string& out);
 
 // A fast travel point the player knows: its name in the game's language, where its pin stands on the game's map.
 struct TravelPoint {

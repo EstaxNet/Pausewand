@@ -9,6 +9,7 @@
 
 #include "red3/manifest.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -74,6 +75,26 @@ std::optional<std::pair<int, int>> copyEach(std::string_view array, std::string_
 // meanwhile is passed over. False when none was called (the engine's call not found, no tick): to ask again. `why` says what
 // failed, true or not (a method not there, for one of the objects: the others are called), "" when nothing did.
 bool callEach(const std::vector<std::uintptr_t>& objects, const std::vector<ScriptCall>& calls, std::string& why);
+
+// An item auto loot found, as the game tells it: its weight and its quality only once asked (LootCalls), before the take.
+struct LootItem {
+    std::string name, category;
+    std::vector<std::string> tags;
+    std::optional<float> weight; // of one
+    std::optional<int> quality;
+};
+struct Looted {
+    int items = 0;     // lots moved
+    bool full = false; // stopped: the character carries too much
+};
+// The things' items that `takes` lets through (asked twice: on what is read in place, then with their weight and quality)
+// moved to the inventory at `bag`, then the line's methods on each thing something was taken from; all on the game's
+// thread at its next tick. `stopFull`: nothing once the character carries too much. Nothing when it could not be done,
+// `why` saying it; `why` too for the first of the calls that failed.
+std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const CallEach& line, const LootCalls& calls, std::string_view bag,
+                           const ItemLayout& items, bool stopFull, const std::function<bool(const LootItem&)>& takes, std::string& why);
+// Whether one of these flags is true of the object.
+bool anyFlag(std::uintptr_t object, const std::vector<CallEach::Flag>& flags);
 
 // The bool a native getter of the game's object reads ("IsFreeCameraEnabled"), read in place; nothing if not found.
 std::optional<bool> nativeFlag(std::string_view getter);

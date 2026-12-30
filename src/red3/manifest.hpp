@@ -243,15 +243,38 @@ struct ScriptCall {
 
 // A switch calling script methods, one after the other, on each of the things it names (as a mark line's: an array's, or
 // the stored entities of classes) within `within` metres of the character, once each time one is newly there.
+// With loot=, a line of the Auto loot page instead: what the player's choices let through is moved from the inventory at
+// `from` of each thing to the character's (LootCalls), then the methods are called on the things something was taken from.
 struct CallEach {
+    // A property of a thing read as true or not: a bool, or with "#" a text or an array holding something; "!" negates.
+    // One the thing lacks says nothing.
+    struct Flag {
+        std::string property;
+        bool negate = false, counted = false;
+    };
     MarkLine things; // its label the switch's; lines with the same one share it
     float within = 0; // 0: any distance (an array's things only)
     std::vector<ScriptCall> calls;
+    std::optional<std::size_t> source; // loot=, one of loot::kSources
+    std::string from;                  // the things' inventory, a property
+    std::vector<Flag> owned, skipped;  // any of them true: it belongs to someone; it is left alone
 };
 
-// An inventory's items, in the component's C++ part (no property names them): offsets, in bytes.
+// How auto loot goes through the game's scripts (the inventory line's options). Methods of an inventory, given an item.
+struct LootCalls {
+    ScriptCall take;             // moves an item: {to} the character's inventory, {item}, {count}
+    std::string weight, quality; // a lot's weight (a float), an item's quality (an int, 1 the lowest)
+    std::vector<std::string> grades, graded; // the qualities' names, the lowest first; the groups the quality limit is for
+    std::vector<std::string> left;           // the tags of the items always left (a quest's)
+    std::string combat;                      // the flag saying the character fights
+    std::string fullOf;                      // the object asked whether it carries too much, and its method, a bool
+    ScriptCall full;
+};
+
+// An inventory's items, in the component's C++ part (no property names them): offsets, in bytes. The last three for auto
+// loot: the item's own number, its category (a name) and its tags (an array of names); 0 without them.
 struct ItemLayout {
-    unsigned array = 0, size = 0, name = 0, quantity = 0;
+    unsigned array = 0, size = 0, name = 0, quantity = 0, id = 0, category = 0, tags = 0;
 };
 
 // A layer of the Map tab: a world's map (the world line's name) in the texture cache, its tiles <prefix>level<L>\tile<x>x<y>.jpg
@@ -297,6 +320,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<HeldFlag> heldFlags;
     std::vector<HeldEach> heldEaches;
     std::vector<CallEach> callEaches;
+    std::optional<LootCalls> loot;
     std::vector<MultiplierLine> multipliers;
     std::vector<FactorLine> factorLines;
     std::vector<MarkLine> marks;

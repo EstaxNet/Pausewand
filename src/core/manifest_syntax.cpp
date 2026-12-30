@@ -347,7 +347,7 @@ std::optional<Setting> setting(std::string_view rest, std::string& error)
         if (c == '"') {
             startedQuoted = startedQuoted || !any;
             quoted = !quoted, any = true;
-        } else if (c == ' ' && !quoted) {
+        } else if ((c == ' ' || c == '\t') && !quoted) {
             if (any && !ended())
                 return std::nullopt;
         } else {

@@ -3,6 +3,7 @@
 
 #include "unreal/manifest.hpp"
 
+#include "core/loot_rules.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 
@@ -1600,6 +1601,8 @@ std::string crossLineError(const Manifest& manifest)
         for (const ManifestEach& b : manifest.eaches)
             if (a.label == b.label && a.multiplies() && !b.amounts.empty() && a.amounts != b.amounts)
                 return std::format("each {}: its lines give different amounts, the first 1 (factors)", a.label);
+            else if (a.label == b.label && a.loot && !b.loot) // no switch of their own: the Auto loot page's
+                return std::format("each {}: a line without loot= has the auto loot lines' label", a.label);
     // An address in the executable holds for one build of the game.
     if (manifest.build.empty() && std::ranges::any_of(manifest.choices, [](const ManifestChoice& c) { return c.set.inExe(); }))
         return "choice lines in the executable (exe) need a build line";
@@ -1751,6 +1754,125 @@ std::string takeOff(std::vector<std::string>& args, ManifestEach& each)
     return {};
 }
 
+// The table of items an entries= option tells: "0x<table>&0x<mask>[<entries a block>/<bytes each>].0x<the first one's place>".
+std::optional<EachLoot::Entries> itemEntries(std::string_view word)
+{
+    constexpr std::int32_t kLargestBlock = 0x100000; // entries: more is no block's count
+    const std::size_t sign = word.find('&'), open = word.find('['), slash = word.find('/'), close = word.find("].0x");
+    const bool ordered = sign < open && open < slash && slash < close && close != std::string_view::npos;
+    if (!ordered || !word.starts_with("0x") || !word.substr(sign + 1).starts_with("0x"))
+        return std::nullopt;
+    EachLoot::Entries found;
+    const bool read = readNumber(word.substr(2, sign - 2), found.table, 16) && readNumber(word.substr(sign + 3, open - sign - 3), found.mask, 16) &&
+                      readNumber(word.substr(open + 1, slash - open - 1), found.block) && readNumber(word.substr(slash + 1, close - slash - 1), found.stride) &&
+                      readNumber(word.substr(close + 4), found.first, 16);
+    const bool sound = found.table > 0 && found.table % kPointer == 0 && found.mask > 0 && found.block > 0 && found.block <= kLargestBlock &&
+                       found.stride > 0 && found.stride <= kLargestEntry && found.first >= 0 && found.first <= kLargestEntry;
+    return read && sound ? std::optional(found) : std::nullopt;
+}
+
+// One word of an each line's loot (EachLoot), into `loot`; false when it does not read.
+bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
+{
+    const auto bitsInto = [&](std::optional<NativeBits>& bits) {
+        const std::size_t sign = value.rfind('&'); // a condition's, from the item's entry
+        if (sign != std::string_view::npos)
+            bits = nativeBits(std::format("{}{}}}{}", ManifestEach::kThisPath, value.substr(0, sign), value.substr(sign)));
+        return bits && bits->path.size() == 1;
+    };
+    if (name == "loot") {
+        const auto source = loot::sourceNamed(value);
+        loot.source = source.value_or(0);
+        return source.has_value();
+    }
+    const auto listed = [](std::string_view list) { // names with a comma between, '_' for a space; none when one is empty
+        std::vector<std::string> names;
+        for (const auto part : std::views::split(list, ',')) {
+            std::string text{std::string_view(part)};
+            if (text.empty())
+                return std::vector<std::string>{};
+            std::ranges::replace(text, '_', ' ');
+            names.push_back(std::move(text));
+        }
+        return names;
+    };
+    if (name == "item" || name == "owned" || name == "combat") {
+        (name == "item" ? loot.item : name == "owned" ? loot.owned : loot.combat) = value;
+        return !value.empty();
+    }
+    if (name == "type") {
+        const auto one = listed(value);
+        loot.type = one.empty() ? "" : one.front();
+        return one.size() == 1;
+    }
+    if (name == "types") {
+        loot.types = listed(value);
+        return !loot.types.empty();
+    }
+    if (name == "grades") {
+        const std::size_t colon = value.find(':');
+        loot.gradeField = value.substr(0, colon);
+        loot.grades = colon == std::string_view::npos ? std::vector<std::string>{} : listed(value.substr(colon + 1));
+        return !loot.gradeField.empty() && !loot.grades.empty();
+    }
+    if (name == "items") {
+        const std::size_t slash = value.rfind('/');
+        const auto path = slash == std::string_view::npos ? std::nullopt : thisPath(value.substr(0, slash));
+        loot.items = path.value_or(std::vector<std::int32_t>{});
+        return path && readNumber(value.substr(slash + 1), loot.stride) && loot.stride >= 4 && loot.stride <= kLargestEntry;
+    }
+    if (name == "entries") {
+        const auto entries = itemEntries(value);
+        loot.entries = entries.value_or(EachLoot::Entries{});
+        return entries.has_value();
+    }
+    if (name == "id") {
+        const auto id = numberedText(value);
+        loot.id = id.value_or(NumberedText{});
+        return id && id->path.size() == 1;
+    }
+    if (name == "needs")
+        return bitsInto(loot.needs);
+    if (name == "leaves")
+        return bitsInto(loot.leaves);
+    const auto full = pawnPath(value); // full=
+    loot.full = full.value_or(std::vector<std::int32_t>{});
+    return full.has_value();
+}
+
+// The words of a line with loot=, taken from its arguments. "", or what the line should be.
+std::string takeLoot(std::vector<std::string>& args, ManifestEach& each)
+{
+    constexpr std::string_view kWords[] = {"loot", "item", "type", "types", "owned", "grades", "combat", "items", "entries", "id", "needs", "leaves", "full"};
+    if (std::ranges::none_of(args, [](const std::string& w) { return w.starts_with("loot="); }))
+        return {};
+    EachLoot loot;
+    std::set<std::string_view> given;
+    bool good = true;
+    std::erase_if(args, [&](const std::string& word) {
+        const std::size_t equal = word.find('=');
+        const auto name = std::ranges::find(kWords, std::string_view(word).substr(0, equal));
+        if (equal == std::string::npos || name == std::end(kWords))
+            return false;
+        good = good && given.insert(*name).second && lootWord(*name, std::string_view(word).substr(equal + 1), loot);
+        loot.words.push_back(word);
+        return true;
+    });
+    const auto any = [&](std::initializer_list<std::string_view> names) { return std::ranges::any_of(names, [&](auto n) { return given.contains(n); }); };
+    const bool item = given.contains("item") != given.contains("type") && !any({"items", "entries", "id", "needs", "leaves"}) &&
+                      (given.contains("item") || !any({"types", "grades"})) && !each.function.starts_with("exe:");
+    const bool bag = given.contains("items") && given.contains("entries") && given.contains("id") && !any({"item", "type", "types", "owned", "grades"}) &&
+                     each.function.starts_with(ManifestEach::kExe);
+    if (!good || (!item && !bag))
+        return "each <label> <class> <function> [arguments] loot=<ground|bodies|plants|chests> item=<field> [types=<group>,...] "
+               "[grades=<field>:<name>,...] or type=<group>, [owned=<field>] [combat=<field of the character>] near <metres>; or "
+               "each <label> <class> exe:0x<address> with=<..., {item} among them> loot=<ground|bodies|plants|chests> items={this>+0x..}/<bytes apart> "
+               "entries=0x<table>&0x<mask>[<entries a block>/<bytes each>].0x<first> id=+0x<at>@0x<table>/<bytes each> "
+               "[needs=+0x<at>&<bits>] [leaves=+0x<at>&<bits>] [full={pawn>+0x..}] near <metres>";
+    each.loot = std::move(loot);
+    return {};
+}
+
 // Whether a word can be given to native code (ManifestEach::kExe).
 bool nativeWord(const std::string& word)
 {
@@ -1766,7 +1888,11 @@ std::string takeNative(const std::vector<std::string>& args, ManifestEach& each)
         for (const auto part : std::views::split(std::string_view(args[0]).substr(ManifestEach::kWith.size()), ','))
             each.onArgs.emplace_back(std::string_view(part));
     const bool read = args.empty() || !each.onArgs.empty();
-    if (exeAddress(each.function) && read && each.onArgs.size() <= ManifestEach::kMostNative && std::ranges::all_of(each.onArgs, nativeWord))
+    const auto item = std::ranges::count(each.onArgs, ManifestEach::kItem);
+    if (each.loot && item != 1)
+        return "each ... loot=<source>: {item} once among the call's words";
+    if (exeAddress(each.function) && read && each.onArgs.size() <= ManifestEach::kMostNative &&
+        std::ranges::all_of(each.onArgs, [&](const std::string& word) { return nativeWord(word) || (each.loot && word == ManifestEach::kItem); }))
         return {};
     return std::format("each <label> <class> exe:0x<address> [with=<{} at most, a comma between: a whole number, true, false, {{pawn}}, "
                        "{{pawn>+0x..}}, {{this>+0x..}}, exe:0x<address> or out>]",
@@ -1786,8 +1912,12 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
         return "each ...: a number of the character's is written {pawn>+0x230>+0x90>+0x44}";
     if (std::ranges::any_of(args, [](const std::string& w) { return w.starts_with(ManifestEach::kThisPath) && w.ends_with('}') && !thisPath(w); }))
         return "each ...: a number of the object's is written {this>+0x230>+0x90>+0x44}";
+    if (std::string why = takeLoot(args, each); !why.empty())
+        return why;
     if (std::string why = takeNear(args, each); !why.empty())
         return why;
+    if (each.loot && each.nearMetres <= 0)
+        return "each ... loot=<source>: near <metres> after the call and its words";
     if (std::string why = takeCondition(args, each); !why.empty())
         return why;
     if (each.function.starts_with("exe:")) // and not kExe: one badly written is refused, not taken for a function's name
@@ -2633,6 +2763,9 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         std::string before = each.native() ? std::string(" ") + std::string(ManifestEach::kWith) : " "; // the first word's, then the others'
         for (const std::string& arg : each.onArgs)
             text += std::exchange(before, each.native() ? "," : " ") + arg;
+        if (each.loot)
+            for (const std::string& word : each.loot->words)
+                text += " " + word;
         if (!each.amounts.empty()) { // its off arguments are the same, the first amount in them
             text += " amounts=";
             for (std::size_t i = 0; i < each.amounts.size(); ++i)

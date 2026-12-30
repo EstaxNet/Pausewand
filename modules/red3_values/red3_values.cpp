@@ -8,6 +8,7 @@
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
 #include "core/path_text.hpp"
+#include "core/read_number.hpp"
 #include "pack/pack.hpp"
 #include "red3/bindings.hpp"
 #include "red3/console.hpp"
@@ -18,6 +19,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/action_choice.hpp"
+#include "../common/auto_loot.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/sections.hpp"
 #include "../common/title_state.hpp"
@@ -772,11 +774,11 @@ std::optional<xm::red3::objects::Near> lookedAt(const xm::red3::CallEach& line)
     return xm::red3::objects::Near{place->x, place->y, place->z, line.within};
 }
 
-// One look of a line that is on: its methods called on the things newly there.
-void applyCallEach(const xm::red3::CallEach& line, CallEachState& state)
+// One look of a line that is on: `act` on the things newly there, true once they need not be looked at again.
+template <typename Act>
+void lookEach(const xm::red3::CallEach& line, CallEachState& state, const std::optional<xm::red3::objects::Near>& around, Act act)
 {
     std::string why;
-    const auto around = lookedAt(line);
     const auto found = around ? thingsOf(line.things, *around, why) : std::nullopt;
     if (!found) { // no character yet (a load): the next world's things may lie at the same addresses
         state.there.clear();
@@ -789,12 +791,118 @@ void applyCallEach(const xm::red3::CallEach& line, CallEachState& state)
         if (!state.there.contains(spot.object))
             fresh.push_back(spot.object);
     }
-    if (fresh.empty() || xm::red3::objects::callEach(fresh, line.calls, why))
+    if (fresh.empty() || act(fresh, why))
         state.there = std::move(there);
     if (fresh.empty())
         return;
     if (!std::exchange(state.failing, !why.empty()) && state.failing)
         say(std::format("{}: {}", line.things.label, why));
+}
+
+// The group Add items and auto loot file a category under.
+std::string_view groupOf(const xm::red3::Manifest& manifest, const std::string& category)
+{
+    const auto group = manifest.groups.find(category);
+    return group == manifest.groups.end() ? std::string_view(xm::loot::kOtherItems) : group->second;
+}
+
+// ---- Auto loot (the holdeach lines with loot=): what the player's choices let through, item by item.
+
+xm::modules::AutoLootPage g_autoLoot;
+std::atomic<bool> g_lootAround{false}; // "Loot around me" pressed: one look, auto loot off too
+
+// Each item's price, from the item definitions files, read once on the worker; null while they are read.
+std::shared_ptr<const std::unordered_map<std::string, float>> itemPrices()
+{
+    static std::shared_ptr<const std::unordered_map<std::string, float>> prices; // the worker's, as this function
+    static bool asked = false;
+    if (!std::exchange(asked, true))
+        later([] {
+            std::unordered_map<std::string, float> read;
+            try {
+                for (const std::string& xml : definitionFiles(*g_manifest))
+                    for (const xm::red3::ItemDefinition& item : xm::red3::itemDefinitions(xml))
+                        if (float price = 0; xm::readNumber(item.price, price))
+                            read.try_emplace(item.name, price); // defined again: the first kept, as Add items does
+            } catch (const std::exception& error) {
+                say(std::format("auto loot: the items' prices were not read ({})", error.what()));
+            }
+            prices = std::make_shared<const std::unordered_map<std::string, float>>(std::move(read));
+        });
+    return prices;
+}
+
+// One look of an auto loot line at what `rules` let through; how many lots were taken. `stopFull`: none while overloaded.
+int lootEach(const xm::red3::CallEach& line, CallEachState& state, const xm::loot::Rules& rules, bool stopFull,
+             const std::shared_ptr<const std::unordered_map<std::string, float>>& prices)
+{
+    const xm::red3::LootCalls& calls = *g_manifest->loot;
+    // Called on the game's thread too: nothing here waits on a lock.
+    const auto takes = [&](const xm::red3::objects::LootItem& found) {
+        if (std::ranges::any_of(calls.left, [&](const std::string& tag) { return std::ranges::contains(found.tags, tag); }))
+            return false;
+        xm::loot::Item item{.type = groupOf(*g_manifest, found.category), .weight = found.weight};
+        if (const auto price = prices->find(found.name); price != prices->end())
+            item.value = price->second;
+        if (std::ranges::contains(calls.graded, item.type))
+            item.grade = found.quality;
+        return rules.takes(item);
+    };
+    int taken = 0;
+    const auto place = xm::red3::objects::place(g_manifest->position, g_manifest->world);
+    lookEach(line, state, place ? std::optional(xm::red3::objects::Near{place->x, place->y, place->z, rules.distance}) : std::nullopt,
+             [&](std::vector<std::uintptr_t> things, std::string& why) {
+                 std::erase_if(things, [&](std::uintptr_t thing) {
+                     return xm::red3::objects::anyFlag(thing, line.skipped) || (!rules.theft && xm::red3::objects::anyFlag(thing, line.owned));
+                 });
+                 const auto looted = xm::red3::objects::loot(things, line, calls, g_manifest->inventory, g_manifest->items, stopFull, takes, why);
+                 taken = looted ? looted->items : 0;
+                 return looted && !looted->full; // overloaded: looked at again, for when it is over
+             });
+    return taken;
+}
+
+void applyAutoLoot()
+{
+    static xm::loot::Rules last; // the worker's
+    if (!g_manifest->loot)
+        return;
+    const xm::loot::Rules rules = g_autoLoot.rules();
+    const bool asked = g_lootAround.exchange(false);
+    const bool changed = std::exchange(last, rules) != rules;
+    const auto prices = rules.on || asked ? itemPrices() : nullptr;
+    if (asked && !prices)
+        g_lootAround = true; // once they are read
+    const std::string& combat = g_manifest->loot->combat;
+    const bool paused = rules.on && !rules.inCombat && !combat.empty() && flagOf(combat) == true;
+    int taken = 0;
+    for (std::size_t i = 0; i < g_manifest->callEaches.size(); ++i) {
+        const xm::red3::CallEach& line = g_manifest->callEaches[i];
+        if (!line.source)
+            continue;
+        const bool looks = prices && (asked || (rules.on && !paused)) && rules.sources[*line.source];
+        if (changed || asked || !looks)
+            g_callEaches[i].there.clear(); // what was left may be taken now
+        if (looks)
+            taken += lootEach(line, g_callEaches[i], rules, !asked && !rules.whenFull, prices); // asked: in a fight or overloaded too
+    }
+    if (asked && prices && taken == 0)
+        g_host->notify(xm::tr(xm::modules::kNothingAround));
+}
+
+void addAutoLoot(const PwHost* host)
+{
+    xm::modules::LootOffer offer;
+    for (const xm::red3::CallEach& line : g_manifest->callEaches)
+        if (line.source)
+            offer.line(*line.source, !line.owned.empty(), line.within);
+    offer.typesOf(g_manifest->groups);
+    offer.grades = g_manifest->loot->grades;
+    offer.value = true;
+    offer.weight = !g_manifest->loot->weight.empty();
+    offer.combat = !g_manifest->loot->combat.empty();
+    offer.full = !g_manifest->loot->fullOf.empty();
+    g_autoLoot.add(host, std::move(offer), [] { g_lootAround = true; });
 }
 
 void applyCallEaches()
@@ -805,10 +913,16 @@ void applyCallEaches()
     if (g_manifest->callEaches.empty() || !g_objectsFound || now < look)
         return;
     look = now + kLookEvery;
+    applyAutoLoot();
     for (std::size_t i = 0; i < g_manifest->callEaches.size(); ++i) {
+        const xm::red3::CallEach& line = g_manifest->callEaches[i];
         CallEachState& state = g_callEaches[i];
+        if (line.source)
+            continue; // applyAutoLoot's
         if (std::atomic_ref(g_callEaches[state.switchAt].on).load())
-            applyCallEach(g_manifest->callEaches[i], state);
+            lookEach(line, state, lookedAt(line), [&](const std::vector<std::uintptr_t>& things, std::string& why) {
+                return xm::red3::objects::callEach(things, line.calls, why);
+            });
         else
             state.there.clear();
     }
@@ -821,7 +935,7 @@ void addCallEaches(const PwHost* host, PwPage* page)
         const std::string& label = g_manifest->callEaches[i].things.label;
         const auto same = std::ranges::find(g_manifest->callEaches, label, [](const xm::red3::CallEach& each) { return each.things.label; });
         g_callEaches[i].switchAt = static_cast<std::size_t>(same - g_manifest->callEaches.begin());
-        if (g_callEaches[i].switchAt != i)
+        if (g_callEaches[i].switchAt != i || g_manifest->callEaches[i].source) // auto loot has its own page
             continue;
         host->toggle(page, label.c_str(), &g_callEaches[i].on);
         host->describe(page, describedOr(label, xm::modules::kHeldLine));
@@ -1029,8 +1143,7 @@ std::vector<Item> catalogIn(const std::unordered_map<std::uint32_t, std::string>
             std::string title = text(item.titleKey);
             if (title.empty() || !offered(manifest, item) || !seen.insert(item.name).second)
                 continue;
-            const auto group = manifest.groups.find(item.category);
-            items.push_back({item.name, std::move(title), group != manifest.groups.end() ? group->second : "Miscellaneous",
+            items.push_back({item.name, std::move(title), std::string(groupOf(manifest, item.category)),
                              described(item, weights, text(item.descriptionKey)), iconKey(item.icon)});
         }
     std::ranges::sort(items, [](const Item& a, const Item& b) { return std::tie(a.group, a.title) < std::tie(b.group, b.title); });
@@ -1310,6 +1423,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addPages(host);
     if (g_manifest->catalog() && !g_manifest->inventory.empty())
         addInventory(host);
+    if (g_manifest->loot)
+        addAutoLoot(host);
     if (g_manifest->catalog())
         xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, giveItems);
     if (!g_manifest->summon.empty() && !g_manifest->creatures.empty() && !g_manifest->texts.empty())

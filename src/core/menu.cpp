@@ -1320,6 +1320,8 @@ std::string Menu::renamedSettings(std::string_view text) const
         {"Stealth", "Invisibility"},
         {"Invisible", "Invisibility"},
     };
+    // A row that went to another page, 2026-12-30: whole keys.
+    static constexpr std::pair<std::string_view, std::string_view> kMoved[] = {{"Player/Auto loot", "Auto loot/Auto loot"}};
     std::unordered_set<std::string> rows; // by their keys
     eachPage(root_, "", [&](const Page& page, const std::string& path) {
         if (!page.isGrid() && !page.fill_)
@@ -1330,11 +1332,15 @@ std::string Menu::renamedSettings(std::string_view text) const
     // The key under its new name; the same when it has none here.
     const auto renamed = [&](std::string_view key) {
         const std::string_view base = rowKey(key);
-        if (!rows.contains(std::string(base)))
+        if (!rows.contains(std::string(base))) {
+            for (const auto& [old, now] : kMoved)
+                if (base == old && rows.contains(std::string(now)))
+                    return std::string(now).append(key.substr(base.size()));
             for (const auto& [old, now] : kRenamed)
                 if (base.ends_with(old) && (base.size() == old.size() || base[base.size() - old.size() - 1] == '/'))
                     if (const std::string row = std::string(base.substr(0, base.size() - old.size())).append(now); rows.contains(row))
                         return row + std::string(key.substr(base.size()));
+        }
         return std::string(key);
     };
     std::vector<std::string_view> lines;

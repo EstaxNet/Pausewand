@@ -450,6 +450,56 @@ struct DrawnValue {
 };
 std::optional<DrawnValue> parseDrawn(std::string_view text);
 
+// A condition "{this>+0x..>+0x..}&<mask>": the number kept natively there has one of these bits; nullopt when not so written.
+struct NativeBits {
+    std::vector<std::int32_t> path;
+    std::int32_t mask = 0;
+};
+std::optional<NativeBits> nativeBits(std::string_view word);
+
+// A mark line's title (or named path) kept out of reflection, "+0x2B8>+0x0>+0x20@0x1234560/32": the whole number found
+// from the object, each step but the last a pointer followed, is an entry of the game's table of texts, whose header
+// (data, count) is at that address of the executable; an entry of that many bytes starts with its text (pointer, count):
+// the catalog's item of that id, or a name to compare. nullopt when not so written.
+struct NumberedText {
+    static constexpr std::string_view kTable = "@0x"; // before the table's address
+    std::vector<std::int32_t> path;
+    std::int32_t table = 0, stride = 0;
+};
+std::optional<NumberedText> numberedText(std::string_view word);
+
+// What an each line with loot= takes: the Auto loot page's rows in place of a switch. The object is an item, its line's call
+// made when the player's choices let it through; or it is a bag, and the native call is made for each item let through,
+// {item} its number.
+// An item: the field naming it in the catalog, which gives its type (one of types=, '_' for a space; one the page does not
+// list is taken) and, by the detail lines, its price and weight; or type=, the same for all the line's. owned=: a bool of its
+// own, true for a theft. grades=: the item definition's field and the names of its values from 1, the lowest first.
+//     loot=ground item=ItemName types=Weapons,Raw_food owned=Stolen? grades=Rarity:Common,Rare combat=Fighters
+// A bag is a list of item numbers (its pointer, its count), `stride` bytes apart; an item's entry is found by its number in
+// the game's table of items: blocks of so many entries, each block's first field the next one's address.
+//     loot=bodies items={this>+0x310>+0x90}/24 entries=0xABCD20&0xFFFFFF[1024/96].0x8 id=+0x28@0xABCD30/32
+//     needs=+0x30&4 leaves=+0x31&8 full={pawn>+0x310>+0x1A4}
+struct EachLoot {
+    std::size_t source = 0; // xm::loot::kSources' index
+    std::string item, type, owned;
+    std::vector<std::string> types;
+    std::string gradeField;
+    std::vector<std::string> grades;
+    std::string combat; // either kind: from the character, a bool true during a fight, or a list then not empty; empty: not told
+    std::vector<std::int32_t> items; // a bag's list; empty: the object is the item
+    std::int32_t stride = 0;
+    struct Entries {
+        std::int32_t table = 0; // from the executable's base
+        std::int32_t mask = 0;  // the bits of a number that are its place
+        std::int32_t block = 0, stride = 0, first = 0; // entries in a block, bytes each, where the first one is in it
+    } entries;
+    NumberedText id;                         // from the entry: the catalog's id
+    std::optional<NativeBits> needs, leaves; // from the entry: only an item with one of these bits; never one with these
+    std::vector<std::int32_t> full;          // from the character: a number there (not -1) while they carry too much; empty: not told
+    std::vector<std::string> words;          // as written
+    bool bag() const { return !items.empty(); }
+};
+
 // A switch that calls a game function on every object of a class (that class only, not those deriving from it: the
 // player's own may derive from the others'), each object once while the switch is on, the ones that appear later too;
 // when it goes off, the same function (or off='s) with the arguments after "/", if the line has them. After "if"
@@ -486,6 +536,7 @@ struct ManifestEach {
     static constexpr std::string_view kExe = "exe:0x";
     static constexpr std::string_view kWith = "with=";
     static constexpr std::string_view kOut = "out";
+    static constexpr std::string_view kItem = "{item}"; // with loot=: the number of the item taken
     static constexpr std::size_t kMostNative = 8;
     bool native() const { return function.starts_with(kExe); }
     bool asksBits() const { return condition.starts_with(kThisPath); } // a condition read natively (NativeBits), no function asked
@@ -495,6 +546,7 @@ struct ManifestEach {
     static constexpr std::string_view kAmount = "{amount}";
     // Whether they are factors (the game's own is 1, not an addition of 0): lines of one label then give the same ones.
     bool multiplies() const { return !amounts.empty() && amounts.front() == "1"; }
+    std::optional<EachLoot> loot; // loot=<source>: the Auto loot page's, not a switch
     double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
     // A tag line ("tag <label> <class> <tags>"): these gameplay tags, comma-separated, added to each object as loose
     // tags while on, taken off when off; function and arguments unused.
@@ -618,16 +670,6 @@ struct ManifestDetect {
                        // without such a title, with loot: only if a lootitem path names something (a weapon, not the rest)
 };
 
-// A mark line's title (or named path) kept out of reflection, "+0x2B8>+0x0>+0x20@0x1234560/32": the whole number found
-// from the object, each step but the last a pointer followed, is an entry of the game's table of texts, whose header
-// (data, count) is at that address of the executable; an entry of that many bytes starts with its text (pointer, count):
-// the catalog's item of that id, or a name to compare. nullopt when not so written.
-struct NumberedText {
-    static constexpr std::string_view kTable = "@0x"; // before the table's address
-    std::vector<std::int32_t> path;
-    std::int32_t table = 0, stride = 0;
-};
-std::optional<NumberedText> numberedText(std::string_view word);
 bool needsExe(const ManifestDetect& line); // a title or a named condition read so
 
 // The recipes the player can make, for the Overlay page's herbalist: a function (of the first live object of a class)
@@ -729,12 +771,6 @@ std::optional<RawField> rawField(std::string_view field);
 
 // The address of an "exe:0x<address>" word (ManifestEach::kExe), from the executable's base; nullopt when not so written.
 std::optional<std::uint32_t> exeAddress(std::string_view word);
-// A condition "{this>+0x..>+0x..}&<mask>": the number kept natively there has one of these bits; nullopt when not so written.
-struct NativeBits {
-    std::vector<std::int32_t> path;
-    std::int32_t mask = 0;
-};
-std::optional<NativeBits> nativeBits(std::string_view word);
 // The offsets of an each line's "{this>+0x..>+0x..}" word (kThisPath), as pawnPath's.
 std::optional<std::vector<std::int32_t>> thisPath(std::string_view word);
 // The offsets of an each line's "{pawn>+0x..>+0x..}" word (kPawnPath), first to last; nullopt when not so written.

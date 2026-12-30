@@ -525,6 +525,11 @@ std::string missing(const Manifest& manifest)
         for (const memory::Hold& b : manifest.holds)
             if (a.label == b.label && a.world != b.world)
                 return "hold " + a.label + ": its lines give different pages";
+            else if (a.label == b.label && a.autoLoot() && !b.autoLoot()) // no switch of its own: the Auto loot page's
+                return "hold " + a.label + ": a line without loot= or type= has the auto loot lines' label";
+    for (const memory::Hold& a : manifest.holds)
+        if (a.autoLoot() && std::ranges::none_of(manifest.holds, [](const memory::Hold& b) { return b.loot == memory::Hold::kLootOn; }))
+            return "hold " + a.label + ": the auto loot's settings need its own line, loot=on";
     for (const memory::CodePatch& patch : manifest.patches) // each kind makes its own switch: two rows of one name
         if (std::ranges::contains(manifest.holds, patch.label, &memory::Hold::label))
             return "patch " + patch.label + ": a hold line has the same label";
