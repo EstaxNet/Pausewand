@@ -473,20 +473,42 @@ std::optional<NumberedText> numberedText(std::string_view word);
 // {item} its number.
 // An item: the field naming it in the catalog, which gives its type (one of types=, '_' for a space; one the page does not
 // list is taken) and, by the detail lines, its price and weight; or type=, the same for all the line's. owned=: a bool of its
-// own, true for a theft. grades=: the item definition's field and the names of its values from 1, the lowest first.
+// own, true for a theft. quest=always, in place of both: a quest's items, whatever they are. grades=: the item definition's
+// field and the names of its values from 1, the lowest first.
 //     loot=ground item=ItemName types=Weapons,Raw_food owned=Stolen? grades=Rarity:Common,Rare combat=Fighters
 // A bag is a list of item numbers (its pointer, its count), `stride` bytes apart; an item's entry is found by its number in
 // the game's table of items: blocks of so many entries, each block's first field the next one's address.
 //     loot=bodies items={this>+0x310>+0x90}/24 entries=0xABCD20&0xFFFFFF[1024/96].0x8 id=+0x28@0xABCD30/32
-//     needs=+0x30&4 leaves=+0x31&8 full={pawn>+0x310>+0x1A4}
+//     needs=+0x30&4 quest=+0x31&8 full={pawn>+0x310>+0x1A4}
 struct EachLoot {
     std::size_t source = 0; // xm::loot::kSources' index
+    static constexpr std::string_view kAlways = "always"; // quest=, for an item
     std::string item, type, owned;
+    bool allQuest = false; // the line's items are a quest's
     std::vector<std::string> types;
     std::string gradeField;
     std::vector<std::string> grades;
-    std::string combat; // either kind: from the character, a bool true during a fight, or a list then not empty; empty: not told
-    std::vector<std::int32_t> items; // a bag's list; empty: the object is the item
+    std::string combat; // either kind: from the character, a bool true during a fight, or a number or a list then not empty, or a class's object's, "Class>field"; empty: not told
+    // A bag's list by its fields, "Inventory/Items": structures whose field `item` is an item's class or definition; or what a
+    // function of the inventory's answers, "Inventory/Items()".
+    std::string rows;
+    static constexpr std::string_view kAnswered = "()";
+    bool answered() const { return rows.ends_with(kAnswered); }
+    std::string_view holder() const { return std::string_view(rows).substr(0, rows.rfind('/')); } // the inventory's field
+    std::string_view list() const // that inventory's field or function
+    {
+        const std::string_view name = std::string_view(rows).substr(rows.rfind('/') + 1);
+        return name.substr(0, name.size() - (answered() ? kAnswered.size() : 0));
+    }
+    std::vector<std::string> open;   // rows: a function of that inventory's called first, its arguments after (what it holds drawn then)
+    struct ByteIs {                  // a byte field of an item's definition, and the value asked
+        std::string field;
+        int value = 0;
+    };
+    std::optional<ByteIs> money, questIs; // coins; a quest's items
+    std::vector<std::string> leave;  // bools, numbers or lists of the object: one true, not 0 or holding something, and it is left alone
+    std::string at;                  // its field with the object that lies there (a body apart from what holds its things); empty: itself
+    std::vector<std::int32_t> items; // a bag's list kept natively; that and rows empty: the object is the item
     std::int32_t stride = 0;
     struct Entries {
         std::int32_t table = 0; // from the executable's base
@@ -494,10 +516,11 @@ struct EachLoot {
         std::int32_t block = 0, stride = 0, first = 0; // entries in a block, bytes each, where the first one is in it
     } entries;
     NumberedText id;                         // from the entry: the catalog's id
-    std::optional<NativeBits> needs, leaves; // from the entry: only an item with one of these bits; never one with these
+    std::optional<NativeBits> needs, quest;  // from the entry: only an item with one of these bits; one with these is a quest's
     std::vector<std::int32_t> full;          // from the character: a number there (not -1) while they carry too much; empty: not told
+    std::string fullField;                   // or a bool of theirs
     std::vector<std::string> words;          // as written
-    bool bag() const { return !items.empty(); }
+    bool bag() const { return !items.empty() || !rows.empty(); }
 };
 
 // A switch that calls a game function on every object of a class (that class only, not those deriving from it: the
@@ -534,9 +557,19 @@ struct ManifestEach {
     // false, "{pawn}" and the paths above, "exe:0x<address>" the pointer kept there, "out" a place for an answer nobody reads.
     //     each "Auto loot" Item_C exe:0x1234 with=exe:0x5678,out,{pawn>+0x230>+0x8},{this>+0x310>+0x8},true near 5
     static constexpr std::string_view kExe = "exe:0x";
-    static constexpr std::string_view kWith = "with=";
+    static constexpr std::string_view kWith = "with="; // or the arguments of a loot= line's function, when it holds items
+    bool withWord = false; // so written
     static constexpr std::string_view kOut = "out";
-    static constexpr std::string_view kItem = "{item}"; // with loot=: the number of the item taken
+    static constexpr std::string_view kItem = "{item}"; // with loot=: the number of the item taken, or its row
+    static constexpr std::string_view kBag = "{bag}";   // with loot= and rows: the object whose list it is
+    // With rows too: "{item>Find}" what that function of the bag's answers given the item, "{item/Count}" a number of its row,
+    // "{pawn/Pack}" an object of the character's.
+    static constexpr std::string_view kItemAsked = "{item>", kItemField = "{item/", kPawnField = "{pawn/";
+    static std::optional<std::string> inWord(std::string_view word, std::string_view opening) // "Find" of "{item>Find}"
+    {
+        const bool whole = word.starts_with(opening) && word.ends_with('}') && word.size() > opening.size() + 1;
+        return whole ? std::optional(std::string(word.substr(opening.size(), word.size() - opening.size() - 1))) : std::nullopt;
+    }
     static constexpr std::size_t kMostNative = 8;
     bool native() const { return function.starts_with(kExe); }
     bool asksBits() const { return condition.starts_with(kThisPath); } // a condition read natively (NativeBits), no function asked
@@ -573,7 +606,7 @@ struct ManifestBlock {
 // too; each one gets its own value back when the switch goes off. The field is a bool (true, false), an int, a float, a
 // double, or an object or class reference (none: no object).
 // Lines with one label share one switch, whose text is the label.
-//     set "Unlimited item use" ItemDataAsset ConsumedOnUse false        items used are not consumed
+//     set "Unlimited item use" ThingDataAsset ConsumedOnUse false        items used are not consumed
 // A switch that, while on, makes a blueprint pass another bool constant to a function: in every function of the
 // blueprint class, each call to `callee` ("Class.Function") gets `value` for `parameter` instead of the constant
 // written there.

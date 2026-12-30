@@ -263,19 +263,6 @@ void walk(const xm::unreal::Reader& ue)
     cursor = end;
 }
 
-// Where an object is: its own place or, a component, that of the actor it belongs to; and which of the two.
-struct Placed {
-    std::uintptr_t actor;
-    std::array<double, 3> at;
-};
-std::optional<Placed> placed(const xm::unreal::Reader& ue, std::uintptr_t object)
-{
-    for (const std::uintptr_t actor : {object, ue.outerOf(object)})
-        if (const auto at = objects::placeOf(ue, *g_host, actor))
-            return Placed{actor, *at};
-    return std::nullopt;
-}
-
 // A rarity's color, as its line's manifest places it.
 std::uint32_t rarityColor(const xm::ManifestDetect& line, int rarity)
 {
@@ -292,7 +279,7 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
     const std::uintptr_t object = candidate.object;
     if (!shown(ue, object, candidate.index))
         return std::nullopt; // freed since its slice was walked
-    const auto there = placed(ue, object);
+    const auto there = objects::placed(ue, *g_host, object);
     if (!there)
         return std::nullopt;
     const auto& [actor, at] = *there;
@@ -847,7 +834,7 @@ void passThings(const xm::unreal::Reader& ue, std::uintptr_t pawn)
             line = passing(false);
         if (line == candidate.lines->end())
             continue;
-        const auto there = placed(ue, candidate.object);
+        const auto there = objects::placed(ue, *g_host, candidate.object);
         if (!there)
             continue;
         std::string id = ue.nameOf(there->actor);

@@ -2022,7 +2022,7 @@ static void manifestParsing()
     CHECK(again && again->inventory && toText(*again) == toText(*inventory));
     // The handle model (an open-world RPG): no item objects, an id made from each definition.
     const auto handles = parseManifest("inventory ItemStoreComponent\nitems ListItems 16 0 8\n"
-                                       "catalog ItemDataAsset ItemKey ItemTitle ItemLore\n"
+                                       "catalog ThingDataAsset ItemKey ItemTitle ItemLore\n"
                                        "handle ItemFunctionLibrary MakeItemHandle {owner} {definition} 0\n"
                                        "give GiveItem {handle} {count} false\nremove TakeItem {handle} {count}\n"
                                        "locked ItemRulesSubsystem IsKeyItem {handle}\n", error);
@@ -2454,7 +2454,7 @@ static void enemyHealthRule()
 static void detailLines()
 {
     std::string error;
-    const auto manifest = parseManifest("inventory ItemStoreComponent\nitems ListItems 16 0 8\ncatalog ItemDataAsset ItemKey ItemTitle\n"
+    const auto manifest = parseManifest("inventory ItemStoreComponent\nitems ListItems 16 0 8\ncatalog ThingDataAsset ItemKey ItemTitle\n"
                                         "handle ItemFunctionLibrary MakeItemHandle {owner} {definition} 0\n"
                                         "give GiveItem {handle} {count} false\nremove TakeItem {handle} {count}\n"
                                         "detail Weight ItemMass\ndetail \"Base damage\" Blade_Damage_Min Blade_Damage_Max\n", error);
@@ -2611,7 +2611,7 @@ static void eachLines()
     // Auto loot's own: each item of a bag, by the game's table of items.
     const std::string bag = "each \"Auto loot\" Item_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{item},true loot=bodies "
                             "items={this>+0x310>+0x90}/24 entries=0xABCD20&0xFFFFFF[1024/96].0x8 id=+0x28@0xABCD30/32 needs=+0x30&4 "
-                            "leaves=+0x31&8 full={pawn>+0x230>+0x1A4} near 5 unless IsAlive\n";
+                            "quest=+0x31&8 full={pawn>+0x230>+0x1A4} near 5 unless IsAlive\n";
     const auto looting = parseManifest("build 1234-5678\n" + bag, error);
     CHECK(looting && looting->eaches[0].loot && toText(*looting).contains(bag));
     if (looting && looting->eaches[0].loot) {
@@ -2619,12 +2619,12 @@ static void eachLines()
         CHECK(loot.source == *xm::loot::sourceNamed("bodies") && (loot.items == std::vector<std::int32_t>{0x310, 0x90}) && loot.stride == 24);
         CHECK(loot.entries.table == 0xABCD20 && loot.entries.mask == 0xFFFFFF && loot.entries.block == 1024 && loot.entries.stride == 96 &&
               loot.entries.first == 0x8);
-        CHECK(loot.id.table == 0xABCD30 && loot.id.path == std::vector<std::int32_t>{0x28} && loot.needs && loot.needs->mask == 4 && loot.leaves &&
-              loot.leaves->path == std::vector<std::int32_t>{0x31} && loot.full.size() == 2);
+        CHECK(loot.id.table == 0xABCD30 && loot.id.path == std::vector<std::int32_t>{0x28} && loot.needs && loot.needs->mask == 4 && loot.quest &&
+              loot.quest->path == std::vector<std::int32_t>{0x31} && loot.full.size() == 2);
     }
     for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
              {"loot=bodies", "loot=pockets"}, {"{item},", ""}, {"{item}", "{item},{item}"}, {" near 5", ""}, {"/24 ", " "}, {"&0xFFFFFF", ""},
-             {"[1024/96]", "[96]"}, {"id=+0x28@0xABCD30/32 ", ""}, {"needs=+0x30&4", "needs=+0x30"}, {"needs=+0x30&4", "loot=ground"},
+             {"[1024/96]", "[96]"}, {"id=+0x28@0xABCD30/32 ", ""}, {"needs=+0x30&4", "needs=+0x30"}, {"needs=+0x30&4", "loot=ground"}, {"quest=+0x31&8", "quest=always"},
              {"full={pawn>", "full={this>"}}) {
         std::string wrong = bag;
         wrong.replace(wrong.find(from), from.size(), to);
@@ -2643,8 +2643,45 @@ static void eachLines()
               things->eaches[0].onArgs.size() == 1 && things->eaches[1].loot->type == "Money");
     }
     for (const char* wrong : {"loot=ground near 5", "loot=ground item=A type=B near 5", "loot=ground type=B grades=C:D near 5", "loot=ground item=A types=,B near 5",
-                              "loot=ground item=A grades=C near 5", "loot=ground item= near 5", "loot=ground item=A", "loot=ground item=A needs=+0x30&4 near 5"})
+                              "loot=ground item=A grades=C near 5", "loot=ground item= near 5", "loot=ground item=A", "loot=ground item=A needs=+0x30&4 near 5", "loot=ground item=A quest=always near 5", "loot=ground quest=+0x31&8 near 5",
+                              "loot=ground quest=always grades=C:D near 5"})
         CHECK(!parseManifest(std::format("each A Item_C Take {}\n", wrong), error) && error.contains("loot="));
+    // A bag whose list the engine describes: each row given to a function of the character's.
+    const std::string crate = "each \"Auto loot\" Crate_C+ Pack>Move_Item {item} - 0 {bag} false loot=chests items=Inside/Slots item=Kind types=Raw_food "
+                              "grades=Rarity:Common,Rare money=Sort:7 leave=Locked?,On_open at=Lid combat=Fights? near 5\n";
+    const auto crates = parseManifest(crate, error);
+    CHECK(crates && crates->eaches[0].loot && toText(*crates).contains(crate));
+    if (crates && crates->eaches[0].loot) {
+        const EachLoot& loot = *crates->eaches[0].loot;
+        CHECK(loot.bag() && loot.items.empty() && loot.rows == "Inside/Slots" && loot.item == "Kind" && loot.money && loot.money->field == "Sort" && loot.money->value == 7 &&
+              loot.at == "Lid" && loot.leave == (std::vector<std::string>{"Locked?", "On_open"}) && crates->eaches[0].onArgs.size() == 5);
+    }
+    for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+             {"Pack>Move", "Move"}, {"Pack>Move_Item", ">Move"}, {"Pack>Move_Item", "Pack>"}, {"{item} ", ""}, {"{bag}", "{item}"}, {"Inside/Slots", "Slots"},
+             {"Inside/Slots", "Inside/"}, {"item=Kind ", ""}, {"Sort:7", "Sort"}, {"Sort:7", "Sort:256"}, {"Locked?,", ","}, {"at=Lid", "at="}, {"at=Lid", "type=Food"}, {"{bag}", "{item/}"}, {"{item}", "{item>}"},
+             {"at=Lid", "quest=always"}, {"combat=Fights?", "combat=Fights>"}, {"combat=Fights?", "combat=>Any"}, {"at=Lid", "open=Draw,"}, {"Inside/Slots", "Inside/()"}, {"at=Lid", "full={pawn>+0x8}"}}) {
+        std::string wrong = crate;
+        wrong.replace(wrong.find(from), from.size(), to);
+        CHECK(!parseManifest(wrong, error) && error.contains("loot="));
+    }
+    // The same, its list a function's answer once what it holds is drawn, taken by a class's function.
+    const std::string cask = "each \"Auto loot\" Cask_C+ Stores>Move with=1,{bag},{pawn/Pack},{item>Find},{item/Count} loot=chests items=Inside/Listed() "
+                             "open=Draw,2 item=Kind money=Sort:7 quest=Rarity:8 owned=Theirs leave=Locked,Hook/Quests combat=Fights>Any full=Pack/TooMuch near 5 if Hook/Enabled\n";
+    const auto casks = parseManifest(cask, error);
+    CHECK(casks && casks->eaches[0].loot && toText(*casks).contains(cask));
+    if (casks && casks->eaches[0].loot) {
+        const EachLoot& loot = *casks->eaches[0].loot;
+        CHECK(loot.bag() && loot.answered() && loot.open == (std::vector<std::string>{"Draw", "2"}) && loot.questIs && loot.questIs->field == "Rarity" &&
+              loot.questIs->value == 8 && loot.fullField == "Pack/TooMuch" && loot.owned == "Theirs" && casks->eaches[0].onArgs.size() == 5 && !crates->eaches[0].loot->answered());
+    }
+    CHECK(ManifestEach::inWord("{item>Find}", ManifestEach::kItemAsked) == "Find" && !ManifestEach::inWord("{item>}", ManifestEach::kItemAsked) &&
+          !ManifestEach::inWord("{item>Find", ManifestEach::kItemAsked) && !ManifestEach::inWord("{item/Find}", ManifestEach::kItemAsked));
+    CHECK(parseManifest("each A Item_C Take loot=ground item=A quest=Rarity:8 near 5\n", error));
+    CHECK(!parseManifest("each A Item_C Take loot=ground type=A quest=Rarity:8 near 5\n", error) && error.contains("loot="));
+    for (const char* alone : {"money=Sort:7", "leave=Locked?", "at=Lid", "open=Draw"}) // a bag's words
+        CHECK(!parseManifest(std::format("each A Item_C Take loot=ground item=A {} near 5\n", alone), error) && error.contains("loot="));
+    const auto errand = parseManifest("each \"Auto loot\" Errand_C+ Take loot=ground quest=always owned=Theirs? near 5\n", error);
+    CHECK(errand && errand->eaches[0].loot && errand->eaches[0].loot->allQuest && !errand->eaches[0].loot->quest);
     CHECK(!parseManifest(thing + "each \"Auto loot\" Other_C Take near 5\n", error) && error.contains("without loot="));
     const auto bits = nativeBits("{this>+0x310>+0x41}&2");
     CHECK(bits && (bits->path == std::vector<std::int32_t>{0x310, 0x41}) && bits->mask == 2);
@@ -3211,14 +3248,14 @@ static void describeLines()
 static void setLines()
 {
     std::string error;
-    const auto manifest = parseManifest("set \"Unlimited item use\" ItemDataAsset ConsumedOnUse false\n"
+    const auto manifest = parseManifest("set \"Unlimited item use\" ThingDataAsset ConsumedOnUse false\n"
                                         "set Slow GameSettings TimeScale 0.5\n", error);
     CHECK(manifest && manifest->sets.size() == 2);
-    CHECK(manifest->sets[0].label == "Unlimited item use" && manifest->sets[0].objectClass == "ItemDataAsset" &&
+    CHECK(manifest->sets[0].label == "Unlimited item use" && manifest->sets[0].objectClass == "ThingDataAsset" &&
           manifest->sets[0].field == "ConsumedOnUse" && manifest->sets[0].value == "false");
     CHECK(manifest->sets[1].label == "Slow" && manifest->sets[1].value == "0.5");
     const std::string text = toText(*manifest);
-    CHECK(text.contains("set \"Unlimited item use\" ItemDataAsset ConsumedOnUse false\n") && text.contains("set Slow GameSettings TimeScale 0.5\n"));
+    CHECK(text.contains("set \"Unlimited item use\" ThingDataAsset ConsumedOnUse false\n") && text.contains("set Slow GameSettings TimeScale 0.5\n"));
     CHECK(parseManifest(text, error)->sets.size() == 2);
     CHECK(!parseManifest("set Slow GameSettings TimeScale\n", error) && error.starts_with("line 1: set"));
     // A field with spaces (a blueprint's), quoted, read and written back so.
@@ -4021,18 +4058,19 @@ static void red4Manifest()
     // Auto loot's: a hold naming where from, and the remove line's options; a plain remove line as before.
     const std::string bag = "give T.Give(player, {key}, {count})\ngroup Gun Weapons\n";
     const std::string taking = " if Full unless Kept T.Take($each, player, {item}, {count}) if $each.Shut(player) == 0\n";
-    const std::string rules = "group Things.coin Money\nremove leaves=Quest,Hidden graded=Weapons value=T.Sells(game,$item) combat=?player.Fights() full=T.Has(playerid,Too.Much) T.Drop(player, {item}, {count})\n";
-    const auto loots = red4Lines(bag + rules + "hold \"Auto loot\" near=5 loot=chests owned=Theirs TSQ_ALL Chest" + taking);
+    const std::string rules = "group Things.coin Money\nremove quest=Quest,Hidden graded=Weapons value=T.Sells(game,$item) combat=?player.Fights() full=T.Has(playerid,Too.Much) T.Drop(player, {item}, {count})\n";
+    const auto loots = red4Lines(bag + rules + "hold \"Auto loot\" near=5 loot=chests owned=Theirs quest=Kept TSQ_ALL Chest" + taking);
+    CHECK(loots && loots->holds[0].quest == "Kept");
     CHECK(loots && loots->holds.size() == 1 && loots->holds[0].source == 3 && loots->holds[0].owned == "Theirs" && loots->holds[0].within == 5);
-    CHECK(loots && loots->remove == "T.Drop(player, {item}, {count})" && loots->loot.leaves.size() == 2 && loots->loot.graded.size() == 1 &&
+    CHECK(loots && loots->remove == "T.Drop(player, {item}, {count})" && loots->loot.quest.size() == 2 && loots->loot.graded.size() == 1 &&
           loots->loot.combat == "?player.Fights()" && loots->loot.value == "T.Sells(game,$item)" && loots->groups.contains("Things.coin") && loots->loot.full == "T.Has(playerid,Too.Much)");
     const auto plain = red4Lines(bag + "remove T.Drop(player, {item}, {count})\nhold Heal near=5 TSQ_ALL T.Heal($each)\n");
     CHECK(plain && plain->remove == "T.Drop(player, {item}, {count})" && plain->loot.combat.empty() && !plain->holds.at(0).source);
-    for (const char* wrong : {"near=5 loot=roof", "loot=chests", "near=5 owned=Theirs", "near=5 loot=chests owned=a,b", "near=5 every=100 loot=chests"})
+    for (const char* wrong : {"near=5 loot=roof", "loot=chests", "near=5 owned=Theirs", "near=5 quest=Kept", "near=5 loot=chests quest=a,b", "near=5 loot=chests owned=a,b", "near=5 every=100 loot=chests"})
         CHECK(!red4Lines(bag + rules + "hold \"Auto loot\" " + wrong + " TSQ_ALL Chest" + taking) && error.contains("hold"));
     CHECK(!red4Lines(bag + rules + "hold \"Auto loot\" near=5 loot=chests TSQ_ALL T.Take($each, player)\n") && error.contains("{item}"));
     CHECK(!red4Lines(bag + "hold \"Auto loot\" near=5 loot=chests TSQ_ALL Chest" + taking) && error.contains("remove"));
-    for (const char* wrong : {"remove leaves=a,,b T.Drop(1)\n", "remove combat=nothing T.Drop(1)\n", "remove heavy=1 T.Drop(1)\n", "remove leaves=Quest\n",
+    for (const char* wrong : {"remove quest=a,,b T.Drop(1)\n", "remove combat=nothing T.Drop(1)\n", "remove heavy=1 T.Drop(1)\n", "remove quest=Quest\n",
                               "remove value=T.Sells(game) T.Drop(1)\n"})
         CHECK(!red4Lines(bag + wrong) && error.contains("remove"));
     CHECK(!red4Lines("group Things. Money\n") && error.contains("group"));
@@ -5938,6 +5976,17 @@ static void lootRules()
     CHECK(rules.takes({.type = kMoney, .value = 1.0f}));
     rules.refused.emplace(kMoney);
     CHECK(!rules.takes({.type = kMoney, .value = 1.0f}));
+    CHECK(!rules.takes({.type = "Food", .quest = true})); // left until asked for, then taken whatever the choices
+    rules.quest = true;
+    CHECK(rules.takes({.type = "Junk", .value = 0.0f, .weight = 50.0f, .grade = 1, .quest = true}) && !rules.takes({.type = "Junk"}));
+    rules.always = {"Parts"}; // no limit for that type, nor from that quality; a type refused stays so
+    CHECK(rules.takes({.type = "Parts", .value = 1.0f, .weight = 50.0f, .grade = 1}));
+    rules.alwaysGrade = 4;
+    CHECK(rules.takes({.type = "Weapons", .value = 1.0f, .weight = 50.0f, .grade = 4}) && !rules.takes({.type = "Weapons", .value = 1.0f, .grade = 3}) &&
+          !rules.takes({.type = "Junk", .grade = 5}));
+    Rules worth{.leastPerWeight = 10}; // worth its weight: 10 for each unit
+    CHECK(!worth.takes({.type = "Food", .value = 19.0f, .weight = 2.0f}) && worth.takes({.type = "Food", .value = 20.0f, .weight = 2.0f}) &&
+          worth.takes({.type = "Food", .value = 1.0f, .weight = 0.0f}) && worth.takes({.type = "Food", .value = 1.0f}));
 }
 
 static void red3Manifest()
@@ -5984,7 +6033,7 @@ static void red3Manifest()
     // Auto loot's: where the things lie, whose they are, and how the scripts take one item.
     const std::string bag = around + "texts t\nitembundle b\nitemfiles f\ngive add('{key}',{count})\nitems 140 98 58 54 id=60 category=5c tags=24\n"
                                      "inventory player.bag take=\"Give({to}, {item}, {count}, true)\" weight=Weigh quality=Rate grades=Plain,\"Very fine\" "
-                                     "graded=Weapons leaves=Quest,Hidden combat=player.fights full=player.Has(TooMuch)\n";
+                                     "graded=Weapons leaves=Hidden quest=Quest,Errand combat=player.fights full=player.Has(TooMuch)\n";
     const auto looting = red3Lines(bag + "holdeach \"Auto loot\" near=5 loot=chests from=bag owned=!free skip=locked,!enabled,fact# MyChest OnClosed()\n");
     CHECK(looting && looting->loot && looting->callEaches.size() == 1);
     if (looting && looting->loot && looting->callEaches.size() == 1) {
@@ -5994,7 +6043,7 @@ static void red3Manifest()
               chests.skipped[2].property == "fact" && chests.calls.size() == 1);
         const auto& take = *looting->loot;
         CHECK(looting->inventory == "player.bag" && take.take.method == "Give" && take.take.arguments.size() == 4 && take.weight == "Weigh" &&
-              take.quality == "Rate" && take.grades.back() == "Very fine" && take.left.size() == 2 && take.combat == "player.fights" &&
+              take.quality == "Rate" && take.grades.back() == "Very fine" && take.left.size() == 1 && take.quest.size() == 2 && take.combat == "player.fights" &&
               take.fullOf == "player" && take.full.method == "Has" && looting->items.id == 0x60 && looting->items.tags == 0x24);
     }
     CHECK(!red3Lines(bag + "holdeach \"Auto loot\" near=5 loot=chests from=bag MyChest OnClosed()\nholdeach \"Auto loot\" near=5 MyPlant Gather()\n") &&
@@ -6003,7 +6052,7 @@ static void red3Manifest()
         CHECK(!red3Lines(bag + "holdeach \"Auto loot\" near=5 " + wrong + " MyChest OnClosed()\n") && error.contains("holdeach"));
     CHECK(!red3Lines(around + "holdeach \"Auto loot\" near=5 loot=chests from=bag MyChest OnClosed()\n") && error.contains("take="));
     for (const char* wrong : {"weight=Weigh", "take=Give({to})", "take=Give({item}) full=Has(TooMuch)", "take=Give({item}) quality=Rate",
-                              "take=Give({item}) leaves=a,,b", "take=Give({item}) heavy=1", "bag"})
+                              "take=Give({item}) leaves=a,,b", "take=Give({item}) quest=a,,b", "take=Give({item}) heavy=1", "bag"})
         CHECK(!red3Lines(std::string("root CR4Game\ninventory player.bag ") + wrong + "\n") && error.contains("inventory"));
     CHECK(!red3Lines("items 140 98 58 54 id=60 category=5c\n") && error.contains("items"));
     const auto mapped = red3Lines("worldmap Vale world=northland size=8625 levels=2-4 tile=1024 ../../content/content0/texture.cache gui_new\\maps\\northland\\\n");
@@ -6584,6 +6633,25 @@ static void cryManifest()
     const auto fields = xm::cry::markFields("1 2 3\tWolf\th\t0x12\t0.8 0.35");
     CHECK(fields[0] == "1 2 3" && fields[1] == "Wolf" && fields[2] == "h" && fields[3] == "0x12" && fields[4] == "0.8 0.35");
     CHECK(xm::cry::markFields("1 2 3\t\th")[2] == "h" && xm::cry::markFields("1 2 3\t\th")[4].empty());
+    // Auto loot: what a line lists, then what it takes; it needs the catalog.
+    const std::string bag = "carried return bag()\ncatalog return all()\ngive add()\nremove drop()\n";
+    const std::string lies = "loot=ground +owned +quest types=Weapons,Odd_things grades=Poor,Fine combat=fights() full=heavy() return lies({range}) / return take({items})\n";
+    const auto loots = cryLines((bag + "hold \"Auto loot\" near=4 " + lies).c_str());
+    CHECK(loots && loots->holds[0].loot && loots->holds[0].lua == "return lies({range})");
+    if (loots && loots->holds[0].loot) {
+        const auto& loot = *loots->holds[0].loot;
+        const std::vector<std::string> types{"Weapons", "Odd things"};
+        CHECK(loot.within == 4 && loot.source == 0 && loot.owned && loot.quest && loot.types == types &&
+              loot.grades.size() == 2 && loot.combat == "fights()" && loot.full == "heavy()" && loot.take == "return take({items})");
+    }
+    CHECK(!cryLines(("hold \"Auto loot\" near=4 " + lies).c_str()) && error.contains("catalog"));
+    for (const char* wrong : {"near=4 loot=roof return a({range}) / b({items})", "loot=ground return a({range}) / b({items})", "near=0 loot=ground return a({range}) / b({items})",
+                              "near=4 loot=ground return a({range})", "near=4 loot=ground return a() / b({items})", "near=4 loot=ground return a({range}) / b()",
+                              "near=4 loot=ground types=a,,b return a({range}) / b({items})", "near=4 heal()", "+quest heal()"})
+        CHECK(!cryLines((bag + "hold \"Auto loot\" " + wrong + "\n").c_str()));
+    const auto lying = xm::cry::lootRows("7\tsword\tsq\t3\n8\tcoin\n\tnothing\n9\"\tsword\n");
+    CHECK(lying.size() == 2 && lying[0].id == "7" && lying[0].key == "sword" && lying[0].theft && lying[0].quest && lying[0].quality == 3 &&
+          lying[1].key == "coin" && !lying[1].theft && !lying[1].quest && !lying[1].quality);
     const auto playing = cryLines("ready return ok()\nplaying return not paused()\n");
     CHECK(playing && playing->ready == "return ok()" && playing->playing == "return not paused()");
     const auto switches = cryLines("switch world \"Hide the interface\" hud({on})\n");

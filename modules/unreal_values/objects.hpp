@@ -226,6 +226,12 @@ std::uintptr_t controllerOf(const xm::unreal::Reader& ue, const PwHost& host, st
 
 // An actor's place: its RootComponent's RelativeLocation, doubles (UE5) or floats (UE4).
 std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);
+// Where an object is: its own place or, a component, that of the actor it belongs to; and which of the two.
+struct Placed {
+    std::uintptr_t actor;
+    std::array<double, 3> at;
+};
+std::optional<Placed> placed(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object);
 // How a component lies in its parent (in the world when it has none); none when it cannot be read.
 std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component);
 

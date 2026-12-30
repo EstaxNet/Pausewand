@@ -3,6 +3,7 @@
 
 #include "cry/manifest.hpp"
 
+#include "core/loot_rules.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 #include "core/text_pieces.hpp"
@@ -31,6 +32,27 @@ constexpr std::pair<std::string_view, std::string Manifest::*> kSingleKeys[] = {
 constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kRowKeys[] = {
     {"hold", &Manifest::holds}, {"show", &Manifest::shows}, {"level", &Manifest::levels},
 };
+
+// A hold's loot= options and its two Luas, into `hold`; false when they do not go together. Without loot=, none is there.
+bool lootRead(const syntax::Row& row, bool pausewand, Line& hold)
+{
+    const auto source = loot::sourceNamed(row.option("loot"));
+    if (!source)
+        return row.options.empty() && row.flags.empty();
+    const syntax::Setting lists{.options = row.options};
+    Loot loot{.source = *source, .owned = row.flags.contains("owned"), .quest = row.flags.contains("quest"), .types = syntax::listed(lists, "types"),
+              .grades = syntax::listed(lists, "grades"), .combat = row.option("combat"), .full = row.option("full")};
+    for (std::string& type : loot.types)
+        std::ranges::replace(type, '_', ' ');
+    const auto luas = syntax::onOff(row.payload);
+    if (pausewand || !readNumber(row.option("near"), loot.within) || loot.within <= 0 || !luas || !luas->first.contains("{range}") ||
+        !luas->second.contains("{items}") || (loot.types.empty() && row.options.contains("types")) ||
+        (loot.grades.empty() && row.options.contains("grades")))
+        return false;
+    std::tie(hold.lua, loot.take) = *luas;
+    hold.loot = std::move(loot);
+    return true;
+}
 
 // A soul's GUID as the game's tables write it: 8-4-4-4-12 hexadecimal digits and their dashes.
 constexpr std::size_t kGuidLength = 36;
@@ -166,6 +188,8 @@ std::string crossLineError(const Manifest& manifest)
             if (!manifest.mapPins || !manifest.mapPins->states || manifest.position.empty() ||
                 !std::ranges::contains(manifest.mapPins->kinds, pin, &syntax::PinKind::label))
                 return "mark ... pins " + pin + ": needs the map states and position lines, and a map pin line of that label";
+    if (manifest.catalog.empty() && std::ranges::any_of(manifest.holds, [](const Line& hold) { return hold.loot.has_value(); }))
+        return "a hold line with loot= needs the inventory's lines: the catalog tells the items' types, values and weights";
     if (!manifest.crosshairs.empty() && manifest.marks.empty())
         return "crosshair lines need mark lines: the Overlay page draws them";
     // A camera line answers the view: one with no return (its last part read as another line's) gives none.
@@ -278,10 +302,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (rows) {
             std::string_view words = rest;
             const bool isHold = key == "hold", pausewand = isHold && syntax::takeMenuPage(words);
-            const auto row = syntax::row(words, syntax::Pages::Player, {}, {}, why);
-            if (!row)
-                return said(key + (isHold ? " [pausewand]" : "") + " <label> <Lua>");
-            rows->push_back({row->label, row->quoted, row->payload, false, pausewand});
+            const auto row = isHold ? syntax::row(words, syntax::Pages::Player, {"near", "loot", "types", "grades", "combat", "full"}, {"owned", "quest"}, why)
+                                    : syntax::row(words, syntax::Pages::Player, {}, {}, why);
+            Line made;
+            if (!row || (isHold && !lootRead(*row, pausewand, made)))
+                return said(isHold ? "hold [pausewand] <label> <Lua>, or hold <label> near=<metres> loot=<ground|bodies|plants|chests> [+owned] [+quest] "
+                                     "[types=<group>,...] [grades=<name>,...] [combat=<Lua>] [full=<Lua>] <Lua with {range}> / <Lua with {items}>"
+                                   : key + " <label> <Lua>");
+            rows->push_back({row->label, row->quoted, made.loot ? made.lua : row->payload, false, pausewand});
+            rows->back().loot = std::move(made.loot);
         } else if (key == "button") {
             // +console: one of the game's console commands rather than Lua, on the World page; +place: its Lua gives where
             // the character goes.
@@ -516,6 +545,22 @@ std::array<std::string, kMarkFields> markFields(std::string_view row)
         row.remove_prefix(tab + 1);
     }
     return fields;
+}
+
+std::vector<LootRow> lootRows(std::string_view text)
+{
+    std::vector<LootRow> rows;
+    std::istringstream lines{std::string(text)};
+    for (std::string line; std::getline(lines, line);) {
+        const auto [id, key, flags, quality, unused] = markFields(line);
+        if (id.empty() || id.find_first_of("\"\\") != std::string::npos) // given back between quotes
+            continue;
+        LootRow row{.id = id, .key = key, .theft = flags.contains('s'), .quest = flags.contains('q')};
+        if (int grade = 0; readNumber(quality, grade) && grade > 0)
+            row.quality = grade;
+        rows.push_back(std::move(row));
+    }
+    return rows;
 }
 
 std::optional<Place> parsePlace(std::string_view text)

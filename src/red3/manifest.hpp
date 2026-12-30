@@ -265,7 +265,7 @@ struct LootCalls {
     ScriptCall take;             // moves an item: {to} the character's inventory, {item}, {count}
     std::string weight, quality; // a lot's weight (a float), an item's quality (an int, 1 the lowest)
     std::vector<std::string> grades, graded; // the qualities' names, the lowest first; the groups the quality limit is for
-    std::vector<std::string> left;           // the tags of the items always left (a quest's)
+    std::vector<std::string> left, quest;    // the tags of the items always left; of a quest's
     std::string combat;                      // the flag saying the character fights
     std::string fullOf;                      // the object asked whether it carries too much, and its method, a bool
     ScriptCall full;

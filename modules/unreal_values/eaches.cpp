@@ -14,7 +14,6 @@
 #include "objects.hpp"
 #include "one_request.hpp"
 #include "switch_groups.hpp"
-#include "../common/auto_loot.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/module.hpp"
 #include "../common/page_rows.hpp"
@@ -85,6 +84,7 @@ struct Group {
     // The holder's thread only.
     std::optional<float> acted; // the option last acted with
     std::unordered_set<std::uintptr_t> applied;
+    std::unordered_set<std::uintptr_t> counted; // of these, the items auto loot counted as taken
     std::deque<std::uintptr_t> pending;
     std::chrono::steady_clock::time_point scanned;
     std::vector<std::uintptr_t> lineClasses; // each line's class, as last looked for (0: not there): the walk compares addresses
@@ -343,20 +343,25 @@ bool nativeWords(const NativeCall& call, std::uint64_t (&words)[xm::ManifestEach
 }
 
 // On the game thread: what the call names read there, the game's code changing none of it meanwhile (an item picked up by
-// its key since the object was looked at).
-void runNative(void* context)
+// its key since the object was looked at). False when there was no call to make.
+bool madeNative(const NativeCall& call)
 {
-    const auto& call = *static_cast<const NativeCall*>(context);
     std::uint64_t words[xm::ManifestEach::kMostNative] = {}, out = 0;
     if (call.line.asksBits() && !bitsWanted(call.line, call.object))
-        return;
+        return false;
     if (!nativeWords(call, words, out))
-        return;
+        return false;
     using Eight = std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
     static_assert(xm::ManifestEach::kMostNative == 8);
     // More arguments than the function takes: on 64-bit Windows the caller's own, not looked at.
     reinterpret_cast<Eight>(loadedAt(*xm::exeAddress(call.line.function)))(
         words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
+    return true;
+}
+
+void runNative(void* context)
+{
+    madeNative(*static_cast<const NativeCall*>(context));
 }
 
 // The entry of an item in the game's table of items, by its number; 0 when unread.
@@ -401,8 +406,11 @@ bool lootTakes(const xm::EachLoot& loot, std::uintptr_t entry, const xm::loot::R
         const auto number = objects::numberThrough(*g_host, entry, bits.path);
         return number ? std::optional((*number & bits.mask) != 0) : std::nullopt;
     };
-    if ((loot.needs && !any(*loot.needs).value_or(false)) || (loot.leaves && any(*loot.leaves).value_or(true)))
+    const auto quest = loot.quest ? any(*loot.quest) : false;
+    if ((loot.needs && !any(*loot.needs).value_or(false)) || !quest)
         return false;
+    if (*quest)
+        return rules.takes({.quest = true});
     const auto id = objects::numberThrough(*g_host, entry, loot.id.path);
     const std::string name = id ? objects::numberedName(*g_host, *id, loot.id) : std::string();
     return !name.empty() && rules.takes(autoloot::itemOf(name));
@@ -423,19 +431,193 @@ void runLoot(void* context)
         if (!entry || !lootTakes(line, entry, loot.rules))
             continue;
         loot.call.item = item;
-        runNative(&loot.call);
-        ++loot.taken;
+        loot.taken += madeNative(loot.call);
     }
+}
+
+// A command class's object ("Class>": its default one) a condition or a bag's line asks; 0 when there is none, said once. A class with
+// no object walks the whole object table at each look: not looked for again for a while.
+std::uintptr_t classObject(const xm::unreal::Reader& ue, const std::string& askedClass, const std::string& label)
+{
+    static std::unordered_map<std::string, std::chrono::steady_clock::time_point> missed; // the holder's thread only
+    const auto now = std::chrono::steady_clock::now();
+    if (const auto miss = missed.find(askedClass); miss != missed.end() && now - miss->second < kMissedAgain)
+        return 0;
+    const std::uintptr_t asked = g_object(ue, askedClass, g_pawn);
+    if (!asked && missed.insert_or_assign(askedClass, now).second) // said once
+        say(std::format("{}: no object {} to ask", label, askedClass));
+    return asked;
+}
+
+// The object kept at the end of a path of fields from `object`; 0 when there is none.
+std::uintptr_t objectThrough(const xm::unreal::Reader& ue, std::uintptr_t object, std::string_view path)
+{
+    const std::uintptr_t at = objects::fieldAddress(ue, *g_host, object, path);
+    std::uintptr_t found = 0;
+    return at && g_host->read(at, &found, sizeof found) && found && ue.itemOf(found) ? found : 0;
+}
+
+// A row's field, a Blueprint structure's named with a number and an id after ("Class_81_28B5..."); none without it.
+std::optional<xm::unreal::Field> rowField(const xm::unreal::Reader& ue, std::uintptr_t structure, const std::string& name)
+{
+    static std::unordered_map<std::string, std::optional<xm::unreal::Field>> known; // the holder's thread only
+    const auto [found, fresh] = known.try_emplace(std::format("{:X}/{}", structure, name));
+    if (fresh) {
+        std::string spaced = name; // a '_' there matches a space too, as elsewhere
+        std::ranges::replace(spaced, '_', ' ');
+        found->second = ue.fieldWhere(structure, [&](const auto& f) {
+            return f.name == name || f.name == spaced || f.name.starts_with(name + "_") || f.name.starts_with(spaced + "_");
+        });
+    }
+    return found->second;
+}
+
+// A function's return value among its parameters; none when it returns nothing.
+std::optional<xm::unreal::Field> returnField(const xm::unreal::Reader& ue, std::uintptr_t function)
+{
+    for (const auto& field : ue.fields(function))
+        if (field.flags & xm::unreal::kReturnParm)
+            return field;
+    return std::nullopt;
+}
+
+// A bag's list: read where it is kept, or as its function answers, again each time.
+struct RowList {
+    std::vector<std::uint8_t> params; // the function's, holding the list answered
+    std::optional<objects::FieldAt> at;
+
+    // shortcut: a list a function answers is the game's allocation and is never freed (16 bytes a row at each look, for
+    // what lies within reach); free it with the game's allocator if a game's bags grow large.
+    void read(const xm::unreal::Reader& ue, const xm::EachLoot& loot, std::uintptr_t object, std::uintptr_t bag)
+    {
+        if (!loot.answered()) {
+            at = objects::fieldAt(ue, *g_host, object, loot.rows);
+            return;
+        }
+        at.reset();
+        const std::uintptr_t function = functionOf(ue, bag, std::string(loot.list()));
+        if (!function || !objects::callFilled(ue, *g_host, bag, function, {}, params).empty())
+            return;
+        if (const auto list = returnField(ue, function))
+            at = objects::FieldAt{reinterpret_cast<std::uintptr_t>(params.data()) + static_cast<std::uintptr_t>(list->offset), *list};
+    }
+    std::uintptr_t structure() const { return at ? at->field.elementStructure : 0; }
+    std::vector<std::uintptr_t> rows() const { return at ? objects::arrayElements(*g_host, at->address, at->field.elementSize) : std::vector<std::uintptr_t>{}; }
+};
+
+// One item let through: its row, its class or definition, the bag it is in and the structure of its rows.
+struct RowItem {
+    std::uintptr_t row, item, bag, structure;
+};
+
+// An argument of the line's as the call reads it for that item; none when it cannot be told: no call to make.
+std::optional<std::string> rowWord(const xm::unreal::Reader& ue, const std::string& word, const RowItem& of)
+{
+    using Each = xm::ManifestEach;
+    if (word == Each::kItem)
+        return std::format("copy:{:X}", of.row);
+    if (word == Each::kBag)
+        return std::format("{:X}", of.bag);
+    if (const auto path = Each::inWord(word, Each::kPawnField)) {
+        const std::uintptr_t held = objectThrough(ue, g_pawn, *path);
+        return held ? std::optional(std::format("{:X}", held)) : std::nullopt;
+    }
+    if (const auto name = Each::inWord(word, Each::kItemField)) {
+        const auto field = rowField(ue, of.structure, *name);
+        std::uint8_t bytes[8] = {}; // the largest number's
+        if (!field || field->size > static_cast<std::int32_t>(sizeof bytes) ||
+            !g_host->read(of.row + static_cast<std::uintptr_t>(field->offset), bytes, static_cast<std::size_t>(field->size)))
+            return std::nullopt;
+        return std::format("{}", answerOf(bytes, field->type));
+    }
+    const auto asked = Each::inWord(word, Each::kItemAsked);
+    if (!asked)
+        return word;
+    const std::uintptr_t function = functionOf(ue, of.bag, *asked);
+    std::vector<std::uint8_t> params;
+    if (!function || !objects::callFilled(ue, *g_host, of.bag, function, {std::format("{:X}", of.item)}, params).empty())
+        return std::nullopt;
+    const auto answer = returnField(ue, function);
+    std::string bytes;
+    for (std::int32_t i = 0; answer && i < answer->size; ++i)
+        bytes += std::format("{:02X}", params[static_cast<std::size_t>(answer->offset + i)]);
+    return bytes.empty() ? std::nullopt : std::optional("hex:" + bytes);
+}
+
+// What auto loot takes of a bag's rows: the line's call, a function of an object of the character's ("Bag>Take") or of a
+// class's, for each item let through. From the last to the first, the list read again after each call: it takes its row out of it.
+bool callRows(const xm::unreal::Reader& ue, const xm::ManifestEach& line, const std::vector<std::string>& args, std::uintptr_t object)
+{
+    const xm::EachLoot& loot = *line.loot;
+    const xm::loot::Rules rules = autoloot::rules();
+    const std::size_t arrow = line.function.find('>');
+    const std::uintptr_t bag = objectThrough(ue, object, loot.holder());
+    if (!bag || (!loot.open.empty() && !callOn(ue, bag, line.label, loot.open.front(), {loot.open.begin() + 1, loot.open.end()})))
+        return false;
+    RowList list;
+    list.read(ue, loot, object, bag);
+    const auto itemField = list.structure() ? rowField(ue, list.structure(), loot.item) : std::nullopt;
+    if (!itemField)
+        return false;
+    std::uintptr_t taker = 0; // looked for once there is something to take
+    for (std::size_t i = list.rows().size(); i-- > 0;) {
+        const auto now = list.rows();
+        std::uintptr_t item = 0; // none: a place left empty
+        if (i >= now.size() || !g_host->read(now[i] + static_cast<std::uintptr_t>(itemField->offset), &item, sizeof item) || !item ||
+            !autoloot::takesNamed(ue, loot, item, rules))
+            continue;
+        if (!taker && !(taker = objectThrough(ue, g_pawn, std::string_view(line.function).substr(0, arrow))) &&
+            !(taker = classObject(ue, line.function.substr(0, arrow + 1), line.label)))
+            return false;
+        std::vector<std::string> words;
+        for (const std::string& arg : args) {
+            auto word = rowWord(ue, arg, {now[i], item, bag, list.structure()});
+            if (!word)
+                return false;
+            words.push_back(std::move(*word));
+        }
+        double done = 0;
+        if (!callOn(ue, taker, line.label, line.function.substr(arrow + 1), words, &done))
+            return false;
+        list.read(ue, loot, object, bag);
+        // Refused: a full bag. A function's list tells it by the row still there, its answer being a code.
+        g_taken += loot.answered() ? list.rows().size() < now.size() : done != 0;
+    }
+    return true;
+}
+
+// What a line's word asks: "Class>name", that class's object; else the name alone, `own`'s.
+struct Asked {
+    std::uintptr_t object;
+    std::string name;
+    bool elsewhere;
+};
+Asked askedBy(const xm::unreal::Reader& ue, const std::string& word, std::uintptr_t own, const std::string& label)
+{
+    const std::size_t arrow = word.rfind('>');
+    if (arrow == std::string::npos)
+        return {own, word, false};
+    return {classObject(ue, word.substr(0, arrow + 1), label), word.substr(arrow + 1), true};
+}
+
+// Whether the character is in a fight, by the line's combat=: a field of theirs, or of a class's object ("Class>field").
+bool fighting(const xm::unreal::Reader& ue, const xm::ManifestEach& line)
+{
+    const Asked asked = askedBy(ue, line.loot->combat, g_pawn, line.label);
+    return autoloot::says(ue, asked.object, asked.name);
 }
 
 // Whether the player's choices let the line act on the object: its source, not in a fight nor while they carry too much
 // ("Loot around me" takes all the same), and the item itself (a bag's are looked at one by one, as they are taken).
-bool lootAllowed(const xm::unreal::Reader& ue, const xm::EachLoot& loot, std::uintptr_t object, const xm::loot::Rules& rules, bool around)
+bool lootAllowed(const xm::unreal::Reader& ue, const xm::ManifestEach& line, std::uintptr_t object, const xm::loot::Rules& rules, bool around)
 {
-    if (!rules.sources[loot.source])
+    const xm::EachLoot& loot = *line.loot;
+    if (!rules.sources[loot.source] || autoloot::leaves(ue, loot, object))
         return false;
-    const bool full = !around && !rules.whenFull && !loot.full.empty() && numberAt({g_pawn, loot.full});
-    if (full || (!around && !rules.inCombat && autoloot::fighting(ue, loot, g_pawn)))
+    if (!rules.theft && autoloot::theft(ue, loot, object))
+        return false;
+    const bool full = !around && !rules.whenFull && ((!loot.full.empty() && numberAt({g_pawn, loot.full})) || autoloot::says(ue, g_pawn, loot.fullField));
+    if (full || (!around && !rules.inCombat && fighting(ue, line)))
         return false;
     return loot.bag() || autoloot::takes(ue, loot, object, rules);
 }
@@ -482,6 +664,8 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
         std::ranges::replace(words, std::string(xm::ManifestEach::kAmount), amountText(line, on ? option : std::nullopt));
     if (line.native())
         return callExe(line, words, object);
+    if (line.loot && !line.loot->rows.empty())
+        return callRows(ue, line, words, object);
     const auto args = withNumbers(std::move(words), object);
     if (!args)
         return true;
@@ -489,20 +673,6 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
     const bool called = callOn(ue, object, line.label, function, *args);
     g_taken += called && line.loot;
     return called;
-}
-
-// A command class's object ("Class>": its default one) a condition asks; 0 when there is none, said once. A class with
-// no object walks the whole object table at each look: not looked for again for a while.
-std::uintptr_t classObject(const xm::unreal::Reader& ue, const std::string& askedClass, const std::string& label)
-{
-    static std::unordered_map<std::string, std::chrono::steady_clock::time_point> missed; // the holder's thread only
-    const auto now = std::chrono::steady_clock::now();
-    if (const auto miss = missed.find(askedClass); miss != missed.end() && now - miss->second < kMissedAgain)
-        return 0;
-    const std::uintptr_t asked = g_object(ue, askedClass, g_pawn);
-    if (!asked && missed.insert_or_assign(askedClass, now).second) // said once
-        say(std::format("{}: no object {} to ask", label, askedClass));
-    return asked;
 }
 
 // Whether the line acts on the object now: its "if" function returns true (false after "unless"), or it has none.
@@ -513,17 +683,18 @@ bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
         return true;
     if (line.asksBits())
         return bitsWanted(line, object);
-    // "Class>Function": that object asked instead of the one acted on.
     constexpr double kUnread = std::numeric_limits<double>::quiet_NaN(); // no answer read: decides() acts on none
-    const std::size_t arrow = line.condition.rfind('>');
-    const bool elsewhere = arrow != std::string::npos;
-    if (!elsewhere && line.conditionArgs.empty())
-        if (const auto field = objects::fieldOf(ue, ue.classOf(object), line.condition); field && field->type == "BoolProperty") {
-            const auto flag = objects::boolAt(*g_host, object + static_cast<std::uintptr_t>(field->offset), *field);
+    auto [asked, function, elsewhere] = askedBy(ue, line.condition, object, line.label);
+    // "Field/Function": the object that field holds, its own function or Bool field.
+    if (const std::size_t slash = function.rfind('/'); !elsewhere && slash != std::string::npos) {
+        asked = objectThrough(ue, object, std::string_view(function).substr(0, slash));
+        function.erase(0, slash + 1);
+    }
+    if (!elsewhere && asked && line.conditionArgs.empty())
+        if (const auto field = objects::fieldOf(ue, ue.classOf(asked), function); field && field->type == "BoolProperty") {
+            const auto flag = objects::boolAt(*g_host, asked + static_cast<std::uintptr_t>(field->offset), *field);
             return flag && *flag != line.conditionNot;
         }
-    const std::uintptr_t asked = elsewhere ? classObject(ue, line.condition.substr(0, arrow + 1), line.label) : object;
-    const std::string function = elsewhere ? line.condition.substr(arrow + 1) : line.condition;
     const auto args = withNumbers(line.conditionArgs, object);
     double answer = kUnread;
     return asked && args && callOn(ue, asked, line.label, function, *args, &answer) && decides(line, answer);
@@ -564,10 +735,10 @@ bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintpt
     if (metres <= 0)
         return true;
     const auto here = objects::placeOf(ue, *g_host, pawn);
-    const auto there = objects::placeOf(ue, *g_host, object);
+    const auto there = objects::placed(ue, *g_host, object);
     if (!here || !there)
         return false;
-    return objects::within(*here, *there, metres * objects::kCmPerMetre);
+    return objects::within(*here, there->at, metres * objects::kCmPerMetre);
 }
 
 // An object to leave alone now: one whose outer is an AI controller without its character (being torn down, in a
@@ -590,6 +761,7 @@ void startLook(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, 
         // One object (">"): kept while it is there, each line's own condition asked when it acts or is undone.
         return !line || !objectStillWanted(group, ue, object, *line);
     });
+    std::erase_if(group.counted, [&](std::uintptr_t object) { return !group.applied.contains(object); });
     if (group.one) {
         const std::string& objectClass = group.lines.front().objectClass;
         // One object, no walk: the one it names now (another after a load), called again as the walk's are.
@@ -638,6 +810,23 @@ void walkSlice(Group& group, const xm::unreal::Reader& ue, std::chrono::steady_c
     }
 }
 
+// Whether the object is to act on now, `first` its first line: settled, near enough, its condition holding and, for auto
+// loot, let through by the player's choices.
+bool actsNow(const Group& group, const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t pawn, const xm::ManifestEach& first,
+             const xm::loot::Rules& rules)
+{
+    if (unsettled(ue, object))
+        return false;
+    if (!group.loot)
+        return nearEnough(ue, object, pawn, first.nearMetres) && objectWanted(group, ue, object, first);
+    if (object == pawn) // the character's own things, once dead ("unless IsAlive")
+        return false;
+    // Where it lies: a body may be away from the object that holds its things; none there, nothing to take.
+    const std::uintptr_t lies = first.loot->at.empty() ? object : objectThrough(ue, object, first.loot->at);
+    return lies && nearEnough(ue, lies, pawn, static_cast<double>(rules.distance)) && objectWanted(group, ue, object, first) &&
+           lootAllowed(ue, first, object, rules, group.looking);
+}
+
 // The lines' calls on the objects queued, as many as kBudget allows.
 void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn, std::optional<float> option, std::chrono::steady_clock::time_point now)
 {
@@ -650,14 +839,17 @@ void actOnPending(Group& group, const xm::unreal::Reader& ue, std::uintptr_t paw
         group.pending.pop_front();
         const std::uintptr_t objectClass = ue.itemOf(object) ? ue.classOf(object) : 0;
         const auto* first = group.lineFor(ue, objectClass);
-        if (!first || unsettled(ue, object) || !nearEnough(ue, object, pawn, group.loot ? static_cast<double>(rules.distance) : first->nearMetres) ||
-            !objectWanted(group, ue, object, *first) || (group.loot && !lootAllowed(ue, *first->loot, object, rules, group.looking)))
+        if (!first || !actsNow(group, ue, object, pawn, *first, rules))
             continue; // gone meanwhile, not to act on now or too far yet (looked at again at the next scan)
+        const int before = g_taken;
         // Each call may wait seconds for the game thread: the rest not made once the switch is off or a load took the
         // character away (a library's object outlives the world, nothing else would stop them).
         for (std::size_t l = 0; l < group.lines.size() && group.isOn() && objects::alive(ue, *g_host, pawn, group.pawnIndex); ++l)
             if (group.acts(l, objectClass) && lineWanted(group, ue, object, group.lines[l]) && !act(ue, object, group.lines[l], true, option))
                 group.missedAt = now; // read for ">" only: the next round later
+        // An item still there after its call (a full bag) is called again at each look, but counted once.
+        if (group.loot && !first->loot->bag() && g_taken > before && !group.counted.insert(object).second)
+            g_taken = before;
         group.applied.insert(object);
     }
 }
@@ -737,8 +929,9 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const auto now = std::chrono::steady_clock::now();
     if (const std::int32_t index = objects::indexOf(*g_host, pawn); pawn != group.pawn || index != group.pawnIndex)
         enterWorld(group, pawn, index, now);
+    const bool untold = group.loot && autoloot::tell(0); // what the looks before took, auto loot off or a load since or not
     if (now < group.settled) {
-        group.busy = group.isOn() || group.owed;
+        group.busy = group.isOn() || group.owed || untold;
         return;
     }
     if (group.asked.exchange(false)) { // a whole look from its start, whatever was under way
@@ -764,11 +957,13 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
                 return; // the calls at the next request
             }
         }
+        const int before = g_taken;
         actOnPending(group, ue, pawn, option, now);
+        if (group.loot && !group.looking)
+            autoloot::tell(g_taken - before);
         if (group.looking && !group.scanAt && group.pending.empty()) {
             group.looking = false;
-            if (g_taken == group.taken)
-                g_host->notify(xm::tr(xm::modules::kNothingAround));
+            autoloot::answer(g_taken - group.taken);
         }
         if (group.pending.empty() && !group.told && !group.applied.empty()) {
             group.told = true;
@@ -777,7 +972,7 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
     } else {
         switchedOff(group, ue, pawn);
     }
-    group.busy = !group.applied.empty() || !group.pending.empty();
+    group.busy = !group.applied.empty() || !group.pending.empty() || untold;
 }
 
 // A label's row, made with its first line: a switch, or a choice of the line's amounts.

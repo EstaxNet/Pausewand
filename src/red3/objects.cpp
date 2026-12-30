@@ -852,6 +852,18 @@ std::vector<Lot> lotsOf(std::uintptr_t inventory, const ItemLayout& items)
     return lots;
 }
 
+// Whether a lot is still whole there: the take refused by the game's method, which says nothing.
+bool stillThere(std::uintptr_t inventory, const ItemLayout& items, const Lot& lot)
+{
+    bool whole = false;
+    eachItemAt(inventory, items, [&](std::uintptr_t at) {
+        std::uint32_t id = 0;
+        std::int32_t count = 0;
+        whole = whole || (readAt(at + items.id, id) && id == lot.id && readAt(at + items.quantity, count) && count >= lot.count);
+    });
+    return whole;
+}
+
 } // namespace
 
 bool anyFlag(std::uintptr_t object, const std::vector<CallEach::Flag>& flags)
@@ -935,7 +947,8 @@ std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const Call
                     continue;
                 ScriptCall take = calls.take;
                 std::ranges::replace(take.arguments, "{count}", std::to_string(lot.count));
-                looted.items += made(callOne(call, from.inventory.functions[kTake], from.inventory.object, take, given));
+                looted.items += made(callOne(call, from.inventory.functions[kTake], from.inventory.object, take, given)) &&
+                                !(from.inventory.there() && stillThere(from.inventory.object, items, lot));
             }
             for (std::size_t c = 0; looted.items > before && c < line.calls.size() && from.thing.there(); ++c)
                 if (!made(callOne(call, from.thing.functions[c], from.thing.object, line.calls[c])))

@@ -48,26 +48,34 @@ struct Item {
     std::string_view type;              // its group in Add items
     std::optional<float> value, weight; // of one
     std::optional<int> grade;           // its quality, 1 the lowest; none for a type the quality limit leaves alone
+    bool quest = false;                 // a quest's: theirs to ask for, then no type nor limit holds it back
 };
 
 // What the player chose, at one moment.
 struct Rules {
-    bool on = false, theft = false, inCombat = false, whenFull = false;
+    bool on = false, theft = false, quest = false, inCombat = false, whenFull = false;
     std::array<bool, kSources.size()> sources{};
-    std::set<std::string, std::less<>> refused; // the types not ticked: one the page does not list is taken
+    std::set<std::string, std::less<>> refused; // the types never taken: one the page does not list is taken
+    std::set<std::string, std::less<>> always;  // the types no limit holds for
     float distance = 0;     // metres
     float leastValue = 0;   // 0: any
     float mostWeight = 0;   // 0: any
+    float leastPerWeight = 0; // value for one unit of weight; 0: any
     int leastGrade = 0;     // 0: any
+    int alwaysGrade = 0;    // from this quality no limit holds; 0: never
 
     bool operator==(const Rules&) const = default;
 
     bool takes(const Item& item) const
     {
+        if (item.quest)
+            return quest;
         if (refused.contains(item.type))
             return false;
-        if (item.type == kMoney)
+        if (item.type == kMoney || always.contains(item.type) || (alwaysGrade > 0 && item.grade && *item.grade >= alwaysGrade))
             return true;
+        if (leastPerWeight > 0 && item.value && item.weight && *item.value < leastPerWeight * *item.weight)
+            return false;
         return !(leastValue > 0 && item.value && *item.value < leastValue) && !(mostWeight > 0 && item.weight && *item.weight > mostWeight) &&
                !(item.grade && *item.grade < leastGrade);
     }

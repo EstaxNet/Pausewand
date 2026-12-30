@@ -6,6 +6,7 @@
 
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
+#include "core/loot_rules.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/read_number.hpp"
 #include "cry/manifest.hpp"
@@ -19,6 +20,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/action_choice.hpp"
+#include "../common/auto_loot.hpp"
 #include "../common/clock.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/sections.hpp"
@@ -508,6 +510,8 @@ void addPlayerPage(const PwHost* host)
     g_holding = std::make_unique<bool[]>(manifest.holds.size());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i) {
         const xm::cry::Line& hold = manifest.holds[i];
+        if (hold.loot) // the Auto loot page's
+            continue;
         // In English: the menu translates the phrase when it knows it, and keeps the player's choice under this name.
         const std::string text = hold.whole ? hold.label : "Infinite " + hold.label;
         PwPage* const where = hold.pausewand ? xm::modules::menuPage(host) : page;
@@ -976,6 +980,15 @@ struct Item {
     std::string key, title, group, description, icon, weight, price;
     int count = 0;
 };
+
+// The Auto loot page (the hold lines with loot=), and the catalog's items as its rules see them, by key (worker only).
+xm::modules::AutoLootPage g_autoLoot;
+std::atomic<bool> g_lootAround = false; // its button pressed, for the worker
+struct LootKind {
+    std::string type;
+    std::optional<float> value, weight;
+};
+std::unordered_map<std::string, LootKind> g_lootKinds;
 
 std::mutex g_itemsLock;
 std::vector<Item> g_carried, g_catalog;   // as last read, for the grids
@@ -1500,6 +1513,86 @@ std::optional<bool> checkReady(const xm::cry::Manifest& manifest)
     return ready;
 }
 
+// What a loot= line lists around the player and their choices let through, taken; how many items were. `asked`: "Loot
+// around me", in a fight or overloaded too.
+int lootLine(const xm::cry::Line& line, const xm::loot::Rules& rules, bool asked, std::string& lastError)
+{
+    const xm::cry::Loot& loot = *line.loot;
+    std::string chunk, out;
+    for (const auto& [allowed, stops] : {std::pair{rules.inCombat, &loot.combat}, std::pair{rules.whenFull, &loot.full}})
+        if (!asked && !allowed && !stops->empty())
+            chunk += std::format("if {} then return '' end\n", *stops);
+    chunk += xm::syntax::fill(line.lua, {{"range", std::format("{}", rules.distance)}});
+    if (!lua(chunk, out)) {
+        sayChanged(lastError, line.label + ": " + out);
+        return 0;
+    }
+    std::string ids;
+    for (const xm::cry::LootRow& row : xm::cry::lootRows(out)) {
+        const auto known = g_lootKinds.find(row.key);
+        const bool listed = known != g_lootKinds.end();
+        xm::loot::Item item{.type = xm::loot::kOtherItems, .grade = row.quality, .quest = row.quest};
+        if (listed)
+            item.type = known->second.type, item.value = known->second.value, item.weight = known->second.weight;
+        else if (std::ranges::contains(loot.types, row.key))
+            item.type = row.key;
+        if ((!row.theft || rules.theft) && rules.takes(item))
+            ids += std::format("{}\"{}\"", ids.empty() ? "" : ", ", row.id);
+    }
+    int taken = 0;
+    const bool worked = ids.empty() || lua(xm::syntax::fill(loot.take, {{"items", ids}}), out);
+    if (!ids.empty() && worked)
+        xm::readNumber(out, taken);
+    sayChanged(lastError, worked ? "" : line.label + ": " + out);
+    return taken;
+}
+
+void applyAutoLoot(const xm::cry::Manifest& manifest)
+{
+    static std::vector<std::string> lastErrors(manifest.holds.size());
+    static int passes = 0;
+    constexpr int kPassesALook = 2; // twice a second, as the other kits
+    if (g_lootKinds.empty()) // the catalog is not read yet
+        return;
+    const bool asked = g_lootAround.exchange(false);
+    if (!asked && ++passes % kPassesALook)
+        return;
+    const xm::loot::Rules rules = g_autoLoot.rules();
+    int taken = 0;
+    for (std::size_t i = 0; i < manifest.holds.size(); ++i)
+        if (const auto& loot = manifest.holds[i].loot; loot && (asked || rules.on) && rules.sources[loot->source])
+            taken += lootLine(manifest.holds[i], rules, asked, lastErrors[i]);
+    if (asked)
+        g_autoLoot.answer(taken);
+    else
+        g_autoLoot.tell(taken);
+    if (taken > 0)
+        g_carriedRefresh.readAtOnce();
+}
+
+void addAutoLoot(const PwHost* host)
+{
+    xm::modules::LootOffer offer;
+    for (const xm::cry::Line& line : g_manifest->holds) {
+        if (!line.loot)
+            continue;
+        const xm::cry::Loot& loot = *line.loot;
+        offer.line(loot.source, loot.owned, loot.quest, loot.within);
+        offer.combat = offer.combat || !loot.combat.empty();
+        offer.full = offer.full || !loot.full.empty();
+        for (const std::string& type : loot.types)
+            offer.addType(type);
+        if (!loot.grades.empty())
+            offer.grades = loot.grades;
+    }
+    if (!offer.any())
+        return;
+    offer.addType(xm::loot::kOtherItems);
+    offer.sortTypes();
+    offer.value = offer.weight = true; // the catalog's own fields
+    g_autoLoot.add(host, std::move(offer), [] { onWorker([] { g_lootAround = true; }); });
+}
+
 // Each hold line on, and each choice +lua away from 1, on its own: one failing (after a game update) leaves the others
 // held. Its error is said when it changes only: four times a second otherwise.
 void hold(const xm::cry::Manifest& manifest)
@@ -1538,6 +1631,12 @@ void readCatalog(const xm::cry::Manifest& manifest)
     auto items = parseItems(out);
     say(std::format("catalog: {} items", items.size()));
     auto labels = labelsOf(items);
+    const auto figure = [](const std::string& text) {
+        float number = 0;
+        return xm::readNumber(text, number) ? std::optional(number) : std::nullopt;
+    };
+    for (const Item& item : items)
+        g_lootKinds[item.key] = {item.group, figure(item.price), figure(item.weight)};
     {
         std::lock_guard lock(g_itemsLock);
         g_labels = std::move(labels);
@@ -1600,6 +1699,7 @@ void work()
         holdFieldOfView(manifest);
         while (g_work.runAll()) // those they gave too
             g_carriedRefresh.readAtOnce(); // what an action changed, read at once
+        applyAutoLoot(manifest);
         const long long now = nowMs();
         if (now - lastShown >= kShownEveryMs) {
             lastShown = now;
@@ -1685,6 +1785,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                       g_manifest->worldMaps, g_manifest->mapPins ? &*g_manifest->mapPins : nullptr, g_manifest->mapThings);
     if (g_manifest->inventory())
         addInventory(host);
+    addAutoLoot(host);
     if (!g_manifest->summons.empty())
         addSummons(host);
     std::thread(work).detach();

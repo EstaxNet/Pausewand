@@ -389,14 +389,44 @@ each "Auto loot" BP_Coins_C+ PickUp {pawn} loot=ground type=Money near 5
 
 - `item=`: its field naming it in the catalog (a table's row), which gives its type, and by the `detail` lines `Weight` and `"Base price"`
   the limits. `types=`: the types the page lists (`_` for a space); an item of another is always taken. Or `type=`: one for all the line's.
+- `quest=always`, in place of both: the line's things are a quest's, taken only when the player asks for them, then whatever the limits.
 - `owned=`: a bool of its own, true when taking it is a theft.
 - `grades=`: the byte field of the item's definition telling its quality, and the names of its values from 1, the lowest first.
-- `combat=`: from the character, a bool true during a fight, or an array holding something then (a line of either kind).
+- `combat=`: from the character, a bool true during a fight, or a number or an array not empty then; `Class>field` for a class's object (a line of either kind).
+
+When it holds items the engine describes (a chest, a body), a function of the character's is called for each row let through, the last
+first; `Field>Function`, the field holding the character's inventory:
+
+```
+each "Auto loot" BP_Crate_C+ Pack>Move_Item {item} - 0 {bag} false loot=chests items=Inside/Slots item=Kind grades=Rarity:Common,Rare money=Sort:7 leave=Locked?,OnOpened at=Lid near 5
+```
+
+- `items=`: the object's field holding its inventory, then the list there; `{bag}` is that inventory, `{item}` the row (a structure). The
+  function's answer, or its first bool given back, tells whether the item was taken.
+- `item=`: the row's field with the item's class, which the catalog knows; one it leaves out is a quest's.
+- `money=`: a byte field of the item's definition and its value for coins, which no limit holds back.
+- `quest=<field>:<value>`: the same for a quest's items (an `item=` line may say it too, its field then holding the item's definition).
+- `leave=`: bools, numbers and lists of the object: one true, not 0, or holding something, and it is left alone (a lock, what its opening
+  sets off).
+- `owned=`, `combat=`: as above; `full=` a bool of the character's, true while they carry too much.
+- `at=`: the object that lies there when the things are kept apart from it (a body); without one there, nothing is taken.
+
+The list may be the answer of a function of the inventory's, and the function a class's (a subsystem's); `with=` then keeps its
+arguments in one word:
+
+```
+each "Auto loot" BP_Cask_C+ Stores>Move with=1,{bag},{pawn/Pack},{item>Find},{item/Count} loot=chests items=Inside/Listed() open=Draw,2 item=Kind near 5 if Hook/Enabled
+```
+
+- `open=`: a function of the inventory's called first with its arguments, for a game that draws what a chest holds as it is opened.
+- `{item>Find}`: what that function of the inventory's answers for the item (the number the game knows it by); `{item/Count}`: a number of
+  its row; `{pawn/Pack}`: an object of the character's.
+- `if Hook/Enabled`: a function, or a bool, of the object that field holds.
 
 When it holds items the game keeps natively, the call is made for each one let through, `{item}` its number:
 
 ```
-each "Auto loot" BP_Hunter_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{item},true loot=bodies items={this>+0x310>+0x90}/24 entries=0xABCD20&0xFFFFFF[1024/96].0x8 id=+0x28@0xABCD30/32 needs=+0x30&4 leaves=+0x31&8 full={pawn>+0x230>+0x1A4} near 5 unless IsAlive
+each "Auto loot" BP_Hunter_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x8},{item},true loot=bodies items={this>+0x310>+0x90}/24 entries=0xABCD20&0xFFFFFF[1024/96].0x8 id=+0x28@0xABCD30/32 needs=+0x30&4 quest=+0x31&8 full={pawn>+0x230>+0x1A4} near 5 unless IsAlive
 ```
 
 - `items=`: the bag's list (its pointer, its count) and the bytes from one number to the next.
@@ -404,7 +434,7 @@ each "Auto loot" BP_Hunter_C exe:0x123450 with=exe:0xABCD10,out,{pawn>+0x230>+0x
   bytes of each, and where the first one is in it (a block's first field is the next one's address).
 - `id=`: in an entry, the number of the item's id in the game's table of texts (as a `mark` line's title). The listed catalog gives its
   type, and its `detail` lines `Weight` and `"Base price"` the limits; an id it does not list is Miscellaneous.
-- `needs=`, `leaves=`: bits of an entry, only an item with one of the first, never one with one of the second (a quest item).
+- `needs=`, `quest=`: bits of an entry, only an item with one of the first; one with one of the second is a quest's.
 - `full=`: a number kept there (not -1) while the character carries too much.
 
 So a stock is kept topped up, one added every 2 s while fewer are carried:
@@ -537,7 +567,7 @@ field changes its own bit only), an int, a float, a double, a byte or an enum (b
 whether an item is used up:
 
 ```
-set "Unlimited item use" ItemDataAsset ConsumedOnUse false
+set "Unlimited item use" ThingDataAsset ConsumedOnUse false
 ```
 
 The field may also lead through containers: `Name[]` for each element of an array, `Name{}` for each value of a map,

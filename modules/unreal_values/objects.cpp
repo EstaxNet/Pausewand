@@ -658,6 +658,14 @@ std::optional<std::array<double, 3>> placeOf(const xm::unreal::Reader& ue, const
     return at;
 }
 
+std::optional<Placed> placed(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object)
+{
+    for (const std::uintptr_t actor : {object, ue.outerOf(object)})
+        if (const auto at = placeOf(ue, host, actor))
+            return Placed{actor, *at};
+    return std::nullopt;
+}
+
 void everySecond(xm::unreal::Holder& holder, std::function<void(const xm::unreal::Reader& ue, std::uintptr_t pawn)> pass)
 {
     constexpr DWORD kPassEveryMs = 1000;

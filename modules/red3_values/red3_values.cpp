@@ -839,13 +839,20 @@ int lootEach(const xm::red3::CallEach& line, CallEachState& state, const xm::loo
     const xm::red3::LootCalls& calls = *g_manifest->loot;
     // Called on the game's thread too: nothing here waits on a lock.
     const auto takes = [&](const xm::red3::objects::LootItem& found) {
-        if (std::ranges::any_of(calls.left, [&](const std::string& tag) { return std::ranges::contains(found.tags, tag); }))
+        const auto tagged = [&](const std::vector<std::string>& tags) {
+            return std::ranges::any_of(tags, [&](const std::string& tag) { return std::ranges::contains(found.tags, tag); });
+        };
+        if (tagged(calls.left))
             return false;
         xm::loot::Item item{.type = groupOf(*g_manifest, found.category), .weight = found.weight};
-        if (const auto price = prices->find(found.name); price != prices->end())
-            item.value = price->second;
-        if (std::ranges::contains(calls.graded, item.type))
+        const bool graded = std::ranges::contains(calls.graded, item.type);
+        if (graded)
             item.grade = found.quality;
+        // Asked first without the quality: the value waits for it, a quality always taken may make it pass.
+        const bool waits = graded && rules.alwaysGrade > 0 && !found.quality;
+        if (const auto price = prices->find(found.name); price != prices->end() && !waits)
+            item.value = price->second;
+        item.quest = tagged(calls.quest);
         return rules.takes(item);
     };
     int taken = 0;
@@ -886,8 +893,10 @@ void applyAutoLoot()
         if (looks)
             taken += lootEach(line, g_callEaches[i], rules, !asked && !rules.whenFull, prices); // asked: in a fight or overloaded too
     }
-    if (asked && prices && taken == 0)
-        g_host->notify(xm::tr(xm::modules::kNothingAround));
+    if (!asked)
+        g_autoLoot.tell(taken);
+    else if (prices)
+        g_autoLoot.answer(taken);
 }
 
 void addAutoLoot(const PwHost* host)
@@ -895,7 +904,7 @@ void addAutoLoot(const PwHost* host)
     xm::modules::LootOffer offer;
     for (const xm::red3::CallEach& line : g_manifest->callEaches)
         if (line.source)
-            offer.line(*line.source, !line.owned.empty(), line.within);
+            offer.line(*line.source, !line.owned.empty(), !g_manifest->loot->quest.empty(), line.within);
     offer.typesOf(g_manifest->groups);
     offer.grades = g_manifest->loot->grades;
     offer.value = true;

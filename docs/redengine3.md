@@ -106,7 +106,7 @@ would look like one). Lines starting with `#` are comments; a line starting with
 | `show <label> <path>[ + <path>]` | A value shown at the top of the Player page, read once a second: property names from the root (handles followed); the last may be `<name>:<hex>` (the int at that offset in its array), or a path to an inventory then `#<item>` (that item's quantity). |
 | `items <array> <size> <name> <quantity> [id=<offset> category=<offset> tags=<offset>]` | How an inventory's items lie in its component (hexadecimal): the array's offset, an item's size, its name's and quantity's offsets; for auto loot, those of the item's own number, its category and its tags. |
 | `inventory <path>` | The Inventory page: what the inventory component there holds, named from the Add items catalog; Add gives more of the items checked. |
-| `inventory <path> take="<Method>({to}, {item}, {count})" [weight=<Method>] [quality=<Method> grades=<names> graded=<groups>] [leaves=<tags>] [combat=<flag>] [full=<path>.<Method>(...)]` | With options, how [auto loot](#the-auto-loot-page) goes through the game's scripts. `take`: the inventories' method moving an item, `{to}` the character's inventory, `{item}` the item's number, `{count}` how many. `weight` and `quality`: their methods giving a lot's weight (a float) and an item's quality (a whole number, 1 the lowest), `grades` the qualities' names from the lowest, `graded` the groups the limit is for. `leaves`: the tags of the items never taken (a quest's). `combat`: a flag of the game's object, true in a fight. `full`: the method of an object saying whether the character carries too much. |
+| `inventory <path> take="<Method>({to}, {item}, {count})" [weight=<Method>] [quality=<Method> grades=<names> graded=<groups>] [leaves=<tags>] [quest=<tags>] [combat=<flag>] [full=<path>.<Method>(...)]` | With options, how [auto loot](#the-auto-loot-page) goes through the game's scripts. `take`: the inventories' method moving an item, `{to}` the character's inventory, `{item}` the item's number, `{count}` how many. `weight` and `quality`: their methods giving a lot's weight (a float) and an item's quality (a whole number, 1 the lowest), `grades` the qualities' names from the lowest, `graded` the groups the limit is for. `leaves`: the tags of the items never taken; `quest`: those of a quest's, taken only when the player asks for them. `combat`: a flag of the game's object, true in a fight. `full`: the method of an object saying whether the character carries too much. |
 | `position <path>`, `world <path>`, `teleport <command>` | The World page's saved positions: where the character stands (a pointer to its x, y, z), the world object (its file's name is the map of a position), and the command moving it to `{x}` `{y}` `{z}`. Together. |
 | `freecamera <method> <place getter> <state getter>` | The World page's *Free camera*: the engine's own, turned on and off by the game object's native method (one bool parameter), moved by the module through the object the place getter reads; the state getter's flag tells when the game turned it off itself (a load, a scene). Needs `root`. |
 | `bindings <path>` | The player's own key file, under their Documents folder: the free camera moves with their forward, back, left, right, up and sprint keys (else keys by position). |
@@ -132,13 +132,15 @@ would look like one). Lines starting with `#` are comments; a line starting with
 
 ### The Auto loot page
 
-The same page in every kit (`modules/common/auto_loot.hpp`), below the Inventory: *Loot around me*, the *Auto loot* switch, then
-the player's choices: where to take from, the item types (the groups of Add items), the least value, the most weight and the least
-quality, the distance, and whether to go on in a fight or when overloaded. An item is taken when its type is ticked and it is within
-every limit (`src/core/loot_rules.hpp`); a choice the game gives no means for is not shown. The value is the item definitions'.
+The same page in every kit (`modules/common/auto_loot.hpp`), just above Pausewand's own: *Loot around me*, the *Auto loot* switch, then
+the player's choices: where to take from, quest items (off at first; on, no type nor limit holds them back), the item
+types (the groups of Add items: never, within the limits, or always), the least value, the most weight, the least value
+for the weight, the least quality, the quality from which no limit holds, the distance, and whether to go on in a fight
+or when overloaded. An item is taken when its type is and it is within every limit (`src/core/loot_rules.hpp`); a choice
+the game gives no means for is not shown. The value is the item definitions'.
 
 Twice a second, the things newly within the distance are read in place, then taken from on the game's thread, item by item, by the
-game's own method. A thing already looked at is looked at again when the player changes a choice or comes back.
+game's own method; a message then says how many were. A thing already looked at is looked at again when the player changes a choice or comes back.
 
 ### The Overlay page
 

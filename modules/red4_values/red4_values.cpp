@@ -970,6 +970,7 @@ void applyAutoLoot()
     g_lootAround = false;
     const xm::loot::Rules rules = g_autoLoot.rules();
     const xm::red4::LootRules& told = g_manifest->loot;
+    const bool priced = rules.leastValue > 0 || rules.leastPerWeight > 0;
     if (!asked && (xm::red4::gamePaused(kCallWaitMs) || (!rules.inCombat && lootState(told.combat, "combat")) ||
                    (!rules.whenFull && lootState(told.full, "full"))))
         return;
@@ -982,6 +983,7 @@ void applyAutoLoot()
             item.weight = found.weight;
         if (found.quality >= 0 && std::ranges::contains(told.graded, item.type))
             item.grade = static_cast<int>(found.quality) + 1; // the rules' lowest is 1
+        item.quest = found.quest;
         return rules.takes(item);
     };
     int taken = 0;
@@ -991,12 +993,16 @@ void applyAutoLoot()
         if (!line.source || !rules.sources[*line.source])
             continue;
         std::string out;
-        taken += xm::red4::loot({line.things, rules.distance, false, rules.theft ? "" : line.owned}, line.call, told, rules.leastValue > 0, takes, out).value_or(0);
+        const xm::red4::TargetSearch search{.things = line.things, .range = rules.distance,
+                                            .unlessToo = {rules.theft ? "" : line.owned, rules.quest ? "" : line.quest}};
+        taken += xm::red4::loot(search, line.call, told, priced, takes, out).value_or(0);
         if (!out.empty())
             sayChanged(lastErrors[i], std::format("{}: {}", line.label, out));
     }
-    if (asked && taken == 0)
-        g_host->notify(xm::tr(xm::modules::kNothingAround));
+    if (asked)
+        g_autoLoot.answer(taken);
+    else
+        g_autoLoot.tell(taken);
 }
 
 void addAutoLoot(const PwHost* host)
@@ -1004,7 +1010,7 @@ void addAutoLoot(const PwHost* host)
     xm::modules::LootOffer offer;
     for (const xm::red4::Line& line : g_manifest->holds)
         if (line.source)
-            offer.line(*line.source, !line.owned.empty(), line.within);
+            offer.line(*line.source, !line.owned.empty(), !line.quest.empty() || !g_manifest->loot.quest.empty(), line.within);
     if (!offer.any())
         return;
     offer.typesOf(g_manifest->groups);
@@ -1611,6 +1617,7 @@ void pass()
     const bool wanted = !g_manifest->shows.empty() || !g_manifest->speed.empty() || anyToggleActive() || fieldOfViewWanted() ||
                         catalogWanted() || carriedWanted() || freeCameraWanted() || flyWanted() || vehiclesWanted() ||
                         charactersWanted() || lootWanted();
+    g_autoLoot.tell(0); // what the looks before took, a fight begun or auto loot off since or not
     const bool playing = g_manifest->title.empty() || g_atTitle == false;
     const bool ready = wanted && playing && xm::red4::ticking() && xm::red4::characterReady(kCallWaitMs);
     if (ready) {

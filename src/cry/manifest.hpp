@@ -24,6 +24,9 @@
 //
 //     hold [pausewand] <label> <Lua>    a switch "Infinite <label>" (a quoted label: its whole text); the Lua runs four
 //                                       times a second while it is on; with pausewand, on the menu's own page
+//     hold <label> near=<metres> loot=<ground|bodies|plants|chests> [+owned] [+quest] [types=<group>,...] [grades=<name>,...]
+//          [combat=<Lua>] [full=<Lua>] <Lua> / <Lua>
+//                                       a line of the Auto loot page instead (Loot): what lies there, then the taking
 //     button [world] <label> [pick=time|weather|season] <Lua>   a button, on the Player page or the World page; with
 //                                       pick=, one option of that choice row instead (the time of day, the weather):
 //                                       done once the choice stays on it a moment (modules/common/action_choice)
@@ -140,6 +143,27 @@ struct ObjectNumber {
     std::uint32_t offset = 0;
 };
 
+// A hold line's loot=: the Auto loot page takes what the first Lua lists of what lies within {range} metres (LootRow, one
+// per line), the player's choices letting it through: the second runs with {items}, their ids quoted and split by commas,
+// and returns how many it took.
+struct Loot {
+    std::size_t source = 0;  // xm::loot::kSources' index
+    float within = 0;        // near=: the distance at first, in metres
+    bool owned = false, quest = false; // the list tells what is someone's (+owned), what is a quest's (+quest)
+    std::vector<std::string> types, grades; // the catalog's groups, '_' for a space; the qualities' names, the lowest first
+    std::string combat, full; // Lua without spaces, true in a fight, true while too much is carried; "" not told
+    std::string take;
+};
+
+// One item a loot= line's Lua lists: "<id>\t<key>\t<flags>\t<quality>": its key in the catalog (or one of types=, for what
+// the catalog lacks: money), flags s for a theft and q for a quest's, its quality from 1 (nothing: none).
+struct LootRow {
+    std::string id, key;
+    bool theft = false, quest = false;
+    std::optional<int> quality;
+};
+std::vector<LootRow> lootRows(std::string_view text);
+
 struct Line {
     std::string label;
     bool whole = false; // the label was quoted: the row's whole text
@@ -162,6 +186,7 @@ struct Line {
         std::uint32_t ask = 0, set = 0;
     };
     std::optional<Flag> flag;
+    std::optional<Loot> loot; // a hold's loot=: a line of the Auto loot page, not a switch
 };
 
 struct Mark {

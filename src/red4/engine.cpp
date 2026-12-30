@@ -1211,11 +1211,14 @@ std::optional<double> number(const Answer& answer)
     return std::nullopt;
 }
 
-// A call run when its condition holds (its getter run first, the same tick), its result kept when it is named.
+// A call run when its condition holds (its getter run first, the same tick), its result kept when it is named. `ran`:
+// whether it was, true being given back too when its condition does not hold.
 bool performGuarded(const Guarded& guarded, std::string& error, Variables& variables, std::optional<double>* last = nullptr,
-                    Bytes* lastBytes = nullptr)
+                    Bytes* lastBytes = nullptr, bool* ran = nullptr)
 {
     bool skipped = false;
+    if (ran)
+        *ran = false;
     if (last)
         last->reset();
     // "$x ?= ...": kept already, nothing to do.
@@ -1264,6 +1267,8 @@ bool performGuarded(const Guarded& guarded, std::string& error, Variables& varia
         *last = number(answer);
     if (lastBytes && !skipped)
         *lastBytes = answer.bytes;
+    if (ran)
+        *ran = !skipped;
     return true;
 }
 
@@ -1620,7 +1625,10 @@ static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vec
         const std::string& getter;
         bool left;                          // its answer that leaves the entity out
         bool asked = false, answered = false; // of an entity, by one
-    } conditions[] = {{only, false}, {unless, true}, {unlessToo, true}};
+    };
+    std::vector<Condition> conditions{{only, false}, {unless, true}};
+    for (const std::string& getter : unlessToo)
+        conditions.push_back({getter, true});
     // Whether an entity's answer leaves it out: not a boss, a container emptied. One without the getter is no boss.
     const auto leaves = [&](Condition& condition, std::uintptr_t object) {
         if (condition.getter.empty())
@@ -1981,27 +1989,30 @@ bool runEach(const TargetSearch& search, const std::vector<std::string>& texts, 
     });
 }
 
-// Whether an item (a gameItemData) has this tag; true when it cannot be asked: an item not known to be free to take is left.
-static bool tagged(std::uintptr_t rtti, std::uintptr_t data, const std::string& tag)
+// Whether an item (a gameItemData) has this tag; none when it cannot be asked.
+static std::optional<bool> tagged(std::uintptr_t rtti, std::uintptr_t data, const std::string& tag)
 {
     const std::uintptr_t has = methodOf(data, "HasTag");
     if (!has || half(has + kFuncParamCount) != 1)
-        return true;
+        return std::nullopt;
     std::vector<Value> values(1);
     const std::uint64_t name = nameHash(tag);
     std::memcpy(values[0].data(), &name, sizeof(name));
     Bytes result{};
     std::string error;
-    return !invoke(rtti, has, data, values, result, error) || !error.empty() || result[0] != 0;
+    return invoke(rtti, has, data, values, result, error) && error.empty() ? std::optional(result[0] != 0) : std::nullopt;
 }
 
 std::optional<int> loot(const TargetSearch& search, const std::string& text, const LootRules& told, bool priced,
                         const std::function<bool(const Carried&)>& takes, std::string& out)
 {
-    // The calls of `text` with this item in them, for one thing; `last` their last value.
-    const auto runFor = [](const std::string& filled, Variables variables, std::string& error, std::optional<double>* last) {
+    // The calls of `text` with this item in them, for one thing; `last` their last value, `ran` whether the last one was made.
+    const auto runFor = [](const std::string& filled, Variables variables, std::string& error, std::optional<double>* last,
+                           bool* ran = nullptr) {
         const auto guarded = guardedCalls(calls(filled), error);
-        const bool done = guarded && std::ranges::all_of(*guarded, [&](const Guarded& call) { return performGuarded(call, error, variables, last); });
+        const bool done = guarded && std::ranges::all_of(*guarded, [&](const Guarded& call) {
+            return performGuarded(call, error, variables, last, nullptr, ran);
+        });
         giveBackAll(variables);
         return done;
     };
@@ -2016,9 +2027,15 @@ std::optional<int> loot(const TargetSearch& search, const std::string& text, con
             std::vector<Carried> chosen;
             std::string error;
             eachItem(rtti, target.handle, error, [&](const Carried& found, const Bytes& data) {
-                if (found.quantity <= 0 || std::ranges::any_of(told.leaves, [&](const std::string& tag) { return tagged(rtti, objectOf(data), tag); }))
+                if (found.quantity <= 0)
                     return;
                 Carried item = found;
+                for (const std::string& tag : told.quest) {
+                    const auto has = tagged(rtti, objectOf(data), tag);
+                    if (!has)
+                        return; // not known to be free to take: left
+                    item.quest = item.quest || *has;
+                }
                 std::string why;
                 if (std::optional<double> price; priced && !told.value.empty() &&
                                                  runFor(told.value, {each, {std::string(kEachItem), {data, 0, false}}}, why, &price) && price)
@@ -2027,9 +2044,11 @@ std::optional<int> loot(const TargetSearch& search, const std::string& text, con
                     chosen.push_back(item);
             });
             for (const Carried& item : chosen) {
-                if (!runFor(syntax::fill(text, {{"item", item.item()}, {"count", std::to_string(item.quantity)}}), {each}, error, nullptr))
+                const std::string filled = syntax::fill(text, {{"item", item.item()}, {"count", std::to_string(item.quantity)}});
+                bool ran = false; // not when the calls' own condition holds it back: a locked container
+                if (!runFor(filled, {each}, error, nullptr, &ran))
                     break; // this thing's others would be refused too
-                ++taken;
+                taken += ran;
             }
             if (!error.empty() && out.empty())
                 out = error; // the first refused, the other things looted all the same

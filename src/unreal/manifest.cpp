@@ -1771,6 +1771,25 @@ std::optional<EachLoot::Entries> itemEntries(std::string_view word)
     return read && sound ? std::optional(found) : std::nullopt;
 }
 
+// What a word holds between its commas, as written.
+std::vector<std::string> pieces(std::string_view text)
+{
+    std::vector<std::string> parts;
+    for (const auto part : std::views::split(text, ','))
+        parts.emplace_back(std::string_view(part));
+    return parts;
+}
+
+// "<field>:<value of a byte>"; none when it does not read.
+std::optional<EachLoot::ByteIs> byteIs(std::string_view word)
+{
+    const std::size_t colon = word.find(':');
+    EachLoot::ByteIs asked{.field = std::string(word.substr(0, colon))};
+    const bool read = colon != std::string_view::npos && colon > 0 && readNumber(word.substr(colon + 1), asked.value) && asked.value >= 0 &&
+                      asked.value <= std::numeric_limits<std::uint8_t>::max();
+    return read ? std::optional(std::move(asked)) : std::nullopt;
+}
+
 // One word of an each line's loot (EachLoot), into `loot`; false when it does not read.
 bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
 {
@@ -1786,24 +1805,29 @@ bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
         return source.has_value();
     }
     const auto listed = [](std::string_view list) { // names with a comma between, '_' for a space; none when one is empty
-        std::vector<std::string> names;
-        for (const auto part : std::views::split(list, ',')) {
-            std::string text{std::string_view(part)};
-            if (text.empty())
-                return std::vector<std::string>{};
-            std::ranges::replace(text, '_', ' ');
-            names.push_back(std::move(text));
-        }
+        std::vector<std::string> names = pieces(list);
+        if (std::ranges::any_of(names, &std::string::empty))
+            names.clear();
+        for (std::string& name : names)
+            std::ranges::replace(name, '_', ' ');
         return names;
     };
-    if (name == "item" || name == "owned" || name == "combat") {
-        (name == "item" ? loot.item : name == "owned" ? loot.owned : loot.combat) = value;
-        return !value.empty();
+    if (name == "item" || name == "owned" || name == "combat" || name == "at") {
+        (name == "item" ? loot.item : name == "owned" ? loot.owned : name == "at" ? loot.at : loot.combat) = value;
+        const std::size_t arrow = name == "combat" ? value.find('>') : std::string_view::npos; // "Class>field"
+        return !value.empty() && arrow != 0 && arrow != value.size() - 1;
     }
     if (name == "type") {
         const auto one = listed(value);
         loot.type = one.empty() ? "" : one.front();
         return one.size() == 1;
+    }
+    if (name == "money")
+        return (loot.money = byteIs(value)).has_value();
+    if (name == "open" || name == "leave") { // names as written: a '_' is maybe the game's own
+        auto& words = name == "open" ? loot.open : loot.leave;
+        words = pieces(value);
+        return !words.empty() && std::ranges::none_of(words, &std::string::empty);
     }
     if (name == "types") {
         loot.types = listed(value);
@@ -1814,6 +1838,10 @@ bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
         loot.gradeField = value.substr(0, colon);
         loot.grades = colon == std::string_view::npos ? std::vector<std::string>{} : listed(value.substr(colon + 1));
         return !loot.gradeField.empty() && !loot.grades.empty();
+    }
+    if (name == "items" && !value.starts_with(ManifestEach::kThisPath)) {
+        loot.rows = value; // an object's field, then its list's
+        return value.contains('/') && !loot.holder().empty() && !loot.list().empty();
     }
     if (name == "items") {
         const std::size_t slash = value.rfind('/');
@@ -1833,9 +1861,13 @@ bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
     }
     if (name == "needs")
         return bitsInto(loot.needs);
-    if (name == "leaves")
-        return bitsInto(loot.leaves);
-    const auto full = pawnPath(value); // full=
+    if (name == "quest")
+        return (loot.allQuest = value == EachLoot::kAlways) || (loot.questIs = byteIs(value)) || bitsInto(loot.quest);
+    if (!value.starts_with('{')) { // full=
+        loot.fullField = value;
+        return !value.empty();
+    }
+    const auto full = pawnPath(value);
     loot.full = full.value_or(std::vector<std::int32_t>{});
     return full.has_value();
 }
@@ -1843,7 +1875,8 @@ bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
 // The words of a line with loot=, taken from its arguments. "", or what the line should be.
 std::string takeLoot(std::vector<std::string>& args, ManifestEach& each)
 {
-    constexpr std::string_view kWords[] = {"loot", "item", "type", "types", "owned", "grades", "combat", "items", "entries", "id", "needs", "leaves", "full"};
+    constexpr std::string_view kWords[] = {"loot", "item", "type", "types", "owned", "grades", "combat", "items", "entries", "id", "needs", "quest", "full",
+                                             "money", "leave", "at", "open"};
     if (std::ranges::none_of(args, [](const std::string& w) { return w.starts_with("loot="); }))
         return {};
     EachLoot loot;
@@ -1859,16 +1892,40 @@ std::string takeLoot(std::vector<std::string>& args, ManifestEach& each)
         return true;
     });
     const auto any = [&](std::initializer_list<std::string_view> names) { return std::ranges::any_of(names, [&](auto n) { return given.contains(n); }); };
-    const bool item = given.contains("item") != given.contains("type") && !any({"items", "entries", "id", "needs", "leaves"}) &&
+    const bool one = given.contains("item") + given.contains("type") + loot.allQuest == 1; // what tells the item
+    const bool item = one && !any({"items", "entries", "id", "needs", "money", "leave", "at", "open"}) && !loot.quest && !(loot.questIs && !given.contains("item")) &&
                       (given.contains("item") || !any({"types", "grades"})) && !each.function.starts_with("exe:");
-    const bool bag = given.contains("items") && given.contains("entries") && given.contains("id") && !any({"item", "type", "types", "owned", "grades"}) &&
+    const std::size_t arrow = each.function.find('>'); // "Bag>Take": a function of the character's, or of a class's
+    // The arguments in one word, "with=<a>,<b>": as if written apart. Native code's are takeNative's.
+    std::vector<std::string> with;
+    if (!loot.rows.empty() && !args.empty() && args.front().starts_with(ManifestEach::kWith)) {
+        with = pieces(std::string_view(args.front()).substr(ManifestEach::kWith.size()));
+        args.erase(args.begin());
+        args.insert(args.begin(), with.begin(), with.end());
+    }
+    const auto itemWord = [](const std::string& word) { return word == ManifestEach::kItem || ManifestEach::inWord(word, ManifestEach::kItemAsked); };
+    const auto cut = [](const std::string& word) { // begun as one of a row's words, and not one
+        return std::ranges::any_of(std::initializer_list<std::string_view>{ManifestEach::kItemAsked, ManifestEach::kItemField, ManifestEach::kPawnField},
+                                   [&](auto opening) { return word.starts_with(opening) && !ManifestEach::inWord(word, opening); });
+    };
+    const bool rows = !loot.rows.empty() && std::ranges::none_of(args, cut) && given.contains("item") && !any({"type", "entries", "id", "needs"}) && !loot.allQuest && !loot.quest &&
+                      loot.full.empty() && arrow > 0 && arrow != std::string::npos && arrow + 1 < each.function.size() &&
+                      std::ranges::count_if(args, itemWord) == 1;
+    const bool bag = !loot.items.empty() && given.contains("entries") && given.contains("id") && !loot.allQuest && !loot.questIs && loot.fullField.empty() &&
+                     !any({"item", "type", "types", "owned", "grades", "money", "leave", "at", "open"}) &&
                      each.function.starts_with(ManifestEach::kExe);
-    if (!good || (!item && !bag))
+    if (!good || (!item && !rows && !bag))
         return "each <label> <class> <function> [arguments] loot=<ground|bodies|plants|chests> item=<field> [types=<group>,...] "
-               "[grades=<field>:<name>,...] or type=<group>, [owned=<field>] [combat=<field of the character>] near <metres>; or "
+               "[grades=<field>:<name>,...] [quest=<field>:<value>] or type=<group>, or quest=always, [owned=<field>] [combat=<field of the "
+               "character>] [full=<field of the character>] near <metres>; or "
+               "each <label> <class> <field of the character, or class>><function> <arguments, or with=<a>,<b>, {item} or {item><function>} among them, {bag}, "
+               "{item/<field>}, {pawn/<field>}> loot=<ground|bodies|plants|chests> items=<field>/<list, or function()> item=<field of a row> "
+               "[open=<function>,<argument>...] [types=...] [grades=...] [money=<field>:<value>] [quest=<field>:<value>] [owned=...] "
+               "[leave=<field>,...] [at=<field>] [combat=...] [full=<field of the character>] near <metres>; or "
                "each <label> <class> exe:0x<address> with=<..., {item} among them> loot=<ground|bodies|plants|chests> items={this>+0x..}/<bytes apart> "
                "entries=0x<table>&0x<mask>[<entries a block>/<bytes each>].0x<first> id=+0x<at>@0x<table>/<bytes each> "
-               "[needs=+0x<at>&<bits>] [leaves=+0x<at>&<bits>] [full={pawn>+0x..}] near <metres>";
+               "[needs=+0x<at>&<bits>] [quest=+0x<at>&<bits>] [full={pawn>+0x..}] near <metres>";
+    each.withWord = !with.empty();
     each.loot = std::move(loot);
     return {};
 }
@@ -1885,8 +1942,7 @@ bool nativeWord(const std::string& word)
 std::string takeNative(const std::vector<std::string>& args, ManifestEach& each)
 {
     if (args.size() == 1 && args[0].starts_with(ManifestEach::kWith))
-        for (const auto part : std::views::split(std::string_view(args[0]).substr(ManifestEach::kWith.size()), ','))
-            each.onArgs.emplace_back(std::string_view(part));
+        each.onArgs = pieces(std::string_view(args[0]).substr(ManifestEach::kWith.size()));
     const bool read = args.empty() || !each.onArgs.empty();
     const auto item = std::ranges::count(each.onArgs, ManifestEach::kItem);
     if (each.loot && item != 1)
@@ -2760,9 +2816,10 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             continue;
         }
         text += std::format("each {} {} {}", labelWord(each.label), each.objectClass, each.function);
-        std::string before = each.native() ? std::string(" ") + std::string(ManifestEach::kWith) : " "; // the first word's, then the others'
+        const bool one = each.native() || each.withWord; // in one word
+        std::string before = one ? std::string(" ") + std::string(ManifestEach::kWith) : " "; // the first word's, then the others'
         for (const std::string& arg : each.onArgs)
-            text += std::exchange(before, each.native() ? "," : " ") + arg;
+            text += std::exchange(before, one ? "," : " ") + arg;
         if (each.loot)
             for (const std::string& word : each.loot->words)
                 text += " " + word;

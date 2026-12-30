@@ -53,7 +53,7 @@
 //     hold [world] <label> near=<metres> [every=<ms>] [each=<words>] <query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls>   its calls
 //                                            run for each thing found that close to the character, named as a mark line's:
 //                                            $each in them; nothing kept from one run to the next, no off calls
-//     hold <label> near=<metres> loot=<ground|bodies|plants|chests> [owned=<Getter>] <query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls>
+//     hold <label> near=<metres> loot=<ground|bodies|plants|chests> [owned=<Getter>] [quest=<Getter>] <query> [<Class>,...] [if <Getter>] [unless <Getter>] <calls>
 //                                            the Auto loot page: its calls, {item} and {count}, for each item the player's
 //                                            choices let through of what those things hold ($each); near= the distance at
 //                                            first; owned= the getter true when taking is stealing; as many lines as there
@@ -112,10 +112,10 @@
 //     give <calls>                           gives {count} of the item {key} (its record's TweakDBID, 0x...); with
 //                                            group lines, the Add items page: TweakDB's item records, named in the
 //                                            game's language
-//     remove [leaves=<tag>,...] [graded=<group>,...] [value=<call>] [combat=<calls>] [full=<calls>] <calls>
+//     remove [quest=<tag>,...] [graded=<group>,...] [value=<call>] [combat=<calls>] [full=<calls>] <calls>
 //                                            takes {count} of the carried item {item} (its gameItemID, 0x...): with give, the
 //                                            Inventory page, what the character carries. For the Auto loot page: the tags of
-//                                            the items never taken, the groups whose quality counts, what $item (its
+//                                            a quest's items, the groups whose quality counts, what $item (its
 //                                            gameItemData) sells for, and true (not 0) in a fight, or while too much is
 //                                            carried (no space in these calls)
 //     group <item type> <group>              the items of a gamedataItemType ("Wea_AssaultRifle") filed under
@@ -192,6 +192,7 @@ struct Line {
     bool held = false;  // a choice with +hold: its on calls run again and again, as a hold's, while not on its first option
     std::optional<std::size_t> source; // a hold's loot= (loot::kSources): a line of the Auto loot page, not a switch
     std::string owned;  // with loot=: the Bool getter true when taking from the thing is stealing; "" never
+    std::string quest;  // with loot=: the Bool getter true when the thing holds a quest's item; "" never
     float within = 0;   // a hold's near=, in metres: its calls run for each of `things` within it, kEachThing the thing; 0 none
     Things things;
 };
@@ -239,7 +240,7 @@ struct MapPins {
 
 // The remove line's options, for the Auto loot page.
 struct LootRules {
-    std::vector<std::string> leaves, graded; // the tags of the items never taken; the groups whose quality counts
+    std::vector<std::string> quest, graded; // the tags of a quest's items; the groups whose quality counts
     std::string value;                       // calls: what kEachItem sells for; "" not told
     std::string combat, full;                // calls: true in a fight, true while too much is carried; "" not told
 };

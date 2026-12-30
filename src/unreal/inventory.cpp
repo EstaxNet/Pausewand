@@ -55,7 +55,7 @@ std::string categoryOfClass(const std::string& name, const std::string& base)
         ++prefix;
     while (suffix < name.size() - prefix && suffix < base.size() && name[name.size() - 1 - suffix] == base[base.size() - 1 - suffix])
         ++suffix;
-    // Cut between words only: "ItemFoodDataAsset" and "ItemDataAsset" share "eDataAsset", not just "DataAsset".
+    // Cut between words only: "ThingFoodDataAsset" and "ThingDataAsset" share "eDataAsset", not just "DataAsset".
     while (prefix > 0 && prefix < name.size() && !std::isupper(static_cast<unsigned char>(name[prefix])))
         --prefix;
     while (suffix > 0 && !std::isupper(static_cast<unsigned char>(name[name.size() - suffix])))

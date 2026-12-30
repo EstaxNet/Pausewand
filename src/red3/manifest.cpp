@@ -230,7 +230,8 @@ std::optional<ItemLayout> itemLayout(const syntax::Setting& line)
 std::optional<LootCalls> lootCalls(const syntax::Setting& line)
 {
     LootCalls loot{.weight = line.option("weight"), .quality = line.option("quality"), .grades = syntax::listed(line, "grades"),
-                   .graded = syntax::listed(line, "graded"), .left = syntax::listed(line, "leaves"), .combat = line.option("combat")};
+                   .graded = syntax::listed(line, "graded"), .left = syntax::listed(line, "leaves"), .quest = syntax::listed(line, "quest"),
+                   .combat = line.option("combat")};
     std::vector<ScriptCall> take, full;
     if (!parseCalls(line.option("take"), take) || take.size() != 1 || !std::ranges::contains(take[0].arguments, "{item}"))
         return std::nullopt;
@@ -242,7 +243,8 @@ std::optional<LootCalls> lootCalls(const syntax::Setting& line)
         loot.fullOf = asked.substr(0, dot);
         loot.full = full[0];
     }
-    for (const auto& [name, list] : {std::pair{"grades", &loot.grades}, std::pair{"graded", &loot.graded}, std::pair{"leaves", &loot.left}})
+    for (const auto& [name, list] : {std::pair{"grades", &loot.grades}, std::pair{"graded", &loot.graded}, std::pair{"leaves", &loot.left},
+                                     std::pair{"quest", &loot.quest}})
         if (list->empty() && line.options.contains(name))
             return std::nullopt; // "a,,b"
     if (loot.quality.empty() != loot.grades.empty() || loot.quality.empty() != loot.graded.empty())
@@ -676,11 +678,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.items = *layout;
         } else if (key == "inventory") {
             constexpr const char* usage = "inventory <path> [take=\"<Method>({to}, {item}, {count})\" [weight=<Method>] [quality=<Method> grades=<names> graded=<groups>] "
-                                          "[leaves=<tags>] [combat=<flag>] [full=<path>.<Method>(<arguments>)]]";
+                                          "[leaves=<tags>] [quest=<tags>] [combat=<flag>] [full=<path>.<Method>(<arguments>)]]";
             const auto bag = syntax::setting(rest, why);
             if (!bag)
                 return said(usage);
-            static const std::set<std::string_view> kOptions{"take", "weight", "quality", "grades", "graded", "leaves", "combat", "full"};
+            static const std::set<std::string_view> kOptions{"take", "weight", "quality", "grades", "graded", "leaves", "quest", "combat", "full"};
             if (bag->words.size() != 1 || !bag->flags.empty() ||
                 std::ranges::any_of(bag->options, [](const auto& option) { return !kOptions.contains(option.first); }))
                 return bad(usage);

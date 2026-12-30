@@ -118,6 +118,7 @@ struct Carried {
     // Its own stats (gameItemData.GetStatValueByType), each -1 when it has none: its weight, its value, a weapon's damage
     // per second, a garment's armor, its quality (0 Common to 4 Legendary), above 0 when it is a quality's "+".
     float weight = -1, price = -1, dps = -1, armor = -1, quality = -1, plus = -1;
+    bool quest = false; // it has one of the tags of a quest's items (loot alone tells it)
     std::uint64_t record() const; // its record's TweakDBID
     std::string item() const;     // its id as a line's {item} takes it: its bytes in memory order, "0x..."
 };
@@ -142,7 +143,7 @@ struct TargetSearch {
     Things things;
     float range = 0;
     bool health = false;
-    std::string unlessToo; // a Bool getter as Things::unless, asked besides it; "" none
+    std::vector<std::string> unlessToo; // Bool getters as Things::unless, asked besides it; "" asks nothing
 };
 // What `search` finds, at the game's next tick; false and `error` when the game did not answer, has no targeting
 // system, or none of the entities found has one of the getters asked.

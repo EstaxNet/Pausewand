@@ -29,11 +29,25 @@ void add(const PwHost* host, const std::vector<xm::ManifestEach>& lines, const s
 // What the player chose, now; nothing on until the page is there. Any thread.
 xm::loot::Rules rules();
 
+// The end of "Loot around me", and each look of auto loot: how many items were taken (AutoLootPage's). The holder's thread.
+void answer(int taken);
+bool tell(int taken);
+
 // The listed catalog's item of that id, its type, price and weight; one it does not list is Miscellaneous. Any thread.
 xm::loot::Item itemOf(const std::string& id);
 
-// Whether the character is in a fight, by the line's combat=. The holder's thread.
-bool fighting(const xm::unreal::Reader& ue, const xm::EachLoot& loot, std::uintptr_t pawn);
+// Whether that field of the object's (a bool, a number, a list) says yes; no when unread, or without a field. The holder's
+// thread.
+bool says(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& field);
+
+// Whether taking from the object, or the object itself, is a theft, by the line's owned=; unread: perhaps one, so yes.
+bool theft(const xm::unreal::Reader& ue, const xm::EachLoot& loot, std::uintptr_t object);
+
+// Whether the line leaves the object alone, by its leave= (a lock, a quest's hook); a field unread: left.
+bool leaves(const xm::unreal::Reader& ue, const xm::EachLoot& loot, std::uintptr_t object);
+
+// Whether the player's choices let the item of that class, or of that definition, be taken. One the catalog leaves out is a quest's.
+bool takesNamed(const xm::unreal::Reader& ue, const xm::EachLoot& loot, std::uintptr_t itemClass, const xm::loot::Rules& rules);
 
 // Whether the player's choices let an object that is itself an item (no bag) be taken. The holder's thread.
 bool takes(const xm::unreal::Reader& ue, const xm::EachLoot& loot, std::uintptr_t object, const xm::loot::Rules& rules);
